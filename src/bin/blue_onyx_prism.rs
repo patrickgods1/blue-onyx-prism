@@ -506,6 +506,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                  publicly."
             );
         }
+        Some(Command::RepairIndex { dir, dry_run }) => {
+            let _log = cli::init_logging(LogLevel::Warn, None)?;
+            let config = read_config(&cli)?;
+            let dir =
+                dir.unwrap_or_else(|| config.collect.resolved_review_dir(&config.data_root()));
+            if !dir.is_dir() {
+                anyhow::bail!(
+                    "{} is not a folder; name the dataset folder with --dir",
+                    dir.display()
+                );
+            }
+            print!(
+                "{}",
+                blue_onyx_prism::collect::reindex::report_text(
+                    &dir,
+                    &blue_onyx_prism::collect::reindex::repair(&dir, dry_run),
+                    dry_run
+                )
+            );
+        }
         Some(Command::Service { action }) => return Ok(ExitCode::from(service_command(action)?)),
         None => return serve(&cli).map(|()| ExitCode::SUCCESS),
     }

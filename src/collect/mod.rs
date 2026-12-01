@@ -45,6 +45,7 @@ pub mod labels;
 pub mod layout;
 pub mod metrics;
 pub mod record;
+pub mod reindex;
 pub mod store;
 
 pub use config::{BucketConfig, Buckets, CollectConfig, CollectSettings};

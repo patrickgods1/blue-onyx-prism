@@ -498,8 +498,23 @@ in a day folder with no `index.jsonl` or `review-queue.jsonl` line, another imag
 `.jpeg`, `.bmp`) there, or any image directly in the folder, a scene folder or a camera folder.
 Other subfolders (an export's `images/`, `refine/`, `spots/`) are not looked in, symlinks are not
 followed, and a folder that cannot be listed is counted as unreadable. The answer names up to five
-of them (sorted), the page the count and the first; **Import** is how outside images enter the layout. A rescan never writes, moves or deletes
-anything in the folder.
+of them (sorted), the page the count and the first; **Import** is how outside images enter the layout.
+A rescan never writes, moves or deletes anything in the folder, unless you ask it to repair the index
+(below).
+
+A `<stem>.jpg` with its `<stem>.json` sidecar beside it and no line is not a stray but an
+**unlisted frame**: the collector wrote it whole, and a copy or restore of the folder left its
+index line behind (the `index.jsonl` was taken before the frame came, or not copied at all). The
+rescan counts these apart (`unlisted`, with the first five), and Import would add them twice. *Add
+the index lines* on the message (`POST /v1/review/rescan` with `{"repair_index": true}`), or
+`blue-onyx-prism repair-index [--dir <folder>] [--dry-run]` (the Review folder of the config by
+default; safe while the service runs), writes each missing line from the sidecar: the one
+`IndexLine` the collector would have written, with `scene` and `camera` those of the day folder and
+`bytes` the image's and the sidecar's size. Only lines are added: no image, sidecar or label file
+changes, a line already there is never touched, and each day folder is done under the dataset's index
+lock, so the collector, an import and retention never lose a line to it. A frame whose sidecar does not
+parse, or names another frame, gets no line and is listed with the reason; a day folder whose index cannot be
+read is left as it is. Run it again after a copy that was running; a frame with a line is skipped.
 
 ### Label file (version 1)
 

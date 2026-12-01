@@ -458,7 +458,7 @@ fn verifier_found_a_miss(r: &Record) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn det(label: &str, score: f32, b: BoxPx) -> Det {
