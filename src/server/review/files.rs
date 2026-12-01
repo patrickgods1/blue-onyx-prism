@@ -496,15 +496,21 @@ impl Drop for Rescanning {
 /// of the Recommended order ([`super::steer::forget_spots`]), the Train strip's counts
 /// ([`crate::server::train_area::forget_tally`]) and the Refine tab's (open suggestions, coverage,
 /// size floor, static spots). Then the images in the folder that no frame of the layout names
-/// ([`labels::strays::find`]): `strays: {count, sample, unreadable}`. Writes nothing to the folder.
+/// ([`labels::strays::find`]): `strays: {count, sample, unlisted, unlisted_sample, unreadable}`
+/// (`unlisted`: frames with their sidecar and no index line). Writes nothing to the folder, except
+/// with `{"repair_index": true}`: first the missing index lines of those frames are written from
+/// their sidecars ([`crate::collect::reindex::repair`]; only lines are added), and the answer has
+/// `repaired: {added, days, skipped, skipped_sample, failed_days, failed_sample}`.
 /// 503 with `folder_missing` when the folder is not there.
 pub(in crate::server) async fn rescan(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Answer {
+    let mut repair = false;
     if !body.as_ref().is_ok_and(Bytes::is_empty) {
-        let _: serde_json::Value = json_body(&headers, body)?;
+        let v: serde_json::Value = json_body(&headers, body)?;
+        repair = v.get("repair_index").and_then(serde_json::Value::as_bool) == Some(true);
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
@@ -519,6 +525,22 @@ pub(in crate::server) async fn rescan(
             );
         };
         let start = std::time::Instant::now();
+        // Lines first, so the walk the rescan asks for reads them.
+        let repaired = repair.then(|| crate::collect::reindex::repair(&dir, false));
+        if let Some(r) = &repaired {
+            tracing::info!(
+                "review: index repair of {}: {} line(s) added in {} day folder(s), {} frame(s) \
+                 skipped (sidecar unusable), {} day folder(s) left for the next run",
+                dir.display(),
+                r.added,
+                r.days,
+                r.skipped,
+                r.failed_days
+            );
+            if r.added > 0 {
+                crate::collect::global().rescan_if_running(&dir);
+            }
+        }
         let indexed = labels::index::rescan(&dir);
         labels::repeats::invalidate(&dir);
         super::steer::forget_spots(&dir);
@@ -538,15 +560,31 @@ pub(in crate::server) async fn rescan(
             strays.unreadable,
             start.elapsed().as_millis()
         );
-        success(serde_json::json!({
+        let mut answer = serde_json::json!({
             "dir": dir,
             "indexed": indexed,
             "strays": {
                 "count": strays.count,
                 "sample": strays.sample,
+                "unlisted": strays.unlisted,
+                "unlisted_sample": strays.unlisted_sample,
                 "unreadable": strays.unreadable,
             },
-        }))
+        });
+        if let (Some(r), Some(obj)) = (repaired, answer.as_object_mut()) {
+            obj.insert(
+                "repaired".into(),
+                serde_json::json!({
+                    "added": r.added,
+                    "days": r.days,
+                    "skipped": r.skipped,
+                    "skipped_sample": r.skipped_sample,
+                    "failed_days": r.failed_days,
+                    "failed_sample": r.failed_sample,
+                }),
+            );
+        }
+        success(answer)
     })
     .await)
 }

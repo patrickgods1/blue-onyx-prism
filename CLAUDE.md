@@ -41,6 +41,7 @@ cargo run -- setup-code | tls-fingerprint | tls-regenerate   # first-account cod
 cargo run -- hf-login | hf-logout            # Hugging Face token for gated downloads (no echo or stdin, never argv)
 cargo run -- service status|start|stop|restart   # control the installed service (start/stop/restart need admin)
 cargo run -- diagnostics                     # bug-report zip (never tokens, frames or labels)
+cargo run -- repair-index [--dir <d>] [--dry-run]   # index lines a folder copy left out, from the sidecars (adds lines only)
 cargo run --bin blue-onyx-prism-tray -- [--port n] [--cli <path>]   # tray / menu bar app (Windows, macOS)
 cargo run --bin test-blue-onyx-prism -- --rate <r/s> --duration <s>   # load test
 cargo run -- --version                       # BLUE_ONYX_PRISM_GIT_SHA / _BUILD_DATE set at build time by release.yml, `unknown` locally
@@ -294,7 +295,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   night/IR), dedup that most buckets skip: dHash + `blockdiff` thumbnail both must agree, `collect.dedup_mode`,
   disk guard that re-arms; atomic writes under `<data root>/dataset/<scene>/<camera>/<date>/`;
   `retention::prune_dataset`). One frame writer, `layout::write_frame` (image, sidecar, index line, all or nothing),
-  shared with the footage import. `collect/health.rs` feeds `GET /v1/dataset`. Collect tab `/train/collect`.
+  shared with the footage import. `collect/reindex.rs` (`repair-index`, Rescan `repair_index`) only adds the index lines of frames with a sidecar and no line (`labels::strays` "unlisted"), under the index lock. `collect/health.rs` feeds `GET /v1/dataset`. Collect tab `/train/collect`.
 
 - **Data safety** (applies to every writer of user data).
   - Damaged JSON stores (runs/tasks, benchmark results/history/preds) go through `json_aside`: a file that cannot be

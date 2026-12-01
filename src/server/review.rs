@@ -5288,7 +5288,7 @@ mod tests {
         assert_eq!(v["dir"], d.dir.display().to_string(), "{v}");
         assert_eq!(
             v["strays"],
-            serde_json::json!({"count": 0, "sample": [], "unreadable": 0}),
+            serde_json::json!({"count": 0, "sample": [], "unlisted": 0, "unlisted_sample": [], "unreadable": 0}),
             "{v}"
         );
         let (s, v) = json(
@@ -5360,11 +5360,55 @@ mod tests {
             serde_json::json!({
                 "count": 2,
                 "sample": ["ir/drive/2026-10-21/copied.jpg", "top.jpg"],
+                "unlisted": 0,
+                "unlisted_sample": [],
                 "unreadable": 0,
             }),
             "{v}"
         );
         assert_eq!(tree(&d.dir), before, "nothing written");
+    }
+
+    /// A frame with its sidecar and no line (a copy that missed `index.jsonl`) is named apart from
+    /// the strays, and `repair_index` writes its line from the sidecar: the answer says how many,
+    /// the next rescan finds none, and no image or sidecar changed.
+    #[tokio::test]
+    async fn a_rescan_repairs_the_index_lines_a_copy_left_out_only_when_asked() {
+        let d = ds();
+        let rel = put_frame(&d.dir, "drive", "2026-10-21", "20261021T010203004Z_a", 0.9);
+        // Not queued, not indexed: the frame as a copy of the folder leaves it.
+        std::fs::remove_file(d.dir.join("review-queue.jsonl")).unwrap();
+        let before = tree(&d.dir);
+        let (s, v) = json(&d.state, post_json("/v1/review/rescan", "{}")).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["strays"]["count"], 0, "{v}");
+        assert_eq!(v["strays"]["unlisted"], 1, "{v}");
+        assert_eq!(
+            v["strays"]["unlisted_sample"],
+            serde_json::json!([rel]),
+            "{v}"
+        );
+        assert!(v.get("repaired").is_none(), "{v}");
+        assert_eq!(tree(&d.dir), before, "a plain rescan writes nothing");
+
+        let (s, v) = json(
+            &d.state,
+            post_json("/v1/review/rescan", r#"{"repair_index": true}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["repaired"]["added"], 1, "{v}");
+        assert_eq!(v["repaired"]["days"], 1, "{v}");
+        assert_eq!(v["repaired"]["skipped"], 0, "{v}");
+        assert_eq!(v["strays"]["unlisted"], 0, "{v}");
+        let day = d.dir.join("ir/drive/2026-10-21");
+        let lines = layout::read_index(&day.join(layout::INDEX_FILE));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].id, "20261021T010203004Z_a");
+        assert_eq!(lines[0].camera, "drive");
+        let (s, v) = json(&d.state, post_json("/v1/review/rescan", "{}")).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["strays"]["unlisted"], 0, "{v}");
     }
 
     /// Sign-in and HTTPS come from the router's layers, as for every review POST.

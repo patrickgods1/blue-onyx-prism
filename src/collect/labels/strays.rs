@@ -4,6 +4,13 @@
 //! the folder itself, a scene folder or a camera folder). Neither the review index nor the walk
 //! ([`super::queue::candidates`]) can list them; Import is how outside images enter the layout.
 //!
+//! Two kinds, told apart because they need different help. A **stray** is an image of the kinds
+//! above: Import is the way in. An **unlisted** frame is a `<stem>.jpg` in a day folder with its
+//! `<stem>.json` sidecar beside it and no line: a whole frame the collector wrote, whose line a
+//! copy or restore of the folder left behind (the `index.jsonl` taken before the frame came, or
+//! not at all). Import would add it a second time; [`crate::collect::reindex`] writes its line
+//! from the sidecar. [`Strays::count`] counts strays only, [`Strays::unlisted`] the others.
+//!
 //! Read only: nothing here writes, moves or deletes a file. What is looked at:
 //!
 //! - every day folder of [`layout::day_dirs_checked`] (symlinked and badly named folders skipped as
@@ -36,16 +43,43 @@ pub const SAMPLE: usize = 5;
 /// What [`find`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Strays {
-    /// Images no frame of the layout names.
+    /// Images no frame of the layout names, with no sidecar beside them.
     pub count: u64,
     /// The first [`SAMPLE`] of them in sorted order, relative to the folder, `/`-separated.
     pub sample: Vec<String>,
+    /// `<stem>.jpg` frames of a day folder with their sidecar and no index or queue line.
+    pub unlisted: u64,
+    /// The first [`SAMPLE`] of them, as `sample`.
+    pub unlisted_sample: Vec<String>,
+    /// Folders that could not be listed.
+    pub unreadable: u64,
+}
+
+/// Everything [`find`] knows, the unlisted frames in full (what the repair writes lines for).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Stray images, sorted, relative to the folder.
+    pub strays: Vec<String>,
+    /// Unlisted frames' images, sorted, relative to the folder.
+    pub unlisted: Vec<String>,
     /// Folders that could not be listed.
     pub unreadable: u64,
 }
 
 /// The strays of the folder `dir` (see the module's first lines).
 pub fn find(dir: &Path) -> Strays {
+    let found = scan(dir);
+    Strays {
+        count: found.strays.len() as u64,
+        sample: found.strays.iter().take(SAMPLE).cloned().collect(),
+        unlisted: found.unlisted.len() as u64,
+        unlisted_sample: found.unlisted.iter().take(SAMPLE).cloned().collect(),
+        unreadable: found.unreadable,
+    }
+}
+
+/// [`find`] with every path: the strays and the unlisted frames of `dir`.
+pub fn scan(dir: &Path) -> Found {
     let queued = queued_by_day(dir);
     let (days, unlisted) = layout::day_dirs_checked(dir);
     let mut unreadable = unlisted.len() as u64;
@@ -59,19 +93,23 @@ pub fn find(dir: &Path) -> Strays {
             .map(|day| in_day(dir, day, &queued))
             .unwrap_or_default()
     });
+    let mut unlisted: Vec<String> = Vec::new();
     let mut foreign: HashSet<String> = HashSet::new();
     for day in found {
         unreadable += u64::from(day.unreadable);
         strays.extend(day.strays);
+        unlisted.extend(day.unlisted);
         foreign.extend(day.foreign);
     }
     if !foreign.is_empty() {
         strays.retain(|rel| !foreign.contains(rel));
+        unlisted.retain(|rel| !foreign.contains(rel));
     }
     strays.sort_unstable();
-    Strays {
-        count: strays.len() as u64,
-        sample: strays.into_iter().take(SAMPLE).collect(),
+    unlisted.sort_unstable();
+    Found {
+        strays,
+        unlisted,
         unreadable,
     }
 }
@@ -163,9 +201,21 @@ fn wrong_depth(dir: &Path, strays: &mut Vec<String>) -> u64 {
 #[derive(Debug, Default)]
 struct DayFound {
     strays: Vec<String>,
+    /// Frames with a sidecar and no line.
+    unlisted: Vec<String>,
     /// Frames its index lines name in other day folders.
     foreign: Vec<String>,
     unreadable: u8,
+}
+
+/// Whether the image `name` (no line names it) is a frame whose sidecar is there: `<stem>.jpg`
+/// exactly (another spelling or type is not what the collector or an import wrote) with a regular
+/// `<stem>.json` beside it.
+fn has_sidecar(day: &Path, name: &str) -> bool {
+    name.strip_suffix(".jpg").is_some_and(|stem| {
+        std::fs::symlink_metadata(day.join(format!("{stem}.json")))
+            .is_ok_and(|m| m.file_type().is_file())
+    })
 }
 
 /// The strays of the day folder `day` of `dir`.
@@ -206,7 +256,7 @@ fn in_day(dir: &Path, day: &Path, queued: &HashMap<String, HashSet<String>>) -> 
         .iter()
         .filter_map(|n| n.strip_suffix(".jpg"))
         .collect();
-    let strays = images
+    let (with_sidecar, strays): (Vec<&String>, Vec<&String>) = images
         .iter()
         .filter(|name| {
             if let Some(stem) = name.strip_suffix(".jpg") {
@@ -228,10 +278,11 @@ fn in_day(dir: &Path, day: &Path, queued: &HashMap<String, HashSet<String>>) -> 
                     .is_ok_and(|m| m.file_type().is_file());
             !opens
         })
-        .map(|name| format!("{key}/{name}"))
-        .collect();
+        .partition(|name| has_sidecar(day, name));
+    let rel = |name: &&String| format!("{key}/{name}");
     DayFound {
-        strays,
+        strays: strays.iter().map(rel).collect(),
+        unlisted: with_sidecar.iter().map(rel).collect(),
         foreign,
         unreadable: 0,
     }
@@ -366,6 +417,35 @@ mod tests {
             ]
         );
         assert_eq!(s.unreadable, 0);
+    }
+
+    #[test]
+    fn a_frame_with_its_sidecar_and_no_line_is_unlisted_not_a_stray() {
+        let d = Dir::new();
+        // Whole frame, line lost: image + sidecar.
+        d.put(&format!("{DAY}/20261120T000000000Z_w.jpg"));
+        d.put(&format!("{DAY}/20261120T000000000Z_w.json"));
+        // A label file is no sidecar; a png or an upper-case name is no frame of the writer.
+        d.put(&format!("{DAY}/20261120T000100000Z_l.jpg"));
+        d.put(&format!("{DAY}/20261120T000100000Z_l.labels.json"));
+        d.put(&format!("{DAY}/20261120T000200000Z_p.png"));
+        d.put(&format!("{DAY}/20261120T000200000Z_p.json"));
+        // Indexed: neither.
+        d.put(&format!("{DAY}/20261120T000300000Z_i.jpg"));
+        d.put(&format!("{DAY}/20261120T000300000Z_i.json"));
+        d.index(DAY, "day", "drive", "20261120T000300000Z_i");
+        let f = scan(&d.0);
+        assert_eq!(f.unlisted, [format!("{DAY}/20261120T000000000Z_w.jpg")]);
+        assert_eq!(
+            f.strays,
+            [
+                format!("{DAY}/20261120T000100000Z_l.jpg"),
+                format!("{DAY}/20261120T000200000Z_p.png"),
+            ]
+        );
+        let s = find(&d.0);
+        assert_eq!((s.count, s.unlisted), (2, 1), "{s:?}");
+        assert_eq!(s.unlisted_sample, f.unlisted);
     }
 
     #[test]

@@ -202,6 +202,18 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Write the `index.jsonl` lines a copy of a dataset folder left out, from the sidecars of the
+    /// frames (a frame with its image and sidecar and no line). Only lines are added; nothing is
+    /// changed or removed. Safe while the service runs (the index lock is shared); its Review
+    /// tab shows the frames after a Rescan folder.
+    RepairIndex {
+        /// The dataset folder (default: the Review tab's folder from the config).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Count what would be written; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// `blue-onyx-prism user ...`.
@@ -630,6 +642,10 @@ impl Cli {
                 config: abs(&config),
             },
             Command::Diagnostics { out } => Command::Diagnostics { out: abs(&out) },
+            Command::RepairIndex { dir, dry_run } => Command::RepairIndex {
+                dir: abs(&dir),
+                dry_run,
+            },
             Command::Fetch { .. }
             | Command::ListResources { .. }
             | Command::Benchmark(_)
