@@ -367,6 +367,9 @@ pub(super) async fn settings(
 ) -> Response {
     blocking(move || {
         let fields = parse(&body);
+        if let Err(e) = check_changed_dir(&state, &fields) {
+            return render(&view(&state, None, Some(format!("Not saved: {e}"))));
+        }
         let result = save_config(&state, "dataset page", |c| {
             apply_form(&mut c.collect, &fields)?;
             c.collect.validate(&c.data_root())
@@ -377,6 +380,34 @@ pub(super) async fn settings(
         }
     })
     .await
+}
+
+/// The folder rules of web edits ([`crate::config::check_folder_edit`]) for the dataset folder of
+/// the settings form (`dir`) when it changes; [`apply_form`] stores it and
+/// [`CollectSettings::validate`] checks its syntax, as before. Any folder the rules allow is
+/// fine, also one outside the file browser's roots (a headless server's `/srv/x`). Absent, empty
+/// (back to the default) or the saved value: nothing to check.
+fn check_changed_dir(state: &AppState, fields: &[(String, String)]) -> Result<(), String> {
+    const KEY: &str = "dataset folder";
+    let Some(raw) = value(fields, "dir").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let config = state.config_read().clone();
+    if config
+        .collect
+        .dir
+        .as_ref()
+        .is_some_and(|d| d.as_os_str() == raw)
+    {
+        return Ok(());
+    }
+    let root = config.data_root();
+    let p = if crate::config::is_absolute_path_text(raw) {
+        std::path::PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    crate::config::check_folder_edit(KEY, &p, &root).map_err(|e| format!("{e:#}"))
 }
 
 /// `POST /dataset/review`: queue the checked frames (`frame=<rel>`, repeated) for review.
@@ -980,5 +1011,40 @@ mod tests {
             "an invalid form changes nothing"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S1: the dataset folder goes through the folder rules: not the data root (it holds `auth`),
+    /// not `auth` itself; a new folder inside the data root is fine.
+    #[tokio::test]
+    async fn settings_form_checks_the_dataset_folder() {
+        let (state, dir) = dataset_state();
+        let root = state.config_read().data_root();
+        std::fs::create_dir_all(root.join("auth")).unwrap();
+        let form = |d: &std::path::Path| {
+            format!(
+                "enabled=on&max_gb=1&dir={}",
+                encode_uri_component(&d.display().to_string())
+            )
+        };
+        for bad in [root.clone(), root.join("auth")] {
+            let (s, _, page) = call(&state, post("/dataset/settings", &form(&bad))).await;
+            assert_eq!(s, StatusCode::OK);
+            let page = String::from_utf8_lossy(&page);
+            assert!(page.contains("Not saved: dataset folder: "), "{page}");
+            assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*dir));
+        }
+        let new = root.join("frames-new");
+        let (_, _, page) = call(&state, post("/dataset/settings", &form(&new))).await;
+        assert!(String::from_utf8_lossy(&page).contains("Saved to"));
+        assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*new));
+        // S1 review: a folder outside the browsable roots is fine too (a headless Linux server
+        // moving the dataset to `/srv/x`): only the folder rules apply, not the browser's roots.
+        let outside = std::env::temp_dir().join(format!("bop-ds-out-{}", uuid::Uuid::new_v4()));
+        let (_, _, page) = call(&state, post("/dataset/settings", &form(&outside))).await;
+        let page = String::from_utf8_lossy(&page);
+        assert!(page.contains("Saved to"), "{page}");
+        assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*outside));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

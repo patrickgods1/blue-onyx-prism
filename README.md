@@ -197,6 +197,13 @@ port 32168. The installers are not code-signed yet:
 
 - **Windows:** SmartScreen may show "Windows protected your PC". Click *More info*, then *Run anyway*.
   The MSI installs the `BlueOnyxPrismService` service (runs as Local Service, starts automatically),
+  protects `C:\ProgramData\BlueOnyxPrism` (Administrators and SYSTEM full control, Local Service
+  modify; other accounts read only the files directly in it, such as the config the tray reads its
+  port from, and nothing in its folders: frames, labels, logs, runtimes), moves that folder aside
+  first when another account owns it or it is a link (a folder created before the install by an
+  account without admin rights: it is renamed `BlueOnyxPrism.untrusted-<time>`, nothing deleted,
+  and a fresh one made; look through it and delete it yourself), likewise its `openvino`,
+  `onnxruntime` and `tools` folders on every install (downloaded again),
   firewall rules for TCP 32168 and 32169 (`msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>` for other ports' rules; local subnet
   on Domain and Private networks only, so Blue Iris on another subnet or a PC on a Public network needs
   the manual rule in [packaging/windows/README.md](packaging/windows/README.md)), and a
@@ -388,8 +395,8 @@ it; every key can also be set in the file.
 | `log_format` | `"text"` | Format of the log files under `log_path`: `"text"` or `"json"` (one JSON object per line, for log shippers); the console stays text. Applies: process restart. UI: no |
 | `save_image_path` | `null` | Save annotated detections here (`<name>_od.jpg`, written after the answer went out; when images arrive faster than they are written, a few are skipped with a warning). Path. Applies: at once. UI: yes |
 | `save_ref_image` | `false` | Also save the unannotated image (`<name>.jpg`: the uploaded JPEG as it came, other formats as a JPEG). Boolean. Applies: at once. UI: yes |
-| `save_image_max_age_days` | `30` | Delete saved images (`.jpg`/`.jpeg`/`.png` directly in `save_image_path`) older than this many days, 0 = keep; checked every 10 minutes. Integer 0-3650. Applies: at once. UI: yes |
-| `save_image_max_mb` | `2048` | Keep the saved-image folder under this many MB, deleting the oldest first, 0 = unlimited. Integer 0-1000000. Applies: at once. UI: yes |
+| `save_image_max_age_days` | `30` | Delete saved images older than this many days, 0 = keep; checked every 10 minutes. Only what the service wrote directly in `save_image_path` is deleted: each `<name>_od.jpg`, with its `<name>.jpg` when that sits beside it (`save_ref_image`); any other file there stays (changed: earlier versions deleted every `.jpg`/`.jpeg`/`.png` in the folder). Integer 0-3650. Applies: at once. UI: yes |
+| `save_image_max_mb` | `2048` | Keep the service's saved images (as above) under this many MB, deleting the oldest first, 0 = unlimited. Between the 10-minute checks the image writer counts what it adds and prunes at once when the folder passes the cap by a tenth (at least 8 MB). A save is skipped, with a warning, while the drive of `save_image_path` has less than 1 GB free. Integer 0-1000000. Applies: at once. UI: yes |
 | `max_image_pixels` | `50000000` | Largest image (width x height) accepted for decoding; checked from the header before allocating. Integer 1000-1000000000. Applies: at once. UI: no |
 | `intra_threads` | `0` | CPU inference threads: 0 = all physical cores but one on machines with at least 4 cores (the OS, the HTTP threads and the desktop keep a core), every core on smaller ones; set it to use every core. Server and benchmark alike. Integer 0-256. Applies: restart. UI: yes |
 | `preprocess_threads` | `0` | Decode + preprocess threads shared by every model; 0 = from the hardware profile (half the cores, 1-8; at most 2 when every model runs on the CPU). Integer 0-256; values above 32 run at 32 (warned once). Applies: restart. UI: no |
@@ -401,8 +408,30 @@ it; every key can also be set in the file.
 | `models_dir` | `"models"` | Where `download-models` and exports put files (relative = under the data root). Path; empty on the Config page = `models`. Applies: restart. Files already there are not moved. UI: yes (Server, Folders) |
 | `default_model` | `null` | Model serving `/v1/vision/detection`; default = first enabled entry. Model name. Applies: at once. UI: yes (Models card) |
 | `previous_default` | `null` | What the last **Use as default** on the Models tab replaced (the model, its `default_model` value, the settings the switch changed), for the one-click Revert on that card and on Home. Written by the page; a Revert writes the opposite record, so a second Revert redoes the switch. Applies: at once. UI: yes (Models tab, Use a trained model) |
-| `models` | `[]` | Model list; per-entry keys in [Multiple models](#multiple-models). Applies: per key, see there. UI: yes (Models card, Models JSON; a new or changed `path` / `classes` there must be inside the data root, models or download folder or home folder, or picked with Browse...) |
+| `models` | `[]` | Model list; per-entry keys in [Multiple models](#multiple-models). Applies: per key, see there. UI: yes (Models card, Models JSON; a new or changed `path` / `classes` there must be inside the data root, models or download folder or home folder, or picked with Browse...). The Models card's *Remove* (a disabled entry) drops the entry and deletes only its model files inside `models_dir`: the `.onnx`, or the `.xml` with its `.bin`, the `<stem>.yaml` and `<stem>.provenance.json` beside it, and a `classes` file ending in `.yaml` / `.yml`; never a catalog model, a file another entry uses, a file with another extension, or anything inside the data folder's `auth`, `tools`, `openvino` or `onnxruntime` (the answer says what stayed and why) |
 | `benchmark` | see [Per-model devices and benchmarking](#per-model-devices-and-benchmarking) | Benchmark defaults (`benchmark.*` keys, listed there). Applies: at once (read when a benchmark starts). UI: yes (Benchmark page, **Save as default**) |
+
+**Folder settings changed on the pages** (`save_image_path`, `log_path`, `cache_dir`, `models_dir`
+on the Config page, the dataset folder on the Collect tab, the folder under review, the training
+folder) are refused when the folder:
+- is a drive root (`C:\`), `C:\Users`, `C:\ProgramData`, `/`, `/home`, `/var`, `/opt` or `/root`
+  itself (a folder inside them is fine: `C:\Users\you\dataset`, `/home/you/data`, `D:\dataset`), or
+  a system folder or one inside it (`C:\Windows`, `C:\Program Files`, `/etc`, `/usr`, ...);
+- is, holds or lies inside the data folder's `auth` (accounts, sessions, the API token and the HTTPS
+  key), `tools`, `openvino` or `onnxruntime` (programs the service runs), compared through links
+  and junctions; so the data folder itself is refused too. `models_dir` may stay outside the data
+  folder (Docker uses `/app/models`);
+- (the training folder only) lets other accounts write in it: on Windows a permission that gives
+  Everyone, Users, Authenticated Users or INTERACTIVE write, modify or full control (a folder
+  directly under `C:\` inherits such a permission; one under your user folder does not); on Linux and
+  macOS a folder others may write to (`o+w`). A drive without permissions (FAT, exFAT) is accepted
+  with a warning in the log. A training folder the service creates gets a protected DACL (Windows:
+  Administrators, SYSTEM, the account creating it and the service only) or mode 0750.
+
+A config file that already holds such a folder still loads, with a warning at start naming it
+(also a `training.dir` that others may write in); retention then prunes nothing in the saved-image
+folder or the dataset until it is changed. The file browser never lists or accepts anything inside
+`auth`.
 
 ## Blue Iris setup
 
@@ -537,7 +566,10 @@ the backbone.
 
 ```sh
 uv venv --python 3.11 .venv
-uv pip install -r scripts/requirements-export.txt         # or .venv/bin/pip install -r ...
+# The service's lock, every package checked against its SHA-256 (Linux and Windows; on macOS arm64
+# use scripts/model-export/locks/macos-arm64.txt and drop --torch-backend cpu):
+uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt
+uv pip install openvino==2026.4.1                         # the OpenVINO IR step (not in the lock; --no-openvino skips it)
 .venv/bin/python scripts/export_model.py --name yolo26n yolo26s   # Linux / macOS (Windows: .venv/Scripts/python.exe)
 .venv/bin/python scripts/export_model.py --name deimv2-n --weights <dir with model.safetensors + config.json> --source <DEIMv2 checkout>
 ```
@@ -1453,13 +1485,20 @@ end always runs; keep that if you edit the unit, plist or compose file.
 **Windows** (elevated PowerShell, from the extracted archive):
 
 ```powershell
-.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rule
+.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (local subnet; Domain and Private networks)
 .\scripts\uninstall_service.ps1      # remove the service; the folder stays, with your data (it prints how to delete it)
 ```
 
 The service runs as the virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalSystem. The
-script resets the install dir's ACL (Administrators and SYSTEM full control, Users read and
-execute) and gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
+script refuses an install dir owned by another account than Administrators, SYSTEM or you, resets
+its ACL (protected: Administrators and SYSTEM full control, Users read and execute on the folder
+and the files directly in it, such as the exes and the config, and nothing in the folders below
+it), moves a runtime folder (`openvino`, `onnxruntime`, `tools`) owned by another account aside
+(`<name>.untrusted-<time>`), protects a `download_dir` elsewhere the same way when it makes it or
+it already holds this program's data (`auth`, `.installed.json`; one owned by another account is
+moved aside first), leaves a drive root, a user profile or a folder above the install dir as it
+is (with a warning), gives the data folders it creates a protected DACL of their own (no Users),
+and gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
 dirs `openvino`, `onnxruntime` and `.downloads` (so runtime downloads and updates keep working),
 `blue_onyx_prism_config_service.json` and the files it keeps next to it, plus any `download_dir`,
 `models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. It can add

@@ -246,7 +246,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # No git credentials left in .git/config: nothing here pushes (the release is made through
+      # the API), and a write token on disk would reach every later step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
@@ -260,9 +264,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || env.VERSION }}
+        # The tag is looked up through the API with GH_TOKEN (the checkout keeps no credentials).
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] \
-            && [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
             echo "tag $TAG exists: bump the Cargo.toml version, or re-run the workflow for the tag" >&2
             exit 1
           fi

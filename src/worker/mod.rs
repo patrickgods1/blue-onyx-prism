@@ -373,6 +373,14 @@ pub struct LiveSettings {
     /// Save annotated images here.
     pub save_image_path: Option<PathBuf>,
     pub save_ref_image: bool,
+    /// `save_image_max_mb` / `save_image_max_age_days`: the image-save thread prunes the folder
+    /// itself once its own files pass the cap by a margin ([`save`]), between the sweeper's
+    /// passes.
+    pub save_image_max_mb: u64,
+    pub save_image_max_age_days: u32,
+    /// The data root ([`Config::data_root`]): the image-save thread never prunes a folder that
+    /// is, holds or lies inside one of its protected folders.
+    pub data_root: PathBuf,
     /// How long a request may wait in the queue plus processing.
     pub request_timeout: Duration,
     /// Night / IR false-positive rules applied before the object filter.
@@ -410,6 +418,9 @@ impl LiveSettings {
                 .unwrap_or_else(|| config.object_filter.clone()),
             save_image_path: config.save_image_path.as_deref().map(crate::resolve_path),
             save_ref_image: config.save_ref_image,
+            save_image_max_mb: config.save_image_max_mb,
+            save_image_max_age_days: config.save_image_max_age_days,
+            data_root: config.data_root(),
             request_timeout: config.request_timeout(),
             filters: filter_rules(config, m),
             static_suppression: m

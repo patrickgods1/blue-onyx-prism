@@ -964,6 +964,9 @@ mod tests {
         let file = imported.join("ir/drive/2026-10-21/20261021T010203004Z_a.jpg");
         // (A folder outside the roots only on Unix: on Windows every drive is a root.)
         let mut refused = vec![file, d.root.join("nope")];
+        // S1: nor the data root (it holds `auth`) or `auth` itself.
+        std::fs::create_dir_all(d.root.join("auth")).unwrap();
+        refused.extend([d.root.clone(), d.root.join("auth")]);
         if cfg!(unix) {
             refused.push(outside.clone());
         }

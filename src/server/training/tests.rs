@@ -715,6 +715,81 @@ fn folder_settings_are_checked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// S1: the training folder is refused when other accounts may write in it, or when it is the
+/// data root or one of its protected folders; an owner-only folder and a drive without
+/// permissions (exFAT, warned) are accepted.
+#[test]
+fn the_training_folder_refuses_folders_others_can_write() {
+    use crate::private_dir::Openness;
+    let root = crate::test_dirs::TempDir::new("train-dir");
+    let runs = root.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::create_dir_all(root.join("tools")).unwrap();
+    let allow = |raw: &str| -> Result<PathBuf, String> {
+        std::path::Path::new(raw)
+            .canonicalize()
+            .map_err(|_| format!("{raw} does not exist"))
+    };
+    let raw = runs.display().to_string();
+    let with =
+        |o: Openness| move |_: &std::path::Path| -> anyhow::Result<Openness> { Ok(o.clone()) };
+    let ok = checked_training_dir(Some(&raw), &root, &allow, &with(Openness::Closed)).unwrap();
+    assert_eq!(ok, Some(runs.canonicalize().unwrap()));
+    let no_acls = checked_training_dir(Some(&raw), &root, &allow, &with(Openness::NoAcls));
+    assert!(no_acls.unwrap().is_some());
+    let open = Openness::OpenTo(vec!["Users".into(), "Everyone".into()]);
+    let e = checked_training_dir(Some(&raw), &root, &allow, &with(open)).unwrap_err();
+    assert!(e.to_string().contains("lets Users, Everyone write"), "{e}");
+    for bad in [root.to_path_buf(), root.join("tools")] {
+        let bad = bad.display().to_string();
+        let e =
+            checked_training_dir(Some(&bad), &root, &allow, &with(Openness::Closed)).unwrap_err();
+        assert!(e.to_string().starts_with("training folder: "), "{e}");
+    }
+    // The real check: a folder only this account, SYSTEM and Administrators may change (as the
+    // user's training folder under the profile is) is accepted.
+    let real = || {
+        checked_training_dir(
+            Some(&raw),
+            &root,
+            &allow,
+            &crate::private_dir::open_to_others,
+        )
+    };
+    #[cfg(windows)]
+    {
+        let icacls = |args: &[String]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&runs)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        icacls(&[
+            "/inheritance:r".into(),
+            "/grant:r".into(),
+            "*S-1-5-32-544:(OI)(CI)F".into(),
+            "*S-1-5-18:(OI)(CI)F".into(),
+            format!("{}:(OI)(CI)F", whoami()),
+        ]);
+        assert!(real().is_ok(), "{:?}", real());
+        // Users with modify: refused.
+        icacls(&["/grant".into(), "*S-1-5-32-545:(OI)(CI)M".into()]);
+        let e = real().unwrap_err();
+        assert!(e.to_string().contains("lets Users write"), "{e}");
+    }
+    #[cfg(not(windows))]
+    assert!(real().is_ok(), "{:?}", real());
+}
+
+/// The account of this process as `whoami` names it, for an icacls grant in a test.
+#[cfg(windows)]
+fn whoami() -> String {
+    let out = std::process::Command::new("whoami").output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 #[test]
 fn the_datasets_form_reads_the_queue_forms_buttons() {
     // A saved folder's Remove button inside the queue form: only that folder.

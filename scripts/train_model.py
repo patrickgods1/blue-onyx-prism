@@ -2191,9 +2191,31 @@ def rfdetr_mapped_checkpoint(a, names: list[str], em) -> Path:
     is the run's class i: rfdetr keeps the first `classes + 1` rows when the class count differs,
     which would otherwise give class 0 the head of category 0 (unused), class 1 person's, ... The
     last kept row (rfdetr's extra logit) starts from category 0."""
+    import types
+
     import torch
 
-    ck = torch.load(str(a.weights), map_location="cpu", weights_only=False)
+    # No pickle: tensors and plain containers only, plus the `args` namespace the RF-DETR
+    # checkpoints carry (the pinned nano and large_2026 files load this way with torch 2.14; rfdetr's
+    # own loader allows the same two classes before it would fall back to pickle).
+    # A user's own `--weights` whose `args` holds other types is refused, never loaded with pickle.
+    import pickle
+    import re
+
+    try:
+        with torch.serialization.safe_globals([argparse.Namespace, types.SimpleNamespace]):
+            ck = torch.load(str(a.weights), map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as e:
+        # Only the type torch names, not its advice (which offers weights_only=False).
+        found = re.search(r"GLOBAL (\S+)", str(e))
+        what = f" ({found.group(1)})" if found else ""
+        fail(
+            f"{a.weights} holds Python objects besides tensors and plain values{what}, so it was "
+            "not loaded: loading it would run code stored in the file. Train from a catalog "
+            "RF-DETR model, or re-save the checkpoint with only its weights and a plain `args` "
+            "(torch.save({'model': model.state_dict(), 'args': args}, path) with `args` an "
+            "argparse.Namespace of plain values) and pass that file"
+        )
     sd = ck.get("model") if isinstance(ck, dict) else None
     bias = sd.get("class_embed.bias") if isinstance(sd, dict) else None
     if bias is None or bias.shape[0] != 91:

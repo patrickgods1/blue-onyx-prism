@@ -184,6 +184,96 @@ fn protect_new_folder(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Who besides the service's own accounts may write in a folder ([`open_to_others`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Openness {
+    /// No broad group may write (Windows: no allow entry for Everyone, Users, Authenticated
+    /// Users or INTERACTIVE with a write right; Unix: not writable by others).
+    Closed,
+    /// The volume keeps no permissions (FAT, exFAT): nothing to check or restrict.
+    NoAcls,
+    /// Who may write: the broad groups' names (Windows) or `others` (Unix mode o+w).
+    OpenTo(Vec<String>),
+}
+
+/// The name of a broad group's SID ([`crate::backend::acl::BROAD_SIDS`]), for messages.
+#[cfg(windows)]
+fn broad_name(sid: &str) -> String {
+    match sid {
+        "S-1-1-0" => "Everyone".to_string(),
+        "S-1-5-32-545" => "Users".to_string(),
+        "S-1-5-11" => "Authenticated Users".to_string(),
+        "S-1-5-4" => "INTERACTIVE".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether accounts other than the service's and the administrators' may write in `dir` (S1, the
+/// training folder a user picks): Windows reads the DACL entry by entry
+/// ([`crate::backend::acl::folder_writers`], never the text of `icacls`); Unix reads the mode
+/// (others may write, `o+w`). An error when the permissions cannot be read.
+pub fn open_to_others(dir: &Path) -> Result<Openness> {
+    #[cfg(windows)]
+    {
+        use crate::backend::acl::{FolderWriters, folder_writers};
+        Ok(match folder_writers(dir)? {
+            FolderWriters::NoAcls => Openness::NoAcls,
+            FolderWriters::Broad(v) if v.is_empty() => Openness::Closed,
+            FolderWriters::Broad(v) => Openness::OpenTo(v.iter().map(|s| broad_name(s)).collect()),
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)
+            .with_context(|| format!("reading {}", dir.display()))?
+            .permissions()
+            .mode();
+        Ok(if mode & 0o002 != 0 {
+            Openness::OpenTo(vec!["others (o+w)".to_string()])
+        } else {
+            Openness::Closed
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        Ok(Openness::Closed)
+    }
+}
+
+/// Create `dir` (and its missing parents) as a folder of the service's (S1, the training folder):
+/// when it is made now, Windows gives it a protected DACL ([`acl::protect_private_folder`]:
+/// Administrators and SYSTEM full control, this account full control, the installed service's
+/// account modify, nothing inherited, no Users) unless its volume keeps no permissions; Unix makes
+/// it 0750 (the service's data root mode). A folder that exists is left as it is. A permission
+/// that cannot be set is logged as a warning and the folder used anyway.
+pub fn make_service_folder(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        let keeps = !matches!(open_to_others(dir), Ok(Openness::NoAcls));
+        if keeps && let Err(why) = acl::protect_private_folder(dir, acl::ServiceAccess::Modify) {
+            tracing::warn!(
+                "{} was created but keeps the permissions of the folder above it ({why}); other \
+                 accounts on this computer may be able to read or change it",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750)) {
+            tracing::warn!("restricting {} to mode 0750: {e}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// Unix: `dir` is 0700, and owned like `parent` when this runs as root (a root-owned `auth` in
 /// a data root of the service's account would lock the service out of its own secrets). Who we
 /// are is read from what we made (no libc call): a folder made by root is root's; a folder that
@@ -551,5 +641,104 @@ mod tests {
         assert!(lines.contains(&"S-1-5-18"), "{text}");
         assert!(!lines.contains(&"S-1-5-32-545"), "{text}");
         assert!(!lines.contains(&"S-1-1-0"), "Everyone: {text}");
+    }
+    /// S1: the MSI moves a data folder another account owns (or a link in its place) aside as a
+    /// whole, and the runtime folders likewise, reading the owner from the SDDL text (no .NET
+    /// type, which Constrained Language mode refuses; no recursive take-over), with MSI's braces
+    /// escaped (an unescaped `[Name]` would be read as an MSI property and dropped); Users read
+    /// only the folder's own files; the archive install script follows the same rules and opens
+    /// the firewall on the Domain and Private profiles only.
+    #[test]
+    fn the_installers_move_untrusted_folders_aside_and_keep_users_out_of_subfolders() {
+        let repo = |rel: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+        };
+        let wxs = repo("packaging/windows/main.wxs");
+        let action = |id: &str| -> String {
+            let start = wxs.find(&format!("<CustomAction Id=\"{id}\"")).unwrap();
+            let rest = &wxs[start..];
+            rest[..rest.find("/>").unwrap()].to_string()
+        };
+        let aside = action("MoveAsideUntrusted");
+        assert!(aside.contains(r#"Impersonate="no""#) && aside.contains(r#"Return="check""#));
+        let cmd = &aside[aside.find("ExeCommand=\"").unwrap()..];
+        // Every `[` starts a brace escape or one of the two folder properties.
+        let allowed = [
+            r"[\{]",
+            r"[\}]",
+            "[System64Folder]",
+            "[CommonAppDataFolder]",
+        ];
+        let mut i = 0;
+        while let Some(at) = cmd[i..].find('[') {
+            let at = i + at;
+            let token = allowed.iter().find(|a| cmd[at..].starts_with(*a));
+            let Some(token) = token else {
+                panic!(
+                    "unescaped bracket at {}",
+                    &cmd[at..(at + 30).min(cmd.len())]
+                );
+            };
+            i = at + token.len();
+        }
+        let mut plain = cmd.to_string();
+        for a in &allowed[..2] {
+            plain = plain.replace(a, "");
+        }
+        assert!(!plain.contains('{') && !plain.contains('}'), "{plain}");
+        for want in [
+            "(Get-Acl -LiteralPath $p).Sddl",
+            "'O:BA?:*'",
+            "'O:SY?:*'",
+            "'O:LS?:*'",
+            "'*ReparsePoint*'",
+            "Rename-Item -LiteralPath $p",
+            "'.untrusted-'",
+            "Get-Date -Format yyyyMMddHHmmss",
+            "foreach ($d in 'openvino','onnxruntime','tools')",
+            r"[System64Folder]WindowsPowerShell\v1.0\powershell.exe",
+        ] {
+            assert!(cmd.contains(want), "{want}");
+        }
+        for never in [
+            "/setowner",
+            "/T ",
+            "GetOwner",
+            "GetAccessControl",
+            "System.",
+        ] {
+            assert!(!cmd.contains(never), "{never}");
+        }
+        let seq = |id: &str| {
+            let at = wxs.find(&format!("<Custom Action=\"{id}\"")).unwrap();
+            wxs[at..at + wxs[at..].find("/>").unwrap()].to_string()
+        };
+        assert!(seq("MoveAsideUntrusted").contains(r#"After="EnsureDataFolder""#));
+        assert!(seq("ProtectDataFolder").contains(r#"After="MoveAsideUntrusted""#));
+        assert!(seq("ProtectTokenFolder").contains(r#"After="ProtectDataFolder""#));
+        assert!(!wxs.contains("FixDataFolderOwner"));
+        let protect = action("ProtectDataFolder");
+        assert!(protect.contains("*S-1-5-32-545:(OI)(NP)RX"), "{protect}");
+        assert!(!protect.contains("*S-1-5-32-545:(OI)(CI)"), "{protect}");
+
+        let ps1 = repo("scripts/install_service.ps1");
+        assert!(ps1.contains(r#""${Users}:(OI)(NP)RX""#));
+        assert!(!ps1.contains(r#""${Users}:(OI)(CI)RX""#));
+        for want in [
+            "(Get-Acl -LiteralPath $Dir).Sddl",
+            "Rename-Item -LiteralPath $Dir",
+            "Move-AsideUntrustedRuntimes $InstallDir",
+            "Move-AsideUntrustedRuntimes $dataRoot",
+            "Get-SharedReason $dataRoot",
+            "$dataRoot -ine $InstallFull",
+            r#"(Join-Path $dataRoot "auth")"#,
+            r#"(Join-Path $dataRoot ".installed.json")"#,
+        ] {
+            assert!(ps1.contains(want), "{want}");
+        }
+        for never in ["/setowner", "Set-AdminOwner", "GetOwner("] {
+            assert!(!ps1.contains(never), "{never}");
+        }
+        assert_eq!(ps1.matches("-Profile Domain,Private").count(), 2);
     }
 }

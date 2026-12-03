@@ -96,6 +96,10 @@ pub fn night_person_threshold(c: &Config) -> Option<f32> {
 /// (`save_image_path`, `log_path`, `cache_dir`, `models_dir`) go through
 /// [`crate::config::validate_dir_setting`] (stored absolute; relative ones under the data
 /// root), and a change of one is logged at warn level: it moves where the service writes.
+/// A folder that changes must also pass [`crate::config::check_folder_edit`] (no drive root,
+/// `C:\Users`, ..., and nothing that is, holds or lies inside the data root's `auth`, `tools`,
+/// `openvino` or `onnxruntime`); one that stays as saved is not checked again, so a config file
+/// already holding such a folder can still be saved with other changes.
 /// A change of a [`LIBRARY_PATH_SETTINGS`] entry is refused.
 pub fn apply_config_form(
     config: &mut Config,
@@ -104,6 +108,7 @@ pub fn apply_config_form(
     let mut c = config.clone();
     parse_config_form(&mut c, form)?;
     validate_config(&c)?;
+    check_changed_folders(config, &c)?;
     let show = |p: &Option<PathBuf>| {
         p.as_ref()
             .map(|p| p.display().to_string())
@@ -128,6 +133,46 @@ pub fn apply_config_form(
         }
     }
     *config = c;
+    Ok(())
+}
+
+/// [`crate::config::check_folder_edit`] for each folder setting of the form whose folder differs
+/// between `old` and `new`. Both sides are resolved the way the form resolves what it is sent
+/// (relative under the data root, [`crate::config::validate_dir_setting`]), so a relative value
+/// from an older file that the page sends back as it is never counts as a change just because
+/// the exe folder ([`crate::resolve_path`]) is not the data root.
+pub(crate) fn check_changed_folders(old: &Config, new: &Config) -> Result<()> {
+    let root = new.data_root();
+    let resolve = |p: &std::path::Path| {
+        if crate::config::is_absolute_path_text(&p.to_string_lossy()) {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    let opt = |p: &Option<PathBuf>| p.as_deref().map(resolve);
+    let text = |s: &str| (!s.trim().is_empty()).then(|| resolve(std::path::Path::new(s)));
+    let folders = [
+        (
+            "save_image_path",
+            opt(&old.save_image_path),
+            opt(&new.save_image_path),
+        ),
+        ("log_path", opt(&old.log_path), opt(&new.log_path)),
+        ("cache_dir", text(&old.cache_dir), text(&new.cache_dir)),
+        (
+            "models_dir",
+            Some(resolve(&old.models_dir)),
+            Some(resolve(&new.models_dir)),
+        ),
+    ];
+    for (key, from, to) in folders {
+        if let Some(to) = to
+            && from.as_ref() != Some(&to)
+        {
+            crate::config::check_folder_edit(key, &to, &root)?;
+        }
+    }
     Ok(())
 }
 
@@ -1172,6 +1217,64 @@ mod tests {
         .unwrap();
         assert_eq!(c.cache_dir, "");
         assert_eq!((c.log_path, c.save_image_path), (None, None));
+    }
+
+    /// S1: the Config page cannot point a folder at the data root (it holds `auth`), at its
+    /// `auth` / `tools` / `openvino` / `onnxruntime` or at a drive root; a file already holding
+    /// such a folder still saves other changes.
+    #[test]
+    fn folder_edits_refuse_protected_and_root_folders() {
+        let root = crate::test_dirs::TempDir::new("form-folders");
+        let mut c = with_model();
+        c.download_dir = Some(root.to_path_buf());
+        let root_text = root.display().to_string();
+        let auth = root.join("auth").display().to_string();
+        let tools = root.join("tools").join("x").display().to_string();
+        let drive = if cfg!(windows) { r"C:\" } else { "/" };
+        for (key, v) in [
+            ("save_image_path", root_text.as_str()),
+            ("log_path", auth.as_str()),
+            ("cache_dir", tools.as_str()),
+            ("models_dir", root_text.as_str()),
+            ("save_image_path", drive),
+        ] {
+            let before = c.clone();
+            let e = apply_config_form(&mut c, &form(&[(key, v)])).unwrap_err();
+            assert!(
+                e.to_string().starts_with(&format!("{key}: ")),
+                "{key}={v}: {e}"
+            );
+            assert_eq!(c, before, "nothing applied");
+        }
+        let shots = root.join("shots").display().to_string();
+        apply_config_form(&mut c, &form(&[("save_image_path", shots.as_str())])).unwrap();
+        // Already in the file: saving the same value with another change works.
+        c.save_image_path = Some(root.to_path_buf());
+        apply_config_form(
+            &mut c,
+            &form(&[("save_image_path", root_text.as_str()), ("port", "4001")]),
+        )
+        .unwrap();
+        assert_eq!(c.port, 4001);
+    }
+
+    /// S1 review: a relative folder from an older file that the page sends back as it is counts
+    /// as unchanged, whatever the exe folder: the old and the new value are resolved alike (under
+    /// the data root, as the form resolves what it is sent).
+    #[test]
+    fn a_relative_folder_sent_back_unchanged_is_not_checked_again() {
+        let root = crate::test_dirs::TempDir::new("form-legacy");
+        assert_ne!(root.to_path_buf(), crate::exe_dir());
+        let mut c = with_model();
+        c.download_dir = Some(root.to_path_buf());
+        c.log_path = Some(PathBuf::from("."));
+        apply_config_form(&mut c, &form(&[("log_path", "."), ("port", "4002")])).unwrap();
+        assert_eq!(c.port, 4002);
+        // A real change to the same kind of folder is still refused.
+        let mut c = with_model();
+        c.download_dir = Some(root.to_path_buf());
+        let e = apply_config_form(&mut c, &form(&[("log_path", ".")])).unwrap_err();
+        assert!(e.to_string().starts_with("log_path: "), "{e}");
     }
 
     #[test]

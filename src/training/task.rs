@@ -546,13 +546,14 @@ pub struct QueueLock {
 }
 
 impl QueueLock {
-    /// Take the lock at `path` (the folder is created when missing), retrying for `grace` while
-    /// another holder has it. `Ok(None)`: another queue (this process's or another's) holds it.
-    /// `Err`: the file cannot be made or locked (a read-only folder, a file system without
-    /// locks); the caller decides.
+    /// Take the lock at `path` (the folder is created when missing, as a folder of the service's:
+    /// [`crate::private_dir::make_service_folder`], a protected DACL on Windows, 0750 on Unix),
+    /// retrying for `grace` while another holder has it. `Ok(None)`: another queue (this
+    /// process's or another's) holds it. `Err`: the file cannot be made or locked (a read-only
+    /// folder, a file system without locks); the caller decides.
     pub fn try_take(path: &Path, grace: std::time::Duration) -> std::io::Result<Option<Self>> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::private_dir::make_service_folder(parent).map_err(std::io::Error::other)?;
         }
         let file = std::fs::OpenOptions::new()
             .create(true)

@@ -10,7 +10,15 @@
     - Registers the service (auto start) pointing at blue-onyx-prism-service.exe, running as the
       virtual account "NT SERVICE\BlueOnyxPrismService" by default (no password, no rights beyond
       what this script grants)
-    - Resets the install dir ACL: Administrators and SYSTEM full control, Users read and execute.
+    - Refuses an install dir owned by another account than Administrators, SYSTEM or you (an
+      owner can always change the permissions), then resets its ACL: protected, Administrators and
+      SYSTEM full control, Users read and execute on the folder and the files directly in it only
+      (the exes, the config the tray reads), nothing in the folders below. A runtime folder
+      (openvino, onnxruntime, tools) or a download_dir holding this program's data with another
+      owner, or a link in its place, is moved aside (<name>.untrusted-<time>, nothing deleted).
+      A download_dir elsewhere is protected like the install dir when this script makes it or it
+      holds this program's data; a drive root, a profile or a folder above the install dir is
+      left as it is (warned). Data folders this script creates get a protected DACL (no Users).
       The service account gets Modify only on its data: models, cache, tools, the runtime
       download dirs (openvino, onnxruntime, .downloads), the service config file and the files it
       keeps next to it, plus any download_dir / models_dir / cache_dir / save_image_path /
@@ -22,7 +30,7 @@
     - Creates <data root>\auth (the HTTPS certificate's key) with a protected DACL of its own:
       Administrators and SYSTEM full control, the service account Modify, no Users
     - Configures automatic restart on failure and firewall rules for the HTTP and HTTPS ports,
-      both limited to the local subnet
+      both limited to the local subnet and the Domain and Private network profiles
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout),
       so an OS restart gives the service time for its bounded stop
 .PARAMETER InstallDir
@@ -190,10 +198,143 @@ if ($LASTEXITCODE -ne 0) {
 # Well-known SIDs, so the script works on non-English Windows.
 $Admins = "*S-1-5-32-544"; $System = "*S-1-5-18"; $Users = "*S-1-5-32-545"; $CreatorOwner = "*S-1-3-0"
 
-Write-Host "Resetting the ACL of $InstallDir (Administrators/SYSTEM full, Users read+execute) ..."
-Invoke-Icacls $InstallDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" /Q
+# A folder's owner may always change its DACL (implicit WRITE_DAC), so a folder owned by an
+# account without admin rights (one it created, or an archive it unpacked) could undo everything
+# below and plant DLLs the service loads. Owners are read from the SDDL text (O:BA, O:SY, O:<SID>:
+# language-neutral, no account names); trusted are Administrators, SYSTEM and the account running
+# this script, plus, for the runtime folders, the service's own account (it downloads them). Nothing
+# is taken over recursively (an owner could plant a junction while a walk runs): a data folder with
+# another owner, or a junction or symlink in its place, is moved aside as a whole (renamed to
+# <name>.untrusted-<time> beside it, nothing deleted; renaming a link renames the link itself, not
+# what it points to) and made again. Same rule as the MSI's MoveAsideUntrusted.
+$Stamp = Get-Date -Format yyyyMMddHHmmss
+$CurrentUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$ServiceSid = $null
+if ($useSystem) {
+    $ServiceSid = "S-1-5-18"
+} elseif ($Account) {
+    try {
+        $ServiceSid = ([System.Security.Principal.NTAccount]$Account).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch { Write-Warning "Could not read the SID of $Account ($_); runtime folders it created will be moved aside." }
+} else {
+    $showSid = (& sc.exe showsid $ServiceName) -join " "
+    if ($showSid -match "SERVICE SID:\s*(S-1-5-80-[0-9-]+)") { $ServiceSid = $Matches[1] }
+}
+
+# The owner of $Dir from its SDDL ("BA", "SY", "LS" or "S-1-..."), $null when it cannot be read.
+function Get-OwnerText([string]$Dir) {
+    try { $sddl = (Get-Acl -LiteralPath $Dir).Sddl } catch { return $null }
+    if ($sddl -match '^O:([^:]+?)[GDS]:') { return $Matches[1] }
+    return $null
+}
+
+# Whether $Dir is a real folder (no junction or symlink) owned by one of $Trusted.
+function Test-TrustedFolder([string]$Dir, [string[]]$Trusted) {
+    try { $item = Get-Item -LiteralPath $Dir -Force } catch { return $false }
+    if ($item.Attributes -like "*ReparsePoint*") { return $false }
+    $owner = Get-OwnerText $Dir
+    return ($null -ne $owner -and $Trusted -contains $owner)
+}
+
+$RootOwners = @("BA", "SY", "S-1-5-32-544", "S-1-5-18", $CurrentUserSid)
+$RuntimeOwners = @(@($RootOwners + @($ServiceSid)) | Where-Object { $_ })
+
+# Rename $Dir to <name>.untrusted-<time> beside it (the folder itself only; a link is renamed as
+# the link). $Recreate: make an empty folder in its place.
+function Move-Aside([string]$Dir, [bool]$Recreate) {
+    $name = (Split-Path -Leaf $Dir) + ".untrusted-" + $Stamp
+    Write-Warning "$Dir is not owned by Administrators, SYSTEM or you (owner: $(Get-OwnerText $Dir)), or is a link: moving it aside to $name (nothing is deleted; check it and delete it yourself)."
+    Rename-Item -LiteralPath $Dir -NewName $name
+    if ($Recreate) { New-Item -ItemType Directory -Path $Dir | Out-Null }
+}
+
+# The runtime folders of a data root (programs the service loads or runs: openvino, onnxruntime,
+# tools): one with another owner, from an install whose folders Users could write, is moved aside
+# and downloaded again later.
+function Move-AsideUntrustedRuntimes([string]$Root) {
+    foreach ($d in @("openvino", "onnxruntime", "tools")) {
+        $p = Join-Path $Root $d
+        if ((Test-Path -LiteralPath $p) -and -not (Test-TrustedFolder $p $RuntimeOwners)) { Move-Aside $p $false }
+    }
+}
+
+# The install folder holds the exes the service runs, so it cannot be moved aside: one owned by
+# another account is refused (its owner could replace them).
+if (-not (Test-TrustedFolder $InstallDir $RootOwners)) {
+    throw "$InstallDir is owned by $(Get-OwnerText $InstallDir), not Administrators, SYSTEM or you (or is a link): that account could change the programs the service runs. Copy the files into a folder you create as administrator (for example C:\Program Files\BlueOnyxPrism) and run this script from there."
+}
+Move-AsideUntrustedRuntimes $InstallDir
+
+# Users read and execute on the folder itself and the files directly in it ((OI)(NP): the exes, the
+# DLLs next to them, the config the tray reads its port from), nothing in any folder below it:
+# frames, labels, logs, downloaded runtimes and tools stay closed to other accounts.
+Write-Host "Resetting the ACL of $InstallDir (Administrators/SYSTEM full, Users read+execute on its own files) ..."
+Invoke-Icacls $InstallDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(NP)RX" /Q
 # Everything below inherits that ACL again (explicit grants from earlier installs are dropped).
 Invoke-Icacls "$InstallDir\*" /reset /T /C /Q
+
+# --- Data root -----------------------------------------------------------------------------------
+# download_dir (relative to the install dir), else the install dir. Paths are compared full and
+# case-insensitively ("." or "D:/x" name the same folder as the install dir or "D:\x").
+function Get-FullDir([string]$Path) { return [System.IO.Path]::GetFullPath($Path).TrimEnd('\') }
+$InstallFull = Get-FullDir $InstallDir
+$dataRoot = $InstallDir
+$cfgFile = Join-Path $InstallDir $ConfigName
+if (Test-Path $cfgFile) {
+    try {
+        $cfgJson = Get-Content -Raw $cfgFile | ConvertFrom-Json
+        $dl = $cfgJson.PSObject.Properties["download_dir"]
+        if ($dl -and $dl.Value) {
+            $dataRoot = if ([System.IO.Path]::IsPathRooted($dl.Value)) { $dl.Value } else { Join-Path $InstallDir $dl.Value }
+        }
+    } catch { Write-Warning "Could not read $cfgFile ($_); protecting $InstallDir\auth." }
+}
+$dataRoot = Get-FullDir $dataRoot
+
+# Why $Full is a folder this script must not take over ($null when it may): a drive or share root,
+# Windows' own folders, C:\Users or a profile folder in it, or the install folder or one above it.
+function Get-SharedReason([string]$Full) {
+    if ($Full -match '^[A-Za-z]:$' -or $Full -match '^\\\\[^\\]+\\[^\\]+$') { return "a drive or share root" }
+    $usersDir = Get-FullDir "$env:SystemDrive\Users"
+    $exact = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:PUBLIC, $usersDir) |
+        Where-Object { $_ } | ForEach-Object { Get-FullDir $_ }
+    if ($exact -contains $Full) { return "a folder Windows or every user shares" }
+    $parent = Split-Path -Parent $Full
+    if ($parent -and (Get-FullDir $parent) -ieq $usersDir) { return "a user profile folder" }
+    if ($InstallFull -ieq $Full -or $InstallFull.StartsWith("$Full\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        return "the install folder or a folder above it"
+    }
+    return $null
+}
+
+# A data root elsewhere: protected like the install folder (Administrators and SYSTEM full
+# control, the service account Modify, Users read on its own files only), but only a folder this
+# script makes now or one that already holds this program's data (auth\ or .installed.json); one
+# with another owner, or a link in its place, is moved aside first. A shared folder (a drive root,
+# a profile, ...) keeps its permissions: only the service account's Modify grant below.
+if ($dataRoot -ine $InstallFull) {
+    $why = Get-SharedReason $dataRoot
+    if ($why) {
+        Write-Warning "download_dir $dataRoot is $why, so its permissions are left as they are (other accounts may read or change the data there). Set download_dir to a folder of its own (for example D:\BlueOnyxPrism) and run this script again."
+    } else {
+        $made = $false
+        if (-not (Test-Path -LiteralPath $dataRoot)) {
+            New-Item -ItemType Directory -Force -Path $dataRoot | Out-Null
+            $made = $true
+        }
+        $ours = $made -or (Test-Path -LiteralPath (Join-Path $dataRoot "auth")) -or (Test-Path -LiteralPath (Join-Path $dataRoot ".installed.json"))
+        if (-not $ours) {
+            Write-Warning "download_dir $dataRoot holds no Blue Onyx Prism data yet (no auth folder or .installed.json), so its permissions are left as they are. Point download_dir at a new folder to have it protected."
+        } else {
+            if (-not $made -and -not (Test-TrustedFolder $dataRoot $RootOwners)) { Move-Aside $dataRoot $true }
+            Move-AsideUntrustedRuntimes $dataRoot
+            $rootGrants = @("${Admins}:(OI)(CI)F", "${System}:(OI)(CI)F", "${Users}:(OI)(NP)RX")
+            if (-not $useSystem) { $rootGrants += "${runAs}:(OI)(CI)M" }
+            Invoke-Icacls $dataRoot /inheritance:r /grant:r @rootGrants /Q
+            Write-Host "Protected $dataRoot (Administrators, SYSTEM and the service account; Users read its own files only)."
+        }
+    }
+}
 
 if (-not $useSystem) {
     $svcAcct = $runAs
@@ -235,8 +376,22 @@ if (-not $useSystem) {
         } catch { Write-Warning "Could not read $configPath ($_); grant Modify on its data paths by hand." }
     }
     foreach ($d in ($dataDirs | Select-Object -Unique)) {
-        if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
-        Invoke-Icacls $d /grant "${svcAcct}:(OI)(CI)M" /C /Q
+        # Never the install folder or a folder above it ("." or ".." in the config): the service
+        # must not change the exes it runs.
+        $full = Get-FullDir $d
+        if ($InstallFull -ieq $full -or $InstallFull.StartsWith("$full\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Warning "$d is the install folder or a folder above it: no Modify grant for the service there."
+            continue
+        }
+        if (-not (Test-Path $d)) {
+            # A folder made here: a protected DACL of its own (Administrators and SYSTEM full
+            # control, the service account Modify, nothing inherited, nothing for Users).
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            Invoke-Icacls $d /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${svcAcct}:(OI)(CI)M" /Q
+        } else {
+            # A folder of yours (a save_image_path or log_path elsewhere): only the grant it needs.
+            Invoke-Icacls $d /grant "${svcAcct}:(OI)(CI)M" /C /Q
+        }
     }
     foreach ($f in @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")) {
         $p = Join-Path $InstallDir $f
@@ -250,17 +405,6 @@ if (-not $useSystem) {
 # The install dir lets Users read, so this folder gets a protected DACL of its own (after the
 # reset above, which would otherwise undo it): Administrators and SYSTEM full control, the service
 # account Modify (it writes its certificate there), no Users.
-$dataRoot = $InstallDir
-$cfgFile = Join-Path $InstallDir $ConfigName
-if (Test-Path $cfgFile) {
-    try {
-        $cfgJson = Get-Content -Raw $cfgFile | ConvertFrom-Json
-        $dl = $cfgJson.PSObject.Properties["download_dir"]
-        if ($dl -and $dl.Value) {
-            $dataRoot = if ([System.IO.Path]::IsPathRooted($dl.Value)) { $dl.Value } else { Join-Path $InstallDir $dl.Value }
-        }
-    } catch { Write-Warning "Could not read $cfgFile ($_); protecting $InstallDir\auth." }
-}
 $authDir = Join-Path $dataRoot "auth"
 if (-not (Test-Path $authDir)) { New-Item -ItemType Directory -Force -Path $authDir | Out-Null }
 $authGrants = @("${Admins}:(OI)(CI)F", "${System}:(OI)(CI)F")
@@ -268,16 +412,18 @@ if (-not $useSystem) { $authGrants += "${runAs}:(OI)(CI)M" }
 Invoke-Icacls $authDir /inheritance:r /grant:r @authGrants /Q
 Write-Host "Protected $authDir (Administrators, SYSTEM and the service account only)."
 
-# Both ports, the local subnet only (an existing rule of an older install gets that scope too).
+# Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
+# a cafe's network keeps the ports closed). An existing rule of an older install gets that scope
+# and those profiles too.
 foreach ($rule in @(
         @{ Name = "Blue Onyx Prism ($Port)"; Port = $Port },
         @{ Name = "Blue Onyx Prism HTTPS ($HttpsPort)"; Port = $HttpsPort })) {
-    Write-Host "Firewall rule for TCP $($rule.Port) (local subnet) ..."
+    Write-Host "Firewall rule for TCP $($rule.Port) (local subnet, Domain and Private profiles) ..."
     $existing = Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     if ($existing) {
-        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet
+        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private
     } else {
-        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
     }
 }
 

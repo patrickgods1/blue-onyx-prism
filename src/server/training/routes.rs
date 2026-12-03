@@ -6,8 +6,8 @@
 //! [`view`].
 
 use super::fields::{
-    DatasetEdit, allow_in, checked_datasets, checked_folder, data_fields, dataset_edit,
-    offered_datasets, rename_of, requests_from_form, unique_name,
+    DatasetEdit, allow_in, checked_datasets, checked_folder, checked_training_dir, data_fields,
+    dataset_edit, offered_datasets, rename_of, requests_from_form, unique_name,
 };
 use super::view::{SCENE_CHOICES, flash, group_comparison, view};
 use super::{poll, records, runs, service, shown, started_queue, sync_store, tasks};
@@ -1068,7 +1068,7 @@ pub(in crate::server) async fn datasets(
 
 /// `POST /training/dir` (`training_dir`; empty = the default `<data root>/training`): the
 /// training folder (`training.dir`), saved with [`save_config`]. The folder must exist and pass
-/// [`checked_folder`]. Refused (409) while a run or task is queued or running; otherwise the
+/// [`checked_training_dir`] (the folder rules, and no write for other accounts). Refused (409) while a run or task is queued or running; otherwise the
 /// save and the queue's move to the new folder ([`sync_store`]) run with every enqueue held off
 /// ([`while_queue_idle`]), so no job is queued into the old folder in between: runs, imports
 /// and exports in the old folder stay there.
@@ -1094,11 +1094,11 @@ pub(in crate::server) async fn set_dir(
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
         let root = config.data_root();
-        let new = match checked_folder(
-            "training folder",
+        let new = match checked_training_dir(
             field(&f, "training_dir"),
             &root,
             &allow_in(&config),
+            &crate::private_dir::open_to_others,
         ) {
             // The default folder is kept as the default (it follows the data root).
             Ok(new) => {

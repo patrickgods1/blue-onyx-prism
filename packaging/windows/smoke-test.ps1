@@ -143,11 +143,20 @@ function Assert-Hardening([string]$Log) {
         $Administrators = "(OI)(CI)(F)"
         $LocalSystem    = "(OI)(CI)(F)"
         $LocalService   = "(OI)(CI)(M)"
-        $BuiltinUsers   = "(OI)(CI)(RX)"
+        $BuiltinUsers   = "(OI)(NP)(RX)"
     } @($Log)
-    # What the service created inherits that, on an upgrade too.
+    # What the service created inherits that, on an upgrade too: Users read the config (the tray
+    # needs its port), never write it, and get nothing in the folders (frames, labels, logs).
     Assert-NoUserWrite $Config @($Log)
-    Write-Host "Data folder DACL is protected; Users can only read."
+    # The owner from the SDDL text, as the MSI reads it (MoveAsideUntrusted).
+    $sddl = (Get-Acl -LiteralPath $DataDir).Sddl
+    if ($sddl -notlike "O:BA?:*" -and $sddl -notlike "O:SY?:*") { Fail "$DataDir is not owned by Administrators or SYSTEM ($($sddl.Substring(0, [Math]::Min(40, $sddl.Length))))" @($Log) }
+    foreach ($sub in @(Get-ChildItem -LiteralPath $DataDir -Directory -Force)) {
+        $subSids = @((Get-Acl -LiteralPath $sub.FullName).Access | ForEach-Object {
+            $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value })
+        if ($subSids -contains "S-1-5-32-545") { Fail "$($sub.FullName) has an entry for Users (S-1-5-32-545)" @($Log) }
+    }
+    Write-Host "Data folder DACL is protected; Users read only its own files, nothing below."
 
     $svcKey = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Service"
     if (-not $svcKey.PSObject.Properties["RequiredPrivileges"]) { Fail "the service has no RequiredPrivileges value" @($Log) }
@@ -194,14 +203,56 @@ function Assert-Hardening([string]$Log) {
     Write-Host "Auth folder DACL is protected; Users have no access."
 }
 
-# What an older version left: the data folder inherits from ProgramData, Users can write, and a
-# saved token sits in a folder with no ACL of its own.
+# Give $Path (that folder only, never a walk) to the Users group, as a folder a local account
+# created before the install is owned (an elevated icacls can set a group it is not in).
+function Set-ForeignOwner([string]$Path) {
+    $r = Invoke-Bounded -What "icacls '$Path' (foreign owner)" -File "icacls.exe" -Arguments @($Path, "/setowner", "*S-1-5-32-545", "/C", "/Q") -Seconds 60 -Capture
+    if ($r.TimedOut) { Fail "icacls '$Path' /setowner did not finish within 60 s (killed)" }
+    if ($r.ExitCode -ne 0) { Fail "icacls '$Path' /setowner exited with $($r.ExitCode)`: $($r.Output + $r.Errors)" }
+}
+
+# What an older version left: the data folder inherits from ProgramData, Users can write, a saved
+# token sits in a folder with no ACL of its own, and a runtime folder a local account made (owned
+# by Users here, with a "DLL" in it): the install moves that one aside (MoveAsideUntrusted) and
+# keeps the rest of the data.
+$PlantedRuntime = Join-Path $DataDir "openvino"
 function Set-OlderVersionData {
     $r = Invoke-Bounded -What "icacls '$DataDir' (older ACL)" -File "icacls.exe" -Arguments @($DataDir, "/inheritance:e", "/grant", "*S-1-5-32-545:(OI)(CI)M", "/Q") -Seconds 60 -Capture
     if ($r.TimedOut) { Fail "icacls '$DataDir' did not finish within 60 s (killed)" }
     if ($r.ExitCode -ne 0) { Fail "icacls '$DataDir' exited with $($r.ExitCode)`: $($r.Output + $r.Errors)" }
     New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
     Set-Content -Path (Join-Path $TokenDir "token") -Value "not-a-real-token"
+    if (Test-Path -LiteralPath $PlantedRuntime) { Remove-Item -LiteralPath $PlantedRuntime -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $PlantedRuntime | Out-Null
+    Set-Content -Path (Join-Path $PlantedRuntime "planted.dll") -Value "not a dll"
+    Set-ForeignOwner $PlantedRuntime
+}
+
+# The folders the install renamed to <name>.untrusted-<time> in $Parent.
+function Get-MovedAside([string]$Parent, [string]$Name) {
+    return @(Get-ChildItem -LiteralPath $Parent -Directory -Force | Where-Object { $_.Name -like "$Name.untrusted-*" })
+}
+
+function Assert-RuntimeMovedAside([string]$Log) {
+    $moved = @(Get-MovedAside $DataDir "openvino")
+    if ($moved.Count -ne 1) { Fail "expected one openvino.untrusted-* in $DataDir, found $($moved.Count)" @($Log) }
+    if (-not (Test-Path (Join-Path $moved[0].FullName "planted.dll"))) { Fail "$($moved[0].FullName) lost its files" @($Log) }
+    if (Test-Path (Join-Path $PlantedRuntime "planted.dll")) { Fail "$PlantedRuntime still holds the planted file" @($Log) }
+    Remove-Item -LiteralPath $moved[0].FullName -Recurse -Force
+    Write-Host "A runtime folder owned by another account was moved aside; the data stayed."
+}
+
+# A data folder another account owns (here the Users group): the install moves it aside whole and
+# makes a fresh, protected one (MoveAsideUntrusted).
+function Assert-DataMovedAside([string]$Log) {
+    $parent = Split-Path -Parent $DataDir
+    $moved = @(Get-MovedAside $parent "BlueOnyxPrism")
+    if ($moved.Count -ne 1) { Fail "expected one BlueOnyxPrism.untrusted-* in $parent, found $($moved.Count)" @($Log) }
+    $seed = Join-Path $moved[0].FullName "dataset\smoke-test\frame.labels.json"
+    if (-not (Test-Path $seed)) { Fail "$($moved[0].FullName) lost the seeded file" @($Log) }
+    if (Test-Path $SeedFile) { Fail "$SeedFile is in the fresh data folder" @($Log) }
+    Remove-Item -LiteralPath $moved[0].FullName -Recurse -Force
+    Write-Host "A data folder owned by another account was moved aside whole; a fresh one was made."
 }
 
 function Assert-TokenFolderProtected([string]$Log) {
@@ -454,9 +505,16 @@ $Log3 = Join-Path (Get-Location) "msi-install-3.log"
 Install-AndCheck $Log3
 Assert-DataKept $Log3
 Assert-TokenFolderProtected $Log3
+Assert-RuntimeMovedAside $Log3
 Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
+# 3b. That data folder owned by another account: moved aside whole, a fresh one made and protected.
+Set-ForeignOwner $DataDir
+$Log3b = Join-Path (Get-Location) "msi-install-3b.log"
+Install-AndCheck $Log3b
+Assert-DataMovedAside $Log3b
+Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-3b.log") @("REMOVEDATA=1")
 # 4. REMOVEDATA=1 also removes the protected token folder.
 Install-AndCheck (Join-Path (Get-Location) "msi-install-4.log")
 Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
 
-Write-Host "SMOKE TEST PASSED (a plain uninstall and KEEPDATA=1 keep only the data folder; a reinstall keeps its data and corrects an older ACL; REMOVEDATA=1 leaves nothing behind)."
+Write-Host "SMOKE TEST PASSED (a plain uninstall and KEEPDATA=1 keep only the data folder; a reinstall keeps its data, corrects an older ACL and moves folders other accounts own aside; REMOVEDATA=1 leaves nothing behind)."

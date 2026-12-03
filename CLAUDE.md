@@ -92,8 +92,9 @@ default true; `allow_large_downloads`, default false, gates > 500 MB; `download_
   CoreML cache is otherwise keyed by path).
 - A manifest of another exporter version = "needs export" (not loaded), except one listed in
   `catalog::EARLIER_EXPORTERS`. `catalog::F32_MODELS` overflow f16: OpenVINO compiles them in f32 on CPU and GPU.
-- By hand: `uv venv --python 3.11 .venv && uv pip install -r scripts/requirements-export.txt` (the service's `==` pins
-  plus `openvino`), then `.venv/bin/python scripts/export_model.py --name yolo26s` (Windows: `.venv/Scripts/python.exe`).
+- By hand: `uv venv --python 3.11 .venv && uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend
+  cpu -r scripts/model-export/locks/torch-cpu-index.txt` (macOS: `locks/macos-arm64.txt`, no `--torch-backend`) plus
+  `openvino==<OPENVINO_VERSION>`, then `.venv/bin/python scripts/export_model.py --name yolo26s` (Windows: `.venv/Scripts/python.exe`).
 
 **Device spec** (`device` in config / model entry, `--device`): `auto` (default), `openvino:gpu[.N]`, `openvino:cpu`,
 `openvino:npu`, `ort:cuda[:N]`, `ort:tensorrt[:N]`, `ort:directml[:N]`, `ort:coreml`, `ort:cpu`; legacy `GPU`/`GPU.N`/`CPU`
@@ -277,7 +278,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     IPcam-general.
   - Removing models: Resources Remove also drops the model's disabled config entries (an enabled one blocks it); the
     Models card's Remove (`POST /config/models/remove`) drops a disabled entry, then deletes its files only inside
-    `models_dir`, never a catalog model or one other entries use.
+    `models_dir`, never a catalog model or one other entries use: only `.onnx`, `.xml` + `.bin` and `.yaml` / `.yml`
+    classes, never inside `config::PROTECTED_DATA_DIRS`. Web folder edits pass `config::check_folder_edit`.
 
 - **Resources** (`src/resources/`): `catalog` (pins), `resolve` (pure needs from config + hardware + installed),
   `manager` (one download thread, Range resume, SHA-256, staging + atomic rename, `.installed.json`, `.downloads.lock`,
@@ -460,7 +462,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   `storage::busy`, is unlocked, `Busy::finish_removing` leaves it unlocked on a failed removal; crash leftovers matched
   by exact name only: atomic-write temps after 1 h, review-export `.building-*`, export staging, download leftovers
   under a try of the download / export lock, `manager::leftovers`, `export::leftovers`). Never labels, datasets, exports, models, runs, a failed run's `work` (the retry
-  checkpoint) or logs. GPU memory: jobs warn, never refuse, on short free memory (except a labeler that cannot fit the
+  checkpoint) or logs. Saved-image retention touches only `retention::saved_images` (`<stem>_od.jpg` + its
+  `<stem>.jpg`); the save thread keeps a running byte count and a `MIN_FREE_MB` floor. A training folder others can
+  write is refused (`private_dir::open_to_others`). GPU memory: jobs warn, never refuse, on short free memory (except a labeler that cannot fit the
   card at all, `autolabel::memory::too_big`); loaded models register as holders (`vram::hold`). Freed host memory goes back through
   `backend::memory::trim_soon` (one coalescing `bop-trim` thread; called after loads, retires, reaps, jobs, benchmarks,
   exports, sign-in bursts), never per request; the prep pool drops a tensor size with its last model (`LengthHold`) or
@@ -521,6 +525,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (re-own the data root, `bop_own_data_root`); native installers in `packaging/` (WiX MSI, cargo-deb /
   cargo-generate-rpm metadata in Cargo.toml, pkgbuild pkg; built and smoke-tested by `packaging/build-installers.sh` /
   `smoke-test-installers.sh` in `release.yml` and `packaging.yml`; unsigned).
+  - The MSI moves a data folder (and its `openvino` / `onnxruntime` / `tools`) owned by anyone but Administrators /
+    SYSTEM (LocalService for those three), or a link, aside as `<name>.untrusted-<time>` (`MoveAsideUntrusted`, owner
+    read from the SDDL text, CLM-safe); `install_service.ps1` mirrors it. Users get `(OI)(NP)RX` on the root only.
   - The MSI sets a protected DACL with `icacls` (not `util:PermissionEx`, which merges), keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with

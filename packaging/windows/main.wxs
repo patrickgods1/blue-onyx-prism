@@ -99,9 +99,13 @@
                   ExeCommand="--set-preshutdown-timeout"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- The data folder's DACL: protected (nothing inherited from ProgramData, whose ACL lets Users
-         create files in every folder below it), same result as install_service.ps1 for its install
-         folder. Administrators and SYSTEM full control, LocalService modify, Users read (the tray,
-         which runs as the logged-in user, reads the port from the config).
+         create files in every folder below it), same result as install_service.ps1 for its data
+         folders. Administrators and SYSTEM full control, LocalService modify, Users read and
+         execute on the folder itself and the files directly in it only ((OI)(NP): no subfolder
+         inherits it), so the tray, which runs as the logged-in user, can read the port from the
+         service config while frames, labels, logs, runtimes and tools stay closed to other
+         accounts. Not a grant on the config file itself: the service replaces that file on every
+         save (a new file renamed over it), which would drop a grant made here.
 
          icacls and not util:PermissionEx: that one merges into the ACL it finds, so the inherited
          Users write stays. SIDs, because account names are translated on a non-English Windows.
@@ -112,27 +116,52 @@
          EnsureDataFolder: the folder is a Permanent component, and a failing icacls stops the
          install, so its existence is not left to how CreateFolders treats a folder that an
          uninstall with REMOVEDATA=1 deleted. An existing folder makes mkdir fail, which is
-         ignored. -->
+         ignored.
+
+         MoveAsideUntrusted, between the two: a folder that already existed may have been created by
+         a local account without admin rights (ProgramData lets Users create folders), which then
+         owns it, and an owner can always change its DACL (implicit WRITE_DAC): it could undo the
+         protection below and plant DLLs in openvino\ or onnxruntime\ that the service loads as
+         LocalService. So its owner is read from the SDDL text (Get-Acl's Sddl starts O:BA or O:SY:
+         language-neutral, and no .NET type, which Constrained Language mode refuses), and a data
+         folder owned by anyone else, one whose owner cannot be read, or a junction or symlink in
+         its place is renamed as a whole to BlueOnyxPrism.untrusted-yyyyMMddHHmmss beside it
+         (nothing deleted; renaming a link renames the link itself, never what it points to) and
+         made again. Nothing walks the tree or takes it over (an owner could plant a junction
+         while a walk runs). The runtime folders openvino, onnxruntime and tools are checked the
+         same way on every install (LocalService, which downloads them, is also trusted there): one
+         from an install whose folders Users could write is moved aside the same way and
+         downloaded again later. A folder an installer made is left alone, so an upgrade never
+         walks a large dataset. Return="check": a folder that cannot be moved aside (a file open
+         in it) stops the install. The script stays readable here, so MSI's own braces are
+         escaped: [\{] and [\}] give braces (the packaging test checks every bracket). The moved
+         folder keeps whatever was planted in it: see README, "Uninstalling keeps your data". -->
     <CustomAction Id="EnsureDataFolder"
                   Directory="CommonAppDataFolder"
                   ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c mkdir &quot;[CommonAppDataFolder]BlueOnyxPrism&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="MoveAsideUntrusted"
+                  Directory="CommonAppDataFolder"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference = 'Stop'; $root = '[CommonAppDataFolder]BlueOnyxPrism'; $stamp = Get-Date -Format yyyyMMddHHmmss; function Test-Ours($p, $ls) [\{] try [\{] $i = Get-Item -LiteralPath $p -Force; if ($i.Attributes -like '*ReparsePoint*') [\{] return $false [\}]; $s = (Get-Acl -LiteralPath $p).Sddl [\}] catch [\{] return $false [\}]; return (($s -like 'O:BA?:*') -or ($s -like 'O:SY?:*') -or ($ls -and ($s -like 'O:LS?:*'))) [\}]; function Move-Aside($p) [\{] Rename-Item -LiteralPath $p -NewName ((Split-Path -Leaf $p) + '.untrusted-' + $stamp) [\}]; if ((Test-Path -LiteralPath $root) -and -not (Test-Ours $root $false)) [\{] Move-Aside $root; New-Item -ItemType Directory -Path $root | Out-Null [\}]; foreach ($d in 'openvino','onnxruntime','tools') [\{] $p = Join-Path $root $d; if ((Test-Path -LiteralPath $p) -and -not (Test-Ours $p $true)) [\{] Move-Aside $p [\}] [\}]; exit 0&quot;"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="ProtectDataFolder"
                   Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)M *S-1-5-32-545:(OI)(CI)RX /Q"
+                  ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)M *S-1-5-32-545:(OI)(NP)RX /Q"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- A token saved by an older version sits in tools\hf with only the data folder's ACL, which
-         Users can read. hf-login protects this folder on its next save (src/resources/hf_token.rs);
-         this does it for a token that is already there. LocalService reads, as hf-login grants it.
+         let Users read before this version. hf-login
+         protects this folder on its next save (src/resources/hf_token.rs); this does it for a token
+         that is already there. LocalService reads, as hf-login grants it.
          Return="ignore": the folder exists only after a login. -->
     <CustomAction Id="ProtectTokenFolder"
                   Directory="CommonAppDataFolder"
                   ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism\tools\hf&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)RX /Q"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- <data root>\auth (src/private_dir.rs): the HTTPS certificate's private key, and later the
-         accounts. The data folder's DACL lets Users read, so this folder gets its own protected
-         one: Administrators and SYSTEM full control, LocalService modify (the service writes its
-         certificate there), no Users. Created first (mkdir of an existing folder fails, which is
+         accounts. The data folder's DACL no longer passes Users' read to subfolders, but an
+         install from before did, so this folder gets its
+         own protected one: Administrators and SYSTEM full control, LocalService modify (the service
+         writes its certificate there), no Users. Created first (mkdir of an existing folder fails, which is
          ignored); then Return="check": a folder whose protection failed would hold the key
          readable by every local account. The service leaves an existing folder's DACL alone. -->
     <CustomAction Id="EnsureAuthFolder"
@@ -162,7 +191,8 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="EnsureDataFolder" After="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="ProtectDataFolder" After="EnsureDataFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="MoveAsideUntrusted" After="EnsureDataFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="ProtectDataFolder" After="MoveAsideUntrusted" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="ProtectTokenFolder" After="ProtectDataFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="EnsureAuthFolder" After="ProtectTokenFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="ProtectAuthFolder" After="EnsureAuthFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
