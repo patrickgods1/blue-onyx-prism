@@ -995,8 +995,17 @@ fn with_pending(
     }
 }
 
-/// The tail of an "update available" state: who waits for it and when it is used.
+/// The tail of an "update available" state: why the installed version cannot run here
+/// ([`resolve::Need::unusable`]), who waits for it and when it is used.
 fn update_note(r: &Resource, need: Option<&resolve::Need>, loaded: bool) -> String {
+    let cannot = need
+        .and_then(|n| n.unusable.as_deref())
+        .map_or(String::new(), |why| format!("; cannot run here: {why}"));
+    format!("{cannot}{}", update_tail(r, need, loaded))
+}
+
+/// [`update_note`] without the reason: who waits for the update and when it is used.
+fn update_tail(r: &Resource, need: Option<&resolve::Need>, loaded: bool) -> String {
     let when = if r.kind == ResourceKind::Model {
         "used the next time the model loads"
     } else {
@@ -1448,6 +1457,7 @@ mod tests {
             device: None,
             after_restart,
             update_from: Some("old".into()),
+            unusable: None,
             model_dir: None,
         };
         assert_eq!(
@@ -1468,6 +1478,13 @@ mod tests {
         assert_eq!(
             update_note(ov, Some(&need(ov, &["a"], false)), false),
             "; needed by a"
+        );
+        // The installed build cannot run the device: the card says why first.
+        let mut cannot = need(ov, &["a"], true);
+        cannot.unusable = Some("no kernels for 6.1".into());
+        assert_eq!(
+            update_note(ov, Some(&cannot), false),
+            "; cannot run here: no kernels for 6.1; needed by a, used after a restart"
         );
     }
 
