@@ -64,3 +64,7 @@ benchmark-gt.json
 # Deep-research output (local only)
 research_notes/
 reports/
+
+# Local helper for copying production frames (not part of the product)
+scripts/copy-new-frames.ps1
+copy-new-frames-*.log
