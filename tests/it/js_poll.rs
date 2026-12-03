@@ -200,6 +200,7 @@ const sandbox = {
 };
 const ctx = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);    // PrismPoll (no document yet)
+vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'dom.js'), 'utf8'), ctx);   // PrismFetch
 sandbox.document = document;
 const inflight = (u) => W.reqs.filter(r => r.url === u).length;
 const answerAll = async () => {

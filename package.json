@@ -1,0 +1,9 @@
+{
+  "name": "blue-onyx-prism-assets-lint",
+  "private": true,
+  "description": "ESLint for assets/*.js (no-undef, no-unused-vars, no-redeclare). Run: node node_modules/eslint/bin/eslint.js assets",
+  "devDependencies": {
+    "eslint": "10.16.0",
+    "globals": "17.15.0"
+  }
+}

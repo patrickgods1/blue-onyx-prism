@@ -52,9 +52,9 @@
     if (stick && follow.checked) toBottom();
   }
   function poll() {
-    return fetch("/logs.json?after=" + cursor, {cache: "no-store", headers: {"Accept": "application/json"}}).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+    return PrismFetch.send("/logs.json?after=" + cursor, {cache: "no-store"}).then(function (a) {
+      if (!a.ok) throw new Error("HTTP " + a.status);
+      return a.body;
     }).then(function (j) {
       if (j.last < cursor) { entries = []; cursor = 0; rerender(); return; } // process restarted
       if (j.entries.length) {
@@ -111,9 +111,9 @@
     e.preventDefault();
     var msg = document.getElementById("level-msg");
     var body = new URLSearchParams({level: document.getElementById("server-level").value});
-    fetch("/config/loglevel", {method: "POST", body: body, headers: {"Accept": "application/json"}})
-      .then(function (r) { return r.json().catch(function () { throw new Error("HTTP " + r.status); }); })
-      .then(function (j) { msg.textContent = j.message; msg.className = j.success ? "muted" : "error-text"; })
+    PrismFetch.send("/config/loglevel", {method: "POST", body: body})
+      .then(function (a) { if (!a.body) throw new Error("HTTP " + a.status); return a.body; })
+      .then(function (j) { PrismDom.say(msg, j.success ? "muted" : "error", j.message); })
       .catch(function (ex) { msg.textContent = "failed: " + ex; });
   });
   poller.start();

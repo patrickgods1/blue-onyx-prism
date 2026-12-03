@@ -19,7 +19,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var form = $("run-form"), start = $("start"), saveDef = $("save-def"), msg = $("run-msg");
   form.addEventListener("submit", function (e) { e.preventDefault(); });
-  function say(text, kind) { msg.className = "bn-msg" + (kind === "error" ? " bn-error" : kind === "ok" ? " notice" : ""); msg.textContent = text || ""; }
+  function say(text, kind) { PrismDom.say(msg, kind, text); }
   function boxes(name) { return Array.prototype.slice.call(form.querySelectorAll("input[name=" + name + "]")); }
   function ticked(name) { return boxes(name).filter(function (c) { return c.checked && !c.disabled; }); }
 

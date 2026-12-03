@@ -18,7 +18,7 @@
 // about that size on a phone. Pure helpers (fitSize, niceTicks, logTicks) are tested in node by
 // tests/it/js_charts.rs with a stub DOM.
 (function () {
-  var PB = window.PrismBench, has = PB.has, fmt = PB.fmt;
+  var PB = window.PrismBench, has = PB.has, fmt = window.BenchCore.fmt;
   var SVGNS = "http://www.w3.org/2000/svg", chartId = 0;
   // Dash patterns by series index (color is not the only difference).
   var DASHES = [null, "7 3", "2 3", "9 3 2 3", "4 4", "1 3", "12 4", "6 2 2 2"];
@@ -396,7 +396,7 @@
         var body = el("tbody"); t.rows.forEach(function (r) { var row = el("tr"); r.forEach(function (c, i) { row.appendChild(el("td", i ? "num" : null, c)); }); body.appendChild(row); }); tb.appendChild(body);
         var w = el("div", "scroll"); w.tabIndex = 0; w.setAttribute("role", "region"); w.setAttribute("aria-label", ((holder.querySelector("svg > title") || {}).textContent || o.title || "Chart") + ": data");
         w.appendChild(tb); d.appendChild(w);
-        if (window.PrismSort) PrismSort.attach(tb, {key: "chart:" + String(o.key).split(":")[0]});
+        PrismSort.attach(tb, {key: "chart:" + String(o.key).split(":")[0]});
       });
       box.appendChild(d);
     }

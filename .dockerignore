@@ -5,3 +5,4 @@ cache
 openvino
 .venv
 *_config*.json
+node_modules

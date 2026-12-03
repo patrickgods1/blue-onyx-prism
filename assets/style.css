@@ -29,7 +29,6 @@
   --chart-r: #b35c00;
   --chart-f1: #1d7a3e;
   --chart-grid: #e3e6ec;
-  --chart-f2: #8e3fb0;
   /* Benchmark chart series: one color per model (3:1 or more against --card). */
   --series-1: #1f5fbf;
   --series-2: #b35c00;
@@ -74,7 +73,6 @@
     --chart-r: #ffb067;
     --chart-f1: #7fd99a;
     --chart-grid: #2a313d;
-    --chart-f2: #d39cf0;
     --series-1: #7fb0ff;
     --series-2: #ffb067;
     --series-3: #7fd99a;

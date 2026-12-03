@@ -1921,6 +1921,7 @@ fn the_too_small_cards_sentences_flag_a_class_the_floor_empties() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.refine), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.refine);
 const F = globalThis.RefineFloor;
 process.stdout.write(JSON.stringify({
@@ -2017,6 +2018,7 @@ fn a_quick_checks_report_names_its_model_and_the_frames_it_never_saw() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.refine), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.refine);
 const F = globalThis.RefineFloor;
 const quick = {
@@ -2125,6 +2127,7 @@ fn the_findings_line_says_how_many_loose_labels_got_a_proposed_box() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.refine), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.refine);
 const F = globalThis.RefineFloor;
 process.stdout.write(JSON.stringify({
@@ -2165,6 +2168,7 @@ fn the_findings_card_says_the_check_misses_errors() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.refine), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.refine);
 const F = globalThis.RefineFloor;
 process.stdout.write(JSON.stringify({
@@ -2194,6 +2198,7 @@ fn the_thin_data_table_says_what_to_do_about_a_row() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.refine), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.refine);
 const F = globalThis.RefineFloor;
 const ok = { reviewed: 50, persons: 60, empty: 5, empty_confirmed: 3, unreviewed_person_frames: 4, person: null };
@@ -2318,6 +2323,7 @@ fn the_export_card_warns_about_open_suggestions_and_is_silent_without() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.dataset), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.dataset);
 const L = globalThis.DatasetOpen.line;
 const text = (o) => { const p = L(o); return p && (p.before + p.link + p.after); };
@@ -2364,6 +2370,7 @@ fn the_export_report_names_the_days_held_out_for_good() {
 const fs = require('fs');
 require(process.argv[2]);
 const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.dataset), 'dom.js'));   // PrismFmt, as the page loads it first
 require(req.dataset);
 const L = globalThis.DatasetHeldout.lines;
 const day = (camera, date, reason) => ({ camera, date, reason, added: '2026-11-18T00:00:00.000Z' });

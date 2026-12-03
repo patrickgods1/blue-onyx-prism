@@ -120,8 +120,10 @@ function page(o) {
   ctx.setInterval = () => 0;
   W.load = name => vm.runInContext(fs.readFileSync(path.join(ASSETS, name), 'utf8'), ctx, {filename: name});
   W.load('live.js');   // before `document`: PrismPoll only
+  W.load('dom.js');    // PrismDom, PrismFetch, PrismFmt (base.html loads it next)
   const p = o.path || '/train/train';
   Object.assign(ctx, {
+    PrismSort: {attach() {}, apply() {}},   // sort.js, the page's table sorter
     window: ctx, document: doc, history: {replaceState() {}},
     location: {hash: '', search: o.search || '', pathname: p, origin: 'https://h',
       assign: u => W.assigned.push(u), replace: u => W.assigned.push(u), reload() {}},

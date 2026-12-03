@@ -16,8 +16,8 @@
     kind: q.get("kind") || "miss", camera: q.get("camera") || "all", scene: q.get("scene") || "all", other: q.get("other") || "",
     compare: null, offset: 0, frames: [], total: 0, dis: null};
   // One frames request (or "disagrees with" walk) and one Compare request at a time: the latest
-  // choice wins (BenchCore.latest).
-  var frameLoads = BC.latest(), compareLoads = BC.latest();
+  // choice wins (PrismPoll.latest).
+  var frameLoads = PrismPoll.latest(), compareLoads = PrismPoll.latest();
   if (["miss", "fa", "all", "dis"].indexOf(st.kind) < 0) st.kind = "miss";
   if (st.kind === "fp") st.kind = "fa";
   $("i-kind").value = st.kind; $("i-scene").value = ["all", "day", "night", "ir"].indexOf(st.scene) >= 0 ? st.scene : "all";

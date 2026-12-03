@@ -28,13 +28,10 @@
     return g;
   }
 
-  // "135.8 MB", "1.2 GB", "" when unknown.
+  // "136 MB", "1.2 GB" (PrismFmt.bytes, dom.js), "" when unknown.
   function sizeText(bytes) {
     var n = Number(bytes);
-    if (!isFinite(n) || n <= 0) return '';
-    if (n >= 1e9) return (n / 1e9).toFixed(1) + ' GB';
-    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + ' MB';
-    return Math.max(1, Math.round(n / 1e3)) + ' KB';
+    return isFinite(n) && n > 0 ? PrismFmt.bytes(n) : '';
   }
 
   function isCatalogOnly(m) { return !!m && !m.installed && groupOf(m) === 'catalog'; }
@@ -201,10 +198,7 @@
       return null;
     }
 
-    function say(text, isError) {
-      msg.textContent = text || '';
-      msg.className = 'mp-msg form-msg' + (isError ? ' error-text' : '');
-    }
+    function say(text, isError) { PrismDom.say(msg, isError ? 'error' : '', text); }
 
     function renderDevices(keep) {
       var m = current();

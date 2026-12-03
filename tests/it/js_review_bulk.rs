@@ -35,15 +35,17 @@ for (const id of ['rv-al-status', 'rv-al-progress', 'rv-accept-auto', 'rv-accept
 const msg = node('p');
 const filtersForm = { elements: { bucket: { value: 'b1' }, scene: { value: '' }, camera: { value: 'gate' }, label: { value: 'cat,dog' }, source: { value: 'queue' } } };
 
-// Requests: GET through fetch (or PrismPoll.fetch inside a poll), POST through postJson.
+// Requests: GET through fetch (TrainArea.jobs over PrismFetch.send), POST through postJson. The jobs route always sends its job list (`jobs`).
 const gets = [], posts = [];
 let getAnswers = [], postAnswers = [];
 const answer = (q) => { const a = q.shift(); return a instanceof Error ? Promise.reject(a) : Promise.resolve(a); };
-globalThis.fetch = (url, init) => { gets.push({ url, init, poll: false }); return answer(getAnswers).then((j) => ({ ok: true, status: 200, json: () => Promise.resolve(j) })); };
+const jobsAnswer = (j) => ({ ok: true, status: 200, json: () => Promise.resolve(Object.assign({ jobs: { active: [], queued: [] } }, j)) });
+// `poll`: made while a poll runs, as live.js's fetch wrapper marks it (it is called synchronously).
+globalThis.fetch = (url, init) => { gets.push({ url, init, poll: inPoll }); return answer(getAnswers).then(jobsAnswer); };
 let inPoll = false, polls = [], background = 0;
 globalThis.PrismPoll = {
   inPoll: () => inPoll,
-  fetch: (url, init) => { gets.push({ url, init, poll: true }); return answer(getAnswers).then((j) => ({ ok: true, status: 200, json: () => Promise.resolve(j) })); },
+  fetch: (url, init) => { gets.push({ url, init, poll: true }); return answer(getAnswers).then(jobsAnswer); },
   create: (o) => { const p = { o, started: 0, stopped: 0, start() { this.started++; }, stop() { this.stopped++; } }; polls.push(p); return p; },
   background: (fn) => { background++; inPoll = true; try { return fn(); } finally { inPoll = false; } }
 };
@@ -60,6 +62,11 @@ const ctx = {
   showOverlaps: () => { shown++; }, filterReload: () => { filtered++; }, forgetHistories: () => { forgot++; }
 };
 
+// dom.js (PrismFetch) and train-area.js (TrainArea; its page part needs a document), as the page
+// loads them before review-bulk.js.
+const dir = require('path').dirname(process.argv[2]);
+require(require('path').join(dir, 'dom.js'));
+require(require('path').join(dir, 'train-area.js'));
 require(process.argv[2]);
 const B = globalThis.ReviewBulk;
 

@@ -68,3 +68,6 @@ reports/
 # Local helper for copying production frames (not part of the product)
 scripts/copy-new-frames.ps1
 copy-new-frames-*.log
+
+# ESLint for assets/ (package.json, package-lock.json): `npm ci --ignore-scripts`
+node_modules/
