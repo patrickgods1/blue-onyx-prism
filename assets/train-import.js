@@ -24,8 +24,7 @@
   var preview = document.getElementById("import-preview");
   if (importForm && preview) {
     var pathField = importForm.elements.path;
-    var timer = null;
-    var loads = window.PrismPoll.latest();
+    var loads = TA.latest(400);
     var show = function (text, warn) {
       preview.textContent = text;
       preview.hidden = !text;
@@ -41,7 +40,7 @@
       var cam = importForm.elements.camera;
       if (cam && cam.value.trim()) q += "&camera=" + encodeURIComponent(cam.value.trim());
       show("Checking…", false);
-      fetch("/v1/training/import/preview?" + q, Object.assign({ headers: { Accept: "application/json" } }, t.init))
+      PrismFetch.send("/v1/training/import/preview?" + q, t.init)
         .then(TA.asJson)
         .then(function (j) {
           if (!t.current()) return;
@@ -53,10 +52,7 @@
           if (t.current()) show("The path could not be checked (" + e.message + "). Import still works.", true);
         });
     };
-    var later = function () {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, 400);
-    };
+    var later = function () { loads.later(run); };
     ["path", "max_candidates", "camera"].forEach(function (n) {
       var el = importForm.elements[n];
       if (el) { el.addEventListener("input", later); el.addEventListener("change", later); }
@@ -97,7 +93,7 @@
     var msg = document.getElementById("import-autolabel-msg");
     var KEY = "bop.training.importAfter";
     var NAMES = ["autolabel", "after_reject", "after_accept", "after_review_folder"];
-    var say = function (t) { if (msg) { msg.textContent = t || ""; msg.className = "form-msg" + (t ? " error-text" : ""); } };
+    var say = function (t) { if (msg) PrismDom.say(msg, t ? "error" : "", t); };
     var show = function (el, on) {
       if (!el) return;
       el.hidden = !on;

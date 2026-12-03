@@ -48,7 +48,7 @@
 
   // ---- messages ----------------------------------------------------------------------------------
   var msg = $("bn-shell-msg");
-  function say(text, kind) { msg.className = "bn-msg small" + (kind === "error" ? " bn-error" : kind === "ok" ? " notice" : ""); msg.textContent = text || ""; }
+  function say(text, kind) { PrismDom.say(msg, kind, text); }
 
   // ---- events ------------------------------------------------------------------------------------
   var pollListeners = [], viewListeners = [];

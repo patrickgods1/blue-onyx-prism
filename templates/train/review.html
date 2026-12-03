@@ -106,6 +106,7 @@
       <label>Class for new boxes <select id="rv-class">{% for c in classes %}<option value="{{ c }}">{{ loop.index }}. {{ c }}</option>{% endfor %}</select></label>
       <label class="check"><input type="checkbox" id="rv-ask-missing"> Ask about missed objects before saving</label>
       <div class="rv-panel-btns"><button type="button" id="rv-ov-layout" class="small secondary">Overview in a corner</button></div>
+      <button type="button" id="rv-camera-moved" class="small secondary" title="For this frame's camera: parked spots retire and earlier rejections stop hiding boxes. Asks first.">Camera moved: forget spots</button>
     <details>
       <summary>Keyboard and colours</summary>
       <table class="review-keys">

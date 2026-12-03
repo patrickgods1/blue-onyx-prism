@@ -21,15 +21,14 @@
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
   var st = {model: params.get("model") || "", device: params.get("device") || "", set: params.get("set") || "", compare: null, tune: null, t: null, useDev: {}, cfg: null, strips: null, err: null};
-  // One Compare and one tune request at a time, the latest choice wins (BenchCore.latest).
-  var compareLoads = BC.latest(), tuneLoads = BC.latest();
+  // One Compare and one tune request at a time, the latest choice wins (PrismPoll.latest).
+  var compareLoads = PrismPoll.latest(), tuneLoads = PrismPoll.latest();
   var bodyEl = $("tune-body"), emptyEl = $("tune-empty");
   function say(box, text, kind, extra) {
     var p = el("div", {class: kind === "error" ? "bn-error" : "notice"}, [el("span", {text: text})].concat(extra || []));
     box.replaceChildren(p);
   }
-  function cap(t) { t = String(t || ""); return t.charAt(0).toUpperCase() + t.slice(1); }
-  function cpu(d) { return /(^|:)cpu$/.test(String(d)); }
+  var cap = PrismFmt.cap;
 
   // ---- the objective --------------------------------------------------------------------------------
   // What the chart's goal line shows: the tuning objective's value at each grid row.
@@ -405,7 +404,7 @@
       ]);
     }));
     tbl.replaceChildren(el("thead", {}, [head]), body);
-    if (window.PrismSort) PrismSort.apply(tbl);
+    PrismSort.apply(tbl);
   }
   function saveAll(useDevices, includeLow) {
     var rows = (st.compare && st.compare.rows) || [], pairs = [], skipped = [], low = [];
@@ -462,7 +461,7 @@
       if (j.success && st.tune && !tuneLoads.busy() && j.tune.model === st.tune.model && j.tune.device === st.tune.device && j.tune.set === st.tune.set) { st.tune = j.tune; drawChart(); setT(st.t, false); renderSave(); }
     });
   }
-  if (window.PrismLive) window.PrismLive.onConfig(function (p) {
+  PrismLive.onConfig(function (p) {
     var first = !st.cfg; st.cfg = p;
     if (!first) return;
     if (st.tune) renderSave();

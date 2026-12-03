@@ -22,8 +22,8 @@ document.addEventListener("click", function (e) {
 // moving the page, and /v1/resources is polled while something downloads or exports: progress
 // updates in place, a row that changes state re-renders the section (no page reload).
 (function () {
-  var L = window.PrismLive, box = document.getElementById("resources"), sources = document.getElementById("model-sources");
-  if (!L || !window.fetch || !box) return;
+  var L = PrismLive, box = document.getElementById("resources"), sources = document.getElementById("model-sources");
+  if (!window.fetch || !box) return;
   var boxes = [box, sources].filter(Boolean);
   var key = function (r) { return r.busy ? "busy" : r.state; };
   var swapping = null;
@@ -55,8 +55,8 @@ document.addEventListener("click", function (e) {
     return swapping;
   }
   function tick() {
-    return fetch("/v1/resources", {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (j) {
-      var changed = false;
+    return PrismFetch.send("/v1/resources", {cache: "no-store"}).then(function (a) {
+      var j = a.body, changed = false;
       j.resources.forEach(function (r) {
         var row = rowOf(r.id);
         if (!row) return;
@@ -90,8 +90,8 @@ document.addEventListener("click", function (e) {
 // ---- Live config: refresh fields from GET /v1/config, keep and mark unsaved edits; a save
 // writes the form as shown (last write wins).
 (function () {
-  var L = window.PrismLive;
-  if (!L || !window.fetch) return;
+  var L = PrismLive;
+  if (!window.fetch) return;
   var U = L.ui, $ = function (id) { return document.getElementById(id); };
   var serverForm = $("server"), card = $("models"), jsonForm = $("models-json-form");
   var pageRev = +$("cfg-title").dataset.revision, epoch = null, own = {}, resetAfter = null;
@@ -323,7 +323,7 @@ document.addEventListener("click", function (e) {
     card.querySelector(".restart-now").hidden = !j.restartNeeded;
     // Values a sort may use (Load, Default, Running, ...) changed: the user's sort again.
     var mt = card.querySelector("table.model-card");
-    if (mt && window.PrismSort) PrismSort.apply(mt);
+    if (mt) PrismSort.apply(mt);
   }
 
   // Re-render the Models card from a fresh /config, carrying the user's unsaved edits over.
@@ -465,7 +465,7 @@ document.addEventListener("click", function (e) {
     return out;
   }
   function keepDraft() {
-    if (!window.PrismDraft || !draftDecided) return;
+    if (!draftDecided) return;
     var forms = {}, any = false;
     draftForms().forEach(function (f) {
       var vals = {}, n = 0;
@@ -504,7 +504,7 @@ document.addEventListener("click", function (e) {
         c.dispatchEvent(new Event("input", {bubbles: true}));
         c.dispatchEvent(new Event("change", {bubbles: true}));
       });
-      if (Object.keys(vals).length) say(form, "ok-text", "Restored your unsaved edits from before the page was closed. Save to keep them.");
+      if (Object.keys(vals).length) say(form, "ok", "Restored your unsaved edits from before the page was closed. Save to keep them.");
     });
     return missing;
   }
@@ -512,7 +512,6 @@ document.addEventListener("click", function (e) {
   L.onConfig(function (j) {
     if (draftDecided) return;
     draftDecided = true;
-    if (!window.PrismDraft) return;
     var d = PrismDraft.load(DRAFT), v = PrismDraft.verdict(d, DRAFT, j.epoch + ":" + j.revision);
     if (v === "none") return;
     PrismDraft.drop(DRAFT);
@@ -520,14 +519,14 @@ document.addEventListener("click", function (e) {
     if (v !== "restore") {
       ids.forEach(function (id) {
         var f = document.getElementById(id);
-        if (f && draftForms().indexOf(f) >= 0) say(f, "error-text", "Your unsaved edits from before the page was closed were dropped: the configuration changed since.");
+        if (f && draftForms().indexOf(f) >= 0) say(f, "error", "Your unsaved edits from before the page was closed were dropped: the configuration changed since.");
       });
       return;
     }
     var missing = restoreDraft(d.forms);
     if (missing) {
       var f0 = document.getElementById(ids[0]);
-      if (f0 && draftForms().indexOf(f0) >= 0) say(f0, "ok-text", "Restored your unsaved edits from before the page was closed, except " + missing + " field(s) no longer on the page. Save to keep them.");
+      if (f0 && draftForms().indexOf(f0) >= 0) say(f0, "ok", "Restored your unsaved edits from before the page was closed, except " + missing + " field(s) no longer on the page. Save to keep them.");
     }
     noteUnsaved();
   });
@@ -536,7 +535,7 @@ document.addEventListener("click", function (e) {
 
   // Save without leaving the page: JSON answers shown next to the button.
   function msgOf(form) { return form.querySelector(".form-msg"); }
-  function say(form, cls, text) { var m = msgOf(form); m.className = "form-msg " + cls; m.textContent = text; }
+  function say(form, tone, text) { PrismDom.say(msgOf(form), tone, text); }
   // `by`: the clicked button, disabled while the request runs. `opts.url`: post there instead
   // of the form's action; `opts.keep`: the form keeps its unsaved edits (the answer is still
   // shown in it).
@@ -546,19 +545,21 @@ document.addEventListener("click", function (e) {
     if (by) by.disabled = true;
     saving++;
     var done = function () { saving--; if (by) by.disabled = false; };
-    return fetch(opts.url || form.getAttribute("action").split("#")[0], {method: "POST", body: new URLSearchParams(data), headers: {"Accept": "application/json"}})
-      .then(function (r) { return r.json().then(function (j) { j._status = r.status; return j; }); })
-      .then(function (j) {
+    return PrismFetch.send(opts.url || form.getAttribute("action").split("#")[0], {method: "POST", body: new URLSearchParams(data)})
+      .then(function (a) {
+        var j = a.body;
         done();
-        if (!j.success) { say(form, "error-text", j.message); return; }
+        // Not JSON (a proxy's error page): the server's status, not "did not answer".
+        if (!j || typeof j !== "object") { say(form, "error", "Not saved: the server answered HTTP " + a.status + "; check the Logs page, then save again."); return; }
+        if (!j.success) { say(form, "error", j.message); return; }
         own[j.revision] = true;
         if (!opts.keep) { commit(form); noteUnsaved(); }
-        say(form, "ok-text", j.message);
-        if (j.restarting) { say(form, "ok-text", j.message + " Restarting…"); L.restarting(); L.afterRestart(); return; }
+        say(form, "ok", j.message);
+        if (j.restarting) { say(form, "ok", j.message + " Restarting…"); L.restarting(); L.afterRestart(); return; }
         if (!opts.keep) resetAfter = {form: form, rev: j.revision};
         L.poll(true);
       })
-      .catch(function (e) { done(); say(form, "error-text", "Not saved: the server did not answer (" + e + "); it may be restarting or stopped, so check that it runs and save again."); });
+      .catch(function (e) { done(); say(form, "error", "Not saved: the server did not answer (" + e + "); it may be restarting or stopped, so check that it runs and save again."); });
   }
   // Remove on a Models card row: its button belongs to the empty #model-remove form (so it is
   // not the card's default button); only `name` is sent, the answer shows in the card, the
@@ -694,7 +695,7 @@ document.addEventListener("click", function (e) {
   function summarizeAll() { card.querySelectorAll("td.model-classes").forEach(summarize); }
 
   function close() { if (dlg.open) dlg.close(); }
-  function say(t, bad) { msg.textContent = t || ""; msg.className = "form-msg" + (bad ? " error-text" : ""); }
+  function say(t, bad) { PrismDom.say(msg, bad ? "error" : "", t); }
 
   // opts: {title, entries, selected, quickSets, own (names to check against), onApply(valueNames), onQuick(q)}
   function open(opts) {
@@ -787,13 +788,7 @@ document.addEventListener("click", function (e) {
 (function () {
   var body = document.getElementById("storage-body"), msg = document.getElementById("storage-msg"), free = document.getElementById("storage-free");
   if (!body || !window.fetch) return;
-  function fmt(b) {
-    if (b >= 1e9) return (b / 1e9).toFixed(1) + " GB";
-    if (b >= 1e7) return Math.round(b / 1e6) + " MB";
-    if (b >= 1e6) return (b / 1e6).toFixed(1) + " MB";
-    if (b >= 1e3) return Math.round(b / 1e3) + " kB";
-    return b + " B";
-  }
+  var el = PrismDom.el, fmt = PrismFmt.bytes;
   function table(title, items, total) {
     var wrap = el("div");
     var h = el("h3", null, title + " ");
@@ -841,7 +836,7 @@ document.addEventListener("click", function (e) {
     t.appendChild(tb); scroll.appendChild(t); wrap.appendChild(scroll);
     // Sortable (sort.js); every re-render (a poll while measuring) builds it again with the sort
     // the user chose.
-    if (window.PrismSort) PrismSort.attach(t, {key: title === "Safe to clear" ? "storage-safe" : "storage-data"});
+    PrismSort.attach(t, {key: title === "Safe to clear" ? "storage-safe" : "storage-data"});
     return wrap;
   }
   function render(j) {
@@ -855,7 +850,8 @@ document.addEventListener("click", function (e) {
   // Asked again every 2 s while the server is still measuring (PrismPoll: one request at a time,
   // none while the tab is hidden).
   var poller = PrismPoll.create({period: 2000, more: function (computing) { return computing; }, run: function () {
-    return fetch("/v1/storage", {cache: "no-store"}).then(function (x) { return x.json(); }).then(function (j) {
+    return PrismFetch.send("/v1/storage", {cache: "no-store"}).then(function (a) {
+      var j = a.body;
       render(j);
       return !!j.computing;
     }).catch(function () { body.replaceChildren(el("p", "muted", "Could not measure the storage; reload the page.")); return false; });
@@ -869,9 +865,8 @@ document.addEventListener("click", function (e) {
     msg.textContent = remove ? "Removing\u2026" : "Clearing\u2026";
     var form = new URLSearchParams();
     if (remove) form.set("name", i.id.replace(/^export:/, "")); else form.set("id", i.id);
-    fetch(remove ? "/v1/storage/exports/remove" : "/v1/storage/clear", {method: "POST", body: form, headers: {Accept: "application/json"}})
-      .then(function (x) { return x.json(); })
-      .then(function (j) { msg.textContent = j.message || (j.success ? "done" : "failed"); load(); })
+    PrismFetch.send(remove ? "/v1/storage/exports/remove" : "/v1/storage/clear", {method: "POST", body: form})
+      .then(function (a) { var j = a.body; msg.textContent = j.message || (j.success ? "done" : "failed"); load(); })
       .catch(function () { msg.textContent = "The request failed; reload the page."; b.disabled = false; });
   }
   load();

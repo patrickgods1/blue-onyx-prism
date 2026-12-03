@@ -17,8 +17,8 @@
   var KINDS = { video: 1, folder: 1, model: 1, classes: 1 };
   // null until GET /v1/fs/pick answers; a click before that uses the in-page browser.
   var native = null;
-  fetch("/v1/fs/pick", { headers: { Accept: "application/json" } }).then(function (r) {
-    return r.ok ? r.json() : null;
+  PrismFetch.send("/v1/fs/pick").then(function (a) {
+    return a.ok ? a.body : null;
   }).then(function (j) { native = !!(j && j.available); if (native) reveal(); }).catch(function () { native = false; });
 
   var el = PrismDom.el;
@@ -71,9 +71,7 @@
   function go(path, retry) {
     var t = listings.begin();
     var url = "/v1/fs/browse?kind=" + encodeURIComponent(kind) + (path ? "&path=" + encodeURIComponent(path) : "");
-    fetch(url, Object.assign({ headers: { Accept: "application/json" } }, t.init)).then(function (r) {
-      return r.json().then(function (j) { return { status: r.status, body: j }; });
-    }).then(function (res) {
+    PrismFetch.send(url, t.init).then(function (res) {
       if (!t.current()) return;
       if (res.status === 200) { render(res.body); if (retry) msg.textContent = retry; return; }
       var m = (res.body && res.body.message) || "Cannot list that folder.";
@@ -135,15 +133,13 @@
       status.appendChild(cancel);
     }
     var done = function (text) { b.disabled = false; status.textContent = text || ""; };
-    fetch("/v1/fs/pick", {
+    PrismFetch.send("/v1/fs/pick", {
       signal: ctl ? ctl.signal : undefined,
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: k, start: t.value.trim() })
-    }).then(function (r) {
-      return r.json().then(function (j) { return { status: r.status, body: j || {} }; }, function () { return { status: r.status, body: {} }; });
     }).then(function (res) {
-      var j = res.body;
+      var j = res.body || {};
       if (res.status === 200 && typeof j.path === "string" && j.path) { done(""); fill(t, j.path); return; }
       if (res.status === 200 && j.cancelled) { done(""); return; }
       // 409 (no desktop, a browser on another computer, the dialog failed, busy) or anything else: the

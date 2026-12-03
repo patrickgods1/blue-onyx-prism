@@ -168,7 +168,7 @@
       }
     }
     // The user's sort of the detections (sort.js) applies to every new answer.
-    if (window.PrismSort) PrismSort.apply(document.getElementById("detections"));
+    PrismSort.apply(document.getElementById("detections"));
     document.getElementById("client-result").hidden = false;
     var img = new Image();
     img.onload = function () { draw(img, j.success ? (j.predictions || []) : []); };

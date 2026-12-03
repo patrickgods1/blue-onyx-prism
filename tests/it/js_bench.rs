@@ -16,22 +16,24 @@
 use crate::js_harness::{asset, have_node, run_node_json, run_node_ok};
 use serde_json::{Value, json};
 
-/// `expr` evaluated in a context that loaded live.js (no `document`: its pure part, `PrismPoll`)
-/// and bench-core.js (`BC` = BenchCore), as every page loads them, as JSON.
+/// `expr` evaluated in a context that loaded live.js (no `document`: its pure part, `PrismPoll`),
+/// dom.js (`PrismFmt`) and bench-core.js (`BC` = BenchCore), as every page loads them, as JSON.
 fn eval(expr: &str) -> Value {
     let driver = r#"
 const fs = require('fs'), vm = require('vm');
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(process.argv[4], 'utf8'), ctx);
 vm.runInContext('var BC = BenchCore;', ctx);
-const out = vm.runInContext('(' + fs.readFileSync(process.argv[4], 'utf8') + ')', ctx);
+const out = vm.runInContext('(' + fs.readFileSync(process.argv[5], 'utf8') + ')', ctx);
 process.stdout.write(JSON.stringify(out === undefined ? null : out));
 "#;
     run_node_json(
         driver,
         &[
             asset("live.js").as_os_str(),
+            asset("dom.js").as_os_str(),
             asset("bench-core.js").as_os_str(),
         ],
         &[("expr.js", expr.as_bytes())],
@@ -727,12 +729,15 @@ function page(o) {
   ctx.clearTimeout = id => { W.timers = W.timers.filter(t => t.id !== id); };
   W.load = name => vm.runInContext(fs.readFileSync(path.join(ASSETS, name), 'utf8'), ctx, {filename: name});
   W.load('live.js'); // before `document`: PrismPoll only
+  W.load('dom.js');  // PrismDom, PrismFetch, PrismFmt (base.html loads it next)
   const p = o.path || '/benchmark/compare';
   Object.assign(ctx, {
     window: ctx, document: doc, history: {replaceState() {}},
     location: {hash: '', search: o.search || '', pathname: p, href: 'https://h' + p + (o.search || ''), origin: 'https://h', replace() {}, assign() {}, reload() {}},
     localStorage: {getItem: () => null, setItem() {}}, matchMedia: () => ({matches: false}),
-    addEventListener() {}, scrollTo() {}, CSS: {escape: s => String(s)}, Blob: function () {}
+    addEventListener() {}, scrollTo() {}, CSS: {escape: s => String(s)}, Blob: function () {},
+    PrismSort: {attach() {}, apply() {}},  // sort.js, the page's table sorter
+    PrismLive: {onConfig() {}}             // live.js's page part (loaded here before `document`)
   });
   // fetch: each request is kept in W.reqs; `route` answers it (now or after `delay` ms of the fake
   // clock) or leaves it held: req.respond(json, status) answers it, req.headers(status) sends
@@ -1105,38 +1110,32 @@ fn history_delete_asks_about_one_run() {
 
 /// "Latest request wins": a newer begin() aborts the one before, whose answer (and any aborted
 /// one, or a list with one) never wins; the winner ends the ticket; no AbortController still goes
-/// by the order; stop() aborts the one in flight. `PrismPoll.latest` (live.js, the Train tabs and
-/// the Browse dialog) and its Benchmark name `BenchCore.latest` alike.
+/// by the order; stop() aborts the one in flight. `PrismPoll.latest` (live.js), the one the
+/// Benchmark pages, the Train tabs (through `TrainArea.latest`) and the Browse dialog use.
 #[test]
 fn the_latest_request_wins() {
     if !have_node() {
         return;
     }
-    for name in ["BC.latest", "PrismPoll.latest"] {
-        latest_cases(name);
-    }
-}
-
-/// [`the_latest_request_wins`] for the `latest` function named `name`.
-fn latest_cases(name: &str) {
+    let name = "PrismPoll.latest";
     let expr = r#"(function () {
           var made = [];
           var mk = function () { var c = {aborted: false, signal: {n: made.length}, abort: function () { c.aborted = true; }}; made.push(c); return c; };
-          var L = BC.latest(mk), a = L.begin(), b = L.begin(), out = {};
+          var L = PrismPoll.latest(mk), a = L.begin(), b = L.begin(), out = {};
           out.replaced = [made[0].aborted, made[1].aborted, a.current(), b.current(), b.init.signal === made[1].signal];
           out.wins = [a.wins({success: true}), L.busy(), b.wins({success: true}), L.busy(), b.wins({success: true})];
           var c = L.begin(); out.aborted = [c.wins({success: false, aborted: true}), L.busy()];
           var d = L.begin(); out.lists = [d.wins([{success: true}, {aborted: true}])];
           var e = L.begin(); out.lists.push(e.wins([{success: true}, {success: false}]));
           var z = L.begin(); L.stop(); out.stopped = [made[made.length - 1].aborted, z.wins({success: true}), L.busy()];
-          var N = BC.latest(function () { return null; }), x = N.begin(), y = N.begin();
+          var N = PrismPoll.latest(function () { return null; }), x = N.begin(), y = N.begin();
           out.plain = [JSON.stringify(x.init), x.wins({success: true}), y.wins({success: true})];
-          out.noController = JSON.stringify(BC.latest().begin().init);
+          out.noController = JSON.stringify(PrismPoll.latest().begin().init);
           var s = L.begin(), s2 = L.begin(); out.current = [s.current(), s2.current()];
           L.stop(); out.current.push(s2.current());
           return out;
         })()"#;
-    let v = eval(&expr.replace("BC.latest", name));
+    let v = eval(expr);
     assert_eq!(
         v["current"],
         json!([false, true, false]),

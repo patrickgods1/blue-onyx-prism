@@ -42,21 +42,14 @@
     }
 
     // Task records: task `id` (a list of one, none when the server has no such task), else every
-    // queued, running or paused one. From GET /v1/train/jobs (task=<id> / tasks=busy: the records
-    // without log or result). The server always sends the field (null for an unknown task); an
-    // answer without it is an error, never a reason to ask another route.
+    // queued, running or paused one. From GET /v1/train/jobs (TrainArea.jobs, through the poll when
+    // asked from one; task=<id> / tasks=busy: the records without log or result). The server always
+    // sends the field (null for an unknown task); an answer without it is an error, never a reason
+    // to ask another route.
     function taskRecords(id) {
-      // Asked from a poll: a poll throughout.
-      var get = PrismPoll.inPoll() ? PrismPoll.fetch : fetch;
-      var json = function (url) {
-        return get(url, { headers: { Accept: 'application/json' }, cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        });
-      };
       var key = id ? 'task' : 'tasks';
-      return json('/v1/train/jobs?' + (id ? 'task=' + encodeURIComponent(id) : 'tasks=busy')).then(function (j) {
-        if (!j || typeof j !== 'object' || !(key in j)) throw new Error('the jobs answer has no ' + key + ' field');
+      return TrainArea.jobs(id ? 'task=' + encodeURIComponent(id) : 'tasks=busy').then(function (j) {
+        if (j[key] === undefined) throw new Error('the jobs answer has no ' + key + ' field');
         return id ? (j.task ? [j.task] : []) : (j.tasks || []);
       });
     }

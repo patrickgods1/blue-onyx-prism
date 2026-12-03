@@ -94,140 +94,50 @@
   var saveBtn = $('rv-save');
   var grid = canvas.closest('.review-grid');
 
-  // Per-viewer preferences (browser storage may be off: then the defaults).
+  // Per-viewer preferences in localStorage `bop.review.<key>` (browser storage may be off: then
+  // the defaults, and nothing is kept). pref / setPref: a switch ('1' / '0'); prefText /
+  // setPrefText: the text as stored (null: none); prefJson / setPrefJson: a JSON value (null: none
+  // or unreadable).
+  function prefText(key) {
+    try { return window.localStorage.getItem('bop.review.' + key); } catch (e) { return null; }
+  }
+  function setPrefText(key, text) {
+    try { window.localStorage.setItem('bop.review.' + key, text); } catch (e) { /* not kept */ }
+  }
   function pref(key, dflt) {
-    try { var v = window.localStorage.getItem('bop.review.' + key); return v == null ? dflt : v === '1'; } catch (e) { return dflt; }
+    var v = prefText(key);
+    return v == null ? dflt : v === '1';
   }
-  function setPref(key, on) {
-    try { window.localStorage.setItem('bop.review.' + key, on ? '1' : '0'); } catch (e) { /* not kept */ }
+  function setPref(key, on) { setPrefText(key, on ? '1' : '0'); }
+  function prefJson(key) {
+    try { return JSON.parse(prefText(key) || 'null'); } catch (e) { return null; }
   }
+  function setPrefJson(key, value) { setPrefText(key, JSON.stringify(value)); }
 
-  // The decision bar (the selected box's question) sits above the box list; an older page
-  // without it gets one made here.
+  // The decision bar (the selected box's question) above the box list, and what only some boxes
+  // have (reasons, duplicate, spot, the class grid, stack tools) after the card, so the answers in
+  // it keep their place.
   var decide = $('rv-decide');
-  if (!decide) {
-    decide = document.createElement('div');
-    decide.id = 'rv-decide';
-    boxList.parentNode.insertBefore(decide, boxList);
-  }
-  decide.classList.add('rv-decide');
-  // What only some boxes have (reasons, duplicate, spot, the class grid, stack tools): after the
-  // card, so the answers in it keep their place.
   var decideMore = $('rv-decide-more');
-  if (!decideMore) {
-    decideMore = document.createElement('div');
-    decideMore.id = 'rv-decide-more';
-    decideMore.className = 'rv-decide-more';
-    decide.parentNode.insertBefore(decideMore, decide.nextSibling);
-  }
   // "Show N hidden", right under the card.
   var boxTools = $('rv-box-tools');
-  if (!boxTools) {
-    boxTools = document.createElement('div');
-    boxTools.id = 'rv-box-tools';
-    boxTools.className = 'rv-box-tools';
-    boxList.parentNode.insertBefore(boxTools, boxList);
-  }
+  // "Zoom to box" and the view-only image setting (`b`), next to Zoom / Fit.
   var zoomBoxBtn = $('rv-zoombox');
-  if (!zoomBoxBtn && fitBtn) {
-    zoomBoxBtn = document.createElement('button');
-    zoomBoxBtn.type = 'button';
-    zoomBoxBtn.id = 'rv-zoombox';
-    zoomBoxBtn.className = 'small secondary';
-    zoomBoxBtn.textContent = 'Zoom to box';
-    fitBtn.parentNode.insertBefore(zoomBoxBtn, fitBtn);
-  }
-  // "Show boxes of", "Class for new boxes" and the key table sit in the collapsed "Panel options"
-  // at the panel's foot (the box list takes the height); an older page gets it made here.
-  var side = boxList.closest('.review-side');
-  if (side && !$('rv-panel-opts')) {
-    var opts = document.createElement('details');
-    opts.id = 'rv-panel-opts';
-    opts.className = 'rv-panel-opts';
-    var sum = document.createElement('summary');
-    sum.textContent = 'Panel options';
-    opts.appendChild(sum);
-    [side.querySelector('.rv-show-of'), classSel && classSel.closest('label'), side.querySelector(':scope > details')]
-      .forEach(function (e) { if (e) opts.appendChild(e); });
-    side.appendChild(opts);
-  }
-  // The view-only image setting (`b`), next to Zoom / Fit.
   var imgBtn = $('rv-imgmode');
-  if (!imgBtn && fitBtn) {
-    imgBtn = el('button', 'small secondary', 'Image');
-    imgBtn.type = 'button';
-    imgBtn.id = 'rv-imgmode';
-    fitBtn.parentNode.insertBefore(imgBtn, zoomBoxBtn || fitBtn);
-  }
   // Back (`p`) and the keys overlay (`?`) in the Save row.
-  var actionsRow = $('rv-save') && $('rv-save').parentNode;
   var backBtn = $('rv-back');
-  if (!backBtn && actionsRow) {
-    backBtn = el('button', 'small secondary', 'Back');
-    backBtn.type = 'button';
-    backBtn.id = 'rv-back';
-    actionsRow.insertBefore(backBtn, $('rv-next') || null);
-  }
   var keysBtn = $('rv-keys-open');
-  if (!keysBtn && actionsRow) {
-    keysBtn = el('button', 'small secondary', 'Keys ?');
-    keysBtn.type = 'button';
-    keysBtn.id = 'rv-keys-open';
-    actionsRow.appendChild(keysBtn);
-  }
   // The session line (pace, acceptance, time; a break note) under the message line.
   var sessionLine = $('rv-session');
-  if (!sessionLine && msg && msg.parentNode) {
-    sessionLine = el('p', 'rv-session muted');
-    sessionLine.id = 'rv-session';
-    msg.parentNode.insertBefore(sessionLine, msg.nextSibling);
-  }
-  // "Ask about missed objects" in Panel options.
+  // "Ask about missed objects" and "Camera moved: forget spots" in Panel options (the collapsed
+  // part at the panel's foot, with "Show boxes of", "Class for new boxes" and the key table).
   var missingBox = $('rv-ask-missing');
-  var panelOpts = $('rv-panel-opts');
-  if (!missingBox && panelOpts) {
-    var ml = el('label', 'check');
-    missingBox = document.createElement('input');
-    missingBox.type = 'checkbox';
-    missingBox.id = 'rv-ask-missing';
-    ml.appendChild(missingBox);
-    ml.appendChild(document.createTextNode(' Ask about missed objects before saving'));
-    panelOpts.insertBefore(ml, panelOpts.querySelector('details'));
-  }
-  // "Camera moved: forget spots" in Panel options.
-  if (panelOpts && !$('rv-camera-moved')) {
-    var movedBtn = document.createElement('button');
-    movedBtn.type = 'button';
-    movedBtn.id = 'rv-camera-moved';
-    movedBtn.className = 'small secondary';
-    movedBtn.textContent = 'Camera moved: forget spots';
-    movedBtn.title = "For this frame's camera: parked spots retire and earlier rejections stop hiding boxes. Asks first.";
-    movedBtn.addEventListener('click', function () { cameraMoved(); });
-    panelOpts.insertBefore(movedBtn, panelOpts.querySelector('details'));
-  }
+  $('rv-camera-moved').addEventListener('click', function () { cameraMoved(); });
   // The keys overlay.
   var keysDialog = $('rv-keys-dialog');
-  if (!keysDialog) {
-    keysDialog = document.createElement('dialog');
-    keysDialog.id = 'rv-keys-dialog';
-    keysDialog.className = 'rv-keys-dialog';
-    document.body.appendChild(keysDialog);
-  }
   // The overview: the whole frame, its boxes and the part the frame shows (placeLayout puts it in
-  // the side panel or a corner of the frame; one column over the frame); an older page gets one
-  // made here.
+  // the side panel or a corner of the frame; one column over the frame).
   var overview = $('rv-overview');
-  if (!overview) {
-    overview = document.createElement('canvas');
-    overview.id = 'rv-overview';
-    overview.width = 1;
-    overview.height = 1;
-    overview.hidden = true;
-    overview.setAttribute('aria-label', 'Overview of the whole frame: the outlined part is the one shown below. Tap a box to select it, or tap elsewhere to move the view there.');
-    if (frameBox) frameBox.insertBefore(overview, frameBox.firstChild);
-    else canvas.parentNode.insertBefore(overview, canvas);
-  }
-  overview.classList.add('rv-overview');
   // Two columns: the side panel's top holds the overview's slot (the side layout, placeLayout).
   var sideTop = $('rv-side-top'), ovSlot = $('rv-ov-slot');
   var stage = canvas.closest('.review-stage');
@@ -236,34 +146,12 @@
   // panel: stuck to the foot of the screen it may not rise above its container's top, and the
   // panel starts low on a short screen.
   var decideBar = $('rv-decide-bar');
-  if (!decideBar && grid) {
-    decideBar = el('div', 'rv-decide-bar');
-    decideBar.id = 'rv-decide-bar';
-    decideBar.hidden = true;
-    grid.appendChild(decideBar);
-  }
   // The bar's head (pinned with it): the selected box, the frame's progress as a line along the
   // bar's top edge and a count; the answers under it.
-  var barHead = decideBar && decideBar.querySelector('.rv-bar-head');
-  var barBtns = decideBar && decideBar.querySelector('.rv-bar-btns');
-  if (decideBar && !barHead) {
-    barHead = el('div', 'rv-bar-head');
-    decideBar.appendChild(barHead);
-  }
-  if (decideBar && !barBtns) {
-    barBtns = el('div', 'rv-bar-btns');
-    decideBar.appendChild(barBtns);
-  }
+  var barHead = decideBar.querySelector('.rv-bar-head');
+  var barBtns = decideBar.querySelector('.rv-bar-btns');
   // One column: "Boxes (N) and options" folds the box list, the session line and Panel options.
   var listToggle = $('rv-list-toggle');
-  if (!listToggle && emptyBox) {
-    var emptyLabel = emptyBox.closest('label') || emptyBox;
-    listToggle = el('button', 'small secondary rv-list-toggle', 'Boxes and options');
-    listToggle.type = 'button';
-    listToggle.id = 'rv-list-toggle';
-    listToggle.setAttribute('aria-controls', 'rv-boxes');
-    emptyLabel.parentNode.insertBefore(listToggle, emptyLabel.nextSibling);
-  }
   var listOpen = pref('list', false);
 
   var cur = null;      // answer of GET /v1/review/labels (with `revision`)
@@ -286,7 +174,7 @@
   var showTags = true;                 // `l` toggles
   var spotlight = pref('spotlight', true);   // `v`: veil the frame and dim the other boxes
   var ovLayout = 'side';                     // the overview on two columns: 'side' panel or 'corner'
-  try { if (window.localStorage.getItem('bop.review.ov-layout') === 'corner') ovLayout = 'corner'; } catch (e) { /* the default */ }
+  if (prefText('ov-layout') === 'corner') ovLayout = 'corner';
   var hoverIdx = -1;                   // the box under the pointer (its tag shows in full)
   var hoverEdge = null;                // the selected box's edge under the mouse ('n', 'se', ...)
   var classGrid = false;               // the decision bar's "It's a..." class buttons open
@@ -299,7 +187,7 @@
   var prefetchImg = null;
   var seenLabels = [];                 // classes the queue saw (Class filter)
   var lastNudge = null;                // {i, t}: arrow nudges in a row share one undo step
-  var labelPicker = null, showPicker = null;
+  var labelPicker = null;
   var backStack = [], fwdStack = [];   // frames left by Back (`p`) / by moving on, for `p` and `n`
   var missingAsked = null;             // the frame "Anything missing?" was asked on
   var askMissing = pref('askMissing', true);
@@ -313,7 +201,7 @@
   // equalised); `brightness` and `contrast` (-100 .. 100; View's sliders, [ ] and { }) on top.
   // Kept per viewer, the same from frame to frame.
   var imgView = window.ReviewTouch.viewSettings(null);
-  try { imgView = window.ReviewTouch.viewSettings(JSON.parse(window.localStorage.getItem('bop.review.view') || 'null')); } catch (e) { /* the defaults */ }
+  try { imgView = window.ReviewTouch.viewSettings(prefJson('view')); } catch (e) { /* the defaults */ }
   // The adjusted frame (viewSource), only while the setting is not neutral: {img, w, h, canvas,
   // c (its context), orig (the frame's pixels, read once per frame), out (one ImageData, written
   // through the table at each change), hist, n, mode, b, k (the setting it shows; k the contrast),
@@ -323,9 +211,9 @@
   // buffer's pixels, that height in frame px (`th`, for tagTop) and the font.
   var tg = { dev: 12, pad: 4, h: 16, th: 16, font: '12px system-ui, sans-serif' };
   // View's Label size (CSS px, ReviewTouch.tagSize), kept per viewer.
-  var TAG_SIZE_KEY = 'bop.review.tag-size';
   var tagSize = window.ReviewTouch.tagSize((function () {
-    try { var v = window.localStorage.getItem(TAG_SIZE_KEY); return v == null ? NaN : parseFloat(v); } catch (e) { return NaN; }
+    var v = prefText('tag-size');
+    return v == null ? NaN : parseFloat(v);
   }()));
   var viewTable = new Uint8ClampedArray(256), viewHist = new Float64Array(256);
   var dups = { groups: [], of: {}, overlaps: [], near: {} };   // dupGroups, as of the last render
@@ -988,7 +876,7 @@
   }
 
   function saveImgView() {
-    try { window.localStorage.setItem('bop.review.view', JSON.stringify(imgView)); } catch (e) { /* not kept */ }
+    setPrefJson('view', imgView);
   }
 
   // View's Brightness and Contrast sliders, each with its value; they follow the keys.
@@ -1058,7 +946,7 @@
       queueDraw();
     });
     tagSizeIn.addEventListener('change', function () {
-      try { window.localStorage.setItem(TAG_SIZE_KEY, String(tagSize)); } catch (e) { /* not kept */ }
+      setPrefText('tag-size', String(tagSize));
       say('Labels ' + tagSize + ' px' + (tagSize === 12 ? ' (the default).' : ' (12 is the default).'));
     });
   }
@@ -1368,7 +1256,6 @@
   function floorOf(b) { return cur ? R.floorNote(b, cur.width, cur.height, sizeFloor) : null; }
 
   function tagText(b, i) {
-    var l = look(b);
     return markOf(b) + (b.difficult ? '?! ' : '') + (i + 1) + ' ' + b.label +
       (b.score != null ? ' ' + fmtScore(b.score) : '') +
       (b.source === 'auto' && b.triage === 'accept' && b.state !== 'rejected' ? ' ✓' : '') +
@@ -1713,8 +1600,8 @@
   var overOverview = false;   // the pointer is over the overview
   function placeOverview() {
     var st = overview.style;
-    // Its containing block: the frame box (style.css), else the stage of an older page.
-    var holder = frameBox || stage;
+    // Its containing block: the frame box (style.css).
+    var holder = frameBox;
     if (oneColumn.matches || !holder || (ovSlot && ovSlot.contains(overview))) {
       if (st.left || st.top) { st.left = ''; st.top = ''; st.right = ''; }
       return;
@@ -2593,9 +2480,9 @@
       if (tools.childNodes.length) card.appendChild(tools);
       if (whyLine) card.appendChild(whyLine);
     }
-    if (ri >= 0 && window.PrismLive && window.PrismLive.scrollCue) {
+    if (ri >= 0) {
       var rrow = decide.querySelector('.rv-q-reason');
-      if (rrow) window.PrismLive.scrollCue(rrow);
+      if (rrow) PrismLive.scrollCue(rrow);
     }
     // A suggestion's whole question under its answers when its one line cuts it.
     Array.prototype.forEach.call(decide.querySelectorAll('.rv-q-sug-full'), function (f) {
@@ -2751,7 +2638,7 @@
   // CSS px: the card's question line and two rows under it (the answers, then Accept likely / the
   // reason chips / a suggestion, or the main answers and that row); the dock.
   var CARD_PEEK = 136, DOCK_MIN = 86;
-  var stageAr = parseFloat((function () { try { return window.localStorage.getItem('bop.review.stage-ar'); } catch (e) { return null; } })()) || 0;
+  var stageAr = parseFloat(prefText('stage-ar')) || 0;
   var svhProbe = el('div', 'rv-svh-probe');
   svhProbe.setAttribute('aria-hidden', 'true');
   document.body.appendChild(svhProbe);
@@ -2760,7 +2647,7 @@
     var ar = FW / FH;
     if (cur && ar > 0 && (!stageAr || ar < stageAr)) {
       stageAr = ar;
-      try { window.localStorage.setItem('bop.review.stage-ar', String(Math.round(ar * 1000) / 1000)); } catch (e) { /* not kept */ }
+      setPrefText('stage-ar', String(Math.round(ar * 1000) / 1000));
     }
     if (!oneColumn.matches) {
       if (frameBox.style.getPropertyValue('--rv-stage-h')) frameBox.style.removeProperty('--rv-stage-h');
@@ -3848,17 +3735,6 @@
     image: 'b cycles auto / off / bright / bright + equalised',
     reset: 'Shift+0 (auto, brightness and contrast 0)'
   };
-  // Fit whole frame and the image setting (`b`): an older page gets them made here.
-  var viewItems = viewMenu && viewMenu.querySelector('.rv-view-items');
-  if (viewItems) {
-    [['fit', 'Fit whole frame', 'hide'], ['image', 'Image', 'reset']].forEach(function (v) {
-      if (viewItems.querySelector('button[data-view="' + v[0] + '"]')) return;
-      var vb = el('button', 'small secondary', v[1]);
-      vb.type = 'button';
-      vb.setAttribute('data-view', v[0]);
-      viewItems.insertBefore(vb, viewItems.querySelector('button[data-view="' + v[2] + '"]'));
-    });
-  }
   if (viewMenu) {
     viewMenu.addEventListener('click', function (ev) {
       var btn = ev.target.closest && ev.target.closest('button[data-view]');
@@ -3987,15 +3863,16 @@
   var sidePanel = sideHandle ? sideHandle.parentNode : null;
   var sideDrag = null;   // {id (pointer), x, w (at the start), max, want, raf}
   var sideW = (function () {
-    try {
-      var ls = window.localStorage, kept = ls.getItem('bop.review.side-w');
-      if (kept != null) return window.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
-      if (ls.getItem('bop.review.wide') === '1') {
-        ls.setItem('bop.review.side-w', String(SIDE_WAS_WIDE));
-        ls.removeItem('bop.review.wide');
-        return SIDE_WAS_WIDE;
+    var kept = prefText('side-w');
+    if (kept != null) return window.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
+    if (prefText('wide') === '1') {
+      setPrefText('side-w', String(SIDE_WAS_WIDE));
+      // The old switch goes only once the width is kept (a full storage keeps both as they were).
+      if (prefText('side-w') === String(SIDE_WAS_WIDE)) {
+        try { window.localStorage.removeItem('bop.review.wide'); } catch (e) { /* asked again next time */ }
       }
-    } catch (e) { /* the default */ }
+      return SIDE_WAS_WIDE;
+    }
     return SIDE_W;
   }());
   // The widest the panel gets (style.css's 60% of the grid).
@@ -4015,7 +3892,7 @@
   }
   function saveSideW() {
     sideAria();
-    try { window.localStorage.setItem('bop.review.side-w', String(sideW)); } catch (e) { /* not kept */ }
+    setPrefText('side-w', String(sideW));
   }
   // The width as shown (the stylesheet may hold it narrower than the one kept).
   function shownSideW() { return sidePanel ? Math.round(sidePanel.getBoundingClientRect().width) : sideW; }
@@ -4111,7 +3988,7 @@
   function toggleOvLayout() {
     if (oneColumn.matches) { say('On this narrow screen the overview stays over the frame.'); return; }
     ovLayout = ovLayout === 'side' ? 'corner' : 'side';
-    try { window.localStorage.setItem('bop.review.ov-layout', ovLayout); } catch (e) { /* not kept */ }
+    setPrefText('ov-layout', ovLayout);
     placeLayout();
     say(ovLayout === 'side' ? 'Overview in the side panel (o moves it to a corner of the frame).' : 'Overview in a corner of the frame (o moves it to the side panel).');
     draw();
@@ -5332,7 +5209,6 @@
     if (!CP) return;
     var entries = buildEntries();
     var labelHidden = $('rv-label');
-    var fb = $('rv-label-fallback');
     var holder = $('rv-label-picker');
     if (holder && labelHidden) {
       var reload = filterChanged;
@@ -5343,7 +5219,7 @@
     }
     var showHolder = $('rv-show-picker');
     if (showHolder) {
-      showPicker = CP.create(showHolder, {
+      CP.create(showHolder, {
         entries: entries, selected: [], mode: 'compact', emptyText: 'all classes',
         onChange: function (sel) { shownLabels = sel; refresh(); }
       });

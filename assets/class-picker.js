@@ -308,10 +308,7 @@
     body.appendChild(msg);
     container.appendChild(rootEl);
 
-    function say(text, isError) {
-      msg.textContent = text || '';
-      msg.className = 'cp-msg form-msg' + (isError ? ' error-text' : '');
-    }
+    function say(text, isError) { PrismDom.say(msg, isError ? 'error' : '', text); }
 
     function selected() { return order.slice(); }
 

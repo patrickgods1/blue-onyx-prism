@@ -1861,6 +1861,19 @@ console.log('ok');
         assert!(body.contains("\"success\":false"));
     }
 
+    /// review-bulk.js reads its followed task through `TrainArea.jobs`: the Review tab must load
+    /// train-area.js (the tabs strip's include) before it.
+    #[tokio::test]
+    async fn the_review_tab_loads_the_train_area_before_its_bulk_script() {
+        let state = test_state();
+        let (s, html) = get_text(&state, "/train/review").await;
+        assert_eq!(s, StatusCode::OK);
+        let area = html.find("/static/train-area.js?v=");
+        let bulk = html.find("/static/review-bulk.js?v=");
+        assert!(area.is_some() && bulk.is_some(), "both scripts load");
+        assert!(area < bulk, "train-area.js before review-bulk.js");
+    }
+
     #[tokio::test]
     async fn train_tabs_load_the_class_picker() {
         let state = test_state();

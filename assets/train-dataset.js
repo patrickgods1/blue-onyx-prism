@@ -5,7 +5,7 @@
 // the export report's lines on the camera days held out for good, `globalThis.DatasetHeldout`.
 (function () {
   'use strict';
-  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  var plural = PrismFmt.plural; // dom.js (loaded first on the page; the node tests load it first too)
   globalThis.DatasetOpen = {
     // `open` = {add, verify, relabel, tighten, frames}: the sentence in three parts (before the
     // link, the link's text, after it), or null when nothing is open.
@@ -321,8 +321,8 @@
   (function () {
     var line = $('export-open');
     if (!line || !window.DatasetOpen) return;
-    fetch('/v1/refine', { headers: { Accept: 'application/json' }, cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    PrismFetch.send('/v1/refine', { cache: 'no-store' })
+      .then(function (a) { return a.ok ? a.body : null; })
       .then(function (j) {
         if (!j || j.success === false || j.folder_missing) return;
         var parts = window.DatasetOpen.line(j.open);

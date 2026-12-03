@@ -12,9 +12,9 @@
 // tab scripts share. The Import, Auto-label, Train and Models tabs each have their own script
 // (train-import.js, train-autolabel.js, train-train.js, train-models.js), loaded at the end of the
 // page; they call:
-// - asJson(res): an answer's JSON body (an error answer keeps the server's own words); a body
-//   that is not JSON (a proxy's HTML 502) rejects with "HTTP <status>" instead of the parser's
-//   message. checked(form, name): the value of a checked radio. toggle(form, name, attr): shows
+// - asJson(a): the JSON body of a PrismFetch.send answer (an error answer keeps the server's own
+//   words); a body that is not JSON (a proxy's HTML 502) rejects with "HTTP <status>" instead of
+//   the parser's message. checked(form, name): the value of a checked radio. toggle(form, name, attr): shows
 //   the `[attr]` blocks whose list names the checked radio's value (hidden ones disabled).
 // - restoreForm(id): the Import, Auto-label and Train forms keep what was typed across the page
 //   the server answers with (sessionStorage, once); returns the restored picked classes or null.
@@ -23,10 +23,14 @@
 //   what it holds (Import and Auto-label tabs). keepAlOptions(form) / alOptions(): the settings
 //   of the last auto-label run (localStorage, else the form's defaults), for the run an import
 //   chains.
-// - jobs(query): GET /v1/train/jobs (with `query`, e.g. "tasks=busy"): resolves {active, queued,
-//   all (active then queued), task, tasks}; rejects on an answer that is not ok, not JSON or holds
-//   no job list, so a PrismPoll chain built on it backs off. The Jobs tab's list, the Dataset
-//   tab's export lines and the Refine tab's check follow it.
+// - jobs(query): GET /v1/train/jobs (with `query`, e.g. "tasks=busy"; asked inside a poll run,
+//   it carries the poll mark: the request goes out synchronously): resolves {active, queued, all (active then queued), task, tasks};
+//   rejects on an answer that is not ok, not JSON or holds no job list, so a PrismPoll chain built
+//   on it backs off. The Jobs tab's list, the Dataset tab's export lines, the Refine tab's check
+//   and the Review tab's followed task follow it.
+// - latest(delay): "latest request wins" (PrismPoll.latest: begin, stop, busy) plus `later(fn)`,
+//   which runs `fn` once `delay` ms after the last call (a field's typing settles first): the
+//   Import, Auto-label and Train tabs' previews.
 // - follow(): the Jobs card of the four tabs (the Models list shares parts): Remove with files
 //   asks first, each run's Log box keeps its open state, the run metrics (train-metrics.js) and
 //   settings lines, the early-stop notice's Continue, and live progress of the queued and running
@@ -36,8 +40,9 @@
 (function (root) {
   "use strict";
 
-  function asJson(res) {
-    return res.json().catch(function () { throw new Error("HTTP " + res.status); });
+  function asJson(a) {
+    if (!a.body) throw new Error("HTTP " + a.status);
+    return a.body;
   }
 
   // The value of the checked radio `name` of `form`.
@@ -167,10 +172,11 @@
   }
 
   function jobs(query) {
-    return fetch("/v1/train/jobs" + (query ? "?" + query : ""), { headers: { Accept: "application/json" }, cache: "no-store" })
-      .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
+    return PrismFetch.send("/v1/train/jobs" + (query ? "?" + query : ""), { cache: "no-store" })
+      .then(function (a) {
+        if (!a.ok) throw new Error("HTTP " + a.status);
+        if (a.body == null) throw new Error("not JSON");
+        return a.body;
       })
       .then(function (j) {
         if (!j || !j.jobs || !Array.isArray(j.jobs.active) || !Array.isArray(j.jobs.queued)) throw new Error("no job list in the answer");
@@ -223,21 +229,20 @@
       return known.concat(raw.filter(function (k) { return known.indexOf(k) < 0; }).sort());
     }
     function saveColumns(list) {
-      return fetch("/v1/training/metric-columns", {
+      return PrismFetch.send("/v1/training/metric-columns", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ columns: list })
       }).then(function (res) {
-        return res.json().catch(function () { return null; }).then(function (j) {
-          if (!res.ok || !j || j.success === false) {
-            return { ok: false, message: (j && j.message) || "The server answered HTTP " + res.status + " (the columns were not saved)." };
-          }
-          metricsState.columns = j.columns || list;
-          // renderMetrics takes the columns from the last poll's answer: keep it current.
-          if (metricsState.data) metricsState.data.metric_columns = metricsState.columns;
-          renderMetrics(metricsState.data, true);
-          return { ok: true };
-        });
+        var j = res.body;
+        if (!res.ok || !j || j.success === false) {
+          return { ok: false, message: (j && j.message) || "The server answered HTTP " + res.status + " (the columns were not saved)." };
+        }
+        metricsState.columns = j.columns || list;
+        // renderMetrics takes the columns from the last poll's answer: keep it current.
+        if (metricsState.data) metricsState.data.metric_columns = metricsState.columns;
+        renderMetrics(metricsState.data, true);
+        return { ok: true };
       });
     }
     function renderMetrics(data, force) {
@@ -354,10 +359,10 @@
       var have = P ? P.have(pollStore) : "";
       // Any `have` (an empty one too) also says the page holds the metrics catalog: not sent again.
       var holds = have || (metricsState.metrics && metricsState.metrics.length);
-      return fetch("/v1/training?poll=1" + (holds ? "&have=" + have : ""), { headers: { Accept: "application/json" }, cache: "no-store" })
+      return PrismFetch.send("/v1/training?poll=1" + (holds ? "&have=" + have : ""), { cache: "no-store" })
         .then(function (res) {
           if (!res.ok) throw new Error("HTTP " + res.status);
-          return res.json();
+          return res.body;
         })
         .then(function (data) {
           if (P) P.merge(pollStore, data.runs);
@@ -471,7 +476,7 @@
         var b = update(tasks, "task", data.tasks);
         renderMetrics(data, false);
         // States and progress changed in place: the user's sort (sort.js) again.
-        if (window.PrismSort) [runs, tasks].forEach(function (t) { if (t) window.PrismSort.apply(t); });
+        [runs, tasks].forEach(function (t) { if (t) PrismSort.apply(t); });
         if (!(a || b)) return true;
         // Not reload(): the page may be the answer to a POST, and reloading it would ask to
         // resubmit (and queue the job again). The poll navigates, not the user: no activity.
@@ -482,10 +487,22 @@
     PrismPoll.create({ run: tick, period: 3000, more: function (go) { return go !== false; } }).start();
   }
 
+  // "Latest request wins" with a debounce (see the head of this file).
+  function latest(delay) {
+    var loads = PrismPoll.latest(), timer = null;
+    return {
+      begin: loads.begin, stop: loads.stop, busy: loads.busy,
+      later: function (fn) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { timer = null; fn(); }, delay);
+      }
+    };
+  }
+
   root.TrainArea = {
     asJson: asJson, checked: checked, toggle: toggle, restoreForm: restoreForm, openInvalid: openInvalid,
     alEntries: alEntries, alSelection: alSelection, keepAlOptions: keepAlOptions, alOptions: alOptions,
-    jobs: jobs, follow: follow
+    jobs: jobs, latest: latest, follow: follow
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 
@@ -578,12 +595,7 @@
 
   // The rows stay in place between polls, so a hover or keyboard focus survives.
   var rows = {};
-  function span(cls, parent) {
-    var el = document.createElement("span");
-    el.className = cls;
-    parent.appendChild(el);
-    return el;
-  }
+  function span(cls, parent) { return parent.appendChild(PrismDom.el("span", cls)); }
   function jobRow() {
     var a = document.createElement("a");
     a.className = "tj";
@@ -674,8 +686,8 @@
   });
 
   function load() {
-    return fetch("/v1/train/summary", { headers: { Accept: "application/json" }, cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    return PrismFetch.send("/v1/train/summary", { cache: "no-store" })
+      .then(function (a) { return a.ok ? a.body : null; })
       .then(function (j) {
         if (!j || !j.summary) return false;
         draw(j);

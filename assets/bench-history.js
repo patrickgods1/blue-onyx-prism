@@ -12,9 +12,9 @@
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
   var st = {model: params.get("model") || "", entries: [], comp: [], a: null, b: null, device: params.get("device") || "", models: []};
-  // The history and the A / B comparison: the latest request wins (BenchCore.latest).
-  var loads = BC.latest(), abLoads = BC.latest();
-  function say(text, kind) { var m = $("h-msg"); m.className = "bn-msg small" + (kind === "error" ? " bn-error" : kind === "ok" ? " notice" : ""); m.textContent = text || ""; }
+  // The history and the A / B comparison: the latest request wins (PrismPoll.latest).
+  var loads = PrismPoll.latest(), abLoads = PrismPoll.latest();
+  function say(text, kind) { PrismDom.say($("h-msg"), kind, text); }
   function when(ts) { return window.PrismTime && PrismTime.when ? PrismTime.when(ts) : String(ts || "").replace("T", " ").slice(0, 16); }
   function day(ts) { return window.PrismTime && PrismTime.date ? PrismTime.date(ts) : String(ts || "").slice(0, 10); }
   function devOf(e) {
@@ -94,7 +94,7 @@
         el("td", {class: "rc-action", "data-label": ""}, [pin, " ", del])]);
     });
     t.replaceChildren(el("thead", {}, [head]), el("tbody", {}, rows));
-    if (window.PrismSort) PrismSort.apply(t);
+    PrismSort.apply(t);
   }
   function act(button, url, fields) {
     button.disabled = true; say("Saving…");
