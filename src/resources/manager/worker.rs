@@ -1286,6 +1286,111 @@ mod tests {
         assert!(!models.join("test-model.onnx.partial").exists());
     }
 
+    /// The ONNX Runtime CUDA flavor comes from an Azure DevOps feed that answers 303 with a
+    /// signed blob URL on another host. The redirect is followed (any https host: there is no
+    /// host list), an interrupted transfer resumes by asking the pinned URL again (the `Range`
+    /// header crosses the redirect), the whole file is hashed, and the signed URL reaches
+    /// neither the failure text nor the published status.
+    #[test]
+    fn a_cross_host_signed_redirect_resumes_and_stays_out_of_the_status() {
+        let data = body();
+        let blob = serve(data.clone(), true);
+        let feed = serve_with(
+            Vec::new(),
+            Mode {
+                redirect_always: Some(format!("{}?sv=2019-07-07&{SIGNATURE}", blob.url)),
+                ..Mode::default()
+            },
+        );
+        // `localhost` plays the feed, `127.0.0.1` the blob store.
+        let feed_url = feed.url.replace("127.0.0.1", "localhost");
+        let res = model_resource(&feed_url, &data, None);
+        let root = tmp("signed-redirect");
+        let opts = ManagerOptions {
+            backoff: |_| Duration::from_millis(10),
+            retry: true,
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let m = Manager::start(opts);
+        let events = m.subscribe();
+        let key = m.enqueue(Job::into_dir(res, root.join("models")));
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Failed {
+                error,
+                retry_at: Some(_),
+                ..
+            } => {
+                assert!(!error.contains(SIGNATURE), "{error}");
+                assert!(!error.contains("sv="), "{error}");
+            }
+            other => panic!("the cut transfer must fail and retry: {other:?}"),
+        }
+        let second = events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(second, Event::Installed { .. }), "{second:?}");
+        assert_eq!(m.status(&key).unwrap().state, State::Installed);
+        assert_eq!(
+            feed.requests.load(Ordering::SeqCst),
+            2,
+            "the resume asks the pinned URL again"
+        );
+        assert_eq!(blob.ranged.load(Ordering::SeqCst), 1, "resumed with Range");
+        assert_eq!(
+            std::fs::read(root.join("models/test-model.onnx")).unwrap(),
+            data
+        );
+        let published = serde_json::to_string(&m.statuses()).unwrap();
+        assert!(!published.contains(SIGNATURE), "{published}");
+        assert!(!published.contains("sv="), "{published}");
+    }
+
+    /// The blob host refusing the signed URL (an expired signature answers 403) fails with the
+    /// pinned feed URL in the error, never the signed one reqwest's status error would carry.
+    #[test]
+    fn a_refused_signed_redirect_names_only_the_pinned_url() {
+        let data = body();
+        let blob = serve_with(
+            Vec::new(),
+            Mode {
+                refuse: Some("403 Forbidden"),
+                ..Mode::default()
+            },
+        );
+        let feed = serve_with(
+            Vec::new(),
+            Mode {
+                redirect_always: Some(format!("{}?sv=2019-07-07&{SIGNATURE}", blob.url)),
+                ..Mode::default()
+            },
+        );
+        let feed_url = feed.url.replace("127.0.0.1", "localhost");
+        let res = model_resource(&feed_url, &data, None);
+        let root = tmp("signed-refused");
+        let opts = ManagerOptions {
+            retry: true,
+            backoff: |_| Duration::from_millis(10),
+            max_attempts: Some(3),
+            ..ManagerOptions::new(root.to_path_buf())
+        };
+        let state = run_with(opts, res, &root);
+        let State::Failed {
+            error, retry_at, ..
+        } = &state
+        else {
+            panic!("a 403 must fail: {state:?}");
+        };
+        assert_eq!(*retry_at, None, "gave up: {error}");
+        assert!(error.contains("403"), "{error}");
+        assert!(error.contains(&feed_url), "{error}");
+        assert!(!error.contains(SIGNATURE), "{error}");
+        assert!(!error.contains("sv="), "{error}");
+        assert_eq!(
+            blob.requests.load(Ordering::SeqCst),
+            3,
+            "retried, as on a CDN"
+        );
+        nothing_left(&root);
+    }
+
     /// RS-01: a redirect to a non-https host is refused (permanently); one to the loopback
     /// test server is followed (test build only).
     #[test]
@@ -1932,21 +2037,18 @@ mod tests {
         }))
     }
 
-    /// A `.tgz` holding one ONNX Runtime library of `content`.
+    /// A package shaped like the catalog's (the `Microsoft.ML.OnnxRuntime` NuGet) holding one
+    /// Linux x64 ONNX Runtime library of `content`.
     fn runtime_archive(content: &[u8]) -> Vec<u8> {
-        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        let mut tar = tar::Builder::new(gz);
-        let mut h = tar::Header::new_gnu();
-        h.set_size(content.len() as u64);
-        h.set_mode(0o644);
-        h.set_cksum();
-        tar.append_data(
-            &mut h,
-            "onnxruntime-linux-x64-1.24.4/lib/libonnxruntime.so",
-            content,
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file(
+            "runtimes/linux-x64/native/libonnxruntime.so",
+            zip::write::SimpleFileOptions::default(),
         )
         .unwrap();
-        tar.into_inner().unwrap().finish().unwrap()
+        z.write_all(content).unwrap();
+        z.finish().unwrap().into_inner()
     }
 
     /// R6: a runtime library gone or cut short while `.installed.json` stays is no install: the
@@ -2102,22 +2204,21 @@ mod tests {
     #[test]
     fn local_archive_install_and_swap() {
         let root = tmp("swap");
-        let archive = root.join("ort.tgz");
+        // The catalog's Linux CPU package is the multi-platform `Microsoft.ML.OnnxRuntime` NuGet.
+        let archive = root.join("ort.nupkg");
         let make = |content: &[u8]| {
+            use std::io::Write;
             let f = std::fs::File::create(&archive).unwrap();
-            let gz = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
-            let mut tar = tar::Builder::new(gz);
-            let mut h = tar::Header::new_gnu();
-            h.set_size(content.len() as u64);
-            h.set_mode(0o644);
-            h.set_cksum();
-            tar.append_data(
-                &mut h,
-                "onnxruntime-linux-x64-1.24.4/lib/libonnxruntime.so",
-                content,
-            )
-            .unwrap();
-            tar.into_inner().unwrap().finish().unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in [
+                ("runtimes/linux-x64/native/libonnxruntime.so", content),
+                ("runtimes/win-x64/native/onnxruntime.dll", b"other platform"),
+            ] {
+                z.start_file(name, opts).unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap();
         };
         let res = crate::resources::catalog::onnxruntime(
             "linux",
@@ -2144,6 +2245,10 @@ mod tests {
         let man = read_manifest(&dir.join(MANIFEST_FILE)).unwrap();
         assert_eq!(man.id, "onnxruntime-cpu");
         assert!(man.files.contains(&"libonnxruntime.so".to_string()));
+        assert!(
+            !dir.join("onnxruntime.dll").exists(),
+            "only linux-x64 is taken"
+        );
         assert_eq!(
             crate::backend::libs::read_active_flavor(&root.join("onnxruntime")).as_deref(),
             Some("cpu")

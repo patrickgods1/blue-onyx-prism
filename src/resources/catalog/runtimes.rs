@@ -1,5 +1,25 @@
 //! Runtime pins: the OpenVINO runtime archives ([`OPENVINO`]), the ONNX Runtime and DirectML
 //! packages ([`ONNXRUNTIME`]) and NVIDIA's CUDA / cuDNN wheels ([`CUDA_LIBS`]).
+//!
+//! ONNX Runtime sources: the `cpu`, `coreml` and `directml` flavors are Microsoft's NuGet
+//! packages on nuget.org (checked for 1.24.4 and DirectML 1.15.4: author-signed by Microsoft
+//! Corporation, countersigned by the nuget.org repository, IDs marked verified there with
+//! Microsoft among the owners; the Windows DLLs inside carry Authenticode signatures chaining to
+//! Microsoft Root Certificate Authority 2011).
+//!
+//! The `cuda` flavor was the `gpu_cuda12` GitHub release archives; github.com/microsoft/onnxruntime
+//! answers 404 since 2026-11-18. nuget.org's `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux`
+//! 1.31.x are the CUDA 13 build (they link `cublas64_13.dll` / `libcublas.so.13`; CUDA 13 has no
+//! Pascal kernels and does not load with the CUDA 12 `nvidia-cuda-libs`), so the same package IDs
+//! come from Microsoft's `onnxruntime-cuda-12` Azure DevOps feed ([`ORT_CUDA12_FEED`], linked from
+//! https://onnxruntime.ai/docs/install/). That feed's packages are author-signed by Microsoft
+//! Corporation (signature, chain, RFC 3161 timestamp and signed content hash checked; their DLLs'
+//! Authenticode chains to Microsoft Root Certificate Authority 2011) but carry no nuget.org
+//! repository countersignature and no nuget.org owner record. Its 1.31.0 Windows DLLs are
+//! byte-identical to the GitHub `onnxruntime-win-x64-gpu_cuda12-1.31.0.zip` ones, and the 1.31.1
+//! providers link the CUDA 12 libraries and hold the GPU code [`ORT_CUDA_BUILDS`] lists. The feed
+//! answers a download with a 303 to a signed `*.vsblob.vsassets.io` URL (followed like any https
+//! redirect; the signed URL is never logged or shown).
 //! Pure data: every URL, SHA-256 and size is a reviewed pin; change them only in reviewed commits.
 
 use super::*;
@@ -112,38 +132,22 @@ pub(crate) static OPENVINO: &[Resource] = &[
 // ONNX Runtime
 // ---------------------------------------------------------------------------------------------
 
-macro_rules! ort_release {
-    ($ver:literal, $file:literal, $kind:expr, $sha:literal, $size:literal) => {
-        Part {
-            url: concat!(
-                "https://github.com/microsoft/onnxruntime/releases/download/v",
-                $ver,
-                "/",
-                $file
-            ),
-            sha256: $sha,
-            size: $size,
-            file_name: $file,
-            archive: Some($kind),
-            layout: Layout::OrtRelease,
-        }
-    };
-}
-
+/// A `.nupkg` from a NuGet v3 flat container (`PackageBaseAddress`): nuget.org by default, or
+/// the base URL given first.
 macro_rules! nuget {
     ($id:literal, $ver:literal, $layout:expr, $sha:literal, $size:literal) => {
+        nuget!(
+            "https://api.nuget.org/v3-flatcontainer/",
+            $id,
+            $ver,
+            $layout,
+            $sha,
+            $size
+        )
+    };
+    ($base:expr, $id:literal, $ver:literal, $layout:expr, $sha:literal, $size:literal) => {
         Part {
-            url: concat!(
-                "https://api.nuget.org/v3-flatcontainer/",
-                $id,
-                "/",
-                $ver,
-                "/",
-                $id,
-                ".",
-                $ver,
-                ".nupkg"
-            ),
+            url: concat!($base, $id, "/", $ver, "/", $id, ".", $ver, ".nupkg"),
             sha256: $sha,
             size: $size,
             file_name: concat!($id, ".", $ver, ".nupkg"),
@@ -176,12 +180,20 @@ const fn ort(
     }
 }
 
-const ORT_OSX_ARM64: Part = ort_release!(
+/// `Microsoft.ML.OnnxRuntime` 1.24.4 (nuget.org): one package for every platform's CPU build
+/// (`runtimes/<rid>/native/`, the macOS one with the CoreML provider:
+/// `OrtSessionOptionsAppendExecutionProvider_CoreML` exported, CoreML.framework linked); an
+/// install keeps only its own RID's libraries ([`Layout::NugetOrt`]). Larger than the
+/// per-platform GitHub archives it replaces (74.4 MB Windows, 8.2 MB Linux x64, 7.2 MB Linux
+/// arm64, 30.9 MB macOS): it also carries Android and iOS builds, which are never extracted.
+/// Linux x64 / arm64 `libonnxruntime_providers_shared.so` are byte-identical to the PyPI
+/// `onnxruntime` 1.24.4 wheels'.
+const ORT_CPU_NUGET: Part = nuget!(
+    "microsoft.ml.onnxruntime",
     "1.24.4",
-    "onnxruntime-osx-arm64-1.24.4.tgz",
-    ArchiveKind::TarGz,
-    "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989",
-    30937282
+    Layout::NugetOrt,
+    "4b978d5065b85e7004b6c6f60ca494bd978fbe6836cbf0a0b52d82b61ab99638",
+    125194303
 );
 
 /// `onnxruntime-<flavor>` per platform (the combinations `setup-onnxruntime` supports).
@@ -189,24 +201,19 @@ pub(crate) static ONNXRUNTIME: &[Resource] = &[
     ort(
         Platform::WINDOWS_X64,
         Flavor::Cpu,
-        &[ort_release!(
-            "1.24.4",
-            "onnxruntime-win-x64-1.24.4.zip",
-            ArchiveKind::Zip,
-            "d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357",
-            74442783
-        )],
+        &[ORT_CPU_NUGET],
         "ONNX Runtime CPU",
     ),
     ort(
         Platform::WINDOWS_X64,
         Flavor::Cuda,
-        &[ort_release!(
+        &[nuget!(
+            ort_cuda12_feed!(),
+            "microsoft.ml.onnxruntime.gpu.windows",
             "1.31.1",
-            "onnxruntime-win-x64-gpu_cuda12-1.31.1.zip",
-            ArchiveKind::Zip,
-            "5cbf65edc93dc7bb3296249b1b6e1b2228e575902af64d6163d0da2103cef9d5",
-            392924457
+            Layout::NugetOrt,
+            "bf578833d5e15f593ce54dd504abcd2195d44b0761da0ff47cd249984c034a7f",
+            250515952
         )],
         "ONNX Runtime CUDA/TensorRT (CUDA 12)",
     ),
@@ -234,50 +241,42 @@ pub(crate) static ONNXRUNTIME: &[Resource] = &[
     ort(
         Platform::LINUX_X64,
         Flavor::Cpu,
-        &[ort_release!(
-            "1.24.4",
-            "onnxruntime-linux-x64-1.24.4.tgz",
-            ArchiveKind::TarGz,
-            "3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747",
-            8155822
-        )],
+        &[ORT_CPU_NUGET],
         "ONNX Runtime CPU",
     ),
+    // 450,097,830 bytes: the largest ONNX Runtime pin, about 74 MB under `LARGE_DOWNLOAD_BYTES`
+    // (500 MiB), so it downloads without `allow_large_downloads` like the GitHub archive it
+    // replaces (450,233,079 bytes). `sizes_and_large_flag` keeps every ONNX Runtime pin below.
     ort(
         Platform::LINUX_X64,
         Flavor::Cuda,
-        &[ort_release!(
+        &[nuget!(
+            ort_cuda12_feed!(),
+            "microsoft.ml.onnxruntime.gpu.linux",
             "1.31.1",
-            "onnxruntime-linux-x64-gpu_cuda12-1.31.1.tgz",
-            ArchiveKind::TarGz,
-            "57cd51f677eca19a269cdba31b0c16c15d73a8feea41f170aa8b750447ab1f70",
-            450233079
+            Layout::NugetOrt,
+            "134085ea3d7d253ad49290bc196f1b6921b48463eee3230ab833ff3db452b6e4",
+            450097830
         )],
         "ONNX Runtime CUDA/TensorRT (CUDA 12)",
     ),
     ort(
         Platform::LINUX_ARM64,
         Flavor::Cpu,
-        &[ort_release!(
-            "1.24.4",
-            "onnxruntime-linux-aarch64-1.24.4.tgz",
-            ArchiveKind::TarGz,
-            "866109a9248d057671a039b9d725be4bd86888e3754140e6701ec621be9d4d7e",
-            7181958
-        )],
+        &[ORT_CPU_NUGET],
         "ONNX Runtime CPU",
     ),
     ort(
         Platform::MACOS_ARM64,
         Flavor::CoreMl,
-        &[ORT_OSX_ARM64],
+        &[ORT_CPU_NUGET],
         "ONNX Runtime CoreML",
     ),
-    // The macOS package has both EPs; `cpu` is the same archive.
+    // The macOS library has both EPs; `cpu` is the same package.
     ort(
         Platform::MACOS_ARM64,
         Flavor::Cpu,
-        &[ORT_OSX_ARM64],
+        &[ORT_CPU_NUGET],
         "ONNX Runtime CPU",
     ),
 ];

@@ -161,6 +161,16 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   in sustained engineering). The `cuda` flavor is 1.31.1 (the `gpu_cuda12` archive), whose Windows build
   has Pascal kernels again. A process loads one flavor, so the versions need not match; an installed
   flavor older than the catalog's shows *update to ...* on the Resources card and `list-resources`.
+- **Sources:** all flavors are Microsoft's signed NuGet packages. `cpu` and `coreml` come from
+  `Microsoft.ML.OnnxRuntime` on nuget.org (125 MB, because it holds every platform's build; only
+  this platform's libraries are kept), `directml` from `Microsoft.ML.OnnxRuntime.DirectML` +
+  `Microsoft.AI.DirectML`. `cuda` comes from `Microsoft.ML.OnnxRuntime.Gpu.Windows` /
+  `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, linked
+  from [onnxruntime.ai](https://onnxruntime.ai/docs/install/); 251 MB on Windows, 450 MB on Linux),
+  because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards. These used to
+  be GitHub release archives (github.com/microsoft/onnxruntime has answered 404 since 2026-11-18).
+  An install of the same version made from those archives stays installed: nothing is downloaded
+  again.
 - **NVIDIA CUDA libraries (opt-in):** `ort:cuda` needs CUDA 12.8 and cuDNN 9. If they are not
   installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
   cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
@@ -1829,7 +1839,7 @@ connections it makes, and how to turn each off:
 | Connection | When | Turn off |
 |---|---|---|
 | `api.github.com` (latest release of this project) | The server asks once an hour at most, only while the web UI home page is open in a browser. Only the version check; nothing is downloaded or installed from it. | Set `check_updates` to `false` in the config: no request is made and the home page shows no update note. Applies at once. |
-| Runtime downloads: OpenVINO (`storage.openvinotoolkit.org`), ONNX Runtime and DirectML (GitHub, `api.nuget.org`), NVIDIA CUDA libraries (PyPI wheels, `files.pythonhosted.org`) | At startup for what the config and the hardware need, and when you press Download. Each file is checked against a pinned SHA-256. | `"auto_download": false` (then only the Download button and `fetch` download). Large files also need `allow_large_downloads`. |
+| Runtime downloads: OpenVINO (`storage.openvinotoolkit.org`), ONNX Runtime and DirectML (`api.nuget.org`; the CUDA flavor from `aiinfra.pkgs.visualstudio.com`, Microsoft's `onnxruntime-cuda-12` feed, which redirects to `*.vsblob.vsassets.io`), NVIDIA CUDA libraries (PyPI wheels, `files.pythonhosted.org`) | At startup for what the config and the hardware need, and when you press Download. Each file is checked against a pinned SHA-256. | `"auto_download": false` (then only the Download button and `fetch` download). Large files also need `allow_large_downloads`. |
 | Model downloads (`huggingface.co` for the IPcam models and RT-DETRv2, GitHub releases for exportable weights) | At startup for configured models, `download-models`, `fetch`, or the Download / Export buttons. | `"auto_download": false`. Models on disk are never fetched again. |
 | Model export and training tools (`github.com`, PyPI, `huggingface.co`, `download.pytorch.org`) | Only when you start an export, an auto-label or a training run (never by `auto_download`). | Do not start them. |
 | Benchmark datasets, import samples, video URLs (`storage.googleapis.com`, `zenodo.org`, `mevadata-public-01.s3.amazonaws.com`, the site of a URL you give to `train import`) | Only when you pick a built-in dataset or import source. | `benchmark.auto_download_datasets: false`; do not use the import sources. |
