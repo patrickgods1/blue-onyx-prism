@@ -104,6 +104,18 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - An unavailable review folder is its own state on Review and the Train strip.
 
 ### Reliability
+- **ONNX Runtime downloads work again.** github.com/microsoft/onnxruntime has answered 404 since
+  2026-11-18, so `setup-onnxruntime`, the Docker build and new installs failed. The versions are
+  unchanged; the packages now come from Microsoft's signed NuGet packages. `cpu` / `coreml` (1.24.4)
+  use `Microsoft.ML.OnnxRuntime` from nuget.org: 125 MB for every platform, against 7 to 74 MB for
+  the old per-platform archives. `cuda` (1.31.1, CUDA 12) uses `Microsoft.ML.OnnxRuntime.Gpu.Windows`
+  / `.Gpu.Linux` from Microsoft's `onnxruntime-cuda-12` feed on `aiinfra.pkgs.visualstudio.com`:
+  251 MB on Windows, 450 MB on Linux. nuget.org's GPU packages are the CUDA 13 build, without GTX
+  10-series kernels. All sizes stay under the 500 MiB `allow_large_downloads` gate. Installs made
+  from the old archives stay installed.
+- **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
+  for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
+  declares 14.0 as its minimum (was 12.0).
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).
 - A model on a fallback device retries its better device (5 min to 1 h) and swaps only on success.
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.

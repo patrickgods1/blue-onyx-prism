@@ -411,20 +411,25 @@ enum Remote {
 /// Total size a server reports for `url`: `Content-Range: bytes 0-0/<total>` of a one-byte
 /// range request, else `Content-Length` when the range is ignored, else (streamed responses such
 /// as GitHub source archives) the length of the body, up to [`COUNT_BODY_MAX`]. For a `gated`
-/// part, and only there, 401 with `X-Error-Code: GatedRepo` is [`Remote::Gated`].
+/// part, and only there, 401 with `X-Error-Code: GatedRepo` is [`Remote::Gated`]. Errors drop
+/// reqwest's URL (`without_url`): after a redirect it is a signed CDN URL, and this output goes to a
+/// public CI log.
 async fn remote_size(client: &reqwest::Client, url: &str, gated: bool) -> Result<Remote> {
     let resp = client
         .get(url)
         .header(reqwest::header::RANGE, "bytes=0-0")
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
     if gated
         && resp.status() == reqwest::StatusCode::UNAUTHORIZED
         && super::hf_token::has_gated_header(resp.headers())
     {
         return Ok(Remote::Gated);
     }
-    let mut resp = resp.error_for_status()?;
+    let mut resp = resp
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)?;
     let total = resp
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
@@ -435,7 +440,7 @@ async fn remote_size(client: &reqwest::Client, url: &str, gated: bool) -> Result
         return Ok(Remote::Size(n));
     }
     let mut n = 0u64;
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
         n += chunk.len() as u64;
         if n > COUNT_BODY_MAX {
             bail!("no size in the response (and the body is over {COUNT_BODY_MAX} bytes)");

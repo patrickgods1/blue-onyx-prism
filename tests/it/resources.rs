@@ -51,17 +51,24 @@ fn every_shipped_platform_has_runtimes() {
             assert_eq!(r.version, catalog::onnxruntime_version(f));
             if f == Flavor::Cuda {
                 assert_eq!(r.version, catalog::ONNXRUNTIME_CUDA_VERSION);
+                // The CUDA 12 build: Microsoft's `onnxruntime-cuda-12` feed, never nuget.org
+                // (whose GPU packages are CUDA 13).
+                let part = &r.parts[0];
                 assert!(
-                    r.parts[0]
-                        .file_name
-                        .contains(&format!("gpu_cuda12-{}", r.version)),
+                    part.url.starts_with(catalog::ORT_CUDA12_FEED),
                     "{}",
-                    r.parts[0].file_name
+                    part.url
                 );
+                assert!(
+                    part.file_name.ends_with(&format!(".{}.nupkg", r.version)),
+                    "{}",
+                    part.file_name
+                );
+                assert_eq!(part.layout, Layout::NugetOrt);
             } else {
                 assert_eq!(r.version, catalog::ONNXRUNTIME_VERSION);
             }
-            for part in r.parts.iter().filter(|p| p.layout == Layout::OrtRelease) {
+            for part in r.parts.iter().filter(|p| p.layout == Layout::NugetOrt) {
                 assert!(part.url.contains(r.version), "{}", part.url);
             }
             // setup-onnxruntime reads the same table.
@@ -506,7 +513,7 @@ fn pascal_gpu_plans_cuda_on_windows() {
         .unwrap();
     assert!(
         cuda.summary().starts_with(
-            "will download ONNX Runtime CUDA/TensorRT (CUDA 12) 1.31.1 (393 MB), NVIDIA CUDA 12 \
+            "will download ONNX Runtime CUDA/TensorRT (CUDA 12) 1.31.1 (251 MB), NVIDIA CUDA 12 \
              + cuDNN 9.10 libraries"
         ),
         "{}",
@@ -881,7 +888,7 @@ fn installed_cuda_flavor_without_kernels_for_the_gpu_blocks_with_the_reason() {
     assert!(
         msg.starts_with(&format!(
             "auto_download is off; the installed version cannot run here, needed: \
-             ONNX Runtime CUDA/TensorRT (CUDA 12) {} (393 MB) (installed 1.24.4: {why})",
+             ONNX Runtime CUDA/TensorRT (CUDA 12) {} (251 MB) (installed 1.24.4: {why})",
             catalog::ONNXRUNTIME_CUDA_VERSION
         )),
         "{msg}"

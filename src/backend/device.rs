@@ -1811,15 +1811,15 @@ mod tests {
     /// A real compile writes its blob into the model's own subfolder with `model.txt`; the next
     /// compile of the same file hits it; a changed file gets a new subfolder (the old one, which
     /// this process compiled into, is kept by the sweep and reported superseded); a `no_cache`
-    /// compile writes nothing. Needs `openvino/` and `models/IPcam-general.onnx` at the repo
-    /// root: `cargo test --lib -- --ignored backend::device::tests::real_compile`.
+    /// compile writes nothing. Needs `openvino/` and `models/IPcam-general.onnx` under
+    /// [`crate::test_dirs::fixture_root`]: `cargo test --lib -- --ignored backend::device::tests::real_compile`.
     #[test]
     #[ignore = "needs openvino/ and models/IPcam-general.onnx at the repo root"]
     fn real_compile_caches_per_model() {
         use crate::storage::caches;
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let ov = repo.join("openvino");
-        let src = repo.join("models").join("IPcam-general.onnx");
+        let root = crate::test_dirs::fixture_root();
+        let ov = root.join("openvino");
+        let src = root.join("models").join("IPcam-general.onnx");
         assert!(ov.is_dir() && src.is_file(), "fixtures missing");
         let dir = crate::test_dirs::TempDir::new("ov-sub");
         let model = dir.join("cam.onnx");
