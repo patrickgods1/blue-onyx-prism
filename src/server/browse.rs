@@ -142,13 +142,9 @@ pub(super) async fn browse(
 
 /// `s` without the Windows `\\?\` verbatim prefix (`\\?\UNC\server\share` is
 /// `\\server\share`): canonical paths carry it; dialogs, the folder settings and the forms do not.
-/// The one spelling [`display`], [`plain`] and [`super::pick`] compare and show.
-pub(super) fn strip_verbatim(s: &str) -> String {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
-    }
-    s.strip_prefix(r"\\?\").unwrap_or(s).to_string()
-}
+/// The one spelling [`display`], [`plain`] and [`super::pick`] compare and show; the same function
+/// the folder rules use ([`crate::config::strip_verbatim`]).
+pub(super) use crate::config::strip_verbatim;
 
 /// Display form of a path: canonical, without the Windows `\\?\` verbatim prefix
 /// ([`strip_verbatim`]); lossy for a name that is not valid Unicode (it is only shown).
@@ -378,13 +374,39 @@ fn resolve(cfg: &Config, raw: &str, trust_picked: bool) -> Result<PathBuf, Brows
     if !inside_any(&start, &roots, cfg) && !picked(&start) {
         return Err(outside());
     }
+    if in_auth(cfg, &start) {
+        return Err(secrets(raw));
+    }
     let canon = start.canonicalize().map_err(|e| io_error(raw, &e))?;
     if !inside_any(&canon, &roots, cfg) && !picked(&canon) {
         return Err(outside());
     }
+    // Also through a link, a junction or a native pick.
+    if in_auth(cfg, &canon) {
+        return Err(secrets(raw));
+    }
     // Windows: `C:\x`, not the verbatim `\\?\C:\x` of `canonicalize` (the folder settings
     // refuse verbatim paths, and the forms store and show what this returns).
     Ok(plain(&canon))
+}
+
+/// Whether `p` is `<data root>/auth` or inside it (the service's secrets: accounts, sessions, the
+/// API token, the HTTPS key; [`crate::private_dir`]), compared canonically where it exists
+/// ([`crate::config::inside_protected`]). Never listed, never accepted by [`allowed_path`].
+fn in_auth(cfg: &Config, p: &Path) -> bool {
+    let root = cfg.data_root();
+    crate::config::inside_protected(p, &root).is_some_and(|d| d == crate::private_dir::path(&root))
+}
+
+/// The refusal of a path inside `<data root>/auth`; `shown` is what the client sent.
+fn secrets(shown: &str) -> BrowseError {
+    BrowseError {
+        status: StatusCode::FORBIDDEN,
+        message: format!(
+            "{shown} is inside the folder of the service's secrets (auth), which is never browsed \
+             or used by a form"
+        ),
+    }
 }
 
 /// `p` without the Windows verbatim prefix ([`strip_verbatim`]); unchanged elsewhere, so a name
@@ -470,6 +492,13 @@ pub(super) fn list(
         let Ok(meta) = std::fs::metadata(item.path()) else {
             continue;
         };
+        // `auth` itself, or a link leading into it (only those are resolved: cheap per entry).
+        let linked = item.file_type().is_ok_and(|t| t.is_symlink());
+        if (linked || name.eq_ignore_ascii_case(crate::private_dir::DIR_NAME))
+            && in_auth(cfg, &item.path())
+        {
+            continue;
+        }
         let is_dir = meta.is_dir();
         if !is_dir && !(meta.is_file() && kind.accepts(&name)) {
             continue;
@@ -917,6 +946,40 @@ mod tests {
             allowed_path(&cfg, "models/nope.onnx").unwrap_err().status,
             StatusCode::NOT_FOUND
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// S1: nothing inside `<data root>/auth` is listed or accepted, by any spelling, also when
+    /// it does not exist yet.
+    #[test]
+    fn the_auth_folder_is_never_browsed_or_accepted() {
+        let (root, cfg) = setup();
+        let auth = root.join("auth");
+        std::fs::create_dir_all(auth.join("tls")).unwrap();
+        std::fs::write(auth.join("users.json"), b"{}").unwrap();
+        for raw in [
+            display(&auth),
+            display(&auth.join("users.json")),
+            "auth".to_string(),
+            "auth/tls".to_string(),
+            "AUTH/users.json".to_string(),
+            "auth/missing.onnx".to_string(),
+        ] {
+            if raw.starts_with("AUTH") && !cfg!(windows) {
+                continue;
+            }
+            let e = allowed_path(&cfg, &raw).unwrap_err();
+            assert_eq!(e.status, StatusCode::FORBIDDEN, "{raw}: {}", e.message);
+            assert!(e.message.contains("secrets"), "{raw}: {}", e.message);
+            assert!(list(&cfg, Some(&raw), Some("folder")).is_err(), "{raw}");
+        }
+        let l = list(&cfg, Some(&display(&root)), Some("folder")).unwrap();
+        assert!(
+            l.entries.iter().all(|e| e.name != "auth"),
+            "{:?}",
+            l.entries
+        );
+        assert!(l.entries.iter().any(|e| e.name == "models"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

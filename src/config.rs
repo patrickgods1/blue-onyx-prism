@@ -2118,9 +2118,269 @@ pub fn check_path_syntax(key: &str, raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// Folders a folder setting changed from the web UI may not be, matched exactly (the folder
+/// itself; folders below stay allowed, so a dataset in a home folder keeps working): `/`, the
+/// folders holding every user's or program's data, and on Windows the drive roots plus
+/// [`WINDOWS_EXACT_SYSTEM_DIRS`] on any drive. Lowercase, `/` separators.
+const EXACT_SYSTEM_DIRS: &[&str] = &["/", "/var", "/opt", "/root", "/home", "/users"];
+/// Windows folders matched exactly on any drive letter: `<x>:/programdata`, `<x>:/users`.
+const WINDOWS_EXACT_SYSTEM_DIRS: &[&str] = &["programdata", "users"];
+
+/// Folders of the data root that hold what runs with the service's rights or its secrets: the
+/// accounts, sessions, API token and HTTPS key (`auth`), the Python toolchains and the Hugging
+/// Face token (`tools`), and the OpenVINO / ONNX Runtime libraries the service loads. Nothing
+/// inside them is ever deleted by a Remove or a prune, and a folder setting changed from the web
+/// UI may not be one, hold one or lie inside one ([`protected_conflict`]).
+pub const PROTECTED_DATA_DIRS: &[&str] = &["auth", "tools", "openvino", "onnxruntime"];
+
+/// `p` without a Windows verbatim prefix (`\\?\C:\x` -> `C:\x`, `\\?\UNC\s\x` -> `\\s\x`), as
+/// text: `canonicalize` adds one on Windows, a configured path has none. The one copy: the folder
+/// rules here, the file browser and the native picker (`server::browse`, `server::pick`).
+pub(crate) fn strip_verbatim(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+/// `p` as compared by the folder rules: canonical where it exists (a junction or symlink is
+/// followed), else its deepest existing ancestor's canonical form with the rest appended, else
+/// `p` itself; then [`normalized`] (lowercase, `/`). Lowercase on every OS: the rules only
+/// refuse, so a case that differs on a case-sensitive file system refuses at worst a look-alike.
+fn folder_key(p: &Path) -> String {
+    let mut rest = Vec::new();
+    let mut cur = Some(p);
+    let mut resolved = None;
+    while let Some(c) = cur {
+        if let Ok(canon) = c.canonicalize() {
+            let mut out = canon;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            resolved = Some(out);
+            break;
+        }
+        match c.file_name() {
+            Some(name) => rest.push(name.to_os_string()),
+            None => break,
+        }
+        cur = c.parent();
+    }
+    let p = resolved.unwrap_or_else(|| p.to_path_buf());
+    normalized(&strip_verbatim(&p.to_string_lossy()))
+}
+
+/// Whether the [`folder_key`] `inner` is `outer` or lies below it.
+fn key_within(inner: &str, outer: &str) -> bool {
+    if inner == outer {
+        return true;
+    }
+    let prefix = if outer.ends_with('/') {
+        outer.to_string()
+    } else {
+        format!("{outer}/")
+    };
+    inner.starts_with(&prefix)
+}
+
+/// The protected folder of `data_root` ([`PROTECTED_DATA_DIRS`]) that `p` is or lies inside,
+/// compared canonically where the paths exist (so a symlink or junction leading there counts).
+/// None when `p` is outside all of them.
+pub fn inside_protected(p: &Path, data_root: &Path) -> Option<PathBuf> {
+    if data_root.as_os_str().is_empty() {
+        return None;
+    }
+    let key = folder_key(p);
+    PROTECTED_DATA_DIRS
+        .iter()
+        .map(|d| data_root.join(d))
+        .find(|d| key_within(&key, &folder_key(d)))
+}
+
+/// The protected folder of `data_root` ([`PROTECTED_DATA_DIRS`]) that the folder `dir` is,
+/// holds or lies inside (so the data root itself conflicts: it holds them all). None when it
+/// touches none of them.
+pub fn protected_conflict(dir: &Path, data_root: &Path) -> Option<PathBuf> {
+    if data_root.as_os_str().is_empty() {
+        return None;
+    }
+    let key = folder_key(dir);
+    PROTECTED_DATA_DIRS
+        .iter()
+        .map(|d| data_root.join(d))
+        .find(|d| {
+            let pk = folder_key(d);
+            key_within(&key, &pk) || key_within(&pk, &key)
+        })
+}
+
+/// Whether `p` is one of the folders matched exactly ([`EXACT_SYSTEM_DIRS`], a drive root,
+/// [`WINDOWS_EXACT_SYSTEM_DIRS`]), compared as written and canonically where it exists.
+fn is_exact_system_dir(p: &Path) -> bool {
+    let keys = [
+        normalized(&strip_verbatim(&p.to_string_lossy())),
+        folder_key(p),
+    ];
+    keys.iter().any(|n| {
+        if EXACT_SYSTEM_DIRS.contains(&n.as_str()) {
+            return true;
+        }
+        if !drive_prefix(n) {
+            return false;
+        }
+        // `c:` (what `normalized` makes of `C:\`), `c:/`, `c:/users`, `c:/programdata`.
+        match n.get(2..) {
+            None | Some("" | "/") => true,
+            Some(rest) => rest
+                .strip_prefix('/')
+                .is_some_and(|r| WINDOWS_EXACT_SYSTEM_DIRS.contains(&r)),
+        }
+    })
+}
+
+/// Whether `p` lies below `data_root` as written (no `..` component, compared [`normalized`]):
+/// the data root is the service's own, so the system-folder rule does not apply under it even
+/// when the root itself is in a system tree (an archive install in `C:\Program Files`, macOS's
+/// `/usr/local/var/...`). The protected folders under it are checked apart, canonically.
+fn under_data_root(p: &Path, data_root: &Path) -> bool {
+    !data_root.as_os_str().is_empty()
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && normalized(&p.to_string_lossy())
+            .starts_with(&format!("{}/", normalized(&data_root.to_string_lossy())))
+}
+
+/// The checks of a folder setting the web UI changes (the Config page's folders, the dataset,
+/// review and training folders), on top of [`validate_dir_setting`] / the browse checks: outside
+/// the data root ([`under_data_root`], the same test as [`validate_dir_setting`]), not a system
+/// folder ([`is_system_dir`], which also matches drive roots, `C:\Users`, `C:\ProgramData`,
+/// `/home`, ... exactly); anywhere, not a protected folder of the data root, nor a folder holding
+/// or inside one ([`protected_conflict`]; so not the data root itself). `key` names the setting.
+/// Only for a value that changes: a config file already holding such a value still loads (with a
+/// start warning, [`protected_dir_warnings`]); what would delete in it is refused instead.
+pub fn check_folder_edit(key: &str, dir: &Path, data_root: &Path) -> Result<()> {
+    if !under_data_root(dir, data_root) && is_system_dir(dir) {
+        anyhow::bail!(
+            "{key}: {} is a system folder or holds other accounts' or programs' files; choose a \
+             folder of your own (a folder inside it is fine, for example {})",
+            dir.display(),
+            dir.join("blue-onyx-prism").display()
+        );
+    }
+    if let Some(p) = protected_conflict(dir, data_root) {
+        anyhow::bail!(
+            "{key}: {} is, holds or lies inside {}, which keeps the service's secrets or the \
+             programs it runs; choose another folder (for example {})",
+            dir.display(),
+            p.display(),
+            data_root.join("data").display()
+        );
+    }
+    Ok(())
+}
+
+/// The folder settings of `config` that a web edit would refuse ([`check_folder_edit`]), as
+/// start warnings: the service runs with them; retention does not prune a saved-image folder that
+/// is, holds or lies inside a protected folder ([`protected_conflict`]) until it is changed (in a
+/// system folder it deletes only the images the service saved). Also a `training.dir` that
+/// exists and lets other accounts write in it ([`crate::private_dir::open_to_others`]: Windows'
+/// DACL, Unix `o+w`), which the Train tab would refuse. `download_dir` is the data root and is never checked; `models_dir` may
+/// lie outside the data root (Docker's `/app/models`).
+pub fn protected_dir_warnings(config: &Config) -> Vec<String> {
+    protected_dir_warnings_with(config, &crate::private_dir::open_to_others)
+}
+
+/// [`protected_dir_warnings`] with the training folder's permission check passed in (tests fake
+/// it; the real one is [`crate::private_dir::open_to_others`]).
+pub fn protected_dir_warnings_with(
+    config: &Config,
+    openness: &dyn Fn(&Path) -> Result<crate::private_dir::Openness>,
+) -> Vec<String> {
+    let root = config.data_root();
+    let mut dirs: Vec<(&str, PathBuf)> = Vec::new();
+    if let Some(p) = &config.save_image_path {
+        dirs.push(("save_image_path", crate::resolve_path(p)));
+    }
+    if let Some(p) = &config.log_path {
+        dirs.push(("log_path", crate::resolve_path(p)));
+    }
+    if let Some(p) = config.cache_dir_path() {
+        dirs.push(("cache_dir", p));
+    }
+    dirs.push(("models_dir", config.data_path(&config.models_dir)));
+    if config.collect.dir.is_some() {
+        dirs.push(("collect.dir", config.collect.resolved_dir(&root)));
+    }
+    if config.collect.review_dir.is_some() {
+        dirs.push((
+            "collect.review_dir",
+            config.collect.resolved_review_dir(&root),
+        ));
+    }
+    let training = config
+        .training
+        .dir
+        .is_some()
+        .then(|| config.training.dir_in(&root));
+    if let Some(t) = &training {
+        dirs.push(("training.dir", t.clone()));
+    }
+    let mut out: Vec<String> = dirs
+        .into_iter()
+        .filter_map(|(key, dir)| {
+            check_folder_edit(key, &dir, &root).err().map(|e| {
+                // Retention's gate is the protected folders only (`retention::refused_folder`,
+                // saved images); the dataset prune touches only the collector's own day folders.
+                if key == "save_image_path" && protected_conflict(&dir, &root).is_some() {
+                    format!(
+                        "{e:#}. The service runs with it, but retention prunes nothing there \
+                         until it is changed (Config page, or the config file)"
+                    )
+                } else if key == "save_image_path" {
+                    format!(
+                        "{e:#}. The service runs with it; retention there deletes only the \
+                         images the service saved (Config page, or the config file, to change it)"
+                    )
+                } else {
+                    format!(
+                        "{e:#}. The service runs with it; set {key} to a folder of its own \
+                         (Config page, or the config file)"
+                    )
+                }
+            })
+        })
+        .collect();
+    if let Some(t) = training.filter(|t| t.is_dir())
+        && let Ok(crate::private_dir::Openness::OpenTo(who)) = openness(&t)
+    {
+        out.push(format!(
+            "training.dir: {} lets {} write in it, and the service runs the models and scripts \
+             it finds there; remove their write permission (Properties, Security) or choose \
+             another folder on the Train tab",
+            t.display(),
+            who.join(", ")
+        ));
+    }
+    out
+}
+
+/// Whether `p` (absolute, either platform's spelling) is one of the system directories or
+/// inside one (see `SYSTEM_DIRS`, `WINDOWS_SYSTEM_DIRS`), or exactly one of the folders that
+/// hold every user's or program's data ([`EXACT_SYSTEM_DIRS`]: `/`, `/home`, a drive root,
+/// `C:\Users`, ...; folders below those stay allowed). The rule of web edits
+/// ([`check_folder_edit`]); [`validate_dir_setting`], which a config file passes at load, uses
+/// only the first part ([`is_system_tree`]), so a config file holding `D:\` still loads.
+pub fn is_system_dir(p: &Path) -> bool {
+    is_system_tree(p) || is_exact_system_dir(p)
+}
+
 /// Whether `p` (absolute, either platform's spelling) is one of the system directories or
 /// inside one (see `SYSTEM_DIRS`, `WINDOWS_SYSTEM_DIRS`).
-pub fn is_system_dir(p: &Path) -> bool {
+fn is_system_tree(p: &Path) -> bool {
     let n = normalized(&p.to_string_lossy());
     let under = |dir: &str| n == dir || n.starts_with(&format!("{dir}/"));
     if SYSTEM_DIRS.iter().any(|d| under(d)) {
@@ -2143,8 +2403,9 @@ pub fn is_system_dir(p: &Path) -> bool {
 /// Validate a directory setting typed into the Config page (`key` is one of
 /// [`DIR_SETTINGS`]): `Ok(None)` for an empty value (an error for a required one),
 /// [`check_path_syntax`], relative paths resolved under `data_root`, a path that is not under
-/// the data root must not be a system directory or inside one ([`is_system_dir`]), and a path
-/// that exists must be a directory. Returns the path to store (absolute).
+/// the data root must not be a system directory or inside one ([`is_system_tree`]), and a path
+/// that exists must be a directory. Returns the path to store (absolute). A config file passes
+/// this at load; a web edit of a folder also passes [`check_folder_edit`] (stricter).
 pub fn validate_dir_setting(key: &str, raw: &str, data_root: &Path) -> Result<Option<PathBuf>> {
     use anyhow::bail;
     let raw = raw.trim();
@@ -2174,10 +2435,7 @@ pub fn validate_dir_setting(key: &str, raw: &str, data_root: &Path) -> Result<Op
     } else {
         data_root.join(raw)
     };
-    let under_root = !data_root.as_os_str().is_empty()
-        && normalized(&resolved.to_string_lossy())
-            .starts_with(&format!("{}/", normalized(&data_root.to_string_lossy())));
-    if !under_root && is_system_dir(&resolved) {
+    if !under_data_root(&resolved, data_root) && is_system_tree(&resolved) {
         bail!(
             "{key}: {} is a system directory; choose a folder of your own (for example under {})",
             resolved.display(),
@@ -2822,6 +3080,244 @@ mod tests {
             r"C:\Users\me\Program Files"
         )));
         assert!(!super::is_system_dir(std::path::Path::new(r"C:\Windowsx")));
+    }
+
+    /// S1: a web edit may not point a folder setting at a drive root, `C:\Users`,
+    /// `C:\ProgramData`, `/home`, ... (exactly), while folders below them stay allowed; a config
+    /// file holding one still passes the load-time check.
+    #[test]
+    fn folder_edits_refuse_exact_system_folders_only() {
+        use std::path::Path;
+        let r = Path::new("/srv/prism");
+        for p in [
+            r"C:\",
+            "c:/",
+            "C:",
+            r"D:\",
+            r"C:\Users",
+            r"c:\users\",
+            r"C:\ProgramData",
+            r"E:\ProgramData",
+            "/",
+            "/var",
+            "/opt/",
+            "/root",
+            "/home",
+            "/Users",
+            r"C:\Windows\Temp",
+        ] {
+            let e = super::check_folder_edit("collect.dir", Path::new(p), r).unwrap_err();
+            assert!(e.to_string().starts_with("collect.dir: "), "{p}: {e}");
+            assert!(super::is_system_dir(Path::new(p)), "{p}");
+        }
+        for p in [
+            r"C:\Users\x\data",
+            r"C:\ProgramData\BlueOnyxPrism\dataset",
+            r"D:\dataset",
+            "/home/x/data",
+            "/var/lib/prism/dataset",
+            "/opt/prism/shots",
+            r"C:\Usersx",
+        ] {
+            assert!(
+                super::check_folder_edit("collect.dir", Path::new(p), r).is_ok(),
+                "{p}"
+            );
+        }
+        // Loading never fails over the new exact entries.
+        for p in [r"D:\", r"C:\Users", "/home", "/var"] {
+            assert!(
+                super::validate_dir_setting("collect.dir", p, r).is_ok(),
+                "{p}"
+            );
+        }
+    }
+
+    /// S1: a folder setting may not be, hold or lie inside the data root's `auth`, `tools`,
+    /// `openvino` or `onnxruntime` (so not the data root itself), also through a link.
+    #[test]
+    fn folder_edits_refuse_protected_data_folders() {
+        let root = crate::test_dirs::TempDir::new("protected");
+        std::fs::create_dir_all(root.join("auth").join("tls")).unwrap();
+        std::fs::create_dir_all(root.join("tools").join("hf")).unwrap();
+        for p in [
+            root.to_path_buf(),
+            root.join("auth"),
+            root.join("auth").join("tls"),
+            root.join("tools").join("hf"),
+            root.join("openvino"),
+            root.join("onnxruntime").join("cuda"),
+        ] {
+            let e = super::check_folder_edit("save_image_path", &p, &root).unwrap_err();
+            assert!(e.to_string().contains("secrets"), "{}: {e}", p.display());
+        }
+        for p in [
+            root.join("data"),
+            root.join("openvino-cache"),
+            root.join("dataset").join("auth"),
+        ] {
+            assert!(
+                super::check_folder_edit("save_image_path", &p, &root).is_ok(),
+                "{}",
+                p.display()
+            );
+        }
+        assert_eq!(
+            super::inside_protected(&root.join("auth").join("users.json"), &root),
+            Some(root.join("auth"))
+        );
+        assert_eq!(super::inside_protected(&root.join("models"), &root), None);
+        // A link to `auth` counts as `auth`.
+        let link = root.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("auth"), &link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(root.join("auth"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert!(super::protected_conflict(&link, &root).is_some());
+        assert!(super::inside_protected(&link.join("users.json"), &root).is_some());
+    }
+
+    /// A config file holding such a folder loads; the start names it.
+    #[test]
+    fn protected_folders_in_the_file_are_start_warnings() {
+        let root = crate::test_dirs::TempDir::new("protected-warn");
+        let mut c = super::Config {
+            download_dir: Some(root.to_path_buf()),
+            ..super::Config::default()
+        };
+        assert!(super::protected_dir_warnings(&c).is_empty());
+        c.save_image_path = Some(root.to_path_buf());
+        // A drive root (absolute on either OS).
+        let drive = if cfg!(windows) { r"D:\" } else { "/home" };
+        c.collect.dir = Some(std::path::PathBuf::from(drive));
+        let w = super::protected_dir_warnings(&c);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with("save_image_path: "), "{w:?}");
+        assert!(w[1].starts_with("collect.dir: "), "{w:?}");
+        assert!(c.validate().is_ok());
+    }
+
+    /// S1 review: each warning says what the service does about it: retention skips only the
+    /// saved-image folder and the dataset; the other folders are only named. A training folder
+    /// others may write in is named too (its permission check is passed in here).
+    #[test]
+    fn start_warnings_say_what_happens_and_name_an_open_training_folder() {
+        use crate::private_dir::Openness;
+        let root = crate::test_dirs::TempDir::new("protected-words");
+        let runs = root.join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let mut c = super::Config {
+            download_dir: Some(root.to_path_buf()),
+            save_image_path: Some(root.join("auth")),
+            log_path: Some(root.join("tools")),
+            ..super::Config::default()
+        };
+        c.training.dir = Some(runs.clone());
+        let closed = |_: &std::path::Path| -> anyhow::Result<Openness> { Ok(Openness::Closed) };
+        let w = super::protected_dir_warnings_with(&c, &closed);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with("save_image_path: "), "{w:?}");
+        assert!(w[0].contains("retention prunes nothing there"), "{w:?}");
+        assert!(w[1].starts_with("log_path: "), "{w:?}");
+        assert!(!w[1].contains("retention"), "{w:?}");
+        let open = |_: &std::path::Path| -> anyhow::Result<Openness> {
+            Ok(Openness::OpenTo(vec!["Users".into()]))
+        };
+        let w = super::protected_dir_warnings_with(&c, &open);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[2].starts_with("training.dir: "), "{w:?}");
+        assert!(w[2].contains("lets Users write"), "{w:?}");
+        // A training folder that does not exist yet is not looked at.
+        c.training.dir = Some(root.join("later"));
+        assert_eq!(super::protected_dir_warnings_with(&c, &open).len(), 2);
+    }
+
+    /// S1 review: each start warning says what its cause changes. Only a saved-image folder that
+    /// is, holds or lies inside a protected folder is left unpruned; a saved-image folder that is
+    /// a system folder is still pruned of the service's own images, and the dataset folder is
+    /// pruned by the collector inside its own day folders, so neither says "prunes nothing".
+    #[test]
+    fn start_warnings_name_their_cause() {
+        let root = crate::test_dirs::TempDir::new("protected-cause");
+        let system = std::path::PathBuf::from(if cfg!(windows) { r"D:\" } else { "/home" });
+        let closed = |_: &std::path::Path| -> anyhow::Result<crate::private_dir::Openness> {
+            Ok(crate::private_dir::Openness::Closed)
+        };
+        let mut c = super::Config {
+            download_dir: Some(root.to_path_buf()),
+            save_image_path: Some(system.clone()),
+            ..super::Config::default()
+        };
+        c.collect.dir = Some(root.join("auth"));
+        let w = super::protected_dir_warnings_with(&c, &closed);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with("save_image_path: "), "{w:?}");
+        assert!(!w[0].contains("prunes nothing"), "{w:?}");
+        assert!(w[0].contains("only the images the service saved"), "{w:?}");
+        assert!(w[1].starts_with("collect.dir: "), "{w:?}");
+        assert!(!w[1].contains("prunes nothing"), "{w:?}");
+        c.save_image_path = Some(root.join("auth"));
+        let w = super::protected_dir_warnings_with(&c, &closed);
+        assert!(w[0].contains("retention prunes nothing there"), "{w:?}");
+    }
+
+    /// S1 review: a data root inside a system tree (an archive install in `C:\Program Files`,
+    /// macOS's `/usr/local/var/...`) still takes folder edits under it, as
+    /// [`super::validate_dir_setting`] does; its protected folders and system folders outside it
+    /// stay refused, and a default config there starts without a warning.
+    #[test]
+    fn folder_edits_under_a_data_root_in_a_system_tree_are_accepted() {
+        let root = std::path::PathBuf::from(if cfg!(windows) {
+            r"C:\Program Files\BlueOnyxPrism"
+        } else {
+            "/usr/local/var/x"
+        });
+        assert!(super::is_system_dir(&root));
+        for p in [
+            root.join("dataset2"),
+            root.join("models"),
+            root.join("logs"),
+        ] {
+            assert!(
+                super::check_folder_edit("collect.dir", &p, &root).is_ok(),
+                "{}",
+                p.display()
+            );
+        }
+        for p in [
+            root.clone(),
+            root.join("auth"),
+            root.join("tools").join("hf"),
+        ] {
+            assert!(
+                super::check_folder_edit("collect.dir", &p, &root).is_err(),
+                "{}",
+                p.display()
+            );
+        }
+        let outside = if cfg!(windows) {
+            r"C:\Program Files\Other"
+        } else {
+            "/usr/local/var/other"
+        };
+        assert!(super::check_folder_edit("collect.dir", Path::new(outside), &root).is_err());
+        // `..` never counts as under the root.
+        let up = root.join("..").join("Other");
+        assert!(super::check_folder_edit("collect.dir", &up, &root).is_err());
+        let c = super::Config {
+            download_dir: Some(root.clone()),
+            ..super::Config::default()
+        };
+        let w = super::protected_dir_warnings(&c);
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]

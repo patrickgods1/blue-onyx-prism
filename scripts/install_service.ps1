@@ -22,7 +22,7 @@
     - Creates <data root>\auth (the HTTPS certificate's key) with a protected DACL of its own:
       Administrators and SYSTEM full control, the service account Modify, no Users
     - Configures automatic restart on failure and firewall rules for the HTTP and HTTPS ports,
-      both limited to the local subnet
+      both limited to the local subnet and the Domain and Private network profiles
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout),
       so an OS restart gives the service time for its bounded stop
 .PARAMETER InstallDir
@@ -268,16 +268,18 @@ if (-not $useSystem) { $authGrants += "${runAs}:(OI)(CI)M" }
 Invoke-Icacls $authDir /inheritance:r /grant:r @authGrants /Q
 Write-Host "Protected $authDir (Administrators, SYSTEM and the service account only)."
 
-# Both ports, the local subnet only (an existing rule of an older install gets that scope too).
+# Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
+# a cafe's network keeps the ports closed). An existing rule of an older install gets that scope
+# and those profiles too.
 foreach ($rule in @(
         @{ Name = "Blue Onyx Prism ($Port)"; Port = $Port },
         @{ Name = "Blue Onyx Prism HTTPS ($HttpsPort)"; Port = $HttpsPort })) {
-    Write-Host "Firewall rule for TCP $($rule.Port) (local subnet) ..."
+    Write-Host "Firewall rule for TCP $($rule.Port) (local subnet, Domain and Private profiles) ..."
     $existing = Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     if ($existing) {
-        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet
+        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private
     } else {
-        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
     }
 }
 

@@ -5,7 +5,8 @@ The service reads ONNX directly through OpenVINO's ONNX frontend. Use this fallb
 fails to load that way (an unsupported op, or a dynamic shape the frontend cannot resolve), or to
 store FP16 weights for a smaller file and faster GPU compile.
 
-Usage (inside the project venv, see scripts/requirements-export.txt):
+Usage (inside a venv made from the service's hashed lock: README, "Exporting models", "By hand";
+from a release archive, which has no locks, with scripts/requirements-export.txt):
 
     python scripts/convert_onnx_to_ir.py models/rt-detrv2-s.onnx
     python scripts/convert_onnx_to_ir.py models/IPcam-general.onnx --fp32 --out C:/BlueOnyx/models

@@ -417,6 +417,9 @@ fn safe_stem(name: &str) -> Option<String> {
 /// JPEG ([`is_jpeg`]; what Blue Iris sends): no second encode, and no second generation of JPEG
 /// loss. Otherwise (a PNG upload, or no bytes kept) `img` is encoded as a quality-95 JPEG, so
 /// the file is a JPEG whatever was uploaded and its `.jpg` name stays true.
+///
+/// These two names are what saved-image retention prunes, and nothing else in the folder
+/// ([`crate::retention::saved_images`]). Returns the bytes written.
 pub fn save_annotated(
     dir: &Path,
     name: &str,
@@ -424,23 +427,31 @@ pub fn save_annotated(
     preds: &[Prediction],
     save_ref: bool,
     upload: Option<&[u8]>,
-) -> Result<()> {
+) -> Result<u64> {
     let stem = safe_stem(name).unwrap_or_else(|| format!("image_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
 
     let annotated = draw_predictions(img, preds);
-    let od_path = dir.join(format!("{stem}_od.jpg"));
-    crate::fsx::write_atomic(&od_path, &encode_jpeg(&annotated, 95)?)
+    let od_path = dir.join(format!("{stem}{}", crate::retention::ANNOTATED_SUFFIX));
+    let od = encode_jpeg(&annotated, 95)?;
+    crate::fsx::write_atomic(&od_path, &od)
         .with_context(|| format!("writing {}", od_path.display()))?;
+    let mut bytes = od.len() as u64;
     if save_ref {
         let ref_path = dir.join(format!("{stem}.jpg"));
-        let written = match upload.filter(|b| is_jpeg(b)) {
-            Some(bytes) => crate::fsx::write_atomic(&ref_path, bytes),
-            None => crate::fsx::write_atomic(&ref_path, &encode_jpeg(img, 95)?),
+        let encoded;
+        let data = match upload.filter(|b| is_jpeg(b)) {
+            Some(bytes) => bytes,
+            None => {
+                encoded = encode_jpeg(img, 95)?;
+                &encoded
+            }
         };
-        written.with_context(|| format!("writing {}", ref_path.display()))?;
+        crate::fsx::write_atomic(&ref_path, data)
+            .with_context(|| format!("writing {}", ref_path.display()))?;
+        bytes = bytes.saturating_add(data.len() as u64);
     }
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]

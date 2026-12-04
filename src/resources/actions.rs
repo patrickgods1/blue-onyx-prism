@@ -293,8 +293,20 @@ impl EntryRemoved {
     }
 }
 
+/// Whether `p` is a classes file a Remove may delete: `.yaml` / `.yml` only (a `classes` entry
+/// can name any file, and must not make Remove delete it).
+fn is_classes_file(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+}
+
 /// The files of entry `m` that its Remove may delete (see [`EntryRemoved::files`]), or why the
-/// model file stays. `others` are the entries left in the config.
+/// model file stays. `others` are the entries left in the config. Only model files (`.onnx`, or
+/// `.xml` with its `.bin`), their sidecars (`<stem>.yaml`, `<stem>.provenance.json`) and a
+/// `.yaml` / `.yml` classes file, in the models folder; never anything inside the data root's
+/// `auth`, `tools`, `openvino` or `onnxruntime` ([`crate::config::inside_protected`], through a
+/// link too).
 fn entry_files(
     config: &Config,
     m: &crate::config::ModelConfig,
@@ -303,6 +315,26 @@ fn entry_files(
     let model = config.data_path(&m.path);
     if !model.is_file() {
         return (Vec::new(), None);
+    }
+    let data_root = config.data_root();
+    if let Some(p) = crate::config::inside_protected(&model, &data_root) {
+        return (
+            Vec::new(),
+            Some(format!(
+                "its file {} is inside {}, which Remove never touches, so it stays",
+                model.display(),
+                p.display()
+            )),
+        );
+    }
+    if model_ext(&model).is_none() {
+        return (
+            Vec::new(),
+            Some(format!(
+                "its file {} is not a model file (.onnx, .xml), so it stays",
+                model.display()
+            )),
+        );
     }
     let models_dir = config.data_path(&config.models_dir);
     if !under_root(&model, &models_dir) {
@@ -358,11 +390,15 @@ fn entry_files(
     files.push(model.with_file_name(format!("{stem}.provenance.json")));
     if let Some(c) = &m.classes {
         let c = config.data_path(c);
-        if under_root(&c, &models_dir) && model_ext(&c).is_none() {
+        if under_root(&c, &models_dir) && is_classes_file(&c) {
             files.push(c);
         }
     }
-    files.retain(|f| f.is_file() && !in_use.iter().any(|u| same_file(u, f)));
+    files.retain(|f| {
+        f.is_file()
+            && crate::config::inside_protected(f, &data_root).is_none()
+            && !in_use.iter().any(|u| same_file(u, f))
+    });
     files.dedup_by(|a, b| same_file(a, b));
     (files, None)
 }
@@ -1022,6 +1058,102 @@ mod custom_model_tests {
         let r = remove_config_entry(&mut c, "cat").unwrap();
         assert!(r.files.is_empty() && r.kept.unwrap().contains("catalog model"));
         assert!(cat.exists());
+    }
+
+    /// S1 (HIGH): Remove deletes only model files, their sidecars and a `.yaml` / `.yml`
+    /// classes file, never a secret: an entry naming `auth/users.json` (models folder = the data
+    /// root) or a model inside `auth`, `tools`, `openvino` or `onnxruntime` deletes nothing, and a
+    /// `.txt` classes file stays.
+    #[test]
+    fn remove_entry_deletes_only_model_files_and_never_secrets() {
+        let (_d, mut c) = setup();
+        let root = c.data_root();
+        c.models_dir = root.clone();
+        let users = root.join("auth").join("users.json");
+        let in_auth = root.join("auth").join("x.onnx");
+        let in_tools = root.join("tools").join("hf").join("y.onnx");
+        let in_ov = root.join("openvino").join("z.xml");
+        let ov_bin = root.join("openvino").join("z.bin");
+        let notes = root.join("notes.txt");
+        let mine = root.join("mine.xml");
+        let mine_bin = root.join("mine.bin");
+        let mine_classes = root.join("mine-classes.yml");
+        let token = root.join("auth").join("token.yaml");
+        for f in [
+            &users,
+            &in_auth,
+            &in_tools,
+            &in_ov,
+            &ov_bin,
+            &notes,
+            &mine,
+            &mine_bin,
+            &mine_classes,
+            &token,
+        ] {
+            touch(f);
+        }
+        c.models = vec![
+            entry("a", Path::new("other.onnx"), true),
+            entry("users", &users, false),
+            ModelConfig {
+                classes: Some(notes.clone()),
+                ..entry("in-auth", &in_auth, false)
+            },
+            entry("in-tools", &in_tools, false),
+            entry("in-ov", &in_ov, false),
+            ModelConfig {
+                classes: Some(token.clone()),
+                ..entry("mine", &mine, false)
+            },
+        ];
+
+        let r = remove_config_entry(&mut c, "users").unwrap();
+        assert!(r.files.is_empty(), "{:?}", r.files);
+        let msg = r.delete_files();
+        assert!(msg.contains("which Remove never touches"), "{msg}");
+        for name in ["in-auth", "in-tools", "in-ov"] {
+            let r = remove_config_entry(&mut c, name).unwrap();
+            assert!(r.files.is_empty(), "{name}: {:?}", r.files);
+            assert!(r.delete_files().contains("never touches"), "{name}");
+        }
+        assert!(
+            [&users, &in_auth, &in_tools, &in_ov, &ov_bin, &notes]
+                .iter()
+                .all(|f| f.exists())
+        );
+
+        // A model of its own: the .xml and its .bin go; a classes file inside `auth` stays.
+        let r = remove_config_entry(&mut c, "mine").unwrap();
+        assert_eq!(r.files, vec![mine.clone(), mine_bin.clone()]);
+        r.delete_files();
+        assert!(!mine.exists() && !mine_bin.exists() && token.exists());
+
+        // A `.txt` classes file stays; a `.yml` one goes; a non-model `path` stays.
+        let other = root.join("m.onnx");
+        touch(&other);
+        c.models.push(ModelConfig {
+            classes: Some(notes.clone()),
+            ..entry("txt", &other, false)
+        });
+        let r = remove_config_entry(&mut c, "txt").unwrap();
+        assert_eq!(r.files, vec![other.clone()]);
+        r.delete_files();
+        assert!(notes.exists() && !other.exists());
+        touch(&other);
+        c.models.push(ModelConfig {
+            classes: Some(mine_classes.clone()),
+            ..entry("yml", &other, false)
+        });
+        let r = remove_config_entry(&mut c, "yml").unwrap();
+        assert_eq!(r.files, vec![other.clone(), mine_classes.clone()]);
+        r.delete_files();
+        assert!(!mine_classes.exists());
+        c.models.push(entry("notes", &notes, false));
+        let r = remove_config_entry(&mut c, "notes").unwrap();
+        assert!(r.files.is_empty());
+        assert!(r.delete_files().contains("not a model file"));
+        assert!(notes.exists());
     }
 
     /// QA-081: a `..` in an entry's path or classes never reaches outside the models folder:

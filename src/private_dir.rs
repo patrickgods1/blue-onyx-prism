@@ -125,11 +125,14 @@ pub fn ensure_child(auth: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Create `dir` (its parent exists): true when made now. Something that is not a folder in its
-/// place is an error.
+/// place is an error, and so is a link ([`refuse_link`]).
 fn make_dir(dir: &Path) -> Result<bool> {
     match std::fs::create_dir(dir) {
         Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {
+            refuse_link(dir)?;
+            Ok(false)
+        }
         Err(e) => Err(anyhow::anyhow!(
             "creating {}: {e}; check that this account may write in {} and that no file has \
              that name",
@@ -137,6 +140,26 @@ fn make_dir(dir: &Path) -> Result<bool> {
             dir.parent().unwrap_or(dir).display()
         )),
     }
+}
+
+/// An error when `dir` is a link rather than a folder of its own, read from the entry itself
+/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows a junction (std
+/// reports both name-surrogate reparse points as symlinks), never another reparse point such as a
+/// OneDrive / cloud-files placeholder folder. Someone who could create `auth` before the service
+/// (an older install let every local account write in the data folder) could point it at a folder
+/// of theirs and receive every secret written there; this refuses such a link.
+fn refuse_link(dir: &Path) -> Result<()> {
+    let meta =
+        std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!(
+            "{} is a link (a symlink or junction), not a folder of its own, so the service's \
+             secrets are not written there; move the link away (its target is left as it is) \
+             and start the service again",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// The warning of a Windows folder that kept its parent's permissions.
@@ -182,6 +205,96 @@ fn protect_new_folder(dir: &Path) -> Result<(), String> {
         let _ = dir;
         Ok(())
     }
+}
+
+/// Who besides the service's own accounts may write in a folder ([`open_to_others`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Openness {
+    /// No broad group may write (Windows: no allow entry for Everyone, Users, Authenticated
+    /// Users or INTERACTIVE with a write right; Unix: not writable by others).
+    Closed,
+    /// The volume keeps no permissions (FAT, exFAT): nothing to check or restrict.
+    NoAcls,
+    /// Who may write: the broad groups' names (Windows) or `others` (Unix mode o+w).
+    OpenTo(Vec<String>),
+}
+
+/// The name of a broad group's SID ([`crate::backend::acl::BROAD_SIDS`]), for messages.
+#[cfg(windows)]
+fn broad_name(sid: &str) -> String {
+    match sid {
+        "S-1-1-0" => "Everyone".to_string(),
+        "S-1-5-32-545" => "Users".to_string(),
+        "S-1-5-11" => "Authenticated Users".to_string(),
+        "S-1-5-4" => "INTERACTIVE".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether accounts other than the service's and the administrators' may write in `dir` (S1, the
+/// training folder a user picks): Windows reads the DACL entry by entry
+/// ([`crate::backend::acl::folder_writers`], never the text of `icacls`); Unix reads the mode
+/// (others may write, `o+w`). An error when the permissions cannot be read.
+pub fn open_to_others(dir: &Path) -> Result<Openness> {
+    #[cfg(windows)]
+    {
+        use crate::backend::acl::{FolderWriters, folder_writers};
+        Ok(match folder_writers(dir)? {
+            FolderWriters::NoAcls => Openness::NoAcls,
+            FolderWriters::Broad(v) if v.is_empty() => Openness::Closed,
+            FolderWriters::Broad(v) => Openness::OpenTo(v.iter().map(|s| broad_name(s)).collect()),
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)
+            .with_context(|| format!("reading {}", dir.display()))?
+            .permissions()
+            .mode();
+        Ok(if mode & 0o002 != 0 {
+            Openness::OpenTo(vec!["others (o+w)".to_string()])
+        } else {
+            Openness::Closed
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        Ok(Openness::Closed)
+    }
+}
+
+/// Create `dir` (and its missing parents) as a folder of the service's (S1, the training folder):
+/// when it is made now, Windows gives it a protected DACL ([`acl::protect_private_folder`]:
+/// Administrators and SYSTEM full control, this account full control, the installed service's
+/// account modify, nothing inherited, no Users) unless its volume keeps no permissions; Unix makes
+/// it 0750 (the service's data root mode). A folder that exists is left as it is. A permission
+/// that cannot be set is logged as a warning and the folder used anyway.
+pub fn make_service_folder(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        let keeps = !matches!(open_to_others(dir), Ok(Openness::NoAcls));
+        if keeps && let Err(why) = acl::protect_private_folder(dir, acl::ServiceAccess::Modify) {
+            tracing::warn!(
+                "{} was created but keeps the permissions of the folder above it ({why}); other \
+                 accounts on this computer may be able to read or change it",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750)) {
+            tracing::warn!("restricting {} to mode 0750: {e}", dir.display());
+        }
+    }
+    Ok(())
 }
 
 /// Unix: `dir` is 0700, and owned like `parent` when this runs as root (a root-owned `auth` in
@@ -310,6 +423,55 @@ mod tests {
     /// A probe answering "protected" (the installer's folder, or any Unix folder).
     fn protected(_: &Path) -> Result<bool> {
         Ok(true)
+    }
+
+    /// `link` pointing at the folder `target`: a symlink on Unix, a junction on Windows (what a
+    /// local account can make without any privilege).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+    }
+
+    /// S1 review: an `auth` or `auth/tls` that is a link (a junction on Windows, which std's
+    /// `symlink_metadata` reports as a symlink; `is_dir` follows it) is refused, and nothing is
+    /// written through it.
+    #[test]
+    fn a_linked_auth_folder_is_refused() {
+        let root = scratch();
+        let target = root.0.join("theirs");
+        std::fs::create_dir_all(&target).unwrap();
+        let auth = path(&root.0);
+        link_dir(&target, &auth);
+        assert!(
+            auth.is_dir(),
+            "a link to a folder looks like a folder when followed"
+        );
+        let e = ensure_with(&root.0, &|_| Ok(()), &protected).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e:#}");
+        assert!(names(&target).is_empty());
+
+        // `auth` itself a real folder, `auth/tls` a link.
+        #[cfg(unix)]
+        std::fs::remove_file(&auth).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&auth).unwrap();
+        assert!(target.is_dir(), "removing the link keeps its target");
+        let (auth, _) = ensure_with(&root.0, &|_| Ok(()), &protected).unwrap();
+        link_dir(&target, &auth.join("tls"));
+        let e = ensure_child(&auth, "tls").unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e:#}");
+        // A real folder passes.
+        assert!(ensure_child(&auth, "other").is_ok());
     }
 
     #[test]

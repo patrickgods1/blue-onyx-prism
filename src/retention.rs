@@ -8,6 +8,18 @@
 //! other writer, see [`prune_dataset`]): the sweeper asks it to. The same thread runs the
 //! storage sweep of rebuildable files once a day ([`crate::storage::sweep`]).
 //!
+//! Own files only (security audit S1): `save_image_path` may name a folder that holds other
+//! files, so the saved-image prune counts and deletes only what the writer makes there, an
+//! annotated `<stem>_od.jpg` and, beside it, its reference `<stem>.jpg` ([`saved_images`]), one
+//! saved image per pair, directly in the folder; anything else is never counted or touched. A
+//! save-image folder that is, holds or lies inside a protected data folder
+//! ([`crate::config::protected_conflict`]: `auth`, `tools`, `openvino`, `onnxruntime`) is never
+//! pruned, by the sweeper or the image writer (warned once per folder); the dataset prune touches
+//! only frames inside the collector's `<scene>/<camera>/<date>` day folders and runs wherever
+//! `collect.dir` is. Between sweeps the image
+//! writer keeps a running byte count and a free-space floor of [`MIN_FREE_MB`] (`worker/save.rs`),
+//! so a burst cannot fill the disk in the ten minutes between two ticks.
+//!
 //! Crash repair (audit 2026-11 phase 2): the dataset prune's walk also finds what an interrupted
 //! write or a killed pass left (stale temporary files, orphan sidecars, day folders whose index
 //! names deleted frames, empty day folders) and puts it right ([`prune_dataset`]). Index rewrites
@@ -42,12 +54,16 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub const FIRST_SWEEP_DELAY: Duration = Duration::from_secs(30);
 /// A persisting low-space condition is logged at most this often.
 pub const FREE_SPACE_WARN_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// Only files with these extensions (lowercase) are ever deleted by the pruner.
-pub const PRUNABLE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png"];
+/// The end of the annotated image's name the saved-image writer gives it, `<stem>_od.jpg`
+/// ([`crate::image::save_annotated`]); its reference copy (`save_ref_image`) is `<stem>.jpg`.
+/// The pruner deletes only those two ([`saved_images`]): any other file in the folder stays.
+pub const ANNOTATED_SUFFIX: &str = "_od.jpg";
+/// The reference copy's extension, as the writer spells it.
+const REFERENCE_EXT: &str = ".jpg";
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 /// A file retention may delete: (path, modified time, bytes).
-type Entry = (PathBuf, SystemTime, u64);
+pub type Entry = (PathBuf, SystemTime, u64);
 const SECS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// Which of `entries` (path, modified time, size) to delete, oldest first: first everything
@@ -112,6 +128,8 @@ pub struct PruneReport {
     pub failed: usize,
     /// Prunable files left in the folder.
     pub remaining: usize,
+    /// Their bytes ([`prune_saved_images`] only: what the image-save thread counts from).
+    pub remaining_bytes: u64,
     /// The dataset's size after this pass ([`prune_dataset`] only).
     pub usage: DatasetUsage,
     /// The pass ended early for a stop ([`prune_dataset_until`], [`prune_saved_images`]); the
@@ -140,45 +158,103 @@ pub struct DatasetUsage {
     pub protected_frames: u64,
 }
 
-fn is_prunable(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| PRUNABLE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-}
-
-/// Delete the oldest jpg/jpeg/png files directly in `dir` (no recursion, symlinks and other
-/// file types are never touched) until none is older than `max_age_days` and the total is at
-/// most `max_mb`. 0 disables a limit. A missing folder is not an error. `stop` is checked between
-/// two deletions: once it is cancelled the pass ends with [`PruneReport::stopped`] (the service's
-/// stop joins the sweeper thread running it), and the next pass goes on.
-pub fn prune_saved_images(
+/// The saved images of the writer directly in `dir` ([`ANNOTATED_SUFFIX`]): one entry per
+/// annotated image `<stem>_od.jpg`, with its time and the size of it plus its reference copy
+/// `<stem>.jpg` when that exists (the two go together, so a reference never outlives its
+/// annotated image and is never left unowned), and the reference of each entry that has one.
+/// Regular files only (a symlink is never followed or listed), named exactly as the writer names
+/// them; every other file (a `.png`, a `.jpg` with no `_od.jpg` beside it, anything the user put
+/// there, and macOS's `._*` / `.DS_Store` metadata files even when named like the writer's,
+/// [`crate::collect::layout::is_os_metadata`]) is not listed, so retention never deletes it. A
+/// missing folder lists nothing.
+pub fn saved_images(
     dir: &Path,
-    max_age_days: u32,
-    max_mb: u64,
-    stop: &CancellationToken,
-) -> Result<PruneReport> {
+) -> Result<(Vec<Entry>, std::collections::HashMap<PathBuf, PathBuf>)> {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PruneReport::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), std::collections::HashMap::new()));
+        }
         Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
     };
-    let mut entries = Vec::new();
+    // Regular files by name, with their time and size. `DirEntry::file_type` / `metadata` do
+    // not follow symlinks.
+    let mut files: std::collections::BTreeMap<String, (SystemTime, u64)> =
+        std::collections::BTreeMap::new();
     for ent in rd.flatten() {
-        // `DirEntry::file_type` / `metadata` do not follow symlinks.
         let Ok(ft) = ent.file_type() else { continue };
-        if !ft.is_file() || !is_prunable(&ent.path()) {
+        if !ft.is_file() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.ends_with(REFERENCE_EXT) || crate::collect::layout::is_os_metadata(&name) {
             continue;
         }
         let Ok(meta) = ent.metadata() else { continue };
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        entries.push((ent.path(), modified, meta.len()));
+        files.insert(name, (modified, meta.len()));
     }
+    // The references first: a `<stem>.jpg` beside `<stem>_od.jpg` belongs to that one, even when
+    // its own name ends in `_od.jpg` (an upload named `x_od.jpg` makes `x_od_od.jpg` and
+    // `x_od.jpg`).
+    let reference_of = |od: &str| {
+        od.strip_suffix(ANNOTATED_SUFFIX)
+            .map(|stem| format!("{stem}{REFERENCE_EXT}"))
+    };
+    let references: std::collections::HashSet<String> = files
+        .keys()
+        .filter_map(|n| reference_of(n))
+        .filter(|r| files.contains_key(r))
+        .collect();
+    let mut entries = Vec::new();
+    let mut pairs = std::collections::HashMap::new();
+    for (name, (modified, len)) in &files {
+        if !name.ends_with(ANNOTATED_SUFFIX) || references.contains(name) {
+            continue;
+        }
+        let path = dir.join(name);
+        let mut bytes = *len;
+        if let Some(r) = reference_of(name)
+            && let Some((_, rlen)) = files.get(&r)
+        {
+            bytes = bytes.saturating_add(*rlen);
+            pairs.insert(path.clone(), dir.join(r));
+        }
+        entries.push((path, *modified, bytes));
+    }
+    Ok((entries, pairs))
+}
+
+/// Delete the oldest saved images of the writer directly in `dir` ([`saved_images`]: each
+/// `<stem>_od.jpg` with its `<stem>.jpg`; no recursion, symlinks and every other file never
+/// touched) until none is older than `max_age_days` and their total is at most `max_mb`. 0
+/// disables a limit. A missing folder is not an error. `stop` is checked between two deletions:
+/// once it is cancelled the pass ends with [`PruneReport::stopped`] (the service's stop joins the
+/// sweeper thread running it), and the next pass goes on. The counts are of saved images (an
+/// annotated image and its reference count once).
+pub fn prune_saved_images(
+    dir: &Path,
+    max_age_days: u32,
+    max_mb: u64,
+    stop: &CancellationToken,
+) -> Result<PruneReport> {
+    let (entries, pairs) = saved_images(dir)?;
     let age =
         (max_age_days > 0).then(|| Duration::from_secs(u64::from(max_age_days) * SECS_PER_DAY));
     let cap = (max_mb > 0).then(|| max_mb.saturating_mul(BYTES_PER_MB));
+    // The reference first: a stop or a failure between the two leaves the annotated image,
+    // which still owns nothing and is pruned at the next pass.
     let report = delete_planned(&entries, SystemTime::now(), age, cap, stop, &mut |p| {
+        if let Some(r) = pairs.get(p) {
+            match std::fs::remove_file(r) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
         std::fs::remove_file(p)
     });
     if report.deleted > 0 || report.failed > 0 || report.stopped {
@@ -200,7 +276,9 @@ pub fn prune_saved_images(
 }
 
 /// [`prune_saved_images`]'s plan and deletions over `entries`, each doomed file removed with
-/// `remove` and its size read from its entry; `stop` is checked before each removal.
+/// `remove` and its size read from its entry; `stop` is checked before each removal. A file
+/// already gone (`NotFound`: the image-save thread and the sweeper both prune the folder, and the
+/// other got there first) is neither deleted nor failed here; it only leaves the remaining count.
 fn delete_planned(
     entries: &[(PathBuf, SystemTime, u64)],
     now: SystemTime,
@@ -211,6 +289,7 @@ fn delete_planned(
 ) -> PruneReport {
     let mut report = PruneReport {
         remaining: entries.len(),
+        remaining_bytes: entries.iter().map(|e| e.2).fold(0, u64::saturating_add),
         ..PruneReport::default()
     };
     for (path, _, size) in plan_prune(entries, now, max_age, max_bytes) {
@@ -223,6 +302,11 @@ fn delete_planned(
                 report.deleted += 1;
                 report.freed_bytes = report.freed_bytes.saturating_add(*size);
                 report.remaining = report.remaining.saturating_sub(1);
+                report.remaining_bytes = report.remaining_bytes.saturating_sub(*size);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.remaining = report.remaining.saturating_sub(1);
+                report.remaining_bytes = report.remaining_bytes.saturating_sub(*size);
             }
             Err(e) => {
                 report.failed += 1;
@@ -863,6 +947,31 @@ pub struct SweeperConfig {
     pub storage: Option<crate::storage::Settings>,
 }
 
+/// Folder settings the sweeper already warned about ([`refused_folder`]), once per process.
+static REFUSED_WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether retention (the sweeper and the image writer's own prune, `worker/save.rs`) leaves the
+/// saved-image folder `dir` of setting `key` unpruned: it is, holds or lies
+/// inside a protected folder of the data root ([`crate::config::protected_conflict`]; a config
+/// file can hold such a value, the web UI refuses it). Warned once per folder and process.
+pub(crate) fn refused_folder(key: &str, dir: &Path, data_root: &Path) -> bool {
+    use crate::sync::LockExt as _;
+    let Some(p) = crate::config::protected_conflict(dir, data_root) else {
+        return false;
+    };
+    let mut warned = REFUSED_WARNED.lock_recover();
+    if !warned.iter().any(|w| w == dir) {
+        warned.push(dir.to_path_buf());
+        tracing::warn!(
+            "{key} {} is, holds or lies inside {}: retention prunes nothing there; set {key} to \
+             a folder of its own",
+            dir.display(),
+            p.display()
+        );
+    }
+    true
+}
+
 /// True when a low-space warning may be logged now (never yet, or the last is old enough).
 fn may_warn(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= FREE_SPACE_WARN_INTERVAL)
@@ -882,6 +991,7 @@ fn sweep(
     shutdown: &CancellationToken,
 ) {
     if let Some(dir) = &cfg.save_image_dir
+        && !refused_folder("save_image_path", dir, &cfg.data_root)
         && let Err(e) = prune_saved_images(dir, cfg.max_age_days, cfg.max_mb, shutdown)
     {
         tracing::warn!("saved-image retention: {e:#}");
@@ -889,6 +999,8 @@ fn sweep(
     if shutdown.is_cancelled() {
         return;
     }
+    // The dataset prune deletes only frames inside the collector's day folders, so a
+    // `collect.dir` the web UI would refuse is still pruned (the start warning names it).
     if let Some(ds) = &cfg.dataset {
         crate::collect::global().request_prune(ds.clone());
     }
@@ -1067,32 +1179,91 @@ mod tests {
         assert_eq!(out, vec![PathBuf::from("old"), PathBuf::from("a")]);
     }
 
+    /// `name` in `dir`, `bytes` long, modified `age_secs` ago.
+    fn file_aged(dir: &Path, name: &str, bytes: usize, age_secs: u64) {
+        let p = dir.join(name);
+        std::fs::write(&p, vec![0u8; bytes]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap();
+    }
+
     #[test]
     fn prune_only_touches_images_directly_in_dir() {
         let d = Tmp::new();
         let p = d.path();
-        for n in ["a.jpg", "b.JPEG", "c.png", "keep.txt", "keep.json"] {
-            std::fs::write(p.join(n), vec![0u8; 1024 * 1024]).unwrap();
+        const MB: usize = 1024 * 1024;
+        // Three saved images (oldest first), one with its reference copy.
+        file_aged(p, "a_od.jpg", MB, 300);
+        file_aged(p, "a.jpg", MB, 300);
+        file_aged(p, "b_od.jpg", MB, 200);
+        file_aged(p, "c_od.jpg", MB, 100);
+        for n in ["keep.txt", "keep.json"] {
+            std::fs::write(p.join(n), vec![0u8; MB]).unwrap();
         }
         std::fs::create_dir(p.join("sub")).unwrap();
-        std::fs::write(p.join("sub/x.jpg"), b"x").unwrap();
+        std::fs::write(p.join("sub/x_od.jpg"), b"x").unwrap();
         // Everything is brand new: the age limit deletes nothing.
         let r = prune_saved_images(p, 1, 0, &CancellationToken::new()).unwrap();
         assert_eq!(r.deleted, 0);
-        assert_eq!(r.remaining, 3);
-        // Size cap of 1 MB leaves the newest image; text files and the subfolder stay.
+        assert_eq!((r.remaining, r.remaining_bytes), (3, 4 * MB as u64));
+        // Size cap of 1 MB leaves the newest image; the oldest goes with its reference; text
+        // files and the subfolder stay.
         let r = prune_saved_images(p, 0, 1, &CancellationToken::new()).unwrap();
         assert_eq!(r.deleted, 2);
-        assert_eq!(r.freed_bytes, 2 * 1024 * 1024);
-        assert_eq!(r.remaining, 1);
+        assert_eq!(r.freed_bytes, 3 * MB as u64);
+        assert_eq!((r.remaining, r.remaining_bytes), (1, MB as u64));
         assert!(p.join("keep.txt").exists() && p.join("keep.json").exists());
-        assert!(p.join("sub/x.jpg").exists());
-        let jpgs = std::fs::read_dir(p)
+        assert!(p.join("sub/x_od.jpg").exists());
+        assert!(!p.join("a.jpg").exists() && !p.join("a_od.jpg").exists());
+        assert!(p.join("c_od.jpg").exists());
+    }
+
+    /// S1: the pruner deletes only what the writer wrote (`<stem>_od.jpg`, and `<stem>.jpg` when
+    /// its `<stem>_od.jpg` is there); a jpg or png the user put in the folder stays, whatever its
+    /// age and the size cap.
+    #[test]
+    fn prune_keeps_foreign_images() {
+        let d = Tmp::new();
+        let p = d.path();
+        const DAY: u64 = 24 * 60 * 60;
+        for n in [
+            "holiday.jpg",
+            "scan.png",
+            "photo.JPEG",
+            "x_OD.JPG",
+            "cam.jpg.bak",
+        ] {
+            file_aged(p, n, 4096, 90 * DAY);
+        }
+        file_aged(p, "cam1_od.jpg", 4096, 90 * DAY);
+        file_aged(p, "cam1.jpg", 4096, 90 * DAY);
+        // An upload named `y_od.jpg`: the writer made `y_od_od.jpg` and `y_od.jpg`.
+        file_aged(p, "y_od_od.jpg", 4096, 90 * DAY);
+        file_aged(p, "y_od.jpg", 4096, 90 * DAY);
+        file_aged(p, "new_od.jpg", 4096, 0);
+        let r = prune_saved_images(p, 30, 1, &CancellationToken::new()).unwrap();
+        assert_eq!(r.deleted, 2, "{r:?}");
+        let mut left: Vec<String> = std::fs::read_dir(p)
             .unwrap()
             .flatten()
-            .filter(|e| e.path().is_file() && is_prunable(&e.path()))
-            .count();
-        assert_eq!(jpgs, 1);
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "cam.jpg.bak",
+                "holiday.jpg",
+                "new_od.jpg",
+                "photo.JPEG",
+                "scan.png",
+                "x_OD.JPG"
+            ]
+        );
     }
 
     #[cfg(unix)]
@@ -1101,11 +1272,12 @@ mod tests {
         let d = Tmp::new();
         let outside = Tmp::new();
         std::fs::write(outside.path().join("t.jpg"), vec![0u8; 2 * 1024 * 1024]).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("t.jpg"), d.path().join("l.jpg")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("t.jpg"), d.path().join("l_od.jpg"))
+            .unwrap();
         let r = prune_saved_images(d.path(), 0, 1, &CancellationToken::new()).unwrap();
         assert_eq!(r.deleted, 0);
         assert!(outside.path().join("t.jpg").exists());
-        assert!(d.path().join("l.jpg").symlink_metadata().is_ok());
+        assert!(d.path().join("l_od.jpg").symlink_metadata().is_ok());
     }
 
     /// A frame (`<stem>.jpg` + `.json` + its index line) in `<dir>/<rel_day>`, `age_days` old.
@@ -1663,6 +1835,76 @@ mod tests {
         assert!(took < Duration::from_secs(5), "took {took:?}");
     }
 
+    /// S1 review: a file another pass deleted first (the image-save thread and the sweeper both
+    /// prune the folder) is gone, not a failure: it leaves the remaining count and is neither
+    /// deleted nor failed here.
+    #[test]
+    fn a_file_another_pass_deleted_is_not_a_failure() {
+        let v: Vec<_> = (0..4).map(|i| e(&format!("{i}_od.jpg"), i, 10)).collect();
+        let mut calls = 0;
+        let r = delete_planned(
+            &v,
+            at(100),
+            None,
+            Some(10),
+            &CancellationToken::new(),
+            &mut |_| {
+                calls += 1;
+                if calls == 1 {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!((r.failed, r.deleted, r.freed_bytes), (0, 2, 20), "{r:?}");
+        assert_eq!((r.remaining, r.remaining_bytes), (1, 10), "{r:?}");
+        // Through the folder: the annotated image gone between the listing and its removal.
+        let d = Tmp::new();
+        std::fs::write(d.path().join("a_od.jpg"), b"x").unwrap();
+        let (entries, _) = saved_images(d.path()).unwrap();
+        std::fs::remove_file(d.path().join("a_od.jpg")).unwrap();
+        let r = delete_planned(
+            &entries,
+            SystemTime::now(),
+            None,
+            Some(0),
+            &CancellationToken::new(),
+            &mut |p| std::fs::remove_file(p),
+        );
+        assert_eq!((r.failed, r.remaining), (0, 0), "{r:?}");
+    }
+
+    /// S1 review: macOS metadata files copied in with a folder (`._<name>`, `.DS_Store`) are not
+    /// saved images, even when named like one, and are never listed or pruned (as the dataset
+    /// walk skips them, [`layout::is_os_metadata`]).
+    #[test]
+    fn os_metadata_files_are_not_saved_images() {
+        let d = Tmp::new();
+        for name in [
+            "a_od.jpg",
+            "a.jpg",
+            "._a_od.jpg",
+            "._a.jpg",
+            "._b_od.jpg",
+            ".DS_Store",
+        ] {
+            std::fs::write(d.path().join(name), b"x").unwrap();
+        }
+        let (entries, pairs) = saved_images(d.path()).unwrap();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|(p, _, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a_od.jpg"]);
+        assert_eq!(pairs.len(), 1);
+        let r = prune_saved_images(d.path(), 0, 0, &CancellationToken::new()).unwrap();
+        assert_eq!(r.remaining, 1, "{r:?}");
+        for name in ["._a_od.jpg", "._a.jpg", "._b_od.jpg", ".DS_Store"] {
+            assert!(d.path().join(name).exists(), "{name}");
+        }
+    }
+
     /// RA-104: a cancel stops the saved-image prune between two deletions.
     #[test]
     fn a_cancel_stops_the_saved_image_prune_between_deletions() {
@@ -1681,10 +1923,10 @@ mod tests {
 
         // Through the folder: a cancelled token deletes nothing.
         let d = Tmp::new();
-        std::fs::write(d.path().join("a.jpg"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(d.path().join("a_od.jpg"), vec![0u8; 2 * 1024 * 1024]).unwrap();
         let r = prune_saved_images(d.path(), 0, 1, &stop).unwrap();
         assert!(r.stopped && r.deleted == 0);
-        assert!(d.path().join("a.jpg").is_file());
+        assert!(d.path().join("a_od.jpg").is_file());
     }
 
     /// RA-115: the sweeper parks for its whole (30 s) first delay and still ends within a second

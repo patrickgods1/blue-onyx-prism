@@ -361,6 +361,58 @@ pub(crate) fn checked_folder(
     Ok(Some(p))
 }
 
+/// Folders on a volume without permissions that [`checked_training_dir`] already warned about.
+static NO_ACL_WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The training folder of `POST /training/dir`: [`checked_folder`], then the folder rules of web
+/// edits ([`crate::config::check_folder_edit`]), then `openness` (the real one is
+/// [`crate::private_dir::open_to_others`]): a folder whose permissions let Everyone, Users,
+/// Authenticated Users or INTERACTIVE write (Windows), or others write (Unix `o+w`), is refused,
+/// since the service runs the models and scripts it finds there. A volume that keeps no
+/// permissions (FAT, exFAT) is accepted with a warning, logged once per folder and process. None
+/// for an empty value.
+pub(crate) fn checked_training_dir(
+    raw: Option<&str>,
+    data_root: &std::path::Path,
+    allow: &dyn Fn(&str) -> Result<PathBuf, String>,
+    openness: &dyn Fn(&std::path::Path) -> anyhow::Result<crate::private_dir::Openness>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use crate::private_dir::Openness;
+    const LABEL: &str = "training folder";
+    let Some(p) = checked_folder(LABEL, raw, data_root, allow)? else {
+        return Ok(None);
+    };
+    crate::config::check_folder_edit(LABEL, &p, data_root)?;
+    match openness(&p) {
+        Ok(Openness::Closed) => {}
+        Ok(Openness::NoAcls) => {
+            use crate::sync::LockExt as _;
+            let mut warned = NO_ACL_WARNED.lock_recover();
+            if !warned.contains(&p) {
+                warned.push(p.clone());
+                tracing::warn!(
+                    "training folder {}: its drive keeps no permissions (FAT or exFAT), so any \
+                     account on this computer can change the runs and models in it; use a folder \
+                     on an NTFS drive to keep them to the service and administrators",
+                    p.display()
+                );
+            }
+        }
+        Ok(Openness::OpenTo(who)) => anyhow::bail!(
+            "{LABEL}: {} lets {} write in it, and the service runs the models and scripts it \
+             finds there; remove their write permission (Properties, Security) or choose a folder \
+             only you, the service and administrators can change",
+            p.display(),
+            who.join(", ")
+        ),
+        Err(e) => anyhow::bail!(
+            "{LABEL}: the permissions of {} cannot be read ({e:#}); choose another folder",
+            p.display()
+        ),
+    }
+    Ok(Some(p))
+}
+
 /// A change of the saved export folders.
 #[derive(Debug, PartialEq)]
 pub(crate) enum DatasetEdit {

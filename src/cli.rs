@@ -469,6 +469,9 @@ pub fn log_startup_warnings(config: &Config, config_path: &Path) {
     if let Some(w) = retired_remote_admin_warning(config, config_path) {
         tracing::warn!("{w}");
     }
+    for w in crate::config::protected_dir_warnings(config) {
+        tracing::warn!("{w}");
+    }
 }
 
 /// The start's warning for a config file that still has the retired `allow_remote_admin: true`

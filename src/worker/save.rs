@@ -17,6 +17,15 @@
 //! The thread keeps the normal priority: a lowered one could starve under CPU inference and
 //! drop every save.
 //!
+//! Disk (S1): before each save the thread checks the free space of the folder's drive and
+//! refuses the save below [`FREE_FLOOR_BYTES`] (the collector's stop point), warned through its
+//! own throttle; and it keeps a running count of the bytes of its own files in the folder
+//! ([`Budget`], measured once per folder with [`crate::retention::saved_images`], then added to
+//! per save). Once the count passes `save_image_max_mb` by [`slack`], the thread prunes the
+//! folder itself ([`crate::retention::prune_saved_images`], at most every
+//! [`PRUNE_MIN_INTERVAL`]), so the folder cannot fill the disk between the sweeper's 10-minute
+//! passes.
+//!
 //! Stop: [`flush`] (called by `ModelRegistry::shutdown` once its workers are gone, so their last
 //! saves are queued) closes the queue and waits, until a deadline, for the thread to write what
 //! is queued and end; what is still queued then is logged as lost, never silently. The next save
@@ -38,6 +47,124 @@ use tracing::{debug, error, warn};
 /// triggers faster than one thread encodes loses saves instead of growing memory.
 pub(super) const QUEUE: usize = 4;
 
+/// Free space a save must leave on the drive of `save_image_path`: the collector's stop point
+/// ([`crate::retention::MIN_FREE_MB`]). A save that finds less is refused (the detection was
+/// already answered).
+pub(super) const FREE_FLOOR_BYTES: u64 = crate::retention::MIN_FREE_MB * 1024 * 1024;
+/// A prune of the image-save thread's own ([`Budget`]) runs at most this often.
+pub(super) const PRUNE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How far past the cap `cap_bytes` the running count may go before the thread prunes: a tenth
+/// of the cap, at least 8 MB. A prune trims to exactly the cap, so without a margin every next
+/// save would start another one.
+pub(super) fn slack(cap_bytes: u64) -> u64 {
+    (cap_bytes / 10).max(8 * 1024 * 1024)
+}
+
+/// Free bytes on the drive holding a path, None when unknown (tests fake a full disk).
+pub(super) type FreeProbe = Box<dyn Fn(&std::path::Path) -> Option<u64> + Send>;
+
+/// What the image-save thread keeps between saves (see the module docs): the free-space floor's
+/// probe and log throttle, and the running count of its own files' bytes in the folder.
+pub(super) struct Budget {
+    /// The folder `bytes` counts.
+    dir: Option<PathBuf>,
+    /// Bytes of the writer's own files in `dir`; None until measured.
+    bytes: Option<u64>,
+    last_prune: Option<Instant>,
+    /// Free bytes on the drive holding a path (tests fake a full disk).
+    free: FreeProbe,
+    /// Throttle of the "not saved: disk full" warning (not the write failures' one).
+    floor_log: LogThrottle,
+}
+
+impl std::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Budget")
+            .field("dir", &self.dir)
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self::with_free(Box::new(crate::retention::free_bytes))
+    }
+}
+
+impl Budget {
+    /// A budget asking `free` for a drive's free bytes.
+    pub(super) fn with_free(free: FreeProbe) -> Self {
+        Self {
+            dir: None,
+            bytes: None,
+            last_prune: None,
+            free,
+            floor_log: LogThrottle::default(),
+        }
+    }
+
+    /// Before a save into `dir`: `Err(free bytes)` when its drive has less than
+    /// [`FREE_FLOOR_BYTES`]. A drive whose free space is unknown is let through.
+    fn admit(&self, dir: &std::path::Path) -> Result<(), u64> {
+        match (self.free)(dir) {
+            Some(free) if free < FREE_FLOOR_BYTES => Err(free),
+            _ => Ok(()),
+        }
+    }
+
+    /// After a save of `written` bytes into `dir`: count them (the first save into a folder
+    /// measures what is there), then prune when the count passes the cap by [`slack`], never in a
+    /// folder that is, holds or lies inside a protected folder of `data_root`
+    /// ([`crate::retention::refused_folder`], the sweeper's rule; warned once).
+    fn wrote(
+        &mut self,
+        dir: &std::path::Path,
+        data_root: &std::path::Path,
+        written: u64,
+        max_mb: u64,
+        max_age_days: u32,
+    ) {
+        let counted = match self.bytes {
+            Some(b) if self.dir.as_deref() == Some(dir) => b.saturating_add(written),
+            _ => {
+                self.dir = Some(dir.to_path_buf());
+                self.last_prune = None;
+                crate::retention::saved_images(dir)
+                    .map(|(entries, _)| entries.iter().map(|e| e.2).fold(0, u64::saturating_add))
+                    .unwrap_or(written)
+            }
+        };
+        self.bytes = Some(counted);
+        if max_mb == 0 {
+            return;
+        }
+        let cap = max_mb.saturating_mul(1024 * 1024);
+        let now = Instant::now();
+        if counted <= cap.saturating_add(slack(cap))
+            || self
+                .last_prune
+                .is_some_and(|t| now.saturating_duration_since(t) < PRUNE_MIN_INTERVAL)
+        {
+            return;
+        }
+        self.last_prune = Some(now);
+        if crate::retention::refused_folder("save_image_path", dir, data_root) {
+            return;
+        }
+        match crate::retention::prune_saved_images(
+            dir,
+            max_age_days,
+            max_mb,
+            &tokio_util::sync::CancellationToken::new(),
+        ) {
+            Ok(r) => self.bytes = Some(r.remaining_bytes),
+            Err(e) => warn!("saved-image retention after a save: {e:#}"),
+        }
+    }
+}
+
 /// One answered request's save.
 #[derive(Debug)]
 pub(super) struct SaveJob {
@@ -52,6 +179,12 @@ pub(super) struct SaveJob {
     /// The upload's encoded bytes, written as the reference when they are a JPEG (None: the
     /// frame is encoded instead).
     pub(super) upload: Option<bytes::Bytes>,
+    /// `save_image_max_mb` and `save_image_max_age_days` ([`Budget`]).
+    pub(super) max_mb: u64,
+    pub(super) max_age_days: u32,
+    /// The data root, whose protected folders the thread never prunes
+    /// ([`crate::config::protected_conflict`]).
+    pub(super) data_root: PathBuf,
 }
 
 impl SaveJob {
@@ -76,6 +209,9 @@ impl SaveJob {
             predictions: predictions.to_vec(),
             save_ref: live.save_ref_image,
             upload: upload.cloned(),
+            max_mb: live.save_image_max_mb,
+            max_age_days: live.save_image_max_age_days,
+            data_root: live.data_root.clone(),
         })
     }
 }
@@ -201,9 +337,10 @@ impl Writer {
             .name("image-save".into())
             .spawn(move || {
                 let failures = LogThrottle::default();
+                let mut budget = Budget::default();
                 let clock = Instant::now();
                 while let Ok(job) = rx.recv() {
-                    write_logged(job, &failures, clock);
+                    write_logged(job, &failures, &mut budget, clock);
                     queued.fetch_sub(1, Ordering::AcqRel);
                 }
             });
@@ -288,15 +425,26 @@ pub(crate) fn flush(deadline: Instant) -> Flushed {
 /// [`write_logged`]). Tests write what they took off a queue with it.
 #[cfg(test)]
 pub(super) fn write(job: SaveJob) {
-    write_logged(job, &LogThrottle::new(Duration::ZERO), Instant::now());
+    write_logged(
+        job,
+        &LogThrottle::new(Duration::ZERO),
+        &mut Budget::with_free(Box::new(|_| None)),
+        Instant::now(),
+    );
 }
 
 /// Draw, encode and write one save; a failure is warned when `failures` lets it through (on the
 /// millisecond clock that started at `clock`), with the count of failures held back since the
 /// last warning. `Some(held back)` when this save failed and warned. The file name: the
 /// request's image name, or a random one for an unnamed upload (`image.jpg`, Blue Iris'
-/// default).
-pub(super) fn write_logged(job: SaveJob, failures: &LogThrottle, clock: Instant) -> Option<u64> {
+/// default). `budget` refuses the save on a drive under [`FREE_FLOOR_BYTES`] (warned through
+/// its own throttle, `None` returned) and counts what is written ([`Budget`]).
+pub(super) fn write_logged(
+    job: SaveJob,
+    failures: &LogThrottle,
+    budget: &mut Budget,
+    clock: Instant,
+) -> Option<u64> {
     let SaveJob {
         model,
         dir,
@@ -305,13 +453,32 @@ pub(super) fn write_logged(job: SaveJob, failures: &LogThrottle, clock: Instant)
         predictions,
         save_ref,
         upload,
+        max_mb,
+        max_age_days,
+        data_root,
     } = job;
+    let now = || u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Err(free) = budget.admit(&dir) {
+        if let Some(held_back) = budget.floor_log.allow(now()) {
+            warn!(
+                model = %model,
+                similar_since_last_warning = held_back,
+                "annotated image not saved: the drive of save_image_path {} has {} MB free, \
+                 below the {} MB it must keep; the detection was answered; free space there, \
+                 lower save_image_max_mb, or turn save_image_path off",
+                dir.display(),
+                free / (1024 * 1024),
+                crate::retention::MIN_FREE_MB
+            );
+        }
+        return None;
+    }
     let file_name = if image_name.is_empty() || image_name == "image.jpg" {
         format!("{}.jpg", uuid::Uuid::new_v4())
     } else {
         image_name
     };
-    if let Err(e) = crate::image::save_annotated(
+    match crate::image::save_annotated(
         &dir,
         &file_name,
         &img,
@@ -319,17 +486,21 @@ pub(super) fn write_logged(job: SaveJob, failures: &LogThrottle, clock: Instant)
         save_ref,
         upload.as_deref(),
     ) {
-        let now = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let held_back = failures.allow(now)?;
-        warn!(
-            model = %model,
-            similar_since_last_warning = held_back,
-            "could not save annotated image: {e:#}; check that save_image_path exists, is \
-             writable by the service and has free space, or turn save_image_path off"
-        );
-        return Some(held_back);
+        Ok(written) => {
+            budget.wrote(&dir, &data_root, written, max_mb, max_age_days);
+            None
+        }
+        Err(e) => {
+            let held_back = failures.allow(now())?;
+            warn!(
+                model = %model,
+                similar_since_last_warning = held_back,
+                "could not save annotated image: {e:#}; check that save_image_path exists, is \
+                 writable by the service and has free space, or turn save_image_path off"
+            );
+            Some(held_back)
+        }
     }
-    None
 }
 
 #[cfg(test)]
@@ -350,7 +521,15 @@ mod tests {
             predictions: Vec::new(),
             save_ref: false,
             upload: None,
+            max_mb: 0,
+            max_age_days: 0,
+            data_root: dir.parent().unwrap_or(dir).join("data-root"),
         }
+    }
+
+    /// A budget on a drive with plenty of room.
+    fn roomy() -> Budget {
+        Budget::with_free(Box::new(|_| Some(u64::MAX)))
     }
 
     /// A full queue drops the save, counted; only the first drop of an interval warns.
@@ -491,19 +670,118 @@ mod tests {
         let throttle = LogThrottle::default();
         let clock = Instant::now();
         let warned: Vec<Option<u64>> = (0..10)
-            .map(|_| write_logged(job(&dir), &throttle, clock))
+            .map(|_| write_logged(job(&dir), &throttle, &mut roomy(), clock))
             .collect();
         assert_eq!(warned.first(), Some(&Some(0)), "{warned:?}");
         assert!(warned.iter().skip(1).all(Option::is_none), "{warned:?}");
         assert_eq!(throttle.held_back(), 9);
         // A write that works logs nothing and holds nothing back.
         let ok = crate::test_dirs::TempDir::unmade("save-ok");
-        assert_eq!(write_logged(job(&ok), &throttle, clock), None);
+        assert_eq!(write_logged(job(&ok), &throttle, &mut roomy(), clock), None);
         assert_eq!(throttle.held_back(), 9);
         // Past the interval (a clock started that long ago), the next failure reports the 9.
         let earlier = Instant::now()
             .checked_sub(crate::metrics::LOG_THROTTLE_INTERVAL * 2)
             .unwrap();
-        assert_eq!(write_logged(job(&dir), &throttle, earlier), Some(9));
+        assert_eq!(
+            write_logged(job(&dir), &throttle, &mut roomy(), earlier),
+            Some(9)
+        );
+    }
+
+    /// S1: below the free-space floor a save is refused (nothing written), warned through its
+    /// own throttle (the write failures' is untouched); back above it, saves go on.
+    #[test]
+    fn a_save_below_the_free_space_floor_is_refused() {
+        let dir = crate::test_dirs::TempDir::unmade("save-floor");
+        let free = std::sync::Arc::new(AtomicU64::new(FREE_FLOOR_BYTES - 1));
+        let probe = free.clone();
+        let mut budget = Budget::with_free(Box::new(move |_| Some(probe.load(Ordering::Relaxed))));
+        let failures = LogThrottle::default();
+        let clock = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(write_logged(job(&dir), &failures, &mut budget, clock), None);
+        }
+        assert!(files_in(&dir).is_empty(), "{:?}", files_in(&dir));
+        assert_eq!(
+            budget.floor_log.held_back(),
+            2,
+            "one warning, two held back"
+        );
+        assert_eq!(failures.held_back(), 0);
+        free.store(FREE_FLOOR_BYTES, Ordering::Relaxed);
+        write_logged(job(&dir), &failures, &mut budget, clock);
+        assert_eq!(files_in(&dir), ["cam1_od.jpg"]);
+    }
+
+    /// S1: the running count of the folder's own bytes starts from what is there and makes the
+    /// thread prune once it passes the cap by the slack: the oldest saved images go, foreign files
+    /// stay, and the count follows the prune.
+    #[test]
+    fn the_running_count_prunes_past_the_cap() {
+        const MB: u64 = 1024 * 1024;
+        let dir = crate::test_dirs::TempDir::new("save-count");
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg", "user.jpg"] {
+            let p = dir.join(name);
+            std::fs::write(&p, vec![0u8; (4 * MB) as usize]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // Cap 1 MB: 12 MB of own files is past 1 MB + 8 MB of slack.
+        assert_eq!(slack(MB), 8 * MB);
+        let mut budget = roomy();
+        let mut j = job(&dir);
+        j.max_mb = 1;
+        write_logged(j, &LogThrottle::default(), &mut budget, Instant::now());
+        assert_eq!(files_in(&dir), ["cam1_od.jpg", "user.jpg"]);
+        let own = std::fs::metadata(dir.join("cam1_od.jpg")).unwrap().len();
+        assert_eq!(budget.bytes, Some(own));
+        // Under the cap the count only grows.
+        let mut j = job(&dir);
+        j.max_mb = 1;
+        j.image_name = "cam2.jpg".into();
+        write_logged(j, &LogThrottle::default(), &mut budget, Instant::now());
+        assert!(budget.bytes.unwrap() > own);
+        assert_eq!(files_in(&dir).len(), 3);
+    }
+
+    /// S1 review: a save_image_path that is, holds or lies inside a protected folder of the data
+    /// root (a config file can hold one) is never pruned by the thread, however far past the cap.
+    #[test]
+    fn the_thread_never_prunes_a_protected_folder() {
+        const MB: u64 = 1024 * 1024;
+        let root = crate::test_dirs::TempDir::new("save-protected");
+        for dir in [root.to_path_buf(), root.join("tools")] {
+            std::fs::create_dir_all(root.join("auth")).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg"] {
+                let p = dir.join(name);
+                std::fs::write(&p, vec![0u8; (4 * MB) as usize]).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&p)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+            let mut j = job(&dir);
+            j.max_mb = 1;
+            j.data_root = root.to_path_buf();
+            write_logged(j, &LogThrottle::default(), &mut roomy(), Instant::now());
+            let files = files_in(&dir);
+            for name in ["a_od.jpg", "b_od.jpg", "c_od.jpg", "cam1_od.jpg"] {
+                assert!(
+                    files.iter().any(|f| f == name),
+                    "{}: {files:?}",
+                    dir.display()
+                );
+            }
+        }
     }
 }

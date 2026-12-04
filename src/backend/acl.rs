@@ -5,6 +5,12 @@
 //!
 //! Elsewhere (Unix) folder privacy is a mode, re-applied on every start, and this always answers
 //! `Ok(true)` (nothing to repair here).
+//!
+//! [`folder_writers`] reads a folder's DACL entry by entry (S1): which of the broad local groups
+//! ([`BROAD_SIDS`]: Everyone, Users, Authenticated Users, INTERACTIVE) an allow entry gives write
+//! access to, or that the volume keeps no permissions at all (FAT, exFAT). The training folder a
+//! user picks is checked with it ([`crate::private_dir::open_to_others`]). The decision on each
+//! entry ([`ace_grants_write`]) is pure and tested on every OS.
 
 use anyhow::Result;
 use std::path::Path;
@@ -97,9 +103,223 @@ fn windows_dacl_protected(dir: &Path) -> Result<bool> {
     Ok(control & SE_DACL_PROTECTED.0 != 0)
 }
 
+/// Well-known SIDs of groups every local account (or every interactive one) is in: Everyone,
+/// Users, Authenticated Users, INTERACTIVE.
+pub const BROAD_SIDS: &[&str] = &["S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4"];
+
+/// Access bits that let an account change what is in a folder or the folder itself: add files
+/// (`FILE_WRITE_DATA`) or subfolders (`FILE_APPEND_DATA`), delete children or the folder,
+/// change its permissions or owner, and the generic write / all rights.
+pub const WRITE_BITS: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+    | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    | 0x0000_0040 // FILE_DELETE_CHILD
+    | 0x0001_0000 // DELETE
+    | 0x0004_0000 // WRITE_DAC
+    | 0x0008_0000 // WRITE_OWNER
+    | 0x4000_0000 // GENERIC_WRITE
+    | 0x1000_0000; // GENERIC_ALL
+
+/// `ACCESS_ALLOWED_ACE_TYPE`.
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+/// Whether one DACL entry (its type, access mask and trustee SID as `S-1-...`) lets one of the
+/// [`BROAD_SIDS`] write ([`WRITE_BITS`]). Only allow entries count; an inherit-only entry counts
+/// too (it grants that access to everything created in the folder). Deny entries and object
+/// or callback entries are not read: a refusal never rests on them.
+pub fn ace_grants_write(ace_type: u8, mask: u32, sid: &str) -> bool {
+    ace_type == ACCESS_ALLOWED_ACE_TYPE && mask & WRITE_BITS != 0 && BROAD_SIDS.contains(&sid)
+}
+
+/// Who besides its own accounts may write in a folder ([`folder_writers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderWriters {
+    /// The volume keeps no permissions (FAT, exFAT): any local account may write there, and
+    /// nothing can be restricted.
+    NoAcls,
+    /// The [`BROAD_SIDS`] an allow entry of the DACL gives write access to (empty: none). A NULL
+    /// DACL (everyone full control) lists Everyone.
+    Broad(Vec<String>),
+}
+
+/// The broad groups `dir`'s DACL lets write in it ([`FolderWriters`]). Windows only
+/// (`GetVolumeInformationW` for `FILE_PERSISTENT_ACLS`, then `GetNamedSecurityInfoW` and
+/// `GetAce` over the DACL); elsewhere always `Broad(vec![])` (Unix callers read the mode).
+pub fn folder_writers(dir: &Path) -> Result<FolderWriters> {
+    #[cfg(windows)]
+    {
+        windows_folder_writers(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(FolderWriters::Broad(Vec::new()))
+    }
+}
+
+/// `p` as a NUL-terminated UTF-16 string.
+#[cfg(windows)]
+fn wide(p: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    p.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Whether the volume holding `dir` keeps permissions (`FILE_PERSISTENT_ACLS`).
+#[cfg(windows)]
+fn volume_keeps_acls(dir: &Path) -> Result<bool> {
+    use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    /// `FILE_PERSISTENT_ACLS`.
+    const PERSISTENT_ACLS: u32 = 0x8;
+    let name = wide(dir.as_os_str());
+    let mut volume = vec![0u16; 1024];
+    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `volume` is a
+    // writable buffer whose length the binding passes along.
+    unsafe { GetVolumePathNameW(windows::core::PCWSTR(name.as_ptr()), &mut volume) }
+        .map_err(|e| anyhow::anyhow!("finding the volume of {} failed: {e}", dir.display()))?;
+    let mut flags = 0u32;
+    // SAFETY: `volume` was NUL-terminated by GetVolumePathNameW and outlives the call; `flags` is
+    // a live, writable out value; the buffers left out are optional.
+    unsafe {
+        GetVolumeInformationW(
+            windows::core::PCWSTR(volume.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            None,
+        )
+    }
+    .map_err(|e| anyhow::anyhow!("reading the file system of {} failed: {e}", dir.display()))?;
+    Ok(flags & PERSISTENT_ACLS != 0)
+}
+
+/// The `S-1-...` text of `sid` (`ConvertSidToStringSidW`).
+#[cfg(windows)]
+fn sid_text(sid: windows::Win32::Security::PSID) -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    let mut text = windows::core::PWSTR::null();
+    // SAFETY: `sid` points into a live DACL entry of the descriptor the caller holds; `text` is a
+    // live, writable out pointer. On success it owns a LocalAlloc'd string, read once and freed
+    // below.
+    unsafe { ConvertSidToStringSidW(sid, &mut text) }.ok()?;
+    // SAFETY: `text` is the NUL-terminated string ConvertSidToStringSidW returned.
+    let out = unsafe { text.to_string() }.ok();
+    // SAFETY: allocated by ConvertSidToStringSidW, which documents LocalFree as its release;
+    // freed exactly once and not used afterwards.
+    let _ = unsafe {
+        windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(
+            text.0.cast(),
+        )))
+    };
+    out
+}
+
+#[cfg(windows)]
+fn windows_folder_writers(dir: &Path) -> Result<FolderWriters> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+        PSECURITY_DESCRIPTOR, PSID,
+    };
+    if !volume_keeps_acls(dir)? {
+        return Ok(FolderWriters::NoAcls);
+    }
+    let name = wide(dir.as_os_str());
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `dacl` and `sd` are
+    // live, writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed by
+    // `Descriptor`'s drop) and `dacl` points into it or is null (a NULL DACL).
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            windows::core::PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        anyhow::bail!(
+            "reading the permissions of {} failed (Windows error {}); check that the folder \
+             exists and that this account may read its permissions",
+            dir.display(),
+            rc.0
+        );
+    }
+    let _sd = Descriptor(sd);
+    if dacl.is_null() {
+        return Ok(FolderWriters::Broad(vec!["S-1-1-0".to_string()]));
+    }
+    // SAFETY: `dacl` is non-null and points to the ACL header inside the descriptor `_sd` keeps
+    // alive until the end of this function.
+    let count = unsafe { (*dacl).AceCount };
+    let mut broad = Vec::new();
+    for i in 0..u32::from(count) {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `dacl` is a valid ACL (above) and `i` is below its entry count; `ace` is a
+        // live, writable out pointer, set to an entry inside the ACL.
+        if unsafe { GetAce(dacl, i, &mut ace) }.is_err() || ace.is_null() {
+            continue;
+        }
+        // SAFETY: every entry starts with an ACE_HEADER; `ace` points to one inside the ACL.
+        let header = unsafe { *ace.cast::<ACE_HEADER>() };
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+            continue;
+        }
+        // SAFETY: an entry of type ACCESS_ALLOWED_ACE_TYPE has the ACCESS_ALLOWED_ACE layout:
+        // the header, the mask, then the SID starting at `SidStart`, all inside the ACL.
+        let (mask, sid) = unsafe {
+            let a = ace.cast::<ACCESS_ALLOWED_ACE>();
+            (
+                (*a).Mask,
+                PSID(std::ptr::addr_of_mut!((*a).SidStart).cast()),
+            )
+        };
+        if let Some(text) = sid_text(sid)
+            && ace_grants_write(header.AceType, mask, &text)
+            && !broad.contains(&text)
+        {
+            broad.push(text);
+        }
+    }
+    Ok(FolderWriters::Broad(broad))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The entry rule: allow entries of the broad groups with a write bit; never the folder's
+    /// own accounts, SYSTEM or Administrators, never read-only or deny entries.
+    #[test]
+    fn only_broad_allow_entries_with_write_count() {
+        const MODIFY: u32 = 0x0013_01bf;
+        const FULL: u32 = 0x001f_01ff;
+        const READ_EXECUTE: u32 = 0x0012_00a9;
+        const ADD_SUBDIR: u32 = 0x0000_0004;
+        for sid in BROAD_SIDS {
+            assert!(ace_grants_write(0, MODIFY, sid), "{sid}");
+            assert!(ace_grants_write(0, FULL, sid), "{sid}");
+            assert!(ace_grants_write(0, ADD_SUBDIR, sid), "{sid}");
+            assert!(ace_grants_write(0, 0x4000_0000, sid), "GENERIC_WRITE {sid}");
+            assert!(!ace_grants_write(0, READ_EXECUTE, sid), "{sid}");
+            assert!(!ace_grants_write(1, FULL, sid), "deny {sid}");
+        }
+        // An owner-only folder (the user, SYSTEM, Administrators, CREATOR OWNER).
+        for sid in [
+            "S-1-5-21-1-2-3-1001",
+            "S-1-5-18",
+            "S-1-5-32-544",
+            "S-1-3-0",
+            "S-1-5-19",
+        ] {
+            assert!(!ace_grants_write(0, FULL, sid), "{sid}");
+        }
+    }
 
     #[cfg(not(windows))]
     #[test]

@@ -25,7 +25,7 @@ sorted, shuffled with a seeded RNG and picked greedily per complexity bucket, fa
 under-represented labels and tags. Each selected image is downloaded into the work dir,
 decoded with Pillow, and its sha256/size/width/height are written to the manifest.
 
-Usage (Python 3.10+, needs Pillow; see scripts/requirements-bench.txt):
+Usage (Python 3.11+, needs Pillow; see scripts/requirements-bench.txt):
 
   .venv/bin/python -I scripts/build_bench_sets.py --work /tmp/bench-src            # all sets
   .venv/bin/python -I scripts/build_bench_sets.py --work /tmp/bench-src --set coco-cctv
