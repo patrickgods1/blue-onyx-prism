@@ -133,7 +133,12 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Overload: a process-wide in-flight cap answers 503 (`metrics.rs`, `requests_rejected_total`; overload 503s drain the
     upload, `OVERLOAD_DRAINS`); uploads still arriving have a 10 s deadline, a per-address read limit
     (`BODY_READS_PER_PEER`, never a cap on one Blue Iris's total requests) and a shared byte budget
-    (`server/body_budget.rs`). `GET /v1/status` is readiness (200/503; Docker HEALTHCHECK, systemd `Type=notify` +
+    (`server/body_budget.rs`). While two or more clients contend, in-flight and body-read slots are fair-shared
+    (`metrics::fair_share_allows`; a client = `metrics::peer_group`: every loopback address is one, IPv6 by /64): below
+    `limit/(contenders+1)` a client takes any free slot, the last free slot is kept for another client refused within
+    `CONTENTION_WINDOW`, holders asking for nothing reserve nothing (`reason="fair_share"`). Decoded frames kept past
+    preprocessing (`worker::frames::Kept`) are charged to `FRAMES` (1 GiB); a frame without room is answered without
+    save, night routing or verify, warned only when one of those needed it. `GET /v1/status` is readiness (200/503; Docker HEALTHCHECK, systemd `Type=notify` +
     watchdog via `sdnotify.rs`). Every connection has a 30 s write-stall deadline below TLS and signed-in / login
     routes a 30 s body idle deadline (`server/deadline.rs`).
 
@@ -147,7 +152,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     (retried every 30 s while its port or certificate fails; bound port in `Shared::https_port`). At accept:
     `guard::admit`, then connection caps, then the TLS handshake (10 s) in the connection task.
   - Plain serves `open_routes` only (`server::plain_gate`: browser GET/HEAD 308 to HTTPS, foreign host 403, HTTPS down
-    503, else 403 JSON; `Authorization` there is refused uncounted; `guard::legacy_cookie` clears `bop_admin`; no HSTS).
+    503, else 403 JSON; `Authorization` there is refused uncounted, an open-path upload drained by `detect::drain_refused`; `guard::legacy_cookie` clears `bop_admin`; no HSTS).
     Every redirect target goes through `safe_next` (a refused non-GET's `next` is its same-host `Referer`,
     `guard::referer_on_host`). Icons and the manifest stay open routes: browsers fetch them without cookies.
   - Everything else is HTTPS and signed in, every address alike (`admin_only` -> `auth::authenticate`): a
@@ -280,7 +285,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `ConfigStore::update`). `download_dir`, `onnxruntime_dir`, `openvino_dir`, `allowed_networks` and the TLS paths are
     config-file / CLI only, never web-editable (a loaded library runs with the service's rights).
   - Formats: `Config.format` (`CONFIG_FORMAT`; a later one is refused at load, by the disk check and by
-    `ConfigStore::update`), `task::RECORD_FORMAT` per runs/tasks record; `collect.*` warns on unknown keys.
+    `ConfigStore::update`; format 2 moves a `max_image_pixels` of 50000000 to 24000000, logged only by
+    `config::log_format_moves` from `Config::load` and the disk check; a service start locks the file only when
+    something moves), `task::RECORD_FORMAT` per runs/tasks record; `collect.*` warns on unknown keys.
   - Confidence: `ModelConfig.device_thresholds` win over `confidence_threshold` for the device the model actually loaded
     on (`LiveSettings::threshold_for`, so `auto` and fallbacks follow). A config with no models is seeded with
     IPcam-general.
@@ -302,7 +309,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 
 - **Collector** (`src/collect/`, `collect` config, default off; docs/DATASET.md): after the reply the worker `try_send`s the
   upload + a v1 sidecar to one collector thread (buckets, per-camera rate limits (shorter `empty.night_interval` for
-  night/IR), dedup that most buckets skip: dHash + `blockdiff` thumbnail both must agree, `collect.dedup_mode`,
+  night/IR) and dedup keyed by `camera@peer_group(client)` (`store::limit_key`, likewise `static_memory::memory_key`;
+  the dataset folder and `camera_key` ignore the client; the sidecar `peer` is only written), dedup that most buckets skip: dHash + `blockdiff` thumbnail both must agree, `collect.dedup_mode`,
   disk guard that re-arms; atomic writes under `<data root>/dataset/<scene>/<camera>/<date>/`;
   `retention::prune_dataset`). One frame writer, `layout::write_frame` (image, sidecar, index line, all or nothing),
   shared with the footage import. `collect/reindex.rs` (`repair-index`, Rescan `repair_index`) only adds the index lines of frames with a sidecar and no line (`labels::strays` "unlisted"), under the index lock. `collect/health.rs` feeds `GET /v1/dataset`. Collect tab `/train/collect`.
