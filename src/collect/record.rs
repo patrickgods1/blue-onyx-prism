@@ -231,6 +231,13 @@ pub struct Record {
     /// Provenance of an imported frame (file or URL, licence and its confirmation, time offset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+    /// The address the upload came from (an IPv4 client on a dual-stack socket as plain IPv4);
+    /// absent on imported frames and on frames saved before it was recorded. The sidecar field is
+    /// only written: nothing reads it back (the camera's folder and `camera_key` do not depend on
+    /// it). The collector keys its in-memory rate limits and dedup by the request's client
+    /// ([`super::store::limit_key`]), not by this field of a saved frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
 }
 
 /// The dedup's view of a kept frame (`docs/DATASET.md`, "Sidecar JSON"): small, additive, for
@@ -334,6 +341,7 @@ pub(crate) fn empty_record() -> Record {
         dedup: None,
         source: None,
         provenance: None,
+        peer: None,
     }
 }
 

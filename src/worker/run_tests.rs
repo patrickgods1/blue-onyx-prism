@@ -1069,7 +1069,7 @@ fn decoded_frames_can_be_answered_to_another_worker() {
     assert_ne!(stats.scene(), crate::image_stats::Scene::Day);
     let decoded = |deadline: Instant, reply: super::Reply| {
         WorkItem::DetectDecoded(Box::new(Decoded {
-            img: img.clone(),
+            img: super::frames::Kept::unaccounted(img.clone()),
             stats,
             image_name: "crop.jpg".into(),
             min_confidence: 0.0,
@@ -1082,6 +1082,7 @@ fn decoded_frames_can_be_answered_to_another_worker() {
             purpose: super::Purpose::Verify,
             original: None,
             upload: None,
+            peer: None,
         }))
     };
     h.script.push([det(4, 0)]);
@@ -2016,4 +2017,91 @@ fn a_device_a_reaper_still_waits_on_is_skipped_and_kept_as_better() {
     );
     shutdown.cancel();
     handle.join();
+}
+
+/// S2b (a): a frame kept past its preprocessing is charged to the frame budget while it waits
+/// (here in the save queue) and gives its bytes back when it drops. With a full budget the
+/// frame is not kept: the request is still answered, here by the primary, without the night
+/// model and without a saved image.
+#[test]
+fn kept_frames_are_charged_and_a_full_budget_answers_without_them() {
+    use crate::server::body_budget::leaked;
+    let dir = crate::test_dirs::TempDir::unmade("save-frames");
+    for (budget, kept) in [(leaked(0), false), (leaked(1 << 30), true)] {
+        let (saver, saves) = super::save::Saver::unstarted(4);
+        let peers = Peers::new();
+        let night = Harness::start_named("night", 1, live_with_night(None), peers.clone());
+        let live = LiveSettings {
+            save_image_path: Some(dir.to_path_buf()),
+            ..live_with_night(Some("Night"))
+        };
+        let faults = TestFaults {
+            saver: Some(Arc::new(saver)),
+            frames: Some(budget),
+            ..TestFaults::default()
+        };
+        let day = Harness::start_faulty("day", 1, live, peers.clone(), faults);
+        peers.publish([&day.handle, &night.handle]);
+        night.script.push([det(3, 0)]);
+        day.script.push([det(1, 0), det(2, 0)]);
+        let ir = day.send_at(gray_jpeg(), "ir.jpg", Instant::now()).wait();
+        let colour = day.send("day.jpg").wait();
+        if kept {
+            assert_eq!(label(&ir), "c3", "the night model answered");
+            assert_eq!(label(&colour), "c1");
+            let job = saves.recv_timeout(SOON).unwrap();
+            assert_eq!(job.image_name, "day.jpg");
+            assert!(saves.try_recv().is_err());
+            assert!(job.img.is_charged());
+            assert_eq!(
+                budget.used(),
+                job.img.rgb.capacity(),
+                "only the queued frame"
+            );
+            drop(job);
+            assert_eq!(budget.used(), 0);
+            assert_eq!(budget.rejected(), 0);
+        } else {
+            assert_eq!(label(&ir), "c1", "answered here, without the night model");
+            assert_eq!(label(&colour), "c2");
+            assert_eq!(night.script.submits(), 0);
+            assert!(saves.try_recv().is_err(), "no saved image");
+            assert_eq!(budget.used(), 0);
+            assert_eq!(budget.rejected(), 2);
+        }
+        day.stop();
+        night.stop();
+    }
+}
+
+/// S2b review: a day frame kept only in case it was a night one is no refusal when the budget is
+/// full (nothing needed it): not counted, not warned. A night / IR frame the night model needed is.
+#[test]
+fn a_day_frame_kept_for_routing_only_is_no_refusal() {
+    use crate::server::body_budget::leaked;
+    let budget = leaked(0);
+    let peers = Peers::new();
+    let night = Harness::start_named("night", 1, live_with_night(None), peers.clone());
+    let faults = TestFaults {
+        frames: Some(budget),
+        ..TestFaults::default()
+    };
+    let day = Harness::start_faulty(
+        "day",
+        1,
+        live_with_night(Some("Night")),
+        peers.clone(),
+        faults,
+    );
+    peers.publish([&day.handle, &night.handle]);
+    day.script.push([det(1, 0), det(2, 0)]);
+    let colour = day.send("day.jpg").wait();
+    assert_eq!(label(&colour), "c1");
+    assert_eq!(budget.rejected(), 0, "no work needed the day frame");
+    let ir = day.send_at(gray_jpeg(), "ir.jpg", Instant::now()).wait();
+    assert_eq!(label(&ir), "c2", "answered here, without the night model");
+    assert_eq!(night.script.submits(), 0);
+    assert_eq!(budget.rejected(), 1, "the night model needed this one");
+    day.stop();
+    night.stop();
 }

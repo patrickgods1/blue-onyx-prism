@@ -447,6 +447,11 @@ impl ConfigStore {
                 c.normalize();
                 // A file that fails validation is not adopted (the in-memory config stays).
                 c.validate()?;
+                // An older format put on disk meanwhile (a restored backup): its moves are
+                // logged as at a start; the next save writes them.
+                if let Ok(t) = std::str::from_utf8(&bytes) {
+                    crate::config::log_format_moves(&self.path, t);
+                }
                 Ok(c)
             });
         let settling = !verify
@@ -833,10 +838,11 @@ mod tests {
         let s = Arc::new(ConfigStore::new(cfg(), path.clone()));
         s.update("test", |_| Ok(())).unwrap();
         // A later version wrote the file while this one runs.
-        let later =
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .replacen("\"format\": 1", "\"format\": 9", 1);
+        let later = std::fs::read_to_string(&path).unwrap().replacen(
+            &format!("\"format\": {}", crate::config::CONFIG_FORMAT),
+            "\"format\": 9",
+            1,
+        );
         assert!(later.contains("\"format\": 9"), "{later}");
         std::fs::write(&path, &later).unwrap();
         let err = s

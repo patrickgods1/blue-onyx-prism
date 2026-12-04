@@ -127,6 +127,10 @@ pub struct DraftInput<'a> {
     pub height: u32,
     pub threshold: f32,
     pub near_margin: Option<f32>,
+    /// The address the upload came from (None: unknown, e.g. a test). Recorded in the sidecar
+    /// (`peer`) and part of the collector's per-camera rate limits and dedup
+    /// ([`store::limit_key`]); never of the camera's folder or `camera_key`.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// A record in the making (the worker fills it; the collector completes it).
@@ -155,6 +159,7 @@ impl Draft {
             height: i.height,
             threshold: i.threshold,
             near_margin: i.near_margin,
+            peer: i.peer.map(|p| p.to_canonical().to_string()),
             ..record::empty_record()
         };
         Self { at, record }
@@ -556,7 +561,28 @@ pub(crate) static PAUSE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 type PruneHook = (PathBuf, fn(&std::path::Path));
 #[cfg(test)]
-static PRUNE_HOOK: Mutex<Option<PruneHook>> = Mutex::new(None);
+/// Hooks keyed by the pruned folder: tests running at once each add and remove only their own
+/// entry ([`HookGuard`]), so one test's cleanup never takes away another's hook.
+static PRUNE_HOOK: Mutex<Vec<PruneHook>> = Mutex::new(Vec::new());
+
+/// A [`PRUNE_HOOK`] entry, removed (that entry only) when dropped, a failed test included.
+#[cfg(test)]
+struct HookGuard(PathBuf);
+
+#[cfg(test)]
+impl HookGuard {
+    fn set(dir: &std::path::Path, hook: fn(&std::path::Path)) -> Self {
+        PRUNE_HOOK.lock_recover().push((dir.to_path_buf(), hook));
+        Self(dir.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        PRUNE_HOOK.lock_recover().retain(|(dir, _)| *dir != self.0);
+    }
+}
 
 /// Run `f` on the store; a panic in it is caught, noted as the collector's last error (`what`
 /// names the step) and the thread goes on. False when it panicked.
@@ -598,10 +624,12 @@ fn dispatch(
                 #[cfg(test)]
                 {
                     // Not under the lock: the hook may panic.
-                    let hook = PRUNE_HOOK.lock_recover().clone();
-                    if let Some((dir, hook)) = hook
-                        && dir == s.dir
-                    {
+                    let hook = PRUNE_HOOK
+                        .lock_recover()
+                        .iter()
+                        .find(|(dir, _)| *dir == s.dir)
+                        .cloned();
+                    if let Some((dir, hook)) = hook {
                         hook(&dir);
                     }
                 }
@@ -831,7 +859,7 @@ mod tests {
     #[test]
     fn a_panic_in_a_prune_is_caught_and_the_next_frame_is_saved() {
         let (pruned, data) = (Tmp::new(), Tmp::new());
-        *PRUNE_HOOK.lock_recover() = Some((pruned.0.clone(), panics));
+        let hook = HookGuard::set(&pruned.0, panics);
         let c = Collector::new();
         c.request_prune(settings_for(&pruned.0));
         c.submit(person_frame(&data.0, "abcd1234"));
@@ -843,7 +871,7 @@ mod tests {
             error.message
         );
         assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
-        *PRUNE_HOOK.lock_recover() = None;
+        drop(hook);
         c.stop_for_exit(Instant::now() + Duration::from_secs(10));
     }
 
@@ -874,7 +902,7 @@ mod tests {
             panic!("{saved:?}")
         };
         let jpg = layout::resolve(&pruned.0, &rel, "jpg").unwrap();
-        *PRUNE_HOOK.lock_recover() = Some((pruned.0.clone(), waits_for_the_stop));
+        let hook = HookGuard::set(&pruned.0, waits_for_the_stop);
         let c = Collector::new();
         c.request_prune(settings_for(&pruned.0));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -891,7 +919,7 @@ mod tests {
         assert_eq!(*STOPPED_PRUNE.lock().unwrap(), Some(true));
         assert!(jpg.is_file(), "the stop came before the frame was deleted");
         assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-        *PRUNE_HOOK.lock_recover() = None;
+        drop(hook);
         // Again, idempotent.
         c.stop_for_exit(Instant::now());
         // A later frame: a fresh thread saves it.
@@ -943,12 +971,49 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: None,
+            peer: None,
         });
         let cap = crate::text::MAX_NAME_BYTES;
         assert!(d.record.image_name.len() <= cap && d.record.image_name.len() > cap - 4);
         assert!(name.starts_with(&d.record.image_name));
         assert!(d.record.camera_key.len() <= cap);
         assert!(d.record.camera.len() <= 64, "the camera folder's own cap");
+    }
+
+    /// S2b (d, e): the same camera from two addresses lands in the same dataset folder under the
+    /// same `camera_key`; the address is only an added sidecar field (`peer`), absent when unknown.
+    #[test]
+    fn the_same_camera_from_two_peers_shares_its_folder_and_key() {
+        let draft = |peer: Option<&str>| {
+            Draft::new(&DraftInput {
+                model: "m",
+                device: "openvino:cpu",
+                request_id: "abc",
+                routed_from: None,
+                image_name: "Driveway.20240101_120000.jpg",
+                stats: crate::image_stats::ImageStats::default(),
+                width: 100,
+                height: 80,
+                threshold: 0.5,
+                near_margin: None,
+                peer: peer.map(|p| p.parse().unwrap()),
+            })
+        };
+        let (a, b) = (draft(Some("10.0.0.7")), draft(Some("::ffff:10.0.0.8")));
+        assert_eq!(
+            (a.record.camera.as_str(), b.record.camera.as_str()),
+            ("driveway", "driveway")
+        );
+        assert_eq!(a.record.camera_key, "m|cam:driveway");
+        assert_eq!(b.record.camera_key, a.record.camera_key);
+        assert_eq!(a.record.peer.as_deref(), Some("10.0.0.7"));
+        assert_eq!(b.record.peer.as_deref(), Some("10.0.0.8"), "plain IPv4");
+        let v = serde_json::to_value(&a.record).unwrap();
+        assert_eq!(v["peer"], "10.0.0.7");
+        let none = draft(None);
+        assert_eq!(none.record.camera_key, a.record.camera_key);
+        let v = serde_json::to_value(&none.record).unwrap();
+        assert!(v.get("peer").is_none(), "absent when unknown: {v}");
     }
 
     // QA-186: a Blue Iris camera short-named AUX gets a folder Windows can create.
@@ -965,6 +1030,7 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: None,
+            peer: None,
         });
         assert_eq!(d.record.camera_key, "m|cam:aux");
         assert_ne!(d.record.camera, "aux");
@@ -989,6 +1055,7 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: Some(0.1),
+            peer: None,
         });
         assert_eq!(d.record.scene, "ir");
         assert_eq!(d.record.camera, "driveway");

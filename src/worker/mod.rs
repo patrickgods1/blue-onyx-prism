@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
 mod collect;
+pub(crate) mod frames;
 mod pipeline;
 mod reap;
 mod run;
@@ -119,7 +120,9 @@ impl From<tokio::sync::oneshot::Sender<VisionDetectionResponse>> for Reply {
 /// its own request order. Never forwarded again.
 #[derive(Debug)]
 pub struct Decoded {
-    pub img: crate::image::RgbImage,
+    /// The frame, charged to the frame budget while it waits ([`frames`]): the night model's
+    /// queue is bounded in bytes by it.
+    pub img: frames::Kept,
     /// Scene statistics of `img` (computed by the sender at decode).
     pub stats: crate::image_stats::ImageStats,
     pub image_name: String,
@@ -142,6 +145,9 @@ pub struct Decoded {
     /// The request's encoded image for `save_ref_image` (None: not kept; the reference copy
     /// is then encoded from `img`).
     pub upload: Option<bytes::Bytes>,
+    /// The original request's client address (see `pipeline::Meta::peer`; None for a verifier
+    /// crop).
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// Why a [`Decoded`] request was handed over.
@@ -345,6 +351,8 @@ pub(crate) struct TestFaults {
     /// The reapers whose blocked devices the candidate walk skips, instead of the process's
     /// (a test's own, so its hangs never reach other tests).
     pub(crate) reapers: Option<&'static reap::Reapers>,
+    /// The budget kept frames are charged to instead of [`frames::FRAMES`] (a test's own).
+    pub(crate) frames: Option<&'static crate::server::body_budget::UploadBudget>,
 }
 
 #[cfg(test)]

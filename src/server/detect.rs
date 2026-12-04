@@ -3,7 +3,7 @@
 use super::AppState;
 use super::body_budget::{self, UploadBudget};
 use crate::api::{VisionCustomListResponse, VisionDetectionRequest, VisionDetectionResponse};
-use crate::metrics::{BodyReadPermit, DropReason, InflightPermit, Metrics, RejectReason};
+use crate::metrics::{BodyReadPermit, DropReason, InflightPermit, Metrics, Refused, RejectReason};
 use crate::startup::ModelState;
 use crate::worker::WorkerHandle;
 use axum::Json;
@@ -213,8 +213,9 @@ impl<S: Send + Sync> FromRequest<S> for Upload {
 }
 
 /// The multipart stream of `req`, or (not multipart/form-data) the rejection and the unread body,
-/// kept so it can be discarded before the answer.
-async fn multipart_stream(req: Request) -> Result<Multipart, NotMultipart> {
+/// kept so it can be discarded before the answer. Every byte the parser receives is charged to
+/// `wire` first ([`Wire`]).
+async fn multipart_stream(req: Request, wire: &Arc<Wire>) -> Result<Multipart, NotMultipart> {
     let (parts, body) = req.into_parts();
     // `Multipart` rejects only on the content type: probe it on a body-less request so a
     // rejected body stays here to be drained.
@@ -225,12 +226,134 @@ async fn multipart_stream(req: Request) -> Result<Multipart, NotMultipart> {
     if let Err(rejection) = Multipart::from_request(probe, &()).await {
         return Err(NotMultipart { rejection, body });
     }
+    let body = Body::from_stream(charged_stream(body, wire.clone()));
     Multipart::from_request(Request::from_parts(parts, body), &())
         .await
         .map_err(|rejection| NotMultipart {
             rejection,
             body: Body::empty(),
         })
+}
+
+/// `body`'s chunks, each charged to `wire` before the parser gets it. A chunk the budget has no
+/// room for is not passed on: the rest of the body is read and dropped (at most [`DISCARD_LIMIT`]
+/// bytes, nothing buffered) when one of the [`OVERLOAD_DRAINS`] slots is free, so the connection
+/// stays usable, and the stream then ends with [`OverBudget`]; with every drain slot taken it ends
+/// at once (hyper closes the connection after the answer). The caller's read deadline bounds the
+/// drain.
+fn charged_stream(
+    body: Body,
+    wire: Arc<Wire>,
+) -> impl futures_util::Stream<Item = Result<bytes::Bytes, axum::Error>> + Send {
+    futures_util::stream::unfold(
+        (body.into_data_stream(), wire, false),
+        |(mut inner, wire, done)| async move {
+            if done {
+                return None;
+            }
+            match inner.next().await? {
+                Err(e) => Some((Err(e), (inner, wire, true))),
+                Ok(chunk) if wire.take(chunk.len()) => Some((Ok(chunk), (inner, wire, false))),
+                Ok(_) => {
+                    let slot = wire
+                        .drains
+                        .as_ref()
+                        .and_then(|m| m.try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS));
+                    if let Some(_slot) = slot {
+                        let mut seen = 0usize;
+                        while let Some(Ok(c)) = inner.next().await {
+                            seen = seen.saturating_add(c.len());
+                            if seen > DISCARD_LIMIT {
+                                break;
+                            }
+                        }
+                    }
+                    Some((Err(axum::Error::new(OverBudget)), (inner, wire, true)))
+                }
+            }
+        },
+    )
+}
+
+/// The error the charged body stream ends with when [`Wire`]'s budget has no room for a chunk.
+#[derive(Debug)]
+struct OverBudget;
+
+impl std::fmt::Display for OverBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the upload budget is full")
+    }
+}
+
+impl std::error::Error for OverBudget {}
+
+/// The bytes the multipart parser holds that no field has handed out yet: a part's headers (held
+/// until their blank line arrives, up to the body limit, so a client could park megabytes there
+/// outside the image's charge), the boundaries, and data not read yet. Every chunk of the body is
+/// charged here as it enters the parser ([`multipart_stream`]); a field chunk read out moves its
+/// bytes to the image's charge ([`read_charged`]) or gives them back (text and skipped fields,
+/// [`Wire::release`]). What is left (headers, boundaries) goes back when the parser drops. A chunk
+/// the budget has no room for ends the body with [`OverBudget`] and marks the wire refused, so the
+/// parser's error becomes the budget's 503 ([`Wire::error`]).
+struct Wire {
+    charge: std::sync::Mutex<body_budget::Charge>,
+    refused: std::sync::atomic::AtomicBool,
+    /// The server's metrics, whose [`OVERLOAD_DRAINS`] slots a refused body is drained under
+    /// ([`charged_stream`]; None: never drained).
+    drains: Option<Arc<Metrics>>,
+    /// Set while the rest of a refused upload is thrown away: its chunks are dropped as they are
+    /// read, so they are let through uncharged ([`discard_rest`]).
+    discarding: std::sync::atomic::AtomicBool,
+}
+
+impl Wire {
+    fn new(budget: &'static UploadBudget, drains: Option<Arc<Metrics>>) -> Arc<Self> {
+        Arc::new(Self {
+            charge: std::sync::Mutex::new(budget.charge()),
+            refused: std::sync::atomic::AtomicBool::new(false),
+            drains,
+            discarding: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Charge `n` bytes entering the parser; false (and marked refused) when they do not fit.
+    fn take(&self, n: usize) -> bool {
+        use crate::sync::LockExt as _;
+        if self.discarding.load(Ordering::Acquire) || self.charge.lock_recover().add(n) {
+            return true;
+        }
+        self.refused.store(true, Ordering::Release);
+        false
+    }
+
+    /// `n` bytes of a field were read out of the parser and are dropped (or charged elsewhere):
+    /// give them back.
+    fn release(&self, n: usize) {
+        use crate::sync::LockExt as _;
+        self.charge.lock_recover().release(n);
+    }
+
+    /// Move up to `n` of the parser's charged bytes into `to` (no budget change); how many moved.
+    fn move_into(&self, to: &mut body_budget::Charge, n: usize) -> usize {
+        use crate::sync::LockExt as _;
+        self.charge.lock_recover().move_into(to, n)
+    }
+
+    /// Whether the budget refused a chunk of this body.
+    fn refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
+    }
+
+    /// The [`BodyError`] of a multipart read error: the budget's 503 when this wire refused a
+    /// chunk (counted in `budget`'s own count), else [`BodyError::from_multipart`].
+    fn error(&self, e: &MultipartError, what: &str, budget: &UploadBudget) -> BodyError {
+        if self.refused() {
+            budget.note_rejected();
+            BodyError::over_budget(budget)
+        } else {
+            BodyError::from_multipart(e, what)
+        }
+    }
 }
 
 /// The server-wide cap on detection requests in flight: a fixed `Metrics::inflight_limit` when
@@ -271,36 +394,95 @@ fn overloaded(command: &str, text: String) -> Box<Response> {
     Box::new((StatusCode::SERVICE_UNAVAILABLE, Json(r)).into_response())
 }
 
+/// Rate limit of the warning of a request refused its fair share of the detection slots (its
+/// own: a busy second client repeats it per request).
+static SLOT_SHARE_WARNS: crate::logthrottle::Throttle =
+    crate::logthrottle::Throttle::new(crate::logthrottle::DEFAULT_EVERY);
+
+/// Rate limit of the warning of a request refused its fair share of the upload reads (its own,
+/// apart from [`SLOT_SHARE_WARNS`]: a different cause, slow senders).
+static READ_SHARE_WARNS: crate::logthrottle::Throttle =
+    crate::logthrottle::Throttle::new(crate::logthrottle::DEFAULT_EVERY);
+
+/// The 503 of a request refused its fair share of `what` (`metrics::fair_share_allows`):
+/// counted as `RejectReason::FairShare`, warned through `warns`.
+fn fair_share_refusal(
+    state: &AppState,
+    command: &str,
+    peer: Option<IpAddr>,
+    what: &str,
+    warns: &crate::logthrottle::Throttle,
+) -> Box<Response> {
+    state.metrics.record_rejected(RejectReason::FairShare);
+    if let Some(held_back) = warns.allow(crate::logthrottle::process_ms()) {
+        let peer = peer
+            .map(|p| p.to_canonical().to_string())
+            .unwrap_or_default();
+        warn!(
+            %peer,
+            what,
+            similar_since_last_warning = held_back,
+            "several clients send detection requests at once and this one already holds its \
+             share of the {what}; answering 503 so the others get theirs (a lone client is never \
+             limited this way)"
+        );
+    }
+    overloaded(
+        command,
+        format!(
+            "Server is busy with several clients and this one already holds its share of the \
+             {what}; retry later or lower the trigger rate."
+        ),
+    )
+}
+
 /// Admit a detection request under [`max_inflight`], or the 503 answer for an overloaded
 /// server (counted as `RejectReason::Overloaded`, warned about at most once per 10 s).
 ///
-/// An admitted upload also takes one of its peer's read slots (no peer address, which the
-/// server always adds, means no slot). A peer with [`peer_read_limit`] uploads still being read
-/// gets the same 503 (counted as `RejectReason::PeerBodyReads`). Taken here, not in the parser,
-/// because a body that is only discarded holds its in-flight slot just the same; the 503 leaves
-/// `upload` untouched for the caller.
+/// While two or more addresses contend for the slots, each gets its fair share
+/// (`metrics::fair_share_allows`; a lone Blue Iris keeps every slot): a peer past it gets 503
+/// (`RejectReason::FairShare`). An admitted upload also takes one of its peer's read slots (no
+/// peer address, which the server always adds, means no slot). A peer with [`peer_read_limit`]
+/// uploads still being read gets the same 503 (counted as `RejectReason::PeerBodyReads`), and
+/// one past its share of the reads while other peers' uploads are being read too,
+/// `RejectReason::FairShare`. Taken here, not in the parser, because a body that is only
+/// discarded holds its in-flight slot just the same; the 503 leaves `upload` untouched for the
+/// caller.
 fn admit(
     state: &AppState,
     command: &str,
     upload: &mut Upload,
 ) -> Result<InflightPermit, Box<Response>> {
     let limit = max_inflight(state);
-    let Some(permit) = state.metrics.try_begin_detection(limit) else {
-        state.metrics.record_rejected(RejectReason::Overloaded);
-        if let Some(held_back) = state.metrics.overload_log.allow(state.metrics.now_ms()) {
-            warn!(
-                limit,
-                similar_since_last_warning = held_back,
-                "server is overloaded: too many detection requests in flight; answering 503"
-            );
+    let permit = match state.metrics.try_begin_detection_from(upload.peer, limit) {
+        Ok(p) => p,
+        Err(Refused::FairShare) => {
+            return Err(fair_share_refusal(
+                state,
+                command,
+                upload.peer,
+                "detection slots",
+                &SLOT_SHARE_WARNS,
+            ));
         }
-        return Err(overloaded(
-            command,
-            format!(
-                "Server is overloaded ({limit} detection requests in flight); more cameras send \
-                 images than the models can serve, so retry later or lower the trigger rate."
-            ),
-        ));
+        Err(Refused::Full) => {
+            state.metrics.record_rejected(RejectReason::Overloaded);
+            if let Some(held_back) = state.metrics.overload_log.allow(state.metrics.now_ms()) {
+                warn!(
+                    limit,
+                    similar_since_last_warning = held_back,
+                    "server is overloaded: too many detection requests in flight; answering 503"
+                );
+            }
+            return Err(overloaded(
+                command,
+                format!(
+                    "Server is overloaded ({limit} detection requests in flight); more cameras \
+                     send images than the models can serve, so retry later or lower the trigger \
+                     rate."
+                ),
+            ));
+        }
     };
     // A body whose declared length does not fit is refused before any of it is read. Past
     // BODY_LIMIT it is refused as too large by the read instead, which never charges more.
@@ -318,25 +500,37 @@ fn admit(
         return Ok(permit);
     };
     let reads = peer_read_limit(limit);
-    let Some(slot) = state.metrics.try_begin_body_read(peer, reads) else {
-        state.metrics.record_rejected(RejectReason::PeerBodyReads);
-        if let Some(held_back) = state.metrics.peer_reads_log.allow(state.metrics.now_ms()) {
-            warn!(
-                %peer,
-                limit = reads,
-                similar_since_last_warning = held_back,
-                "one client has too many uploads still being read: it stalled or sends very \
-                 slowly; answering 503"
-            );
+    let slot = match state.metrics.try_begin_peer_read(peer, reads, limit) {
+        Ok(slot) => slot,
+        Err(Refused::FairShare) => {
+            return Err(fair_share_refusal(
+                state,
+                command,
+                Some(peer),
+                "upload reads",
+                &READ_SHARE_WARNS,
+            ));
         }
-        return Err(overloaded(
-            command,
-            format!(
-                "Server is overloaded ({reads} uploads from this client are still being read); \
-                 the client stalled or the network is too slow, so check the connection and \
-                 retry."
-            ),
-        ));
+        Err(Refused::Full) => {
+            state.metrics.record_rejected(RejectReason::PeerBodyReads);
+            if let Some(held_back) = state.metrics.peer_reads_log.allow(state.metrics.now_ms()) {
+                warn!(
+                    %peer,
+                    limit = reads,
+                    similar_since_last_warning = held_back,
+                    "one client has too many uploads still being read: it stalled or sends very \
+                     slowly; answering 503"
+                );
+            }
+            return Err(overloaded(
+                command,
+                format!(
+                    "Server is overloaded ({reads} uploads from this client are still being \
+                     read); the client stalled or the network is too slow, so check the \
+                     connection and retry."
+                ),
+            ));
+        }
     };
     upload.read_slot = Some(slot);
     Ok(permit)
@@ -388,19 +582,32 @@ async fn discard_body_within(upload: Upload, limit: Duration) {
 /// and hyper closes the connection. The caller's in-flight permit is long gone: only the drain
 /// slot is held meanwhile.
 async fn after_drain(state: &AppState, upload: Upload, resp: Response, id: &str) -> Response {
-    let declared = declared_length(&upload.request);
-    if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
-        && let Some(_slot) = state
-            .metrics
-            .try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS)
-    {
-        discard_body(upload).await;
-    }
+    let Upload {
+        request,
+        read_slot: _read_slot,
+        ..
+    } = upload;
+    drain_refused(&state.metrics, request).await;
     with_request_id(resp, id)
 }
 
+/// Discard the body of a refused detection request when that is allowed (the rule of
+/// [`after_drain`]): its declared length within [`DISCARD_LIMIT`] and one of the
+/// [`OVERLOAD_DRAINS`] slots free, read within [`DISCARD_TIMEOUT`]. Then the client sees the
+/// refusal on a connection that stays usable instead of a reset; otherwise the answer goes out
+/// at once and hyper closes the connection. For every refusal of an upload the handlers do not
+/// read (the plain port's `Authorization` refusal, other gates in front of the detection API).
+pub(crate) async fn drain_refused(metrics: &Arc<Metrics>, request: Request) {
+    let declared = declared_length(&request);
+    if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
+        && let Some(_slot) = metrics.try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS)
+    {
+        discard_raw_within(request.into_body(), DISCARD_TIMEOUT).await;
+    }
+}
+
 /// Read and drop a raw body: at most [`DISCARD_LIMIT`] bytes within `limit`.
-async fn discard_raw_within(body: Body, limit: Duration) {
+pub(crate) async fn discard_raw_within(body: Body, limit: Duration) {
     let drain = async move {
         let mut stream = body.into_data_stream();
         let mut seen = 0usize;
@@ -446,23 +653,44 @@ fn reserved_buffer(charge: &mut body_budget::Charge, reserve: usize) -> BytesMut
     }
 }
 
-/// Read one field whole, every chunk charged to a new charge of `budget` as it arrives
-/// (beyond what `reserve`, a [`reserved_buffer`], charged up front: one allocation for the
-/// image instead of a buffer that doubles as it grows). `Err(None)`: the budget had no room for
-/// a chunk (the rest of the field is left unread).
+/// Read one field whole into a buffer charged to a new charge of `budget` for its capacity, what
+/// it really allocated (beyond what `reserve`, a [`reserved_buffer`], charged up front: one
+/// allocation for the image instead of a buffer that doubles as it grows). A buffer that has to
+/// grow is charged for its new capacity before it allocates; each chunk's bytes move over from
+/// the parser's charge (`wire`), so nothing is counted twice. `Err(None)`: the budget had no room
+/// (the rest of the field is left unread).
 async fn read_charged(
     field: &mut axum::extract::multipart::Field<'_>,
+    wire: &Wire,
     budget: &'static UploadBudget,
     reserve: usize,
 ) -> Result<(BytesMut, body_budget::Charge), Option<MultipartError>> {
     let mut charge = budget.charge();
     let mut buf = reserved_buffer(&mut charge, reserve);
     while let Some(chunk) = field.chunk().await.map_err(Some)? {
-        let more = (buf.len() + chunk.len()).saturating_sub(charge.held());
-        if more > 0 && !charge.add(more) {
+        let n = chunk.len();
+        let need = buf.len().saturating_add(n);
+        // What `BytesMut` grows to: at least double (Vec's amortized growth).
+        let target = if need > buf.capacity() {
+            need.max(buf.capacity().saturating_mul(2))
+        } else {
+            buf.capacity()
+        };
+        let more = target.saturating_sub(charge.held());
+        let moved = wire.move_into(&mut charge, n.min(more));
+        wire.release(n - moved);
+        if more > moved && !charge.add(more - moved) {
             return Err(None);
         }
+        if target > buf.capacity() {
+            buf.reserve(target - buf.len());
+        }
         buf.extend_from_slice(&chunk);
+        // The allocator may have given more than asked: the charge follows the real capacity.
+        let real = buf.capacity().saturating_sub(charge.held());
+        if real > 0 && !charge.add(real) {
+            return Err(None);
+        }
     }
     Ok((buf, charge))
 }
@@ -482,11 +710,14 @@ pub(crate) const MAX_TEXT_FIELD: usize = 4096;
 pub(crate) const MAX_FIELDS: usize = 32;
 
 /// A kept text field read whole; `Ok(None)` once it passed [`MAX_TEXT_FIELD`] (the rest unread).
+/// Its bytes go back to `wire` as they are read (at most 2 x [`MAX_TEXT_FIELD`] are kept).
 async fn read_text(
     field: &mut axum::extract::multipart::Field<'_>,
+    wire: &Wire,
 ) -> Result<Option<Vec<u8>>, MultipartError> {
     let mut buf = Vec::new();
     while let Some(chunk) = field.chunk().await? {
+        wire.release(chunk.len());
         if buf.len().saturating_add(chunk.len()) > MAX_TEXT_FIELD {
             return Ok(None);
         }
@@ -495,16 +726,22 @@ async fn read_text(
     Ok(Some(buf))
 }
 
-/// A field nobody reads, read to its end and dropped chunk by chunk (nothing buffered); the body
-/// limit bounds its size, the caller's deadline its time.
-async fn skip_field(field: &mut axum::extract::multipart::Field<'_>) -> Result<(), MultipartError> {
-    while field.chunk().await?.is_some() {}
+/// A field nobody reads, read to its end and dropped chunk by chunk (nothing buffered; each
+/// chunk's bytes go back to `wire`); the body limit bounds its size, the caller's deadline its
+/// time.
+async fn skip_field(
+    field: &mut axum::extract::multipart::Field<'_>,
+    wire: &Wire,
+) -> Result<(), MultipartError> {
+    while let Some(chunk) = field.chunk().await? {
+        wire.release(chunk.len());
+    }
     Ok(())
 }
 
 /// The rest of a multipart body refused part way, read and thrown away (nothing buffered): what
 /// is left of `field`, then every other field, at most [`DISCARD_LIMIT`] bytes in all. The
-/// caller's time limit bounds it.
+/// caller's time limit bounds it. The caller set the wire discarding (nothing more is charged).
 async fn discard_rest(mut field: axum::extract::multipart::Field<'_>) -> Option<()> {
     let mut seen = 0usize;
     while let Ok(Some(chunk)) = field.chunk().await {
@@ -531,6 +768,7 @@ async fn discard_rest(mut field: axum::extract::multipart::Field<'_>) -> Option<
 /// of them, for at most [`MULTIPART_READ_TIMEOUT`].
 async fn read_multipart(
     mut multipart: Multipart,
+    wire: &Wire,
     budget: &'static UploadBudget,
     drains: Option<&Arc<Metrics>>,
     declared: Option<u64>,
@@ -545,7 +783,7 @@ async fn read_multipart(
         let mut field = match multipart.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(e) => return Err(BodyError::from_multipart(&e, "Invalid multipart body")),
+            Err(e) => return Err(wire.error(&e, "Invalid multipart body", budget)),
         };
         parts += 1;
         if parts > MAX_FIELDS {
@@ -559,7 +797,7 @@ async fn read_multipart(
         match name.as_deref() {
             Some("image") => {}
             Some(n) if KEPT_FIELDS.contains(&n) => {
-                let text = match read_text(&mut field).await {
+                let text = match read_text(&mut field, wire).await {
                     Ok(Some(t)) => t,
                     Ok(None) => {
                         return Err(BodyError::bad_request(format!(
@@ -568,7 +806,7 @@ async fn read_multipart(
                              so the client put something else in it: send a short value."
                         )));
                     }
-                    Err(e) => return Err(BodyError::from_multipart(&e, "Invalid multipart body")),
+                    Err(e) => return Err(wire.error(&e, "Invalid multipart body", budget)),
                 };
                 let text = String::from_utf8(text).unwrap_or_default();
                 if n == "min_confidence" {
@@ -580,19 +818,23 @@ async fn read_multipart(
                 continue;
             }
             _ => {
-                if let Err(e) = skip_field(&mut field).await {
-                    return Err(BodyError::from_multipart(&e, "Invalid multipart body"));
+                if let Err(e) = skip_field(&mut field, wire).await {
+                    return Err(wire.error(&e, "Invalid multipart body", budget));
                 }
                 continue;
             }
         }
         let what = "Reading the image field failed";
         let field_reserve = std::mem::take(&mut reserve);
-        let (buf, charge) = match read_charged(&mut field, budget, field_reserve).await {
+        let (buf, charge) = match read_charged(&mut field, wire, budget, field_reserve).await {
             Ok(v) => v,
-            Err(Some(e)) => return Err(BodyError::from_multipart(&e, what)),
+            Err(Some(e)) => return Err(wire.error(&e, what, budget)),
             Err(None) => {
                 budget.note_rejected();
+                // What the parser still holds goes back, and what it reads from here on is
+                // dropped as it comes: nothing more is charged.
+                wire.discarding.store(true, Ordering::Release);
+                wire.release(usize::MAX);
                 let slot = drains.and_then(|m| m.try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS));
                 if let Some(_slot) = slot
                     && discard_rest(field).await.is_some()
@@ -644,21 +886,21 @@ async fn parse_body_within(
         ..
     } = upload;
     let declared = declared_length(&request);
-    match multipart_stream(request).await {
+    let wire = Wire::new(budget, drains.clone());
+    match multipart_stream(request, &wire).await {
         Ok(mp) => {
-            tokio::time::timeout(limit, read_multipart(mp, budget, drains.as_ref(), declared))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(BodyError {
-                        reason: RejectReason::BodyTimeout,
-                        message: format!(
-                            "Request body not received within {} s; the client stalled or the \
+            let read = read_multipart(mp, &wire, budget, drains.as_ref(), declared);
+            tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
+                Err(BodyError {
+                    reason: RejectReason::BodyTimeout,
+                    message: format!(
+                        "Request body not received within {} s; the client stalled or the \
                              network is too slow, so retry the request.",
-                            limit.as_secs()
-                        ),
-                        status: StatusCode::OK,
-                    })
+                        limit.as_secs()
+                    ),
+                    status: StatusCode::OK,
                 })
+            })
         }
         Err(NotMultipart { rejection, body }) => {
             discard_raw_within(body, limit.min(DISCARD_TIMEOUT)).await;
@@ -738,8 +980,13 @@ async fn parse_counted(
     upload: Upload,
     no_collect: bool,
 ) -> Result<VisionDetectionRequest, BodyError> {
+    let peer = upload.peer;
     match parse_detection_body(upload).await {
-        Ok((r, _)) => Ok(VisionDetectionRequest { no_collect, ..r }),
+        Ok((r, _)) => Ok(VisionDetectionRequest {
+            no_collect,
+            peer,
+            ..r
+        }),
         Err(e) => {
             e.record(state);
             Err(e)
@@ -1487,6 +1734,41 @@ mod tests {
         assert_eq!(state.metrics.rejected(RejectReason::PeerBodyReads), 0);
     }
 
+    /// S2b (c): the handlers admit through the fair share. Under a cap of 4, A holds 3 and B 1,
+    /// and B asks for one more (refused: the cap is full). When one of A's requests ends, A's
+    /// next request is refused for its share (503 `fair_share`, the answer's usual shape)
+    /// although a slot is free, and B, below its share, gets that slot.
+    #[tokio::test]
+    async fn the_handlers_admit_by_the_fair_share() {
+        let state = test_state();
+        state.metrics.inflight_limit.store(4, Ordering::Relaxed);
+        let mut a = stalled_from(&state, PEER_A, 3);
+        wait_body_reads(&state, 3).await;
+        let b = stalled_from(&state, PEER_B, 1);
+        wait_body_reads(&state, 4).await;
+        let (status, _, _) =
+            call(&state, from_peer(complete("/v1/vision/detection"), PEER_B)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(state.metrics.rejected(RejectReason::Overloaded), 1);
+        a.pop().unwrap().abort();
+        wait_inflight(&state, 3).await;
+        let (status, _, body) =
+            call(&state, from_peer(complete("/v1/vision/detection"), PEER_A)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let r: VisionDetectionResponse = serde_json::from_slice(&body).unwrap();
+        assert!(!r.success);
+        assert!(r.error.as_deref().unwrap().contains("its share"), "{r:?}");
+        assert_eq!(state.metrics.rejected(RejectReason::FairShare), 1);
+        assert_eq!(state.metrics.rejected(RejectReason::Overloaded), 1);
+        assert_eq!(state.metrics.inflight(), 3, "its slot went back");
+        let b2 = stalled_from(&state, PEER_B, 1);
+        wait_body_reads(&state, 4).await;
+        for t in a.into_iter().chain(b).chain(b2) {
+            t.abort();
+        }
+        wait_inflight(&state, 0).await;
+    }
+
     /// The read limit under a small in-flight cap: one client cannot fill the cap on its own.
     #[tokio::test]
     async fn the_read_limit_leaves_room_under_a_small_cap() {
@@ -2146,6 +2428,33 @@ mod tests {
         tracked_body(parts)
     }
 
+    /// [`chunked_upload`]'s body delivered one chunk per poll (the parser sees each chunk on its
+    /// own instead of everything at once).
+    fn trickled(chunks: &[&[u8]]) -> Body {
+        let mut parts = vec![Bytes::from(
+            "--XBOUNDARYX\r\nContent-Disposition: form-data; name=\"min_confidence\"\r\n\r\n0.4\r\n",
+        )];
+        parts.push(Bytes::from(&IMAGE_HEAD.as_bytes()[..IMAGE_HEAD.len() - 2]));
+        parts.extend(chunks.iter().map(|c| Bytes::copy_from_slice(c)));
+        parts.push(Bytes::from_static(b"\r\n--XBOUNDARYX--\r\n"));
+        Body::from_stream(futures_util::stream::iter(parts).then(|c| async move {
+            tokio::task::yield_now().await;
+            Ok::<_, std::io::Error>(c)
+        }))
+    }
+
+    /// `req` with the router's body limit ([`BODY_LIMIT`]) as the router's layer sets it (without
+    /// it the multipart extractor falls back to axum's 2 MB default).
+    async fn with_body_limit(req: Request) -> Request {
+        use tower::{Layer, ServiceExt};
+        let svc = axum::extract::DefaultBodyLimit::max(BODY_LIMIT).layer(tower::service_fn(
+            |req: Request| async move { Ok::<_, Infallible>(req) },
+        ));
+        svc.oneshot(req)
+            .await
+            .unwrap_or_else(|never| match never {})
+    }
+
     fn post(body: Body) -> Request {
         Request::post("/")
             .header(header::CONTENT_TYPE, MP)
@@ -2232,10 +2541,12 @@ mod tests {
         let (req, fields) = parse_detection_body(upload).await.unwrap();
         assert_eq!(fields["min_confidence"], "0.4");
         assert_eq!(req.image_data.len(), 5000);
-        assert_eq!(budget.used(), 5000, "the image only");
+        // The image's buffer only, for its capacity (at most double what it holds).
+        let used = budget.used();
+        assert!((5000..=10_000).contains(&used), "{used}");
         let kept = req.image_data.clone();
         drop(req);
-        assert_eq!(budget.used(), 5000);
+        assert_eq!(budget.used(), used);
         drop(kept);
         assert_eq!(budget.used(), 0);
         assert_eq!(budget.rejected(), 0);
@@ -2265,12 +2576,31 @@ mod tests {
         parse_detection_body(upload).await
     }
 
+    /// [`parse_fields`] with the body arriving in 16 KiB chunks, as from a socket (S2b: every
+    /// chunk is charged while the parser holds it, so one 1 MiB chunk is 1 MiB held).
+    async fn parse_fields_trickled(
+        body: Vec<u8>,
+        budget: &'static UploadBudget,
+    ) -> Result<(VisionDetectionRequest, HashMap<String, String>), BodyError> {
+        let chunks: Vec<Bytes> = body.chunks(16 << 10).map(Bytes::copy_from_slice).collect();
+        let body = Body::from_stream(futures_util::stream::iter(chunks).then(|c| async move {
+            tokio::task::yield_now().await;
+            Ok::<_, std::io::Error>(c)
+        }));
+        let mut upload = multipart_of(post(body)).await;
+        upload.budget = budget;
+        parse_detection_body(upload).await
+    }
+
     /// RA-097: what Blue Iris and CodeProject.AI clients send is accepted; only `model` and
     /// `min_confidence` are kept, other fields (a 1 MiB one included) are dropped without being
-    /// buffered or charged.
+    /// buffered, their chunks given back as they are read (S2b: charged only while the parser
+    /// holds them).
     #[tokio::test]
     async fn unread_fields_are_dropped_and_client_fields_accepted() {
-        let budget = body_budget::leaked(64 << 10);
+        // A quarter of the dropped field: the parser reads a few chunks ahead (one more per poll,
+        // charged while it holds them), never the field whole.
+        let budget = body_budget::leaked(256 << 10);
         let body = fields_then_image(
             &[
                 ("typ", b"person".to_vec()),
@@ -2281,14 +2611,18 @@ mod tests {
             ],
             b"jpeg",
         );
-        let (req, fields) = parse_fields(body, budget).await.unwrap();
+        let (req, fields) = parse_fields_trickled(body, budget).await.unwrap();
         assert_eq!(req.image_data.as_ref(), b"jpeg");
         assert_eq!(req.min_confidence, 0.4);
         let mut names: Vec<&str> = fields.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["min_confidence", "model"]);
         assert_eq!(fields["model"], "ipcam-general");
-        assert_eq!(budget.rejected(), 0, "the dropped field was never charged");
+        assert_eq!(
+            budget.rejected(),
+            0,
+            "the dropped field was never held whole"
+        );
         drop(req);
         assert_eq!(budget.used(), 0);
     }
@@ -2403,6 +2737,88 @@ mod tests {
         let mut upload = multipart_of(from_peer(req, PEER_A)).await;
         upload.budget = budget;
         assert!(admit(&state, "detect", &mut upload).is_ok());
+    }
+
+    /// S2b: a part's headers are held by the multipart parser until their blank line arrives, so
+    /// a client could park up to the body limit there, outside the image's charge. Every byte
+    /// the parser receives is charged as it arrives: a 30 MB part header trickled in 64 KiB
+    /// chunks is charged while it is read and refused (503, counted as `upload_budget`) once the
+    /// budget is full; its bytes go back.
+    #[tokio::test]
+    async fn a_trickled_huge_part_header_is_charged_and_refused() {
+        let budget = body_budget::leaked(8 << 20);
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = seen.clone();
+        let head = Bytes::from_static(
+            b"--XBOUNDARYX\r\nContent-Disposition: form-data; name=\"image\"; \
+              filename=\"t.jpg\"\r\nX-Pad: ",
+        );
+        let pad = (0..480).map(|_| Bytes::from(vec![b'a'; 64 << 10]));
+        let tail = Bytes::from_static(b"\r\n\r\njpeg\r\n--XBOUNDARYX--\r\n");
+        let chunks: Vec<Bytes> = std::iter::once(head).chain(pad).chain([tail]).collect();
+        let stream = futures_util::stream::iter(chunks).then(move |c| {
+            peak.fetch_max(budget.used(), Ordering::SeqCst);
+            async move {
+                tokio::task::yield_now().await;
+                Ok::<_, std::io::Error>(c)
+            }
+        });
+        let req = with_body_limit(post(Body::from_stream(stream))).await;
+        let mut upload = multipart_of(req).await;
+        upload.budget = budget;
+        let err = parse_detection_body(upload).await.unwrap_err();
+        assert_eq!(
+            err.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            err.message
+        );
+        assert_eq!(err.reason, body_budget::REJECT_REASON);
+        assert!(
+            seen.load(Ordering::SeqCst) >= 6 << 20,
+            "the header was charged while it arrived: peak {}",
+            seen.load(Ordering::SeqCst)
+        );
+        assert_eq!(budget.used(), 0, "given back");
+        assert_eq!(budget.rejected(), 1);
+    }
+
+    /// S2b: the image buffer is charged for what it allocated, not only for the bytes in it: many
+    /// small chunks grow it past its length, and the charge covers its capacity; the parser's
+    /// own charge for those bytes went back, so nothing is counted twice.
+    #[tokio::test]
+    async fn the_image_charge_covers_the_buffer_capacity() {
+        let budget = body_budget::leaked(1 << 20);
+        let chunk = [7u8; 1000];
+        let chunks: Vec<&[u8]> = std::iter::repeat_n(&chunk[..], 37).collect();
+        let mut upload = multipart_of(post(trickled(&chunks))).await;
+        upload.budget = budget;
+        let (req, _) = parse_detection_body(upload).await.unwrap();
+        assert_eq!(req.image_data.len(), 37_000);
+        let used = budget.used();
+        assert!(used >= 37_000, "{used}");
+        assert!(used <= 2 * 37_000, "{used}: charged once, not twice");
+        drop(req);
+        assert_eq!(budget.used(), 0);
+        // The charge is the capacity read_charged reports.
+        let req = post(trickled(&chunks));
+        let wire = Wire::new(budget, None);
+        let mp = multipart_stream(req, &wire).await.ok().unwrap();
+        let mut fields = mp;
+        let mut field = loop {
+            let f = fields.next_field().await.unwrap().unwrap();
+            if f.name() == Some("image") {
+                break f;
+            }
+        };
+        let (buf, charge) = read_charged(&mut field, &wire, budget, 0).await.unwrap();
+        assert!(
+            charge.held() >= buf.capacity(),
+            "{} < {}",
+            charge.held(),
+            buf.capacity()
+        );
+        assert!(buf.capacity() > buf.len(), "grew past its length");
     }
 
     /// M7: a client hang-up and a stalled read give their bytes back.

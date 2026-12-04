@@ -570,6 +570,61 @@ fn disagreements_and_csv() {
     assert_eq!(v["cell"], json!([true, true, false, false]));
 }
 
+/// The Compare CSV's text cells are formula-safe like their Rust twin
+/// `benchmark::search::csv_field`: a leading `= + - @ \t \r` gets a `'` (a spreadsheet would
+/// otherwise run a model or device name as a formula), then the usual quoting. Numbers are values,
+/// never formulas, and stay as they are (Rust passes only text through `csv_field` too).
+#[test]
+fn csv_cells_are_formula_safe() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var names = ["=cmd|' /C calc'!A0", "+1", "-1", "@SUM(A1)", "\tx", "\rx", "=a,b", "plain", "a=b"];
+          var view = {goal: {metric: "F2"}, rows: names.map(function (n) {
+            return {block: "too_slow", model: n, device: "ort:cpu", metric: {value: -0.5}, speed: {}};
+          })};
+          var csv = BC.compareCsv(view);
+          // The model cell of each row: quoted (it may hold a comma or a CR) or up to the next comma.
+          var out = [], at = csv.indexOf("\r\n") + 2;
+          names.forEach(function () {
+            var rest = csv.slice(at + 1), cell;
+            if (rest[0] === '"') { cell = rest.slice(0, rest.indexOf('",', 1) + 1); } else { cell = rest.slice(0, rest.indexOf(",")); }
+            var end = csv.indexOf("\r\n", at + 1 + cell.length);
+            out.push([cell, csv.slice(at, end)]);
+            at = end + 2;
+          });
+          return out;
+        })()"#,
+    );
+    let cells: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p[0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            "'=cmd|' /C calc'!A0",
+            "'+1",
+            "'-1",
+            "'@SUM(A1)",
+            "'\tx",
+            "\"'\rx\"",
+            "\"'=a,b\"",
+            "plain",
+            "a=b"
+        ]
+    );
+    let first = v[0][1].as_str().unwrap();
+    assert!(
+        first.contains(",-0.5,"),
+        "a negative number stays a number: {first}"
+    );
+}
+
 /// `BenchCore.cellTag` says what its Rust twin `training::dataset::is_cell_tag` says, on tags built
 /// from the Rust constants: renaming `HELDOUT_CAM` or `HELDOUT_CAMSCENE` without the page would
 /// list the per-camera rows in the Benchmark tag tables.

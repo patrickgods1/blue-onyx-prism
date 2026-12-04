@@ -1272,6 +1272,16 @@ fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
+/// The number of values of a tensor of `shape`: the product of its dimensions, an error when it
+/// does not fit in `usize` (a runtime reporting a garbage shape must not wrap to a small count
+/// that then passes the length check).
+fn shape_len(shape: &[usize]) -> Result<usize> {
+    shape
+        .iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d))
+        .ok_or_else(|| anyhow::anyhow!("output shape {shape:?} has more values than fit in memory"))
+}
+
 /// Copy output `tensor` into `out`, reusing its buffer (no allocation once it has grown to the
 /// output's size). f16 outputs are widened to f32.
 fn read_output_into(
@@ -1298,7 +1308,7 @@ fn read_output_into(
             .map(|&d| usize::try_from(d).unwrap_or(0)),
     );
     let elem = tensor.get_element_type().with_context(ctx)?;
-    let n: usize = out.shape.iter().product();
+    let n = shape_len(&out.shape).with_context(ctx)?;
     match elem {
         ElementType::F32 => out
             .data
@@ -1489,6 +1499,19 @@ pub(crate) fn abort(slots: &mut [OvSlot]) {
 
 #[cfg(test)]
 mod tests {
+    /// S2b: an output shape's value count overflows to an error, never a wrapped small number.
+    #[test]
+    fn shape_len_refuses_an_overflow() {
+        use super::shape_len;
+        assert_eq!(shape_len(&[1, 300, 6]).unwrap(), 1800);
+        assert_eq!(shape_len(&[]).unwrap(), 1);
+        assert_eq!(shape_len(&[4, 0, 9]).unwrap(), 0);
+        assert!(shape_len(&[usize::MAX, 2]).is_err());
+        assert!(shape_len(&[1 << 33, 1 << 33, 1]).is_err());
+        let e = shape_len(&[usize::MAX / 2 + 1, 2]).unwrap_err().to_string();
+        assert!(e.contains("shape"), "{e}");
+    }
+
     use super::*;
 
     fn image_port(shape: &[i64]) -> PortSpec {

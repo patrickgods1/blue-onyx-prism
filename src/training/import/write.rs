@@ -485,16 +485,23 @@ mod tests {
             let dir = dir.clone();
             std::thread::spawn(move || utc(&dir, "20261022-120000-ab12", &[f]))
         };
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!write.is_finished(), "the append waits for the index lock");
+        // The image is in before the lock is asked for: wait for it (a loaded machine may take
+        // a while), then the write must still be waiting for the index lock.
         let day = dir.join("day/cam/2018-03-11");
-        assert!(
-            std::fs::read_dir(&day)
-                .unwrap()
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".jpg")),
-            "the image is in before the lock is asked for"
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !std::fs::read_dir(&day).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".jpg"))
+        }) {
+            assert!(!write.is_finished(), "the write ended without its image");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the image never appeared"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!write.is_finished(), "the append waits for the index lock");
         assert!(layout::read_index(&day.join(layout::INDEX_FILE)).is_empty());
         fs4::FileExt::unlock(&held).unwrap();
         let (rels, _) = write.join().unwrap().unwrap();

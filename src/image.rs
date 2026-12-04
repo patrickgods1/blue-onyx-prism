@@ -13,8 +13,17 @@ use zune_jpeg::JpegDecoder;
 
 static FONT_BYTES: &[u8] = include_bytes!("../assets/roboto-mono-stripped.ttf");
 
-/// Default of `max_image_pixels` (config): 50 megapixels, about 8700 x 5700.
-pub const MAX_IMAGE_PIXELS_DEFAULT: u64 = 50_000_000;
+/// Default of `max_image_pixels` (config): 24 megapixels, about 6000 x 4000. A camera frame is
+/// 2-8 MP (a 4K one 8.3 MP); an 8K camera (7680 x 4320, 33 MP) needs a higher value. Every frame
+/// being decoded or kept holds up to `3 x` this in RGB8 (72 MB at 24 MP), so the ceiling is what a
+/// client can make the server allocate per upload.
+pub const MAX_IMAGE_PIXELS_DEFAULT: u64 = 24_000_000;
+/// The default of `max_image_pixels` before S2b: a config of an older format holding exactly
+/// this gets [`MAX_IMAGE_PIXELS_DEFAULT`] at load ([`crate::config::format_moves`]).
+pub const OLD_MAX_IMAGE_PIXELS_DEFAULT: u64 = 50_000_000;
+/// Decoder allocations allowed per pixel of the ceiling (`image::Limits::max_alloc`): the largest
+/// frame a decoder makes is a 16-bit RGBA PNG's, 8 bytes per pixel.
+pub(crate) const ALLOC_BYTES_PER_PIXEL: u64 = 8;
 static MAX_IMAGE_PIXELS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(MAX_IMAGE_PIXELS_DEFAULT);
 
@@ -166,8 +175,9 @@ fn decode_with_image_crate(bytes: &[u8]) -> Result<RgbImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w);
     limits.max_image_height = Some(h);
-    // Room for the decoder's working set plus a 16-bit RGBA frame of the ceiling.
-    limits.max_alloc = Some(max_pixels().saturating_mul(16));
+    // A 16-bit RGBA frame of the ceiling, the largest buffer a decoder allocates
+    // (`a_16_bit_rgba_png_at_the_ceiling_decodes`).
+    limits.max_alloc = Some(max_pixels().saturating_mul(ALLOC_BYTES_PER_PIXEL));
     reader.limits(limits);
     let rgb = reader.decode().context("decoding image")?.into_rgb8();
     if (rgb.width(), rgb.height()) != (w, h) {
@@ -743,13 +753,13 @@ mod tests {
 
     #[test]
     fn oversize_header_rejected_before_decoding() {
-        // 20000 x 20000 = 400 MP > the 50 MP default; only the header exists, so a decoder that
+        // 20000 x 20000 = 400 MP > the 24 MP default; only the header exists, so a decoder that
         // reached the pixel data would fail with a different (truncation) error.
         let e = decode(&png_header_only(20000, 20000)).unwrap_err();
         assert!(e.is::<SizeRejected>(), "{e:#}");
         let msg = e.to_string();
         assert!(
-            msg.contains("20000x20000") && msg.contains("50000000"),
+            msg.contains("20000x20000") && msg.contains("24000000"),
             "{msg}"
         );
         // Same for a JPEG whose SOF0 header claims 9000x9000 (81 MP): patch a real 8x8 file.
@@ -786,6 +796,30 @@ mod tests {
         set_max_pixels(0);
         assert_eq!(max_pixels(), MAX_IMAGE_PIXELS_DEFAULT);
         assert!(decode(&png_bytes(16, 16)).is_ok());
+    }
+
+    /// S2b: `max_alloc` is 8 bytes per pixel of the ceiling, what the largest decode needs (a
+    /// 16-bit RGBA PNG): such a PNG of exactly the ceiling still decodes, one pixel more is
+    /// refused from its header.
+    #[test]
+    fn a_16_bit_rgba_png_at_the_ceiling_decodes() {
+        assert_eq!(ALLOC_BYTES_PER_PIXEL, 8);
+        for (w, h) in [(300u32, 200u32), (1, 4000), (64, 64)] {
+            let px = image::ImageBuffer::from_fn(w, h, |x, y| {
+                let v = u16::try_from((x * 37 + y * 11) % 65_536).unwrap();
+                image::Rgba([v, v / 2, 65_535 - v, 40_000])
+            });
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba16(px)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            TEST_LIMIT.with(|l| l.set(Some(u64::from(w) * u64::from(h))));
+            let img = decode(&png).unwrap_or_else(|e| panic!("{w}x{h}: {e:#}"));
+            assert_eq!((img.width, img.height), (w, h));
+            TEST_LIMIT.with(|l| l.set(Some(u64::from(w) * u64::from(h) - 1)));
+            assert!(decode(&png).unwrap_err().is::<SizeRejected>());
+            TEST_LIMIT.with(|l| l.set(None));
+        }
     }
 
     #[test]

@@ -16,6 +16,10 @@ pub struct VisionDetectionRequest {
     pub image_name: String,
     /// Never hand this image to the dataset collector: a Test page upload is no camera's frame.
     pub no_collect: bool,
+    /// The address the upload came from (the server sets it; None in-process). Only part of the
+    /// static-box memory's key and the collector's rate-limit key, and a sidecar field: never the
+    /// dataset folder, `camera_key` or anything in the answer.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// Prints the image size, not its bytes.
@@ -26,6 +30,7 @@ impl Debug for VisionDetectionRequest {
             .field("image_bytes", &self.image_data.len())
             .field("image_name", &self.image_name)
             .field("no_collect", &self.no_collect)
+            .field("peer", &self.peer)
             .finish()
     }
 }
