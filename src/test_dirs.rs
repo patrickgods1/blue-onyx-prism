@@ -58,6 +58,7 @@ pub(crate) fn fixture_root() -> PathBuf {
 /// The folder of the ONNX Runtime library the service would load (`ORT_DYLIB_PATH`, then the
 /// flavor `active.txt` names, the flat layout, any flavor) from `<fixture root>/onnxruntime`, else
 /// from `target/release/onnxruntime` for local runs.
+#[cfg(feature = "onnxruntime")]
 pub(crate) fn ort_lib_dir() -> Option<PathBuf> {
     use crate::backend::libs;
     let env = std::env::var_os(libs::ENV_ORT_DYLIB_PATH)
