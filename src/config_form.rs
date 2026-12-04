@@ -65,9 +65,25 @@ pub const LIBRARY_PATH_SETTINGS: [&str; 3] = ["download_dir", "onnxruntime_dir",
 /// could open the server to the internet; `tls_cert_path` / `tls_key_path` name files the
 /// service loads as its HTTPS identity, so a page that could point them elsewhere could make it
 /// serve a certificate of someone else's choosing (or read a file of the service's account as a
-/// key). A form gets [`check_file_only`]; every other writer starts from the current config, so
-/// a save from a page keeps the file's value.
-pub const FILE_ONLY_SETTINGS: [&str; 3] = ["allowed_networks", "tls_cert_path", "tls_key_path"];
+/// key); `detection_clients` decides who may call the open detection API, so a page that could
+/// widen it could hand detections (and the dataset collector) to any client of the LAN. A form
+/// gets [`check_file_only`]; every other writer starts from the current config, so a save from a
+/// page keeps the file's value.
+pub const FILE_ONLY_SETTINGS: [&str; 4] = [
+    "allowed_networks",
+    "tls_cert_path",
+    "tls_key_path",
+    "detection_clients",
+];
+
+/// `detection_clients` as the Config page shows it: its JSON (`"this machine"`, `["this
+/// machine","192.168.1.20/32"]`), empty when unset (the default for where it runs).
+pub fn detection_clients_shown(c: &Config) -> String {
+    c.detection_clients
+        .as_ref()
+        .map(crate::config::DetectionClients::json)
+        .unwrap_or_default()
+}
 
 /// The overlap rule behind the Config page's "drop person on potted plant" checkbox.
 pub const PLANT_RULE: (&str, &str) = ("person", "potted plant");
@@ -342,7 +358,17 @@ fn check_library_paths(c: &Config, form: &std::collections::HashMap<String, Stri
 /// Refuse a form that changes a [`FILE_ONLY_SETTINGS`] entry. The list the page shows (any
 /// separators, any spelling of the same networks) is no change, and no field keeps it too.
 fn check_file_only(c: &Config, form: &std::collections::HashMap<String, String>) -> Result<()> {
-    let [networks, cert, key] = FILE_ONLY_SETTINGS;
+    let [networks, cert, key, clients] = FILE_ONLY_SETTINGS;
+    if form
+        .get(clients)
+        .is_some_and(|v| v.trim() != detection_clients_shown(c))
+    {
+        anyhow::bail!(
+            "{clients}: not changed. It decides who may call the detection API, so a web form \
+             cannot set it. Edit \"{clients}\" in the config file on the server; it applies at \
+             once"
+        );
+    }
     for (name, current) in [(cert, &c.tls_cert_path), (key, &c.tls_key_path)] {
         let shown = current.as_ref().map(|p| p.display().to_string());
         if form
@@ -1558,6 +1584,34 @@ mod tests {
         for key in FILE_ONLY_SETTINGS {
             assert!(!FORM_FIELDS.contains(&key), "{key}");
         }
+    }
+
+    /// `detection_clients` decides who may call the detection API: no form may set or change it,
+    /// a form showing the current value passes, every other form keeps it.
+    #[test]
+    fn detection_clients_cannot_change_through_a_form() {
+        let mut c = with_model();
+        for value in ["lan", "[\"10.0.0.0/8\"]", "\"lan\""] {
+            let mut c2 = c.clone();
+            let e = apply_config_form(&mut c2, &form(&[("detection_clients", value)]))
+                .unwrap_err()
+                .to_string();
+            assert!(e.starts_with("detection_clients: not changed"), "{e}");
+            assert_eq!(c2, c);
+        }
+        apply_config_form(&mut c, &form(&[("detection_clients", "")])).unwrap();
+        c.detection_clients = Some(crate::config::DetectionClients::List(vec![
+            "this machine".into(),
+            "192.168.1.20/32".into(),
+        ]));
+        let before = c.clone();
+        let shown = detection_clients_shown(&c);
+        assert_eq!(shown, "[\"this machine\",\"192.168.1.20/32\"]");
+        apply_config_form(&mut c, &form(&[("detection_clients", &shown)])).unwrap();
+        apply_config_form(&mut c, &form(&[("port", "4000")])).unwrap();
+        assert_eq!(c.detection_clients, before.detection_clients);
+        assert!(apply_config_form(&mut c, &form(&[("detection_clients", "")])).is_err());
+        assert!(!FORM_FIELDS.contains(&"detection_clients"));
     }
 
     /// The TLS files are the HTTPS identity: no form may set, change or clear them; a form that

@@ -37,4 +37,9 @@ if ! grep -Eq '"download_dir"[[:space:]]*:[[:space:]]*"' "$CONFIG"; then
     echo "blue-onyx-prism: warning: $CONFIG sets no download_dir, so downloads from the web UI would go to /app, which is read-only; add \"download_dir\": \"/app/data\" to it." >&2
 fi
 
+# Inside a container every client arrives from the bridge network, so the service keeps the
+# private ranges as its network rule (no gateway refusal) and lets the LAN call the detection API
+# by default; the published port is the gate (README, "Local network only").
+export BOP_IN_CONTAINER=1
+
 exec /app/blue-onyx-prism --config "$CONFIG" --cache-dir /app/cache "$@"

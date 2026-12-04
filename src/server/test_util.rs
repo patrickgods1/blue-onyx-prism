@@ -16,6 +16,25 @@ pub(super) fn test_state() -> Arc<AppState> {
 
 /// [`test_state`] with `edit` applied to its config.
 pub(super) fn test_state_with(edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
+    Arc::new(test_state_value(edit))
+}
+
+/// [`test_state_with`] on the network table `lan` instead of `network::Lan::for_tests`.
+pub(super) fn test_state_on(lan: network::Lan, edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
+    test_state_networked(network::lan::NetworkState::fixed(lan), edit)
+}
+
+/// [`test_state_with`] reading its network table through `network`.
+pub(super) fn test_state_networked(
+    network: Arc<network::lan::NetworkState>,
+    edit: impl FnOnce(&mut Config),
+) -> Arc<AppState> {
+    let mut state = test_state_value(edit);
+    state.network = network;
+    Arc::new(state)
+}
+
+fn test_state_value(edit: impl FnOnce(&mut Config)) -> AppState {
     let dir = std::env::temp_dir().join(format!("bo_srv_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let names = ["ipcam-general", "<b>evil</b>"];
@@ -45,15 +64,18 @@ pub(super) fn test_state_with(edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
             .collect(),
         // Never the exe dir: these tests make files in the data root (`admin-token`).
         download_dir: Some(dir.clone()),
+        // The detection API from every peer of the test LAN (`network::Lan::for_tests`); tests
+        // of `detection_clients` set their own.
+        detection_clients: Some(crate::config::DetectionClients::Lan),
         ..Default::default()
     };
     edit(&mut config);
-    Arc::new(AppState::new(
+    AppState::new(
         Arc::new(registry),
         Arc::new(metrics),
         config,
         dir.join("cfg.json"),
-    ))
+    )
 }
 
 pub(super) async fn call(

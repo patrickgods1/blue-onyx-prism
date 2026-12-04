@@ -332,7 +332,8 @@ it; every key can also be set in the file.
 | `bind_address` | `0.0.0.0` | Address the HTTP and HTTPS listeners bind; `127.0.0.1` = this machine only; `::` serves IPv6 and IPv4 on every OS (on Windows a second socket on `0.0.0.0` carries IPv4). IP address. Applies: process restart. UI: yes. See [Signing in](#signing-in) |
 | `allow_remote_admin` | retired | No longer used: every browser, this machine's included, signs in with an account over HTTPS. Read from old files only (a warning at start; the first start with it `true` rotates the API token once, since it travelled over plain HTTP) and dropped from the file at the next save. UI: no |
 | `allowed_hosts` | `[]` | Host names the admin pages answer under, besides IP addresses and `localhost` (the defence against DNS rebinding). List of up to 32 bare names, lower-cased: no scheme, port, path or wildcard. Applies: at once. UI: yes. See [Signing in](#signing-in) |
-| `allowed_networks` | `[]` | Networks served besides the local network (loopback, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `fc00::/7`, `fe80::/10`), e.g. a VPN: `["100.64.0.0/10"]` for Tailscale. Every other client is refused on every route. List of up to 32 CIDRs (a bare address = one address), stored in network form; `/0` is refused. Applies: at once. UI: read-only; set it in the config file, see [Local network only](#local-network-only) |
+| `allowed_networks` | `[]` | Networks served besides the local network (loopback, link-local, this machine's own addresses and the private subnets of its network adapters, never its default gateways); a public or CGNAT subnet an adapter is on needs an entry too, e.g. a VPN: `["100.64.0.0/10"]` for Tailscale, or another subnet of your own behind a router: `["192.168.20.0/24"]`. Every other client is refused on every route. List of up to 32 CIDRs (a bare address = one address), stored in network form; `/0` is refused. Only an exact single address (`"192.168.1.1/32"`) lets a default gateway in. Applies: at once. UI: read-only; set it in the config file, see [Local network only](#local-network-only) |
+| `detection_clients` | `"this machine"` (`"lan"` in a container) | Who may call the detection API (`/v1/vision/*`, what Blue Iris uses) on top of the network rule: `"this machine"` (loopback and this machine's own addresses: Blue Iris on the same PC, also when it calls the LAN address), `"lan"` (every client the network rule lets in) or a list of addresses and CIDRs, which may include `"this machine"`: `["this machine", "192.168.1.20"]` (up to 32; `/0` is refused). Forwarding headers must name allowed addresses too. Refused callers get 403, an ERROR line in the log and a warning on Home naming the line to add. Applies: at once. UI: read-only; set it in the config file, see [Detection clients](#detection-clients) |
 | `request_timeout_secs` | `15` | Max time a request may wait in the queue plus processing (the only request timeout). Integer 1-3600. Applies: at once. UI: yes |
 | `worker_queue_size` | `0` | Per-model queue length; 0 = auto from timeout and measured inference time. Integer 0-1024. Applies: restart. UI: yes |
 | `device` | `"auto"` | Device spec (`auto`, `openvino:gpu`, `ort:cuda`, ..., or legacy `GPU`/`CPU`); see [Hardware and device selection](#hardware-and-device-selection). Falls back to CPU when the device cannot run. Applies: restart. UI: yes |
@@ -441,6 +442,9 @@ frames inside the collector's `<scene>/<camera>/<date>` day folders. The file br
 
 1. Settings -> AI: enable the AI server, choose CodeProject.AI Server, address `127.0.0.1` (or the
    host running this service), port `32168`. (Older versions: the "Use AI server on IP/port" fields.)
+   Blue Iris on another machine: add its address to `detection_clients` in this service's config
+   file (`"detection_clients": ["this machine", "192.168.1.20"]`); by default only this machine may
+   call the detection API ([Detection clients](#detection-clients)).
 2. Per camera: Camera settings -> Alerts -> Artificial Intelligence. Leave the custom models field
    empty to use the default object detection (`/v1/vision/detection`, served by `default_model`), or
    enter the configured model names comma separated, e.g. `ipcam-general,yolo26s`
@@ -1086,7 +1090,7 @@ address. Every page below needs a sign-in:
 |---|---|
 | `/` | Models (state badge with download progress or failure reason, device, requests, queue), the execution providers *in use*, the `auto` pick, runtimes and GPUs, uptime, API usage; warns when *Force CPU* overrides the device; shows a hint when a newer release exists |
 | `/stats` | Per-model state, runtime, device, CPU fallback, requests, dropped, queue, inference/process/round-trip avg/min/max; updates in place every 5 s from `/stats.json` |
-| `/test` | Pick, drop or paste an image, choose a model and `min_confidence`; the page posts to `/v1/vision/custom/{model}` and draws the boxes client-side, with a detections table and the raw JSON (same code path and metrics as the API, but uploads never enter the dataset; without JavaScript the form posts to `/test` and the server draws the image) |
+| `/test` | Pick, drop or paste an image, choose a model and `min_confidence`; the page posts to `/v1/test/detect?model=<name>` (signed in, so any browser can test whatever `detection_clients` says) and draws the boxes client-side, with a detections table and the raw JSON (same code path and metrics as the API, but uploads never enter the dataset; without JavaScript the form posts to `/test` and the server draws the image) |
 | `/config` | Models card (which models load, the default model, device and threshold per model; **Save** applies at once), Resources, server/inference/logging settings with "applies now" / "needs restart" tags and the `models` list as JSON under *Advanced*; **Restart server** reloads the file and recompiles the enabled models without restarting the process; the listener stays up and the old models answer until the new ones are swapped in (a `port` or `log_path` change needs a process restart) |
 | `/benchmark` | Three steps at their own addresses (`/benchmark` opens Compare once results exist, else Run): **Run** (`/benchmark/run`: Your cameras first, built-in sets with their download, folders; models; devices with the CPU reference ticked for you when two or more devices and no CPU are ticked; options (the burst test among them, off by default); estimate; progress per model and device, Cancel), **Compare** (`/benchmark/compare`: every model on every device ranked for the goal with intervals, chips, optional columns, details, the scatter of the goal metric against p95, Day / Night / IR, Classes, Cameras and Speed, Save report, Download CSV), **Tune & save** (`/benchmark/tune`: the confidence curve and slider, the suggested value, the misses and false alerts at it, Save per device with Undo, Save all); **History** (`/benchmark/history`: runs, pin, delete, A/B, trend) and **Images** (`/benchmark/images`: every scored frame with its boxes, filters, Open in Review). The goal chip on every step opens the Goal dialog (try without saving, or save) |
 | `/train` | The Train area: one entry with eight tabs at their own URLs (the last, Jobs, lists every running and queued job with its step, percent, time left and a link to it: imports, auto-label runs, overlap and dataset checks and training runs on the queue, and beside it dataset exports, X-AnyLabeling imports, a benchmark run and model exports), a status strip (frames collected, to review, reviewed, exports, runs, models) and one suggested next action (`GET /v1/train/summary`). `/train` opens the most useful tab. The old `/dataset`, `/review` and `/training` redirect to Collect, Review and Train and keep their query string |
@@ -1250,32 +1254,100 @@ The start-up log names the address and the certificate's fingerprint:
 ### Local network only
 
 The service answers its local network and nothing else, on every route (the detection API
-included): loopback, the private IPv4 ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`),
-link-local (`169.254.0.0/16`, `fe80::/10`) and IPv6 unique-local addresses (`fc00::/7`). An IPv4
-address mapped into IPv6 counts as IPv4. Everything else is refused, including NAT64
-(`64:ff9b::/96`, it carries public IPv4 addresses), the old site-local `fec0::/10` and the carrier
-range `100.64.0.0/10` that Tailscale uses. A connection from outside is closed as soon as it is
-accepted, before anything is read; a request that still gets in (e.g. through a reverse proxy)
-gets **403** with a short JSON answer naming its address. Refusals are logged at most once a
-minute, with a count of the ones left out.
+included): loopback, link-local (`169.254.0.0/16`, `fe80::/10`), this machine's own addresses and
+the **private** subnets of its network adapters that are up (each adapter's address and prefix,
+such as `192.168.1.0/24` for `192.168.1.10/24`, when it lies wholly inside `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`). Adapters of Hyper-V, WSL, Docker and VPNs are
+adapters too, so their private subnets count as local. An IPv4 address mapped into IPv6 counts as
+IPv4. Everything else is refused, including a private subnet behind another router
+(`192.168.20.0/24` when this machine is on `192.168.1.0/24`), public addresses and NAT64
+(`64:ff9b::/96`). So the rule never answers more than the private ranges plus `allowed_networks`
+(this machine's own addresses aside).
 
-- To serve another network of your own, such as a VPN, list it in `allowed_networks` in the
-  config file (`"allowed_networks": ["100.64.0.0/10"]` for Tailscale; up to 32 CIDRs, a bare
-  address is one address, `/0` is refused). It applies at once, also to open connections' next
-  requests. The Config page shows it but cannot change it: whoever could widen it from a page
-  could open the server to the internet.
-- `X-Forwarded-For`, `Forwarded` and `X-Real-IP` only ever refuse: when one names an address
-  outside the rule (every entry of every such header counts), or holds `unknown`, an obfuscated
-  `_name` or anything that is no address, the request gets 403. A private address in them never
-  lets a request in, since any client can send one.
+**A public subnet needs `allowed_networks`.** An adapter on a public or carrier-grade NAT subnet
+is shared with strangers: a bridge-mode modem that hands this machine a public address, a VPS on
+a provider's `/24` or IPv6 `/64`, a VPN overlay in a public range or in `100.64.0.0/10`
+(Tailscale). Only this machine's own address on it is answered. The log names each such subnet
+once, when it appears, with the line that adds it (`"allowed_networks": ["100.64.0.0/10"]`); add
+it only when the network is yours alone, such as your own VPN.
+
+**Default gateways are refused**, every one (IPv4 and IPv6, an `fe80::` one included), even inside
+an adapter's subnet: a router that forwards a port from the internet often makes those clients
+arrive from its own LAN address. Only an exact single-address entry in `allowed_networks`
+(`"192.168.1.1/32"`) lets a gateway in; a wider network does not.
+
+The adapters are read at start, again every 30 s and soon after a client is refused (at most every
+5 s), so a service that started before DHCP gave it an address, an adapter added later and new
+IPv6 temporary addresses need no restart; the refused client's next try sees the new table. A
+connection from outside is closed as soon as it is accepted, before anything is read; a request
+that still gets in (e.g. through a reverse proxy) gets **403** with a short JSON answer naming its
+address and the exact line to add (`"allowed_networks": ["192.168.20.5/32"]`). Refusals are logged
+at most once a minute, with the same line and a count of the ones left out.
+
+- To serve another network of your own, such as a VPN or a subnet behind a router, list it in
+  `allowed_networks` in the config file (`"allowed_networks": ["100.64.0.0/10"]` for Tailscale; up
+  to 32 CIDRs, a bare address is one address, `/0` is refused). It applies at once, also to open
+  connections' next requests. The Config page shows it but cannot change it: whoever could widen
+  it from a page could open the server to the internet.
+- `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`,
+  `X-Client-IP`, `X-Cluster-Client-IP` and `Fastly-Client-IP` only ever refuse: when one names an
+  address outside the rule (every entry of every such header counts), or holds `unknown`, an
+  obfuscated `_name` or anything that is no address, the request gets 403. A private address in
+  them never lets a request in, since any client can send one.
 - **Docker:** Docker Desktop, rootless Docker and the userland proxy replace the client's address
-  with a private bridge address, so there the rule cannot tell your LAN from the internet, and
-  every client shares one address for the wrong-password limit (passwords and the account lockout
-  still apply). The published port is the real gate
-  there: bind it to `127.0.0.1` or to a LAN address of the host (`-p 192.168.1.10:32168:32168`),
-  never `0.0.0.0`, when a router forwards ports to that machine.
+  with a private bridge address, so there the rule cannot tell your LAN from the internet. In the
+  image (`BOP_IN_CONTAINER=1`, set by its entrypoint) the rule is therefore the private ranges
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local, `fc00::/7`) with no gateway
+  refusal, and every client shares one address for the wrong-password limit (passwords and the
+  account lockout still apply). The published port is the real gate there: bind it to
+  `127.0.0.1` or to a LAN address of the host (`-p 192.168.1.10:32168:32168`), never `0.0.0.0`,
+  when a router forwards ports to that machine.
+- **Virtual machines behind NAT:** a guest of VirtualBox or VMware in NAT mode, of WSL2, or of
+  Hyper-V's Default Switch that calls the service on the host arrives from the host side of the
+  virtual network, often that network's gateway address, which is refused like every gateway.
+  List that exact address (`"allowed_networks": ["172.29.160.1/32"]`, the address the refusal
+  names). WSL2's and the Default Switch's subnet changes at reboot, so the entry may need updating
+  then; a bridged guest has its own LAN address and needs nothing.
 - A reverse proxy that adds no forwarding header looks like its own address, so its clients pass
   as the proxy's network. Make it add one (see below).
+- **Upgrading from an earlier version:** the blanket private ranges (`10/8`, `172.16/12`,
+  `192.168/16`, `fc00::/7`) are gone. A client on another private subnet behind a router (a second
+  VLAN, a camera network) is now refused until its network is in `allowed_networks`; the refusal in
+  the log names the line. So is a client on a public or CGNAT subnet this machine is on (a
+  bridge-mode modem, a VPS, a VPN in a public range or `100.64.0.0/10`).
+
+### Detection clients
+
+The detection API (`/v1/vision/detection`, `/v1/vision/custom/{model}`, `/v1/vision/custom/list`)
+takes no login, since Blue Iris cannot sign in, so it has its own allowlist, `detection_clients`
+in the config file, checked after the network rule and before anything else (no session or
+account file is read, so a damaged `users.json` never stops detection):
+
+```json
+"detection_clients": "this machine"
+"detection_clients": "lan"
+"detection_clients": ["this machine", "192.168.1.20"]
+```
+
+- `"this machine"` (the default): loopback and this machine's own addresses, so Blue Iris on the
+  same PC works whether it calls `127.0.0.1` or the LAN address.
+- `"lan"`: every client the network rule lets in (the default in the Docker image, where every
+  client comes from the bridge network).
+- A list of addresses and CIDRs (up to 32), with `"this machine"` when Blue Iris also runs here.
+  An address must pass the network rule too: list it in `allowed_networks` when it is outside it.
+
+The TCP peer and every address a forwarding header names must be allowed, so a reverse proxy on
+this machine does not pass its LAN clients off as "this machine". A refused caller gets **403**
+with the CodeProject.AI error shape (`success: false`, `message`, `error`, `command`) naming the
+entry to add. Its upload is read and dropped first (up to the upload size limit, while a few
+such reads are free), so Blue Iris reads the 403 instead of a broken connection. Since a refused
+Blue Iris misses alerts, the refusal is also an ERROR in the log (each new address's first
+refusal, then at most once a minute; on Windows it reaches the Event Log) and a warning on the
+signed-in Home page that names each refused address with the exact line to set (it goes away once
+they are allowed). It applies at once; the Config page shows it read-only.
+
+The Test page uses `POST /v1/test/detect` on HTTPS instead (signed in or the API token), so it
+works from any browser whatever this list says.
 
 ### Accounts
 
@@ -1337,7 +1409,8 @@ Blue Iris may run on another machine, so the service listens on every interface 
 (`bind_address` `0.0.0.0`, plus `[::1]` for `localhost`), and answers the local network only
 ([Local network only](#local-network-only)). What answers where:
 
-- **Plain HTTP, port 32168, is for Blue Iris.** The detection API (`/v1/vision/*`), `/v1/status`,
+- **Plain HTTP, port 32168, is for Blue Iris.** The detection API (`/v1/vision/*`, for
+  `detection_clients` only: [Detection clients](#detection-clients)), `/v1/status`,
   `/v1/status/updateavailable`, the minimal `/v1/config`, the static files and the icons
   (`/favicon.ico`, `/apple-touch-icon.png`) answer there with no login, for every client of the
   local network (Blue Iris can neither sign in nor speak HTTPS).
@@ -1442,8 +1515,8 @@ them (or a `tls-regenerate`).
   the other open routes accept any `Host`.
 - **Reverse proxies.** A proxy is one more client: its users sign in like everyone else. A proxy
   on this machine makes every request arrive from `127.0.0.1`, so they share its address for the
-  wrong-password limit; forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) only ever
-  refuse ([Local network only](#local-network-only)), and a request carrying one is no request of
+  wrong-password limit; forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and the
+  CDN ones) only ever refuse ([Local network only](#local-network-only)), and a request carrying one is no request of
   this machine for the native file dialog and the token's rotation. Point the proxy at the HTTPS
   port (trusting `cert.pem`), and let it pass the browser's `Host` (nginx: `proxy_set_header Host
   $http_host;`) with that name in `allowed_hosts`.
@@ -1627,9 +1700,9 @@ account exists yet; get the setup code with
 and open `https://127.0.0.1:32169/setup` on the host. The accounts, the API token
 (`... admin-token`) and the certificate live in the `data` volume, so they survive a new container.
 
-- Blue Iris on another machine: switch to the commented LAN line (`"32168:32168"`) in
-  `deploy/docker-compose.yml`, or better a LAN address of the host (`192.168.1.10:32168:32168`):
-  detection is then reachable from the LAN.
+- Blue Iris on another machine: publish 32168 on a LAN address of the host instead of `127.0.0.1`
+  in `deploy/docker-compose.yml` (`"192.168.1.10:32168:32168"`, never all interfaces): detection is
+  then reachable from the LAN (the image's config sets `"detection_clients": "lan"`).
 - The web UI from your PC: publish 32169 on a LAN address of the host the same way, or use an SSH
   tunnel (`ssh -L 32169:127.0.0.1:32169 <docker host>`, then open `https://127.0.0.1:32169/`).
   Docker's proxy hides the client's address (see [Local network only](#local-network-only)), so
@@ -1649,6 +1722,7 @@ the service's own stop short.
 | POST | `/v1/vision/detection` | multipart `image`, optional `min_confidence`; default model (other text fields are ignored; one over 4 KiB or more than 32 fields is refused) |
 | POST | `/v1/vision/custom/{model}` | same, named model |
 | POST, GET | `/v1/vision/custom/list` | configured model names |
+| POST | `/v1/test/detect[?model=<name>]` | the detection API behind sign-in (HTTPS, a session or the API token), whatever `detection_clients` says: what the Test page and token scripts use; same multipart body and answer, `model` empty or absent = the default model; send `x-prism-no-collect: 1` to keep the image out of the dataset |
 | POST | `/v1/models/add` | add a custom model by file or directory path to the config (`path`, `name`, `family`, `classes`) |
 | GET | `/v1/fs/browse` | read-only file browser behind the Config page's *Browse...* buttons and the Train tab's footage import: `?path=<dir>&kind=model`, `classes` or `video`; lists only folders and `.onnx`/`.xml` (or `.yaml`/`.yml`, or `.mp4`/`.mkv`/`.avi`/`.mov`) files of the machine running the service |
 | GET | `/v1/status` | readiness for Blue Iris, Docker `HEALTHCHECK` or systemd: `{ready, status: ready/degraded/initializing/failed, models[{name,state,device,detail}], loading, uptimeSecs, generation, version, fileLogCapped}` (`loading`: the models still downloading or compiling; `fileLogCapped`: today's log file reached its cap); HTTP 200 when ready or degraded (a usable model next to one that failed or is still loading), 503 while no model is usable yet (`initializing`) or none can load (`failed`) |
@@ -1709,7 +1783,8 @@ The detection response is byte-compatible with CodeProject.AI: `success, message
 [{x_min, y_min, x_max, y_max, confidence, label}], count, command, moduleId, executionProvider,
 canUseGPU, inferenceMs, processMs, analysisRoundTripMs`.
 
-Open routes (no sign-in, on both ports): `/v1/vision/*`, `/v1/status`, `/v1/status/updateavailable`,
+Open routes (no sign-in, on both ports): `/v1/vision/*` (for `detection_clients` only, see
+[Detection clients](#detection-clients)), `/v1/status`, `/v1/status/updateavailable`,
 `/v1/config` (the minimal answer unless signed in), `/static/*`, `/favicon.ico`. Every other route is
 HTTPS only and needs a session or `Authorization: Bearer <API token>`: without one a browser goes
 to `/login` (or `/setup` before the first account), anything else gets a JSON 401 with
@@ -1811,7 +1886,8 @@ test-blue-onyx-prism --list                            # /v1/vision/custom/list
 test-blue-onyx-prism --save out.jpg                    # annotated copy of the image
 ```
 
-Also `--url` (default `http://127.0.0.1:32168`) and `--interval-ms`. Exits non-zero if any
+Also `--url` (default `http://127.0.0.1:32168`; another machine's address needs this one in that
+server's `detection_clients`) and `--interval-ms`. Exits non-zero if any
 response has `success: false` or a non-200 status. The open-loop mode (`--rate R --duration S`)
 samples the server's memory from `/prometheus`, which needs the API token over HTTPS:
 `--https-port` (default 32169) with `--token-file <file>` (`-` reads it from stdin:

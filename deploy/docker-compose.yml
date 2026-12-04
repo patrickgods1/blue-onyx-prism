@@ -40,8 +40,9 @@ services:
     # user: "1000:1000"
     ports:
       # Default: this host only. Blue Iris's detection API (plain HTTP, no login). Blue Iris on
-      # another machine: use the LAN line below instead, ideally with a LAN address of this host
-      # (`192.168.1.10:32168:32168`) rather than all interfaces.
+      # another machine: publish it on a LAN address of this host instead
+      # (`192.168.1.10:32168:32168`), never on all interfaces: inside Docker the service cannot
+      # tell the LAN from the internet, so this binding is the gate.
       - "127.0.0.1:32168:32168"
       # The web UI over HTTPS, on this host only too; every browser signs in (inside Docker every
       # client arrives from the bridge network, so this host's browser is no exception). On the
@@ -53,8 +54,6 @@ services:
       # LAN address of this host (`192.168.1.10:32169:32169`) rather than all interfaces, or use
       # an SSH tunnel. Docker hides the client's address, so the binding is the network gate.
       - "127.0.0.1:32169:32169"
-      # Blue Iris on another machine:
-      # - "32168:32168"
     devices:
       - /dev/dri:/dev/dri
     # Numeric GID of the host's `render` group (`getent group render | cut -d: -f3`); group names

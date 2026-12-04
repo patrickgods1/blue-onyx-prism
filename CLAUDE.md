@@ -144,9 +144,27 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 
 - **Network, TLS and sign-in** (security boundary; user view in README "HTTPS", "Local network only", "Accounts",
   "Signing in").
-  - Only the local network is answered (`server/network.rs`: loopback, RFC 1918, link-local, ULA, plus config-file-only
-    `allowed_networks`): closed at accept by `guard::admit`, else 403 from the outermost middleware
-    `guard::network_rule`. Forwarding headers (the one list in `guard::proxy_header`) can only refuse.
+  - Only the local network is answered (`server/network.rs`, pure `verdict` over a `Lan` snapshot): loopback and this
+    machine's own addresses, link-local, the subnets of this machine's up adapters that lie wholly inside
+    `PRIVATE_RANGES` (RFC 1918, `fc00::/7`; any other subnet goes to `Lan::skipped`, logged once with its
+    `allowed_networks` entry), plus config-file-only `allowed_networks`; never wider than the private ranges plus
+    that list (own addresses aside). Every default gateway (IPv4 and IPv6, `fe80::` included) is refused after the
+    own-address check and before the link-local allow, unless `allowed_networks` lists it exactly (/32 or /128).
+    The table: `netdev` through `server/network/lan.rs`, an `ArcSwap` snapshot the `bop-lan` thread re-reads every
+    30 s and on a refusal a fresh read could change (`reread_could_help`: private, ULA, link-local, never gateways),
+    at most once per 5 s; a panicking read keeps the last table. The read starts first in a run
+    (`server::start_network`) and is waited for before serving (at most 10 s, failing closed). Under
+    `BOP_IN_CONTAINER=1` (`deploy/docker-entrypoint.sh`) the plain private ranges apply, no gateway refusal. Closed
+    at accept by `guard::admit`, else 403 from the outermost middleware `guard::network_rule` (never drained);
+    refusals name the exact `allowed_networks` entry. Forwarding headers (the one list in `guard::proxy_header`)
+    can only refuse.
+  - Detection API: config-file-only `detection_clients` (`"this machine"`, the default: loopback plus this machine's
+    own addresses; `"lan"`; or IPs/CIDRs; `lan` in a container) gates the open `/v1/vision/*` routes
+    (`server/network/clients.rs::gate`, innermost, after `plain_gate` and `open_post`; no sessions, no in-flight
+    slot). A refused upload is drained by `detect::drain_refused`, then answered with a CodeProject.AI-shaped 403;
+    ERROR once per new peer (5 s throttle), repeats at most once a minute per kind; Home lists refused peers with
+    their config line (least-refused evicted first; never a forwarded address). No page links to `/v1/vision/*`;
+    the Test page uses the signed-in `POST /v1/test/detect` (same handlers).
   - Two listeners (`server/listen.rs`), one router, marked `Transport::{Plain,Tls}` (none = plain): plain HTTP on `port`
     (startup error, `/v1/status`, `READY=1` and the Windows service's Running follow it) and HTTPS on `https_port`
     (retried every 30 s while its port or certificate fails; bound port in `Shared::https_port`). At accept:
@@ -282,7 +300,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - A save applies live: per-request settings swap into workers (`LiveSettings`), structural model changes reload only
     that model (`ModelRegistry::reload_model`), runtime-level fields wait for a restart (`config_merge::pending`).
   - One-off flags (`Config::one_off_flags`) are kept out of every write (`cli::without_one_off_flags`,
-    `ConfigStore::update`). `download_dir`, `onnxruntime_dir`, `openvino_dir`, `allowed_networks` and the TLS paths are
+    `ConfigStore::update`). `download_dir`, `onnxruntime_dir`, `openvino_dir`, `allowed_networks`, `detection_clients` and the TLS paths are
     config-file / CLI only, never web-editable (a loaded library runs with the service's rights).
   - Formats: `Config.format` (`CONFIG_FORMAT`; a later one is refused at load, by the disk check and by
     `ConfigStore::update`; format 2 moves a `max_image_pixels` of 50000000 to 24000000, logged only by

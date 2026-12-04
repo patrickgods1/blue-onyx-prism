@@ -101,6 +101,12 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-grac
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # CIDR parsing of `allowed_networks` (`server::network`); already in the tree through reqwest.
 ipnet = "=2.12.2"
+# This machine's interfaces (address + prefix) and default gateways for the network rule
+# (`server::network::lan`): one crate for both on every OS. No default features, `gateway` only:
+# that drops the Android JNI extras and the extra SystemConfiguration API features. On macOS the
+# crate still depends on `objc2-system-configuration` and `plist` unconditionally (both in
+# THIRD_PARTY_LICENSES.md).
+netdev = { version = "=0.48.1", default-features = false, features = ["gateway"] }
 # `hf-login` reads the Hugging Face token without echoing it.
 rpassword = "7.5.4"
 # The HTTPS listener (`tls`, `server::serve_on`): rustls with aws-lc-rs, the provider reqwest
