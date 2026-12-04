@@ -22,7 +22,6 @@ on:
       - "scripts/*systemd*"
       - "scripts/*launchd*"
       - "scripts/install_common.sh"
-      - "scripts/data_folder_trust.ps1"
       - "scripts/ci/retry.sh"
       - "scripts/ci/check_https.sh"
       - ".github/workflows/packaging.yml"

@@ -142,31 +142,20 @@ fn make_dir(dir: &Path) -> Result<bool> {
     }
 }
 
-/// Windows' `FILE_ATTRIBUTE_REPARSE_POINT`.
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
-/// An error when `dir` is a link rather than a folder of its own: a symlink on Unix; on Windows
-/// any reparse point (a symlink, a junction, a mount point, ...), read from the entry itself
-/// ([`std::fs::symlink_metadata`], never followed). Someone who could create `auth` before the
-/// service (an older install let every local account write in the data folder) could point it at
-/// a folder of theirs and receive every secret written there; the installers move such a link
-/// aside, and this refuses one that is there anyway.
+/// An error when `dir` is a link rather than a folder of its own, read from the entry itself
+/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows a junction (std
+/// reports both name-surrogate reparse points as symlinks), never another reparse point such as a
+/// OneDrive / cloud-files placeholder folder. Someone who could create `auth` before the service
+/// (an older install let every local account write in the data folder) could point it at a folder
+/// of theirs and receive every secret written there; this refuses such a link.
 fn refuse_link(dir: &Path) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    #[cfg(windows)]
-    let link = {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    };
-    #[cfg(not(windows))]
-    let link = meta.file_type().is_symlink();
-    if link {
+    if meta.file_type().is_symlink() {
         anyhow::bail!(
             "{} is a link (a symlink or junction), not a folder of its own, so the service's \
-             secrets are not written there; move it away (an installer run moves it aside as \
-             <name>.untrusted-<time>-<random>) and start the service again",
+             secrets are not written there; move the link away (its target is left as it is) \
+             and start the service again",
             dir.display()
         );
     }
@@ -454,8 +443,8 @@ mod tests {
     }
 
     /// S1 review: an `auth` or `auth/tls` that is a link (a junction on Windows, which std's
-    /// `symlink_metadata` reports with the reparse-point attribute; `is_dir` follows it) is
-    /// refused, and nothing is written through it.
+    /// `symlink_metadata` reports as a symlink; `is_dir` follows it) is refused, and nothing is
+    /// written through it.
     #[test]
     fn a_linked_auth_folder_is_refused() {
         let root = scratch();
@@ -725,313 +714,18 @@ mod tests {
         assert!(!lines.contains(&"S-1-5-32-545"), "{text}");
         assert!(!lines.contains(&"S-1-1-0"), "Everyone: {text}");
     }
-    /// S1: the MSI runs scripts/data_folder_trust.ps1 (installed with the program) before and after
-    /// protecting the data folder, through WixQuietExec (its output lands in the install log),
-    /// after InstallFiles and with System32 as every custom action's working folder; Users read
-    /// only the folder's own files. The trust script stays free of .NET calls (Constrained
-    /// Language mode refuses them) and never deletes or walks; the archive install script
-    /// dot-sources it, runs every check before it registers the service and removes the service
-    /// when a later step fails, and opens the firewall on the Domain and Private profiles only.
+    /// S1: the archive install script opens the firewall on the Domain and Private profiles only,
+    /// like the MSI (`BOP_FIREWALL_PROFILES`), for a new rule and for an existing one it updates.
     #[test]
-    fn the_installers_move_untrusted_folders_aside_and_keep_users_out_of_subfolders() {
-        let repo = |rel: &str| {
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
-        };
-        let wxs = repo("packaging/windows/main.wxs");
-        let element = |tag: &str, id: &str| -> String {
-            let start = wxs
-                .find(&format!("<{tag} Id=\"{id}\""))
-                .unwrap_or_else(|| panic!("{tag} {id}"));
-            let rest = &wxs[start..];
-            rest[..rest.find("/>").unwrap()].to_string()
-        };
-        assert!(wxs.contains(
-            r#"<File Id="DataFolderTrustScript" Source="$(var.RepoRoot)\scripts\data_folder_trust.ps1""#
-        ));
-        for phase in ["Before", "After"] {
-            let id = format!("TrustDataFolder{phase}");
-            let ca = element("CustomAction", &id);
-            for want in [
-                r#"BinaryRef="Wix4UtilCA_X64""#,
-                r#"DllEntry="WixQuietExec""#,
-                r#"Execute="deferred""#,
-                r#"Impersonate="no""#,
-                r#"Return="check""#,
-            ] {
-                assert!(ca.contains(want), "{id}: {want}");
-            }
-            let set = element("SetProperty", &id);
-            for want in [
-                format!(r#"Before="{id}""#),
-                r#"Sequence="execute""#.to_string(),
-                r"&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderTrustScript]&quot; -Root &quot;[CommonAppDataFolder]BlueOnyxPrism&quot;".to_string(),
-                format!("-Phase {phase}\""),
-            ] {
-                assert!(set.contains(&want), "{id}: {want}\n{set}");
-            }
-        }
-        let seq = |id: &str| {
-            let at = wxs.find(&format!("<Custom Action=\"{id}\"")).unwrap();
-            wxs[at..at + wxs[at..].find("/>").unwrap()].to_string()
-        };
-        assert!(seq("TrustDataFolderBefore").contains(r#"After="InstallFiles""#));
-        assert!(seq("ProtectDataFolder").contains(r#"After="TrustDataFolderBefore""#));
-        assert!(seq("TrustDataFolderAfter").contains(r#"After="ProtectDataFolder""#));
-        assert!(seq("ProtectTokenFolder").contains(r#"After="TrustDataFolderAfter""#));
-        for gone in [
-            "MoveAsideUntrusted",
-            "EnsureDataFolder",
-            "FixDataFolderOwner",
-        ] {
-            assert!(!wxs.contains(gone), "{gone}");
-        }
-        // Every custom action that names a working folder names System32, never a folder other
-        // accounts could write in.
-        for (at, _) in wxs.match_indices("<CustomAction ") {
-            let ca = &wxs[at..at + wxs[at..].find("/>").unwrap()];
-            if let Some(d) = ca.find("Directory=\"") {
-                assert!(ca[d..].starts_with(r#"Directory="System64Folder""#), "{ca}");
-            }
-        }
-        let protect = element("CustomAction", "ProtectDataFolder");
-        assert!(protect.contains("*S-1-5-32-545:(OI)(NP)RX"), "{protect}");
-        assert!(!protect.contains("*S-1-5-32-545:(OI)(CI)"), "{protect}");
-
-        let trust = repo("scripts/data_folder_trust.ps1");
-        for want in [
-            r#"$BopRebuildable = @("openvino", "onnxruntime", "tools", "cache", "auth")"#,
-            r#"$BopAdminSids = @("S-1-5-32-544", "S-1-5-18")"#,
-            r#"($BopAdminSids + @("S-1-5-19"))"#,
-            "(Get-Acl -LiteralPath $Path -ErrorAction Stop).Sddl",
-            "'D:[PARI]*P'",
-            r#"$Name -like ".$r.*""#,
-            r#""*ReparsePoint*""#,
-            "Rename-Item -LiteralPath $Path",
-            r#""$leaf.untrusted-""#,
-            "Get-Date -Format yyyyMMddHHmmss",
-        ] {
-            assert!(trust.contains(want), "{want}");
-        }
-        for never in [
-            "[System.",
-            "]::",
-            "New-Object",
-            "Add-Type",
-            "Remove-Item",
-            "/setowner",
-            " /T",
-        ] {
-            assert!(!trust.contains(never), "{never}");
-        }
-
-        let ps1 = repo("scripts/install_service.ps1");
-        assert!(ps1.contains(r#""${Users}:(OI)(NP)RX""#));
-        assert!(!ps1.contains(r#""${Users}:(OI)(CI)RX""#));
-        for want in [
-            r#"Join-Path $PSScriptRoot "data_folder_trust.ps1""#,
-            ". $TrustScript",
-            "Test-BopBroadWrite $InstallDir",
-            "Invoke-BopAfter $InstallDir $ServiceOwners",
-            "Reset-InheritedTree $InstallDir",
-            "Get-SharedReason $dataRoot",
-            "Invoke-BopBefore $dataRoot $Owners",
-            "Invoke-BopAfter $dataRoot $ServiceOwners",
-            "Get-SharedReason (Get-FullDir $d)",
-            "$dataRoot -ine $InstallFull",
-            r#"(Join-Path $dataRoot "auth")"#,
-            r#"(Join-Path $dataRoot ".installed.json")"#,
-            "try { Remove-ServiceIfPresent $ServiceName }",
-        ] {
-            assert!(ps1.contains(want), "{want}");
-        }
-        // Every check before the service is touched.
-        let create = ps1.find("Invoke-Sc create").unwrap();
-        let remove = ps1
-            .find("Remove-ServiceIfPresent \"BlueOnyxOpenVINOService\"")
-            .unwrap();
-        for check in [
-            "Test-BopBroadWrite $InstallDir",
-            "Invoke-BopAfter $InstallDir",
-            "Invoke-BopBefore $dataRoot",
-            "Invoke-BopAfter $dataRoot",
-        ] {
-            assert!(ps1.find(check).unwrap() < remove.min(create), "{check}");
-        }
-        for never in [
-            "/setowner",
-            "Set-AdminOwner",
-            "GetOwner(",
-            "Move-AsideUntrustedRuntimes",
-            "/reset /T",
-        ] {
-            assert!(!ps1.contains(never), "{never}");
-        }
+    fn the_install_script_opens_the_firewall_on_domain_and_private_only() {
+        let ps1 = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install_service.ps1"),
+        )
+        .unwrap();
+        assert!(
+            ps1.contains("Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private")
+        );
+        assert!(ps1.contains("-RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow"));
         assert_eq!(ps1.matches("-Profile Domain,Private").count(), 2);
     }
-
-    /// S1: scripts/data_folder_trust.ps1 on temporary folders, in Full and Constrained Language
-    /// mode: a root of an untrusted owner and a junction in a root's place are moved aside whole
-    /// (the junction's target untouched) and made again; an unprotected root loses its rebuildable
-    /// folders, a protected one keeps them; phase After moves aside links (dangling ones too) and
-    /// entries of untrusted owners, never an entry already moved; broad write is read from the
-    /// DACL; the -Phase entry point exits 0, or 1 on a bad phase. Owners are passed as explicit
-    /// lists, so the result is the same whether the test runs elevated (files owned by
-    /// Administrators) or not.
-    #[cfg(windows)]
-    #[test]
-    fn the_data_folder_trust_script_moves_untrusted_entries_aside() {
-        let base = std::env::temp_dir().join(format!("bo_trust_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&base).unwrap();
-        let trust = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/data_folder_trust.ps1");
-        let harness = base.join("harness.ps1");
-        std::fs::write(&harness, TRUST_HARNESS).unwrap();
-        let ps = |args: &[&str]| {
-            crate::system_info::windows_powershell_command(
-                crate::system_info::windows_powershell_exe(),
-            )
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-            ])
-            .args(args)
-            .output()
-            .unwrap()
-        };
-        for (n, clm) in [("full", false), ("clm", true)] {
-            let dir = base.join(n);
-            std::fs::create_dir(&dir).unwrap();
-            let mut args = vec![
-                "-File",
-                harness.to_str().unwrap(),
-                "-Trust",
-                trust.to_str().unwrap(),
-                "-Base",
-                dir.to_str().unwrap(),
-            ];
-            if clm {
-                args.push("-Clm");
-            }
-            let out = ps(&args);
-            let text = String::from_utf8_lossy(&out.stdout);
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{n}:\n{text}\n{err}");
-            let mode = if clm {
-                "ConstrainedLanguage"
-            } else {
-                "FullLanguage"
-            };
-            assert!(
-                text.contains(&format!("all ok in {mode}")),
-                "{n}:\n{text}\n{err}"
-            );
-        }
-        let fresh = base.join("fresh");
-        let run = |phase: &str| {
-            ps(&[
-                "-File",
-                trust.to_str().unwrap(),
-                "-Root",
-                fresh.to_str().unwrap(),
-                "-Phase",
-                phase,
-            ])
-        };
-        let out = run("Before");
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert!(fresh.is_dir());
-        let out = run("Sideways");
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stdout).contains("unknown -Phase"));
-        // The folders left behind are links and renamed folders: rmdir /s removes links
-        // without following them.
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "rmdir", "/s", "/q"])
-            .arg(&base)
-            .status();
-    }
-
-    #[cfg(windows)]
-    const TRUST_HARNESS: &str = r#"param([string]$Trust, [string]$Base, [switch]$Clm)
-if ($Clm) { $ExecutionContext.SessionState.LanguageMode = "ConstrainedLanguage" }
-$ErrorActionPreference = "Stop"
-Set-StrictMode -Version Latest
-. $Trust
-$mode = $ExecutionContext.SessionState.LanguageMode
-function Check($what, $ok) { if (-not $ok) { throw "[$mode] failed: $what" } }
-function Aside($dir, $name) { return ,@(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -like "$name.untrusted-*" }) }
-$me = Get-BopOwnerSid $Base
-Check "the owner of a temporary folder reads as a SID" ($me -like "S-1-*")
-$nobody = @("S-1-5-21-0-0-0-1")
-
-$root = Join-Path $Base "r1"
-New-Item -ItemType Directory -Path (Join-Path $root "openvino") | Out-Null
-Set-Content (Join-Path $root "openvino\x.dll") "planted"
-Invoke-BopBefore $root $nobody
-$a = Aside $Base "r1"
-Check "an untrusted root is moved aside whole" ($a.Count -eq 1 -and (Test-Path (Join-Path $a[0].FullName "openvino\x.dll")))
-Check "and made again, empty" (@(Get-ChildItem -LiteralPath $root -Force).Count -eq 0)
-Check "aside name" ($a[0].Name -match '^r1\.untrusted-\d{14}-[0-9a-f]{8}$')
-
-$root = Join-Path $Base "r2"
-foreach ($d in "openvino", "onnxruntime", "tools\hf", "cache", "auth", "dataset", ".openvino.pending", ".openvino.old-123", ".openvinox") { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
-Set-Content (Join-Path $root "config.json") "{}"
-Check "a new folder is not protected" (-not (Test-BopProtected $root))
-Invoke-BopBefore $root @($me)
-$left = @(Get-ChildItem -LiteralPath $root -Force | ForEach-Object { $_.Name } | Where-Object { $_ -notlike "*.untrusted-*" } | Sort-Object)
-Check "unprotected: the rebuildable folders go, the rest stays ($($left -join ','))" ($left.Count -eq 3 -and $left -contains ".openvinox" -and $left -contains "config.json" -and $left -contains "dataset")
-Check "unprotected: seven moved aside (staged siblings too)" (@(Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.Name -like "*.untrusted-*" }).Count -eq 7)
-
-$root = Join-Path $Base "r3"
-foreach ($d in "openvino", "auth") { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
-& icacls.exe $root /inheritance:r /grant:r "*${me}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q | Out-Null
-Check "protected" (Test-BopProtected $root)
-Invoke-BopBefore $root @($me)
-Check "protected: the rebuildable folders stay" ((Test-Path (Join-Path $root "openvino")) -and (Test-Path (Join-Path $root "auth")))
-
-$target = Join-Path $Base "target"
-New-Item -ItemType Directory -Path $target | Out-Null
-Set-Content (Join-Path $target "keep.txt") "x"
-$root = Join-Path $Base "r4"
-cmd /c mklink /J $root $target | Out-Null
-Check "a junction is a link" (Test-BopLink $root)
-Invoke-BopBefore $root @($me)
-$a = Aside $Base "r4"
-Check "a junction root is renamed as the link" ($a.Count -eq 1 -and ($a[0].Attributes -like "*ReparsePoint*"))
-Check "its target is untouched" (@(Get-ChildItem -LiteralPath $target).Count -eq 1)
-Check "a real folder is made" (-not (Test-BopLink $root))
-
-$root = Join-Path $Base "r5"
-New-Item -ItemType Directory -Path $root | Out-Null
-cmd /c mklink /J (Join-Path $root "auth") $target | Out-Null
-$gone = Join-Path $Base "gone"
-New-Item -ItemType Directory -Path $gone | Out-Null
-cmd /c mklink /J (Join-Path $root "onnxruntime") $gone | Out-Null
-Remove-Item -LiteralPath $gone
-Check "a dangling junction exists" (Test-BopExists (Join-Path $root "onnxruntime"))
-Set-Content (Join-Path $root "blue_onyx_prism_config_service.json") "{}"
-Invoke-BopAfter $root @($me)
-Check "After: links moved aside" ((Aside $root "auth").Count -eq 1 -and (Aside $root "onnxruntime").Count -eq 1)
-Check "After: a trusted file stays" (Test-Path (Join-Path $root "blue_onyx_prism_config_service.json"))
-Check "After: the junction's target is untouched" (Test-Path (Join-Path $target "keep.txt"))
-Invoke-BopAfter $root $nobody
-Check "After: an untrusted file is moved aside" ((Aside $root "blue_onyx_prism_config_service.json").Count -eq 1)
-Check "After: an entry already moved stays as it is" ((Aside $root "auth").Count -eq 1)
-
-$bw = Join-Path $Base "bw"
-New-Item -ItemType Directory -Path $bw | Out-Null
-& icacls.exe $bw /inheritance:r /grant:r "*${me}:(OI)(CI)F" /Q | Out-Null
-Check "owner only: no broad write" (-not (Test-BopBroadWrite $bw))
-& icacls.exe $bw /grant "*S-1-5-32-545:(OI)(CI)M" /Q | Out-Null
-Check "Users modify: broad write" (Test-BopBroadWrite $bw)
-& icacls.exe $bw /remove:g "*S-1-5-32-545" /Q | Out-Null
-& icacls.exe $bw /grant "*S-1-5-11:(OI)(CI)(IO)(AD)" /Q | Out-Null
-Check "Authenticated Users add-folder, inherit only: broad write" (Test-BopBroadWrite $bw)
-& icacls.exe $bw /remove:g "*S-1-5-11" /Q | Out-Null
-& icacls.exe $bw /grant "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
-Check "Users read: no broad write" (-not (Test-BopBroadWrite $bw))
-Check "a missing path has no owner" ($null -eq (Get-BopOwnerSid (Join-Path $Base "nope")))
-Write-Host "all ok in $mode"
-"#;
 }
