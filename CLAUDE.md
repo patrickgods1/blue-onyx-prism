@@ -67,6 +67,12 @@ must run as the service's account.
   a DirectML package; `ONNXRUNTIME_CUDA_VERSION` for cuda; `DIRECTML_VERSION`; `CUDNN_VERSION`, which must stay < 9.11
   while the CUDA 12 lane covers Pascal, a test checks it). Which compute capabilities each ORT CUDA build has kernels for:
   `catalog::ORT_CUDA_BUILDS` (by OS and version).
+- ORT sources (github.com/microsoft/onnxruntime is 404 since 2026-11-18): cpu/coreml/directml are nuget.org packages
+  (`Microsoft.ML.OnnxRuntime[.DirectML]`, `Microsoft.AI.DirectML`); cuda is `Microsoft.ML.OnnxRuntime.Gpu.{Windows,
+  Linux}` from Microsoft's `onnxruntime-cuda-12` Azure DevOps feed (`catalog::ORT_CUDA12_FEED`; nuget.org's GPU
+  packages are CUDA 13, no Pascal), which 303-redirects to signed `vsblob.vsassets.io` URLs kept out of logs and state.
+  `Layout::NugetOrt` keeps only the target's `runtimes/<rid>/native/`. Pins verified: Microsoft author signature,
+  content hash, Authenticode on the Windows DLLs (the feed has no nuget.org countersignature or owner record).
 - The `ort` crate is built without an `api-NN` feature, so any ORT 1.17+ library loads; never add one above the
   oldest pinned flavor.
 - Updates: an outdated runtime is updated in place, or, while a process has it loaded, staged as
