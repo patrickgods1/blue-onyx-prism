@@ -11,8 +11,8 @@
 //! answers 404 since 2026-11-18. nuget.org's `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux`
 //! 1.31.x are the CUDA 13 build (they link `cublas64_13.dll` / `libcublas.so.13`; CUDA 13 has no
 //! Pascal kernels and does not load with the CUDA 12 `nvidia-cuda-libs`), so the same package IDs
-//! come from Microsoft's `onnxruntime-cuda-12` Azure DevOps feed ([`ORT_CUDA12_FEED`], linked from
-//! https://onnxruntime.ai/docs/install/). That feed's packages are author-signed by Microsoft
+//! come from Microsoft's `onnxruntime-cuda-12` Azure DevOps feed ([`ORT_CUDA12_FEED`], in the
+//! PublicPackages project whose feeds https://onnxruntime.ai/docs/install/ links). That feed's packages are author-signed by Microsoft
 //! Corporation (signature, chain, RFC 3161 timestamp and signed content hash checked; their DLLs'
 //! Authenticode chains to Microsoft Root Certificate Authority 2011) but carry no nuget.org
 //! repository countersignature and no nuget.org owner record. Its 1.31.0 Windows DLLs are

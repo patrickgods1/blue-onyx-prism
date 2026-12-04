@@ -5,6 +5,11 @@
     <license file="LICENSE" mime-type="text/plain"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>
     <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <!-- ONNX Runtime's macOS library (the CoreML and CPU flavors, Microsoft.ML.OnnxRuntime on
+         nuget.org) is built for macOS 14: older systems cannot load it. -->
+    <allowed-os-versions>
+        <os-version min="14.0"/>
+    </allowed-os-versions>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <choices-outline>
         <line choice="default">

@@ -47,14 +47,15 @@ use serde::{Serialize, Serializer};
 /// NuGet v3 flat container (`PackageBaseAddress`) of Microsoft's `onnxruntime-cuda-12` feed: the
 /// ONNX Runtime team's Azure DevOps feed (organization `aiinfra`, project `PublicPackages`,
 /// index https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/nuget/v3/index.json,
-/// linked from https://onnxruntime.ai/docs/install/). A literal for `concat!` in the runtime pins;
+/// the PublicPackages project whose feeds https://onnxruntime.ai/docs/install/ links). A literal for `concat!` in the runtime pins;
 /// [`ORT_CUDA12_FEED`] is the same text.
 macro_rules! ort_cuda12_feed {
     () => {
         "https://aiinfra.pkgs.visualstudio.com/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/9387c3aa-d9ad-4513-968c-383f6f7f53b8/nuget/v3/flat2/"
     };
 }
-/// Where the `cuda` flavor's packages come from ([`CudaLane::nuget_feed`]).
+/// Where the `cuda` flavor's packages come from (the same package IDs as nuget.org's, which are
+/// the CUDA 13 build).
 pub const ORT_CUDA12_FEED: &str = ort_cuda12_feed!();
 
 mod autolabel;
@@ -107,14 +108,6 @@ impl CudaLane {
     pub const fn label(self) -> &'static str {
         match self {
             CudaLane::Cuda12 => "CUDA 12",
-        }
-    }
-
-    /// NuGet feed of the lane's ONNX Runtime GPU packages (the same package IDs as nuget.org's,
-    /// which are the CUDA 13 build).
-    pub const fn nuget_feed(self) -> &'static str {
-        match self {
-            CudaLane::Cuda12 => ORT_CUDA12_FEED,
         }
     }
 
@@ -1024,7 +1017,6 @@ mod tests {
             "microsoft.ml.onnxruntime.gpu.windows.1.31.1.nupkg"
         );
         assert!(cuda.parts[0].url.starts_with(ORT_CUDA12_FEED));
-        assert_eq!(CudaLane::Cuda12.nuget_feed(), ORT_CUDA12_FEED);
         assert!(find("onnxruntime-cuda", "macos", "aarch64").is_none());
     }
 

@@ -32,7 +32,7 @@ Modeled on [blue-onyx](https://github.com/xnorpx/blue-onyx) (MIT), adding multi-
 |---|---|---|
 | Windows 11 x86_64 | Intel GPU (iGPU/Arc) + CPU | Primary target (tested); Windows service. Windows 10 22H2 should work but is untested. The Visual C++ runtime DLLs the program needs are shipped next to the executable. |
 | Linux x86_64 | Intel GPU (`/dev/dri`) + CPU | Install `intel-opencl-icd`; user in the `render` group. systemd and Docker files provided. |
-| macOS arm64 | CPU, CoreML | launchd daemon. No OpenVINO GPU plugin exists for Apple silicon; CoreML runs through ONNX Runtime. |
+| macOS arm64 | CPU, CoreML | macOS 14 or later (ONNX Runtime's macOS library needs it). launchd daemon. No OpenVINO GPU plugin exists for Apple silicon; CoreML runs through ONNX Runtime. |
 
 NVIDIA (CUDA/TensorRT) and DirectML devices use ONNX Runtime; see the matrix below.
 
@@ -158,15 +158,15 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   choosing one and saving starts the download and switches when it is installed.
 - **Versions:** the `cpu`, `directml` and `coreml` flavors are ONNX Runtime 1.24.4, the last release
   Microsoft publishes with the DirectML provider (the 1.25+ Windows packages have none; DirectML itself is
-  in sustained engineering). The `cuda` flavor is 1.31.1 (the `gpu_cuda12` archive), whose Windows build
+  in sustained engineering). The `cuda` flavor is 1.31.1 (the CUDA 12 build of `Microsoft.ML.OnnxRuntime.Gpu.*`), whose Windows build
   has Pascal kernels again. A process loads one flavor, so the versions need not match; an installed
   flavor older than the catalog's shows *update to ...* on the Resources card and `list-resources`.
 - **Sources:** all flavors are Microsoft's signed NuGet packages. `cpu` and `coreml` come from
   `Microsoft.ML.OnnxRuntime` on nuget.org (125 MB, because it holds every platform's build; only
   this platform's libraries are kept), `directml` from `Microsoft.ML.OnnxRuntime.DirectML` +
   `Microsoft.AI.DirectML`. `cuda` comes from `Microsoft.ML.OnnxRuntime.Gpu.Windows` /
-  `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, linked
-  from [onnxruntime.ai](https://onnxruntime.ai/docs/install/); 251 MB on Windows, 450 MB on Linux),
+  `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, in the
+  PublicPackages project whose feeds [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 251 MB on Windows, 450 MB on Linux),
   because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards. These used to
   be GitHub release archives (github.com/microsoft/onnxruntime has answered 404 since 2026-11-18).
   An install of the same version made from those archives stays installed: nothing is downloaded
@@ -198,7 +198,7 @@ internet access the first time, and the web UI shows the download progress.
 | Windows 10/11 x64 | `blue-onyx-prism-<version>-windows-x86_64.msi` | `C:\Program Files\Blue Onyx Prism` | `C:\ProgramData\BlueOnyxPrism` |
 | Debian / Ubuntu 22.04+ | `blue-onyx-prism_<version>-1_amd64.deb` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
 | Fedora / RHEL 9+ | `blue-onyx-prism-<version>-1.x86_64.rpm` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
-| macOS (Apple silicon) | `blue-onyx-prism-<version>-macos-aarch64.pkg` | `/usr/local/blue-onyx-prism` | `/usr/local/var/blue-onyx-prism` |
+| macOS 14+ (Apple silicon) | `blue-onyx-prism-<version>-macos-aarch64.pkg` | `/usr/local/blue-onyx-prism` | `/usr/local/var/blue-onyx-prism` |
 
 After installing, open `https://localhost:32169/` (the browser warns once about the self-signed
 certificate: see [HTTPS](#https)) and create the first account with the code `blue-onyx-prism
