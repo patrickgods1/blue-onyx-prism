@@ -2,17 +2,20 @@
 //! through `netdev` into a [`Lan`] snapshot that the accept loop and the router read without
 //! waiting ([`NetworkState::snapshot`], one atomic load).
 //!
-//! - Read first when the process makes its state ([`NetworkState::system`], before the router
-//!   serves; the start waits up to [`FIRST_READ_WAIT`] and fails closed past it), then by the
-//!   same thread, `bop-lan`, every [`REFRESH_EVERY`]: a service that started before
-//!   DHCP gave it an address, an adapter added later (a VPN, Hyper-V, WSL, Docker) and IPv6
-//!   temporary addresses all show up without a restart.
-//! - A refusal ([`NetworkState::kick`]) wakes that thread for a fresh read, so a client refused
-//!   because the table was stale gets in on its next try. Kicking only cancels a token; the read
-//!   itself never runs on the accept or request path: on Windows `netdev` may call `SendARP` for a
-//!   gateway missing from the neighbour cache, which blocks. Reads are at least
-//!   [`MIN_REFRESH_GAP`] apart, so a scanner that is refused on every connection costs one read
-//!   per gap.
+//! - Read first when the process starts ([`NetworkState::system`], first thing in the runner, so
+//!   a slow first read overlaps the rest of the start; [`NetworkState::system_ready`] waits for
+//!   it before the router serves, up to [`FIRST_READ_WAIT`] from the start, and fails closed
+//!   past it), then by the same thread, `bop-lan`, every [`REFRESH_EVERY`]: a service that
+//!   started before DHCP gave it an address, an adapter added later (a VPN, Hyper-V, WSL,
+//!   Docker) and IPv6 temporary addresses all show up without a restart. Adapters that are down
+//!   count for nothing; a read that panics keeps the last table and the thread.
+//! - A refusal a fresh read could change (`network::reread_could_help`: a private, unique-local
+//!   or link-local peer, never a gateway; at the detection API a peer's first refusal) wakes that
+//!   thread ([`NetworkState::kick`]), so a client refused because the table was stale gets in on
+//!   its next try. Kicking only cancels a token; the read itself never runs on the accept or
+//!   request path: on Windows `netdev` may call `SendARP` for a gateway missing from the
+//!   neighbour cache, which blocks (about 3 s). Reads are at least [`MIN_REFRESH_GAP`] apart, so
+//!   a scanner that is refused on every connection costs one read per gap.
 //! - `BOP_IN_CONTAINER=1` (set by `deploy/docker-entrypoint.sh`) is read once, with the first
 //!   table ([`Lan::container`]).
 //! - The thread waits with [`crate::sync::nap`] on a per-cycle child of the state's stop token,
@@ -22,13 +25,14 @@
 //! process, shared by every generation (`server::ProcessParts`).
 
 use super::{Interface, Lan};
+use crate::logthrottle::Throttle;
 use crate::sync::LockExt;
 use arc_swap::ArcSwap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 /// How often the table is read again without a refusal asking for it.
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(30);
@@ -56,7 +60,7 @@ pub(crate) struct NetworkState {
     kick: Mutex<CancellationToken>,
     /// Ends the refresher (cancelled on drop; never for the process-wide state).
     stop: CancellationToken,
-    /// Cancelled once the refresher stored its first read ([`NetworkState::system`] waits on it).
+    /// Cancelled once the refresher's first read ended ([`NetworkState::wait_first_read`]).
     first_read: CancellationToken,
     /// The detection API's refused peers, for the Home page.
     pub(crate) detection: super::clients::Refusals,
@@ -77,46 +81,45 @@ impl Drop for NetworkState {
 }
 
 impl NetworkState {
-    /// The process's state: the first call reads `BOP_IN_CONTAINER`, starts the `bop-lan`
-    /// refresher and waits up to [`FIRST_READ_WAIT`] for its first read of the adapters; later
-    /// calls share it. A first read that takes longer leaves the rule closed meanwhile (loopback,
-    /// link-local and `allowed_networks` only; in a container the private ranges) and is used
-    /// the moment it lands.
+    /// The process's state: the first call reads `BOP_IN_CONTAINER` and starts the `bop-lan`
+    /// refresher, whose first read runs while the rest of the start goes on (the runner calls
+    /// this first thing, `server::start_network`); later calls share it. Never waits:
+    /// [`Self::system_ready`] does.
     pub(crate) fn system() -> Arc<Self> {
-        static SYSTEM: OnceLock<Arc<NetworkState>> = OnceLock::new();
-        SYSTEM
-            .get_or_init(|| {
-                let container = std::env::var(IN_CONTAINER_ENV).is_ok_and(|v| v.trim() == "1");
-                let started = Instant::now();
-                let state = Self::spawn(
-                    Box::new(move || read_system(container)),
-                    container,
-                    REFRESH_EVERY,
-                    MIN_REFRESH_GAP,
-                    FIRST_READ_WAIT,
+        system_slot().0.clone()
+    }
+
+    /// [`Self::system`] once its first read landed, waiting up to [`FIRST_READ_WAIT`] counted
+    /// from its start (called before the router serves). The first call logs the table, or that
+    /// the read is slow: until it lands the rule is closed (loopback, link-local and
+    /// `allowed_networks` only; in a container the private ranges) and it is used the moment it
+    /// lands.
+    pub(crate) fn system_ready() -> Arc<Self> {
+        static LOGGED: OnceLock<()> = OnceLock::new();
+        let (state, started) = system_slot();
+        let landed = state.wait_first_read(*started + FIRST_READ_WAIT);
+        LOGGED.get_or_init(|| {
+            let lan = state.snapshot();
+            if landed {
+                info!(
+                    subnets = ?lan.subnets,
+                    gateways = ?lan.gateways,
+                    container = lan.container,
+                    since_start_ms = started.elapsed().as_millis(),
+                    "local network: answering loopback, link-local and these subnets, \
+                     refusing these default gateways"
                 );
-                let lan = state.snapshot();
-                if state.first_read.is_cancelled() {
-                    info!(
-                        subnets = ?lan.subnets,
-                        gateways = ?lan.gateways,
-                        container,
-                        read_ms = started.elapsed().as_millis(),
-                        "local network: answering loopback, link-local and these subnets, \
-                         refusing these default gateways"
-                    );
-                } else {
-                    warn!(
-                        waited_ms = started.elapsed().as_millis(),
-                        "reading the network adapters is slow; until it finishes only this \
-                         machine (loopback), link-local addresses and allowed_networks are \
-                         answered. It is used as soon as it ends (logged as \"local network \
-                         changed\"); if it never does, check the network adapters' drivers"
-                    );
-                }
-                state
-            })
-            .clone()
+            } else {
+                warn!(
+                    since_start_ms = started.elapsed().as_millis(),
+                    "reading the network adapters is slow; until it finishes only this \
+                     machine (loopback), link-local addresses and allowed_networks are \
+                     answered. It is used as soon as it ends (logged as \"local network \
+                     changed\"); if it never does, check the network adapters' drivers"
+                );
+            }
+        });
+        state.clone()
     }
 
     /// A state read from `source` by a refresher that reads again only when kicked, with no gap
@@ -188,24 +191,87 @@ impl NetworkState {
         self.snapshot.load_full()
     }
 
+    /// Wait until the first read landed or `deadline` passed (never past it); true when it
+    /// landed.
+    pub(crate) fn wait_first_read(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        crate::sync::nap(left, &self.first_read);
+        self.first_read.is_cancelled()
+    }
+
     /// Ask the refresher for a fresh read (a peer was refused). Never blocks on the read.
     pub(crate) fn kick(&self) {
         self.kick.lock_recover().cancel();
     }
 
-    /// Replace the snapshot; true when it changed.
+    /// Replace the snapshot; true when it changed. Each adapter subnet newly left out of the rule
+    /// ([`Lan::skipped`]) is logged once, with the `allowed_networks` entry that adds it.
     fn store(&self, lan: Lan) -> bool {
-        if **self.snapshot.load() == lan {
+        let old = self.snapshot.load_full();
+        if *old == lan {
             return false;
+        }
+        for net in lan.skipped.iter().filter(|n| !old.skipped.contains(n)) {
+            info!(
+                subnet = %net,
+                "not answering the subnet {net} of a network adapter: it is no private range \
+                 (RFC 1918 or IPv6 unique-local), so others may share it (a bridge-mode modem, a \
+                 VPS, a VPN in a public or CGNAT range); only this machine's own address on it \
+                 is answered. If it is a network of your own and allowed_networks does not list \
+                 it yet, add \"{net}\" to allowed_networks in the config file \
+                 (\"allowed_networks\": [\"{net}\"] when it is empty)"
+            );
         }
         self.snapshot.store(Arc::new(lan));
         true
     }
 }
 
-/// The refresher: the first read at once (then `first_read` is cancelled), then nap until the
-/// period ends or a kick, keep [`MIN_REFRESH_GAP`], read, store. The kick token is renewed
-/// before the read, so a kick during it asks for one more.
+/// The process-wide state and when it started ([`NetworkState::system`]).
+fn system_slot() -> &'static (Arc<NetworkState>, Instant) {
+    static SYSTEM: OnceLock<(Arc<NetworkState>, Instant)> = OnceLock::new();
+    SYSTEM.get_or_init(|| {
+        let container = std::env::var(IN_CONTAINER_ENV).is_ok_and(|v| v.trim() == "1");
+        let started = Instant::now();
+        let state = NetworkState::spawn(
+            Box::new(move || read_system(container)),
+            container,
+            REFRESH_EVERY,
+            MIN_REFRESH_GAP,
+            Duration::ZERO,
+        );
+        (state, started)
+    })
+}
+
+/// The ERROR lines of reads that panicked.
+static READ_PANICS: Throttle = Throttle::new(Duration::from_secs(60));
+
+/// One read of `source`; None when it panicked (logged, throttled), so the caller keeps the last
+/// table and the refresher lives on.
+fn read_guarded(source: &Source) -> Option<Lan> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(source)) {
+        Ok(lan) => Some(lan),
+        Err(_) => {
+            if let Some(dropped) = READ_PANICS.allow_now() {
+                error!(
+                    dropped,
+                    "reading the network adapters failed (a panic while listing them, logged just \
+                     before this line); the last table is kept and the read is tried again in \
+                     {} s or on the next refusal. If this repeats, update the network adapters' \
+                     drivers and report it with `blue-onyx-prism diagnostics`",
+                    REFRESH_EVERY.as_secs()
+                );
+            }
+            None
+        }
+    }
+}
+
+/// The refresher: the first read at once (then `first_read` is cancelled, also when it failed),
+/// then nap until the period ends or a kick, keep [`MIN_REFRESH_GAP`], read, store. The kick
+/// token is renewed before the read, so a kick during it asks for one more. A read that panics
+/// keeps the last table ([`read_guarded`]).
 fn refresh_loop(
     weak: &Weak<NetworkState>,
     source: &Source,
@@ -213,11 +279,13 @@ fn refresh_loop(
     every: Duration,
     gap: Duration,
 ) {
-    let first = source();
+    let first = read_guarded(source);
     let mut last = Instant::now();
     match weak.upgrade() {
         Some(s) => {
-            s.store(first);
+            if let Some(lan) = first {
+                s.store(lan);
+            }
             s.first_read.cancel();
         }
         None => return,
@@ -239,8 +307,11 @@ fn refresh_loop(
             Some(s) => *s.kick.lock_recover() = stop.child_token(),
             None => return,
         }
-        let lan = source();
+        let read = read_guarded(source);
         last = Instant::now();
+        let Some(lan) = read else {
+            continue;
+        };
         let Some(state) = weak.upgrade() else {
             return;
         };
@@ -255,12 +326,22 @@ fn refresh_loop(
     }
 }
 
+/// The table of `adapters` (`(up, interface)`): an adapter that is down counts for nothing (the
+/// OS may still list its address and subnet after it stopped reporting its gateway).
+fn table(adapters: impl IntoIterator<Item = (bool, Interface)>, container: bool) -> Lan {
+    let list: Vec<Interface> = adapters
+        .into_iter()
+        .filter_map(|(up, i)| up.then_some(i))
+        .collect();
+    Lan::from_interfaces(&list, container)
+}
+
 /// This machine's table through `netdev`: every interface's addresses with their prefix and its
 /// default gateways (all of them, IPv4 and IPv6; `netdev::get_default_gateway` names only one).
 fn read_system(container: bool) -> Lan {
-    let list: Vec<Interface> = netdev::get_interfaces()
-        .into_iter()
-        .map(|i| Interface {
+    let adapters = netdev::get_interfaces().into_iter().map(|i| {
+        let up = i.is_up();
+        let iface = Interface {
             addrs: i
                 .ipv4
                 .iter()
@@ -277,9 +358,10 @@ fn read_system(container: bool) -> Lan {
                         .collect()
                 })
                 .unwrap_or_default(),
-        })
-        .collect();
-    Lan::from_interfaces(&list, container)
+        };
+        (up, iface)
+    });
+    table(adapters, container)
 }
 
 #[cfg(test)]
@@ -377,6 +459,90 @@ mod tests {
             Duration::ZERO,
             Duration::from_secs(10),
         );
+        let peer: IpAddr = "192.168.1.20".parse().unwrap();
+        assert!(super::super::allowed(peer, &[], &state.snapshot()));
+    }
+
+    /// A down adapter (cable out, VPN disconnected, Wi-Fi off) counts for nothing: the OS may
+    /// still list its address and subnet after it stopped reporting its gateway.
+    #[test]
+    fn a_down_adapter_counts_for_nothing() {
+        let iface = |addr: &str, gw: &str| Interface {
+            addrs: vec![addr.parse().unwrap()],
+            gateways: vec![gw.parse().unwrap()],
+        };
+        let lan = table(
+            [
+                (true, iface("192.168.1.10/24", "192.168.1.1")),
+                (false, iface("10.50.0.2/24", "10.50.0.1")),
+                (true, iface("127.0.0.1/8", "0.0.0.0")),
+            ],
+            false,
+        );
+        let ip = |s: &str| -> IpAddr { s.parse().unwrap() };
+        assert!(super::super::allowed(ip("192.168.1.20"), &[], &lan));
+        assert!(super::super::allowed(ip("127.0.0.1"), &[], &lan));
+        for a in ["10.50.0.7", "10.50.0.2"] {
+            assert!(!super::super::allowed(ip(a), &[], &lan), "{a}");
+        }
+        assert_eq!(lan.gateways, vec![ip("192.168.1.1")]);
+    }
+
+    /// A read that panics (a driver returning something the crate did not expect) keeps the
+    /// last table and the refresher: the next read is used.
+    #[test]
+    fn a_panicking_read_keeps_the_last_table_and_the_thread() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let r = reads.clone();
+        let state = NetworkState::spawn(
+            Box::new(move || match r.fetch_add(1, Ordering::SeqCst) {
+                0 => lan_with("192.168.1.10/24"),
+                1 => panic!("a broken adapter table"),
+                _ => lan_with("10.50.0.2/24"),
+            }),
+            false,
+            Duration::from_secs(3600),
+            Duration::ZERO,
+            Duration::from_secs(10),
+        );
+        let peer = |s: &str| -> IpAddr { s.parse().unwrap() };
+        state.kick();
+        eventually("the panicking read", || reads.load(Ordering::SeqCst) >= 2);
+        assert!(super::super::allowed(
+            peer("192.168.1.20"),
+            &[],
+            &state.snapshot()
+        ));
+        eventually("the read after it", || {
+            state.kick();
+            super::super::allowed(peer("10.50.0.7"), &[], &state.snapshot())
+        });
+    }
+
+    /// The process's state starts reading at once and waits later, so a slow first read
+    /// overlaps the rest of the start; the wait is bounded by a deadline from the start.
+    #[test]
+    fn the_first_read_overlaps_the_start() {
+        let release = CancellationToken::new();
+        let r = release.clone();
+        let started = Instant::now();
+        let state = NetworkState::spawn(
+            Box::new(move || {
+                crate::sync::nap(Duration::from_secs(30), &r);
+                lan_with("192.168.1.10/24")
+            }),
+            false,
+            Duration::from_secs(3600),
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A deadline already past: no wait.
+        let t = Instant::now();
+        assert!(!state.wait_first_read(Instant::now()));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        release.cancel();
+        assert!(state.wait_first_read(Instant::now() + Duration::from_secs(10)));
         let peer: IpAddr = "192.168.1.20".parse().unwrap();
         assert!(super::super::allowed(peer, &[], &state.snapshot()));
     }

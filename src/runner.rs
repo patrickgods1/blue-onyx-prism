@@ -1056,6 +1056,9 @@ fn run_server_inner(
     provisioner: Provisioner,
     on_bound: Option<Box<dyn FnOnce(u16) + Send>>,
 ) -> Result<()> {
+    // The first read of the network adapters can take seconds (netdev's SendARP on Windows):
+    // started now, waited for only when the router's state is made.
+    server::start_network();
     let provisioner = Arc::new(provisioner);
     ensure_models(&config, &config_path)?;
     let started = Instant::now();

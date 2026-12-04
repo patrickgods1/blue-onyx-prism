@@ -332,7 +332,7 @@ it; every key can also be set in the file.
 | `bind_address` | `0.0.0.0` | Address the HTTP and HTTPS listeners bind; `127.0.0.1` = this machine only; `::` serves IPv6 and IPv4 on every OS (on Windows a second socket on `0.0.0.0` carries IPv4). IP address. Applies: process restart. UI: yes. See [Signing in](#signing-in) |
 | `allow_remote_admin` | retired | No longer used: every browser, this machine's included, signs in with an account over HTTPS. Read from old files only (a warning at start; the first start with it `true` rotates the API token once, since it travelled over plain HTTP) and dropped from the file at the next save. UI: no |
 | `allowed_hosts` | `[]` | Host names the admin pages answer under, besides IP addresses and `localhost` (the defence against DNS rebinding). List of up to 32 bare names, lower-cased: no scheme, port, path or wildcard. Applies: at once. UI: yes. See [Signing in](#signing-in) |
-| `allowed_networks` | `[]` | Networks served besides the local network (loopback, link-local and the subnets of this machine's network adapters, never its default gateways), e.g. a VPN: `["100.64.0.0/10"]` for Tailscale, or another subnet of your own behind a router: `["192.168.20.0/24"]`. Every other client is refused on every route. List of up to 32 CIDRs (a bare address = one address), stored in network form; `/0` is refused. Only an exact single address (`"192.168.1.1/32"`) lets a default gateway in. Applies: at once. UI: read-only; set it in the config file, see [Local network only](#local-network-only) |
+| `allowed_networks` | `[]` | Networks served besides the local network (loopback, link-local, this machine's own addresses and the private subnets of its network adapters, never its default gateways); a public or CGNAT subnet an adapter is on needs an entry too, e.g. a VPN: `["100.64.0.0/10"]` for Tailscale, or another subnet of your own behind a router: `["192.168.20.0/24"]`. Every other client is refused on every route. List of up to 32 CIDRs (a bare address = one address), stored in network form; `/0` is refused. Only an exact single address (`"192.168.1.1/32"`) lets a default gateway in. Applies: at once. UI: read-only; set it in the config file, see [Local network only](#local-network-only) |
 | `detection_clients` | `"this machine"` (`"lan"` in a container) | Who may call the detection API (`/v1/vision/*`, what Blue Iris uses) on top of the network rule: `"this machine"` (loopback and this machine's own addresses: Blue Iris on the same PC, also when it calls the LAN address), `"lan"` (every client the network rule lets in) or a list of addresses and CIDRs, which may include `"this machine"`: `["this machine", "192.168.1.20"]` (up to 32; `/0` is refused). Forwarding headers must name allowed addresses too. Refused callers get 403, an ERROR line in the log and a warning on Home naming the line to add. Applies: at once. UI: read-only; set it in the config file, see [Detection clients](#detection-clients) |
 | `request_timeout_secs` | `15` | Max time a request may wait in the queue plus processing (the only request timeout). Integer 1-3600. Applies: at once. UI: yes |
 | `worker_queue_size` | `0` | Per-model queue length; 0 = auto from timeout and measured inference time. Integer 0-1024. Applies: restart. UI: yes |
@@ -1235,14 +1235,21 @@ The start-up log names the address and the certificate's fingerprint:
 
 The service answers its local network and nothing else, on every route (the detection API
 included): loopback, link-local (`169.254.0.0/16`, `fe80::/10`), this machine's own addresses and
-the subnets of its network adapters (each adapter's address and prefix, such as `192.168.1.0/24`
-for `192.168.1.10/24`). Adapters of Hyper-V, WSL, Docker and VPNs are adapters too, so their
-subnets count as local. An IPv4 address mapped into IPv6 counts as IPv4. Everything else is
-refused, including a private subnet behind another router (`192.168.20.0/24` when this machine is
-on `192.168.1.0/24`), public addresses, NAT64 (`64:ff9b::/96`) and the carrier range
-`100.64.0.0/10` that Tailscale uses (unless an adapter of this machine is on it). Tunnel and
-translation prefixes (Teredo `2001::/32`, 6to4 `2002::/16`, NAT64) and adapter prefixes shorter
-than `/8` (IPv4) or `/32` (IPv6) are never taken as a subnet.
+the **private** subnets of its network adapters that are up (each adapter's address and prefix,
+such as `192.168.1.0/24` for `192.168.1.10/24`, when it lies wholly inside `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16` or `fc00::/7`). Adapters of Hyper-V, WSL, Docker and VPNs are
+adapters too, so their private subnets count as local. An IPv4 address mapped into IPv6 counts as
+IPv4. Everything else is refused, including a private subnet behind another router
+(`192.168.20.0/24` when this machine is on `192.168.1.0/24`), public addresses and NAT64
+(`64:ff9b::/96`). So the rule never answers more than the private ranges plus `allowed_networks`
+(this machine's own addresses aside).
+
+**A public subnet needs `allowed_networks`.** An adapter on a public or carrier-grade NAT subnet
+is shared with strangers: a bridge-mode modem that hands this machine a public address, a VPS on
+a provider's `/24` or IPv6 `/64`, a VPN overlay in a public range or in `100.64.0.0/10`
+(Tailscale). Only this machine's own address on it is answered. The log names each such subnet
+once, when it appears, with the line that adds it (`"allowed_networks": ["100.64.0.0/10"]`); add
+it only when the network is yours alone, such as your own VPN.
 
 **Default gateways are refused**, every one (IPv4 and IPv6, an `fe80::` one included), even inside
 an adapter's subnet: a router that forwards a port from the internet often makes those clients
@@ -1275,12 +1282,19 @@ at most once a minute, with the same line and a count of the ones left out.
   account lockout still apply). The published port is the real gate there: bind it to
   `127.0.0.1` or to a LAN address of the host (`-p 192.168.1.10:32168:32168`), never `0.0.0.0`,
   when a router forwards ports to that machine.
+- **Virtual machines behind NAT:** a guest of VirtualBox or VMware in NAT mode, of WSL2, or of
+  Hyper-V's Default Switch that calls the service on the host arrives from the host side of the
+  virtual network, often that network's gateway address, which is refused like every gateway.
+  List that exact address (`"allowed_networks": ["172.29.160.1/32"]`, the address the refusal
+  names). WSL2's and the Default Switch's subnet changes at reboot, so the entry may need updating
+  then; a bridged guest has its own LAN address and needs nothing.
 - A reverse proxy that adds no forwarding header looks like its own address, so its clients pass
   as the proxy's network. Make it add one (see below).
 - **Upgrading from an earlier version:** the blanket private ranges (`10/8`, `172.16/12`,
   `192.168/16`, `fc00::/7`) are gone. A client on another private subnet behind a router (a second
   VLAN, a camera network) is now refused until its network is in `allowed_networks`; the refusal in
-  the log names the line.
+  the log names the line. So is a client on a public or CGNAT subnet this machine is on (a
+  bridge-mode modem, a VPS, a VPN in a public range or `100.64.0.0/10`).
 
 ### Detection clients
 

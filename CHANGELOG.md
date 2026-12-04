@@ -26,16 +26,22 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   warning, dropped from the file at the next save). The `bop_admin` cookie is no longer accepted
   and is cleared. If remote administration was on, the API token is rotated once at the first
   start, since it travelled over plain HTTP: scripts must read the new one.
-- **Breaking: only the local network is answered**: loopback, link-local addresses and the subnets
-  of this machine's network adapters (Hyper-V, WSL, Docker and VPN adapters included), re-read every
-  30 s and after a refusal. The blanket private ranges are gone: a client on another private subnet
-  behind a router is refused until its network is in `allowed_networks` in the config file, and so
-  are Tailscale (`100.64.0.0/10`) and other VPNs without an adapter here. Every default gateway of
-  this machine is refused too (port-forwarded internet clients can arrive from the router's
-  address); only an exact `/32` or `/128` entry in `allowed_networks` lets one in. Each refusal
-  (403 answer and log line) names the exact line to add. In the Docker image
-  (`BOP_IN_CONTAINER=1`) the private ranges stay, with no gateway refusal: the published port is
-  the gate there, and the compose file no longer suggests publishing on all interfaces.
+- **Breaking: only the local network is answered**: loopback, link-local addresses, this
+  machine's own addresses and the private subnets (inside `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `fc00::/7`) of this machine's network adapters that are up (Hyper-V, WSL,
+  Docker and VPN adapters included), re-read every 30 s and after a refusal. The blanket private
+  ranges are gone: a client on another private subnet behind a router is refused until its network
+  is in `allowed_networks` in the config file. A public or carrier-grade NAT subnet an adapter is
+  on (a bridge-mode modem, a VPS, Tailscale's `100.64.0.0/10`) is never local: it needs
+  `allowed_networks` too (the log names each one with its line). Every default gateway of this
+  machine is refused too (port-forwarded internet clients can arrive from the router's address);
+  only an exact `/32` or `/128` entry in `allowed_networks` lets one in, which a NAT'd virtual
+  machine calling the host may need. Each refusal (403 answer and log line) names the exact line
+  to add. In the Docker image (`BOP_IN_CONTAINER=1`) the private ranges stay, with no gateway
+  refusal: the published port is the gate there, and the compose file no longer suggests
+  publishing on all interfaces.
+- The footer's and Home page's links to `/v1/vision/custom/list` are gone (a browser on another
+  machine would be refused by `detection_clients` and raise a false alarm).
 - **Breaking: the detection API answers `detection_clients` only**, a new config-file key: `"this
   machine"` (the default: loopback and this machine's own addresses), `"lan"` (the default in the
   Docker image) or a list such as `["this machine", "192.168.1.20"]`. **Blue Iris on another

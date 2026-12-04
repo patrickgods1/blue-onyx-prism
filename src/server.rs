@@ -157,10 +157,16 @@ impl std::fmt::Debug for AppState {
     }
 }
 
-/// The process's view of this machine's networks ([`network::lan::NetworkState::system`]: the
-/// first call reads the adapters and starts their refresher), for `runner`'s [`ProcessParts`].
+/// The process's view of this machine's networks once its first read landed (waits up to
+/// `network::lan::FIRST_READ_WAIT` from [`start_network`]), for `runner`'s [`ProcessParts`].
 pub(crate) fn network_state() -> Arc<network::lan::NetworkState> {
-    network::lan::NetworkState::system()
+    network::lan::NetworkState::system_ready()
+}
+
+/// Start reading this machine's network adapters (first thing in a run, so the first read
+/// overlaps the rest of the start; [`network_state`] waits for it).
+pub(crate) fn start_network() {
+    network::lan::NetworkState::system();
 }
 
 /// The parts of [`AppState`] one run shares across its generations (each a handle the next

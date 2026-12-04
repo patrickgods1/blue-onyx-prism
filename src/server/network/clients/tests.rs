@@ -391,3 +391,41 @@ async fn a_damaged_account_file_never_touches_detection() {
         assert_ne!(s, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
     }
 }
+
+/// A peer refused often stays remembered while new ones come and go (IPv6 privacy addresses,
+/// a scan), so the real Blue Iris is never pushed off the Home page; `note` says when a peer is
+/// new.
+#[test]
+fn a_busy_peer_is_never_pushed_out_by_new_ones() {
+    let refusals = Refusals::default();
+    let now = Utc::now();
+    let blue_iris = ip("192.168.1.66");
+    assert!(refusals.note(Refusal::Peer(blue_iris), now));
+    for _ in 0..4 {
+        assert!(!refusals.note(Refusal::Peer(blue_iris), now));
+    }
+    for n in 0..40u16 {
+        let rotating = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, n + 1));
+        assert!(refusals.note(Refusal::Peer(rotating), now));
+    }
+    let list = refusals.list();
+    assert!(list.len() <= MAX_REMEMBERED, "{list:?}");
+    assert!(
+        list.iter().any(|r| r.ip == blue_iris && r.count == 5),
+        "{list:?}"
+    );
+}
+
+/// No page links to the detection API: a signed-in admin's browser on another machine would be
+/// refused under the default and raise a false alarm (log, Event Log, Home banner).
+#[tokio::test]
+async fn no_page_links_to_the_detection_api() {
+    let state = default_state();
+    for page in ["/", "/config", "/test"] {
+        let (s, _, b) = call(&state, request("GET", page, REMOTE)).await;
+        assert_eq!(s, StatusCode::OK, "{page}");
+        let html = String::from_utf8(b).unwrap();
+        assert!(!html.contains("href=\"/v1/vision"), "{page}");
+    }
+    assert!(state.network.detection.list().is_empty());
+}

@@ -350,8 +350,9 @@ static CSRF_WARNS: Throttle = Throttle::new(NETWORK_WARN_EVERY);
 
 /// Whether the accept loop serves a connection from `peer`: [`network::allowed`] with the
 /// current config's `allowed_networks` and the current interface snapshot (one atomic load). A
-/// refused one asks for a fresh snapshot ([`network::lan::NetworkState::kick`], never waits for
-/// it), is logged (throttled) and the caller drops it, before anything is read or written.
+/// refused one is logged (throttled) and the caller drops it, before anything is read or
+/// written; when a fresh snapshot could let it in ([`network::reread_could_help`], never for a
+/// gateway) it asks for one ([`network::lan::NetworkState::kick`], never waits for it).
 pub(super) fn admit(peer: std::net::SocketAddr, shared: &super::Shared) -> bool {
     let state = shared.current();
     let extra = state.config_read().extra_networks();
@@ -360,7 +361,9 @@ pub(super) fn admit(peer: std::net::SocketAddr, shared: &super::Shared) -> bool 
     if verdict == network::Verdict::Allowed {
         return true;
     }
-    state.network.kick();
+    if verdict == network::Verdict::Outside && network::reread_could_help(peer.ip()) {
+        state.network.kick();
+    }
     if let Some(dropped) = ACCEPT_WARNS.allow_now() {
         let ip = peer.ip().to_canonical();
         let entry = network::single_entry(ip);
@@ -369,7 +372,7 @@ pub(super) fn admit(peer: std::net::SocketAddr, shared: &super::Shared) -> bool 
              clients arrive from"
         } else {
             "it is outside the local network (this server answers loopback, link-local and the \
-             subnets of its own network adapters)"
+             private subnets of its own network adapters)"
         };
         warn!(
             peer = %ip,
@@ -399,10 +402,9 @@ pub(super) async fn network_rule(
     let Some(why) = network::refusal(peer, req.headers(), &extra, &lan) else {
         return next.run(req).await;
     };
-    if matches!(
-        why,
-        network::Refusal::Peer(_) | network::Refusal::Gateway(_)
-    ) {
+    if let network::Refusal::Peer(ip) = why
+        && network::reread_could_help(ip)
+    {
         state.network.kick();
     }
     if let Some(dropped) = NETWORK_WARNS.allow_now() {

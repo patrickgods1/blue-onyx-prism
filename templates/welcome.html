@@ -38,7 +38,7 @@
 <ul>
   <li><code>POST /v1/vision/detection</code> &mdash; multipart field <code>image</code>, optional <code>min_confidence</code>; served by the default model{% if !default_model.is_empty() %} (<code>{{ default_model }}</code>){% endif %}.</li>
   <li><code>POST /v1/vision/custom/&lt;model&gt;</code> &mdash; same, served by a named model.</li>
-  <li><a href="/v1/vision/custom/list"><code>/v1/vision/custom/list</code></a> &mdash; configured model names.</li>
+  <li><code>GET</code> or <code>POST /v1/vision/custom/list</code> &mdash; configured model names (the Config page lists them too).</li>
 </ul>
 <pre class="example">curl -F image=@test.jpg -F min_confidence=0.4 http://127.0.0.1:{{ port }}/v1/vision/detection</pre>
 <script src="/static/welcome.js?v={{ version }}"></script>

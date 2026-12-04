@@ -8,11 +8,12 @@
 //! - [`gate`]: the routes' middleware. A refusal is answered before the upload is read or an
 //!   in-flight slot taken, with 403 and the CodeProject.AI error shape
 //!   ([`crate::api::VisionDetectionResponse::error`], `command` set), naming the exact entry to
-//!   add. It is never silent, since a refused Blue Iris misses alerts: a throttled ERROR line
-//!   ([`REFUSAL_LOGS`], its own throttle; the Windows Event Log layer passes every ERROR), the
-//!   peer remembered for the signed-in Home page ([`Refusals`], [`home_banner`]) and a kick of the
-//!   interface refresher (this machine's own addresses may have changed). Never on the open
-//!   `/v1/status`.
+//!   add. It is never silent, since a refused Blue Iris misses alerts: an ERROR line for each
+//!   newly remembered peer's first refusal ([`NEW_PEER_LOGS`]) and throttled ones for repeats
+//!   ([`PEER_LOGS`], [`FORWARDED_LOGS`]; the Windows Event Log layer passes every ERROR), the
+//!   peer remembered for the signed-in Home page ([`Refusals`], [`home_banner`]) and, on a peer's
+//!   first refusal, a kick of the interface refresher (this machine's own addresses may have
+//!   changed). Never on the open `/v1/status`.
 //! - [`test_detect`]: `POST /v1/test/detect[?model=<name>]`, the Test page's (and token
 //!   scripts') way to run a detection: an admin route (HTTPS, signed in or the API token), the
 //!   same handlers as `/v1/vision/detection` and `/v1/vision/custom/{model}`, not subject to the
@@ -37,13 +38,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::error;
 
-/// At most one ERROR line per this long for refused detection requests.
+/// At most one ERROR line per this long for repeated refusals, per kind (a peer, a proxy).
 const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
 
-/// The refused-detection ERROR lines of this process.
-static REFUSAL_LOGS: Throttle = Throttle::new(REFUSAL_LOG_EVERY);
+/// The ERROR lines of repeated refusals of a peer.
+static PEER_LOGS: Throttle = Throttle::new(REFUSAL_LOG_EVERY);
 
-/// Most refused peers remembered for the Home page (the newest kept).
+/// The ERROR lines of repeated refusals through a proxy.
+static FORWARDED_LOGS: Throttle = Throttle::new(REFUSAL_LOG_EVERY);
+
+/// The ERROR lines of a newly remembered peer's first refusal: each one, unless new peers come
+/// faster than one per this long (one-off addresses, a scan), which then share the line.
+static NEW_PEER_LOGS: Throttle = Throttle::new(Duration::from_secs(5));
+
+/// Most refused peers remembered for the Home page ([`Refusals::note`] decides which go).
 const MAX_REMEMBERED: usize = 8;
 
 /// How long a refused peer stays on the Home page after its last refusal.
@@ -167,41 +175,61 @@ pub(crate) async fn gate(
     let Some(why) = refusal(peer, req.headers(), &clients, &lan) else {
         return next.run(req).await;
     };
-    // This machine's own addresses may have changed (DHCP, a new adapter).
-    state.network.kick();
-    state.network.detection.note(why, Utc::now());
-    if let Some(dropped) = REFUSAL_LOGS.allow_now() {
-        let path = super::super::guard::path_for_log(req.uri().path());
+    let new = state.network.detection.note(why, Utc::now());
+    if new {
+        // This machine's own addresses may have changed (DHCP, a new adapter); a peer refused
+        // before was checked against a fresh read already.
+        state.network.kick();
+    }
+    let path = super::super::guard::path_for_log(req.uri().path());
+    let text = log_text(why, &clients);
+    // A new peer's first refusal has its own line (a refused Blue Iris shows up at once, also
+    // after other refusals); repeats go through one throttle per kind.
+    if let Some(dropped) = new.then(|| NEW_PEER_LOGS.allow_now()).flatten() {
+        error!(
+            peer = %why.peer(),
+            path = %path,
+            dropped,
+            "refused a detection request from a client not refused before: {text}"
+        );
+    } else {
         match why {
             Refusal::Peer(ip) => {
-                let line = clients.with_addresses(&[ip]).json();
-                error!(
-                    peer = %ip,
-                    path = %path,
-                    dropped,
-                    "refused a detection request: detection_clients allows {} and {ip} is not \
-                     in it, so a Blue Iris there gets no detections and misses alerts; if it \
-                     should be served, set this line in the config file on the server (it \
-                     applies at once): \"detection_clients\": {line}",
-                    who(&clients)
-                );
+                if let Some(dropped) = PEER_LOGS.allow_now() {
+                    error!(peer = %ip, path = %path, dropped, "{text}");
+                }
             }
-            Refusal::Forwarded { peer, named } => error!(
-                peer = %peer,
-                forwarded = %named,
-                path = %path,
-                dropped,
-                "refused a detection request: it came through a proxy at {peer} whose \
-                 forwarding header names {named}, which detection_clients ({}) does not allow; \
-                 if that client should be served, add it to detection_clients in the config file \
-                 on the server (it applies at once)",
-                who(&clients)
-            ),
+            Refusal::Forwarded { peer, .. } => {
+                if let Some(dropped) = FORWARDED_LOGS.allow_now() {
+                    error!(peer = %peer, path = %path, dropped, "{text}");
+                }
+            }
         }
     }
     let mut body = VisionDetectionResponse::error(refusal_message(why, &clients));
     body.command = command_of(req.uri().path()).to_string();
     (StatusCode::FORBIDDEN, Json(body)).into_response()
+}
+
+/// The log text of refusal `why` (the forwarded address appears here only).
+fn log_text(why: Refusal, clients: &DetectionClients) -> String {
+    match why {
+        Refusal::Peer(ip) => format!(
+            "refused a detection request: detection_clients allows {} and {ip} is not in it, so \
+             a Blue Iris there gets no detections and misses alerts; if it should be served, set \
+             this line in the config file on the server (it applies at once): \
+             \"detection_clients\": {}",
+            who(clients),
+            clients.with_addresses(&[ip]).json()
+        ),
+        Refusal::Forwarded { peer, named } => format!(
+            "refused a detection request: it came through a proxy at {peer} whose forwarding \
+             header names {named}, which detection_clients ({}) does not allow; if that client \
+             should be served, add it to detection_clients in the config file on the server (it \
+             applies at once)",
+            who(clients)
+        ),
+    }
 }
 
 /// One refused peer: how often and when last, and the forwarded client its last refusal named
@@ -220,8 +248,11 @@ pub(crate) struct Refused {
 pub(crate) struct Refusals(Mutex<Vec<Refused>>);
 
 impl Refusals {
-    /// Count refusal `why` at `now`, under its TCP peer.
-    pub(crate) fn note(&self, why: Refusal, now: DateTime<Utc>) {
+    /// Count refusal `why` at `now`, under its TCP peer; true when the peer is new (not
+    /// remembered). When full, the peer refused least often goes (the oldest of those), so a
+    /// stream of one-off addresses (IPv6 privacy addresses, a scan) never pushes out a Blue Iris
+    /// refused on every alert.
+    pub(crate) fn note(&self, why: Refusal, now: DateTime<Utc>) -> bool {
         let ip = why.peer();
         let forwarded = match why {
             Refusal::Forwarded { named, .. } => Some(named),
@@ -230,7 +261,18 @@ impl Refusals {
         let mut list = self.0.lock_recover();
         let count = match list.iter().position(|r| r.ip == ip) {
             Some(i) => list.remove(i).count.saturating_add(1),
-            None => 1,
+            None => {
+                if list.len() >= MAX_REMEMBERED {
+                    // Newest first, so from the back the first least-refused one is the oldest.
+                    let least = (0..list.len())
+                        .rev()
+                        .min_by_key(|&i| list.get(i).map_or(u64::MAX, |r| r.count));
+                    if let Some(i) = least {
+                        list.remove(i);
+                    }
+                }
+                1
+            }
         };
         list.insert(
             0,
@@ -242,6 +284,7 @@ impl Refusals {
             },
         );
         list.truncate(MAX_REMEMBERED);
+        count == 1
     }
 
     /// The remembered refusals, newest first.

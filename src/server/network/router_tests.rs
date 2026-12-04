@@ -563,3 +563,72 @@ async fn a_refusal_reads_the_adapters_again() {
         pause().await;
     }
 }
+
+/// Only a refusal a fresh read could change asks for one: never a gateway or a public address
+/// (under the rule only private, unique-local or link-local subnets come from the adapters),
+/// and at the detection API only a peer's first refusal.
+#[tokio::test]
+async fn only_a_refusal_a_reread_could_change_asks_for_one() {
+    use crate::server::network::lan::NetworkState;
+    use crate::server::network::{Interface, Lan};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let r = reads.clone();
+    let network = NetworkState::from_source(move || {
+        r.fetch_add(1, Ordering::SeqCst);
+        Lan::from_interfaces(
+            &[Interface {
+                addrs: vec!["192.168.1.10/24".parse().unwrap()],
+                gateways: vec!["192.168.1.1".parse().unwrap()],
+            }],
+            false,
+        )
+    });
+    let state = test_state_networked(network, |c| c.detection_clients = None);
+    let shared = Shared::from(state.clone());
+    let settle = || tokio::time::sleep(Duration::from_millis(300));
+    let reads_now = || reads.load(Ordering::SeqCst);
+    let until = |n: usize| {
+        let reads = reads.clone();
+        async move {
+            let end = Instant::now() + Duration::from_secs(10);
+            while reads.load(Ordering::SeqCst) < n {
+                assert!(Instant::now() < end, "no re-read");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    until(1).await;
+    for peer in ["192.168.1.1:1", "8.8.8.8:1", "[2a00::1]:1", "100.64.0.9:1"] {
+        assert!(!guard::admit(peer.parse().unwrap(), &shared), "{peer}");
+        let r = get("/v1/vision/custom/list", peer);
+        assert_eq!(answer(&state, r).await.0, StatusCode::FORBIDDEN, "{peer}");
+    }
+    settle().await;
+    assert_eq!(
+        reads_now(),
+        1,
+        "a gateway or public peer asked for a re-read"
+    );
+    // A private address outside the table: a new adapter may hold it.
+    assert!(!guard::admit("10.50.0.7:1".parse().unwrap(), &shared));
+    until(2).await;
+    settle().await;
+    // The detection API: the first refusal of a peer asks, a repeat does not.
+    let list = || anonymous(get("/v1/vision/custom/list", "192.168.1.20:1"));
+    let before = reads_now();
+    assert_eq!(call(&state, list()).await.0, StatusCode::FORBIDDEN);
+    until(before + 1).await;
+    settle().await;
+    let after = reads_now();
+    for _ in 0..3 {
+        assert_eq!(call(&state, list()).await.0, StatusCode::FORBIDDEN);
+    }
+    settle().await;
+    assert_eq!(
+        reads_now(),
+        after,
+        "a repeated detection refusal asked for a re-read"
+    );
+}

@@ -1,24 +1,26 @@
 //! The network rule (pure): which client addresses this server answers at all, before any route,
 //! credential or body is looked at.
 //!
-//! - [`allowed`]: loopback, link-local, this machine's own addresses and the subnets of its
-//!   interfaces (address + prefix, a [`Lan`] snapshot from [`lan`]), plus the config file's
-//!   `allowed_networks` (e.g. a VPN such as Tailscale's 100.64/10). Every default gateway of this
-//!   machine (IPv4 and IPv6, an `fe80::` one included) is refused first, also inside a subnet or
-//!   a listed network: a router that forwards a port from the internet makes those clients
-//!   arrive from its own address. Only an exact single-address (`/32`, `/128`) `allowed_networks`
-//!   entry lets a gateway in. Everything else is refused: other private subnets behind a router,
-//!   public addresses, and, even when a listed network covers them, the unspecified, multicast
-//!   and broadcast addresses. An IPv4 address mapped into IPv6 (`::ffff:a.b.c.d`) counts as that
-//!   IPv4 address.
+//! - [`allowed`]: loopback and this machine's own addresses, link-local, the subnets of its
+//!   interfaces (address + prefix, a [`Lan`] snapshot from [`lan`]) that lie wholly inside a
+//!   private range ([`PRIVATE_RANGES`]: RFC 1918, IPv6 unique-local), plus the config file's
+//!   `allowed_networks` (e.g. a VPN such as Tailscale's 100.64/10). So the rule is never wider
+//!   than the built-in private ranges plus `allowed_networks` (this machine's own addresses
+//!   aside): an adapter on a public or CGNAT subnet (a bridge-mode modem, a VPS, a VPN overlay)
+//!   shares it with strangers, so only `allowed_networks` adds it ([`Lan::skipped`], logged with
+//!   the entry). Every default gateway of this machine (IPv4 and IPv6, an `fe80::` one included)
+//!   is refused next, also inside a subnet or a listed network: a router that forwards a port
+//!   from the internet makes those clients arrive from its own address. Only an exact
+//!   single-address (`/32`, `/128`) `allowed_networks` entry lets a gateway in. This machine is
+//!   checked before its gateways (a PPP / RAS adapter can name itself as its gateway).
+//!   Everything else is refused: other private subnets behind a router, public addresses, and,
+//!   even when a listed network covers them, the unspecified, multicast and broadcast
+//!   addresses. An IPv4 address mapped into IPv6 (`::ffff:a.b.c.d`) counts as that IPv4
+//!   address.
 //! - In a container ([`Lan::container`], `BOP_IN_CONTAINER=1` from `deploy/docker-entrypoint.sh`)
 //!   every client arrives from the bridge network, so the rule is the built-in private ranges
 //!   instead (loopback, RFC 1918, link-local, IPv6 unique-local) with no gateway refusal: the
 //!   published port's binding is the gate there.
-//! - Interface subnets that cannot be a local network are left out of a snapshot
-//!   ([`Lan::from_interfaces`]): a prefix shorter than [`MIN_V4_PREFIX`] / [`MIN_V6_PREFIX`] and
-//!   the tunnel and translation ranges (Teredo `2001::/32`, 6to4 `2002::/16`, NAT64
-//!   `64:ff9b::/96` and `64:ff9b:1::/48`); their own addresses still count.
 //! - [`forwarding_problem`]: the forwarding headers (`guard::PROXY_HEADERS`) are deny-only. When
 //!   one names an address outside the rule, or holds an entry this cannot read (`unknown`, an
 //!   obfuscated `_token`, garbage), the request is refused. A header never grants anything: a
@@ -26,35 +28,28 @@
 //!
 //! The router applies both to every request (`guard::network_rule`) and the accept loop applies
 //! [`allowed`] to every connection (`guard::admit`), each reading the current snapshot; a refusal
-//! asks [`lan`] for a fresh one. [`clients`] is the detection API's own allowlist on top.
+//! that a fresh read could change ([`reread_could_help`]) asks [`lan`] for one. [`clients`] is the detection API's own allowlist on top.
 
 use super::guard::PROXY_HEADERS;
 use axum::http::HeaderMap;
-use ipnet::{IpNet, Ipv6Net};
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub(crate) mod clients;
 pub(crate) mod lan;
 
-/// Shortest IPv4 interface prefix taken as an on-link subnet: a shorter one (a misconfigured or
-/// tunnel adapter) would open a large part of the internet. Its own address still counts.
-pub(crate) const MIN_V4_PREFIX: u8 = 8;
-
-/// Shortest IPv6 interface prefix taken as an on-link subnet (sites get a `/48` to a `/64`).
-pub(crate) const MIN_V6_PREFIX: u8 = 32;
-
-/// IPv6 ranges that carry other networks' addresses (tunnels, translation): an interface subnet
-/// inside or around one of them is never local.
-const TUNNEL_RANGES: [Ipv6Net; 5] = [
-    // Teredo.
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
-    // 6to4.
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
-    // NAT64, well-known and local-use.
-    Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-    Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
-    // IPv4 mapped into IPv6.
-    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+/// The private ranges an adapter subnet must lie wholly inside to count as local: RFC 1918 and
+/// IPv6 unique-local. A subnet anywhere else (a bridge-mode modem's or a VPS's public subnet, a
+/// VPN overlay in a public or CGNAT range) is shared with strangers and needs
+/// `allowed_networks`.
+const PRIVATE_RANGES: [IpNet; 4] = [
+    IpNet::V4(Ipv4Net::new_assert(Ipv4Addr::new(10, 0, 0, 0), 8)),
+    IpNet::V4(Ipv4Net::new_assert(Ipv4Addr::new(172, 16, 0, 0), 12)),
+    IpNet::V4(Ipv4Net::new_assert(Ipv4Addr::new(192, 168, 0, 0), 16)),
+    IpNet::V6(Ipv6Net::new_assert(
+        Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0),
+        7,
+    )),
 ];
 
 /// One interface as the rule reads it: its addresses with their prefix and its default gateways.
@@ -73,6 +68,9 @@ pub(crate) struct Lan {
     pub(crate) own: Vec<IpAddr>,
     /// Every default gateway of every interface (canonical).
     pub(crate) gateways: Vec<IpAddr>,
+    /// Adapter subnets that are not counted as local (not wholly inside a private range):
+    /// logged when the table changes, with the `allowed_networks` entry that would add them.
+    pub(crate) skipped: Vec<IpNet>,
     /// Running in a container: the built-in private ranges, no gateway refusal (module doc).
     pub(crate) container: bool,
 }
@@ -90,7 +88,11 @@ impl Lan {
                 if !ip.is_unspecified() {
                     lan.own.push(ip);
                 }
-                lan.subnets.extend(on_link_subnet(*net));
+                match on_link_subnet(*net) {
+                    Subnet::Local(n) => lan.subnets.push(n),
+                    Subnet::Public(n) if !container => lan.skipped.push(n),
+                    Subnet::Public(_) | Subnet::Nothing => {}
+                }
             }
             lan.gateways.extend(
                 iface
@@ -106,8 +108,10 @@ impl Lan {
             list.sort_unstable();
             list.dedup();
         }
-        lan.subnets.sort_unstable();
-        lan.subnets.dedup();
+        for list in [&mut lan.subnets, &mut lan.skipped] {
+            list.sort_unstable();
+            list.dedup();
+        }
         lan
     }
 
@@ -143,22 +147,32 @@ pub(crate) const TEST_GATEWAYS: [IpAddr; 2] = [
     IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0xfe)),
 ];
 
-/// `net` as an on-link subnet in network form, or None when it cannot be a local network
-/// (module doc).
-fn on_link_subnet(net: IpNet) -> Option<IpNet> {
+/// What an adapter's address + prefix adds to the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subnet {
+    /// A subnet wholly inside [`PRIVATE_RANGES`] (network form): local.
+    Local(IpNet),
+    /// Any other subnet wider than one address: not local, logged with the entry that adds it.
+    Public(IpNet),
+    /// Nothing: loopback, link-local (both always allowed), multicast, unspecified, or a single
+    /// address (only this machine's own, which always counts).
+    Nothing,
+}
+
+/// `net` as an on-link subnet (module doc).
+fn on_link_subnet(net: IpNet) -> Subnet {
     let net = net.trunc();
-    let floor = match net {
-        IpNet::V4(_) => MIN_V4_PREFIX,
-        IpNet::V6(_) => MIN_V6_PREFIX,
-    };
-    if net.prefix_len() < floor || net.addr().is_multicast() || net.addr().is_unspecified() {
-        return None;
+    let addr = net.addr().to_canonical();
+    if addr.is_unspecified() || addr.is_multicast() || addr.is_loopback() || link_local(addr) {
+        return Subnet::Nothing;
     }
-    let tunnel = TUNNEL_RANGES.iter().any(|r| {
-        let r = IpNet::V6(*r);
-        r.contains(&net) || net.contains(&r)
-    });
-    (!tunnel).then_some(net)
+    if PRIVATE_RANGES.iter().any(|r| r.contains(&net)) {
+        Subnet::Local(net)
+    } else if net.prefix_len() < net.max_prefix_len() {
+        Subnet::Public(net)
+    } else {
+        Subnet::Nothing
+    }
 }
 
 /// The rule's verdict on one address.
@@ -186,6 +200,10 @@ pub(crate) fn verdict(ip: IpAddr, extra: &[IpNet], lan: &Lan) -> Verdict {
             Verdict::Outside
         };
     }
+    // This machine first: a PPP / RAS adapter can name its own address as its gateway.
+    if ip.is_loopback() || lan.own.contains(&ip) {
+        return Verdict::Allowed;
+    }
     if lan.gateways.contains(&ip) {
         let exact = extra
             .iter()
@@ -196,10 +214,7 @@ pub(crate) fn verdict(ip: IpAddr, extra: &[IpNet], lan: &Lan) -> Verdict {
             Verdict::Gateway
         };
     }
-    let on_link = ip.is_loopback()
-        || link_local(ip)
-        || lan.own.contains(&ip)
-        || lan.subnets.iter().any(|n| n.contains(&ip));
+    let on_link = link_local(ip) || lan.subnets.iter().any(|n| n.contains(&ip));
     if on_link || listed() {
         Verdict::Allowed
     } else {
@@ -210,6 +225,16 @@ pub(crate) fn verdict(ip: IpAddr, extra: &[IpNet], lan: &Lan) -> Verdict {
 /// Whether this server answers a client at `ip` ([`verdict`]).
 pub(crate) fn allowed(ip: IpAddr, extra: &[IpNet], lan: &Lan) -> bool {
     verdict(ip, extra, lan) == Verdict::Allowed
+}
+
+/// Whether a fresh read of the adapters could let a refused client at `ip` in: only a private,
+/// unique-local or link-local address can come from an adapter subnet (a gateway never does),
+/// so only those ask the refresher ([`lan::NetworkState::kick`]).
+pub(crate) fn reread_could_help(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => unique_local(v6) || link_local_v6(v6),
+    }
 }
 
 /// The built-in private ranges of a container, for a canonical address.
@@ -490,10 +515,11 @@ pub(crate) fn refusal_message(r: Refusal) -> String {
         Refusal::Peer(ip) => {
             let entry = single_entry(ip);
             format!(
-                "Refused: this server only answers its local network (this machine, the subnets \
-                 of its network adapters and link-local addresses), and your address ({ip}) is \
-                 outside it. If this client should be served (a VPN such as Tailscale, or another \
-                 network of your own behind a router), add \"{entry}\" (or its whole network) to \
+                "Refused: this server only answers its local network (this machine, the private \
+                 subnets of its network adapters and link-local addresses), and your address \
+                 ({ip}) is outside it. If this client should be served (a VPN such as Tailscale, \
+                 another network of your own behind a router, or a public subnet this server is \
+                 on), add \"{entry}\" (or its whole network) to \
                  \"allowed_networks\" in the config file on the server, for example \
                  \"allowed_networks\": [\"{entry}\"]; it applies at once."
             )
@@ -502,8 +528,8 @@ pub(crate) fn refusal_message(r: Refusal) -> String {
             let entry = single_entry(ip);
             format!(
                 "Refused: this server only answers its local network, and your address ({ip}) \
-                 is a default gateway (router) of this server: a router that forwards a port from the internet makes those clients arrive from \
-                 its address. If the router itself should be served, add \"{entry}\" to \
+                 is a default gateway (router) of this server: a router that forwards a port \
+                 from the internet makes those clients arrive from its address. If the router itself should be served, add \"{entry}\" to \
                  \"allowed_networks\" in the config file on the server, for example \
                  \"allowed_networks\": [\"{entry}\"] (only this exact single address lets a \
                  gateway in; a wider network does not); it applies at once."
@@ -582,7 +608,7 @@ mod tests {
             "::ffff:192.168.1.20",
             "10.20.5.5",
             "172.29.170.3",
-            "2a02:1234:5678:1::99",
+            "2a02:1234:5678:1::10",
             "169.254.3.4",
             "fe80::5",
         ] {
@@ -594,6 +620,8 @@ mod tests {
             "10.21.0.1",
             "172.16.0.5",
             "fd00::5",
+            // A public subnet of an adapter needs `allowed_networks`.
+            "2a02:1234:5678:1::99",
             "2a02:1234:5678:2::1",
             "8.8.8.8",
             "100.64.0.1",
@@ -610,6 +638,121 @@ mod tests {
         for a in ["192.168.1.1", "::ffff:192.168.1.1", "fe80::1", "10.20.0.1"] {
             assert_eq!(verdict(ip(a), &[], &lan), Verdict::Gateway, "{a}");
         }
+    }
+
+    /// A bridge-mode modem, a VPS on a shared public subnet, a VPN overlay in a public or CGNAT
+    /// range: the adapter's subnet is not local (strangers share it), only this machine's own
+    /// address on it is, until `allowed_networks` lists it. The skipped subnets are named.
+    #[test]
+    fn a_public_subnet_needs_allowed_networks() {
+        let lan = Lan::from_interfaces(
+            &[
+                iface(
+                    &["203.0.113.10/24", "2a02:1234:5678:1::10/64"],
+                    &["203.0.113.1"],
+                ),
+                iface(&["100.100.1.2/10"], &[]),
+                iface(&["10.8.0.2/24", "fd12:3456::2/64"], &[]),
+                iface(&["169.254.7.7/16", "fe80::7/64", "127.0.0.1/8"], &[]),
+            ],
+            false,
+        );
+        for a in ["203.0.113.20", "2a02:1234:5678:1::20", "100.64.0.5"] {
+            assert_eq!(verdict(ip(a), &[], &lan), Verdict::Outside, "{a}");
+        }
+        for a in [
+            "203.0.113.10",
+            "2a02:1234:5678:1::10",
+            "100.100.1.2",
+            "10.8.0.7",
+            "fd12:3456::9",
+        ] {
+            assert_eq!(verdict(ip(a), &[], &lan), Verdict::Allowed, "{a}");
+        }
+        assert_eq!(
+            lan.skipped,
+            nets(&["100.64.0.0/10", "203.0.113.0/24", "2a02:1234:5678:1::/64"])
+        );
+        let listed = nets(&["203.0.113.0/24"]);
+        assert!(allowed(ip("203.0.113.20"), &listed, &lan));
+        // The gateway is still refused.
+        assert_eq!(verdict(ip("203.0.113.1"), &listed, &lan), Verdict::Gateway);
+    }
+
+    /// Whatever the adapters, the rule answers nothing the built-in private ranges (the rule
+    /// before adapter subnets) and `allowed_networks` would not, except this machine's own
+    /// addresses (a connection from one is this machine).
+    #[test]
+    fn the_rule_is_never_wider_than_the_private_ranges_and_the_list() {
+        let tables = [
+            home(),
+            Lan::for_tests(),
+            Lan::from_interfaces(
+                &[
+                    iface(&["203.0.113.10/24", "2a02:1234:5678:1::10/64"], &[]),
+                    iface(&["100.100.1.2/10", "198.18.0.1/15"], &[]),
+                    iface(&["11.1.1.1/8", "172.32.0.1/11", "192.169.0.1/16"], &[]),
+                    iface(&["2001:0:4136:e378::1/32", "2002:c000:204::1/16"], &[]),
+                    iface(&["fc00::1/6", "fec0::1/10", "1.2.3.4/1", "::2/0"], &[]),
+                ],
+                false,
+            ),
+        ];
+        let probes = [
+            "8.8.8.8",
+            "1.2.3.5",
+            "11.2.2.2",
+            "100.64.0.5",
+            "100.127.255.1",
+            "198.18.5.5",
+            "203.0.113.20",
+            "172.32.5.5",
+            "172.15.0.1",
+            "192.169.5.5",
+            "2a02:1234:5678:1::20",
+            "2a00::2",
+            "2001:0:4136:e378::2",
+            "2002:c000:205::1",
+            "64:ff9b::c0a8:114",
+            "fec0::2",
+            "fe00::1",
+            "f800::1",
+            "192.168.1.20",
+            "10.1.2.3",
+            "172.20.0.1",
+            "fd00::5",
+            "169.254.1.1",
+            "fe80::5",
+            "127.0.0.2",
+        ];
+        for lan in &tables {
+            for extra in [Vec::new(), nets(&["198.51.100.0/24"])] {
+                for p in probes {
+                    let a = ip(p).to_canonical();
+                    if allowed(a, &extra, lan) && !lan.own.contains(&a) {
+                        assert!(
+                            local(a) || extra.iter().any(|n| n.contains(&a)),
+                            "{p} answered beyond the private ranges: {lan:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// This machine counts before its gateways: a PPP / RAS adapter on Windows can name its own
+    /// address as its gateway.
+    #[test]
+    fn this_machine_counts_before_its_gateways() {
+        let lan = Lan::from_interfaces(
+            &[
+                iface(&["10.9.0.5/32"], &["10.9.0.5"]),
+                iface(&["127.0.0.1/8"], &["127.0.0.1"]),
+            ],
+            false,
+        );
+        assert_eq!(verdict(ip("10.9.0.5"), &[], &lan), Verdict::Allowed);
+        assert_eq!(verdict(ip("127.0.0.1"), &[], &lan), Verdict::Allowed);
     }
 
     #[test]
