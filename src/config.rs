@@ -25,9 +25,72 @@ const LEGACY_SERVICE_CONFIG_FILE: &str = "blue_onyx_openvino_config_service.json
 
 /// Layout version of the config file ([`Config::format`]), written on every save. Bumped only
 /// when an older build would misread a file of this build (a key that changes meaning, a value
-/// it cannot parse); a new key keeps it, older builds ignore unknown keys. 0.2.0 wrote no
-/// `format`: a file without one is this format.
-pub const CONFIG_FORMAT: u32 = 1;
+/// it cannot parse) or a stored value has to move once; a new key keeps it, older builds ignore
+/// unknown keys. 0.2.0 wrote no `format`: a file without one is format 1 ([`FORMAT_ABSENT`]).
+///
+/// - 2 (S2b): the default of `max_image_pixels` moved from 50 MP to 24 MP. A file of format 1
+///   holding exactly the old default gets the new one at load ([`format_moves`] names it for the
+///   start's log, and the start writes the file once in this format); any other value stays.
+pub const CONFIG_FORMAT: u32 = 2;
+
+/// The format of a config file that names none: what 0.2.0 and every build up to format 1 wrote.
+pub const FORMAT_ABSENT: u32 = 1;
+
+/// The first format whose `max_image_pixels` of `50000000` is the user's own choice.
+const PIXELS_MOVED_IN: u32 = 2;
+
+fn format_absent() -> u32 {
+    FORMAT_ABSENT
+}
+
+/// The values a load of `text` (a config file) moves on purpose because the file is of an older
+/// format, one sentence each for the start's log; empty for a file of this format, one that
+/// keeps every value, or text that is not a config. Pure: [`Config`]'s deserializer makes the
+/// same moves ([`Config::upgrade_format`]).
+pub fn format_moves(text: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Head {
+        format: Option<serde_json::Value>,
+        max_image_pixels: Option<serde_json::Value>,
+    }
+    let Ok(head) = serde_json::from_str::<Head>(text) else {
+        return Vec::new();
+    };
+    let format = match head.format {
+        None => u64::from(FORMAT_ABSENT),
+        Some(v) => match v.as_u64() {
+            Some(f) => f,
+            None => return Vec::new(),
+        },
+    };
+    let old = crate::image::OLD_MAX_IMAGE_PIXELS_DEFAULT;
+    let mut out = Vec::new();
+    if format < u64::from(PIXELS_MOVED_IN)
+        && head.max_image_pixels.and_then(|v| v.as_u64()) == Some(old)
+    {
+        out.push(format!(
+            "max_image_pixels moved from {old} (the old default) to {}, the new default (the \
+             largest frame any client can make the server decode); if a camera sends larger \
+             frames (an 8K camera is 33177600 pixels), set max_image_pixels again in the config \
+             file",
+            crate::image::MAX_IMAGE_PIXELS_DEFAULT
+        ));
+    }
+    out
+}
+
+/// Log every value of [`format_moves`] for the config file at `path` (text `text`), through
+/// [`crate::logbuf::early`] (also before logging is set up). The one place a move is logged:
+/// every load that may be saved back goes through it ([`Config::load`], the config store's
+/// disk check), so no file's value moves without a line in the log.
+pub fn log_format_moves(path: &Path, text: &str) {
+    for m in format_moves(text) {
+        crate::logbuf::early(
+            tracing::Level::WARN,
+            format!("config {}: {m}", path.display()),
+        );
+    }
+}
 
 /// The `format` of the config text, when it is a JSON object with a whole-number `format`.
 fn file_format(text: &str) -> Option<u64> {
@@ -546,9 +609,11 @@ impl ModelConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, remote = "Self")]
 pub struct Config {
-    /// Layout version of the file ([`CONFIG_FORMAT`]; absent = the current one). Every save
-    /// writes the current one; a file of a later format is refused at load
+    /// Layout version of the file ([`CONFIG_FORMAT`]; absent = [`FORMAT_ABSENT`]). A parse moves
+    /// an older one's values ([`Config::upgrade_format`]) and makes it the current one; every
+    /// save writes the current one; a file of a later format is refused at load
     /// ([`newer_format_error`]) rather than misread and then written over.
+    #[serde(default = "format_absent")]
     pub format: u32,
     pub port: u16,
     /// Address the HTTP and HTTPS listeners bind (`0.0.0.0` = every IPv4 interface, plus
@@ -1178,7 +1243,25 @@ impl<'de> Deserialize<'de> for Config {
                 .filter(|z| *z != crate::clock::Zone::Utc)
                 .unwrap_or_default();
         }
+        c.upgrade_format();
         Ok(c)
+    }
+}
+
+impl Config {
+    /// The moves of a parsed file of an older format (see [`CONFIG_FORMAT`] and
+    /// [`format_moves`], which names them), then the current format. A later format is left as
+    /// it is, for [`Config::validate`] to refuse.
+    fn upgrade_format(&mut self) {
+        if self.format >= CONFIG_FORMAT {
+            return;
+        }
+        if self.format < PIXELS_MOVED_IN
+            && self.max_image_pixels == crate::image::OLD_MAX_IMAGE_PIXELS_DEFAULT
+        {
+            self.max_image_pixels = crate::image::MAX_IMAGE_PIXELS_DEFAULT;
+        }
+        self.format = CONFIG_FORMAT;
     }
 }
 
@@ -1213,6 +1296,7 @@ impl Config {
                 path.display()
             )
         })?;
+        log_format_moves(path, &text);
         Ok(config)
     }
 
@@ -4708,7 +4792,7 @@ mod tests {
     }
 
     #[test]
-    fn format_is_written_and_a_file_without_one_is_the_current_format() {
+    fn format_is_written_and_a_file_without_one_is_read_into_the_current_format() {
         let old: Config = serde_json::from_str(r#"{"port": 4000}"#).unwrap();
         assert_eq!(old.format, CONFIG_FORMAT, "a 0.2.0 file has no format");
         let text = old.saved_text().unwrap();
@@ -4773,6 +4857,85 @@ mod tests {
         std::fs::write(&path, r#"{"format": "two"}"#).unwrap();
         let err = format!("{:#}", Config::load(&path).unwrap_err());
         assert!(err.contains("not valid config JSON"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// S2b: `max_image_pixels` moved from 50 MP to 24 MP. A file of an older format (or none, as
+    /// 0.2.0 wrote) holding exactly the old default gets the new one, and the move is named for
+    /// the start's log; any other value, and the old number in a file of this format (set by the
+    /// user after the move), is kept. A load writes nothing.
+    #[test]
+    fn the_old_pixel_default_moves_once_through_the_format() {
+        use crate::image::{MAX_IMAGE_PIXELS_DEFAULT, OLD_MAX_IMAGE_PIXELS_DEFAULT};
+        assert_eq!(MAX_IMAGE_PIXELS_DEFAULT, 24_000_000);
+        assert_eq!(OLD_MAX_IMAGE_PIXELS_DEFAULT, 50_000_000);
+        assert_eq!(Config::default().max_image_pixels, 24_000_000);
+        let dir = std::env::temp_dir().join(format!("bop-cfg-px-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.json");
+        let cur = CONFIG_FORMAT;
+        for (text, want, moved) in [
+            (
+                r#"{"format": 1, "max_image_pixels": 50000000}"#.to_string(),
+                24_000_000,
+                true,
+            ),
+            (
+                r#"{"max_image_pixels": 50000000}"#.to_string(),
+                24_000_000,
+                true,
+            ),
+            (
+                r#"{"format": 0, "max_image_pixels": 50000000}"#.to_string(),
+                24_000_000,
+                true,
+            ),
+            (
+                format!(r#"{{"format": {cur}, "max_image_pixels": 50000000}}"#),
+                50_000_000,
+                false,
+            ),
+            (
+                r#"{"format": 1, "max_image_pixels": 50000001}"#.to_string(),
+                50_000_001,
+                false,
+            ),
+            (
+                r#"{"max_image_pixels": 30000000}"#.to_string(),
+                30_000_000,
+                false,
+            ),
+            (
+                format!(r#"{{"format": {cur}, "max_image_pixels": 30000000}}"#),
+                30_000_000,
+                false,
+            ),
+            (r#"{"format": 1}"#.to_string(), 24_000_000, false),
+            ("{}".to_string(), 24_000_000, false),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let c = Config::load(&path).unwrap();
+            assert_eq!(c.max_image_pixels, want, "{text}");
+            assert_eq!(c.format, CONFIG_FORMAT, "{text}");
+            let notes = format_moves(&text);
+            assert_eq!(!notes.is_empty(), moved, "{text}: {notes:?}");
+            if moved {
+                assert!(
+                    notes[0].contains("50000000") && notes[0].contains("24000000"),
+                    "{notes:?}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "a load writes nothing"
+            );
+            // Saved, it is this format, so the move happens once.
+            c.save(&path).unwrap();
+            let again = std::fs::read_to_string(&path).unwrap();
+            assert!(format_moves(&again).is_empty(), "{again}");
+            assert_eq!(Config::load(&path).unwrap().max_image_pixels, want);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

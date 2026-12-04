@@ -519,6 +519,17 @@ pub(super) fn no_store(mut resp: Response) -> Response {
     resp
 }
 
+/// `Cache-Control: no-store` on a signed-in answer that sets no cache policy of its own (`admin_only`):
+/// a page or answer behind the sign-in never stays in the browser's cache for the next person at
+/// that computer. One that sets its own (the frames' `private, max-age=600`) keeps it.
+pub(super) fn no_store_unless_set(mut resp: Response) -> Response {
+    if !resp.headers().contains_key(header::CACHE_CONTROL) {
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
+
 /// A `Set-Cookie` value (`sensitive`, so it is never logged by a layer that prints headers).
 pub(super) fn set_cookie(value: &str) -> Option<HeaderValue> {
     let mut v = HeaderValue::from_str(value).ok()?;
@@ -1169,6 +1180,12 @@ pub(super) async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMa
     if let Some(v) = set_cookie(&cookies::cleared(cookies::SESSION)) {
         resp.headers_mut().append(header::SET_COOKIE, v);
     }
+    // The browser's HTTP cache of this origin goes too; only the cache: localStorage keeps the
+    // theme, the Review page's settings, table sorting and drafts.
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\""),
+    );
     resp
 }
 

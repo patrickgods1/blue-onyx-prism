@@ -24,6 +24,7 @@
 //! order of the worker. The in-flight cap counts a request until its handler gets the reply,
 //! so verification time counts against it as it should.
 
+use super::frames::Kept;
 use super::run::{DoneLine, VerifyLog, send_reply};
 use super::save::{After, SaveJob};
 use super::{Decoded, LiveSettings, Peers, Purpose, Reply, WorkItem, ms};
@@ -47,6 +48,9 @@ pub(super) struct LaneCtx {
     pub(super) peers: Peers,
     /// The image saver (None: the process-wide one).
     pub(super) saver: Option<Arc<super::save::Saver>>,
+    /// The budget the crops and frame copies sent to the verifier are charged to
+    /// ([`super::frames`]).
+    pub(super) frames: &'static crate::server::body_budget::UploadBudget,
 }
 
 /// A request whose candidates wait for the verifier.
@@ -56,7 +60,7 @@ pub(super) struct Pending {
     /// The primary's answer with every candidate still in it.
     pub(super) resp: VisionDetectionResponse,
     /// The original frame (None: not kept, every candidate stays unverified).
-    pub(super) img: Option<RgbImage>,
+    pub(super) img: Option<Kept>,
     pub(super) stats: ImageStats,
     pub(super) plan: Plan,
     /// The request's live settings (`verify` is Some).
@@ -353,35 +357,31 @@ fn start(ctx: &LaneCtx, p: Box<Pending>, active: &mut Vec<Active>) {
                 None => a.fail(Failure::NoFrame),
                 Some(img) => {
                     let save = a.p.live.save_image_path.is_some();
-                    let images: Vec<(usize, RgbImage)> = match cfg.mode {
+                    // Every crop and frame copy is charged to the frame budget while it waits
+                    // for the verifier; one it has no room for leaves the candidates unverified
+                    // (fail-open, like a frame that was not kept).
+                    let charge = |image: RgbImage| Kept::charge(image, ctx.frames).ok();
+                    let images: Option<Vec<(usize, Kept)>> = match cfg.mode {
                         VerifyMode::Crop => {
                             a.p.plan
                                 .checks
                                 .iter()
                                 .enumerate()
                                 .filter_map(|(k, c)| Some((k, crate::verify::crop(img, c.crop?))))
+                                .map(|(k, image)| charge(image).map(|kept| (k, kept)))
                                 .collect()
                         }
-                        VerifyMode::Frame => Vec::new(),
-                    };
-                    let images = if cfg.mode == VerifyMode::Frame {
                         // The frame itself (moved unless it is still needed for saving).
-                        let frame = if save {
-                            img.clone()
-                        } else {
-                            match a.p.img.take() {
-                                Some(f) => f,
-                                None => RgbImage {
-                                    width: 0,
-                                    height: 0,
-                                    rgb: Vec::new(),
-                                },
-                            }
-                        };
-                        vec![(0, frame)]
-                    } else {
-                        images
+                        VerifyMode::Frame if save => {
+                            charge(RgbImage::clone(img)).map(|f| vec![(0, f)])
+                        }
+                        VerifyMode::Frame => a.p.img.take().map(|f| vec![(0, f)]),
                     };
+                    let images = images.unwrap_or_else(|| {
+                        super::frames::note_not_kept(&ctx.name, &a.p.request_id, ctx.frames);
+                        a.fail(Failure::NoFrame);
+                        Vec::new()
+                    });
                     for (k, image) in images {
                         if h.is_full() {
                             a.fail(Failure::QueueFull);
@@ -402,6 +402,7 @@ fn start(ctx: &LaneCtx, p: Box<Pending>, active: &mut Vec<Active>) {
                             purpose: Purpose::Verify,
                             original: None,
                             upload: None,
+                            peer: None,
                         }));
                         match h.sender.try_send(item) {
                             Ok(()) => a.waits.push((k, rx)),

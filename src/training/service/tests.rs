@@ -27,7 +27,11 @@ impl CommandRunner for HoldRunner {
         cancel: &AtomicBool,
         pause: &AtomicBool,
     ) -> Result<()> {
-        self.started.fetch_add(1, Ordering::Relaxed);
+        // This helper's pause flag first, then the count a test waits on: a test that sees the
+        // count never reads the flag a previous (paused, cancelled) helper left behind.
+        self.paused
+            .store(pause.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.started.fetch_add(1, Ordering::SeqCst);
         on_line("helper started");
         while !cancel.load(Ordering::Relaxed) {
             self.paused
@@ -244,9 +248,9 @@ fn a_running_task_pauses_resumes_keeps_its_place_and_cancels_while_paused() {
 
     // The next job starts; one that returns the cancellation error is plainly cancelled.
     until("the second helper", || {
-        runner.started.load(Ordering::Relaxed) == 2
+        runner.started.load(Ordering::SeqCst) == 2
     });
-    assert!(!runner.paused.load(Ordering::Relaxed), "a fresh pause flag");
+    assert!(!runner.paused.load(Ordering::SeqCst), "a fresh pause flag");
     assert!(svc.cancel(&second));
     let r = svc.wait_task(&second, Duration::from_secs(10)).unwrap();
     assert_eq!(r.state, RunState::Cancelled);

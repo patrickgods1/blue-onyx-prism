@@ -842,6 +842,7 @@ async fn drive(
                     image_data: frame.bytes.clone(),
                     image_name: format!("burst-cam{}-{}", due.camera, frame.name),
                     no_collect: true,
+                    peer: None,
                 };
                 let id = crate::worker::new_request_id();
                 let resp = crate::server::dispatch(handle, Ok(req), sent, &id).await;

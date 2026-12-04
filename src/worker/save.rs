@@ -32,6 +32,7 @@
 //! after a flush starts a new thread (the Windows service restarts in process).
 
 use crate::api::Prediction;
+#[cfg(test)]
 use crate::image::RgbImage;
 use crate::metrics::LogThrottle;
 use crate::sync::LockExt;
@@ -171,8 +172,9 @@ pub(super) struct SaveJob {
     pub(super) model: String,
     pub(super) dir: PathBuf,
     pub(super) image_name: String,
-    /// The decoded frame as received (owned: it outlives the request).
-    pub(super) img: RgbImage,
+    /// The decoded frame as received (owned: it outlives the request; charged to the frame
+    /// budget until written, so the save queue counts toward it, [`super::frames`]).
+    pub(super) img: super::frames::Kept,
     pub(super) predictions: Vec<Prediction>,
     /// `save_ref_image`: also write the unannotated frame.
     pub(super) save_ref: bool,
@@ -194,7 +196,7 @@ impl SaveJob {
         model: &str,
         live: &super::LiveSettings,
         image_name: &str,
-        img: Option<RgbImage>,
+        img: Option<super::frames::Kept>,
         predictions: &[Prediction],
         upload: Option<&bytes::Bytes>,
     ) -> Option<Self> {
@@ -513,11 +515,11 @@ mod tests {
             model: "m".into(),
             dir: dir.to_path_buf(),
             image_name: "cam1.jpg".into(),
-            img: RgbImage {
+            img: super::super::frames::Kept::unaccounted(RgbImage {
                 width: 8,
                 height: 8,
                 rgb: vec![100; 8 * 8 * 3],
-            },
+            }),
             predictions: Vec::new(),
             save_ref: false,
             upload: None,
@@ -611,7 +613,7 @@ mod tests {
         for name in ["a.jpg", "b.jpg", "c.jpg"] {
             let j = SaveJob {
                 image_name: name.into(),
-                img: big(),
+                img: super::super::frames::Kept::unaccounted(big()),
                 ..job(&dir)
             };
             assert_eq!(w.saver.submit(j), Submitted::Queued);

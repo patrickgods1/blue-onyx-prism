@@ -181,6 +181,7 @@ fn record(rng: &mut Rng, id: &str, scene: &str, camera: &str, timestamp: String)
         model: "IPcam-general".into(),
         device: "openvino:gpu".into(),
         routed_from: None,
+        peer: None,
         image_name: format!("{camera}.20261022_123456789.jpg"),
         camera: camera.to_string(),
         camera_key: format!("IPcam-general|cam:{camera}"),

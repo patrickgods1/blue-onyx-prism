@@ -54,9 +54,18 @@
 //! # Response headers
 //!
 //! [`security_headers`] adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`
-//! (no referrer to other sites) and `X-Frame-Options: DENY` to every answer, [`CSP`] to HTML pages (every script and style
-//! must come from `/static/`), `charset=utf-8` to HTML without one, and `Cache-Control:
-//! no-store` to JSON that sets no cache policy of its own.
+//! (no referrer to other sites), `X-Frame-Options: DENY` and `Cross-Origin-Resource-Policy:
+//! same-origin` (no other site embeds an answer) to every answer, [`CSP`] and
+//! `Cross-Origin-Opener-Policy: same-origin` to HTML pages (every script and style must come from
+//! `/static/`), `charset=utf-8` to HTML without one, and `Cache-Control: no-store` to JSON that
+//! sets no cache policy of its own (signed-in answers get it whatever their type,
+//! `auth::no_store_unless_set`). The exported benchmark report is a self-contained file (inline
+//! style and script, no URL of this server), so CORP takes nothing from it.
+//!
+//! # Open routes
+//!
+//! [`open_post`] refuses a browser's cross-site POST to the open routes (the detection API) on
+//! both ports: `Sec-Fetch-Site: cross-site` or an `Origin` other than `Host`.
 //!
 //! # Log lines
 //!
@@ -76,9 +85,11 @@ use std::time::Duration;
 use tracing::warn;
 
 /// Content-Security-Policy of the HTML pages: everything from this origin, inline scripts
-/// and styles refused, no framing, forms post here only.
+/// and styles refused, no framing, forms post here only, no `<base>` (an injected one would
+/// re-point every relative script and form) and no plugins.
 pub(crate) const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; \
-                              script-src 'self'; frame-ancestors 'none'; form-action 'self'";
+                              script-src 'self'; frame-ancestors 'none'; form-action 'self'; \
+                              base-uri 'none'; object-src 'none'";
 
 /// Why [`csrf`] refused a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,6 +529,69 @@ pub(super) async fn csrf(req: axum::extract::Request, next: Next) -> Response {
     forbidden(req.headers(), msg)
 }
 
+/// Why a browser's POST to an open route is refused ([`open_post`]): `Sec-Fetch-Site:
+/// cross-site`, or an `Origin` that is not this server's `Host` (`null` included). Narrower than
+/// [`cross_site`] on purpose: no `Referer`, no `same-site` and no missing `Host` refusal, so an
+/// odd but honest client (Blue Iris and other CodeProject.AI clients send none of these headers,
+/// curl and scripts neither) is never caught. `Ok` passes.
+pub(crate) fn open_cross_site(headers: &HeaderMap) -> Result<(), CrossSite> {
+    if fetch_site_cross(headers) {
+        return Err(CrossSite::FetchSite);
+    }
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(origin) = text("origin").map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let host = text("host").map(str::trim).unwrap_or_default();
+    match authority(origin) {
+        Some((scheme, auth))
+            if !host.is_empty()
+                && normalize_authority(&auth, scheme) == normalize_authority(host, scheme) =>
+        {
+            Ok(())
+        }
+        Some((_, auth)) => Err(CrossSite::Mismatch(shown(&auth), shown(host))),
+        None => Err(CrossSite::Mismatch(shown(origin), shown(host))),
+    }
+}
+
+/// Rate limit of the [`open_post`] refusal's warning (its own: a hostile page can send one per
+/// visitor's frame).
+static OPEN_POST_WARNS: Throttle = Throttle::new(NETWORK_WARN_EVERY);
+
+/// Route layer of the open routes (both ports): a browser's POST from another site
+/// ([`open_cross_site`]) gets 403, so a page on any site cannot make a visitor's browser feed
+/// images to the models (filling their queues, the dataset and the saved images). Blue Iris
+/// sends no `Origin` and no `Sec-Fetch-Site` and passes; GETs pass (they change nothing, and no
+/// CORS header lets another site read an answer).
+pub(super) async fn open_post(req: axum::extract::Request, next: Next) -> Response {
+    if !matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        return next.run(req).await;
+    }
+    let why = match open_cross_site(req.headers()) {
+        Ok(()) => return next.run(req).await,
+        Err(why) => why,
+    };
+    if let Some(dropped) = OPEN_POST_WARNS.allow(crate::logthrottle::process_ms()) {
+        let path = path_for_log(req.uri().path());
+        warn!(
+            %path,
+            %why,
+            dropped,
+            "a browser's cross-site POST to the detection API was refused (a page on another \
+             site made a visitor's browser send it); Blue Iris is not affected"
+        );
+    }
+    let msg = format!(
+        "Cross-site request refused: {why}. The detection API takes uploads from Blue Iris and \
+         other programs, and from this server's own pages, not from pages of other sites."
+    );
+    super::auth::no_store(forbidden(req.headers(), msg))
+}
+
 /// The warning of a [`csrf`] refusal at `now_ms` (on [`crate::logthrottle::process_ms`]),
 /// throttled by `warns`, with the path cut ([`path_for_log`]) and the reason as shown (its
 /// client text is cut by [`cross_site`]). `Some(dropped)` when it logged.
@@ -555,6 +629,11 @@ pub(super) async fn security_headers(mut resp: Response) -> Response {
     );
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    // No other site may embed any answer (a frame, an icon, a JSON answer as a script).
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
     let ct = h
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -562,6 +641,11 @@ pub(super) async fn security_headers(mut resp: Response) -> Response {
         .unwrap_or_default();
     if ct.starts_with("text/html") {
         h.insert("content-security-policy", HeaderValue::from_static(CSP));
+        // A page this one opens, or that opened it, gets no handle on it.
+        h.insert(
+            "cross-origin-opener-policy",
+            HeaderValue::from_static("same-origin"),
+        );
         if !ct.contains("charset=") {
             h.insert(
                 header::CONTENT_TYPE,

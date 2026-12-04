@@ -18,6 +18,28 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - **Breaking: the plain HTTP port (32168) serves Blue Iris only**: the detection API, `/v1/status`,
   `/v1/status/updateavailable`, a minimal `/v1/config` and static files. Browsers opening a page
   there are redirected to HTTPS; other requests get 403. Blue Iris needs no change.
+- **Breaking: the plain HTTP port refuses `Authorization` on every path**, the detection API
+  included (403, before anything is compared): a token sent there travels in clear text. A script
+  that sent one to the detection API on port 32168 must drop the header (the API needs none).
+- **Breaking: a browser's cross-site POST to the detection API is refused** (403) on both ports:
+  `Sec-Fetch-Site: cross-site`, or an `Origin` other than the server's own host and port
+  (`Origin: null` included). Blue Iris, `curl` and scripts send neither header and keep working;
+  a page on another site that posted images here stops working.
+- **Breaking: `max_image_pixels` defaults to 24000000** (was 50000000), and the decoder may
+  allocate at most 8 bytes per pixel of it. A config file of an older format that holds exactly
+  50000000 moves to the new default at the first start, once, with a warning; set it again
+  (an 8K camera sends 33177600 pixels) if a camera sends larger frames. The config file's `format`
+  becomes 2: release 0.2.0 has no `format` and ignores it (it keeps the value written), while a
+  build of this branch from before this change refuses the file. A downgrade round trip moves a
+  chosen value again: 50000000 set on purpose here, then saved by 0.2.0 (which drops `format`),
+  reads as the old default and moves to 24000000 at the next start of this version; set it again.
+- Detection under load: decoded frames kept for saving, the night model or the verifier share a
+  1 GiB budget (a frame past it is answered without that work, with a warning); multipart part
+  headers count toward the upload budget; when several addresses send detections at once each
+  gets a fair share of the slots (503, `requests_rejected_total{reason="fair_share"}`), while a
+  single Blue Iris keeps them all (one client: every loopback address together, an IPv6 address
+  by its /64). Signed-in answers are `no-store` by default, Sign out clears the
+  browser's cache of the site, and every answer carries `Cross-Origin-Resource-Policy`.
 - **Breaking: `/stats.json`, `/prometheus`, `/v1/devices` and `/` need a sign-in or the API token**
   (`Authorization: Bearer`, HTTPS only; `blue-onyx-prism admin-token` prints it). Point Prometheus
   at `https://<server>:32169/prometheus` with `authorization` and the server's certificate (README,

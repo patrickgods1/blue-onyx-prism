@@ -100,7 +100,7 @@ fn config_of_0_2_0_loads_with_every_setting_and_saves_in_the_current_format() {
     assert_eq!(c.format, CONFIG_FORMAT);
     assert_eq!(c.models.len(), 3);
     assert!(c.collect.enabled && c.collect.hidden_classes == ["squirrel"]);
-    // The one key whose value moves on purpose: the retired `log_timezone` is read into
+    // A key whose value moves on purpose: the retired `log_timezone` is read into
     // `timezone`, and 0.2.0's "utc" (the default every save wrote) means "local".
     let mut old = old;
     let retired = old.as_object_mut().unwrap().remove("log_timezone");
@@ -110,6 +110,14 @@ fn config_of_0_2_0_loads_with_every_setting_and_saves_in_the_current_format() {
         "the fixture names log_timezone"
     );
     assert_eq!(c.timezone, blue_onyx_prism::clock::Zone::Local);
+    // The other: 0.2.0's default `max_image_pixels` (50000000) becomes this version's (format 2).
+    let pixels = old.as_object_mut().unwrap().remove("max_image_pixels");
+    assert_eq!(
+        pixels,
+        Some(Value::from(50_000_000)),
+        "the fixture names the old default"
+    );
+    assert_eq!(c.max_image_pixels, 24_000_000);
     assert_kept(&old, &serde_json::to_value(&c).unwrap(), "config");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
@@ -126,6 +134,7 @@ fn config_of_0_2_0_loads_with_every_setting_and_saves_in_the_current_format() {
         "the retired key is not written"
     );
     assert_eq!(saved["timezone"], "local");
+    assert_eq!(saved["max_image_pixels"], 24_000_000);
     assert_eq!(Config::load(&path).unwrap(), c);
 
     // The same file with remote administration on (retired): it loads, the start can see the key
