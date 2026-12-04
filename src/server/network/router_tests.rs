@@ -138,6 +138,11 @@ async fn forwarding_headers_only_refuse() {
         ("forwarded", "for=unknown"),
         ("forwarded", "for=_hidden"),
         ("x-forwarded-for", "not-an-address"),
+        ("cf-connecting-ip", "8.8.8.8"),
+        ("true-client-ip", "8.8.8.8"),
+        ("x-client-ip", "[2001:db8::1]:80"),
+        ("x-cluster-client-ip", "unknown"),
+        ("fastly-client-ip", "not-an-address"),
     ] {
         for uri in ["/v1/vision/custom/list", "/config"] {
             let (s, _, msg) = answer(&state, with(uri, name, value)).await;
@@ -346,4 +351,215 @@ async fn test_requests_are_marked_tls_unless_marked() {
     r.extensions_mut().insert(super::super::Transport::Plain);
     let (_, _, b) = call(&state, r).await;
     assert_eq!(String::from_utf8(b).unwrap(), "Some(Plain)");
+}
+
+/// A default gateway of this machine is refused on every route and at accept, also inside an
+/// adapter's subnet and a listed network; only an exact single-address entry lets it in.
+#[tokio::test]
+async fn a_gateway_is_refused_until_listed_exactly() {
+    use crate::server::network::TEST_GATEWAYS;
+    let state = test_state();
+    let shared = Shared::from(state.clone());
+    for gw in TEST_GATEWAYS {
+        let peer = std::net::SocketAddr::new(gw, 1).to_string();
+        let (s, _, msg) = answer(&state, get("/v1/vision/custom/list", &peer)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{peer}");
+        assert!(msg.contains("gateway"), "{msg}");
+        let entry = crate::server::network::single_entry(gw);
+        assert!(
+            msg.contains(&format!("\"allowed_networks\": [\"{entry}\"]")),
+            "{msg}"
+        );
+        assert!(!guard::admit(peer.parse().unwrap(), &shared), "{peer}");
+        // Neither is it a forwarded client.
+        let mut r = get("/v1/vision/custom/list", LOCAL);
+        r.headers_mut()
+            .insert("x-forwarded-for", gw.to_string().parse().unwrap());
+        assert_eq!(answer(&state, r).await.0, StatusCode::FORBIDDEN, "{gw}");
+    }
+    let gw = "192.168.1.254:1";
+    for wide in ["192.168.0.0/16", "192.168.1.0/24"] {
+        state
+            .config
+            .update("test", |c| {
+                c.allowed_networks = vec![wide.into()];
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            answer(&state, get("/v1/vision/custom/list", gw)).await.0,
+            StatusCode::FORBIDDEN,
+            "{wide}"
+        );
+        assert!(!guard::admit(gw.parse().unwrap(), &shared));
+    }
+    state
+        .config
+        .update("test", |c| {
+            c.allowed_networks = vec!["192.168.1.254/32".into()];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        answer(&state, get("/v1/vision/custom/list", gw)).await.0,
+        StatusCode::OK
+    );
+    assert!(guard::admit(gw.parse().unwrap(), &shared));
+}
+
+/// Another private subnet behind a router is refused (the blanket RFC 1918 ranges are gone),
+/// naming the exact entry; listing it lets it in.
+#[tokio::test]
+async fn another_private_subnet_is_refused_until_listed() {
+    let lan = crate::server::network::Lan::from_interfaces(
+        &[crate::server::network::Interface {
+            addrs: vec!["192.168.1.10/24".parse().unwrap()],
+            gateways: vec!["192.168.1.1".parse().unwrap()],
+        }],
+        false,
+    );
+    let state = test_state_on(lan, |_| {});
+    let shared = Shared::from(state.clone());
+    assert_eq!(
+        answer(&state, get("/v1/vision/custom/list", "192.168.1.20:1"))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    for peer in [
+        "192.168.20.5:1",
+        "10.0.0.5:1",
+        "172.16.0.9:1",
+        "[fd00::5]:1",
+    ] {
+        let (s, _, msg) = answer(&state, get("/v1/vision/custom/list", peer)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{peer}");
+        assert!(!guard::admit(peer.parse().unwrap(), &shared), "{peer}");
+        if peer.starts_with("192.168.20.5") {
+            assert!(
+                msg.contains("\"allowed_networks\": [\"192.168.20.5/32\"]"),
+                "{msg}"
+            );
+        }
+    }
+    state
+        .config
+        .update("test", |c| {
+            c.allowed_networks = vec!["192.168.20.0/24".into()];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        answer(&state, get("/v1/vision/custom/list", "192.168.20.5:1"))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+/// In a container every client comes from the bridge network: a LAN client (and the bridge
+/// gateway Docker's proxy uses) is served, the detection API included by default (`lan`); the
+/// internet is still refused.
+#[tokio::test]
+async fn a_container_serves_its_lan_clients() {
+    let lan = crate::server::network::Lan::from_interfaces(
+        &[crate::server::network::Interface {
+            addrs: vec!["172.17.0.2/16".parse().unwrap()],
+            gateways: vec!["172.17.0.1".parse().unwrap()],
+        }],
+        true,
+    );
+    let state = test_state_on(lan, |c| c.detection_clients = None);
+    let shared = Shared::from(state.clone());
+    for peer in [
+        "192.168.1.50:1",
+        "172.17.0.1:1",
+        "10.1.2.3:1",
+        "[fd00::5]:1",
+    ] {
+        assert_eq!(
+            answer(&state, anonymous(get("/v1/vision/custom/list", peer)))
+                .await
+                .0,
+            StatusCode::OK,
+            "{peer}"
+        );
+        assert!(guard::admit(peer.parse().unwrap(), &shared), "{peer}");
+    }
+    assert_eq!(
+        answer(&state, get("/v1/vision/custom/list", PUBLIC))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// A refusal asks for a fresh read of the adapters, so a client refused because the table was
+/// stale gets in on a later try: at accept and in the router (an adapter that appeared after
+/// start) and at the detection API (a new address of this machine, such as a DHCP renewal).
+#[tokio::test]
+async fn a_refusal_reads_the_adapters_again() {
+    use crate::server::network::lan::NetworkState;
+    use crate::server::network::{Interface, Lan};
+    use std::sync::atomic::AtomicUsize;
+    fn table(extra: Option<&str>) -> Lan {
+        let mut list = vec![Interface {
+            addrs: vec!["192.168.1.10/24".parse().unwrap()],
+            gateways: Vec::new(),
+        }];
+        if let Some(a) = extra {
+            list.push(Interface {
+                addrs: vec![a.parse().unwrap()],
+                gateways: Vec::new(),
+            });
+        }
+        Lan::from_interfaces(&list, false)
+    }
+    // The first read without `extra`, every later one with it.
+    fn changing(extra: &'static str) -> Arc<NetworkState> {
+        let reads = AtomicUsize::new(0);
+        NetworkState::from_source(move || {
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                table(None)
+            } else {
+                table(Some(extra))
+            }
+        })
+    }
+    fn timed_out(start: std::time::Instant, what: &str) {
+        assert!(start.elapsed().as_secs() < 10, "timed out: {what}");
+    }
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(10));
+    // The router's network rule.
+    let state = test_state_networked(changing("10.50.0.2/24"), |_| {});
+    let list = || get("/v1/vision/custom/list", "10.50.0.7:1");
+    assert_eq!(answer(&state, list()).await.0, StatusCode::FORBIDDEN);
+    let start = std::time::Instant::now();
+    while answer(&state, list()).await.0 != StatusCode::OK {
+        timed_out(start, "the router's re-read");
+        pause().await;
+    }
+    // The accept loop.
+    let state = test_state_networked(changing("10.60.0.2/24"), |_| {});
+    let shared = Shared::from(state.clone());
+    let peer: std::net::SocketAddr = "10.60.0.7:1".parse().unwrap();
+    assert!(!guard::admit(peer, &shared));
+    let start = std::time::Instant::now();
+    while !guard::admit(peer, &shared) {
+        timed_out(start, "the accept loop's re-read");
+        pause().await;
+    }
+    // The detection API: this machine got another address on a known subnet.
+    let state = test_state_networked(changing("192.168.1.11/24"), |c| {
+        c.detection_clients = None;
+    });
+    let list = || anonymous(get("/v1/vision/custom/list", "192.168.1.11:1"));
+    let (s, _, b) = call(&state, list()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(json(&b)["command"], "list", "refused by detection_clients");
+    let start = std::time::Instant::now();
+    while call(&state, list()).await.0 != StatusCode::OK {
+        timed_out(start, "the detection API's re-read");
+        pause().await;
+    }
 }

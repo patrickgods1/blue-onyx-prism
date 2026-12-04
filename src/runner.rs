@@ -515,6 +515,7 @@ impl Process {
                 admin_failures: Arc::default(),
                 login: Arc::default(),
                 auth,
+                network: server::network_state(),
             },
             log,
             provisioner,

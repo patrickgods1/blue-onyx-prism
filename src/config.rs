@@ -14,6 +14,9 @@ use crate::model::enhance::{Preprocess, PreprocessModes};
 use crate::model::filters::OverlapRule;
 use crate::static_memory::StaticSuppression;
 
+mod detection_clients;
+pub use detection_clients::{DetectionClients, MAX_DETECTION_CLIENTS};
+
 pub const CONFIG_FILE: &str = "blue_onyx_prism_config.json";
 pub const SERVICE_CONFIG_FILE: &str = "blue_onyx_prism_config_service.json";
 /// Config file names used before the project was renamed from Blue Onyx OpenVINO.
@@ -579,12 +582,20 @@ pub struct Config {
     /// at once.
     pub allowed_hosts: Vec<String>,
     /// Networks (CIDR such as `100.64.0.0/10`, a bare address = `/32` or `/128`; at most
-    /// [`MAX_ALLOWED_NETWORKS`]) this server answers besides its local network (loopback, the
-    /// private IPv4 ranges, link-local, IPv6 unique-local): e.g. a VPN such as Tailscale. Every
-    /// other client is refused on every route, before anything is read (`server::network`).
-    /// Config file only, never web-editable ([`crate::config_form::FILE_ONLY_SETTINGS`]).
-    /// Stored in network form (`192.168.5.7/24` -> `192.168.5.0/24`). Applies at once.
+    /// [`MAX_ALLOWED_NETWORKS`]) this server answers besides its local network (loopback,
+    /// link-local and the subnets of this machine's interfaces, its default gateways refused):
+    /// e.g. a VPN such as Tailscale. Every other client is refused on every route, before
+    /// anything is read (`server::network`). Only an exact single-address entry lets a default
+    /// gateway in. Config file only, never web-editable
+    /// ([`crate::config_form::FILE_ONLY_SETTINGS`]). Stored in network form
+    /// (`192.168.5.7/24` -> `192.168.5.0/24`). Applies at once.
     pub allowed_networks: Vec<String>,
+    /// Who may call the detection API (`/v1/vision/*`) besides the network rule:
+    /// `"this machine"`, `"lan"` or a list of addresses ([`DetectionClients`]). Absent = `lan`
+    /// in a container (`BOP_IN_CONTAINER`), else `this machine`. Config file only, never
+    /// web-editable ([`crate::config_form::FILE_ONLY_SETTINGS`]). Applies at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection_clients: Option<DetectionClients>,
     /// How long a request may wait in the queue + processing before it is dropped (the only
     /// request timeout; the HTTP handler waits this plus a 500 ms grace for the worker).
     pub request_timeout_secs: u64,
@@ -1085,6 +1096,7 @@ impl Default for Config {
             allow_remote_admin: false,
             allowed_hosts: Vec::new(),
             allowed_networks: Vec::new(),
+            detection_clients: None,
             request_timeout_secs: 15,
             worker_queue_size: 0,
             device: "auto".to_string(),
@@ -1314,6 +1326,10 @@ impl Config {
         }
         self.allowed_hosts = hosts;
         self.allowed_networks = normalized_networks(&self.allowed_networks);
+        self.detection_clients = self
+            .detection_clients
+            .as_ref()
+            .map(DetectionClients::normalized);
         self.confidence_threshold = round_threshold(self.confidence_threshold);
         for m in &mut self.models {
             m.confidence_threshold = m.confidence_threshold.map(round_threshold);
@@ -1917,6 +1933,9 @@ impl Config {
         validate_https(self)?;
         validate_allowed_hosts(&self.allowed_hosts)?;
         validate_allowed_networks(&self.allowed_networks)?;
+        if let Some(c) = &self.detection_clients {
+            c.validate()?;
+        }
         check_range(
             "request_timeout_secs",
             self.request_timeout_secs,

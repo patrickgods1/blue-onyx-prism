@@ -39,6 +39,7 @@ pub(super) struct ConfigView {
     tls_key_path: String,
     allowed_hosts: String,
     allowed_networks: String,
+    detection_clients: String,
     request_timeout_secs: String,
     worker_queue_size: String,
     device: String,
@@ -98,6 +99,7 @@ impl ConfigView {
                 .unwrap_or_default(),
             allowed_hosts: c.allowed_hosts.join(", "),
             allowed_networks: c.allowed_networks.join(", "),
+            detection_clients: crate::config_form::detection_clients_shown(c),
             request_timeout_secs: c.request_timeout_secs.to_string(),
             worker_queue_size: c.worker_queue_size.to_string(),
             device: c.device.clone(),
@@ -2449,6 +2451,43 @@ mod tests {
         );
         assert_eq!(state.config_read().port, 4000);
         assert_eq!(state.config_read().allowed_networks, vec!["100.64.0.0/10"]);
+    }
+
+    /// `detection_clients` is shown read-only and kept by a save from the page; a form that
+    /// tries to set it is not saved.
+    #[tokio::test]
+    async fn config_page_keeps_detection_clients() {
+        let state = test_state_with(|c| {
+            c.detection_clients = Some(crate::config::DetectionClients::List(vec![
+                "this machine".into(),
+                "192.168.1.20/32".into(),
+            ]));
+        });
+        let (_, html) = get_text(&state, "/config").await;
+        assert!(
+            html.contains(
+                "data-view=\"detection_clients\" readonly value=\"[&#34;this machine&#34;,&#34;192.168.1.20/32&#34;]\""
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("name=\"detection_clients\""));
+        let (s, _, b) = call(&state, post_form("/config", "port=4000", true)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!String::from_utf8(b).unwrap().contains("Not saved"));
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state.config_path).unwrap()).unwrap();
+        assert_eq!(
+            file["detection_clients"],
+            serde_json::json!(["this machine", "192.168.1.20/32"])
+        );
+        let body = format!("port=4001&detection_clients={}", urlencode("lan"));
+        let (_, _, b) = call(&state, post_form("/config", &body, true)).await;
+        let page = String::from_utf8(b).unwrap();
+        assert!(
+            page.contains("class=\"error\">Not saved: detection_clients"),
+            "{page}"
+        );
+        assert_eq!(state.config_read().port, 4000);
     }
 
     #[tokio::test]

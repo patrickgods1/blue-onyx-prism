@@ -217,8 +217,18 @@ pub(crate) fn cross_site(headers: &HeaderMap, tls: bool) -> Result<(), CrossSite
 /// this machine, whatever the TCP peer is. Read in that direction only: the header takes the
 /// trust of a loopback peer away, and an address in it can only get the request refused
 /// ([`super::network::forwarding_problem`]), never let in, since any client can send it. The one
-/// list of these names.
-pub(super) const PROXY_HEADERS: [&str; 3] = ["x-forwarded-for", "forwarded", "x-real-ip"];
+/// list of these names (lower case): the common three plus the single-address headers of CDNs
+/// and load balancers (Cloudflare, Akamai, Fastly and others).
+pub(super) const PROXY_HEADERS: [&str; 8] = [
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "fastly-client-ip",
+];
 
 /// The first [`PROXY_HEADERS`] entry the request carries.
 pub(super) fn proxy_header(headers: &HeaderMap) -> Option<&'static str> {
@@ -339,20 +349,34 @@ static ACCEPT_WARNS: Throttle = Throttle::new(NETWORK_WARN_EVERY);
 static CSRF_WARNS: Throttle = Throttle::new(NETWORK_WARN_EVERY);
 
 /// Whether the accept loop serves a connection from `peer`: [`network::allowed`] with the
-/// current config's `allowed_networks`. A refused one is logged (throttled) and the caller drops
-/// it, before anything is read or written.
+/// current config's `allowed_networks` and the current interface snapshot (one atomic load). A
+/// refused one asks for a fresh snapshot ([`network::lan::NetworkState::kick`], never waits for
+/// it), is logged (throttled) and the caller drops it, before anything is read or written.
 pub(super) fn admit(peer: std::net::SocketAddr, shared: &super::Shared) -> bool {
-    let extra = shared.current().config_read().extra_networks();
-    if network::allowed(peer.ip(), &extra) {
+    let state = shared.current();
+    let extra = state.config_read().extra_networks();
+    let lan = state.network.snapshot();
+    let verdict = network::verdict(peer.ip(), &extra, &lan);
+    if verdict == network::Verdict::Allowed {
         return true;
     }
+    state.network.kick();
     if let Some(dropped) = ACCEPT_WARNS.allow_now() {
+        let ip = peer.ip().to_canonical();
+        let entry = network::single_entry(ip);
+        let why = if verdict == network::Verdict::Gateway {
+            "it is a default gateway (router) of this server, where port-forwarded internet \
+             clients arrive from"
+        } else {
+            "it is outside the local network (this server answers loopback, link-local and the \
+             subnets of its own network adapters)"
+        };
         warn!(
-            peer = %peer.ip().to_canonical(),
+            peer = %ip,
             dropped,
-            "closed a connection from outside the local network (this server answers loopback, \
-             private and link-local addresses only); if this client should be served, add its \
-             network to allowed_networks in the config file"
+            "closed a connection from {ip}: {why}; if this client should be served, add \
+             \"{entry}\" to allowed_networks in the config file (\"allowed_networks\": \
+             [\"{entry}\"] when it is empty)"
         );
     }
     false
@@ -370,10 +394,17 @@ pub(super) async fn network_rule(
     next: Next,
 ) -> Response {
     let extra = state.config_read().extra_networks();
+    let lan = state.network.snapshot();
     let peer = super::peer_of(&req).map(|a| a.ip());
-    let Some(why) = network::refusal(peer, req.headers(), &extra) else {
+    let Some(why) = network::refusal(peer, req.headers(), &extra, &lan) else {
         return next.run(req).await;
     };
+    if matches!(
+        why,
+        network::Refusal::Peer(_) | network::Refusal::Gateway(_)
+    ) {
+        state.network.kick();
+    }
     if let Some(dropped) = NETWORK_WARNS.allow_now() {
         let who = peer.map_or_else(|| "unknown".to_string(), |ip| ip.to_canonical().to_string());
         let (header, problem) = match why {
@@ -382,14 +413,26 @@ pub(super) async fn network_rule(
             } => (header, Some(problem)),
             _ => ("", None),
         };
+        let fix = match why {
+            network::Refusal::Peer(ip) | network::Refusal::Gateway(ip) => {
+                let entry = network::single_entry(ip);
+                format!(
+                    "add \"{entry}\" to allowed_networks in the config file \
+                     (\"allowed_networks\": [\"{entry}\"] when it is empty)"
+                )
+            }
+            _ => "add its network to allowed_networks in the config file".to_string(),
+        };
+        let gateway = matches!(why, network::Refusal::Gateway(_));
         warn!(
             peer = %who,
             path = %path_for_log(req.uri().path()),
             header,
             ?problem,
+            gateway,
             dropped,
-            "refused a request from outside the local network; if this client should be \
-             served, add its network to allowed_networks in the config file"
+            "refused a request from outside the local network (a default gateway of this \
+             server counts as outside); if this client should be served, {fix}"
         );
     }
     json_error(StatusCode::FORBIDDEN, network::refusal_message(why))

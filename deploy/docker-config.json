@@ -1,6 +1,7 @@
 {
   "port": 32168,
   "https_port": 32169,
+  "detection_clients": "lan",
   "device": "auto",
   "auto_download": false,
   "allow_large_downloads": false,

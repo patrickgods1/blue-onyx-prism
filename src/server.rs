@@ -140,6 +140,9 @@ pub struct AppState {
     /// Accounts, sessions and device cookies (one for the process, like `admin_failures`, so a
     /// restart signs nobody out).
     pub(crate) auth: Arc<crate::accounts::Auth>,
+    /// This machine's networks for the network rule and the detection API's refused peers (one
+    /// for the process: [`network::lan`]).
+    pub(crate) network: Arc<network::lan::NetworkState>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -152,6 +155,12 @@ impl std::fmt::Debug for AppState {
             .field("sessions", &self.auth.sessions.len())
             .finish_non_exhaustive()
     }
+}
+
+/// The process's view of this machine's networks ([`network::lan::NetworkState::system`]: the
+/// first call reads the adapters and starts their refresher), for `runner`'s [`ProcessParts`].
+pub(crate) fn network_state() -> Arc<network::lan::NetworkState> {
+    network::lan::NetworkState::system()
 }
 
 /// The parts of [`AppState`] one run shares across its generations (each a handle the next
@@ -167,6 +176,7 @@ pub(crate) struct ProcessParts {
     pub(crate) admin_failures: Arc<std::sync::Mutex<FailureLimit>>,
     pub(crate) login: Arc<Logins>,
     pub(crate) auth: Arc<crate::accounts::Auth>,
+    pub(crate) network: Arc<network::lan::NetworkState>,
 }
 
 impl AppState {
@@ -200,6 +210,7 @@ impl AppState {
             admin_failures: parts.admin_failures.clone(),
             login: parts.login.clone(),
             auth: parts.auth.clone(),
+            network: parts.network.clone(),
         }
     }
 
@@ -234,6 +245,8 @@ impl AppState {
             admin_failures: Arc::default(),
             login: Arc::default(),
             auth: Arc::new(auth),
+            // A fixed table, never this machine's: tests decide who is local.
+            network: network::lan::NetworkState::fixed(network::Lan::for_tests()),
         };
         Self::assemble(
             &parts,
@@ -338,6 +351,7 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/v1/diagnostics", get(diagnostics::download)),
         ("/stats", get(stats_page)),
         ("/test", get(test_page).post(test_submit)),
+        ("/v1/test/detect", post(network::clients::test_detect)),
         ("/config", get(config_page).post(config_submit)),
         ("/config/models", post(config_models)),
         ("/config/models/remove", post(config_models_remove)),
@@ -574,6 +588,15 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
     let shared: Shared = state.into();
     let mut open = Router::new();
     for (path, method) in open_routes() {
+        // The detection API answers `detection_clients` only ([`network::clients`]).
+        let method = if path.starts_with("/v1/vision/") {
+            method.route_layer(axum::middleware::from_fn_with_state(
+                shared.clone(),
+                network::clients::gate,
+            ))
+        } else {
+            method
+        };
         open = open.route(path, method);
     }
     let mut admin = Router::new();
@@ -1544,6 +1567,7 @@ mod tests {
             "/v1/diagnostics",
             "/stats",
             "/test",
+            "/v1/test/detect",
             "/config",
             "/config/models",
             "/config/models/remove",

@@ -181,6 +181,7 @@ fn global_label(k: &str) -> String {
         "tls_key_path" => "TLS key file".into(),
         "allowed_hosts" => "Allowed host names".into(),
         "allowed_networks" => "Allowed networks".into(),
+        "detection_clients" => "Detection clients".into(),
         "request_timeout_secs" => "Request timeout".into(),
         "worker_queue_size" => "Worker queue size".into(),
         "device" => "Device".into(),
@@ -419,8 +420,9 @@ impl Pending {
 }
 
 /// Globals a restart does not need: the log level, the time zone ([`crate::clock::change`]),
-/// `allowed_hosts` and
-/// `allowed_networks` apply immediately (read per request, the last also per connection),
+/// `allowed_hosts`,
+/// `allowed_networks` and `detection_clients` apply immediately (read per request,
+/// `allowed_networks` also per connection),
 /// the per-request settings go into every worker's live settings
 /// ([`crate::worker::LiveSettings`], through `ModelRegistry::apply_live`), `default_model`
 /// switches the registry's default at once, and the benchmark section is read when a
@@ -435,6 +437,7 @@ pub fn live_global(k: &str) -> bool {
             | "previous_default"
             | "allowed_hosts"
             | "allowed_networks"
+            | "detection_clients"
             | "request_timeout_secs"
             | "confidence_threshold"
             | "nms_iou"

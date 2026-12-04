@@ -260,6 +260,9 @@ struct WelcomeTemplate {
     dataset_stopped: Option<String>,
     /// `collect.enabled`: off, Home suggests it in one line.
     collecting: bool,
+    /// Detection requests refused by `detection_clients` that it still refuses, with the line
+    /// that lets them in ([`super::network::clients::home_banner`]). Signed-in Home only.
+    detection_refused: Vec<String>,
 }
 
 pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
@@ -340,6 +343,7 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             ),
             dataset_stopped: dataset.disabled,
             collecting,
+            detection_refused: super::network::clients::home_banner(&state),
         })
     })
     .await

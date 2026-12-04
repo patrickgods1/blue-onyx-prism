@@ -182,7 +182,8 @@
     var model = document.getElementById("model").value;
     var fd = new FormData(form);
     fd.set("image", file, file.name || "pasted.png");
-    var target = model ? "/v1/vision/custom/" + encodeURIComponent(model) : "/v1/vision/detection";
+    // The signed-in route: the open /v1/vision/* routes answer `detection_clients` only.
+    var target = "/v1/test/detect" + (model ? "?model=" + encodeURIComponent(model) : "");
     var busy = document.getElementById("busy"), btn = document.getElementById("detect");
     busy.hidden = false; btn.disabled = true;
     var old = document.getElementById("server-result");
