@@ -1,0 +1,215 @@
+<#
+.SYNOPSIS
+    Smoke-test helper (CI only): an account without administrator rights that keeps trying to turn
+    a folder into a junction, the attack on a data folder that exists for a moment with
+    ProgramData's inherited permissions (any user may make an empty folder a junction when an
+    entry gives it write-data or write-attributes on it; no privilege is needed).
+.DESCRIPTION
+    Dot-sourced (no -Path): defines Start-JunctionRacer, which starts this script again in a
+    process whose token is the caller's with Administrators made deny-only, every privilege but
+    SeChangeNotify removed and Medium integrity: what is left are the groups every local user has
+    (Everyone, Users, Authenticated Users, ...) and the caller's own account, which no entry under
+    ProgramData names (making that deny-only too leaves the child unable to open its window
+    station: it dies with STATUS_DLL_INIT_FAILED). An elevated caller needs no extra privilege for
+    that (CreateProcessAsUser takes a restricted copy of its own token).
+
+    Run with -Path: waits for -Path to exist (it never makes it: a new junction in its place would
+    be refused by the check for that, which the other smoke-test cases cover), then tries
+    FSCTL_SET_REPARSE_POINT (a mount point to -Target) on it as fast as it can, through a handle
+    opened for write-attributes or for write-data, until it succeeds, -StopFile appears or
+    -Seconds pass. Writes the outcome to -Log: "converted" or not, how many tries met the folder
+    empty, and the Win32 error of each kind (5 access denied, 145 not empty, ...). -Ready is made
+    when the loop starts.
+#>
+param(
+    [string]$Path = '',
+    [string]$Target = '',
+    [string]$Log = '',
+    [string]$StopFile = '',
+    [string]$Ready = '',
+    [int]$Seconds = 300
+)
+
+$RacerSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class BopRacer {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inBuf, int inSize, IntPtr outBuf, int outSize, out int returned, IntPtr overlapped);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+
+    const uint FILE_WRITE_DATA = 0x2, FILE_WRITE_ATTRIBUTES = 0x100;
+    const uint SHARE_ALL = 0x7, OPEN_EXISTING = 3;
+    const uint BACKUP_SEMANTICS = 0x02000000, OPEN_REPARSE_POINT = 0x00200000;
+    const uint FSCTL_SET_REPARSE_POINT = 0x000900A4;
+    static readonly IntPtr Invalid = new IntPtr(-1);
+
+    // A mount point (junction) reparse buffer to target.
+    static byte[] MountPoint(string target) {
+        byte[] sub = Encoding.Unicode.GetBytes(@"\??\" + target);
+        byte[] print = Encoding.Unicode.GetBytes(target);
+        int pathLen = sub.Length + 2 + print.Length + 2;
+        var b = new byte[8 + 8 + pathLen];
+        BitConverter.GetBytes(0xA0000003u).CopyTo(b, 0);
+        BitConverter.GetBytes((ushort)(8 + pathLen)).CopyTo(b, 4);
+        BitConverter.GetBytes((ushort)0).CopyTo(b, 8);
+        BitConverter.GetBytes((ushort)sub.Length).CopyTo(b, 10);
+        BitConverter.GetBytes((ushort)(sub.Length + 2)).CopyTo(b, 12);
+        BitConverter.GetBytes((ushort)print.Length).CopyTo(b, 14);
+        sub.CopyTo(b, 16);
+        print.CopyTo(b, 16 + sub.Length + 2);
+        return b;
+    }
+
+    // 0 when path became a junction to target, else the Win32 error of the open or the FSCTL.
+    public static int TryConvert(string path, byte[] buffer) {
+        int err = 0;
+        foreach (uint access in new[] { FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA }) {
+            IntPtr h = CreateFileW(path, access, SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (h == Invalid) { err = Marshal.GetLastWin32Error(); continue; }
+            int got;
+            bool ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buffer, buffer.Length, IntPtr.Zero, 0, out got, IntPtr.Zero);
+            err = ok ? 0 : Marshal.GetLastWin32Error();
+            CloseHandle(h);
+            if (ok) return 0;
+        }
+        return err;
+    }
+
+    public static string Race(string path, string target, string stopFile, int seconds) {
+        byte[] buffer = MountPoint(target);
+        var codes = new SortedDictionary<int, long>();
+        long tries = 0, whileEmpty = 0;
+        bool converted = false, seen = false, linked = false;
+        DateTime end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end && !File.Exists(stopFile)) {
+            FileAttributes a;
+            try { a = File.GetAttributes(path); } catch { System.Threading.Thread.Sleep(0); continue; }
+            seen = true;
+            if ((a & FileAttributes.ReparsePoint) != 0) { linked = true; break; }
+            bool empty;
+            try { empty = Directory.GetFileSystemEntries(path).Length == 0; } catch { empty = false; }
+            int r = TryConvert(path, buffer);
+            tries++;
+            if (empty) whileEmpty++;
+            if (r == 0) { converted = true; break; }
+            long n; codes.TryGetValue(r, out n); codes[r] = n + 1;
+        }
+        var sb = new StringBuilder();
+        sb.Append(converted ? "converted" : (linked ? "already-a-link" : "not-converted"));
+        sb.Append(" seen=" + seen + " tries=" + tries + " tries-while-empty=" + whileEmpty + " errors=");
+        foreach (var kv in codes) sb.Append(kv.Key + ":" + kv.Value + ",");
+        return sb.ToString().TrimEnd(',');
+    }
+}
+'@
+
+$LauncherSource = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class BopRestricted {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SidAndAttributes { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct StartupInfo {
+        public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+        public int dwX; public int dwY; public int dwXSize; public int dwYSize; public int dwXCountChars;
+        public int dwYCountChars; public int dwFillAttribute; public int dwFlags; public short wShowWindow;
+        public short cbReserved2; public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInformation { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSidToSidW(string sid, out IntPtr psid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CreateRestrictedToken(IntPtr existing, uint flags, uint disableCount, SidAndAttributes[] disable,
+        uint deletePrivCount, IntPtr deletePriv, uint restrictCount, IntPtr restrict, out IntPtr newToken);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string app, string cmd, IntPtr pa, IntPtr ta, bool inherit,
+        uint flags, IntPtr env, string cwd, ref StartupInfo si, out ProcessInformation pi);
+
+    // Start cmd with this process's token, minus Administrators (and userSid unless empty) and its privileges, at
+    // Medium integrity. Returns the process id.
+    public static int Start(string app, string cmd, string userSid) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0xF01FF, out token)) throw new System.ComponentModel.Win32Exception();
+        string[] off = userSid.Length > 0 ? new[] { "S-1-5-32-544", "S-1-5-114", userSid } : new[] { "S-1-5-32-544", "S-1-5-114" };
+        var disable = new SidAndAttributes[off.Length];
+        for (int i = 0; i < off.Length; i++) {
+            IntPtr p; if (!ConvertStringSidToSidW(off[i], out p)) throw new System.ComponentModel.Win32Exception();
+            disable[i].Sid = p;
+        }
+        IntPtr restricted;
+        if (!CreateRestrictedToken(token, 0x1 /* DISABLE_MAX_PRIVILEGE */, (uint)disable.Length, disable, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
+            throw new System.ComponentModel.Win32Exception();
+        IntPtr medium; ConvertStringSidToSidW("S-1-16-8192", out medium);
+        // TOKEN_MANDATORY_LABEL { SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; } } (16 bytes on
+        // x64) followed by room for the SID it points to (a Medium label SID is 12 bytes).
+        IntPtr label = Marshal.AllocHGlobal(64);
+        for (int i = 0; i < 64; i += 8) Marshal.WriteInt64(label, i, 0);
+        Marshal.WriteIntPtr(label, 0, medium);
+        Marshal.WriteInt32(label, IntPtr.Size, 0x20); // SE_GROUP_INTEGRITY
+        if (!SetTokenInformation(restricted, 25 /* TokenIntegrityLevel */, label, IntPtr.Size * 2 + 12))
+            throw new System.ComponentModel.Win32Exception();
+        var si = new StartupInfo(); si.cb = Marshal.SizeOf(si);
+        ProcessInformation pi;
+        // CREATE_NO_WINDOW
+        if (!CreateProcessAsUserW(restricted, app, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref si, out pi))
+            throw new System.ComponentModel.Win32Exception();
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(restricted); CloseHandle(token);
+        return pi.dwProcessId;
+    }
+}
+'@
+
+# Start the racer as described above; returns its process id. $Work: a folder this function makes
+# writable for Users (the racer's script copy, its TEMP for Add-Type, its log and marker files).
+function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int]$Seconds = 300) {
+    if (-not ('BopRestricted' -as [type])) { Add-Type -TypeDefinition $LauncherSource }
+    New-Item -ItemType Directory -Force -Path $Work | Out-Null
+    & icacls.exe $Work /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+    $copy = Join-Path $Work 'junction-racer.ps1'
+    Copy-Item -LiteralPath $PSCommandPath -Destination $copy -Force
+    $ps = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+    $log = Join-Path $Work 'racer.log'; $stop = Join-Path $Work 'stop'; $ready = Join-Path $Work 'ready'
+    Remove-Item -LiteralPath $log, $stop, $ready -Force -ErrorAction SilentlyContinue
+    $cmd = "`"$ps`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$copy`" -Path `"$Path`" -Target `"$Target`" -Log `"$log`" -StopFile `"$stop`" -Ready `"$ready`" -Seconds $Seconds"
+    $saved = $env:TEMP, $env:TMP
+    $env:TEMP = $Work; $env:TMP = $Work
+    try {
+        $id = [BopRestricted]::Start($ps, $cmd, '')
+    } finally {
+        $env:TEMP, $env:TMP = $saved
+    }
+    return [pscustomobject]@{ Id = $id; Log = $log; Stop = $stop; Ready = $ready }
+}
+
+if ($Path) {
+    $ErrorActionPreference = 'Stop'
+    try {
+        Add-Type -TypeDefinition $RacerSource
+        $who = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $admin = (New-Object System.Security.Principal.WindowsPrincipal($who)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+        Set-Content -LiteralPath $Ready -Value "admin=$admin"
+        $result = [BopRacer]::Race($Path, $Target, $StopFile, $Seconds)
+        Set-Content -LiteralPath $Log -Value "$result admin=$admin"
+    } catch {
+        Set-Content -LiteralPath $Log -Value "racer-failed $($_.Exception.Message)"
+        if ($Ready) { Set-Content -LiteralPath $Ready -Value 'failed' }
+    }
+}

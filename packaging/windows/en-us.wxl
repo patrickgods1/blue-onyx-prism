@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings of this MSI that replace WixUI's (build-msi.ps1 passes this file with -loc).
+  FatalErrorDescription1/2: the page after a failed install. A refused data folder
+  (scripts\data_folder.ps1) is the likely cause, and its reason is in the install log, which
+  MsiLogging (main.wxs) always writes; the page names the log's path. Short: the text box is
+  fixed (WixUI's FatalError dialog).
+-->
+<WixLocalization Culture="en-US" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="FatalErrorDescription1" Value="[ProductName] Setup ended because of an error; nothing was changed. If C:\ProgramData\BlueOnyxPrism comes from version 0.2.0 or earlier, see &quot;Upgrading from 0.2.0 or earlier&quot; in the README. The reason is in [MsiLogFileLocation]." />
+  <String Id="FatalErrorDescription2" Value="Click Finish to exit." />
+</WixLocalization>
