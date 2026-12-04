@@ -497,8 +497,7 @@ impl WorkerCtx {
             let job = PrepJob {
                 input,
                 spec: eng.spec,
-                keep_image,
-                frames: self.frames(),
+                keep: keep_image.then_some(self.frames()),
                 preprocess: meta.live.preprocess,
                 reply: tx,
             };
@@ -811,7 +810,7 @@ impl WorkerCtx {
         let provider = loaded_provider(&self.device).unwrap_or_default();
         match r {
             Ok(Ok(prepared)) => {
-                if prepared.not_kept {
+                if prepared.not_kept && frame_needed(meta, prepared.stats.scene()) {
                     super::frames::note_not_kept(&self.cfg.name, &meta.request_id, self.frames());
                 }
                 Stage::Ready(prepared)
@@ -2075,6 +2074,15 @@ enum Input {
         stats: crate::image_stats::ImageStats,
         decode: Duration,
     },
+}
+
+/// Whether the decoded frame of `meta`, of `scene`, was needed after preprocessing: to save the
+/// image, for the verifier, or for the night model (a night / IR frame only; a day frame is kept
+/// for routing only until its scene is known).
+fn frame_needed(meta: &Meta, scene: Scene) -> bool {
+    (meta.live.save_image_path.is_some() && !meta.verify_crop)
+        || may_verify(meta)
+        || (scene != Scene::Day && may_route(meta))
 }
 
 /// True while `meta` may still go to the model's night model (it has one, the request came

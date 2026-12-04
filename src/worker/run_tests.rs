@@ -2073,3 +2073,35 @@ fn kept_frames_are_charged_and_a_full_budget_answers_without_them() {
         night.stop();
     }
 }
+
+/// S2b review: a day frame kept only in case it was a night one is no refusal when the budget is
+/// full (nothing needed it): not counted, not warned. A night / IR frame the night model needed is.
+#[test]
+fn a_day_frame_kept_for_routing_only_is_no_refusal() {
+    use crate::server::body_budget::leaked;
+    let budget = leaked(0);
+    let peers = Peers::new();
+    let night = Harness::start_named("night", 1, live_with_night(None), peers.clone());
+    let faults = TestFaults {
+        frames: Some(budget),
+        ..TestFaults::default()
+    };
+    let day = Harness::start_faulty(
+        "day",
+        1,
+        live_with_night(Some("Night")),
+        peers.clone(),
+        faults,
+    );
+    peers.publish([&day.handle, &night.handle]);
+    day.script.push([det(1, 0), det(2, 0)]);
+    let colour = day.send("day.jpg").wait();
+    assert_eq!(label(&colour), "c1");
+    assert_eq!(budget.rejected(), 0, "no work needed the day frame");
+    let ir = day.send_at(gray_jpeg(), "ir.jpg", Instant::now()).wait();
+    assert_eq!(label(&ir), "c2", "answered here, without the night model");
+    assert_eq!(night.script.submits(), 0);
+    assert_eq!(budget.rejected(), 1, "the night model needed this one");
+    day.stop();
+    night.stop();
+}

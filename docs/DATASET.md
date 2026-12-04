@@ -257,8 +257,10 @@ the threshold (a unit test checks this). At most the 20 highest are kept.
   the dedup). Absent on imported frames and frames saved before it was recorded; older readers ignore it.
 - `routed_from` is absent when the frame was not forwarded by another model.
 - `peer` is the address the upload came from (an IPv4 client on a dual-stack socket as plain IPv4).
-  Absent on imported frames and frames saved before it was recorded. Only written: nothing reads it
-  (older readers ignore it too), and it is never part of the folder or `camera_key`.
+  Absent on imported frames and frames saved before it was recorded. The field is only written: nothing
+  reads it back (older readers ignore it too), and it is never part of the folder or `camera_key`. The
+  collector keys its in-memory per-camera rate limits and dedup by the request's client (loopback is one
+  client, IPv6 counts by its /64), never by a saved sidecar.
 - `near_margin` and `below_threshold` appear only with `near_threshold` on.
 - `verify` appears only when the request went through the verifier. Its `failure` is set when
   candidates stayed unverified (`timeout`, `busy`, `not ready`, ...).

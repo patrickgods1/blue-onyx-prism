@@ -400,7 +400,7 @@ it; every key can also be set in the file.
 | `save_ref_image` | `false` | Also save the unannotated image (`<name>.jpg`: the uploaded JPEG as it came, other formats as a JPEG). Boolean. Applies: at once. UI: yes |
 | `save_image_max_age_days` | `30` | Delete saved images older than this many days, 0 = keep; checked every 10 minutes. Only what the service wrote directly in `save_image_path` is deleted: each `<name>_od.jpg`, with its `<name>.jpg` when that sits beside it (`save_ref_image`); any other file there stays (changed: earlier versions deleted every `.jpg`/`.jpeg`/`.png` in the folder). Integer 0-3650. Applies: at once. UI: yes |
 | `save_image_max_mb` | `2048` | Keep the service's saved images (as above) under this many MB, deleting the oldest first, 0 = unlimited. Between the 10-minute checks the image writer counts what it adds and prunes at once when the folder passes the cap by a tenth (at least 8 MB). A save is skipped, with a warning, while the drive of `save_image_path` has less than 1 GB free. Integer 0-1000000. Applies: at once. UI: yes |
-| `max_image_pixels` | `24000000` | Largest image (width x height) accepted for decoding; checked from the header before allocating, and the decoder may allocate at most 8 bytes per pixel of it (a 16-bit RGBA PNG). 24 MP covers a 6000 x 4000 frame; an 8K camera (7680 x 4320) sends 33177600 pixels, so set it higher for one. A config file of an older format holding exactly `50000000` (the old default) moves to the new default once, with a warning in the log; any other value stays. Integer 1000-1000000000. Applies: at once. UI: no |
+| `max_image_pixels` | `24000000` | Largest image (width x height) accepted for decoding; checked from the header before allocating, and the decoder may allocate at most 8 bytes per pixel of it (a 16-bit RGBA PNG). 24 MP covers a 6000 x 4000 frame; an 8K camera (7680 x 4320) sends 33177600 pixels, so set it higher for one. A config file of an older format holding exactly `50000000` (the old default) moves to the new default once, with a warning in the log; any other value stays. A file saved by 0.2.0 has no `format`, so a `50000000` set on purpose that went through 0.2.0 (a downgrade and back) moves again: set it again then. Integer 1000-1000000000. Applies: at once. UI: no |
 | `intra_threads` | `0` | CPU inference threads: 0 = all physical cores but one on machines with at least 4 cores (the OS, the HTTP threads and the desktop keep a core), every core on smaller ones; set it to use every core. Server and benchmark alike. Integer 0-256. Applies: restart. UI: yes |
 | `preprocess_threads` | `0` | Decode + preprocess threads shared by every model; 0 = from the hardware profile (half the cores, 1-8; at most 2 when every model runs on the CPU). Integer 0-256; values above 32 run at 32 (warned once). Applies: restart. UI: no |
 | `inflight` | `0` | Concurrent inferences per model; 0 = from the hardware profile and the model's device. A model's own `inflight` wins. Integer 0-64; values above 8 run at 8 (warned once). Applies: restart. UI: no |
@@ -1231,9 +1231,15 @@ The start-up log names the address and the certificate's fingerprint:
   buffers counts, part headers included; past it the answer is 503 `upload_budget`). Decoded frames
   kept after preprocessing (for `save_image_path`, `night_model` or `verify`) hold at most 1 GiB in
   all too; a frame past it is still answered, only without its saved image, night model or
-  verifier check (a warning in the log says so). When two or more addresses send detections at
-  once, each gets a fair share of the in-flight and upload-read slots (503 `fair_share` past it);
-  one address alone, a Blue Iris sending every camera, can use them all.
+  verifier check (a warning in the log says so). Under heavy 4K load this shared 1 GiB can run
+  out, so night routing, verify and image saving may skip some frames (each is still answered;
+  the log warns, throttled). When two or more clients send detections at once, each gets a fair
+  share of the in-flight and upload-read slots (503 `fair_share` past it): the last free slot is
+  kept for a client that was refused in the last 10 s, and a client busy only with what it
+  already holds reserves nothing. One client alone, a Blue Iris sending every camera, can use
+  them all. A client is one address, except that every loopback address counts as one client
+  and an IPv6 address counts by its /64 (so every SLAAC address of one host is one client, and
+  so is every host of that /64).
 - **Browser headers.** Every answer carries `Cross-Origin-Resource-Policy: same-origin` (no other
   site embeds one), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: same-origin`; pages
   add a Content-Security-Policy (scripts and styles from `/static/` only, no `<base>`, no plugins)

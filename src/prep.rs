@@ -538,11 +538,10 @@ struct Frame {
 pub struct PrepJob {
     pub input: PrepInput,
     pub spec: PrepSpec,
-    /// Keep the decoded image in [`Prepared::img`].
-    pub keep_image: bool,
-    /// The budget a kept frame is charged to ([`crate::worker::frames::FRAMES`] in the
-    /// service); one without room leaves it unkept ([`Prepared::not_kept`]).
-    pub(crate) frames: &'static UploadBudget,
+    /// Keep the decoded image in [`Prepared::img`], charged to this budget
+    /// ([`crate::worker::frames::FRAMES`] in the service); one without room leaves it unkept
+    /// ([`Prepared::not_kept`]). None: dropped on the pool thread.
+    pub(crate) keep: Option<&'static UploadBudget>,
     /// Enhancement modes of this request (from the model's live settings when the request was
     /// accepted; per request, so a config change applies to the next request). The pool picks
     /// `night_preprocess` or `preprocess` from the decoded frame's scene.
@@ -866,22 +865,13 @@ fn pool_thread(rx: Receiver<PrepJob>, tensors: Arc<TensorPool>, done: Arc<Atomic
         let PrepJob {
             input,
             spec,
-            keep_image,
-            frames,
+            keep,
             preprocess,
             reply,
         } = job;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let pre = pres.get(spec, Instant::now());
-            PrepPool::prepare(
-                pre,
-                &tensors,
-                &mut scratch,
-                input,
-                &spec,
-                keep_image.then_some(frames),
-                preprocess,
-            )
+            PrepPool::prepare(pre, &tensors, &mut scratch, input, &spec, keep, preprocess)
         }));
         let result = match result {
             Ok(r) => r,
@@ -917,8 +907,7 @@ mod tests {
             PrepJob {
                 input: PrepInput::Encoded(image.into()),
                 spec,
-                keep_image: keep,
-                frames: &crate::worker::frames::FRAMES,
+                keep: keep.then_some(&crate::worker::frames::FRAMES),
                 preprocess: PreprocessModes::default(),
                 reply: tx,
             },
@@ -942,7 +931,7 @@ mod tests {
         assert_eq!(&*p.chw, want);
         assert_eq!(p.img.as_ref().map(|i| (i.width, i.height)), Some((160, 90)));
 
-        // Without `keep_image` the decoded image is dropped on the pool thread.
+        // Without `keep` the decoded image is dropped on the pool thread.
         let (j, rx) = job(bytes, spec, false);
         pool.submit(j).unwrap();
         assert!(rx.recv().unwrap().unwrap().img.is_none());
@@ -1135,8 +1124,7 @@ mod tests {
                     decode: Duration::from_millis(7),
                 },
                 spec,
-                keep_image: keep,
-                frames: &crate::worker::frames::FRAMES,
+                keep: keep.then_some(&crate::worker::frames::FRAMES),
                 preprocess: PreprocessModes::default(),
                 reply: tx,
             })
@@ -1190,7 +1178,11 @@ mod tests {
         let p = run(PrepInput::Encoded(bytes.clone().into()), Some(full));
         assert!(p.img.is_none() && p.not_kept);
         assert_eq!(p.ctx.orig_w, 40, "still prepared");
-        assert_eq!((full.used(), full.rejected()), (0, 1));
+        assert_eq!(
+            (full.used(), full.rejected()),
+            (0, 0),
+            "counted when it was needed"
+        );
         let p = run(PrepInput::Encoded(bytes.into()), None);
         assert!(p.img.is_none() && !p.not_kept, "not asked to keep");
 

@@ -119,9 +119,11 @@ pub fn camera_key(model: &str, image_name: &str, w: u32, h: u32) -> String {
 /// it came from, so a client elsewhere on the LAN that names its uploads like a camera cannot
 /// teach that camera's memory to suppress a real object. `None` (no address known): the camera
 /// key itself. The dataset collector's folders and `camera_key` never include the address.
+/// The address is the client's ([`crate::metrics::peer_group`]: loopback one client, IPv6 by
+/// its /64), the same client the in-flight fair share and the collector's limits count.
 pub fn memory_key(camera_key: &str, peer: Option<std::net::IpAddr>) -> String {
     match peer {
-        Some(p) => format!("{camera_key}@{}", p.to_canonical()),
+        Some(p) => format!("{camera_key}@{}", crate::metrics::peer_group(p)),
         None => camera_key.to_string(),
     }
 }
@@ -546,6 +548,17 @@ mod tests {
         assert_eq!(memory_key(&cam, None), cam);
         assert_ne!(memory_key(&cam, Some(a)), memory_key(&cam, Some(b)));
         assert_eq!(memory_key(&cam, Some(a)), memory_key(&cam, Some(mapped)));
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        assert_eq!(
+            memory_key(&cam, ip("::1")),
+            memory_key(&cam, ip("127.0.0.1")),
+            "loopback is one client"
+        );
+        assert_eq!(
+            memory_key(&cam, ip("fd00:1:2:3::a")),
+            memory_key(&cam, ip("fd00:1:2:3::b")),
+            "one IPv6 /64 is one client"
+        );
         let cfg = StaticSuppression {
             enabled: true,
             hits: 3,

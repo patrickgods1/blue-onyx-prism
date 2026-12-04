@@ -232,8 +232,10 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
     /// The address the upload came from (an IPv4 client on a dual-stack socket as plain IPv4);
-    /// absent on imported frames and on frames saved before it was recorded. Only written: no
-    /// reader uses it (the camera's folder and `camera_key` do not depend on it).
+    /// absent on imported frames and on frames saved before it was recorded. The sidecar field is
+    /// only written: nothing reads it back (the camera's folder and `camera_key` do not depend on
+    /// it). The collector keys its in-memory rate limits and dedup by the request's client
+    /// ([`super::store::limit_key`]), not by this field of a saved frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
 }

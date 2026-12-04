@@ -561,7 +561,28 @@ pub(crate) static PAUSE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 type PruneHook = (PathBuf, fn(&std::path::Path));
 #[cfg(test)]
-static PRUNE_HOOK: Mutex<Option<PruneHook>> = Mutex::new(None);
+/// Hooks keyed by the pruned folder: tests running at once each add and remove only their own
+/// entry ([`HookGuard`]), so one test's cleanup never takes away another's hook.
+static PRUNE_HOOK: Mutex<Vec<PruneHook>> = Mutex::new(Vec::new());
+
+/// A [`PRUNE_HOOK`] entry, removed (that entry only) when dropped, a failed test included.
+#[cfg(test)]
+struct HookGuard(PathBuf);
+
+#[cfg(test)]
+impl HookGuard {
+    fn set(dir: &std::path::Path, hook: fn(&std::path::Path)) -> Self {
+        PRUNE_HOOK.lock_recover().push((dir.to_path_buf(), hook));
+        Self(dir.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        PRUNE_HOOK.lock_recover().retain(|(dir, _)| *dir != self.0);
+    }
+}
 
 /// Run `f` on the store; a panic in it is caught, noted as the collector's last error (`what`
 /// names the step) and the thread goes on. False when it panicked.
@@ -603,10 +624,12 @@ fn dispatch(
                 #[cfg(test)]
                 {
                     // Not under the lock: the hook may panic.
-                    let hook = PRUNE_HOOK.lock_recover().clone();
-                    if let Some((dir, hook)) = hook
-                        && dir == s.dir
-                    {
+                    let hook = PRUNE_HOOK
+                        .lock_recover()
+                        .iter()
+                        .find(|(dir, _)| *dir == s.dir)
+                        .cloned();
+                    if let Some((dir, hook)) = hook {
                         hook(&dir);
                     }
                 }
@@ -836,7 +859,7 @@ mod tests {
     #[test]
     fn a_panic_in_a_prune_is_caught_and_the_next_frame_is_saved() {
         let (pruned, data) = (Tmp::new(), Tmp::new());
-        *PRUNE_HOOK.lock_recover() = Some((pruned.0.clone(), panics));
+        let hook = HookGuard::set(&pruned.0, panics);
         let c = Collector::new();
         c.request_prune(settings_for(&pruned.0));
         c.submit(person_frame(&data.0, "abcd1234"));
@@ -848,7 +871,7 @@ mod tests {
             error.message
         );
         assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
-        *PRUNE_HOOK.lock_recover() = None;
+        drop(hook);
         c.stop_for_exit(Instant::now() + Duration::from_secs(10));
     }
 
@@ -879,7 +902,7 @@ mod tests {
             panic!("{saved:?}")
         };
         let jpg = layout::resolve(&pruned.0, &rel, "jpg").unwrap();
-        *PRUNE_HOOK.lock_recover() = Some((pruned.0.clone(), waits_for_the_stop));
+        let hook = HookGuard::set(&pruned.0, waits_for_the_stop);
         let c = Collector::new();
         c.request_prune(settings_for(&pruned.0));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -896,7 +919,7 @@ mod tests {
         assert_eq!(*STOPPED_PRUNE.lock().unwrap(), Some(true));
         assert!(jpg.is_file(), "the stop came before the frame was deleted");
         assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
-        *PRUNE_HOOK.lock_recover() = None;
+        drop(hook);
         // Again, idempotent.
         c.stop_for_exit(Instant::now());
         // A later frame: a fresh thread saves it.

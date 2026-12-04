@@ -348,9 +348,9 @@ pub fn resolve_config(cli: &Cli) -> Result<(Config, PathBuf)> {
     // saving the file meanwhile is never undone by this start's write-back.
     let _held = crate::config_file::lock(&path, crate::config_file::LOCK_WAIT)?;
     let existed = path.exists();
-    // A file of an older format: its moved values are logged, and the write-back below happens
-    // even with nothing else changed, so they move once.
-    let moves = note_format_moves(&path);
+    // A file of an older format: its moved values are logged (by the load), and the write-back
+    // below happens even with nothing else changed, so they move once.
+    let moves = format_moves_at(&path);
     let mut config = Config::load_or_default(&path)?;
     let loaded = config.clone();
     let base = std::env::current_dir().context("reading current directory")?;
@@ -889,29 +889,26 @@ fn for_service_at_in(path: &Path, exe_dir: &Path) -> Result<Config> {
     Ok(config)
 }
 
-/// Log, through [`crate::logbuf::early`] (this runs before logging is set up), every value a load
-/// of the config file at `path` moves because the file is of an older format
-/// ([`crate::config::format_moves`]); returns how many.
-fn note_format_moves(path: &Path) -> usize {
-    let moves = std::fs::read_to_string(path)
-        .map(|t| crate::config::format_moves(&t))
-        .unwrap_or_default();
-    for m in &moves {
-        crate::logbuf::early(
-            tracing::Level::WARN,
-            format!("config {}: {m}", path.display()),
-        );
-    }
-    moves.len()
+/// How many values a load of the config file at `path` moves because the file is of an older
+/// format ([`crate::config::format_moves`]; [`Config::load`] logs them). 0 without a file.
+fn format_moves_at(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|t| crate::config::format_moves(&t).len())
+        .unwrap_or_default()
 }
 
 /// The service's existing config at `path` ([`Config::load`]); a file of an older format whose
 /// values moved is written back once in the current format (under the config lock, QA-016), so
-/// the move is logged once. A write that fails is a warning: the moved values apply to this run
-/// and the next start moves them again.
+/// the move is logged once. A file with nothing to move is loaded without the lock (a start
+/// never waits on a command holding it). A write that fails is a warning: the moved values
+/// apply to this run and the next start moves them again.
 fn upgrade_service_config(path: &Path) -> Result<Config> {
+    if format_moves_at(path) == 0 {
+        return Config::load(path);
+    }
     let _held = crate::config_file::lock(path, crate::config_file::LOCK_WAIT)?;
-    let moves = note_format_moves(path);
+    // Again under the lock: a writer may have saved the file meanwhile.
+    let moves = format_moves_at(path);
     let config = Config::load(path)?;
     if moves > 0
         && let Err(e) = config.save(path)

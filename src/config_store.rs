@@ -447,6 +447,11 @@ impl ConfigStore {
                 c.normalize();
                 // A file that fails validation is not adopted (the in-memory config stays).
                 c.validate()?;
+                // An older format put on disk meanwhile (a restored backup): its moves are
+                // logged as at a start; the next save writes them.
+                if let Ok(t) = std::str::from_utf8(&bytes) {
+                    crate::config::log_format_moves(&self.path, t);
+                }
                 Ok(c)
             });
         let settling = !verify

@@ -76,6 +76,19 @@ pub fn format_moves(text: &str) -> Vec<String> {
     out
 }
 
+/// Log every value of [`format_moves`] for the config file at `path` (text `text`), through
+/// [`crate::logbuf::early`] (also before logging is set up). The one place a move is logged:
+/// every load that may be saved back goes through it ([`Config::load`], the config store's
+/// disk check), so no file's value moves without a line in the log.
+pub fn log_format_moves(path: &Path, text: &str) {
+    for m in format_moves(text) {
+        crate::logbuf::early(
+            tracing::Level::WARN,
+            format!("config {}: {m}", path.display()),
+        );
+    }
+}
+
 /// The `format` of the config text, when it is a JSON object with a whole-number `format`.
 fn file_format(text: &str) -> Option<u64> {
     #[derive(Deserialize)]
@@ -1271,6 +1284,7 @@ impl Config {
                 path.display()
             )
         })?;
+        log_format_moves(path, &text);
         Ok(config)
     }
 

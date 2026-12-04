@@ -286,9 +286,14 @@ impl std::fmt::Debug for Store {
 /// elsewhere on the LAN that names its uploads like a camera cannot use up that camera's rate
 /// limits or make its frames look like duplicates. Without an address: the camera alone. The
 /// frame is still saved in the camera's folder with its `camera_key`.
+/// The address is the client's ([`crate::metrics::peer_group`]: loopback one client, IPv6 by
+/// its /64), as in the static memory's key; the sidecar keeps the address itself.
 pub(crate) fn limit_key(record: &super::record::Record) -> String {
     match &record.peer {
-        Some(peer) => format!("{}@{peer}", record.camera),
+        Some(peer) => match peer.parse::<std::net::IpAddr>() {
+            Ok(ip) => format!("{}@{}", record.camera, crate::metrics::peer_group(ip)),
+            Err(_) => format!("{}@{peer}", record.camera),
+        },
         None => record.camera.clone(),
     }
 }
@@ -1292,6 +1297,15 @@ mod tests {
         let mut d = positive("drive", "r4", t(20));
         d.record.peer = None;
         assert_eq!(limit_key(&d.record), "drive");
+        // One client: loopback in either family, and one IPv6 /64.
+        let key = |peer: &str| {
+            let mut d = positive("drive", "r5", t(20));
+            d.record.peer = Some(peer.to_string());
+            limit_key(&d.record)
+        };
+        assert_eq!(key("::1"), key("127.0.0.1"));
+        assert_eq!(key("fd00:1:2:3::a"), key("fd00:1:2:3::b"));
+        assert_ne!(key("fd00:1:2:3::a"), key("fd00:1:2:4::a"));
     }
 
     #[test]

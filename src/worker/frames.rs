@@ -41,11 +41,11 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// Keep `img`, charging its buffer's capacity to `budget`; `img` back when it has no room.
+    /// Keep `img`, charging its buffer's capacity to `budget`; `img` back when it has no room
+    /// (not counted here: only a frame some work needed is a refusal, [`note_not_kept`]).
     pub(crate) fn charge(img: RgbImage, budget: &'static UploadBudget) -> Result<Self, RgbImage> {
         let mut charge = budget.charge();
         if !charge.add(img.rgb.capacity()) {
-            budget.note_rejected();
             return Err(img);
         }
         Ok(Self {
@@ -105,9 +105,12 @@ impl PartialEq<RgbImage> for Kept {
     }
 }
 
-/// Warn (throttled, [`NOT_KEPT_WARNS`]) that `model`'s request `request_id` was answered without
-/// its extra work because the frame budget was full.
+/// Count (in `budget`'s refusals) and warn (throttled, [`NOT_KEPT_WARNS`]) that `model`'s
+/// request `request_id` was answered without work that needed its frame, because the frame
+/// budget was full. Called only when the frame was needed (a day frame kept in case it was a
+/// night one lost nothing).
 pub(crate) fn note_not_kept(model: &str, request_id: &str, budget: &UploadBudget) {
+    budget.note_rejected();
     if let Some(dropped) = NOT_KEPT_WARNS.allow(crate::logthrottle::process_ms()) {
         warn!(
             model,
@@ -146,7 +149,11 @@ mod tests {
         let b = Kept::charge(frame(40, 40), budget).unwrap();
         assert_eq!(budget.used(), 9600);
         let refused = Kept::charge(frame(40, 40), budget).unwrap_err();
-        assert_eq!((refused.width, budget.rejected()), (40, 1));
+        assert_eq!(
+            (refused.width, budget.rejected()),
+            (40, 0),
+            "counted by the caller"
+        );
         assert_eq!(budget.used(), 9600, "a refusal takes nothing");
         drop(a);
         assert_eq!(budget.used(), 4800);

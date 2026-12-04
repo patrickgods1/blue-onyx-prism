@@ -888,9 +888,8 @@ pub(super) async fn plain_gate(
     let url = location
         .clone()
         .unwrap_or_else(|| format!("https://<this server's address>:{shown_port}/"));
-    let headers = req.headers();
-    if headers.contains_key(header::AUTHORIZATION) {
-        return auth::no_store(guard::refused(
+    if credential {
+        let resp = auth::no_store(guard::refused(
             StatusCode::FORBIDDEN,
             &HeaderMap::new(),
             "Forbidden",
@@ -901,7 +900,14 @@ pub(super) async fn plain_gate(
                  on the server)."
             ),
         ));
+        // An upload to the detection API is drained like its other refusals, so the client
+        // reads the 403 rather than a reset connection.
+        if is_open_path(req.uri().path()) {
+            detect::drain_refused(&state.metrics, req).await;
+        }
+        return resp;
     }
+    let headers = req.headers();
     let browser_get = matches!(*req.method(), Method::GET | Method::HEAD) && wants_html(headers);
     if !browser_get {
         return auth::no_store(guard::refused(

@@ -30,12 +30,15 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   50000000 moves to the new default at the first start, once, with a warning; set it again
   (an 8K camera sends 33177600 pixels) if a camera sends larger frames. The config file's `format`
   becomes 2: release 0.2.0 has no `format` and ignores it (it keeps the value written), while a
-  build of this branch from before this change refuses the file.
+  build of this branch from before this change refuses the file. A downgrade round trip moves a
+  chosen value again: 50000000 set on purpose here, then saved by 0.2.0 (which drops `format`),
+  reads as the old default and moves to 24000000 at the next start of this version; set it again.
 - Detection under load: decoded frames kept for saving, the night model or the verifier share a
   1 GiB budget (a frame past it is answered without that work, with a warning); multipart part
   headers count toward the upload budget; when several addresses send detections at once each
   gets a fair share of the slots (503, `requests_rejected_total{reason="fair_share"}`), while a
-  single Blue Iris keeps them all. Signed-in answers are `no-store` by default, Sign out clears the
+  single Blue Iris keeps them all (one client: every loopback address together, an IPv6 address
+  by its /64). Signed-in answers are `no-store` by default, Sign out clears the
   browser's cache of the site, and every answer carries `Cross-Origin-Resource-Policy`.
 - **Breaking: `/stats.json`, `/prometheus`, `/v1/devices` and `/` need a sign-in or the API token**
   (`Authorization: Bearer`, HTTPS only; `blue-onyx-prism admin-token` prints it). Point Prometheus

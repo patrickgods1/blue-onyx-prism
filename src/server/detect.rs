@@ -394,21 +394,27 @@ fn overloaded(command: &str, text: String) -> Box<Response> {
     Box::new((StatusCode::SERVICE_UNAVAILABLE, Json(r)).into_response())
 }
 
-/// Rate limit of the fair-share refusal's warning (its own: a busy second client repeats it per
-/// request).
-static FAIR_SHARE_WARNS: crate::logthrottle::Throttle =
+/// Rate limit of the warning of a request refused its fair share of the detection slots (its
+/// own: a busy second client repeats it per request).
+static SLOT_SHARE_WARNS: crate::logthrottle::Throttle =
+    crate::logthrottle::Throttle::new(crate::logthrottle::DEFAULT_EVERY);
+
+/// Rate limit of the warning of a request refused its fair share of the upload reads (its own,
+/// apart from [`SLOT_SHARE_WARNS`]: a different cause, slow senders).
+static READ_SHARE_WARNS: crate::logthrottle::Throttle =
     crate::logthrottle::Throttle::new(crate::logthrottle::DEFAULT_EVERY);
 
 /// The 503 of a request refused its fair share of `what` (`metrics::fair_share_allows`):
-/// counted as `RejectReason::FairShare`, warned through [`FAIR_SHARE_WARNS`].
+/// counted as `RejectReason::FairShare`, warned through `warns`.
 fn fair_share_refusal(
     state: &AppState,
     command: &str,
     peer: Option<IpAddr>,
     what: &str,
+    warns: &crate::logthrottle::Throttle,
 ) -> Box<Response> {
     state.metrics.record_rejected(RejectReason::FairShare);
-    if let Some(held_back) = FAIR_SHARE_WARNS.allow(crate::logthrottle::process_ms()) {
+    if let Some(held_back) = warns.allow(crate::logthrottle::process_ms()) {
         let peer = peer
             .map(|p| p.to_canonical().to_string())
             .unwrap_or_default();
@@ -456,6 +462,7 @@ fn admit(
                 command,
                 upload.peer,
                 "detection slots",
+                &SLOT_SHARE_WARNS,
             ));
         }
         Err(Refused::Full) => {
@@ -501,6 +508,7 @@ fn admit(
                 command,
                 Some(peer),
                 "upload reads",
+                &READ_SHARE_WARNS,
             ));
         }
         Err(Refused::Full) => {
@@ -574,19 +582,32 @@ async fn discard_body_within(upload: Upload, limit: Duration) {
 /// and hyper closes the connection. The caller's in-flight permit is long gone: only the drain
 /// slot is held meanwhile.
 async fn after_drain(state: &AppState, upload: Upload, resp: Response, id: &str) -> Response {
-    let declared = declared_length(&upload.request);
-    if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
-        && let Some(_slot) = state
-            .metrics
-            .try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS)
-    {
-        discard_body(upload).await;
-    }
+    let Upload {
+        request,
+        read_slot: _read_slot,
+        ..
+    } = upload;
+    drain_refused(&state.metrics, request).await;
     with_request_id(resp, id)
 }
 
+/// Discard the body of a refused detection request when that is allowed (the rule of
+/// [`after_drain`]): its declared length within [`DISCARD_LIMIT`] and one of the
+/// [`OVERLOAD_DRAINS`] slots free, read within [`DISCARD_TIMEOUT`]. Then the client sees the
+/// refusal on a connection that stays usable instead of a reset; otherwise the answer goes out
+/// at once and hyper closes the connection. For every refusal of an upload the handlers do not
+/// read (the plain port's `Authorization` refusal, other gates in front of the detection API).
+pub(crate) async fn drain_refused(metrics: &Arc<Metrics>, request: Request) {
+    let declared = declared_length(&request);
+    if declared.is_none_or(|n| n <= DISCARD_LIMIT as u64)
+        && let Some(_slot) = metrics.try_begin_body_read(DRAIN_POOL, OVERLOAD_DRAINS)
+    {
+        discard_raw_within(request.into_body(), DISCARD_TIMEOUT).await;
+    }
+}
+
 /// Read and drop a raw body: at most [`DISCARD_LIMIT`] bytes within `limit`.
-async fn discard_raw_within(body: Body, limit: Duration) {
+pub(crate) async fn discard_raw_within(body: Body, limit: Duration) {
     let drain = async move {
         let mut stream = body.into_data_stream();
         let mut seen = 0usize;
@@ -1713,17 +1734,24 @@ mod tests {
         assert_eq!(state.metrics.rejected(RejectReason::PeerBodyReads), 0);
     }
 
-    /// S2b (c): the handlers admit through the fair share. Under a cap of 5, A holds 3 and B 1:
-    /// A's next request is refused for its share (503 `fair_share`, the answer's usual shape)
-    /// although a slot is free, and B, below its share, still gets that slot.
+    /// S2b (c): the handlers admit through the fair share. Under a cap of 4, A holds 3 and B 1,
+    /// and B asks for one more (refused: the cap is full). When one of A's requests ends, A's
+    /// next request is refused for its share (503 `fair_share`, the answer's usual shape)
+    /// although a slot is free, and B, below its share, gets that slot.
     #[tokio::test]
     async fn the_handlers_admit_by_the_fair_share() {
         let state = test_state();
-        state.metrics.inflight_limit.store(5, Ordering::Relaxed);
-        let a = stalled_from(&state, PEER_A, 3);
+        state.metrics.inflight_limit.store(4, Ordering::Relaxed);
+        let mut a = stalled_from(&state, PEER_A, 3);
         wait_body_reads(&state, 3).await;
         let b = stalled_from(&state, PEER_B, 1);
         wait_body_reads(&state, 4).await;
+        let (status, _, _) =
+            call(&state, from_peer(complete("/v1/vision/detection"), PEER_B)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(state.metrics.rejected(RejectReason::Overloaded), 1);
+        a.pop().unwrap().abort();
+        wait_inflight(&state, 3).await;
         let (status, _, body) =
             call(&state, from_peer(complete("/v1/vision/detection"), PEER_A)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1731,10 +1759,10 @@ mod tests {
         assert!(!r.success);
         assert!(r.error.as_deref().unwrap().contains("its share"), "{r:?}");
         assert_eq!(state.metrics.rejected(RejectReason::FairShare), 1);
-        assert_eq!(state.metrics.rejected(RejectReason::Overloaded), 0);
-        assert_eq!(state.metrics.inflight(), 4, "its slot went back");
+        assert_eq!(state.metrics.rejected(RejectReason::Overloaded), 1);
+        assert_eq!(state.metrics.inflight(), 3, "its slot went back");
         let b2 = stalled_from(&state, PEER_B, 1);
-        wait_body_reads(&state, 5).await;
+        wait_body_reads(&state, 4).await;
         for t in a.into_iter().chain(b).chain(b2) {
             t.abort();
         }

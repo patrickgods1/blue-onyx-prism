@@ -411,3 +411,36 @@ async fn authorization_is_refused_on_every_plain_path() {
         StatusCode::OK
     );
 }
+
+/// S2b review: a detection upload refused on the plain port for its `Authorization` is drained
+/// like the API's other refusals (the client reads the 403, not a reset connection).
+#[tokio::test]
+async fn a_refused_plain_upload_is_drained() {
+    use futures_util::StreamExt as _;
+    let state = test_state();
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = read.clone();
+    let chunks = futures_util::stream::iter(
+        [&b"--X\r\n"[..], &[b'z'; 4096][..], &b"\r\n--X--\r\n"[..]]
+            .map(|c| Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(c))),
+    )
+    .chain(futures_util::stream::poll_fn(move |_| {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::task::Poll::Ready(None)
+    }));
+    let req = plain(from_peer(
+        Request::post("/v1/vision/detection")
+            .header(header::HOST, "192.168.1.5:32168")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=X")
+            .header(header::AUTHORIZATION, "Bearer x")
+            .body(Body::from_stream(chunks))
+            .unwrap(),
+        REMOTE,
+    ));
+    let (s, _, _) = call_with_https(&state, Some(HTTPS), req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(
+        read.load(std::sync::atomic::Ordering::SeqCst),
+        "the upload was read to its end"
+    );
+}

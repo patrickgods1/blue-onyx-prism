@@ -535,61 +535,106 @@ pub struct Metrics {
     /// and a [`BodyReadPermit`] exists only under an [`InflightPermit`], so the map never holds
     /// more peers than the in-flight cap allows requests.
     body_reads: Mutex<HashMap<IpAddr, usize>>,
-    /// Detection requests in flight per peer and the peers refused lately, for the fair share
-    /// ([`fair_share_allows`]).
+    /// Clients ([`peer_group`]) refused an upload read lately, for the read pool's fair share.
+    read_waiting: Mutex<Waiting>,
+    /// Detection requests in flight per client ([`peer_group`]) and the clients refused lately,
+    /// for the fair share ([`fair_share_allows`]).
     inflight_peers: Mutex<InflightPeers>,
 }
 
-/// How long a peer refused an in-flight slot still counts as contending for them: a peer that
-/// holds none is otherwise never seen, and one that took every slot alone would win each freed
-/// slot back first. The upload read deadline: a refused camera asks again within seconds.
+/// How long a client refused a slot still counts as asking for one: a client that holds none is
+/// otherwise never seen, and one that took every slot alone would win each freed slot back
+/// first. The upload read deadline: a refused camera asks again within seconds.
 pub const CONTENTION_WINDOW: Duration = Duration::from_secs(10);
 
-/// Most refused peers remembered at once ([`CONTENTION_WINDOW`]); past it the oldest is
+/// Most refused clients remembered at once ([`CONTENTION_WINDOW`]); past it the oldest is
 /// forgotten. Addresses of the local network only, but a LAN client can use many.
 const MAX_WAITING_PEERS: usize = 256;
 
-/// The per-peer state of the in-flight cap ([`Metrics::try_begin_detection_from`]).
-#[derive(Debug, Default)]
-struct InflightPeers {
-    /// Requests in flight per peer; an entry exists only while its count is above zero.
-    held: HashMap<IpAddr, usize>,
-    /// Peers refused a slot, with when (ms on [`Metrics::now_ms`]).
-    waiting: HashMap<IpAddr, u64>,
+/// The client an address belongs to, for the fair share and every per-client key (the
+/// static-box memory, the collector's rate limits): an IPv4 client on a dual-stack socket is
+/// its plain IPv4 address; every loopback address is `127.0.0.1` (a Blue Iris on this machine,
+/// the usual setup, may connect over `::1` one time and `127.0.0.1` the next); any other IPv6
+/// address is its /64, since one host can take as many addresses of its /64 as it likes
+/// (temporary, ULA, link-local). An IPv4 address is itself. The unspecified address (the
+/// overload drains' key) stays unspecified.
+pub fn peer_group(ip: IpAddr) -> IpAddr {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        return IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    }
+    match ip {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(
+            u128::from(v6) & !u128::from(u64::MAX),
+        )),
+        v4 => v4,
+    }
 }
 
-impl InflightPeers {
-    /// The contenders other than `peer`: the peers that hold slots, plus one for all the peers
-    /// refused within [`CONTENTION_WINDOW`] of `now_ms` that hold none. The refused count as one
-    /// together, so addresses that only ask (one LAN client can use many) never shrink the
-    /// share of a peer that is served below half the slots.
-    fn others(&self, peer: IpAddr, now_ms: u64) -> usize {
-        let window = u64::try_from(CONTENTION_WINDOW.as_millis()).unwrap_or(u64::MAX);
-        let holding = self.held.len() - usize::from(self.held.contains_key(&peer));
-        let waiting = self.waiting.iter().any(|(p, at)| {
-            *p != peer && !self.held.contains_key(p) && now_ms.saturating_sub(*at) <= window
-        });
-        holding + usize::from(waiting)
-    }
+/// Clients refused a slot of one pool lately, with when (ms on [`Metrics::now_ms`]).
+#[derive(Debug, Default)]
+struct Waiting(HashMap<IpAddr, u64>);
 
+impl Waiting {
     /// Remember that `peer` was refused at `now_ms` (bounded, see [`MAX_WAITING_PEERS`]).
     fn refused(&mut self, peer: IpAddr, now_ms: u64) {
         let window = u64::try_from(CONTENTION_WINDOW.as_millis()).unwrap_or(u64::MAX);
-        if !self.waiting.contains_key(&peer) && self.waiting.len() >= MAX_WAITING_PEERS {
-            self.waiting
-                .retain(|_, at| now_ms.saturating_sub(*at) <= window);
-            if self.waiting.len() >= MAX_WAITING_PEERS
-                && let Some(oldest) = self
-                    .waiting
-                    .iter()
-                    .min_by_key(|(_, at)| **at)
-                    .map(|(p, _)| *p)
+        let waiting = &mut self.0;
+        if !waiting.contains_key(&peer) && waiting.len() >= MAX_WAITING_PEERS {
+            waiting.retain(|_, at| now_ms.saturating_sub(*at) <= window);
+            if waiting.len() >= MAX_WAITING_PEERS
+                && let Some(oldest) = waiting.iter().min_by_key(|(_, at)| **at).map(|(p, _)| *p)
             {
-                self.waiting.remove(&oldest);
+                waiting.remove(&oldest);
             }
         }
-        self.waiting.insert(peer, now_ms);
+        waiting.insert(peer, now_ms);
     }
+
+    /// Whether a client other than `peer` was refused within [`CONTENTION_WINDOW`] of `now_ms`,
+    /// and whether one of those holds no slot (`holds` says which clients hold slots).
+    fn asking(&self, peer: IpAddr, now_ms: u64, holds: impl Fn(&IpAddr) -> bool) -> (bool, bool) {
+        let window = u64::try_from(CONTENTION_WINDOW.as_millis()).unwrap_or(u64::MAX);
+        let mut any = false;
+        for p in self
+            .0
+            .iter()
+            .filter(|(p, at)| **p != peer && now_ms.saturating_sub(**at) <= window)
+            .map(|(p, _)| p)
+        {
+            if !holds(p) {
+                return (true, true);
+            }
+            any = true;
+        }
+        (any, false)
+    }
+}
+
+/// The fair-share inputs of `peer` in a pool where `held` maps each client to its slots and
+/// `waiting` holds the clients refused lately: (its slots, the other contenders, whether another
+/// client is asking). The contenders are the other clients holding slots plus one for all those
+/// refused lately that hold none: they count as one together, so addresses that only ask never
+/// shrink a client's share.
+fn contention(
+    held: &HashMap<IpAddr, usize>,
+    waiting: &Waiting,
+    peer: IpAddr,
+    now_ms: u64,
+) -> (usize, usize, bool) {
+    let mine = held.get(&peer).copied().unwrap_or(0);
+    let holding = held.keys().filter(|p| **p != peer).count();
+    let (asking, idle) = waiting.asking(peer, now_ms, |p| held.contains_key(p));
+    (mine, holding + usize::from(idle), asking)
+}
+
+/// The per-client state of the in-flight cap ([`Metrics::try_begin_detection_from`]).
+#[derive(Debug, Default)]
+struct InflightPeers {
+    /// Requests in flight per client; an entry exists only while its count is above zero.
+    held: HashMap<IpAddr, usize>,
+    /// Clients refused a slot lately.
+    waiting: Waiting,
 }
 
 /// Why [`Metrics::try_begin_detection_from`] or [`Metrics::try_begin_peer_read`] refused.
@@ -602,19 +647,26 @@ pub enum Refused {
     FairShare,
 }
 
-/// Whether a peer holding `held` of the `limit` slots of a pool may take one more, while
-/// `others` other peers hold slots and `used` slots are taken in all (Pure; the fair share of
+/// Whether a client holding `held` of the `limit` slots of a pool may take one more, while
+/// `used` slots are taken in all, `contenders` other clients contend for them ([`contention`])
+/// and `asking` says whether another client was refused one lately (Pure; the fair share of
 /// [`Metrics::try_begin_detection_from`] and [`Metrics::try_begin_peer_read`]).
 ///
-/// A lone peer (no other holds a slot) may take every slot: one Blue Iris is one address sending
-/// every camera, and it must never be capped by this. While two or more peers hold slots, a peer
-/// below its share, `ceil(limit / peers)`, takes a free slot as before; a peer at or above it
-/// takes one only while more slots stay free than there are other peers, so each of them can
-/// still get one. The rule bites only when slots are scarce: Blue Iris holding 60 of 64 next to
-/// a browser's one test request still takes 62. As slots come back, the peer under its share
-/// gets them, so two peers that keep asking end up with half each.
-pub fn fair_share_allows(held: usize, others: usize, used: usize, limit: usize) -> bool {
-    used < limit && (others == 0 || held < limit.div_ceil(others + 1) || limit - used > others)
+/// A client below its share, `ceil(limit / (contenders + 1))`, takes any free slot. One at or
+/// above it takes a free slot too unless that is the last one while another client is asking:
+/// that slot is kept for the asking one, which is below its share and gets it next. So:
+/// - a lone client (one Blue Iris sending every camera) may take every slot;
+/// - clients that hold slots but ask for no more reserve nothing: next to 32 addresses holding
+///   one slot each, Blue Iris still takes the other 32 of 64;
+/// - two clients that keep asking end up with half each, as slots come back.
+pub fn fair_share_allows(
+    held: usize,
+    contenders: usize,
+    asking: bool,
+    used: usize,
+    limit: usize,
+) -> bool {
+    used < limit && (held < limit.div_ceil(contenders + 1) || limit - used > usize::from(asking))
 }
 
 /// One upload being read from a peer; gives the peer's slot back when dropped, which removes the
@@ -686,6 +738,7 @@ impl Metrics {
             unknown_model_log: LogThrottle::default(),
             inflight: AtomicUsize::new(0),
             body_reads: Mutex::new(HashMap::new()),
+            read_waiting: Mutex::new(Waiting::default()),
             inflight_peers: Mutex::new(InflightPeers::default()),
         }
     }
@@ -705,24 +758,23 @@ impl Metrics {
     }
 
     /// [`Self::try_begin_detection`] for a request from `peer`, under the fair share
-    /// ([`fair_share_allows`]) while other peers hold slots too. No peer (none outside tests):
-    /// the plain cap. An IPv4 client on a dual-stack socket is its plain IPv4 address.
+    /// ([`fair_share_allows`]) per client ([`peer_group`]). No peer (none outside tests): the
+    /// plain cap.
     pub fn try_begin_detection_from(
         self: &Arc<Self>,
         peer: Option<IpAddr>,
         limit: usize,
     ) -> Result<InflightPermit, Refused> {
-        let Some(peer) = peer.map(|p| p.to_canonical()) else {
+        let Some(peer) = peer.map(peer_group) else {
             return self.try_begin_detection(limit).ok_or(Refused::Full);
         };
         let now = self.now_ms();
         let mut peers = self.inflight_peers.lock_recover();
-        let held = peers.held.get(&peer).copied().unwrap_or(0);
-        let others = peers.others(peer, now);
+        let (held, contenders, asking) = contention(&peers.held, &peers.waiting, peer, now);
         let used = self.inflight();
         let refusal = if used >= limit {
             Some(Refused::Full)
-        } else if !fair_share_allows(held, others, used, limit) {
+        } else if !fair_share_allows(held, contenders, asking, used, limit) {
             Some(Refused::FairShare)
         } else {
             // Peer-less admissions (tests) do not take the map's lock: the cap is checked again.
@@ -734,11 +786,12 @@ impl Metrics {
                 .map(|_| Refused::Full)
         };
         if let Some(r) = refusal {
-            peers.refused(peer, now);
+            peers.waiting.refused(peer, now);
             return Err(r);
         }
+        // Still counted as asking for the rest of its window: a client that just got a slot
+        // back is likely to ask again, and the other keeps the slot it was given back for it.
         peers.held.insert(peer, held + 1);
-        peers.waiting.remove(&peer);
         drop(peers);
         Ok(InflightPermit {
             metrics: self.clone(),
@@ -751,7 +804,7 @@ impl Metrics {
         self.inflight_peers
             .lock_recover()
             .held
-            .get(&peer.to_canonical())
+            .get(&peer_group(peer))
             .copied()
             .unwrap_or(0)
     }
@@ -780,11 +833,12 @@ impl Metrics {
         })
     }
 
-    /// Start reading one more upload from `peer`: at most `limit` of its own at once (the
-    /// per-peer read limit, [`Refused::Full`]), and under the fair share of a pool of `pool`
-    /// reads ([`fair_share_allows`]; the in-flight cap, which bounds the reads) while other
-    /// peers have uploads being read too ([`Refused::FairShare`]). Keys other than a peer's
-    /// address (the unspecified address of the overload drains) are no peer here.
+    /// Start reading one more upload from `peer`: at most `limit` of its own address at once
+    /// (the per-peer read limit, [`Refused::Full`]), and under the fair share per client
+    /// ([`peer_group`], [`fair_share_allows`]) of a pool of `pool` reads (the in-flight cap, which
+    /// bounds the reads; [`Refused::FairShare`], or [`Refused::Full`] when the pool is full).
+    /// Keys other than a peer's address (the unspecified address of the overload drains) are no
+    /// client here.
     pub fn try_begin_peer_read(
         self: &Arc<Self>,
         peer: IpAddr,
@@ -792,26 +846,31 @@ impl Metrics {
         pool: usize,
     ) -> Result<BodyReadPermit, Refused> {
         let peer = peer.to_canonical();
+        let group = peer_group(peer);
+        let now = self.now_ms();
         let mut reads = self.body_reads.lock_recover();
-        let held = reads.get(&peer).copied().unwrap_or(0);
-        if held >= limit {
+        let own = reads.get(&peer).copied().unwrap_or(0);
+        if own >= limit {
             return Err(Refused::Full);
         }
-        let mut others = 0;
-        let mut used = 0;
-        for (p, n) in reads.iter() {
-            if p.is_unspecified() {
-                continue;
-            }
-            used += n;
-            if *p != peer {
-                others += 1;
-            }
+        let mut groups: HashMap<IpAddr, usize> = HashMap::new();
+        for (p, n) in reads.iter().filter(|(p, _)| !p.is_unspecified()) {
+            *groups.entry(peer_group(*p)).or_default() += n;
         }
-        if !fair_share_allows(held, others, used, pool.max(limit)) {
+        let used: usize = groups.values().sum();
+        let pool = pool.max(limit);
+        let mut waiting = self.read_waiting.lock_recover();
+        let (held, contenders, asking) = contention(&groups, &waiting, group, now);
+        if used >= pool {
+            waiting.refused(group, now);
+            return Err(Refused::Full);
+        }
+        if !fair_share_allows(held, contenders, asking, used, pool) {
+            waiting.refused(group, now);
             return Err(Refused::FairShare);
         }
-        reads.insert(peer, held.saturating_add(1));
+        drop(waiting);
+        reads.insert(peer, own.saturating_add(1));
         drop(reads);
         Ok(BodyReadPermit {
             metrics: self.clone(),
@@ -1487,6 +1546,83 @@ mod tests {
         assert_eq!((m.body_reads(), m.body_read_peers()), (0, 0));
     }
 
+    /// S2b review: clients that hold slots but ask for no more reserve nothing. Next to N
+    /// addresses holding one slot each (one slow upload per address), Blue Iris still takes
+    /// every other slot (`limit - N`), in flight and for reads.
+    #[test]
+    fn holders_that_ask_for_no_more_reserve_nothing() {
+        for (limit, n) in [(64usize, 32usize), (32, 16), (64, 8)] {
+            let m = Arc::new(Metrics::new("x"));
+            let bi: IpAddr = "192.168.1.20".parse().unwrap();
+            let others: Vec<IpAddr> = (0..n)
+                .map(|i| format!("10.0.{}.{}", i / 200, i % 200 + 1).parse().unwrap())
+                .collect();
+            let _theirs: Vec<_> = others
+                .iter()
+                .map(|p| m.try_begin_detection_from(Some(*p), limit).unwrap())
+                .collect();
+            let mut mine = Vec::new();
+            while let Ok(p) = m.try_begin_detection_from(Some(bi), limit) {
+                mine.push(p);
+            }
+            assert_eq!(mine.len(), limit - n, "in flight, cap {limit}, {n} holders");
+            let _their_reads: Vec<_> = others
+                .iter()
+                .map(|p| m.try_begin_peer_read(*p, limit, limit).unwrap())
+                .collect();
+            let mut reads = Vec::new();
+            while let Ok(r) = m.try_begin_peer_read(bi, limit, limit) {
+                reads.push(r);
+            }
+            assert_eq!(reads.len(), limit - n, "reads, pool {limit}, {n} holders");
+        }
+    }
+
+    /// S2b review: one machine is one client. Blue Iris on this machine alternating between
+    /// `127.0.0.1` and `::1` is never split against itself (it takes every slot), and the
+    /// addresses of one IPv6 /64 count together.
+    #[test]
+    fn loopback_and_one_ipv6_64_are_one_client() {
+        let m = Arc::new(Metrics::new("x"));
+        let (v4, v6): (IpAddr, IpAddr) = ("127.0.0.1".parse().unwrap(), "::1".parse().unwrap());
+        let held: Vec<_> = (0..64)
+            .map(|i| {
+                let p = if i % 2 == 0 { v4 } else { v6 };
+                m.try_begin_detection_from(Some(p), 64)
+                    .unwrap_or_else(|e| panic!("slot {i}: {e:?}"))
+            })
+            .collect();
+        assert_eq!((m.inflight_of(v4), m.inflight_of(v6)), (64, 64));
+        drop(held);
+        let (a, b): (IpAddr, IpAddr) = ("fd00::1".parse().unwrap(), "fd00::2:3".parse().unwrap());
+        let _one = m.try_begin_detection_from(Some(a), 64).unwrap();
+        assert_eq!(m.inflight_of(b), 1, "the same /64");
+        let reads: Vec<_> = (0..16)
+            .map(|i| {
+                let p = if i % 2 == 0 { v4 } else { v6 };
+                m.try_begin_peer_read(p, 16, 16)
+                    .unwrap_or_else(|e| panic!("read {i}: {e:?}"))
+            })
+            .collect();
+        assert_eq!(reads.len(), 16, "one client takes the whole read pool");
+    }
+
+    /// S2b review: the client of an address.
+    #[test]
+    fn peer_groups() {
+        let g = |s: &str| peer_group(s.parse().unwrap()).to_string();
+        assert_eq!(g("10.0.0.7"), "10.0.0.7");
+        assert_eq!(g("::ffff:10.0.0.7"), "10.0.0.7");
+        assert_eq!(g("127.0.0.1"), "127.0.0.1");
+        assert_eq!(g("127.4.5.6"), "127.0.0.1");
+        assert_eq!(g("::1"), "127.0.0.1");
+        assert_eq!(g("::ffff:127.0.0.1"), "127.0.0.1");
+        assert_eq!(g("fd00:1:2:3:4:5:6:7"), "fd00:1:2:3::");
+        assert_eq!(g("fe80::1234:5678"), "fe80::");
+        assert_eq!(g("2001:db8:0:1::99"), "2001:db8:0:1::");
+        assert_eq!(g("::"), "::", "the drains' key stays unspecified");
+    }
+
     /// S2b (c): addresses that were only refused count as one contender together, so a LAN client
     /// with many addresses cannot shrink Blue Iris's share by asking from each of them: Blue Iris
     /// still takes every slot but the one kept for them.
@@ -1549,12 +1685,17 @@ mod tests {
         assert!(m.try_begin_peer_read(bi, 32, 64).is_ok());
         drop(held);
         assert_eq!((m.inflight(), m.inflight_of(bi)), (0, 0));
-        // Pure: no other peer, every slot.
+        // Pure: no other client, every slot (whether or not some client asked lately).
         for limit in 1..80 {
-            for used in 0..limit {
-                assert!(fair_share_allows(used, 0, used, limit), "{used}/{limit}");
+            for asking in [false, true] {
+                for used in 0..limit {
+                    assert!(
+                        fair_share_allows(used, 0, asking, used, limit),
+                        "{used}/{limit}"
+                    );
+                }
+                assert!(!fair_share_allows(limit, 0, asking, limit, limit));
             }
-            assert!(!fair_share_allows(limit, 0, limit, limit));
         }
     }
 
@@ -1600,50 +1741,54 @@ mod tests {
             "A holds its share and one slot is free: it stays B's"
         );
         assert!(m.try_begin_detection_from(Some(b), 64).is_ok());
-        // Reads, a pool of 16: with B reading one, A takes all but the slot kept for B.
+        // Reads, a pool of 16: with B reading one and asking for nothing more, A takes the rest.
         let rb = m.try_begin_peer_read(b, 16, 16).unwrap();
-        let ra: Vec<_> = std::iter::from_fn(|| m.try_begin_peer_read(a, 16, 16).ok())
+        let mut ra: Vec<_> = std::iter::from_fn(|| m.try_begin_peer_read(a, 16, 16).ok())
             .take(20)
             .collect();
-        assert_eq!(ra.len(), 14);
+        assert_eq!(ra.len(), 15);
+        // B asks and is refused (the pool is full): the next read A gives back is B's.
+        assert_eq!(m.try_begin_peer_read(b, 16, 16).unwrap_err(), Refused::Full);
+        drop(ra.pop());
         assert_eq!(
             m.try_begin_peer_read(a, 16, 16).unwrap_err(),
-            Refused::FairShare
+            Refused::FairShare,
+            "A is over its share and the last free read is kept for B"
         );
         let rb2 = m
             .try_begin_peer_read(b, 16, 16)
             .expect("B is below its share");
         drop((rb, rb2));
-        assert!(
-            m.try_begin_peer_read(a, 16, 16).is_ok(),
-            "alone again: up to its own limit"
-        );
     }
 
-    /// The rule over a grid: a peer below its share is let in whenever a slot is free; at or
-    /// above it only while more slots stay free than there are other peers.
+    /// The rule over a grid: a client below its share is let in whenever a slot is free; at or
+    /// above it too, except for the last free slot while another client is asking.
     #[test]
     fn the_fair_share_rule() {
         for limit in 1..=40usize {
-            for others in 1..6usize {
-                let share = limit.div_ceil(others + 1);
-                for used in 0..=limit {
-                    for held in 0..=used {
-                        let free = limit - used;
-                        let want = free > 0 && (held < share || free > others);
-                        assert_eq!(
-                            fair_share_allows(held, others, used, limit),
-                            want,
-                            "held {held}, others {others}, used {used}, limit {limit}"
-                        );
+            for contenders in 0..6usize {
+                let share = limit.div_ceil(contenders + 1);
+                for asking in [false, true] {
+                    for used in 0..=limit {
+                        for held in 0..=used {
+                            let free = limit - used;
+                            let want = free > 0 && (held < share || free > usize::from(asking));
+                            assert_eq!(
+                                fair_share_allows(held, contenders, asking, used, limit),
+                                want,
+                                "held {held}, contenders {contenders}, asking {asking}, used \
+                                 {used}, limit {limit}"
+                            );
+                        }
                     }
                 }
             }
         }
-        // Blue Iris at 60 of 64 next to one browser request: still takes 62.
-        assert!(fair_share_allows(60, 1, 61, 64));
-        assert!(fair_share_allows(61, 1, 62, 64));
-        assert!(!fair_share_allows(62, 1, 63, 64));
+        // Blue Iris at 60 of 64 next to one browser request: it takes 63 when nobody else asks,
+        // and 62 while the browser asks, leaving it the last slot.
+        assert!(fair_share_allows(62, 1, false, 63, 64));
+        assert!(fair_share_allows(61, 1, true, 62, 64));
+        assert!(!fair_share_allows(62, 1, true, 63, 64));
     }
 
     #[test]
