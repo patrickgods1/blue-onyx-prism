@@ -424,8 +424,8 @@ folder) are refused when the folder:
 A config file that already holds such a folder still loads, with a warning at start naming it
 (also a `training.dir` that others may write in). Retention then prunes nothing in a saved-image
 folder that is, holds or lies inside `auth`, `tools`, `openvino` or `onnxruntime` until it is
-changed; elsewhere it deletes only the images the service saved, and the dataset prune only the
-collector's own frames. The file browser never lists or accepts anything inside `auth`.
+changed; elsewhere it deletes only the images the service saved, and the dataset prune only
+frames inside the collector's `<scene>/<camera>/<date>` day folders. The file browser never lists or accepts anything inside `auth`.
 
 ## Blue Iris setup
 

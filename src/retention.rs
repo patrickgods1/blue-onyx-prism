@@ -15,7 +15,8 @@
 //! save-image folder that is, holds or lies inside a protected data folder
 //! ([`crate::config::protected_conflict`]: `auth`, `tools`, `openvino`, `onnxruntime`) is never
 //! pruned, by the sweeper or the image writer (warned once per folder); the dataset prune touches
-//! only the collector's own frames and runs wherever `collect.dir` is. Between sweeps the image
+//! only frames inside the collector's `<scene>/<camera>/<date>` day folders and runs wherever
+//! `collect.dir` is. Between sweeps the image
 //! writer keeps a running byte count and a free-space floor of [`MIN_FREE_MB`] (`worker/save.rs`),
 //! so a burst cannot fill the disk in the ten minutes between two ticks.
 //!
@@ -998,7 +999,7 @@ fn sweep(
     if shutdown.is_cancelled() {
         return;
     }
-    // The dataset prune deletes only the collector's own frames, inside its day folders, so a
+    // The dataset prune deletes only frames inside the collector's day folders, so a
     // `collect.dir` the web UI would refuse is still pruned (the start warning names it).
     if let Some(ds) = &cfg.dataset {
         crate::collect::global().request_prune(ds.clone());
