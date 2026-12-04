@@ -295,8 +295,9 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
             _ => {}
         }
     }
+    // An installed version that cannot run its device (`Need::unusable`) counts as missing.
     let (updates, missing): (Vec<&resolve::Need>, Vec<&resolve::Need>) =
-        r.needs.iter().partition(|n| n.update_from.is_some());
+        r.needs.iter().partition(|n| resolve::is_plain_update(n));
     let size = |l: &[&resolve::Need]| catalog::format_size(l.iter().map(|n| n.size()).sum());
     let how = if config.auto_download {
         " or start the service (auto_download is on)"
@@ -314,6 +315,15 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
             size(&missing),
             resolve::FETCH_FOR_CONFIG,
         );
+    }
+    for n in &missing {
+        if let (Some(old), Some(why)) = (&n.update_from, &n.unusable) {
+            let _ = writeln!(
+                out,
+                "Needed: {} {} replaces the installed {old}, which cannot run here: {why} ({}).",
+                n.resource.title, n.resource.version, n.reason
+            );
+        }
     }
     for n in &updates {
         let _ = writeln!(

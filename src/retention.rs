@@ -531,6 +531,10 @@ fn walk_day(day: &Path, now: SystemTime, clean: bool, orphan_sidecars: &mut usiz
         }
         let path = ent.path();
         let name = ent.file_name().to_string_lossy().into_owned();
+        // Not ours (`._<name>` AppleDouble, `.DS_Store`): no frame, never read or deleted.
+        if layout::is_os_metadata(&name) {
+            continue;
+        }
         let Ok(meta) = ent.metadata() else { continue };
         let modified = meta.modified().unwrap_or(now);
         if crate::fsx::is_temp_name(&name) {

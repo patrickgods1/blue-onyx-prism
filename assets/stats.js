@@ -83,7 +83,7 @@
           else if (a.title !== b.title) a.title = b.title;
         }
       });
-      if (window.PrismSort && table) PrismSort.apply(table);
+      if (table) PrismSort.apply(table);
       live.textContent = "updated " + PrismTime.clock(Date.now());
     }).catch(function (e) {
       live.textContent = "server not answering" + (e && /^HTTP /.test(e.message) ? " (" + e.message + ")" : "");

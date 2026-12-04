@@ -36,14 +36,8 @@
       default: return fixedGuess(v);
     }
   }
-  function duration(s) {
-    if (!has(s) || s < 0) return "-";
-    s = Math.round(s);
-    if (s < 90) return s + " s";
-    var m = Math.round(s / 60);
-    if (m < 90) return m + " min";
-    return (m / 60).toFixed(1) + " h";
-  }
+  // PrismFmt.duration (dom.js, looked up when it runs), for numbers only.
+  function duration(s) { return has(s) ? PrismFmt.duration(s) : "-"; }
   // Shortest scientific text of a learning rate: 1e-4, 1.5e-4 (an f32 widened to f64 such as
   // 4.999999873689376e-5 reads 5e-5).
   function shortSci(v) {
@@ -421,7 +415,7 @@
     });
     t.appendChild(tb); sc.appendChild(t); wrap.appendChild(sc);
     // Sortable on the page (sort.js; every render builds it again with the user's sort).
-    if (window.PrismSort && window.PrismSort.attach) window.PrismSort.attach(t, { key: "run-classes" });
+    PrismSort.attach(t, { key: "run-classes" });
     if (c.min !== null) wrap.appendChild(el("p", "muted small", "Averages count the classes with at least " + c.min + " validation boxes; the others are shown, not averaged."));
     return wrap;
   }
@@ -445,7 +439,7 @@
     // "More" so the known metrics stay in view.
     var isRaw = function (k) { var i = info(k); return i.label === k && !i.format; };
     var list = el("ul", "tr-cols-list"), more = el("ul", "tr-cols-list"), moreN = 0;
-    chosen.concat(rest).forEach(function (k, idx) {
+    chosen.concat(rest).forEach(function (k) {
       var isOn = chosen.indexOf(k) >= 0, li = el("li");
       var lab = el("label", "check"), cb = document.createElement("input");
       cb.type = "checkbox"; cb.checked = isOn;

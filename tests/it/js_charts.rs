@@ -49,9 +49,10 @@ function load(vw, coarse) {
   const window = {
     innerWidth: vw,
     matchMedia: q => ({matches: q === '(pointer: coarse)' ? coarse : false}),
-    PrismBench: {el: (t, c, x) => { const e = new N(t); if (c) e.className = c; if (x !== undefined) e.textContent = x; return e; }, has, fmt: {ms: v => v + ' ms'}},
+    PrismBench: {el: (t, c, x) => { const e = new N(t); if (c) e.className = c; if (x !== undefined) e.textContent = x; return e; }, has},
+    BenchCore: {fmt: {ms: v => v + ' ms'}},
   };
-  const ctx = vm.createContext({console, document, window, setTimeout});
+  const ctx = vm.createContext({console, document, window, setTimeout, PrismSort: {attach() {}, apply() {}}});
   vm.runInContext(src, ctx);
   const doc = (t, e) => (docListeners[t] || []).forEach(f => f(e));
   return {C: window.PrismBench.charts, doc};

@@ -155,6 +155,15 @@ fn stem_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Whether the file `name` is one another OS leaves in a folder copied from it: a macOS
+/// AppleDouble file (`._<name>`, written beside every file copied to exFAT, FAT or SMB) or
+/// `.DS_Store`. Never a frame, sidecar or label file whatever its extension: folder scans of the
+/// dataset skip it (no stray, no damaged label file, no frame to prune) and nothing deletes it,
+/// since it is not ours. Such names already fail [`parse_rel`] (a stem has no `.`).
+pub fn is_os_metadata(name: &str) -> bool {
+    name.starts_with("._") || name == ".DS_Store"
+}
+
 /// Whether `stem` is a frame's file stem the collector or an import writes: the layout's alphabet
 /// and length, starting with a frame stamp ([`crate::clock::parse_frame_stamp`]; both zones'
 /// shapes). Retention removes an orphan `<stem>.json` only under such a name.
@@ -1157,6 +1166,60 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    /// A dataset copied from a Mac to exFAT holds a `._<name>` AppleDouble file beside every file
+    /// (and `.DS_Store`). They are no frames, strays, label files or prunable images: nothing
+    /// lists, reads or deletes them, and a frame beside them is handled as before.
+    #[test]
+    fn files_another_os_left_are_skipped_and_kept() {
+        assert!(is_os_metadata("._20261124T000000000Z_a.labels.json"));
+        assert!(is_os_metadata(".DS_Store"));
+        assert!(!is_os_metadata("20261124T000000000Z_a.jpg"));
+        assert!(!is_os_metadata(".index.lock"));
+
+        let root = crate::test_dirs::TempDir::new("os-metadata");
+        let day = root.join("day/cam/2026-11-24");
+        let stem = "20261124T000000000Z_a";
+        write_frame(&day, stem, &small_jpeg(), &mut frame_record()).unwrap();
+        // AppleDouble header (magic 00 05 16 07, version 2): no JPEG, no JSON.
+        let apple_double = [0u8, 5, 22, 7, 0, 2, 0, 0, 0, 0, 0, 0];
+        let foreign = [
+            format!("._{stem}.jpg"),
+            format!("._{stem}.json"),
+            format!("._{stem}.labels.json"),
+            // An AppleDouble jpg with no label file beside it: once counted as a prunable frame.
+            "._20261124T000001000Z_b.jpg".to_string(),
+            ".DS_Store".to_string(),
+        ];
+        for name in &foreign {
+            std::fs::write(day.join(name), apple_double).unwrap();
+        }
+        std::fs::write(root.join("day/._cam"), apple_double).unwrap();
+        std::fs::write(root.join(".DS_Store"), apple_double).unwrap();
+
+        let strays = crate::collect::labels::strays::find(&root);
+        assert_eq!((strays.count, strays.unlisted), (0, 0), "{strays:?}");
+        let scan = crate::collect::labels::scan_labels(&root);
+        assert!(scan.files.is_empty() && scan.orphans.is_empty(), "{scan:?}");
+        let usage = crate::retention::dataset_usage(&root);
+        assert_eq!(usage.protected_frames, 0, "{usage:?}");
+        let frame_bytes = std::fs::metadata(day.join(format!("{stem}.jpg")))
+            .unwrap()
+            .len()
+            + std::fs::metadata(day.join(format!("{stem}.json")))
+                .unwrap()
+                .len();
+        assert_eq!(usage.prunable_bytes, frame_bytes, "{usage:?}");
+
+        // A prune down to nothing deletes the frame and none of the other OS's files.
+        crate::retention::prune_dataset(&root, 0, 1).unwrap();
+        assert!(!day.join(format!("{stem}.jpg")).exists());
+        for name in &foreign {
+            assert!(day.join(name).is_file(), "{name} kept");
+        }
+        assert!(root.join("day/._cam").is_file());
+        assert!(root.join(".DS_Store").is_file());
     }
 
     /// Audit 2026-11 phase 9 (Q:collect-7): the shared writer keeps a JPEG as it is, names the

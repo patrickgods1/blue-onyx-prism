@@ -183,6 +183,22 @@ jobs:
         if: ${{ always() && runner.os == 'Linux' }}
         run: df -h .
 
+  # ESLint over the web UI scripts (assets/*.js): no-undef, no-unused-vars, no-redeclare
+  # (eslint.config.js). Its own job, so it runs whatever build-test does; no cargo test wraps it.
+  lint-js:
+    name: lint-js (ESLint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # eslint 10 needs ^20.19, ^22.13 or 24+
+      - name: Install the pinned ESLint (package-lock.json)
+        run: npm ci --ignore-scripts
+      - name: ESLint
+        run: node node_modules/eslint/bin/eslint.js assets
+
   supply-chain:
     name: supply-chain (cargo-deny)
     runs-on: ubuntu-latest

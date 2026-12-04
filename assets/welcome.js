@@ -6,9 +6,9 @@
   var busy = Array.prototype.some.call(rows, function (r) { return r.className === "st-loading" || r.className === "st-wait"; });
   if (!busy) return;
   var poller = PrismPoll.create({period: 2000, run: function () {
-    return fetch("/stats.json", {cache: "no-store"}).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+    return PrismFetch.send("/stats.json", {cache: "no-store"}).then(function (a) {
+      if (!a.ok) throw new Error("HTTP " + a.status);
+      return a.body;
     }).then(function (j) {
       var changed = false, byName = {};
       Array.prototype.forEach.call(rows, function (r) { byName[r.dataset.model] = r; });
@@ -21,13 +21,13 @@
       });
       // Reload where the user was (PrismLive keeps the scroll position across it).
       // A reload this poll makes, not the user: no activity (live.js).
-      if (changed) { poller.stop(); if (window.PrismLive) PrismLive.reloadKeep(null, true); else PrismPoll.navigate(null); }
+      if (changed) { poller.stop(); PrismLive.reloadKeep(null, true); }
     });
   }});
   poller.start();
 })();
 // Pending restart badges follow the live config (another tab, Benchmark apply, the CLI).
-if (window.PrismLive) PrismLive.onConfig(function (j) {
+PrismLive.onConfig(function (j) {
   var byKey = {}; j.models.forEach(function (m) { byKey[m.key] = m; });
   document.querySelectorAll("table.models .pending-badge[data-key]").forEach(function (b) {
     // `data-key` is the server's `normalize_name` of the model, as `m.key` is.
@@ -36,7 +36,7 @@ if (window.PrismLive) PrismLive.onConfig(function (j) {
     b.hidden = !reasons.length; b.dataset.tip = reasons.join("; ");
   });
 });
-fetch("/v1/status/updateavailable").then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(u => {
+PrismFetch.send("/v1/status/updateavailable").then(a => { if (!a.ok) throw new Error("HTTP " + a.status); return a.body; }).then(u => {
   if (u.success && u.updateAvailable && u.latest) {
     const el = document.getElementById("update-hint");
     el.textContent = "Update available: " + u.latest.major + "." + u.latest.minor + "." + u.latest.patch;

@@ -22,12 +22,7 @@
   // "After" column; the threshold box too. Without JS the form posts a switch with the settings
   // copied, which Revert undoes.
   (function () {
-    var mk = function (tag, cls, text) {
-      var e = document.createElement(tag);
-      if (cls) e.className = cls;
-      if (text != null) e.textContent = text;
-      return e;
-    };
+    var mk = PrismDom.el;
     var hidden = function (name, value) {
       var i = mk("input"); i.type = "hidden"; i.name = name; i.value = value; return i;
     };
@@ -155,12 +150,12 @@
         if (!row.hidden) { close(); return; }
         row.hidden = false;
         host.replaceChildren(mk("p", "muted small", "Reading what would change..."));
-        fetch("/v1/training/switch-preview?id=" + encodeURIComponent(id), { cache: "no-store" })
-          .then(function (r) {
-            return r.json().then(function (j) {
-              if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
-              return j;
-            });
+        PrismFetch.send("/v1/training/switch-preview?id=" + encodeURIComponent(id), { cache: "no-store" })
+          .then(function (a) {
+            var j = a.body;
+            if (!j) throw new Error("HTTP " + a.status);
+            if (!a.ok) throw new Error(j.error || "HTTP " + a.status);
+            return j;
           })
           .then(function (j) { draw(host, id, j, close); })
           .catch(function (err) { host.replaceChildren(mk("p", "error-text", String(err.message || err))); });

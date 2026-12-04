@@ -2,7 +2,8 @@
 // no inline scripts under the CSP). Loaded first by every /benchmark/* page.
 // Two parts, like live.js: a pure first part (no DOM; tested in node by tests/it/js_bench.rs)
 // and helpers that need a document (PrismBench.el, post, getJSON), defined but only called in a
-// browser.
+// browser. Formats shared with the other pages come from PrismFmt (dom.js, loaded before this on
+// every page), looked up when a format runs: a node test that formats loads dom.js first.
 //
 // Pure part (globalThis.BenchCore unless noted):
 // - fmt: n2 / n1 (two / one decimals, "-" for none), ms ("420 ms", "1.4 s"), pct ("87%"),
@@ -31,8 +32,6 @@
 //   the other does not).
 // - labelSize(w, h, boxW, boxH, px): the frame dialog's label size in image pixels;
 //   placeBoxLabels(items, o): where its labels go (inside the image, clear of each other).
-// - latest(): "latest request wins" for a view a select change fetches (ticket.wins(answer));
-//   PrismPoll.latest of live.js under this name.
 // - labelsText(lc) / rescoredText(r): the shell's "labels changed" banner and Re-score result;
 //   vsBestText(d): a Compare row against the best; cvText(tune) / cvFact(folds, low): how a pick
 //   was validated (cross-validated, partly in-sample, in-sample).
@@ -59,7 +58,8 @@
       return "±" + Math.max(e.value - e.low, e.high - e.value, 0).toFixed(2);
     },
     signed: function (d, dp) { if (!has(d)) return "-"; var p = dp === undefined ? 2 : dp; var t = Math.abs(d).toFixed(p); return (Number(t) === 0 ? "±" : d > 0 ? "+" : "−") + t; },
-    duration: function (s) { if (!has(s)) return "-"; s = Math.max(1, Math.round(s)); if (s < 90) return s + " s"; var m = Math.round(s / 60); if (m < 90) return m + " min"; return (m / 60).toFixed(1) + " h"; },
+    // PrismFmt.duration (dom.js), at least "1 s".
+    duration: function (s) { return has(s) ? PrismFmt.duration(Math.max(1, s)) : "-"; },
     int: function (n) { return has(n) ? String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "-"; }
   };
 
@@ -90,7 +90,7 @@
     return {kind: kind, target: isFinite(t) ? t : g.target};
   }
   // The target as the server writes it ("0.9", "5", "2.5"): up to 4 decimals, no trailing zeros.
-  function num(t) { return String(Number(Number(t).toFixed(4))); }
+  function num(t) { return PrismFmt.num(t, 4); }
   function goalSpec(kind, target) {
     var g = goalOf(kind); if (!g) return null;
     if (g.target === undefined) return kind;
@@ -199,7 +199,7 @@
   // nothing.
   function burstFacts(b) {
     if (!b) return null;
-    var plural = function (n, w) { return n + " " + w + (n === 1 ? "" : "s"); };
+    var plural = PrismFmt.plural;
     var out = {
       load: plural(b.cameras, "camera") + " × " + plural(b.images, "image") + ", " + b.intervalMs + " ms apart",
       short: b.cameras + " × " + b.images + " × " + b.intervalMs + " ms",
@@ -473,7 +473,7 @@
   }
 
   // ---- texts of the server's answers -----------------------------------------------------------
-  function cap(t) { t = String(t || ""); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function cap(t) { return PrismFmt.cap(t); }
   function stop(t) { t = String(t || "").trim(); return t && !/[.!?]$/.test(t) ? t + "." : t; }
   function frames(n) { return fmt.int(n) + " frame" + (n === 1 ? "" : "s"); }
   // lc: `labelsChanged` of the run poll ({frames, changed, left, joined, unknown, stale,
@@ -537,11 +537,6 @@
     return k === "in-sample" ? "in-sample (too little data)" : folds + " folds" + (k === "partly" ? ", partly in-sample" : "");
   }
 
-  // ---- latest request wins --------------------------------------------------------------------
-  // PrismPoll.latest of live.js (every page loads it first), kept under this name for the
-  // Benchmark pages. Looked up on each call: node tests load this file without live.js.
-  function latest(make) { return root.PrismPoll.latest(make); }
-
   // ---- glossary --------------------------------------------------------------------------------
   var TERMS = {
     oof: "Cross-validated: the confidence is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
@@ -574,13 +569,12 @@
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
     sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, burstSeconds: burstSeconds, burstFacts: burstFacts, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, latest: latest, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, TERMS: TERMS, store: store
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, TERMS: TERMS, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};
   var PB = root.PrismBench = root.PrismBench || {};
   PB.tipText = tipText; PB.has = has;
-  PB.fmt = {ms: fmt.ms}; // bench-charts.js
 
   // ---- document helpers (called in a browser only) -----------------------------------------------
   // el(tag, cls, text) or el(tag, {attr: value, text, class}, children).
@@ -607,26 +601,29 @@
     b.setAttribute("aria-expanded", "false");
     return b;
   };
-  function why(r) {
-    return r.status === 403 ? " (refused: admin actions must come from this server's own HTTPS pages)" : r.status === 404 ? "" : r.status >= 500 ? " (see the Logs page)" : "";
+  // PB.post / PB.getJSON: PrismFetch.send (dom.js) whose answer is always an object with
+  // `success` and `message`: the server's JSON with its HTTP status as `_status`; a body that is
+  // not JSON names the status; no answer at all says so (`_status` 0); a request given up by its
+  // caller (AbortController, before the headers or while the body is read) is {aborted: true},
+  // which the caller ignores (a newer request took its place).
+  function why(status) {
+    return status === 403 ? " (refused: admin actions must come from this server's own HTTPS pages)" : status === 404 ? "" : status >= 500 ? " (see the Logs page)" : "";
   }
-  // A request given up by its caller (AbortController): before the headers or while the body is
-  // read. The caller ignores it (a newer request took its place).
   function aborted(e) { return !!(e && e.name === "AbortError"); }
   var ABORTED = {success: false, aborted: true, _status: 0, message: "cancelled"};
-  function answer(r) {
-    return r.json().then(function (j) { if (j && typeof j === "object") j._status = r.status; return j; }, function (e) {
-      if (aborted(e)) return Object.assign({}, ABORTED);
-      return {success: false, _status: r.status, message: "The server answered HTTP " + r.status + why(r) + "."};
-    });
+  function answer(a) {
+    var j = a.body;
+    if (j && typeof j === "object") { j._status = a.status; return j; }
+    return {success: false, _status: a.status, message: "The server answered HTTP " + a.status + why(a.status) + "."};
   }
-  function offline() { return {success: false, _status: 0, message: "No answer from the server: check that it is running, then try again."}; }
+  function failed(e) {
+    if (aborted(e)) return Object.assign({}, ABORTED);
+    return {success: false, _status: 0, message: "No answer from the server: check that it is running, then try again."};
+  }
   PB.post = function (url, body) {
-    return fetch(url, {method: "POST", body: body, headers: {"Accept": "application/json"}}).then(answer, offline);
+    return PrismFetch.send(url, {method: "POST", body: body}).then(answer, failed);
   };
   PB.getJSON = function (url, init) {
-    return fetch(url, Object.assign({cache: "no-store", headers: {"Accept": "application/json"}}, init || {})).then(answer, function (e) {
-      return aborted(e) ? Object.assign({}, ABORTED) : offline();
-    });
+    return PrismFetch.send(url, Object.assign({cache: "no-store"}, init || {})).then(answer, failed);
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

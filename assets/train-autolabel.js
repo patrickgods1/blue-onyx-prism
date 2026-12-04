@@ -91,7 +91,7 @@
       if (want) (cap.cuda_options || []).forEach(function (o) { if ("cuda:" + o.ordinal === want) a = o; });
       return a;
     };
-    var gb = function (mb) { return (mb / 1024).toFixed(1) + " GB"; };
+    var gb = PrismFmt.gib;
     var update = function () {
       var a = chosen(), mem = a ? (a.vram_mb || a.memory_mb || 0) : 0, big = [];
       Array.prototype.forEach.call(vlm.options, function (o) {
@@ -113,8 +113,8 @@
         : "";
     };
     if (gpu) gpu.addEventListener("change", update);
-    fetch("/v1/training", { headers: { Accept: "application/json" } })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    PrismFetch.send("/v1/training")
+      .then(function (a) { return a.ok ? a.body : null; })
       .then(function (j) { cap = j && j.capability; update(); })
       .catch(function () {});
   })();
@@ -179,8 +179,7 @@
       $("login").hidden = LOGIN.indexOf(s.state) < 0;
       command.textContent = s.command;
       $("note").textContent = s.command_note;
-      msg.textContent = s.message || "";
-      msg.className = "form-msg" + (LOGIN.indexOf(s.state) >= 0 ? " error-text" : "");
+      PrismDom.say(msg, LOGIN.indexOf(s.state) >= 0 ? "error" : "", s.message || "");
       $("source").hidden = installed;
       $("source").textContent = s.token_source ? "Token from " + s.token_source + "." : "No token set up.";
       $("override").hidden = !s.token_env_overrides;
@@ -189,20 +188,17 @@
       remove.disabled = busy || s.in_use;
       remove.title = s.in_use ? "An auto-label run is using it" : "";
     };
-    var fail = function (text) {
-      msg.textContent = text;
-      msg.className = "form-msg error-text";
-    };
+    var fail = function (text) { PrismDom.say(msg, "error", text); };
     // One chained poll (live.js): it goes on after a failed answer (backing off), waits while the
     // tab is hidden, parks when nothing runs and does not keep the session alive. act() kicks it
     // after drawing a busy state.
     var poll = window.PrismPoll.create({
       period: 2000,
       run: function () {
-        return fetch(API, { headers: { Accept: "application/json" } })
+        return PrismFetch.send(API)
           .then(function (res) {
             if (!res.ok && res.status !== 409) throw new Error("HTTP " + res.status);
-            return res.json();
+            return res.body;
           })
           .then(function (s) {
             if (!s || !s.state) throw new Error("no state");
@@ -211,12 +207,12 @@
           });
       },
       more: function (s) { return s.state === "checking" || s.state === "downloading"; },
-      onError: function () { msg.textContent = "The server is not answering; trying again."; msg.className = "form-msg error-text"; }
+      onError: function () { fail("The server is not answering; trying again."); }
     });
     // The answer of a refused action is a state too (409 needs_login, ...), so it is drawn the same.
     var act = function (path, button) {
       button.disabled = true;
-      fetch(API + path, { method: "POST", headers: { Accept: "application/json" } })
+      PrismFetch.send(API + path, { method: "POST" })
         .then(TA.asJson)
         .then(function (s) {
           button.disabled = false;
@@ -257,7 +253,7 @@
     var holder = document.getElementById("al-picker"), msg = document.getElementById("al-classes-msg");
     if (!form || !holder || !CP) return;
     var picker = null, catalog = null, confirmed = false;
-    var say = function (t, bad) { if (msg) { msg.textContent = t || ""; msg.className = "form-msg" + (bad ? " error-text" : ""); } };
+    var say = function (t, bad) { if (msg) PrismDom.say(msg, bad ? "error" : "", t); };
     CP.fetchCatalog().then(function (cat) {
       catalog = cat;
       picker = CP.create(holder, {
@@ -304,18 +300,7 @@
       });
     };
     alClasses = function () { return picker ? TA.alSelection(picker, catalog, CP) : null; };
-    var postJson = function (url, body) {
-      return fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body)
-      }).then(function (res) {
-        return res.json().catch(function () { return null; }).then(function (j) {
-          if (!res.ok || !j || j.success === false) throw new Error((j && j.message) || "HTTP " + res.status);
-          return j;
-        });
-      });
-    };
+    var postJson = PrismFetch.postJson;
     // "Hide the classes left unticked": listed, wanted classes the run skips stop being wanted
     // (their pending boxes are rejected by the class save), then the reviewed frames that still
     // hold accepted boxes of them ask. Cancel only skips them in this run.
@@ -434,7 +419,7 @@
     // "Start anyway" beside a memory refusal (PrismMemory, live.js): shown only with one.
     var anyway = document.getElementById("al-memory-anyway");
     var memory = function (m) { window.PrismMemory.sync(anyway, m); };
-    var loads = window.PrismPoll.latest();
+    var loads = PrismPoll.latest();
     var line = function (cls, text) {
       var p = document.createElement("p");
       p.className = cls;
@@ -489,11 +474,11 @@
       box.hidden = false;
       line("small muted", "Counting the frames…");
       run.disabled = true;
-      fetch("/training/autolabel/preview", Object.assign({
+      PrismFetch.send("/training/autolabel/preview", Object.assign({
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: body.toString()
-      }, t.init)).then(function (res) { return res.json(); }).then(function (j) {
+      }, t.init)).then(TA.asJson).then(function (j) {
         if (!t.current()) return;
         if (j.success) draw(j, note); else fail(j.message || "The server gave no answer.");
       }).catch(function (e) {

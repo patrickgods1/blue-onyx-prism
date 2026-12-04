@@ -31,11 +31,8 @@
   'use strict';
   // The fewest boxes of a class a run wants to learn it from (the dataset check's MIN_CLASS_BOXES).
   var MIN_CLASS_BOXES = 50;
-  function num(x) {
-    var v = x == null ? NaN : Number(x);
-    return isFinite(v) ? String(Number(v.toFixed(2))) : '?';
-  }
-  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  // dom.js (loaded first on the page; the node tests load it first too).
+  var num = PrismFmt.num, plural = PrismFmt.plural;
   var api = {
     MIN_CLASS_BOXES: MIN_CLASS_BOXES,
     // A floor as a phrase: "under 10 px at 384".
@@ -232,11 +229,9 @@
   ];
 
   var el = PrismDom.el, clear = PrismDom.clear;
-  function say(text, bad) {
-    var box = $('refine-msg');
-    box.textContent = text || '';
-    box.className = bad ? 'form-msg error' : 'form-msg';
-  }
+  // A form's status line; a refusal or failure boxed (`.error`).
+  function formMsg(id, text, bad) { PrismDom.say($(id), bad ? 'alert' : '', text); }
+  function say(text, bad) { formMsg('refine-msg', text, bad); }
 
   function getJson(url) {
     return PrismFetch.json(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
@@ -246,10 +241,7 @@
   function pct(x) { return Math.round(x * 100) + '%'; }
   // A score or IoU as the page prints it: two decimals, trailing zeros trimmed (0.3, 0.5, 0.15).
   // The report's f32 thresholds arrive widened to f64 (0.30000001192092896); never print them raw.
-  function num(x) {
-    var v = x == null ? NaN : Number(x);
-    return isFinite(v) ? String(Number(v.toFixed(2))) : '?';
-  }
+  var num = PrismFmt.num, plural = PrismFmt.plural;
   function seconds(s) {
     if (s < 90) return 'under 2 min';
     var m = Math.round(s / 60);
@@ -259,7 +251,6 @@
   function when(iso) {
     return globalThis.PrismTime ? globalThis.PrismTime.when(iso) : String(iso || '');
   }
-  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
   function list(text) {
     return String(text || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
   }
@@ -650,7 +641,7 @@
     });
     table.appendChild(body);
     wrap.appendChild(table);
-    if (window.PrismSort) window.PrismSort.attach(table, { key: key });
+    PrismSort.attach(table, { key: key });
     return wrap;
   }
   function sortV(v) { return v === null || v === undefined || (typeof v === 'number' && !isFinite(v)) ? '' : String(v); }
@@ -754,7 +745,7 @@
     table.appendChild(body);
     wrap.appendChild(table);
     box.appendChild(wrap);
-    if (window.PrismSort) window.PrismSort.attach(table, { key: 'thin', columns: { 9: { off: true } } });
+    PrismSort.attach(table, { key: 'thin', columns: { 9: { off: true } } });
     box.appendChild(el('p', 'muted small', 'Boxes are the accepted labels of reviewed frames (unsure and too-small objects left out, hidden classes not counted). Unreviewed with a person: unreviewed frames with a person nobody rejected (a proposal, or the detection of a frame nobody opened yet); the number opens them in Review. Counts refresh within a minute.'));
   }
   function loadThin() {
@@ -956,7 +947,7 @@
     table.appendChild(body);
     wrap.appendChild(table);
     box.appendChild(wrap);
-    if (window.PrismSort) window.PrismSort.attach(table, { key: 'spots', columns: { 2: { off: true } } });
+    PrismSort.attach(table, { key: 'spots', columns: { 2: { off: true } } });
     box.appendChild(el('p', 'muted small', 'Frames: reviewed frames with a labelled box at the spot. Missing here: suggestions of the dataset check for a box nobody drew at the spot; nothing is added until you confirm.'));
   }
 
@@ -1073,11 +1064,9 @@
     var msg = $('refine-cap-msg');
     var btn = $('refine-cap-save');
     var n = whole($('refine-cap').value);
-    msg.textContent = '';
-    msg.className = 'form-msg';
+    formMsg('refine-cap-msg', '');
     if (n === null || !isFinite(n) || n < 0 || n !== Math.floor(n)) {
-      msg.textContent = 'Not saved: give a whole number, 0 or more (0 turns the cap off).';
-      msg.className = 'form-msg error';
+      formMsg('refine-cap-msg', 'Not saved: give a whole number, 0 or more (0 turns the cap off).', true);
       return;
     }
     btn.disabled = true;
@@ -1086,7 +1075,7 @@
         capDirty = false;
         msg.textContent = j.message;
       })
-      .catch(function (e) { msg.textContent = e.message; msg.className = 'form-msg error'; })
+      .catch(function (e) { formMsg('refine-cap-msg', e.message, true); })
       .then(function () { btn.disabled = false; });
   });
 
@@ -1096,14 +1085,7 @@
   var floorDirty = false;
   var floorSeq = 0;
   var modeDirty = false;
-  var savedFloor = null;
   var smallPending = null;
-
-  function formMsg(id, text, bad) {
-    var m = $(id);
-    m.textContent = text || '';
-    m.className = bad ? 'form-msg error' : 'form-msg';
-  }
 
   // The floor the form holds, or null with the reason said (the same bounds the server checks).
   function formFloor() {
@@ -1164,7 +1146,7 @@
       table.appendChild(body);
       wrap.appendChild(table);
       box.appendChild(wrap);
-      if (window.PrismSort) window.PrismSort.attach(table, { key: 'floor-classes' });
+      PrismSort.attach(table, { key: 'floor-classes' });
     } else {
       box.appendChild(el('p', 'muted small', 'No reviewed frame holds a labelled box yet.'));
     }
@@ -1178,7 +1160,6 @@
 
   // The saved floor's answer: the form, the state line, the counts, the rule's button.
   function drawFloor(j) {
-    savedFloor = j.saved;
     var shown = j.saved || j.suggested;
     var pxEl = $('refine-floor-px'), inEl = $('refine-floor-input');
     if (j.bounds) {

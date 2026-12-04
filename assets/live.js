@@ -374,7 +374,7 @@
   // PrismBench.getJSON gives), or any answer of a ticket a newer begin() replaced, is false: the
   // caller drops it and leaves the page (error line, busy mark) to the newer one. stop() aborts
   // the one in flight; busy() says whether one is. `make` builds the AbortController (default: the
-  // browser's; none: answers still go by the sequence). BenchCore.latest is this one.
+  // browser's; none: answers still go by the sequence).
   function latest(make) {
     var cur = null, n = 0;
     make = make || function () { return typeof root.AbortController === "function" ? new root.AbortController() : null; };
@@ -1006,8 +1006,8 @@
     if (!m) { m = document.createElement("span"); m.className = "action-msg"; m.setAttribute("aria-live", "polite"); at.appendChild(m); }
     return m;
   }
-  function say(m, cls, text) { m.className = (m.classList.contains("form-msg") ? "form-msg " : "action-msg ") + cls; m.textContent = text; }
   function submitAjax(form, by) {
+    var say = PrismDom.say;
     var data = new FormData(form);
     if (by && by.name) data.append(by.name, by.value);
     var url = (by && by.getAttribute("formaction")) || form.getAttribute("action") || location.pathname;
@@ -1016,19 +1016,19 @@
     if (by) by.disabled = true;
     say(m, "muted", "working…");
     var fire = function (ok, j) { form.dispatchEvent(new CustomEvent("prism:action", {bubbles: true, detail: {ok: ok, json: j, button: by, message: m}})); };
-    return fetch(url, {method: "POST", body: new URLSearchParams(data), headers: {"Accept": "application/json"}})
-      .then(function (r) {
-        return r.json().then(function (j) { j._status = r.status; return j; }, function () {
-          return {success: false, _status: r.status, message: "the server answered HTTP " + r.status + (r.statusText ? " " + r.statusText : "") + (r.status === 403 ? " (not allowed from here)" : "")};
-        });
+    return PrismFetch.send(url, {method: "POST", body: new URLSearchParams(data)})
+      .then(function (a) {
+        var j = a.body;
+        if (j && typeof j === "object") { j._status = a.status; return j; }
+        return {success: false, _status: a.status, message: "the server answered HTTP " + a.status + (a.statusText ? " " + a.statusText : "") + (a.status === 403 ? " (not allowed from here)" : "")};
       })
       .then(function (j) {
         if (by) { by.disabled = false; by.textContent = label; }
-        say(m, j.success ? "ok-text" : "error-text", j.message || (j.success ? "done" : "failed"));
+        say(m, j.success ? "ok" : "error", j.message || (j.success ? "done" : "failed"));
         poll(true);
         fire(!!j.success, j);
       })
-      .catch(function (e) { if (by) by.disabled = false; say(m, "error-text", "failed: the server did not answer (" + e + "); it may be restarting or stopped, so check that it runs and try again."); fire(false, null); });
+      .catch(function (e) { if (by) by.disabled = false; say(m, "error", "failed: the server did not answer (" + e + "); it may be restarting or stopped, so check that it runs and try again."); fire(false, null); });
   }
   document.addEventListener("submit", function (e) {
     var form = e.target;
@@ -1245,7 +1245,6 @@
     keep: keep,
     patch: patch,
     scrollCue: scrollCue,
-    tabs: tabs,
     view: {capture: capture, restore: restore, busy: busyIn},
     ui: {edited: edited, current: current, baseline: baseline, same: same, set: set, flash: flash, note: note, refresh: refresh, markEdits: markEdits}
   };

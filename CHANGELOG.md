@@ -90,6 +90,8 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.
 - An overload 503 drains the upload so the answer arrives; abandoned warm-up backends are freed by bounded reaper threads.
 - A runtime that lost a listed file is no longer shown as installed and downloads again.
+- A newer ONNX Runtime pin no longer fails the models that run on the installed flavor: with `auto_download: false`, an outdated installed flavor (e.g. CUDA 1.31.0 under the 1.31.1 pin) left every model planned on it `Failed` with "updates available, the installed versions keep working". It is now an update that blocks nothing. Only an installed CUDA build with no kernels for the GPU still blocks, and the message says why. A `Failed` message now names only what blocks that model.
+- Dataset scans skip macOS AppleDouble files (`._<name>`) and `.DS_Store` from a folder copied off a Mac. They were read as damaged label files, flooding the debug log, and counted as frames and strays. Retention could also delete them. They are left on disk.
 - The benchmark runs each model's own device by default; several GPUs need `confirm_gpus=1` (CLI: `--confirm-gpus`), a queue job refuses it, and a breadcrumb names the last device after a hang. An empty `benchmark.devices` no longer sweeps every device.
 - A bug in the label lock (a lock held over 5 s was treated as broken) is fixed.
 - The test suite no longer has the flaky races found in phase 4; CI installs Python and node explicitly so a skipped test fails instead of passing.

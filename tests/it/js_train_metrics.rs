@@ -34,12 +34,15 @@ class N {
 const document = { createElement: t => new N(t), createTextNode: t => { const n = new N('#text'); n.textContent = t; return n; } };
 const window = { document };
 const ctx = { window, document, globalThis: {} };
-// dom.js (PrismDom, PrismFetch) sits next to the asset under test and is loaded first.
+// dom.js (PrismDom, PrismFetch, PrismFmt) sits next to the asset under test and is loaded first;
+// sort.js (PrismSort) is the page's, a stub here.
 const domJs = require('path').join(require('path').dirname(process.argv[2]), 'dom.js');
 vm.createContext(ctx);
 const domCtx = vm.createContext({document});
 vm.runInContext(fs.readFileSync(domJs, 'utf8'), domCtx);
 ctx.PrismDom = vm.runInContext('PrismDom', domCtx);
+ctx.PrismFmt = vm.runInContext('PrismFmt', domCtx);
+ctx.PrismSort = { attach() {}, apply() {} };
 vm.runInContext(src, ctx);
 const T = ctx.window.TrainMetrics;
 const hasClass = (n, c) => (n.className || '').split(' ').indexOf(c) >= 0;

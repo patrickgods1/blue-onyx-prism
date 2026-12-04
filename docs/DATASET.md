@@ -79,6 +79,10 @@ in a diagnostics bundle, never deleted by the storage sweeper, git-ignored.
   - Temporary files of an interrupted write (`.<name>.<uuid>.tmp`) are deleted by retention after an
     hour. So is a sidecar left without its image (`<stem>.json` older than an hour, no `.jpg`, no
     protected `.labels.json`).
+- **Files another OS left.** A folder copied from a Mac to exFAT, FAT or SMB holds a macOS AppleDouble
+  file `._<name>` beside every file, plus `.DS_Store` (`layout::is_os_metadata`). They are no frames,
+  label files or strays. Every scan skips them, and retention never deletes them: they are another OS's
+  files, so a day folder holding them stays (with only them in it) after its frames are pruned.
 
 ## Buckets
 

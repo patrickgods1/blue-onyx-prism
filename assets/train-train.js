@@ -154,14 +154,9 @@
     var RKEY = "bop.training.rename";
     var NEW = "__new__";
     var FEW = 50;
-    var picker = null, inv = null, byName = {}, catalog = null, timer = null, lastQuery = null;
-    var loads = window.PrismPoll.latest();
-    var mk = function (tag, cls, text) {
-      var e = document.createElement(tag);
-      if (cls) e.className = cls;
-      if (text != null) e.textContent = text;
-      return e;
-    };
+    var picker = null, inv = null, byName = {}, catalog = null, lastQuery = null;
+    var loads = TA.latest(500);
+    var mk = PrismDom.el;
     var note = function (text) { holder.replaceChildren(mk("p", "muted small", text)); };
     // The balance preview follows the picked classes.
     var changed = function () { form.dispatchEvent(new Event("tr-classes")); };
@@ -459,7 +454,7 @@
       var cat = catalog ? Promise.resolve(catalog) : CP.fetchCatalog().catch(function () { return {}; });
       Promise.all([
         cat,
-        fetch("/v1/training/dataset-classes?" + q, Object.assign({ headers: { Accept: "application/json" } }, t.init))
+        PrismFetch.send("/v1/training/dataset-classes?" + q, t.init)
           .then(TA.asJson)
       ]).then(function (r) {
         if (!t.current()) return;
@@ -475,10 +470,7 @@
         say();
       });
     };
-    var later = function () {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(load, 500);
-    };
+    var later = function () { loads.later(load); };
     form.querySelectorAll('input[name="dataset"]').forEach(function (b) { b.addEventListener("change", load); });
     var extraPath = form.elements.dataset_path;
     if (extraPath) { extraPath.addEventListener("input", later); extraPath.addEventListener("change", later); }
@@ -534,15 +526,10 @@
     if (!form || !box || !panel) return;
     var TOP = 8;
     var LABEL = { "class": "class", scene: "scene", camera: "camera", "camera-day": "camera + day" };
-    var timer = null, lastBody = null, tab = 0;
-    var loads = window.PrismPoll.latest();
+    var lastBody = null, tab = 0;
+    var loads = TA.latest(400);
     var capOn = document.getElementById("train-bal-cap-on"), cap = document.getElementById("train-bal-cap");
-    var mk = function (tag, cls, text) {
-      var e = document.createElement(tag);
-      if (cls) e.className = cls;
-      if (text != null) e.textContent = text;
-      return e;
-    };
+    var mk = PrismDom.el;
     var axes = function () {
       var out = [];
       form.querySelectorAll('input[name="balance"]').forEach(function (b) { if (b.checked) out.push(b.value); });
@@ -637,7 +624,7 @@
       t.appendChild(tb);
       wrap.appendChild(t);
       // Sortable (sort.js), one remembered sort per kind of table ("Boxes per class", ...).
-      if (window.PrismSort) window.PrismSort.attach(t, { key: "balance:" + head });
+      PrismSort.attach(t, { key: "balance:" + head });
       return wrap;
     };
     // Rows of two {name: n} maps: every name, the largest before first; at most `top`.
@@ -728,7 +715,7 @@
         var wrap = mk("div", "scroll");
         wrap.appendChild(t);
         d.appendChild(wrap);
-        if (window.PrismSort) window.PrismSort.attach(t, { key: "preflight-classes" });
+        PrismSort.attach(t, { key: "preflight-classes" });
       }
       // Frames with ignore regions (unsure, too small, under the size floor), by the run's mode
       // (`training.ignore`, set on the Refine tab): background keeps a frame with a label left and
@@ -816,7 +803,6 @@
       return !!form.querySelector('input[name="dataset"]:checked:not(:disabled)') || !!(extra && extra.value.trim());
     };
     var run = function () {
-      timer = null;
       var ax = axes();
       if (stateEl) stateEl.textContent = ax.length ? "on: " + ax.map(function (a) { return LABEL[a] || a; }).join(" + ") : "off";
       if (!ax.length) {
@@ -848,15 +834,14 @@
         panel.classList.add("tr-bal-busy");
         if (!panel.firstChild) say("Previewing the balance…");
       }
-      fetch("/v1/training/balance-preview", Object.assign({
+      PrismFetch.send("/v1/training/balance-preview", Object.assign({
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: b
       }, t.init)).then(function (res) {
-        return res.json().catch(function () { return null; }).then(function (j) {
-          if (!res.ok || !j || j.success === false) throw new Error((j && j.message) || "the server answered HTTP " + res.status);
-          return j;
-        });
+        var j = res.body;
+        if (!res.ok || !j || j.success === false) throw new Error((j && j.message) || "the server answered HTTP " + res.status);
+        return j;
       }).then(function (j) {
         if (!t.current()) return;
         panel.classList.remove("tr-bal-busy");
@@ -871,10 +856,7 @@
         if (pre) { pre.hidden = false; pre.replaceChildren(mk("p", "small error-text", "No report: " + e.message)); }
       });
     };
-    var later = function () {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, 400);
-    };
+    var later = function () { loads.later(run); };
     // Every field of the form (the Datasets step, and models, seeds and the install folder for the
     // disk estimate); the class picker's changes come as tr-classes. An unchanged form asks nothing.
     form.addEventListener("change", later);

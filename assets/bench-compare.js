@@ -13,7 +13,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
   var state = {set: params.get("set") || "", scene: params.get("scene") || "all", open: {}, tab: "scenes", pair: null, view: null, loadError: false};
-  var loads = BC.latest();
+  var loads = PrismPoll.latest();
   var focusModel = params.get("model");
   var columns = BC.columnsOf(BC.store.get("columns", []));
   var table = $("c-table"), body = $("cmp-body"), empty = $("cmp-empty");
@@ -95,7 +95,7 @@
     });
     table.replaceChildren(el("thead", {}, [head]), tbody);
     boxWidth();
-    if (window.PrismSort) PrismSort.apply(table);
+    PrismSort.apply(table);
     if (window.PrismTip) PrismTip.refresh();
   }
   // The box's visible width for the details row (style.css, .bn-details): its padding aside.
@@ -229,7 +229,7 @@
     t.appendChild(el("thead", {}, [el("tr", {}, head.map(function (h, i) { return el("th", {scope: "col", class: i && h.num !== false ? "num" : null, text: h.text || h}); }))]));
     t.appendChild(el("tbody", {}, rows));
     var w = el("div", {class: "scroll"}, [t]);
-    if (window.PrismSort) setTimeout(function () { if (t.isConnected) PrismSort.attach(t); }, 0);
+    setTimeout(function () { if (t.isConnected) PrismSort.attach(t); }, 0);
     return w;
   }
   function pairSelect(v) {
@@ -325,7 +325,7 @@
 
   // ---- the whole view ----------------------------------------------------------------------------
   function msgEl() { return $("c-msg"); }
-  function say(text, kind) { state.loadError = false; var m = msgEl(); m.className = "bn-msg small" + (kind === "error" ? " bn-error" : kind === "ok" ? " notice" : ""); m.textContent = text || ""; }
+  function say(text, kind) { state.loadError = false; PrismDom.say(msgEl(), kind, text); }
   function render() {
     var v = state.view; if (!v) return;
     S.setGoal(v.goal);
@@ -401,11 +401,10 @@
   rdlg.addEventListener("close", function () { $("c-report").focus(); });
   $("report-save").addEventListener("click", function () {
     var d = rdir.value.trim(), b = $("report-save");
-    if (!d) { rmsg.className = "bn-msg small bn-error"; rmsg.textContent = "Choose a folder first (Browse…)."; return; }
-    b.disabled = true; rmsg.className = "bn-msg small"; rmsg.textContent = "Saving…";
+    if (!d) { PrismDom.say(rmsg, "error", "Choose a folder first (Browse…)."); return; }
+    b.disabled = true; PrismDom.say(rmsg, "", "Saving…");
     PB.post("/v1/benchmark/report", new URLSearchParams({dir: d})).then(function (j) {
-      rmsg.className = "bn-msg small" + (j.success ? " notice" : " bn-error");
-      rmsg.textContent = j.success ? "Report saved to " + j.path + "." : (j.message || "The report was not saved.") + " Check the folder and try again.";
+      PrismDom.say(rmsg, j.success ? "ok" : "error", j.success ? "Report saved to " + j.path + "." : (j.message || "The report was not saved.") + " Check the folder and try again.");
       if (j.success) BC.store.set("reportDir", d);
       b.disabled = false;
     });

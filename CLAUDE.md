@@ -49,6 +49,7 @@ cargo build --no-default-features            # OpenVINO-only build (drops the `o
 cargo test                                   # unit tests need no OpenVINO
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+npm ci --ignore-scripts; node node_modules/eslint/bin/eslint.js assets   # ESLint (CI job lint-js; eslint.config.js)
 python3 -I scripts/ci/check_deps.py consistency|upstream|audit|conflicts   # Python pins (docs/RELEASE_CHECKLIST.md)
 python scripts/research/eval_autolabel.py --self-test   # auto-label scoring (docs/TRAINING.md, "Measuring auto-label")
 ```
@@ -407,7 +408,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   thread, a stale answer served while it walks; the check steps' counts come from `server::refine::open_cached`, never
   waited for). Jobs tab: `server/train_jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
   Train / Models load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
-  (`train-area.js`: form helpers, `jobs(query)`, the Jobs card's `follow` poll; `tests/it/js_training.rs`).
+  (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
 
 - **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by
   GPU (CUDA lanes by compute capability + driver, MPS on Apple); a separate `tools/train-env` from
@@ -500,9 +501,22 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `PrismDraft` (sessionStorage drafts restored only at the same revision), `PrismViewport`, `PrismPointer`,
     `PrismTip` (information only in a `title` needs a tap-to-pin `button.term`, touch has no hover). Incremental polls: `server/training/poll.rs`
     (`TrainMetrics.poll`, node parity test), `server/benchmark/poll.rs`.
-  - `assets/dom.js` (loaded right after live.js): `PrismDom` (`el`, `clear`, `report`) and `PrismFetch` (`json`,
-    `postJson`, rejecting with `status` / `body` / `conflict`), the one copy pages use (`tests/it/js_dom.rs`); node
-    tests run through `tests/it/js_harness.rs` (`run_node_ok` wants a final `ok` line).
+  - `assets/dom.js` (loaded right after live.js), the one copy pages use (`tests/it/js_dom.rs`):
+    - `PrismFetch.send(url, opts)` is the one request: resolves `{status, ok, statusText, body}` whatever the status
+      (`body` null when not JSON, so a proxy's 502 keeps its status), rejects only without an answer (network, abort);
+      `Accept: application/json` unless the headers (any HeadersInit) name one. Built on it: `json` /
+      `postJson` (reject with `status` / `body` / `conflict`), bench-core's `PB.post` / `getJSON`, `data-ajax` forms,
+      Config saves. It calls `fetch` synchronously, so a request made inside a poll run carries the poll mark; one made
+      after an await in a poll goes through `PrismPoll.fetch` itself.
+    - `PrismDom` (`el`, `clear`, `report`, `say(slot, tone, text)`: a status line's tone `''`/`muted`/`ok`/`error`/`alert`
+      swapped on the slot's own classes; `bn-msg` lines box ok / error as `notice` / `bn-error`).
+    - `PrismFmt` (`bytes` SI, `gib` for MiB figures, `duration`, `num`, `plural`, `cap`). bench-core.js and
+      train-metrics.js look it up when a format runs (src tests load them without dom.js); sort.js stays standalone
+      (inlined into exported reports).
+    - Node tests run through `tests/it/js_harness.rs` (`run_node_ok` wants a final `ok` line) and load dom.js (and
+      stub `PrismSort`) before a page script, as base.html does.
+  - ESLint (`eslint.config.js`, pinned in `package-lock.json`): `no-undef`, `no-unused-vars`, `no-redeclare` over
+    `assets/`; page globals are declared there once. Fix a hit in the code, never by a disable comment.
   - `PrismSort` (`assets/sort.js`, node-tested in `tests/it/js_sort.rs`) is the one table sorter (`data-sort="<key>"`
     or `PrismSort.attach`; re-renders call `PrismSort.apply`); ranked defaults come from Rust `data-best`, never
     a JS ranking twin.

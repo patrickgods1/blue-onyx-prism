@@ -178,6 +178,7 @@ const sandbox = {console, Promise, window: win, history: {replaceState() {}}, lo
   setInterval() { return 0; }, clearInterval() {}, document};
 const ctx = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);    // live.js: PrismPoll only
+vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'dom.js'), 'utf8'), ctx);   // PrismFetch
 sandbox.document = document;
 const fire = async (k) => { (W.listeners[k] || []).forEach(f => f({})); await tick(); };
 const answer = async (url, status, body) => {
@@ -275,8 +276,9 @@ const document = {getElementById: id => els[id] || null, querySelector: () => nu
 // live.js's pure part (no document) for the real PrismPoll.latest.
 const live = vm.createContext({});
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), live);
-const sandbox = {console, Promise, document, URLSearchParams, encodeURIComponent,
-  window: {PrismPoll: {create: () => ({kick() {}, start() {}}), latest: live.PrismPoll.latest}, addEventListener() {}},
+const PrismPoll = {create: () => ({kick() {}, start() {}}), latest: live.PrismPoll.latest};
+const sandbox = {console, Promise, document, URLSearchParams, encodeURIComponent, PrismPoll,
+  window: {PrismPoll, addEventListener() {}},
   location: {search: '', hash: '', pathname: '/train/import'},
   sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
   localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
@@ -287,6 +289,7 @@ const sandbox = {console, Promise, document, URLSearchParams, encodeURIComponent
   }};
 sandbox.window.document = document; sandbox.window.location = sandbox.location;
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'dom.js'), 'utf8'), sandbox);   // PrismFetch
 vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), sandbox);   // train-area.js: TrainArea
 vm.runInContext(fs.readFileSync(process.argv[4], 'utf8'), sandbox);   // train-import.js
 (async () => {
