@@ -260,26 +260,35 @@ mod tests {
             assert_eq!(p.len(), 1);
             p[0].url.clone()
         };
-        assert!(
-            one("windows", "x86_64", Flavor::Cuda)
-                .ends_with(&format!("onnxruntime-win-x64-gpu_cuda12-{cv}.zip"))
+        // CUDA: the CUDA 12 build of Microsoft's `onnxruntime-cuda-12` feed (nuget.org's GPU
+        // packages are CUDA 13).
+        for (os, id) in [
+            ("windows", "microsoft.ml.onnxruntime.gpu.windows"),
+            ("linux", "microsoft.ml.onnxruntime.gpu.linux"),
+        ] {
+            assert_eq!(
+                one(os, "x86_64", Flavor::Cuda),
+                format!("{}{id}/{cv}/{id}.{cv}.nupkg", catalog::ORT_CUDA12_FEED)
+            );
+            let p = packages_for(os, "x86_64", Flavor::Cuda).unwrap();
+            assert_eq!(p[0].layout, Layout::NugetOrt);
+        }
+        // CPU / CoreML: the one `Microsoft.ML.OnnxRuntime` NuGet on nuget.org, per platform.
+        let cpu = format!(
+            "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{v}/microsoft.ml.onnxruntime.{v}.nupkg"
         );
-        assert!(
-            one("linux", "x86_64", Flavor::Cuda)
-                .ends_with(&format!("onnxruntime-linux-x64-gpu_cuda12-{cv}.tgz"))
-        );
-        assert!(
-            one("linux", "x86_64", Flavor::Cpu)
-                .ends_with(&format!("onnxruntime-linux-x64-{v}.tgz"))
-        );
-        assert!(
-            one("linux", "aarch64", Flavor::Cpu)
-                .ends_with(&format!("onnxruntime-linux-aarch64-{v}.tgz"))
-        );
-        assert!(
-            one("macos", "aarch64", Flavor::CoreMl)
-                .ends_with(&format!("onnxruntime-osx-arm64-{v}.tgz"))
-        );
+        for (os, arch, f) in [
+            ("windows", "x86_64", Flavor::Cpu),
+            ("linux", "x86_64", Flavor::Cpu),
+            ("linux", "aarch64", Flavor::Cpu),
+            ("macos", "aarch64", Flavor::CoreMl),
+            ("macos", "aarch64", Flavor::Cpu),
+        ] {
+            assert_eq!(one(os, arch, f), cpu, "{os}/{arch} {f}");
+            let p = packages_for(os, arch, f).unwrap();
+            assert_eq!(p[0].layout, Layout::NugetOrt);
+            assert_eq!(p[0].kind, ArchiveKind::Zip);
+        }
         let dml = packages_for("windows", "x86_64", Flavor::DirectMl).unwrap();
         assert_eq!(dml.len(), 2);
         assert!(

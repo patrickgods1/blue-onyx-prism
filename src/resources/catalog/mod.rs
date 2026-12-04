@@ -3,10 +3,12 @@
 //!
 //! One table per resource kind:
 //! - `OPENVINO`: `openvino-runtime` per `(os, arch)`, provides `openvino:*`.
-//! - `ONNXRUNTIME`: `onnxruntime-{cpu,cuda,directml,coreml}` per `(os, arch)`. `cuda` includes
-//!   TensorRT's provider library (TensorRT itself is not downloadable), `directml` is two NuGet
-//!   packages (ONNX Runtime + `DirectML.dll`), `coreml` is the macOS package (which also serves
-//!   `cpu` there).
+//! - `ONNXRUNTIME`: `onnxruntime-{cpu,cuda,directml,coreml}` per `(os, arch)`. `cpu` and `coreml`
+//!   are the `Microsoft.ML.OnnxRuntime` NuGet package (one for every platform; on macOS its
+//!   library has both providers), `cuda` (the CUDA 12 `Microsoft.ML.OnnxRuntime.Gpu.Windows` /
+//!   `.Gpu.Linux` packages of Microsoft's `onnxruntime-cuda-12` feed, [`ORT_CUDA12_FEED`])
+//!   includes TensorRT's provider library (TensorRT itself is not downloadable), `directml` is
+//!   two NuGet packages (ONNX Runtime + `DirectML.dll`).
 //! - `CUDA_LIBS`: `nvidia-cuda-libs`, NVIDIA's CUDA 12.8 / cuDNN 9.10 redistributable wheels from
 //!   PyPI (Windows x64, Linux x64). Large and opt-in.
 //! - [`MODELS`]: the Hugging Face models of `download.rs` (`.onnx` + `.yaml` for YOLOv5 and
@@ -26,9 +28,11 @@
 //! `setup_onnxruntime` read their packages from here.
 //!
 //! Where the hashes come from: OpenVINO `<archive>.sha256` files on storage.openvinotoolkit.org;
-//! the GitHub release API `digest` for ONNX Runtime archives; the PyPI JSON API for the NVIDIA
-//! wheels; Hugging Face LFS `oid`s for `.onnx` files; NuGet packages and `.yaml` files were
-//! downloaded and hashed (the yaml git blob ids match the Hugging Face tree); the GitHub release
+//! the PyPI JSON API for the
+//! NVIDIA wheels; Hugging Face LFS `oid`s for `.onnx` files; NuGet packages and `.yaml` files were
+//! downloaded and hashed (the yaml git blob ids match the Hugging Face tree; each ONNX Runtime
+//! NuGet's author signature and signed content hash were checked, and for nuget.org also the
+//! repository countersignature and the catalog's `packageHash` SHA-512); the GitHub release
 //! API `digest` for the Ultralytics weights (downloaded and hashed), Hugging Face LFS `oid`s for
 //! the RF-DETR / DEIMv2 safetensors (downloaded and hashed; their `config.json` files downloaded and
 //! hashed), the GitHub archive of the DEIMv2 commit (downloaded and hashed), the release's
@@ -39,6 +43,21 @@ use crate::backend::detect::ComputeCapability;
 use crate::backend::spec::{Runtime, Target};
 use crate::model::ModelFamilyKind;
 use serde::{Serialize, Serializer};
+
+/// NuGet v3 flat container (`PackageBaseAddress`) of Microsoft's `onnxruntime-cuda-12` feed: the
+/// ONNX Runtime team's Azure DevOps feed (organization `aiinfra`, project `PublicPackages`,
+/// index https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/nuget/v3/index.json,
+/// the PublicPackages project whose feeds https://onnxruntime.ai/docs/install/ links). A literal for `concat!` in the runtime pins;
+/// [`ORT_CUDA12_FEED`] is the same text.
+macro_rules! ort_cuda12_feed {
+    () => {
+        "https://aiinfra.pkgs.visualstudio.com/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/9387c3aa-d9ad-4513-968c-383f6f7f53b8/nuget/v3/flat2/"
+    };
+}
+/// Where the `cuda` flavor's packages come from (the same package IDs as nuget.org's, which are
+/// the CUDA 13 build).
+pub const ORT_CUDA12_FEED: &str = ort_cuda12_feed!();
+
 mod autolabel;
 mod models;
 mod runtimes;
@@ -60,8 +79,8 @@ pub const OPENVINO_VERSION: &str = "2026.4.1";
 /// provider, checked on their export tables). The CUDA flavor has its own pin,
 /// [`ONNXRUNTIME_CUDA_VERSION`]; one flavor loads per process, so they need not match.
 pub const ONNXRUNTIME_VERSION: &str = "1.24.4";
-/// Pinned ONNX Runtime version of the `cuda` flavor (the `gpu_cuda12` release archives, split
-/// from the CUDA 13 ones since 1.25). Newer than the other flavors on purpose: 1.23 through 1.27
+/// Pinned ONNX Runtime version of the `cuda` flavor (the CUDA 12 build, split from the CUDA 13
+/// one since 1.25: nuget.org and PyPI carry only CUDA 13, so it comes from [`ORT_CUDA12_FEED`]). Newer than the other flavors on purpose: 1.23 through 1.27
 /// built the Windows package for Turing (7.5) and up, 1.28+ builds it with Pascal (`sm_61`)
 /// kernels again, so GTX 10-series cards run CUDA (see [`ORT_CUDA_BUILDS`]).
 pub const ONNXRUNTIME_CUDA_VERSION: &str = "1.31.1";
@@ -89,13 +108,6 @@ impl CudaLane {
     pub const fn label(self) -> &'static str {
         match self {
             CudaLane::Cuda12 => "CUDA 12",
-        }
-    }
-
-    /// Tag in the ONNX Runtime archive names: `onnxruntime-win-x64-gpu_cuda12-<v>.zip`.
-    pub const fn archive_tag(self) -> &'static str {
-        match self {
-            CudaLane::Cuda12 => "gpu_cuda12",
         }
     }
 
@@ -206,7 +218,7 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
             ptx: &[],
         },
     },
-    // Windows x64, 1.31.1 (`onnxruntime-win-x64-gpu_cuda12-1.31.1.zip`, the catalog's): the same
+    // Windows x64, 1.31.1 (`onnxruntime-win-x64-gpu_cuda12-1.31.1.zip`): the same
     // GPU code as 1.31.0. The shipped `onnxruntime_providers_cuda.dll` was scanned without
     // cuobjdump (fatbinary headers, magic 0xBA55ED50, every entry walked to the container's end;
     // the same scan of the 1.31.0 DLL gives the identical tally): 607 fatbinaries, 175 of them
@@ -214,7 +226,9 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
     // architecture-specific (290 sm_90 only, 91 sm_86/89/120, 38 sm_75/86/89 + PTX compute_120,
     // 9 sm_120, 4 sm_75/86/89/120), none adds a GPU below 6.1 or makes 7.0, 8.0, 9.0 or 10.0
     // runnable. Imports the same CUDA libraries as 1.31.0. Run on a GTX 1070 Ti with cuDNN 9.8
-    // (RF-DETR nano, YOLOv5): same detections as the CPU and as 1.31.0, same speed.
+    // (RF-DETR nano, YOLOv5): same detections as the CPU and as 1.31.0, same speed. The catalog's
+    // `Microsoft.ML.OnnxRuntime.Gpu.Windows` 1.31.1 of the CUDA 12 feed scans the same (607, the
+    // same groups); the feed's 1.31.0 DLLs are byte-identical to the GitHub 1.31.0 archive's.
     OrtCudaBuild {
         os: "windows",
         lane: CudaLane::Cuda12,
@@ -260,10 +274,11 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
             ptx: &[],
         },
     },
-    // Linux x64, 1.31.1 (`onnxruntime-linux-x64-gpu_cuda12-1.31.1.tgz`, the catalog's): the
+    // Linux x64, 1.31.1 (`onnxruntime-linux-x64-gpu_cuda12-1.31.1.tgz`): the
     // shipped `libonnxruntime_providers_cuda.so` scanned as the Windows row: 609 fatbinaries, 175
     // general ones with SASS sm_60, 70, 75, 80, 86, 89, 90 and 120, the rest architecture-specific
-    // subsets of those (292 sm_90 only); no PTX. Same list as 1.31.0, minimum 6.0.
+    // subsets of those (292 sm_90 only); no PTX. Same list as 1.31.0, minimum 6.0. The catalog's
+    // `Microsoft.ML.OnnxRuntime.Gpu.Linux` 1.31.1 of the CUDA 12 feed scans the same.
     OrtCudaBuild {
         os: "linux",
         lane: CudaLane::Cuda12,
@@ -516,7 +531,9 @@ pub enum Layout {
     OpenVino,
     /// ONNX Runtime GitHub release archive: `<top>/lib/<libs>`, copied flat.
     OrtRelease,
-    /// `Microsoft.ML.OnnxRuntime.DirectML` NuGet package: `runtimes/win-x64/native/<dlls>`.
+    /// ONNX Runtime NuGet package (`Microsoft.ML.OnnxRuntime`, `.DirectML`): the libraries of
+    /// the target's `runtimes/<rid>/native/` (`win-x64`, `linux-x64`, `linux-arm64`,
+    /// `osx-arm64`), copied flat.
     NugetOrt,
     /// `Microsoft.AI.DirectML` NuGet package: `bin/x64-win/DirectML.dll`.
     NugetDirectMl,
@@ -1021,10 +1038,12 @@ mod tests {
             find("MODEL:ipcam-dark", "linux", "x86_64").unwrap().id,
             "model:IPcam-dark"
         );
+        let cuda = find("onnxruntime-cuda", "windows", "x86_64").unwrap();
         assert_eq!(
-            find("onnxruntime-cuda", "windows", "x86_64").unwrap().parts[0].file_name,
-            "onnxruntime-win-x64-gpu_cuda12-1.31.1.zip"
+            cuda.parts[0].file_name,
+            "microsoft.ml.onnxruntime.gpu.windows.1.31.1.nupkg"
         );
+        assert!(cuda.parts[0].url.starts_with(ORT_CUDA12_FEED));
         assert!(find("onnxruntime-cuda", "macos", "aarch64").is_none());
     }
 
