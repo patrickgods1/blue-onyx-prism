@@ -348,6 +348,9 @@ pub fn resolve_config(cli: &Cli) -> Result<(Config, PathBuf)> {
     // saving the file meanwhile is never undone by this start's write-back.
     let _held = crate::config_file::lock(&path, crate::config_file::LOCK_WAIT)?;
     let existed = path.exists();
+    // A file of an older format: its moved values are logged, and the write-back below happens
+    // even with nothing else changed, so they move once.
+    let moves = note_format_moves(&path);
     let mut config = Config::load_or_default(&path)?;
     let loaded = config.clone();
     let base = std::env::current_dir().context("reading current directory")?;
@@ -369,7 +372,7 @@ pub fn resolve_config(cli: &Cli) -> Result<(Config, PathBuf)> {
         .validate()
         .context("invalid command-line option (the config file was not changed)")?;
     let to_save = without_one_off_flags(&config, &loaded);
-    let unchanged = existed && to_save.saved_text()? == loaded.saved_text()?;
+    let unchanged = existed && moves == 0 && to_save.saved_text()? == loaded.saved_text()?;
     if !unchanged && let Err(e) = to_save.save(&path) {
         // Runs before logging is set up: kept until `init_logging` (CO-11).
         crate::logbuf::early(
@@ -878,11 +881,51 @@ pub fn service_default_config(config_dir: &Path, exe_dir: &Path) -> Config {
 /// [`for_service_at`] with the exe dir given (tests).
 fn for_service_at_in(path: &Path, exe_dir: &Path) -> Result<Config> {
     let mut config = if path.exists() {
-        Config::load(path)?
+        upgrade_service_config(path)?
     } else {
         create_service_config(path, exe_dir)?
     };
     seed_default_model(&mut config, path);
+    Ok(config)
+}
+
+/// Log, through [`crate::logbuf::early`] (this runs before logging is set up), every value a load
+/// of the config file at `path` moves because the file is of an older format
+/// ([`crate::config::format_moves`]); returns how many.
+fn note_format_moves(path: &Path) -> usize {
+    let moves = std::fs::read_to_string(path)
+        .map(|t| crate::config::format_moves(&t))
+        .unwrap_or_default();
+    for m in &moves {
+        crate::logbuf::early(
+            tracing::Level::WARN,
+            format!("config {}: {m}", path.display()),
+        );
+    }
+    moves.len()
+}
+
+/// The service's existing config at `path` ([`Config::load`]); a file of an older format whose
+/// values moved is written back once in the current format (under the config lock, QA-016), so
+/// the move is logged once. A write that fails is a warning: the moved values apply to this run
+/// and the next start moves them again.
+fn upgrade_service_config(path: &Path) -> Result<Config> {
+    let _held = crate::config_file::lock(path, crate::config_file::LOCK_WAIT)?;
+    let moves = note_format_moves(path);
+    let config = Config::load(path)?;
+    if moves > 0
+        && let Err(e) = config.save(path)
+    {
+        crate::logbuf::early(
+            tracing::Level::WARN,
+            format!(
+                "could not write the config file {} in the current format: {e:#}. The moved \
+                 values apply to this run and move again at the next start; make the file \
+                 writable for the service's account",
+                path.display()
+            ),
+        );
+    }
     Ok(config)
 }
 
@@ -2238,6 +2281,46 @@ mod tests {
         // A config with models is left alone.
         assert!(!seed_default_model(&mut c, &path));
         assert_eq!(c.models.len(), 1);
+    }
+
+    /// S2b: a config of an older format holding the old `max_image_pixels` default is written in
+    /// the current format at the start (the service's and the command line's), so the move
+    /// happens and is logged once; a file of the current format is not rewritten.
+    #[test]
+    fn a_start_writes_an_older_format_once() {
+        let old = r#"{"port": 4000, "max_image_pixels": 50000000, "models": [{"name": "m", "path": "m.onnx"}]}"#;
+        let path = temp_cfg();
+        std::fs::write(&path, old).unwrap();
+        let exe_dir = path.parent().unwrap().to_path_buf();
+        let c = for_service_at_in(&path, &exe_dir).unwrap();
+        assert_eq!(c.max_image_pixels, crate::image::MAX_IMAGE_PIXELS_DEFAULT);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::config::format_moves(&text).is_empty(), "{text}");
+        assert_eq!(Config::load(&path).unwrap().port, 4000);
+        // The command line's start.
+        let path = temp_cfg();
+        std::fs::write(&path, old).unwrap();
+        let cli = Cli {
+            config: Some(path.clone()),
+            ..Cli::default()
+        };
+        let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(c.max_image_pixels, crate::image::MAX_IMAGE_PIXELS_DEFAULT);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::config::format_moves(&text).is_empty(), "{text}");
+        // This format: left as it is, the user's 50000000 included.
+        let mine = format!(
+            r#"{{"format": {}, "max_image_pixels": 50000000}}"#,
+            crate::config::CONFIG_FORMAT
+        );
+        std::fs::write(&path, &mine).unwrap();
+        let (c, _) = resolve_config(&cli).unwrap();
+        assert_eq!(c.max_image_pixels, 50_000_000);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            mine,
+            "not rewritten"
+        );
     }
 
     /// CO-05: the service's first start (no file) and a service config with an empty models

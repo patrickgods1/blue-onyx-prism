@@ -36,8 +36,10 @@ mod answer;
 mod apply;
 mod auth;
 mod benchmark;
-mod body_budget;
+pub(crate) mod body_budget;
 mod browse;
+#[cfg(test)]
+mod browser_tests;
 mod config_page;
 mod dataset;
 mod deadline;
@@ -576,6 +578,8 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
     for (path, method) in open_routes() {
         open = open.route(path, method);
     }
+    // A browser's cross-site POST to the detection API is refused; Blue Iris sends no such headers.
+    let open = open.route_layer(axum::middleware::from_fn(guard::open_post));
     let mut admin = Router::new();
     for (path, method) in admin_routes() {
         admin = admin.route(path, method);
@@ -771,6 +775,9 @@ pub(super) async fn admin_only(
             let poll_load = auth::cookie(req.headers(), auth::POLL_COOKIE).is_some();
             req.extensions_mut().insert(signed);
             let resp = next.run(req).await;
+            // Nothing behind the sign-in stays in the browser's cache unless the answer says so
+            // (the frames' `private, max-age`).
+            let resp = auth::no_store_unless_set(resp);
             let mut resp = auth::personalize(resp, user.as_deref()).await;
             if poll_load {
                 auth::clear_poll_cookie(&mut resp);
@@ -857,16 +864,18 @@ fn https_location(req: &axum::extract::Request, port: u16, allowed: &[String]) -
 /// serves the open routes only. Anything else there: a browser's GET or HEAD is redirected (308)
 /// to the same page over HTTPS ([`https_location`]; a foreign host name gets 403, a down HTTPS
 /// listener 503); any other method or client gets a 403 JSON answer naming the HTTPS address. A
-/// request with `Authorization` is refused (403) before anything is compared or counted: the
-/// API token is for HTTPS only. No HSTS: with a self-signed certificate it would make the
-/// browser's warning impossible to click through.
+/// request with `Authorization` is refused (403) on every path, the open routes included, before
+/// anything is compared or counted: the API token is for HTTPS only (Blue Iris sends none). No
+/// HSTS: with a self-signed certificate it would make the browser's warning impossible to click
+/// through.
 pub(super) async fn plain_gate(
     State(state): State<Arc<AppState>>,
     State(https): State<HttpsPort>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if transport_of(&req) == Transport::Tls || is_open_path(req.uri().path()) {
+    let credential = req.headers().contains_key(header::AUTHORIZATION);
+    if transport_of(&req) == Transport::Tls || (!credential && is_open_path(req.uri().path())) {
         return next.run(req).await;
     }
     let (allowed, configured) = {
@@ -2030,11 +2039,21 @@ mod tests {
         );
         let (s, _, _) = call(&state, req).await;
         assert_eq!(s, StatusCode::OK);
-        // Detection and custom/list are never affected.
+        // The open routes have their own, narrower check (S2b, `guard::open_post`, tested in
+        // `browser_tests`): a browser's cross-site POST there is refused too, one without the
+        // browser headers (Blue Iris) is not.
         let req = from_peer(
             Request::post("/v1/vision/custom/list")
                 .header("sec-fetch-site", "cross-site")
                 .header("origin", "http://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+            REMOTE,
+        );
+        let (s, _, _) = call(&state, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let req = from_peer(
+            Request::post("/v1/vision/custom/list")
                 .body(Body::empty())
                 .unwrap(),
             REMOTE,

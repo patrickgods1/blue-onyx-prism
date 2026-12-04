@@ -53,6 +53,9 @@ pub(super) struct Meta {
     /// and `save_image_path` are on: the reference copy is written from them
     /// ([`super::save`]).
     pub(super) upload: Option<bytes::Bytes>,
+    /// The address the upload came from (None: in-process, a test, a verifier crop): part of
+    /// the static-box memory's key and the collector's rate-limit key, never of a folder name.
+    pub(super) peer: Option<std::net::IpAddr>,
 }
 
 impl Meta {
@@ -72,7 +75,7 @@ pub(super) struct Job {
 pub(super) struct InFlight {
     pub(super) meta: Meta,
     pub(super) ctx: PreprocessCtx,
-    pub(super) img: Option<crate::image::RgbImage>,
+    pub(super) img: Option<super::frames::Kept>,
     pub(super) stats: crate::image_stats::ImageStats,
     pub(super) decode: Duration,
     pub(super) preprocess: Duration,
@@ -160,6 +163,7 @@ impl InFlight {
                 verify_crop: false,
                 original: None,
                 upload: None,
+                peer: None,
             },
             ctx: PreprocessCtx {
                 orig_w: 1,

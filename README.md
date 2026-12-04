@@ -390,7 +390,7 @@ it; every key can also be set in the file.
 | `save_ref_image` | `false` | Also save the unannotated image (`<name>.jpg`: the uploaded JPEG as it came, other formats as a JPEG). Boolean. Applies: at once. UI: yes |
 | `save_image_max_age_days` | `30` | Delete saved images older than this many days, 0 = keep; checked every 10 minutes. Only what the service wrote directly in `save_image_path` is deleted: each `<name>_od.jpg`, with its `<name>.jpg` when that sits beside it (`save_ref_image`); any other file there stays (changed: earlier versions deleted every `.jpg`/`.jpeg`/`.png` in the folder). Integer 0-3650. Applies: at once. UI: yes |
 | `save_image_max_mb` | `2048` | Keep the service's saved images (as above) under this many MB, deleting the oldest first, 0 = unlimited. Between the 10-minute checks the image writer counts what it adds and prunes at once when the folder passes the cap by a tenth (at least 8 MB). A save is skipped, with a warning, while the drive of `save_image_path` has less than 1 GB free. Integer 0-1000000. Applies: at once. UI: yes |
-| `max_image_pixels` | `50000000` | Largest image (width x height) accepted for decoding; checked from the header before allocating. Integer 1000-1000000000. Applies: at once. UI: no |
+| `max_image_pixels` | `24000000` | Largest image (width x height) accepted for decoding; checked from the header before allocating, and the decoder may allocate at most 8 bytes per pixel of it (a 16-bit RGBA PNG). 24 MP covers a 6000 x 4000 frame; an 8K camera (7680 x 4320) sends 33177600 pixels, so set it higher for one. A config file of an older format holding exactly `50000000` (the old default) moves to the new default once, with a warning in the log; any other value stays. Integer 1000-1000000000. Applies: at once. UI: no |
 | `intra_threads` | `0` | CPU inference threads: 0 = all physical cores but one on machines with at least 4 cores (the OS, the HTTP threads and the desktop keep a core), every core on smaller ones; set it to use every core. Server and benchmark alike. Integer 0-256. Applies: restart. UI: yes |
 | `preprocess_threads` | `0` | Decode + preprocess threads shared by every model; 0 = from the hardware profile (half the cores, 1-8; at most 2 when every model runs on the CPU). Integer 0-256; values above 32 run at 32 (warned once). Applies: restart. UI: no |
 | `inflight` | `0` | Concurrent inferences per model; 0 = from the hardware profile and the model's device. A model's own `inflight` wins. Integer 0-64; values above 8 run at 8 (warned once). Applies: restart. UI: no |
@@ -1163,7 +1163,8 @@ Other `requests_rejected_total` reasons count detection requests refused before 
 model (`body_too_large`, `decode_error`, `bad_request`, `peer_body_reads`: one address already has
 the most uploads allowed in progress, `body_timeout`: an upload took over 10 s to arrive,
 `upload_budget`: the shared upload byte budget was full, `unknown_model`: the request named no loaded
-model). Gauges: `model_info`, `model_ready`,
+model, `fair_share`: several addresses sent detections at once and this one already held its share
+of the in-flight or upload-read slots; a single Blue Iris is never refused for it). Gauges: `model_info`, `model_ready`,
 `queue_length`, `queue_capacity`, `inflight_requests`. (`rejected_initializing_total` is now
 `dropped_total{reason="initializing"}`.) Process and build:
 
@@ -1216,6 +1217,19 @@ The start-up log names the address and the certificate's fingerprint:
   Iris gets the detection API's own 503 rather than a closed connection. A TLS handshake has 10 s.
   A client that takes no data for 30 s while an answer is being sent is disconnected, and a web UI
   request body that sends nothing for 30 s is ended (the detection API keeps its 10 s upload deadline).
+- **Detection limits.** Uploads being received hold at most 1 GiB in all (every byte the parser
+  buffers counts, part headers included; past it the answer is 503 `upload_budget`). Decoded frames
+  kept after preprocessing (for `save_image_path`, `night_model` or `verify`) hold at most 1 GiB in
+  all too; a frame past it is still answered, only without its saved image, night model or
+  verifier check (a warning in the log says so). When two or more addresses send detections at
+  once, each gets a fair share of the in-flight and upload-read slots (503 `fair_share` past it);
+  one address alone, a Blue Iris sending every camera, can use them all.
+- **Browser headers.** Every answer carries `Cross-Origin-Resource-Policy: same-origin` (no other
+  site embeds one), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: same-origin`; pages
+  add a Content-Security-Policy (scripts and styles from `/static/` only, no `<base>`, no plugins)
+  and `Cross-Origin-Opener-Policy: same-origin`. Signed-in answers are `Cache-Control: no-store`
+  unless they set their own policy (frames keep a short private cache), and **Sign out** also
+  asks the browser to clear its cache of this site (`Clear-Site-Data: "cache"`).
 
 ### Local network only
 
@@ -1313,8 +1327,15 @@ Blue Iris may run on another machine, so the service listens on every interface 
   local network (Blue Iris can neither sign in nor speak HTTPS).
   Anything else: a browser's GET is redirected (308) to the same page on the HTTPS port under the
   address it used; other requests get **403** with JSON naming the HTTPS address (**503** while
-  the HTTPS listener is down). No credential is accepted there: a request with `Authorization` is
-  refused before anything is compared.
+  the HTTPS listener is down). No credential is accepted there: a request with `Authorization` gets
+  **403** on every path, the detection API included, before anything is compared (a token sent
+  over plain HTTP is readable on the network; Blue Iris sends none).
+- **The open routes refuse other sites' browsers.** A browser's POST to the detection API (either
+  port) is refused with **403** when the browser marks it `Sec-Fetch-Site: cross-site` or its
+  `Origin` is not this server's own host and port (`Origin: null` included), so a web page on
+  another site cannot make a visitor's browser feed images to the models, the dataset or the saved
+  images. Blue Iris, `curl` and scripts send neither header and are not affected, nor are this
+  server's own pages.
 - **HTTPS, port 32169, is everything else**: every page and admin action, and `/`, `/stats.json`,
   `/prometheus` and `/v1/devices`, with a signed-in session or the API token, from every address
   alike (this machine is no exception). The open routes answer there too.

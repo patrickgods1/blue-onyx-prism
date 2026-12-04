@@ -115,6 +115,17 @@ pub fn camera_key(model: &str, image_name: &str, w: u32, h: u32) -> String {
     key
 }
 
+/// The key the memory keeps a request's tracks under: its [`camera_key`], joined by the address
+/// it came from, so a client elsewhere on the LAN that names its uploads like a camera cannot
+/// teach that camera's memory to suppress a real object. `None` (no address known): the camera
+/// key itself. The dataset collector's folders and `camera_key` never include the address.
+pub fn memory_key(camera_key: &str, peer: Option<std::net::IpAddr>) -> String {
+    match peer {
+        Some(p) => format!("{camera_key}@{}", p.to_canonical()),
+        None => camera_key.to_string(),
+    }
+}
+
 fn key_of(model: &str, image_name: &str, w: u32, h: u32) -> String {
     let file = image_name
         .rsplit(['/', '\\'])
@@ -522,6 +533,47 @@ mod tests {
         assert_eq!(camera_key("m", "image.jpg", 640, 480), "m|640x480");
         assert_eq!(camera_key("m", "", 1920, 1080), "m|1920x1080");
         assert_eq!(camera_key("m", "12345.jpg", 10, 20), "m|10x20");
+    }
+
+    /// S2b (d): one camera's boxes from another address never count toward its memory: the
+    /// same name from two peers is two keys, and with no address the key is the camera key.
+    #[test]
+    fn the_memory_key_adds_the_peer() {
+        let cam = camera_key("m", "Driveway.20240101_120000.jpg", 640, 480);
+        let a: std::net::IpAddr = "10.0.0.7".parse().unwrap();
+        let b: std::net::IpAddr = "10.0.0.8".parse().unwrap();
+        let mapped: std::net::IpAddr = "::ffff:10.0.0.7".parse().unwrap();
+        assert_eq!(memory_key(&cam, None), cam);
+        assert_ne!(memory_key(&cam, Some(a)), memory_key(&cam, Some(b)));
+        assert_eq!(memory_key(&cam, Some(a)), memory_key(&cam, Some(mapped)));
+        let cfg = StaticSuppression {
+            enabled: true,
+            hits: 3,
+            ..StaticSuppression::default()
+        };
+        let t0 = Instant::now();
+        let mut m = StaticMemory::new();
+        // Peer B sends the camera's name with a fixed box, again and again.
+        for i in 0..10u64 {
+            let at = t0 + Duration::from_secs(i);
+            m.apply(
+                &memory_key(&cam, Some(b)),
+                vec![det(10.0, 0)],
+                &names(),
+                &cfg,
+                at,
+            );
+        }
+        // The camera's own frames from A: the same box is a new object there.
+        let at = t0 + Duration::from_secs(11);
+        let (kept, n) = m.apply(
+            &memory_key(&cam, Some(a)),
+            vec![det(10.0, 0)],
+            &names(),
+            &cfg,
+            at,
+        );
+        assert_eq!((kept.len(), n), (1, 0));
     }
 
     /// M2: a client-chosen name cannot grow what is kept per camera and written per frame.

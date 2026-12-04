@@ -401,7 +401,13 @@
   }
 
   // ---- CSV -------------------------------------------------------------------------------------
-  function csvCell(v) { var s = has(v) ? String(v) : ""; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+  // A text cell starting with = + - @ TAB or CR gets a leading ' so a spreadsheet shows it rather than
+  // running it as a formula (twin of Rust `benchmark::search::csv_field`); numbers are values and stay.
+  function csvCell(v) {
+    var s = has(v) ? String(v) : "";
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
   function compareCsv(view) {
     var goal = (view && view.goal) || {}, rows = (view && view.rows) || [];
     var head = ["rank", "model", "device", goal.metric || "metric", "low", "high", "recall", "precision", "f1", "f2", "f05", "fa_per_100_empty", "confidence", "ap50", "ap50_95", "roc_auc", "p50_ms", "p95_ms", "p99_ms", "flags"];

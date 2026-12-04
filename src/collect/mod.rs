@@ -127,6 +127,10 @@ pub struct DraftInput<'a> {
     pub height: u32,
     pub threshold: f32,
     pub near_margin: Option<f32>,
+    /// The address the upload came from (None: unknown, e.g. a test). Recorded in the sidecar
+    /// (`peer`) and part of the collector's per-camera rate limits and dedup
+    /// ([`store::limit_key`]); never of the camera's folder or `camera_key`.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// A record in the making (the worker fills it; the collector completes it).
@@ -155,6 +159,7 @@ impl Draft {
             height: i.height,
             threshold: i.threshold,
             near_margin: i.near_margin,
+            peer: i.peer.map(|p| p.to_canonical().to_string()),
             ..record::empty_record()
         };
         Self { at, record }
@@ -943,12 +948,49 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: None,
+            peer: None,
         });
         let cap = crate::text::MAX_NAME_BYTES;
         assert!(d.record.image_name.len() <= cap && d.record.image_name.len() > cap - 4);
         assert!(name.starts_with(&d.record.image_name));
         assert!(d.record.camera_key.len() <= cap);
         assert!(d.record.camera.len() <= 64, "the camera folder's own cap");
+    }
+
+    /// S2b (d, e): the same camera from two addresses lands in the same dataset folder under the
+    /// same `camera_key`; the address is only an added sidecar field (`peer`), absent when unknown.
+    #[test]
+    fn the_same_camera_from_two_peers_shares_its_folder_and_key() {
+        let draft = |peer: Option<&str>| {
+            Draft::new(&DraftInput {
+                model: "m",
+                device: "openvino:cpu",
+                request_id: "abc",
+                routed_from: None,
+                image_name: "Driveway.20240101_120000.jpg",
+                stats: crate::image_stats::ImageStats::default(),
+                width: 100,
+                height: 80,
+                threshold: 0.5,
+                near_margin: None,
+                peer: peer.map(|p| p.parse().unwrap()),
+            })
+        };
+        let (a, b) = (draft(Some("10.0.0.7")), draft(Some("::ffff:10.0.0.8")));
+        assert_eq!(
+            (a.record.camera.as_str(), b.record.camera.as_str()),
+            ("driveway", "driveway")
+        );
+        assert_eq!(a.record.camera_key, "m|cam:driveway");
+        assert_eq!(b.record.camera_key, a.record.camera_key);
+        assert_eq!(a.record.peer.as_deref(), Some("10.0.0.7"));
+        assert_eq!(b.record.peer.as_deref(), Some("10.0.0.8"), "plain IPv4");
+        let v = serde_json::to_value(&a.record).unwrap();
+        assert_eq!(v["peer"], "10.0.0.7");
+        let none = draft(None);
+        assert_eq!(none.record.camera_key, a.record.camera_key);
+        let v = serde_json::to_value(&none.record).unwrap();
+        assert!(v.get("peer").is_none(), "absent when unknown: {v}");
     }
 
     // QA-186: a Blue Iris camera short-named AUX gets a folder Windows can create.
@@ -965,6 +1007,7 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: None,
+            peer: None,
         });
         assert_eq!(d.record.camera_key, "m|cam:aux");
         assert_ne!(d.record.camera, "aux");
@@ -989,6 +1032,7 @@ mod tests {
             height: 80,
             threshold: 0.5,
             near_margin: Some(0.1),
+            peer: None,
         });
         assert_eq!(d.record.scene, "ir");
         assert_eq!(d.record.camera, "driveway");

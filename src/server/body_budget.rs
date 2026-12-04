@@ -114,6 +114,26 @@ impl Charge {
     pub(crate) fn held(&self) -> usize {
         self.held
     }
+
+    /// Give back up to `n` of the bytes held (all of them for `usize::MAX`).
+    pub(crate) fn release(&mut self, n: usize) {
+        let n = n.min(self.held);
+        self.held -= n;
+        self.budget.give_back(n);
+    }
+
+    /// Move up to `n` held bytes to `to`, a charge of the same budget, without touching the
+    /// budget (what one part of a request held passes to another); how many moved. A charge of
+    /// another budget gets nothing.
+    pub(crate) fn move_into(&mut self, to: &mut Charge, n: usize) -> usize {
+        if !std::ptr::eq(self.budget, to.budget) {
+            return 0;
+        }
+        let n = n.min(self.held);
+        self.held -= n;
+        to.held = to.held.saturating_add(n);
+        n
+    }
 }
 
 impl Drop for Charge {
@@ -195,6 +215,32 @@ mod tests {
         // Nothing charged: plain bytes.
         let plain = charged_bytes(BytesMut::from(&b"x"[..]), b.charge());
         assert_eq!(&plain[..], b"x");
+    }
+
+    /// S2b: part of a charge goes back, or moves to another charge of the budget without the
+    /// budget seeing it; a charge of another budget gets nothing.
+    #[test]
+    fn a_charge_releases_and_moves_part_of_its_bytes() {
+        let b = leaked(100);
+        let mut wire = b.charge();
+        assert!(wire.add(60));
+        wire.release(10);
+        assert_eq!((wire.held(), b.used()), (50, 50));
+        let mut image = b.charge();
+        assert_eq!(wire.move_into(&mut image, 30), 30);
+        assert_eq!((wire.held(), image.held(), b.used()), (20, 30, 50));
+        assert_eq!(
+            wire.move_into(&mut image, 1000),
+            20,
+            "at most what it holds"
+        );
+        let other = leaked(100);
+        let mut foreign = other.charge();
+        assert_eq!(image.move_into(&mut foreign, 5), 0);
+        wire.release(usize::MAX);
+        assert_eq!(wire.held(), 0);
+        drop(image);
+        assert_eq!(b.used(), 0);
     }
 
     #[test]

@@ -35,7 +35,9 @@ use crate::image_stats::ImageStats;
 use crate::model::enhance::{self, PreprocessModes};
 use crate::model::preprocess::Preprocessor;
 use crate::model::{Family, Normalization, PreprocessCtx, ResizeMode};
+use crate::server::body_budget::{Charge, UploadBudget};
 use crate::sync::LockExt;
+use crate::worker::frames::Kept;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashMap;
@@ -497,8 +499,12 @@ pub struct Prepared {
     pub chw: PooledBuf,
     pub ctx: PreprocessCtx,
     /// The decoded image as received (before any enhancement), kept only when the job asked
-    /// for it (`save_image_path`, forwarding to another model).
-    pub img: Option<RgbImage>,
+    /// for it (`save_image_path`, forwarding to another model) and the frame budget had room
+    /// (charged to it while kept, [`crate::worker::frames`]).
+    pub img: Option<Kept>,
+    /// The job asked to keep the frame and the frame budget had no room for it: answered
+    /// without the work that needed it.
+    pub not_kept: bool,
     /// Scene statistics of the decoded image (a strided sample, see [`crate::image_stats`]).
     pub stats: crate::image_stats::ImageStats,
     pub decode: Duration,
@@ -514,10 +520,17 @@ pub enum PrepInput {
     /// A frame another worker decoded ([`crate::worker::Decoded`]), its scene statistics (the
     /// sender's) and the sender's decode time (reported as this request's decode).
     Decoded {
-        img: RgbImage,
+        img: Kept,
         stats: ImageStats,
         decode: Duration,
     },
+}
+
+/// A decoded frame on its way through [`PrepPool::prepare_frame`] and the charge it already
+/// holds (a frame another worker kept), if any.
+struct Frame {
+    img: RgbImage,
+    charge: Option<Charge>,
 }
 
 /// One request for the pool. The reply goes to a bounded(1) channel owned by the worker.
@@ -527,6 +540,9 @@ pub struct PrepJob {
     pub spec: PrepSpec,
     /// Keep the decoded image in [`Prepared::img`].
     pub keep_image: bool,
+    /// The budget a kept frame is charged to ([`crate::worker::frames::FRAMES`] in the
+    /// service); one without room leaves it unkept ([`Prepared::not_kept`]).
+    pub(crate) frames: &'static UploadBudget,
     /// Enhancement modes of this request (from the model's live settings when the request was
     /// accepted; per request, so a config change applies to the next request). The pool picks
     /// `night_preprocess` or `preprocess` from the decoded frame's scene.
@@ -626,28 +642,31 @@ impl PrepPool {
         modes: PreprocessModes,
     ) -> Result<Prepared> {
         let mut scratch = Scratch::default();
-        Self::prepare_encoded(pre, tensors, &mut scratch, image, spec, keep_image, modes)
+        let keep = keep_image.then_some(&crate::worker::frames::FRAMES);
+        Self::prepare_encoded(pre, tensors, &mut scratch, image, spec, keep, modes)
     }
 
     /// Prepare `input` (what a pool thread does), decoding into `scratch` unless the frame is
-    /// kept. A [`PrepInput::Decoded`] frame reports the sender's decode time.
-    pub fn prepare(
+    /// kept. A [`PrepInput::Decoded`] frame reports the sender's decode time. `keep`: the
+    /// budget a kept frame is charged to (None: not kept).
+    pub(crate) fn prepare(
         pre: &mut Preprocessor,
         tensors: &Arc<TensorPool>,
         scratch: &mut Scratch,
         input: PrepInput,
         spec: &PrepSpec,
-        keep_image: bool,
+        keep: Option<&'static UploadBudget>,
         modes: PreprocessModes,
     ) -> Result<Prepared> {
         match input {
             PrepInput::Encoded(bytes) => {
-                Self::prepare_encoded(pre, tensors, scratch, &bytes, spec, keep_image, modes)
+                Self::prepare_encoded(pre, tensors, scratch, &bytes, spec, keep, modes)
             }
             PrepInput::Decoded { img, stats, decode } => {
-                let mut p = Self::prepare_frame(
-                    pre, tensors, scratch, img, stats, spec, keep_image, modes,
-                )?;
+                let (img, charge) = img.into_parts();
+                let frame = Frame { img, charge };
+                let mut p =
+                    Self::prepare_frame(pre, tensors, scratch, frame, stats, spec, keep, modes)?;
                 p.decode = decode;
                 Ok(p)
             }
@@ -662,9 +681,10 @@ impl PrepPool {
         scratch: &mut Scratch,
         image: &[u8],
         spec: &PrepSpec,
-        keep_image: bool,
+        keep: Option<&'static UploadBudget>,
         modes: PreprocessModes,
     ) -> Result<Prepared> {
+        let keep_image = keep.is_some();
         let t = Instant::now();
         let mut rgb = if keep_image {
             Vec::new()
@@ -683,8 +703,8 @@ impl PrepPool {
         let img = RgbImage { width, height, rgb };
         let stats = ImageStats::compute(&img);
         let decode = t.elapsed();
-        let mut p =
-            Self::prepare_frame(pre, tensors, scratch, img, stats, spec, keep_image, modes)?;
+        let frame = Frame { img, charge: None };
+        let mut p = Self::prepare_frame(pre, tensors, scratch, frame, stats, spec, keep, modes)?;
         p.decode = decode;
         Ok(p)
     }
@@ -708,18 +728,19 @@ impl PrepPool {
             pre,
             tensors,
             &mut scratch,
-            img,
+            Frame { img, charge: None },
             stats,
             spec,
-            keep_image,
+            keep_image.then_some(&crate::worker::frames::FRAMES),
             modes,
         )
     }
 
-    /// Preprocess an already decoded `img` whose statistics are `stats` (the enhancement of
+    /// Preprocess an already decoded `frame` whose statistics are `stats` (the enhancement of
     /// `modes` for its scene, then the letterbox / stretch into a pooled tensor) with `scratch`:
     /// the enhanced copy of a kept frame is made in its buffer, and a frame that is not kept goes
-    /// back to it afterwards.
+    /// back to it afterwards. A frame to keep that holds no charge yet is charged to `keep`; one
+    /// it has no room for is not kept ([`Prepared::not_kept`]).
     #[allow(
         clippy::too_many_arguments,
         reason = "the preprocessing state of a pool thread plus one request's inputs"
@@ -728,15 +749,16 @@ impl PrepPool {
         pre: &mut Preprocessor,
         tensors: &Arc<TensorPool>,
         scratch: &mut Scratch,
-        img: RgbImage,
+        frame: Frame,
         stats: ImageStats,
         spec: &PrepSpec,
-        keep_image: bool,
+        keep: Option<&'static UploadBudget>,
         modes: PreprocessModes,
     ) -> Result<Prepared> {
         let t = Instant::now();
+        let keep_image = keep.is_some();
         let mode = modes.for_scene(stats.scene());
-        let mut img = img;
+        let Frame { mut img, charge } = frame;
         let mut enhanced = None;
         if !mode.is_none() {
             if keep_image {
@@ -761,11 +783,20 @@ impl PrepPool {
         if let Some(e) = enhanced {
             scratch.put(e.rgb);
         }
-        let img = if keep_image {
-            Some(img)
-        } else {
-            scratch.put(img.rgb);
-            None
+        let (img, not_kept) = match (keep, charge) {
+            (None, _) => {
+                scratch.put(img.rgb);
+                (None, false)
+            }
+            // Already charged (a frame another worker kept): it stays charged as it is.
+            (Some(_), Some(charge)) => (Some(Kept::from_parts(img, Some(charge))), false),
+            (Some(budget), None) => match Kept::charge(img, budget) {
+                Ok(kept) => (Some(kept), false),
+                Err(img) => {
+                    scratch.put(img.rgb);
+                    (None, true)
+                }
+            },
         };
         let ctx = ctx?;
         let preprocess = t.elapsed();
@@ -773,6 +804,7 @@ impl PrepPool {
             chw,
             ctx,
             img,
+            not_kept,
             stats,
             decode: Duration::ZERO,
             preprocess,
@@ -835,6 +867,7 @@ fn pool_thread(rx: Receiver<PrepJob>, tensors: Arc<TensorPool>, done: Arc<Atomic
             input,
             spec,
             keep_image,
+            frames,
             preprocess,
             reply,
         } = job;
@@ -846,7 +879,7 @@ fn pool_thread(rx: Receiver<PrepJob>, tensors: Arc<TensorPool>, done: Arc<Atomic
                 &mut scratch,
                 input,
                 &spec,
-                keep_image,
+                keep_image.then_some(frames),
                 preprocess,
             )
         }));
@@ -885,6 +918,7 @@ mod tests {
                 input: PrepInput::Encoded(image.into()),
                 spec,
                 keep_image: keep,
+                frames: &crate::worker::frames::FRAMES,
                 preprocess: PreprocessModes::default(),
                 reply: tx,
             },
@@ -959,7 +993,7 @@ mod tests {
                 assert_eq!(&*p.chw, tensor(img, want_mode, &mut pre), "{want_mode}");
                 assert_eq!(p.stats, stats);
                 // The kept image is the frame as received.
-                assert_eq!(p.img.as_ref(), keep.then_some(img));
+                assert_eq!(p.img.as_deref(), keep.then_some(img));
             }
         }
         assert_eq!(
@@ -1023,7 +1057,7 @@ mod tests {
                 scratch,
                 PrepInput::Encoded(bytes.to_vec().into()),
                 &spec,
-                keep,
+                keep.then_some(&crate::worker::frames::FRAMES),
                 PreprocessModes::default(),
             )
             .unwrap()
@@ -1054,7 +1088,7 @@ mod tests {
             ptr,
             "a kept frame never aliases the scratch"
         );
-        assert_eq!(img, want.img.as_ref().unwrap());
+        assert_eq!(&**img, &**want.img.as_ref().unwrap());
         assert_eq!(scratch.as_ptr(), ptr);
 
         // A larger frame than the limit: decoded, then its buffer is freed, not kept.
@@ -1074,7 +1108,7 @@ mod tests {
                 &mut scratch,
                 PrepInput::Encoded(b"not an image".to_vec().into()),
                 &spec,
-                false,
+                None,
                 PreprocessModes::default(),
             )
             .is_err()
@@ -1096,12 +1130,13 @@ mod tests {
             let before = pool.jobs_done();
             pool.submit(PrepJob {
                 input: PrepInput::Decoded {
-                    img: img.clone(),
+                    img: Kept::unaccounted(img.clone()),
                     stats,
                     decode: Duration::from_millis(7),
                 },
                 spec,
                 keep_image: keep,
+                frames: &crate::worker::frames::FRAMES,
                 preprocess: PreprocessModes::default(),
                 reply: tx,
             })
@@ -1114,8 +1149,80 @@ mod tests {
             assert_eq!(p.ctx, ctx);
             assert_eq!(p.decode, Duration::from_millis(7));
             assert_eq!(p.stats, stats);
-            assert_eq!(p.img.as_ref(), keep.then_some(&img));
+            assert_eq!(p.img.as_deref(), keep.then_some(&img));
         }
+    }
+
+    /// S2b: a frame to keep is charged to the frame budget for its buffer's capacity while it
+    /// is kept; one the budget has no room for is not kept (the request is still prepared and
+    /// answered, `not_kept` says why its frame is missing). A frame another worker already
+    /// charged is kept as it is, not charged twice.
+    #[test]
+    fn kept_frames_are_charged_and_one_over_the_budget_is_not_kept() {
+        use crate::server::body_budget::leaked;
+        let spec = PrepSpec::new(32, 32, ResizeMode::Letterbox, None);
+        let tensors = TensorPool::new();
+        let mut pre = spec.preprocessor();
+        let mut scratch = Scratch::default();
+        let bytes = jpeg(40, 30);
+        let mut run = |input: PrepInput, keep: Option<&'static UploadBudget>| {
+            PrepPool::prepare(
+                &mut pre,
+                &tensors,
+                &mut scratch,
+                input,
+                &spec,
+                keep,
+                PreprocessModes::default(),
+            )
+            .unwrap()
+        };
+        let roomy = leaked(1 << 20);
+        let p = run(PrepInput::Encoded(bytes.clone().into()), Some(roomy));
+        let kept = p.img.as_ref().expect("kept");
+        assert!(!p.not_kept);
+        assert!(roomy.used() >= 40 * 30 * 3, "{}", roomy.used());
+        assert_eq!(roomy.used(), kept.rgb.capacity());
+        drop(p);
+        assert_eq!(roomy.used(), 0, "given back with the frame");
+
+        let full = leaked(0);
+        let p = run(PrepInput::Encoded(bytes.clone().into()), Some(full));
+        assert!(p.img.is_none() && p.not_kept);
+        assert_eq!(p.ctx.orig_w, 40, "still prepared");
+        assert_eq!((full.used(), full.rejected()), (0, 1));
+        let p = run(PrepInput::Encoded(bytes.into()), None);
+        assert!(p.img.is_none() && !p.not_kept, "not asked to keep");
+
+        // A forwarded frame keeps the sender's charge (not charged again, not refused).
+        let img = crate::image::decode(&jpeg(40, 30)).unwrap();
+        let sent = Kept::charge(img, roomy).unwrap();
+        let held = roomy.used();
+        let p = run(
+            PrepInput::Decoded {
+                img: sent,
+                stats: ImageStats::default(),
+                decode: Duration::ZERO,
+            },
+            Some(full),
+        );
+        assert!(p.img.is_some() && !p.not_kept);
+        assert_eq!(roomy.used(), held);
+        drop(p);
+        assert_eq!(roomy.used(), 0);
+        // Not kept here: the sender's charge goes with it.
+        let img = crate::image::decode(&jpeg(40, 30)).unwrap();
+        let sent = Kept::charge(img, roomy).unwrap();
+        let p = run(
+            PrepInput::Decoded {
+                img: sent,
+                stats: ImageStats::default(),
+                decode: Duration::ZERO,
+            },
+            None,
+        );
+        assert!(p.img.is_none());
+        assert_eq!(roomy.used(), 0);
     }
 
     /// A clock tests move by hand.

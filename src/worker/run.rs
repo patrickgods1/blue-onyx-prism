@@ -498,6 +498,7 @@ impl WorkerCtx {
                 input,
                 spec: eng.spec,
                 keep_image,
+                frames: self.frames(),
                 preprocess: meta.live.preprocess,
                 reply: tx,
             };
@@ -535,6 +536,7 @@ impl WorkerCtx {
             verify_crop: false,
             original,
             upload,
+            peer: req.peer,
         };
         (meta, Input::Bytes(req.image_data))
     }
@@ -556,6 +558,7 @@ impl WorkerCtx {
             purpose,
             original,
             upload,
+            peer,
         } = d;
         let meta = Meta {
             reply,
@@ -570,6 +573,7 @@ impl WorkerCtx {
             verify_crop: purpose == Purpose::Verify,
             original: original.filter(|_| purpose == Purpose::NightModel),
             upload: upload.filter(|_| purpose == Purpose::NightModel),
+            peer,
         };
         (meta, Input::Decoded { img, stats, decode })
     }
@@ -623,6 +627,7 @@ impl WorkerCtx {
             budget,
             original,
             upload,
+            peer,
             ..
         } = meta;
         let decoded = Decoded {
@@ -639,6 +644,7 @@ impl WorkerCtx {
             purpose: Purpose::NightModel,
             original,
             upload,
+            peer,
         };
         let (back, reason) = match target
             .sender
@@ -683,6 +689,7 @@ impl WorkerCtx {
             verify_crop: false,
             original: d.original,
             upload: d.upload,
+            peer: d.peer,
         };
         Some(self.fall_back(meta, prepared, d.img, &night, reason))
     }
@@ -699,7 +706,7 @@ impl WorkerCtx {
         &self,
         meta: Meta,
         mut prepared: Prepared,
-        img: crate::image::RgbImage,
+        img: super::frames::Kept,
         night: &str,
         reason: RouteFallback,
     ) -> Job {
@@ -803,7 +810,12 @@ impl WorkerCtx {
     ) -> Stage {
         let provider = loaded_provider(&self.device).unwrap_or_default();
         match r {
-            Ok(Ok(prepared)) => Stage::Ready(prepared),
+            Ok(Ok(prepared)) => {
+                if prepared.not_kept {
+                    super::frames::note_not_kept(&self.cfg.name, &meta.request_id, self.frames());
+                }
+                Stage::Ready(prepared)
+            }
             Ok(Err(e)) => Stage::Answer(self.decode_failure(meta, &provider, &e)),
             Err(_) => Stage::Answer(self.failure(
                 meta,
@@ -879,6 +891,7 @@ impl WorkerCtx {
                 stats,
                 decode,
                 preprocess,
+                not_kept: _,
             } = prepared;
             // The tensor goes to the backend, which returns it to the pool (see
             // `Backend::submit_pooled`).
@@ -1419,7 +1432,10 @@ impl WorkerCtx {
         if !st.enabled && memory.keys() == 0 {
             return dets;
         }
-        let key = crate::static_memory::camera_key(&self.cfg.name, &f.meta.image_name, w, h);
+        let key = crate::static_memory::memory_key(
+            &crate::static_memory::camera_key(&self.cfg.name, &f.meta.image_name, w, h),
+            f.meta.peer,
+        );
         let before = removed.as_ref().map(|_| dets.clone());
         let (dets, n) = memory.apply(&key, dets, &self.cfg.classes, st, Instant::now());
         counts.add(SuppressReason::Static, n);
@@ -1469,6 +1485,7 @@ impl WorkerCtx {
                 height: f.ctx.orig_h,
                 threshold,
                 near_margin,
+                peer: f.meta.peer,
             },
         );
         let params = PostParams {
@@ -1706,6 +1723,23 @@ impl WorkerCtx {
         }
     }
 
+    /// The budget this worker's kept frames are charged to: a test's
+    /// ([`super::TestFaults::frames`]), else [`super::frames::FRAMES`].
+    #[cfg(test)]
+    fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
+        self.cfg.faults.frames.unwrap_or(&super::frames::FRAMES)
+    }
+
+    /// The budget this worker's kept frames are charged to: [`super::frames::FRAMES`].
+    #[cfg(not(test))]
+    #[allow(
+        clippy::unused_self,
+        reason = "the test build reads the worker's faults"
+    )]
+    fn frames(&self) -> &'static crate::server::body_budget::UploadBudget {
+        &super::frames::FRAMES
+    }
+
     /// The image saver of this worker: a test's ([`super::TestFaults::saver`]), else None (the
     /// process-wide one).
     #[cfg(test)]
@@ -1767,6 +1801,7 @@ impl WorkerCtx {
             metrics: self.metrics.clone(),
             peers: self.cfg.peers.clone(),
             saver: self.saver(),
+            frames: self.frames(),
         }
     }
 }
@@ -2036,7 +2071,7 @@ impl DoneLine {
 enum Input {
     Bytes(bytes::Bytes),
     Decoded {
-        img: crate::image::RgbImage,
+        img: super::frames::Kept,
         stats: crate::image_stats::ImageStats,
         decode: Duration,
     },

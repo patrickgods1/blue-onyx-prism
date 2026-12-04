@@ -341,3 +341,73 @@ async fn the_legacy_cookie_is_cleared_on_both_ports_and_ignored() {
         0
     );
 }
+
+/// `Authorization` on the plain port is refused on every path, the open routes included (the
+/// token would travel unencrypted whatever it was sent to), before anything is compared or
+/// counted. Blue Iris sends no such header, so it is not affected.
+#[tokio::test]
+async fn authorization_is_refused_on_every_plain_path() {
+    let state = test_state();
+    std::fs::write(
+        crate::admin_token::prepare(&state.config_read()).unwrap(),
+        "ab".repeat(32),
+    )
+    .unwrap();
+    let with_auth = |mut req: Request<Body>| {
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", "ab".repeat(32)).parse().unwrap(),
+        );
+        req
+    };
+    let detection = || {
+        plain(from_peer(
+            Request::post("/v1/vision/detection")
+                .header(header::HOST, "192.168.1.5:32168")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=X")
+                .body(Body::from("--X--\r\n"))
+                .unwrap(),
+            REMOTE,
+        ))
+    };
+    let mut requests = vec![
+        ("detection", with_auth(detection())),
+        (
+            "custom",
+            with_auth(plain(from_peer(
+                Request::post("/v1/vision/custom/ipcam-general")
+                    .header(header::HOST, "192.168.1.5:32168")
+                    .header(header::CONTENT_TYPE, "multipart/form-data; boundary=X")
+                    .body(Body::from("--X--\r\n"))
+                    .unwrap(),
+                REMOTE,
+            ))),
+        ),
+    ];
+    for uri in [
+        "/v1/status",
+        "/static/style.css",
+        "/v1/config",
+        "/v1/vision/custom/list",
+        "/favicon.ico",
+    ] {
+        requests.push((uri, with_auth(get(uri, "192.168.1.5:32168", false))));
+    }
+    for (what, req) in requests {
+        let (s, h, b) = call_with_https(&state, Some(HTTPS), req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{what}: {}", text(&b));
+        assert!(text(&b).contains("plain HTTP"), "{what}: {}", text(&b));
+        assert_eq!(h[header::CACHE_CONTROL], "no-store", "{what}");
+    }
+    let remote = "10.0.0.5".parse().unwrap();
+    assert_eq!(state.admin_failures.lock().unwrap().count(remote), 0);
+    assert_eq!(state.login.failures.lock().unwrap().count(remote), 0);
+    // Without the header the same requests are served (Blue Iris).
+    let (s, _, _) = call_with_https(&state, Some(HTTPS), detection()).await;
+    assert_ne!(s, StatusCode::FORBIDDEN);
+    let req = get("/v1/config", "192.168.1.5:32168", false);
+    assert_eq!(
+        call_with_https(&state, Some(HTTPS), req).await.0,
+        StatusCode::OK
+    );
+}

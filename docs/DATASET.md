@@ -69,7 +69,10 @@ in a diagnostics bundle, never deleted by the storage sweeper, git-ignored.
     every OS, because Windows cannot create such a folder and a dataset may be copied there. A camera folder
     `aux`, `con`, `nul` or `prn` already written on Linux or macOS stays readable, but that camera's new
     frames go to `<name>_`, so it shows as two cameras.
-  - Rate limits and dedup work per camera folder, across models.
+  - Rate limits and dedup work per camera folder and client address, across models: frames from
+    another address with the same camera name (a script, a test client) never use up the camera's
+    rate limits or count as its near duplicates. The folder and `camera_key` never include the
+    address, so the camera's frames stay in one folder whatever sends them.
 - **The `.jpg`** is the upload byte for byte when it is a JPEG (`image.original: true`). Any other
   format is re-encoded as a quality-92 JPEG (`original: false`).
 - **Writes** go to a temporary file in the same folder and are then renamed, in a fixed order: image
@@ -216,6 +219,7 @@ the threshold (a unit test checks this). At most the 20 highest are kept.
   "image_name": "Driveway.20261022_123456.jpg",
   "camera": "driveway",
   "camera_key": "IPcam-general|cam:driveway",
+  "peer": "192.168.1.20",
   "scene": "ir",
   "stats": {"mean_luma": 61.2, "chroma_spread": 0.4, "tint_spread": 0.3, "is_ir": true, "is_dark": false},
   "width": 1920, "height": 1080,
@@ -252,6 +256,9 @@ the threshold (a unit test checks this). At most the 20 highest are kept.
   another scene or an evicted thumbnail) or `skips_dedup` (a near duplicate saved for a bucket that skips
   the dedup). Absent on imported frames and frames saved before it was recorded; older readers ignore it.
 - `routed_from` is absent when the frame was not forwarded by another model.
+- `peer` is the address the upload came from (an IPv4 client on a dual-stack socket as plain IPv4).
+  Absent on imported frames and frames saved before it was recorded. Only written: nothing reads it
+  (older readers ignore it too), and it is never part of the folder or `camera_key`.
 - `near_margin` and `below_threshold` appear only with `near_threshold` on.
 - `verify` appears only when the request went through the verifier. Its `failure` is set when
   candidates stayed unverified (`timeout`, `busy`, `not ready`, ...).

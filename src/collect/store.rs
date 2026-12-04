@@ -281,6 +281,18 @@ impl std::fmt::Debug for Store {
     }
 }
 
+/// The key of a frame's per-camera rate limits, dedup references and storm cap: its camera
+/// folder (`record.camera`) joined by the address it came from (`record.peer`), so a client
+/// elsewhere on the LAN that names its uploads like a camera cannot use up that camera's rate
+/// limits or make its frames look like duplicates. Without an address: the camera alone. The
+/// frame is still saved in the camera's folder with its `camera_key`.
+pub(crate) fn limit_key(record: &super::record::Record) -> String {
+    match &record.peer {
+        Some(peer) => format!("{}@{peer}", record.camera),
+        None => record.camera.clone(),
+    }
+}
+
 /// Uniform in `[0, 1)` from the request id and bucket (FNV-1a), so sampling is deterministic.
 pub fn sample(request_id: &str, bucket: Bucket) -> f64 {
     let mut h = super::hash::fnv1a64(
@@ -630,7 +642,9 @@ impl Store {
             METRICS.record_drop(Dropped::Disk);
             return Handled::Dropped(Dropped::Disk);
         }
-        let camera = record.record.camera.clone();
+        // The rate limits and the dedup are per camera and sending address; the folder is the
+        // camera's alone (`record.camera`).
+        let camera = limit_key(&record.record);
         self.note_camera(&camera, at, &settings);
         let scene = scene_of(&record.record.scene);
         let passing: Vec<Bucket> = matched
@@ -1231,6 +1245,53 @@ mod tests {
             assert_eq!(side.id, r.stem);
         }
         assert_eq!(Summary::scan(&tmp.0), st.summary);
+    }
+
+    /// S2b (d): the per-camera rate limit is per camera and address: the same camera name from
+    /// another address is not held back by the first one's frame (a LAN client naming its
+    /// uploads like a camera cannot use up that camera's limit), and both frames land in the
+    /// camera's one folder with the same `camera_key`.
+    #[test]
+    fn rate_limits_are_per_peer_and_the_folder_is_not() {
+        let tmp = Tmp::new();
+        let s = settings(&tmp.0, |c| {
+            c.buckets.positive.per_camera_min_interval_s = 30
+        });
+        let mut st = store();
+        let from = |peer: &str, rid: &str, at: SystemTime| {
+            let mut d = positive("drive", rid, at);
+            d.record.peer = Some(peer.to_string());
+            d
+        };
+        let saved = |out: Handled| match out {
+            Handled::Saved { rel, .. } => rel,
+            other => panic!("{other:?}"),
+        };
+        let a = saved(st.handle(frame(&s, from("10.0.0.7", "r1", t(0)), 1)));
+        let b = saved(st.handle(frame(&s, from("10.0.0.8", "r2", t(5)), 2)));
+        assert_eq!(
+            st.handle(frame(&s, from("10.0.0.7", "r3", t(10)), 3)),
+            Handled::Dropped(Dropped::Rate),
+            "the first address is still limited"
+        );
+        let folder = |rel: &str| rel.rsplit_once('/').unwrap().0.to_string();
+        assert_eq!(folder(&a), folder(&b));
+        assert!(a.starts_with("day/drive/"), "{a}");
+        for rel in [&a, &b] {
+            let jpg = layout::resolve(&tmp.0, rel, "jpg").unwrap();
+            let side: Record =
+                serde_json::from_slice(&std::fs::read(jpg.with_extension("json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                (side.camera.as_str(), side.camera_key.as_str()),
+                ("drive", "m|cam:drive")
+            );
+        }
+        assert_eq!(st.cameras(), 2, "two limit keys, one camera");
+        // No address: the camera alone, as before.
+        let mut d = positive("drive", "r4", t(20));
+        d.record.peer = None;
+        assert_eq!(limit_key(&d.record), "drive");
     }
 
     #[test]
