@@ -100,7 +100,7 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-grac
 # `Service::call` on the router per connection; already a dependency of axum.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # CIDR parsing of `allowed_networks` (`server::network`); already in the tree through reqwest.
-ipnet = "=2.12.2"
+ipnet = "=2.12.3"
 # This machine's interfaces (address + prefix) and default gateways for the network rule
 # (`server::network::lan`): one crate for both on every OS. No default features, `gateway` only:
 # that drops the Android JNI extras and the extra SystemConfiguration API features. On macOS the
