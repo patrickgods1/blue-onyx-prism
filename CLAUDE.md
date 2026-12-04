@@ -525,9 +525,15 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (re-own the data root, `bop_own_data_root`); native installers in `packaging/` (WiX MSI, cargo-deb /
   cargo-generate-rpm metadata in Cargo.toml, pkgbuild pkg; built and smoke-tested by `packaging/build-installers.sh` /
   `smoke-test-installers.sh` in `release.yml` and `packaging.yml`; unsigned).
-  - The MSI moves a data folder (and its `openvino` / `onnxruntime` / `tools`) owned by anyone but Administrators /
-    SYSTEM (LocalService for those three), or a link, aside as `<name>.untrusted-<time>` (`MoveAsideUntrusted`, owner
-    read from the SDDL text, CLM-safe); `install_service.ps1` mirrors it. Users get `(OI)(NP)RX` on the root only.
+  - Data folder trust: `scripts/data_folder_trust.ps1` (CLM-safe: owner SIDs from the SDDL text, no .NET), installed
+    by the MSI and dot-sourced by `install_service.ps1`. MSI deferred `WixQuietExec` CAs after InstallFiles: `-Phase
+    Before` (a root that is a link or not BA/SY-owned is moved aside and made again; an unprotected root, i.e. 0.1.0 /
+    0.2.0, also loses `openvino` / `onnxruntime` / `tools` / `cache` / `auth` and their `.<name>.*` siblings), then
+    `ProtectDataFolder`, then `-Phase After` (every top-level entry that is a link or not BA/SY/LS-owned is moved
+    aside). Aside = `<name>.untrusted-<time>-<random>`, never deleted. `install_service.ps1` checks everything before
+    it registers the service (removes it if a later step fails), refuses a linked, foreign or broadly writable install
+    dir and a shared / UNC / foreign `download_dir`, and never uses `icacls /T` (it follows junctions). Users get
+    `(OI)(NP)RX` on the root only. Every CA runs in `System64Folder`.
   - The MSI sets a protected DACL with `icacls` (not `util:PermissionEx`, which merges), keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with
