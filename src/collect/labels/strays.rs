@@ -26,6 +26,9 @@
 //!   is walked: an export's `images/`, `refine/`, `spots/` and whatever else a user keeps there are
 //!   left alone.
 //!
+//! A file another OS left in a copied folder ([`layout::is_os_metadata`]: macOS `._<name>`
+//! AppleDouble files, `.DS_Store`) is no image, whatever its extension.
+//!
 //! A folder that cannot be listed is counted in [`Strays::unreadable`] (the scene and camera
 //! folders as [`layout::day_dirs_checked`] reports them), never an error. Memory: the queue's
 //! frames, and per day folder being listed its index ids and image names; the strays' paths
@@ -145,7 +148,7 @@ fn images_in(folder: &Path) -> Option<Vec<String>> {
         rd.flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| is_image(n))
+            .filter(|n| is_image(n) && !layout::is_os_metadata(n))
             .collect(),
     )
 }

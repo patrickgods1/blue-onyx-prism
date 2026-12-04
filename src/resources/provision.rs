@@ -237,8 +237,8 @@ impl Provisioner {
             }
         }
         for n in &resolution.optional {
-            match &n.update_from {
-                Some(old) => info!(
+            match (&n.update_from, &n.unusable) {
+                (Some(old), None) => info!(
                     "{} {} is available ({}; {} is installed and keeps working); set \
                      allow_large_downloads, or press Update on the Config page, to download it",
                     n.id(),
@@ -246,7 +246,16 @@ impl Provisioner {
                     super::catalog::format_size(n.size()),
                     old
                 ),
-                None => info!(
+                (Some(old), Some(why)) => info!(
+                    "{} could use {} {} ({}) on its planned device; the installed {old} cannot \
+                     run there: {why}; set allow_large_downloads to download what that device \
+                     needs",
+                    n.blocking_models.join(", "),
+                    n.id(),
+                    n.resource.version,
+                    super::catalog::format_size(n.size())
+                ),
+                _ => info!(
                     "{} could use {} ({}); set allow_large_downloads to download it",
                     n.blocking_models.join(", "),
                     n.id(),
@@ -634,12 +643,13 @@ impl Provision {
         })
     }
 
-    /// `Failed` message for a blocked model when `auto_download` is off.
+    /// `Failed` message for a blocked model when `auto_download` is off: what blocks this model
+    /// (never another model's needs, never an update, which blocks nothing).
     pub fn manual_failure(&self, model: &str) -> Option<String> {
         if self.blocks(model).is_empty() || self.downloading_all(model) {
             return None;
         }
-        self.resolution.manual_message()
+        self.resolution.manual_message_for(model)
     }
 
     /// Every resource `model` waits for is being downloaded (always with `auto_download`).

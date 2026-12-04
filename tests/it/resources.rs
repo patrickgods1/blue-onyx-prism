@@ -13,7 +13,7 @@ use blue_onyx_prism::resources::catalog::{
     SHIPPED_PLATFORMS,
 };
 use blue_onyx_prism::resources::resolve::{
-    FETCH_FOR_CONFIG, Installed, Resolution, downloadable_options, needed,
+    FETCH_FOR_CONFIG, Installed, Resolution, downloadable_options, is_plain_update, needed,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -602,7 +602,11 @@ fn outdated_cuda_flavor_is_updated() {
     assert_eq!(ids(&r), ["onnxruntime-cuda"]);
     let n = &r.needs[0];
     assert!(n.after_restart);
-    assert!(n.reason.ends_with("(update from 1.24.4)"), "{}", n.reason);
+    // 1.24.4 has no Pascal kernels: no plain update, the reason says why instead of
+    // "(update from 1.24.4)".
+    assert_eq!(n.update_from.as_deref(), Some("1.24.4"));
+    assert!(n.unusable.is_some(), "{n:?}");
+    assert!(!n.reason.contains("update from"), "{}", n.reason);
     assert!(inst.outdated(n.resource));
     assert_eq!(n.resource.version, "1.31.1");
     // The current version installed: nothing to download.
@@ -652,6 +656,304 @@ fn outdated_cuda_flavor_is_updated() {
     let r = needed(&cfg, &hw, &live);
     assert!(r.is_satisfied(), "{:?}", ids(&r));
     assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+}
+
+/// The dev box of 2026-12 (GTX 1070 Ti + UHD 630, `auto_download: false`, large downloads not
+/// allowed): ONNX Runtime CUDA 1.31.0 installed and active, the catalog pins 1.31.1. 1.31.0 has
+/// Pascal kernels, so the models run on it: the pin is an update that blocks nothing, and the
+/// manual message calls it one. (It used to be planned as a missing runtime that blocked every
+/// model on `ort:cuda:0`, which `auto_download: false` then turned into Failed.)
+#[test]
+fn installed_cuda_flavor_that_runs_the_gpu_blocks_nothing() {
+    let mut cfg = ipcam();
+    cfg.auto_download = false;
+    let hw = win(vec![pascal(0), intel_igpu(1)]);
+    let mut inst = files_only(&cfg)
+        .with_resources(&["onnxruntime-cuda", CUDA_LIBS_ID, OPENVINO_RUNTIME_ID])
+        .with_version("onnxruntime-cuda", "1.31.0")
+        .with_version(CUDA_LIBS_ID, "cuda-12.8.1+cudnn-9.8.0.87");
+    inst.active_ort = Some(Flavor::Cuda);
+    let mut live = inst.clone();
+    live.probe = Some(RuntimeProbe {
+        openvino: OpenVinoProbe::with_device_names(&["CPU".to_string(), "GPU".to_string()]),
+        ort: OrtProbe::installed(
+            "cuda",
+            vec![
+                EpStatus::usable(Target::Cuda),
+                EpStatus::usable(Target::TensorRt),
+                EpStatus::usable(Target::Cpu),
+            ],
+        )
+        .with_version("1.31.0"),
+    });
+    for (what, inst) in [("snapshot", &inst), ("live probe", &live)] {
+        let r = needed(&cfg, &hw, inst);
+        assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0", "{what}");
+        assert_eq!(
+            r.blocking("IPcam-general").count(),
+            0,
+            "{what}: {:?}",
+            r.needs
+        );
+        assert_eq!(ids(&r), ["onnxruntime-cuda"], "{what}");
+        let n = &r.needs[0];
+        assert!(n.blocking_models.is_empty(), "{what}: {n:?}");
+        assert_eq!(n.update_from.as_deref(), Some("1.31.0"), "{what}");
+        assert!(n.after_restart, "{what}");
+        assert_eq!(n.unusable, None, "{what}");
+        let msg = r.manual_message().unwrap();
+        assert!(msg.contains("updates available"), "{what}: {msg}");
+        assert!(!msg.contains("missing"), "{what}: {msg}");
+        assert!(!msg.contains("cannot run"), "{what}: {msg}");
+        assert_eq!(r.manual_message_for("IPcam-general"), None, "{what}");
+        // Not offered as a download: the device runs now.
+        assert!(
+            downloadable_options(&cfg, &hw, inst, true)
+                .iter()
+                .all(|d| !d.device.to_string().starts_with("ort:cuda")),
+            "{what}"
+        );
+        // With auto_download: queued as an update for the next start, the model not waiting.
+        let mut auto = cfg.clone();
+        auto.auto_download = true;
+        let r = needed(&auto, &hw, inst);
+        assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0", "{what}");
+        let queued: Vec<&str> = r.downloads().iter().map(|n| n.id()).collect();
+        assert_eq!(queued, ["onnxruntime-cuda"], "{what}");
+        assert!(r.downloads()[0].after_restart, "{what}");
+        assert!(is_plain_update(&r.downloads()[0]), "{what}");
+        assert_eq!(r.blocking("IPcam-general").count(), 0, "{what}");
+    }
+}
+
+/// `onnxruntime_dir` / `ORT_DYLIB_PATH` set: the library that loads is not the catalog folder's,
+/// so an old version recorded there is neither an update nor a reason the device cannot run.
+#[test]
+fn pinned_library_is_not_judged_by_the_catalog_folder() {
+    let mut cfg = ipcam();
+    cfg.auto_download = false;
+    let hw = win(vec![pascal(0), intel_igpu(1)]);
+    let mut inst = files_only(&cfg)
+        .with_resources(&["onnxruntime-cuda", CUDA_LIBS_ID, OPENVINO_RUNTIME_ID])
+        .with_version("onnxruntime-cuda", "1.24.4");
+    inst.active_ort = Some(Flavor::Cuda);
+    inst.ort_pinned = true;
+    let r = needed(&cfg, &hw, &inst);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    assert!(r.is_satisfied(), "{:?}", r.needs);
+    assert!(
+        r.optional.iter().all(|n| n.id() != "onnxruntime-cuda"),
+        "{:?}",
+        r.optional
+    );
+    assert_eq!(r.manual_message_for("IPcam-general"), None);
+    // The same folder unpinned: the old build cannot run the GPU, so it blocks.
+    inst.ort_pinned = false;
+    let r = needed(&cfg, &hw, &inst);
+    assert_eq!(r.blocking("IPcam-general").count(), 1, "{:?}", r.needs);
+}
+
+/// Each model's `Failed` message names only what blocks that model; an update blocks nobody and
+/// is in neither.
+#[test]
+fn manual_message_for_names_only_the_models_own_blockers() {
+    let mut cfg = config(vec![
+        model("models/IPcam-general.onnx"),
+        ModelConfig {
+            device: Some("ort:cpu".into()),
+            ..model("models/IPcam-dark.onnx")
+        },
+    ]);
+    cfg.auto_download = false;
+    let hw = win(vec![intel_igpu(0)]);
+    // IPcam-general's file is missing; IPcam-dark's ONNX Runtime CPU is missing; OpenVINO is
+    // installed in an older version (an update).
+    let mut inst = files_only(&cfg)
+        .with_resources(&[OPENVINO_RUNTIME_ID])
+        .with_version(OPENVINO_RUNTIME_ID, "2025.1.0");
+    inst.files
+        .remove(&PathBuf::from("models/IPcam-general.onnx"));
+    let r = needed(&cfg, &hw, &inst);
+    assert!(ids(&r).contains(&OPENVINO_RUNTIME_ID), "{:?}", ids(&r));
+    let general = r.manual_message_for("IPcam-general").unwrap();
+    assert!(general.contains("Model IPcam-general"), "{general}");
+    assert!(!general.contains("ONNX Runtime CPU"), "{general}");
+    assert!(!general.contains("OpenVINO"), "{general}");
+    assert!(!general.contains("updates available"), "{general}");
+    let dark = r.manual_message_for("IPcam-dark").unwrap();
+    assert!(dark.contains("ONNX Runtime CPU"), "{dark}");
+    assert!(!dark.contains("Model IPcam-general"), "{dark}");
+    assert!(!dark.contains("OpenVINO"), "{dark}");
+    assert!(!dark.contains("updates available"), "{dark}");
+    // Names match as the registry keys them (case, a trailing extension).
+    assert_eq!(r.manual_message_for("ipcam-dark.onnx"), Some(dark));
+    // The whole-config message still lists the update.
+    assert!(r.manual_message().unwrap().contains("updates available"));
+}
+
+/// Two NVIDIA GPUs, Pascal (ordinal 0) and Ampere (ordinal 1), with 1.24.4 installed: the model on
+/// the Pascal card needs the pin (cannot run), the one on the Ampere card only updates. One
+/// merged need blocks only the Pascal model and keeps the reason, whichever model comes first.
+#[test]
+fn unusable_merges_across_models_in_either_order() {
+    let ampere = GpuAdapter {
+        cuda: Some(CudaInfo {
+            ordinal: 1,
+            compute_capability: ComputeCapability::new(8, 6),
+        }),
+        ..gpu(GpuVendor::Nvidia, "NVIDIA GeForce RTX 3060", 12288, 1, true)
+    };
+    let hw = win(vec![pascal(0), ampere]);
+    let on = |name: &str, device: &str| ModelConfig {
+        name: Some(name.into()),
+        device: Some(device.into()),
+        ..model("models/IPcam-general.onnx")
+    };
+    for models in [
+        vec![on("p", "ort:cuda:0"), on("a", "ort:cuda:1")],
+        vec![on("a", "ort:cuda:1"), on("p", "ort:cuda:0")],
+    ] {
+        let mut cfg = config(models);
+        cfg.auto_download = false;
+        let mut inst = files_only(&cfg)
+            .with_resources(&["onnxruntime-cuda", CUDA_LIBS_ID, OPENVINO_RUNTIME_ID])
+            .with_version("onnxruntime-cuda", "1.24.4");
+        inst.active_ort = Some(Flavor::Cuda);
+        let r = needed(&cfg, &hw, &inst);
+        assert_eq!(pick(&r, "p"), "ort:cuda:0");
+        assert_eq!(pick(&r, "a"), "ort:cuda:1");
+        assert_eq!(ids(&r), ["onnxruntime-cuda"]);
+        let n = &r.needs[0];
+        assert_eq!(n.blocking_models, ["p"], "{n:?}");
+        let why = n.unusable.as_deref().unwrap_or_default();
+        assert!(why.contains("compute capability 6.1"), "{why}");
+        assert!(r.manual_message_for("p").is_some());
+        assert_eq!(r.manual_message_for("a"), None);
+    }
+}
+
+/// An installed CUDA flavor whose build has no kernels for the GPU (1.24.4 on Pascal) cannot run
+/// the model: the pin is what makes the device run, so it blocks the model, and the message says
+/// why instead of calling it an update that keeps working. On a GPU 1.24.4 does run (8.6), the
+/// same install is an update that blocks nothing.
+#[test]
+fn installed_cuda_flavor_without_kernels_for_the_gpu_blocks_with_the_reason() {
+    let mut cfg = ipcam();
+    cfg.auto_download = false;
+    let installed = |cfg: &Config| {
+        let mut i = files_only(cfg)
+            .with_resources(&["onnxruntime-cuda", CUDA_LIBS_ID, OPENVINO_RUNTIME_ID])
+            .with_version("onnxruntime-cuda", "1.24.4");
+        i.active_ort = Some(Flavor::Cuda);
+        i
+    };
+    let inst = installed(&cfg);
+
+    let hw = win(vec![pascal(0), intel_igpu(1)]);
+    let r = needed(&cfg, &hw, &inst);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    assert_eq!(ids(&r), ["onnxruntime-cuda"]);
+    let n = &r.needs[0];
+    assert_eq!(n.blocking_models, ["IPcam-general"]);
+    assert_eq!(n.update_from.as_deref(), Some("1.24.4"));
+    let why = n.unusable.as_deref().unwrap_or_default();
+    assert!(why.contains("compute capability 6.1"), "{why}");
+    assert!(why.contains("1.24.4"), "{why}");
+    for msg in [
+        r.manual_message().unwrap(),
+        r.manual_message_for("IPcam-general").unwrap(),
+    ] {
+        assert!(!msg.contains("keep working"), "{msg}");
+        assert!(msg.contains("cannot run"), "{msg}");
+        assert!(msg.contains("compute capability 6.1"), "{msg}");
+        assert!(msg.contains(FETCH_FOR_CONFIG), "{msg}");
+    }
+    // The reason is `select`'s, and the old version is said once per line.
+    assert!(
+        why.starts_with(
+            "NVIDIA GeForce GTX 1070 Ti is compute capability 6.1; the installed ONNX Runtime \
+             1.24.4 CUDA build needs 7.5+"
+        ),
+        "{why}"
+    );
+    assert_eq!(n.reason, "IPcam-general on ort:cuda:0");
+    let msg = r.manual_message_for("IPcam-general").unwrap();
+    assert!(
+        msg.starts_with(&format!(
+            "auto_download is off; the installed version cannot run here, needed: \
+             ONNX Runtime CUDA/TensorRT (CUDA 12) {} (393 MB) (installed 1.24.4: {why})",
+            catalog::ONNXRUNTIME_CUDA_VERSION
+        )),
+        "{msg}"
+    );
+    let text = blue_onyx_prism::resources::commands::list_resources(&cfg, &hw, &inst);
+    let line = format!(
+        "Needed: ONNX Runtime CUDA/TensorRT (CUDA 12) {} replaces the installed 1.24.4, which \
+         cannot run here: {why} (IPcam-general on ort:cuda:0).",
+        catalog::ONNXRUNTIME_CUDA_VERSION
+    );
+    assert!(text.contains(&line), "{text}");
+    assert!(text.contains("Missing 1 "), "{text}");
+    assert!(!text.contains("update(s)"), "{text}");
+
+    // Ampere (8.6): 1.24.4 has kernels for it, so the pin is only an update.
+    let ampere = win(vec![nvidia_cc("NVIDIA GeForce RTX 3060", 0, 8, 6)]);
+    let r = needed(&cfg, &ampere, &inst);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    assert_eq!(r.blocking("IPcam-general").count(), 0, "{:?}", r.needs);
+    assert_eq!(ids(&r), ["onnxruntime-cuda"]);
+    assert_eq!(r.needs[0].unusable, None);
+    assert!(r.needs[0].blocking_models.is_empty());
+    let msg = r.manual_message().unwrap();
+    assert!(msg.contains("updates available"), "{msg}");
+
+    // A version whose GPU code the catalog does not know: the provider decides at run time (as
+    // `select` does), so it is an update, never a guess that it cannot run.
+    let unknown = inst.clone().with_version("onnxruntime-cuda", "1.29.9");
+    let r = needed(&cfg, &hw, &unknown);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    assert_eq!(r.blocking("IPcam-general").count(), 0, "{:?}", r.needs);
+    assert_eq!(r.needs[0].update_from.as_deref(), Some("1.29.9"));
+
+    // An outdated flavor without GPU kernels (DirectML) runs as installed: an update.
+    let mut dml = installed(&cfg)
+        .with_resources(&["onnxruntime-directml"])
+        .with_version("onnxruntime-directml", "1.22.0");
+    dml.active_ort = Some(Flavor::DirectMl);
+    let mut on_dml = cfg.clone();
+    on_dml.models[0].device = Some("ort:directml:0".into());
+    let r = needed(&on_dml, &ampere, &dml);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:directml:0");
+    assert_eq!(r.blocking("IPcam-general").count(), 0, "{:?}", r.needs);
+    assert_eq!(ids(&r), ["onnxruntime-directml"]);
+    assert_eq!(r.needs[0].update_from.as_deref(), Some("1.22.0"));
+
+    // Without the CUDA libraries and large downloads: only offered, still said to be unusable.
+    let mut no_libs = installed(&cfg);
+    no_libs.resources.remove(CUDA_LIBS_ID);
+    let r = needed(&cfg, &hw, &no_libs);
+    assert_ne!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    let n = r
+        .optional
+        .iter()
+        .find(|n| n.id() == "onnxruntime-cuda")
+        .unwrap();
+    assert_eq!(n.update_from.as_deref(), Some("1.24.4"));
+    assert!(n.unusable.is_some(), "{n:?}");
+    assert!(!is_plain_update(n));
+
+    // Not installed at all: plainly missing, and it blocks.
+    let bare = files_only(&cfg).with_resources(&[CUDA_LIBS_ID, OPENVINO_RUNTIME_ID]);
+    let r = needed(&cfg, &hw, &bare);
+    assert_eq!(pick(&r, "IPcam-general"), "ort:cuda:0");
+    assert_eq!(ids(&r), ["onnxruntime-cuda"]);
+    let n = &r.needs[0];
+    assert_eq!(n.blocking_models, ["IPcam-general"]);
+    assert_eq!(n.update_from, None);
+    assert_eq!(n.unusable, None);
+    let msg = r.manual_message_for("IPcam-general").unwrap();
+    assert!(msg.contains("missing: "), "{msg}");
+    assert!(!msg.contains("cannot run"), "{msg}");
 }
 
 #[test]

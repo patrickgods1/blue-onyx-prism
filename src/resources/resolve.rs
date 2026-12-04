@@ -28,7 +28,11 @@
 //!   [`Need::update_from`] set, so its reason ends in "(update from X)". The installed version
 //!   keeps working until then: an update blocks no model and never makes a device unrunnable;
 //!   it is used after a restart ([`Need::after_restart`]: a loaded runtime is replaced at the
-//!   next start, see `manager::in_use`; a model file the next time the model loads). A large
+//!   next start, see `manager::in_use`; a model file the next time the model loads). The one
+//!   exception is an installed ONNX Runtime CUDA flavor whose build has no kernels for the GPU
+//!   (`catalog::ORT_CUDA_BUILDS`, e.g. 1.24.4 on Pascal): the device runs only once the pin is
+//!   installed, so that need blocks its models like a missing runtime and carries the reason
+//!   ([`Need::unusable`]); a build of unknown GPU code is an update (the provider decides). A large
 //!   update without `allow_large_downloads` is listed in [`Resolution::optional`]. Versions come
 //!   from our manifests (else a runtime's `VERSION` file); an install of unknown version, a
 //!   user-managed `openvino_dir` and a system CUDA are never updated. An update already
@@ -44,6 +48,7 @@ use crate::backend::select::{
 };
 use crate::backend::spec::{Device, DeviceSpec, Runtime, Target};
 use crate::config::{Config, ModelConfig};
+use crate::model::name::same_model_name;
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -232,8 +237,13 @@ pub struct Need {
     /// Takes effect only after a process restart: a second ONNX Runtime flavor while another one
     /// is active, or an update (`update_from`).
     pub after_restart: bool,
-    /// An update: the version installed now, which keeps working until then.
+    /// An update: the version installed now, which keeps working until then (unless
+    /// [`Self::unusable`] says it cannot).
     pub update_from: Option<String>,
+    /// The installed version ([`Self::update_from`]) cannot run the device this need is for
+    /// (its CUDA build has no kernels for the GPU): why. Such a need is no update that keeps
+    /// working: it blocks its models like a missing runtime, and messages say why.
+    pub unusable: Option<String>,
     /// Models only: directory to put the files in, as written in the config (relative paths
     /// resolve against the exe dir). Runtimes go to `<download root>/<resource.dest>`.
     pub model_dir: Option<PathBuf>,
@@ -345,38 +355,86 @@ impl Resolution {
     /// With `auto_download: false` and something missing: what is missing and the command that
     /// fetches it.
     pub fn manual_message(&self) -> Option<String> {
-        if self.auto_download || self.needs.is_empty() {
+        if self.auto_download {
             return None;
         }
-        let (updates, missing): (Vec<&Need>, Vec<&Need>) =
-            self.needs.iter().partition(|n| n.update_from.is_some());
-        let mut parts = Vec::new();
-        if !missing.is_empty() {
-            let list: Vec<String> = missing.iter().map(|n| n.resource.describe()).collect();
-            parts.push(format!("missing: {}", list.join(", ")));
-        }
-        if !updates.is_empty() {
-            let list: Vec<String> = updates
-                .iter()
-                .map(|n| {
-                    format!(
-                        "{} (installed {})",
-                        n.resource.describe(),
-                        n.update_from.as_deref().unwrap_or("?")
-                    )
-                })
-                .collect();
-            parts.push(format!(
-                "updates available, the installed versions keep working: {}",
-                list.join(", ")
-            ));
-        }
-        Some(format!(
-            "auto_download is off; {}. Run `{FETCH_FOR_CONFIG}` (on a machine with \
-             network access, then copy the directory), or enable auto_download",
-            parts.join("; ")
-        ))
+        manual_text(&self.needs.iter().collect::<Vec<_>>())
     }
+
+    /// [`Self::manual_message`] limited to what blocks `model` (effective name): its `Failed`
+    /// message. None when nothing blocks it (an update never does). Names match as
+    /// `Provision::blocks` keys them (`normalize_name` of both, [`same_model_name`]).
+    pub fn manual_message_for(&self, model: &str) -> Option<String> {
+        if self.auto_download {
+            return None;
+        }
+        let blocking: Vec<&Need> = self
+            .needs
+            .iter()
+            .filter(|n| n.blocking_models.iter().any(|m| same_model_name(m, model)))
+            .collect();
+        manual_text(&blocking)
+    }
+}
+
+/// Whether `n` is an update the installed version keeps working through (not missing, and not
+/// an installed version that cannot run, [`Need::unusable`]).
+pub fn is_plain_update(n: &Need) -> bool {
+    n.update_from.is_some() && n.unusable.is_none()
+}
+
+/// The `auto_download: false` text for `needs`: missing, installed but unusable, updates.
+fn manual_text(needs: &[&Need]) -> Option<String> {
+    if needs.is_empty() {
+        return None;
+    }
+    let (updates, rest): (Vec<&Need>, Vec<&Need>) =
+        needs.iter().copied().partition(|n| is_plain_update(n));
+    let (unusable, missing): (Vec<&Need>, Vec<&Need>) =
+        rest.into_iter().partition(|n| n.unusable.is_some());
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        let list: Vec<String> = missing.iter().map(|n| n.resource.describe()).collect();
+        parts.push(format!("missing: {}", list.join(", ")));
+    }
+    if !unusable.is_empty() {
+        let list: Vec<String> = unusable
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} (installed {}: {})",
+                    n.resource.describe(),
+                    n.update_from.as_deref().unwrap_or("?"),
+                    n.unusable.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+        parts.push(format!(
+            "the installed version cannot run here, needed: {}",
+            list.join(", ")
+        ));
+    }
+    if !updates.is_empty() {
+        let list: Vec<String> = updates
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} (installed {})",
+                    n.resource.describe(),
+                    n.update_from.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+        parts.push(format!(
+            "updates available, the installed versions keep working: {}",
+            list.join(", ")
+        ));
+    }
+    Some(format!(
+        "auto_download is off; {}. Run `{FETCH_FOR_CONFIG}` (on a machine with \
+             network access, then copy the directory), or enable auto_download",
+        parts.join("; ")
+    ))
 }
 
 /// The resources `config` needs on `hw` given what is `installed`. Pure.
@@ -698,7 +756,7 @@ impl Resolver<'_> {
         model_dir: Option<PathBuf>,
     ) -> Need {
         let active = self.installed.active_flavor();
-        let outdated = self.installed.outdated(resource);
+        let outdated = self.outdated(resource);
         // A flavor other than the active one is used after a restart; so is an update of the
         // flavor this process has loaded (its new files land beside the mapped old ones).
         let after_restart = resource.flavor().is_some_and(|f| {
@@ -711,9 +769,14 @@ impl Resolver<'_> {
             .installed_version(resource.id)
             .filter(|_| outdated && !resource.kind.is_model())
             .map(str::to_string);
+        // The installed version cannot run `device` (no update that keeps working): the reason
+        // says why instead, so the old version is not named again.
+        let unusable = update_from
+            .as_ref()
+            .and_then(|_| self.installed_ort_cannot_run(resource.flavor()?, device?));
         let reason = match &update_from {
-            Some(old) => format!("{reason} (update from {old})"),
-            None => reason,
+            Some(old) if unusable.is_none() => format!("{reason} (update from {old})"),
+            _ => reason,
         };
         Need {
             resource,
@@ -722,6 +785,7 @@ impl Resolver<'_> {
             device,
             after_restart,
             update_from,
+            unusable,
             model_dir,
         }
     }
@@ -833,10 +897,10 @@ impl Resolver<'_> {
         }
         // The CUDA build `select` judges NVIDIA GPUs by: the loaded CUDA flavor's when it is
         // current (an outdated one gets updated by this plan, so the catalog's build applies,
-        // as it does when the flavor is not loaded).
+        // as it does when the flavor is not loaded). A pinned library is never outdated.
         let loaded_current_cuda = self.installed.loaded_flavor() == Some(Flavor::Cuda)
             && !catalog::onnxruntime(self.os(), self.arch(), Flavor::Cuda)
-                .is_some_and(|r| self.installed.outdated(r));
+                .is_some_and(|r| self.outdated(r));
         let version = if loaded_current_cuda {
             self.installed.live_ort().and_then(|o| o.version.clone())
         } else {
@@ -927,7 +991,7 @@ impl Resolver<'_> {
                     }
                 }
             }
-            Runtime::Ort => match self.ort_resources(device.target) {
+            Runtime::Ort => match self.ort_resources(device) {
                 Ok(v) => v,
                 Err(e) => return Check::No(e),
             },
@@ -949,7 +1013,8 @@ impl Resolver<'_> {
     }
 
     /// Missing resources, updates and the flavor for an ONNX Runtime target.
-    fn ort_resources(&self, target: Target) -> Result<Usable, String> {
+    fn ort_resources(&self, device: Device) -> Result<Usable, String> {
+        let target = device.target;
         let (os, arch) = (self.os(), self.arch());
         let flavor = match Flavor::providing(target) {
             Some(f) => f,
@@ -982,18 +1047,24 @@ impl Resolver<'_> {
             ));
         }
         let mut missing = Vec::new();
+        let mut updates = Vec::new();
         let package = catalog::onnxruntime(os, arch, flavor);
-        // Missing, or installed in another version than the catalog's (an update; the files
-        // are replaced in place and used after a restart when the flavor is loaded).
-        if !self.installed.flavor_present(flavor)
-            || package.is_some_and(|r| self.installed.outdated(r))
-        {
+        if !self.installed.flavor_present(flavor) {
             missing.push(
                 package
                     .ok_or_else(|| format!("no ONNX Runtime {flavor} package for {os}/{arch}"))?,
             );
+        } else if let Some(r) = package.filter(|r| self.outdated(r)) {
+            // Installed in another version than the catalog's: an update (the files are
+            // replaced in place and used after a restart when the flavor is loaded) that the
+            // model does not wait for, unless the installed build cannot run this device
+            // (`need` then records why, `Need::unusable`).
+            if self.installed_ort_cannot_run(flavor, device).is_some() {
+                missing.push(r);
+            } else {
+                updates.push(r);
+            }
         }
-        let mut updates = Vec::new();
         if matches!(target, Target::Cuda | Target::TensorRt) {
             let libs = catalog::cuda_libs_for(os, arch);
             if !self.cuda_libs_present() && self.live_status(Flavor::Cuda, target) != Some(None) {
@@ -1015,6 +1086,34 @@ impl Resolver<'_> {
             updates,
             flavor: Some(flavor),
         })
+    }
+
+    /// [`Installed::outdated`], except for an ONNX Runtime flavor while the library is pinned
+    /// (`onnxruntime_dir` / `ORT_DYLIB_PATH`): the loaded library is not the catalog folder's,
+    /// so that folder's version says nothing about it.
+    fn outdated(&self, r: &Resource) -> bool {
+        !(self.installed.ort_pinned && r.flavor().is_some()) && self.installed.outdated(r)
+    }
+
+    /// Why the installed (older) ONNX Runtime `flavor` cannot run `device`: a CUDA build with no
+    /// kernels for the GPU's compute capability, in `select`'s words
+    /// ([`select::ort_cuda_unsupported`] of the installed version). None when it can, for other
+    /// flavors and targets, for a pinned library, and when the build's GPU code or the GPU's
+    /// compute capability is unknown (the provider decides at run time, as `select` has it).
+    fn installed_ort_cannot_run(&self, flavor: Flavor, device: Device) -> Option<String> {
+        if flavor != Flavor::Cuda
+            || !matches!(device.target, Target::Cuda | Target::TensorRt)
+            || self.installed.ort_pinned
+        {
+            return None;
+        }
+        let version = self.installed.installed_version(flavor.resource_id())?;
+        let mut gpus = select::cuda_ordinals(self.hw).into_iter();
+        let (_, g) = match device.index {
+            Some(i) => gpus.find(|(o, _)| *o == i)?,
+            None => gpus.next()?,
+        };
+        select::ort_cuda_unsupported(self.hw, g, Some(version))
     }
 }
 
@@ -1145,6 +1244,10 @@ fn push_need(list: &mut Vec<Need>, need: Need) {
             }
             n.after_restart |= need.after_restart;
             n.device = n.device.or(need.device);
+            // The installed version cannot run one model's device: the need is no plain update.
+            if n.unusable.is_none() {
+                n.unusable = need.unusable;
+            }
         }
         None => list.push(need),
     }
