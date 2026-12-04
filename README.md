@@ -199,12 +199,15 @@ port 32168. The installers are not code-signed yet:
   The MSI installs the `BlueOnyxPrismService` service (runs as Local Service, starts automatically),
   protects `C:\ProgramData\BlueOnyxPrism` (Administrators and SYSTEM full control, Local Service
   modify; other accounts read only the files directly in it, such as the config the tray reads its
-  port from, and nothing in its folders: frames, labels, logs, runtimes), moves that folder aside
-  first when another account owns it or it is a link (a folder created before the install by an
-  account without admin rights: it is renamed `BlueOnyxPrism.untrusted-<time>`, nothing deleted,
-  and a fresh one made; look through it and delete it yourself), likewise its `openvino`,
-  `onnxruntime` and `tools` folders on every install (downloaded again),
-  firewall rules for TCP 32168 and 32169 (`msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>` for other ports' rules; local subnet
+  port from, and nothing in its folders: frames, labels, logs, runtimes), and never adopts what
+  another account could have changed. Before protecting it, a data folder that is a link or owned by
+  anyone but Administrators or SYSTEM (one an account without admin rights created before the
+  install) is moved aside whole and a fresh one made; after, every file or folder directly in it
+  that is a link or owned by anyone but Administrators, SYSTEM or Local Service is moved aside too.
+  Moved aside means renamed beside it to `<name>.untrusted-<time>-<random>`, nothing deleted: look
+  through it, then delete it yourself (the install log names each one). An upgrade from 0.1.0 or
+  0.2.0 also moves some folders aside once ([upgrading from 0.2.0](#upgrading-from-010-or-020-on-windows)).
+  It also adds firewall rules for TCP 32168 and 32169 (`msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>` for other ports' rules; local subnet
   on Domain and Private networks only, so Blue Iris on another subnet or a PC on a Public network needs
   the manual rule in [packaging/windows/README.md](packaging/windows/README.md)), and a
   Start Menu shortcut to the web UI, and gives the service 75 s to stop at an OS shutdown (its
@@ -247,6 +250,23 @@ Version 0.2.0 and older worked the other way round on two of these, and an insta
 uninstalls by its own rules: its MSI deletes the data unless you pass `KEEPDATA=1`, and `dnf remove`
 deletes it with no option to keep it. Upgrade to a newer version first, then uninstall that one.
 `KEEPDATA=1` is still accepted by newer MSIs, and wins over `REMOVEDATA=1`.
+
+### Upgrading from 0.1.0 or 0.2.0 on Windows
+
+Those versions left the MSI's data folder writable by every local account, so a newer installer
+cannot tell a downloaded runtime from a planted DLL. The first install of a newer version moves the
+data folder's `openvino`, `onnxruntime`, `tools` and `cache` folders aside once (with update or
+leftover folders such as `.openvino.pending` or `.openvino.old-<n>`), as
+`<name>.untrusted-<time>-<random>` beside them; the service downloads or rebuilds them, so the first
+start takes longer (models compile again). `tools` held the Python export and training environments
+and a Hugging Face token: exports and training set the environments up again, and gated downloads
+(SAM 3) need `blue-onyx-prism hf-login` again. ONNX Runtime's CUDA libraries (`onnxruntime\cuda-libs`,
+about 1.9 GB) come back only with `allow_large_downloads` or `blue-onyx-prism fetch --resource
+nvidia-cuda-libs`. A file or folder another account put directly in the data folder (a `dataset` a
+non-admin account copied there, for example) is moved aside the same way: check it, then rename it
+back in an elevated PowerShell. The config, models, dataset, reviewed labels and training runs the
+service wrote stay where they are. Delete the `*.untrusted-*` folders once you have checked them.
+`install_service.ps1` does the same for a `download_dir` outside the install folder.
 
 **Tray / menu bar icon (Windows and macOS).** The Windows and macOS installers also install a small
 icon app that starts at login (Windows: system tray, macOS: menu bar) and shows whether the service is
@@ -1490,18 +1510,28 @@ end always runs; keep that if you edit the unit, plist or compose file.
 ```
 
 The service runs as the virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalSystem. The
-script refuses an install dir owned by another account than Administrators, SYSTEM or you, resets
-its ACL (protected: Administrators and SYSTEM full control, Users read and execute on the folder
-and the files directly in it, such as the exes and the config, and nothing in the folders below
-it), moves a runtime folder (`openvino`, `onnxruntime`, `tools`) owned by another account aside
-(`<name>.untrusted-<time>`), protects a `download_dir` elsewhere the same way when it makes it or
-it already holds this program's data (`auth`, `.installed.json`; one owned by another account is
-moved aside first), leaves a drive root, a user profile or a folder above the install dir as it
-is (with a warning), gives the data folders it creates a protected DACL of their own (no Users),
+script checks its folders before it registers the service, so a refusal leaves the machine as it was
+(a running service is only stopped). It refuses an install dir that is a link, is owned by another
+account than Administrators, SYSTEM or you, or that other accounts can write in (a folder made
+directly under `C:\` inherits Authenticated Users Modify, so the programs in it may have been
+changed: unpack into `C:\Program Files\BlueOnyxPrism` instead). It resets the install dir's ACL
+(protected: Administrators and SYSTEM full control, Users read and execute on the folder and the
+files directly in it, such as the exes and the config, and nothing in the folders below it; the
+reset does not follow links), then moves every entry directly in it that is a link or owned by
+another account aside (`<name>.untrusted-<time>-<random>`, nothing deleted; an `.exe` or `.dll` is
+refused instead). A `download_dir` elsewhere must be a local folder of its own: a network path, a
+drive root, a system or profile folder, or the install dir or a folder above it is refused, and so
+is an existing folder without this program's data (`auth`, `.installed.json`) that is not empty or
+not yours. Otherwise it gets the MSI's rules (moved aside and made again when it is a link or
+another account's, its `openvino`, `onnxruntime`, `tools`, `cache` and `auth` moved aside when its
+ACL was not protected yet, then protected, then its entries of other accounts moved aside). The
+script gives the data folders it creates a protected DACL of their own (no Users),
 and gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
 dirs `openvino`, `onnxruntime` and `.downloads` (so runtime downloads and updates keep working),
 `blue_onyx_prism_config_service.json` and the files it keeps next to it, plus any `download_dir`,
-`models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. It can add
+`models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names (never a
+shared folder: warned instead). When a step after the registration fails, the script removes the
+service again. It can add
 new files to the install dir but cannot change the exe or the files shipped with it. A
 `save_image_path` or `log_path` set later needs the same grant:
 `icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"`.
