@@ -2280,6 +2280,34 @@ mod tests {
         assert_eq!(c.models.len(), 1);
     }
 
+    /// S2b review: the service's start loads a config with nothing to move without the config
+    /// lock, so a command holding it (an `add-model`, a `train` job's save) never delays it.
+    #[test]
+    fn a_service_start_with_nothing_to_move_takes_no_lock() {
+        let path = temp_cfg();
+        let current = format!(
+            r#"{{"format": {}, "port": 4000, "max_image_pixels": 50000000}}"#,
+            crate::config::CONFIG_FORMAT
+        );
+        std::fs::write(&path, &current).unwrap();
+        let held = crate::config_file::lock(&path, std::time::Duration::from_secs(1)).unwrap();
+        let t0 = std::time::Instant::now();
+        let c = upgrade_service_config(&path).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(5),
+            "waited {:?} for the lock",
+            t0.elapsed()
+        );
+        assert_eq!((c.port, c.max_image_pixels), (4000, 50_000_000));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            current,
+            "not written"
+        );
+        drop(held);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
     /// S2b: a config of an older format holding the old `max_image_pixels` default is written in
     /// the current format at the start (the service's and the command line's), so the move
     /// happens and is logged once; a file of the current format is not rewritten.
