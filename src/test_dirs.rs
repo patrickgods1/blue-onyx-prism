@@ -45,6 +45,35 @@ impl Drop for TempDir {
     }
 }
 
+/// Where the real-runtime unit tests find `openvino/`, `onnxruntime/` and `models/`:
+/// `$BLUE_ONYX_TEST_ROOT` (CI points it at `target/release`, as for `tests/common`), else the
+/// repo root.
+pub(crate) fn fixture_root() -> PathBuf {
+    std::env::var_os("BLUE_ONYX_TEST_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
+/// The folder of the ONNX Runtime library the service would load (`ORT_DYLIB_PATH`, then the
+/// flavor `active.txt` names, the flat layout, any flavor) from `<fixture root>/onnxruntime`, else
+/// from `target/release/onnxruntime` for local runs.
+#[cfg(feature = "onnxruntime")]
+pub(crate) fn ort_lib_dir() -> Option<PathBuf> {
+    use crate::backend::libs;
+    let env = std::env::var_os(libs::ENV_ORT_DYLIB_PATH)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [
+        fixture_root().join(libs::ORT_DIR_NAME),
+        repo.join("target/release").join(libs::ORT_DIR_NAME),
+    ]
+    .iter()
+    .find_map(|dir| libs::find_onnxruntime_from(None, env.as_deref(), dir).library)
+    .and_then(|lib| lib.parent().map(Path::to_path_buf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

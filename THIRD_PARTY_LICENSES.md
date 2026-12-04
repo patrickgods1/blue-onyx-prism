@@ -24,10 +24,13 @@ files are kept next to their libraries in the archive.
   CoreML-enabled build on macOS, the DirectML build on Windows.
 - Copyright (c) Microsoft Corporation.
 - License: MIT (full text below).
-- Upstream: https://github.com/microsoft/onnxruntime
+- Upstream: https://onnxruntime.ai/ (binaries from the `Microsoft.ML.OnnxRuntime` and
+  `Microsoft.ML.OnnxRuntime.DirectML` NuGet packages,
+  https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.24.4 ; the CUDA build from
+  `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12`
+  feed, https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/nuget/v3/index.json ).
 - ONNX Runtime's third-party notices are in `ThirdPartyNotices.txt`, kept with its `LICENSE` in
-  the `onnxruntime/` directory of the archive (also at
-  https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt).
+  the `onnxruntime/` directory of the archive (both also in the NuGet package).
 
 ### DirectML (`onnxruntime/`, Windows archive only)
 

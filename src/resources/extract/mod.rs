@@ -29,7 +29,8 @@
 //!   (`docs/licensing/LICENSE`, the `*third-party-programs.txt` files of the runtime, oneDNN
 //!   and oneTBB, `runtime/3rdparty/tbb/TBB-LICENSE`).
 //! - [`Layout::OrtRelease`], [`Layout::NugetOrt`], [`Layout::NugetDirectMl`]: ONNX Runtime and
-//!   DirectML shared libraries, flat, plus the license notices under `licenses/onnxruntime/`
+//!   DirectML shared libraries (of a NuGet package only the target's `runtimes/<rid>/native/`),
+//!   flat, plus the license notices under `licenses/onnxruntime/`
 //!   (`LICENSE`, `ThirdPartyNotices.txt`) and `licenses/directml/` (`LICENSE.txt`,
 //!   `ThirdPartyNotices.txt`) so a redistributed install keeps them (NR-17).
 //! - [`Layout::NvidiaWheel`]: CUDA/cuDNN shared libraries from `nvidia/<component>/{bin,lib}/`,
@@ -314,7 +315,7 @@ fn extract_impl(
             drive(kind, archive, dest, wanted, link, b)
         }
         Layout::OrtRelease | Layout::NugetOrt | Layout::NugetDirectMl => {
-            let wanted = |e: &str| ort_wanted(layout, flavor, windows, e);
+            let wanted = |e: &str| ort_wanted(layout, flavor, target, e);
             // Flat destination: the link must name a same-directory, whitelisted library.
             let link = |rel: &str, t: &str, hard: bool| {
                 let tn = same_dir_link_target(&format!("x/{rel}"), t, hard)?;

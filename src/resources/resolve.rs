@@ -1484,6 +1484,57 @@ mod install_damage_tests {
         file
     }
 
+    /// The CPU / CoreML ONNX Runtime pins moved from the GitHub release archives to the
+    /// `Microsoft.ML.OnnxRuntime` NuGet package of the same version: an install made from the old
+    /// archive (its manifest records that archive's SHA-256) stays installed at the catalog's
+    /// version, with no update offered, and the manager agrees. Only the id, the version and the
+    /// listed files count, never the part hashes, so a change of source alone downloads nothing.
+    #[test]
+    fn a_same_version_install_from_the_old_archive_stays_current() {
+        // SHA-256 of `onnxruntime-linux-x64-1.24.4.tgz`, the GitHub-era pin.
+        const OLD_ARCHIVE: &str =
+            "3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747";
+        let root = crate::test_dirs::TempDir::new("resolve");
+        let config = Config::default();
+        let flavor = Flavor::Cpu;
+        let res = catalog::onnxruntime("linux", "x86_64", flavor).unwrap();
+        assert_ne!(res.parts[0].sha256, OLD_ARCHIVE, "the pin moved");
+        let dir = root.join(flavor.dest());
+        std::fs::create_dir_all(dir.join("licenses/onnxruntime")).unwrap();
+        let files = [
+            ("libonnxruntime.so.1.24.4", "library"),
+            ("libonnxruntime_providers_shared.so", "shared"),
+            ("licenses/onnxruntime/LICENSE", "MIT"),
+            (
+                super::super::extract::VERSION_FILE,
+                catalog::ONNXRUNTIME_VERSION,
+            ),
+            (crate::backend::libs::ORT_FLAVOR_FILE, flavor.as_str()),
+        ];
+        for (f, text) in files {
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let sizes: serde_json::Map<String, serde_json::Value> = files
+            .iter()
+            .map(|(f, text)| (f.to_string(), text.len().into()))
+            .collect();
+        let manifest = serde_json::json!({
+            "id": res.id, "version": res.version, "sha256": [OLD_ARCHIVE],
+            "files": files.iter().map(|(f, _)| *f).collect::<Vec<_>>(), "sizes": sizes,
+        });
+        std::fs::write(
+            dir.join(super::super::manager::MANIFEST_FILE),
+            manifest.to_string(),
+        )
+        .unwrap();
+
+        let found = detect_installed(&config, &root, None);
+        assert!(found.resources.contains(res.id));
+        assert_eq!(found.installed_version(res.id), Some(res.version));
+        assert!(!found.outdated(res));
+        assert!(super::super::manager::is_installed(res, &dir));
+    }
+
     /// Antivirus or a user removed a runtime library and left the manifest: it is not installed,
     /// so the next provision downloads it again instead of reporting Installed.
     #[test]

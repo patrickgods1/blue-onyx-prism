@@ -1,6 +1,8 @@
 //! ONNX Runtime and DirectML packages ([`Layout::OrtRelease`], [`Layout::NugetOrt`],
 //! [`Layout::NugetDirectMl`]): the per-flavor shared-library whitelist (written flat), the
-//! license notices under `licenses/`, and the check that the core library landed.
+//! license notices under `licenses/`, and the check that the core library landed. A NuGet
+//! package holds every platform's libraries (`runtimes/<rid>/native/`); only the target's RID
+//! ([`nuget_rid`]) is extracted.
 
 use super::*;
 
@@ -34,14 +36,27 @@ pub(super) fn stem_allowed(stem: &str, flavor: Flavor) -> bool {
     CORE_STEMS.contains(&stem) || (flavor == Flavor::Cuda && GPU_STEMS.contains(&stem))
 }
 
+/// NuGet runtime identifier of `target` (the `runtimes/<rid>/native/` folder of an ONNX Runtime
+/// NuGet package); None for a platform the packages do not ship.
+pub(crate) fn nuget_rid(target: Target<'_>) -> Option<&'static str> {
+    match (target.os, target.arch) {
+        ("windows", "x86_64") => Some("win-x64"),
+        ("windows", "aarch64") => Some("win-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("macos", "aarch64") => Some("osx-arm64"),
+        _ => None,
+    }
+}
+
 /// Where the ONNX Runtime license notices go in an install directory.
 pub(crate) const ORT_LICENSE_DIR: &str = "licenses/onnxruntime";
 /// Where the DirectML license notices go in an install directory.
 pub(crate) const DIRECTML_LICENSE_DIR: &str = "licenses/directml";
 
 /// License notices of the ONNX Runtime / DirectML archives (NR-17): the release archives and the
-/// ONNX Runtime NuGet have `LICENSE` + `ThirdPartyNotices.txt` (below the top folder, or at the
-/// root of the package), the DirectML NuGet `LICENSE.txt` + `ThirdPartyNotices.txt` at its root.
+/// ONNX Runtime NuGets (`Microsoft.ML.OnnxRuntime`, `.DirectML`) have `LICENSE` +
+/// `ThirdPartyNotices.txt` (below the top folder, or at the root of the package), the DirectML NuGet `LICENSE.txt` + `ThirdPartyNotices.txt` at its root.
 /// Returns the destination below `licenses/` (never flat, so the two packages of the DirectML
 /// flavor cannot overwrite each other's notices).
 fn ort_license_wanted(layout: Layout, dirs: &[&str], name: &str) -> Option<String> {
@@ -66,15 +81,16 @@ fn ort_license_wanted(layout: Layout, dirs: &[&str], name: &str) -> Option<Strin
     (at_place && names.contains(&name)).then(|| format!("{dir}/{name}"))
 }
 
-/// Decide whether an ONNX Runtime / DirectML archive entry belongs to the runtime subset.
-/// Returns the flat destination file name (the entry's last component, itself whitelisted), or
-/// `licenses/<component>/<name>` for a license notice.
+/// Decide whether an ONNX Runtime / DirectML archive entry belongs to the runtime subset for
+/// `target`. Returns the flat destination file name (the entry's last component, itself
+/// whitelisted), or `licenses/<component>/<name>` for a license notice.
 pub(crate) fn ort_wanted(
     layout: Layout,
     flavor: Flavor,
-    windows: bool,
+    target: Target<'_>,
     entry: &str,
 ) -> Option<String> {
+    let windows = target.windows();
     let parts = components(entry)?;
     let (name, dirs) = parts.split_last()?;
     let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
@@ -91,10 +107,10 @@ pub(crate) fn ort_wanted(
             stem_allowed(stem, flavor).then(|| name.clone())
         }
         Layout::NugetOrt => {
-            if dirs != ["runtimes", "win-x64", "native"] {
+            if dirs != ["runtimes", nuget_rid(target)?, "native"] {
                 return None;
             }
-            let stem = lib_stem(name, true)?;
+            let stem = lib_stem(name, windows)?;
             stem_allowed(stem, flavor).then(|| name.clone())
         }
         Layout::NugetDirectMl => {
@@ -151,9 +167,22 @@ mod tests {
     use super::super::test_util::*;
     use super::*;
 
+    const WIN: Target<'static> = Target {
+        os: "windows",
+        arch: "x86_64",
+    };
+    const MAC: Target<'static> = Target {
+        os: "macos",
+        arch: "aarch64",
+    };
+    const LINUX_ARM: Target<'static> = Target {
+        os: "linux",
+        arch: "aarch64",
+    };
+
     #[test]
     fn ort_release_whitelist_unix() {
-        let w = |f, e: &str| ort_wanted(Layout::OrtRelease, f, false, e);
+        let w = |f, e: &str| ort_wanted(Layout::OrtRelease, f, LINUX, e);
         let top = "onnxruntime-linux-x64-gpu-1.24.4";
         assert_eq!(
             w(Flavor::Cuda, &format!("{top}/lib/libonnxruntime.so.1.24.4")).as_deref(),
@@ -199,7 +228,7 @@ mod tests {
     #[test]
     fn ort_release_whitelist_mac_and_windows() {
         let top = "onnxruntime-osx-arm64-1.24.4";
-        let m = |e: &str| ort_wanted(Layout::OrtRelease, Flavor::CoreMl, false, e);
+        let m = |e: &str| ort_wanted(Layout::OrtRelease, Flavor::CoreMl, MAC, e);
         assert!(m(&format!("{top}/lib/libonnxruntime.1.24.4.dylib")).is_some());
         assert!(m(&format!("{top}/lib/libonnxruntime.dylib")).is_some());
         assert!(
@@ -208,7 +237,7 @@ mod tests {
             ))
             .is_none()
         );
-        let w = |f, e: &str| ort_wanted(Layout::OrtRelease, f, true, e);
+        let w = |f, e: &str| ort_wanted(Layout::OrtRelease, f, WIN, e);
         let top = "onnxruntime-win-x64-gpu-1.24.4";
         assert_eq!(
             w(Flavor::Cuda, &format!("{top}\\lib\\onnxruntime.dll")).as_deref(),
@@ -242,7 +271,7 @@ mod tests {
             (Layout::OrtRelease, "onnxruntime-win-x64-1.24.4/"),
             (Layout::NugetOrt, ""),
         ] {
-            let w = |e: &str| ort_wanted(layout, Flavor::DirectMl, true, &format!("{top}{e}"));
+            let w = |e: &str| ort_wanted(layout, Flavor::DirectMl, WIN, &format!("{top}{e}"));
             assert_eq!(
                 w("LICENSE").as_deref(),
                 Some("licenses/onnxruntime/LICENSE")
@@ -254,7 +283,7 @@ mod tests {
             assert!(w("README.md").is_none() && w("Privacy.md").is_none());
             assert!(w("lib/LICENSE").is_none() && w("runtimes/LICENSE").is_none());
         }
-        let d = |e: &str| ort_wanted(Layout::NugetDirectMl, Flavor::DirectMl, true, e);
+        let d = |e: &str| ort_wanted(Layout::NugetDirectMl, Flavor::DirectMl, WIN, e);
         assert_eq!(
             d("LICENSE.txt").as_deref(),
             Some("licenses/directml/LICENSE.txt")
@@ -340,12 +369,12 @@ mod tests {
 
     #[test]
     fn nuget_whitelist() {
-        let o = |e: &str| ort_wanted(Layout::NugetOrt, Flavor::DirectMl, true, e);
+        let o = |e: &str| ort_wanted(Layout::NugetOrt, Flavor::DirectMl, WIN, e);
         assert!(o("runtimes/win-x64/native/onnxruntime.dll").is_some());
         assert!(o("runtimes/win-x64/native/onnxruntime_providers_shared.dll").is_some());
         assert!(o("runtimes/win-x64/native/onnxruntime.lib").is_none());
         assert!(o("runtimes/win-arm64/native/onnxruntime.dll").is_none());
-        let d = |e: &str| ort_wanted(Layout::NugetDirectMl, Flavor::DirectMl, true, e);
+        let d = |e: &str| ort_wanted(Layout::NugetDirectMl, Flavor::DirectMl, WIN, e);
         assert_eq!(
             d("bin/x64-win/DirectML.dll").as_deref(),
             Some("DirectML.dll")
@@ -353,6 +382,152 @@ mod tests {
         assert!(d("bin/x64-win/DirectML.Debug.dll").is_none());
         assert!(d("bin/arm64-win/DirectML.dll").is_none());
         assert!(d("../bin/x64-win/DirectML.dll").is_none());
+    }
+
+    /// `Microsoft.ML.OnnxRuntime` (the CPU / CoreML package) holds every platform's libraries
+    /// (entry names as in the pinned 1.24.4 package): each target takes only its own RID's
+    /// `native/` libraries, by that OS's library names, and the notices at the package root.
+    #[test]
+    fn nuget_whitelist_picks_the_target_rid() {
+        let all = [
+            "runtimes/win-x64/native/onnxruntime.dll",
+            "runtimes/win-x64/native/onnxruntime.lib",
+            "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+            "runtimes/win-arm64/native/onnxruntime.dll",
+            "runtimes/linux-x64/native/libonnxruntime.so",
+            "runtimes/linux-x64/native/libonnxruntime_providers_shared.so",
+            "runtimes/linux-arm64/native/libonnxruntime.so",
+            "runtimes/linux-arm64/native/libonnxruntime_providers_shared.so",
+            "runtimes/osx-arm64/native/libonnxruntime.dylib",
+            "runtimes/android/native/onnxruntime.aar",
+            "runtimes/ios/native/onnxruntime.xcframework.zip",
+            "Microsoft.ML.OnnxRuntime.nuspec",
+            "README.md",
+            "LICENSE",
+            "ThirdPartyNotices.txt",
+            ".signature.p7s",
+        ];
+        let picks = |t: Target<'_>, f: Flavor| -> Vec<(String, String)> {
+            all.iter()
+                .filter_map(|e| Some((e.to_string(), ort_wanted(Layout::NugetOrt, f, t, e)?)))
+                .collect()
+        };
+        let notices = |mut v: Vec<(&str, &str)>| {
+            v.push(("LICENSE", "licenses/onnxruntime/LICENSE"));
+            v.push((
+                "ThirdPartyNotices.txt",
+                "licenses/onnxruntime/ThirdPartyNotices.txt",
+            ));
+            v.into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let sorted = |mut v: Vec<(String, String)>| {
+            v.sort();
+            v
+        };
+        assert_eq!(
+            sorted(picks(WIN, Flavor::Cpu)),
+            sorted(notices(vec![
+                ("runtimes/win-x64/native/onnxruntime.dll", "onnxruntime.dll"),
+                (
+                    "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                    "onnxruntime_providers_shared.dll"
+                ),
+            ]))
+        );
+        assert_eq!(
+            sorted(picks(LINUX, Flavor::Cpu)),
+            sorted(notices(vec![
+                (
+                    "runtimes/linux-x64/native/libonnxruntime.so",
+                    "libonnxruntime.so"
+                ),
+                (
+                    "runtimes/linux-x64/native/libonnxruntime_providers_shared.so",
+                    "libonnxruntime_providers_shared.so"
+                ),
+            ]))
+        );
+        assert_eq!(
+            sorted(picks(LINUX_ARM, Flavor::Cpu)),
+            sorted(notices(vec![
+                (
+                    "runtimes/linux-arm64/native/libonnxruntime.so",
+                    "libonnxruntime.so"
+                ),
+                (
+                    "runtimes/linux-arm64/native/libonnxruntime_providers_shared.so",
+                    "libonnxruntime_providers_shared.so"
+                ),
+            ]))
+        );
+        for f in [Flavor::CoreMl, Flavor::Cpu] {
+            assert_eq!(
+                sorted(picks(MAC, f)),
+                sorted(notices(vec![(
+                    "runtimes/osx-arm64/native/libonnxruntime.dylib",
+                    "libonnxruntime.dylib"
+                )]))
+            );
+        }
+        // A platform the packages do not ship takes no library (the notices alone).
+        let freebsd = Target {
+            os: "freebsd",
+            arch: "x86_64",
+        };
+        assert_eq!(sorted(picks(freebsd, Flavor::Cpu)), sorted(notices(vec![])));
+        assert_eq!(nuget_rid(MAC), Some("osx-arm64"));
+        assert_eq!(nuget_rid(freebsd), None);
+    }
+
+    /// A `Microsoft.ML.OnnxRuntime`-shaped package extracts, for Linux x64, only that RID's
+    /// libraries (flat) and the notices, and the install check finds the library.
+    #[test]
+    fn cpu_nuget_extracts_one_platform() {
+        let dir = TempDir::new("cpu-nuget");
+        let archive = dir.join("microsoft.ml.onnxruntime.1.24.4.nupkg");
+        zip_with(
+            &archive,
+            &[
+                ("runtimes/linux-x64/native/libonnxruntime.so", b"x64"),
+                (
+                    "runtimes/linux-x64/native/libonnxruntime_providers_shared.so",
+                    b"shared",
+                ),
+                ("runtimes/linux-arm64/native/libonnxruntime.so", b"arm"),
+                ("runtimes/osx-arm64/native/libonnxruntime.dylib", b"mac"),
+                ("runtimes/win-x64/native/onnxruntime.dll", b"win"),
+                ("LICENSE", b"MIT"),
+                ("ThirdPartyNotices.txt", b"notices"),
+                (".signature.p7s", b"sig"),
+            ],
+        );
+        let dest = dir.join("out");
+        let got = extract_part_until(
+            &archive,
+            ArchiveKind::Zip,
+            Layout::NugetOrt,
+            Some(Flavor::Cpu),
+            LINUX,
+            &dest,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            set(&[
+                "libonnxruntime.so",
+                "libonnxruntime_providers_shared.so",
+                "licenses/onnxruntime/LICENSE",
+                "licenses/onnxruntime/ThirdPartyNotices.txt",
+            ])
+        );
+        assert_eq!(
+            std::fs::read(dest.join("libonnxruntime.so")).unwrap(),
+            b"x64"
+        );
+        ort_check(Flavor::Cpu, false, &got).unwrap();
     }
 
     #[test]

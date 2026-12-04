@@ -2036,23 +2036,15 @@ mod tests {
     }
 
     // QA-046: an f16 output is widened to f32 (it failed with "unsupported element type").
-    // Needs an ONNX Runtime library (tensors are created through its API): `ORT_DYLIB_PATH`, or
-    // the flavor `target/release/onnxruntime/active.txt` names:
+    // Needs an ONNX Runtime library (tensors are created through its API), found by
+    // `test_dirs::ort_lib_dir` (`ORT_DYLIB_PATH`, `BLUE_ONYX_TEST_ROOT`, target/release):
     // `cargo test --lib -- --ignored backend::ort::tests::f16_output_is_widened`.
     #[test]
     #[ignore = "needs an ONNX Runtime library"]
     fn f16_output_is_widened_to_f32() {
         use super::super::{CoreOptions, OrtOptions, Runtimes};
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let root = repo.join("target/release/onnxruntime");
-        let lib_dir = std::env::var_os("ORT_DYLIB_PATH")
-            .map(PathBuf::from)
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .or_else(|| {
-                let flavor = std::fs::read_to_string(root.join("active.txt")).ok()?;
-                Some(root.join(flavor.trim()))
-            })
-            .expect("set ORT_DYLIB_PATH or install a flavor under target/release/onnxruntime");
+        let lib_dir = crate::test_dirs::ort_lib_dir()
+            .expect("set ORT_DYLIB_PATH / BLUE_ONYX_TEST_ROOT or install a flavor under target/release/onnxruntime");
         let rt = Runtimes::new_with(
             &CoreOptions {
                 cache_dir: None,
@@ -2086,21 +2078,20 @@ mod tests {
 
     /// A `no_cache` CoreML load (a fold model) leaves nothing in `cache/` and nothing beside the
     /// model (the rewrite loads from memory) and computes what the cached load computes. Needs
-    /// `models/IPcam-general.onnx` and an ONNX Runtime with CoreML in
-    /// `target/release/onnxruntime/coreml` (or `ORT_DYLIB_PATH`):
+    /// `models/IPcam-general.onnx` under [`crate::test_dirs::fixture_root`] and an ONNX Runtime with
+    /// CoreML ([`crate::test_dirs::ort_lib_dir`]; every macOS flavor has it):
     /// `cargo test --lib -- --ignored backend::ort::tests::no_cache_coreml`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs models/IPcam-general.onnx and an ONNX Runtime CoreML library"]
     fn no_cache_coreml_leaves_nothing_behind() {
         use super::super::{CoreOptions, OrtOptions, Runtimes, spec};
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let lib_dir = std::env::var_os("ORT_DYLIB_PATH")
-            .map(PathBuf::from)
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| repo.join("target/release/onnxruntime/coreml"));
-        let src = repo.join("models").join("IPcam-general.onnx");
-        assert!(src.is_file() && lib_dir.is_dir(), "fixtures missing");
+        let src = crate::test_dirs::fixture_root()
+            .join("models")
+            .join("IPcam-general.onnx");
+        let lib_dir = crate::test_dirs::ort_lib_dir();
+        assert!(src.is_file() && lib_dir.is_some(), "fixtures missing");
+        let lib_dir = lib_dir.unwrap();
         let dir = crate::test_dirs::TempDir::unmade("ort-nocache");
         let fold = dir.join("fold-0").join("model");
         std::fs::create_dir_all(&fold).unwrap();

@@ -32,7 +32,7 @@ Modeled on [blue-onyx](https://github.com/xnorpx/blue-onyx) (MIT), adding multi-
 |---|---|---|
 | Windows 11 x86_64 | Intel GPU (iGPU/Arc) + CPU | Primary target (tested); Windows service. Windows 10 22H2 should work but is untested. The Visual C++ runtime DLLs the program needs are shipped next to the executable. |
 | Linux x86_64 | Intel GPU (`/dev/dri`) + CPU | Install `intel-opencl-icd`; user in the `render` group. systemd and Docker files provided. |
-| macOS arm64 | CPU, CoreML | launchd daemon. No OpenVINO GPU plugin exists for Apple silicon; CoreML runs through ONNX Runtime. |
+| macOS arm64 | CPU, CoreML | macOS 14 or later (ONNX Runtime's macOS library needs it). launchd daemon. No OpenVINO GPU plugin exists for Apple silicon; CoreML runs through ONNX Runtime. |
 
 NVIDIA (CUDA/TensorRT) and DirectML devices use ONNX Runtime; see the matrix below.
 
@@ -158,9 +158,19 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   choosing one and saving starts the download and switches when it is installed.
 - **Versions:** the `cpu`, `directml` and `coreml` flavors are ONNX Runtime 1.24.4, the last release
   Microsoft publishes with the DirectML provider (the 1.25+ Windows packages have none; DirectML itself is
-  in sustained engineering). The `cuda` flavor is 1.31.1 (the `gpu_cuda12` archive), whose Windows build
+  in sustained engineering). The `cuda` flavor is 1.31.1 (the CUDA 12 build of `Microsoft.ML.OnnxRuntime.Gpu.*`), whose Windows build
   has Pascal kernels again. A process loads one flavor, so the versions need not match; an installed
   flavor older than the catalog's shows *update to ...* on the Resources card and `list-resources`.
+- **Sources:** all flavors are Microsoft's signed NuGet packages. `cpu` and `coreml` come from
+  `Microsoft.ML.OnnxRuntime` on nuget.org (125 MB, because it holds every platform's build; only
+  this platform's libraries are kept), `directml` from `Microsoft.ML.OnnxRuntime.DirectML` +
+  `Microsoft.AI.DirectML`. `cuda` comes from `Microsoft.ML.OnnxRuntime.Gpu.Windows` /
+  `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, in the
+  PublicPackages project whose feeds [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 251 MB on Windows, 450 MB on Linux),
+  because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards. These used to
+  be GitHub release archives (github.com/microsoft/onnxruntime has answered 404 since 2026-11-18).
+  An install of the same version made from those archives stays installed: nothing is downloaded
+  again.
 - **NVIDIA CUDA libraries (opt-in):** `ort:cuda` needs CUDA 12.8 and cuDNN 9. If they are not
   installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
   cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
@@ -188,7 +198,7 @@ internet access the first time, and the web UI shows the download progress.
 | Windows 10/11 x64 | `blue-onyx-prism-<version>-windows-x86_64.msi` | `C:\Program Files\Blue Onyx Prism` | `C:\ProgramData\BlueOnyxPrism` |
 | Debian / Ubuntu 22.04+ | `blue-onyx-prism_<version>-1_amd64.deb` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
 | Fedora / RHEL 9+ | `blue-onyx-prism-<version>-1.x86_64.rpm` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
-| macOS (Apple silicon) | `blue-onyx-prism-<version>-macos-aarch64.pkg` | `/usr/local/blue-onyx-prism` | `/usr/local/var/blue-onyx-prism` |
+| macOS 14+ (Apple silicon) | `blue-onyx-prism-<version>-macos-aarch64.pkg` | `/usr/local/blue-onyx-prism` | `/usr/local/var/blue-onyx-prism` |
 
 After installing, open `https://localhost:32169/` (the browser warns once about the self-signed
 certificate: see [HTTPS](#https)) and create the first account with the code `blue-onyx-prism
@@ -1855,7 +1865,7 @@ connections it makes, and how to turn each off:
 | Connection | When | Turn off |
 |---|---|---|
 | `api.github.com` (latest release of this project) | The server asks once an hour at most, only while the web UI home page is open in a browser. Only the version check; nothing is downloaded or installed from it. | Set `check_updates` to `false` in the config: no request is made and the home page shows no update note. Applies at once. |
-| Runtime downloads: OpenVINO (`storage.openvinotoolkit.org`), ONNX Runtime and DirectML (GitHub, `api.nuget.org`), NVIDIA CUDA libraries (PyPI wheels, `files.pythonhosted.org`) | At startup for what the config and the hardware need, and when you press Download. Each file is checked against a pinned SHA-256. | `"auto_download": false` (then only the Download button and `fetch` download). Large files also need `allow_large_downloads`. |
+| Runtime downloads: OpenVINO (`storage.openvinotoolkit.org`), ONNX Runtime and DirectML (`api.nuget.org`; the CUDA flavor from `aiinfra.pkgs.visualstudio.com`, Microsoft's `onnxruntime-cuda-12` feed, which redirects to `*.vsblob.vsassets.io`), NVIDIA CUDA libraries (PyPI wheels, `files.pythonhosted.org`) | At startup for what the config and the hardware need, and when you press Download. Each file is checked against a pinned SHA-256. | `"auto_download": false` (then only the Download button and `fetch` download). Large files also need `allow_large_downloads`. |
 | Model downloads (`huggingface.co` for the IPcam models and RT-DETRv2, GitHub releases for exportable weights) | At startup for configured models, `download-models`, `fetch`, or the Download / Export buttons. | `"auto_download": false`. Models on disk are never fetched again. |
 | Model export and training tools (`github.com`, PyPI, `huggingface.co`, `download.pytorch.org`) | Only when you start an export, an auto-label or a training run (never by `auto_download`). | Do not start them. |
 | Benchmark datasets, import samples, video URLs (`storage.googleapis.com`, `zenodo.org`, `mevadata-public-01.s3.amazonaws.com`, the site of a URL you give to `train import`) | Only when you pick a built-in dataset or import source. | `benchmark.auto_download_datasets: false`; do not use the import sources. |

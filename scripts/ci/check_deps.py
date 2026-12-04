@@ -260,10 +260,17 @@ def pypi_releases(name):
     return out
 
 
-def nuget_releases(name):
+# Registration base (`RegistrationsBaseUrl`) of nuget.org and of Microsoft's `onnxruntime-cuda-12` feed
+# (where the catalog's `cuda` flavor comes from; nuget.org's `.Gpu.*` packages are the CUDA 13 build).
+NUGET_ORG = "https://api.nuget.org/v3/registration5-semver1/"
+ORT_CUDA12_FEED = ("https://aiinfra.pkgs.visualstudio.com/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/"
+                   "9387c3aa-d9ad-4513-968c-383f6f7f53b8/nuget/v3/registrations2-semver2/")
+
+
+def nuget_releases(name, base=NUGET_ORG):
     """[(version, published date, None)] of a NuGet package (registration index, pages fetched when
-    they are not inlined)."""
-    index = fetch_json(f"https://api.nuget.org/v3/registration5-semver1/{name.lower()}/index.json")
+    they are not inlined; unlisted and pre-release versions such as `1.33.0-dev-...` skipped)."""
+    index = fetch_json(f"{base}{name.lower()}/index.json")
     out = []
     for page in index.get("items", []):
         items = page.get("items")
@@ -271,7 +278,7 @@ def nuget_releases(name):
             items = fetch_json(page["@id"]).get("items", [])
         for it in items:
             e = it["catalogEntry"]
-            if e.get("listed", True):
+            if e.get("listed", True) and "-" not in e["version"]:
                 out.append((e["version"], dt.date.fromisoformat(e["published"][:10]), None))
     return out
 
@@ -532,9 +539,9 @@ def catalog_sources(root):
         ("OpenVINO runtime", "OPENVINO_VERSION", rust_const(cat, "OPENVINO_VERSION"),
          lambda: github_releases("openvinotoolkit/openvino")),
         ("ONNX Runtime (cpu/directml/coreml)", "ONNXRUNTIME_VERSION", rust_const(cat, "ONNXRUNTIME_VERSION"),
-         lambda: github_releases("microsoft/onnxruntime")),
+         lambda: nuget_releases("Microsoft.ML.OnnxRuntime")),
         ("ONNX Runtime (cuda)", "ONNXRUNTIME_CUDA_VERSION", rust_const(cat, "ONNXRUNTIME_CUDA_VERSION"),
-         lambda: github_releases("microsoft/onnxruntime")),
+         lambda: nuget_releases("Microsoft.ML.OnnxRuntime.Gpu.Windows", ORT_CUDA12_FEED)),
         ("DirectML", "DIRECTML_VERSION", rust_const(cat, "DIRECTML_VERSION"),
          lambda: nuget_releases("Microsoft.AI.DirectML")),
         ("cuDNN (nvidia-cudnn-cu12)", "CUDNN_VERSION", rust_const(cat, "CUDNN_VERSION"),
