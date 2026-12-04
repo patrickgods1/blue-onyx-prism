@@ -28,7 +28,8 @@ MegaDetector v6 (Microsoft, classes `animal`, `person`, `vehicle`): `mdv6-yolov9
 go through the Ultralytics recipe (AGPL-3.0; 3-class heads `[1, 7, A]` / `[1, 300, 6]`),
 `mdv6-rtdetr-c` through `rtdetrv2`. Their YAML lists the model's own three names.
 
-Usage (inside the project venv, see scripts/requirements-export.txt):
+Usage (inside a venv made from the service's hashed lock: README, "Exporting models", "By hand";
+from a release archive, which has no locks, with scripts/requirements-export.txt):
 
     python scripts/export_model.py --name yolo11n                    # downloads yolo11n.pt itself
     python scripts/export_model.py --name yolo26s --weights yolo26s.pt --no-openvino

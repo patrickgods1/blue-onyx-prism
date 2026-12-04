@@ -422,9 +422,10 @@ folder) are refused when the folder:
   Administrators, SYSTEM, the account creating it and the service only) or mode 0750.
 
 A config file that already holds such a folder still loads, with a warning at start naming it
-(also a `training.dir` that others may write in); retention then prunes nothing in the saved-image
-folder or the dataset until it is changed. The file browser never lists or accepts anything inside
-`auth`.
+(also a `training.dir` that others may write in). Retention then prunes nothing in a saved-image
+folder that is, holds or lies inside `auth`, `tools`, `openvino` or `onnxruntime` until it is
+changed; elsewhere it deletes only the images the service saved, and the dataset prune only the
+collector's own frames. The file browser never lists or accepts anything inside `auth`.
 
 ## Blue Iris setup
 

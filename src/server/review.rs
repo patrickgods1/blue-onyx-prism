@@ -988,6 +988,15 @@ mod tests {
             assert_eq!(s, StatusCode::OK, "{v}");
         }
         let _ = std::fs::remove_dir_all(&outside);
+        // S1 review: a value saved before the folder rules (here the data root, which holds
+        // `auth`) re-saved unchanged is not refused; only a change is checked.
+        save_config(&d.state, "test", |c| {
+            crate::collect::config::set_review_dir(c, Some(d.root.clone()))
+        })
+        .unwrap();
+        let body = serde_json::json!({ "dir": d.root.display().to_string() }).to_string();
+        let (s, v) = json(&d.state, post_json("/v1/review/folder", &body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
         // Empty = back to the dataset folder.
         let (s, _) = json(&d.state, post_json("/v1/review/folder", r#"{"dir": ""}"#)).await;
         assert_eq!(s, StatusCode::OK);

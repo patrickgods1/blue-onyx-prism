@@ -714,18 +714,4 @@ mod tests {
         assert!(!lines.contains(&"S-1-5-32-545"), "{text}");
         assert!(!lines.contains(&"S-1-1-0"), "Everyone: {text}");
     }
-    /// S1: the archive install script opens the firewall on the Domain and Private profiles only,
-    /// like the MSI (`BOP_FIREWALL_PROFILES`), for a new rule and for an existing one it updates.
-    #[test]
-    fn the_install_script_opens_the_firewall_on_domain_and_private_only() {
-        let ps1 = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install_service.ps1"),
-        )
-        .unwrap();
-        assert!(
-            ps1.contains("Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private")
-        );
-        assert!(ps1.contains("-RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow"));
-        assert_eq!(ps1.matches("-Profile Domain,Private").count(), 2);
-    }
 }

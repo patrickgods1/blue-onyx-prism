@@ -2134,8 +2134,9 @@ const WINDOWS_EXACT_SYSTEM_DIRS: &[&str] = &["programdata", "users"];
 pub const PROTECTED_DATA_DIRS: &[&str] = &["auth", "tools", "openvino", "onnxruntime"];
 
 /// `p` without a Windows verbatim prefix (`\\?\C:\x` -> `C:\x`, `\\?\UNC\s\x` -> `\\s\x`), as
-/// text: `canonicalize` adds one on Windows, a configured path has none.
-fn without_verbatim(p: &str) -> String {
+/// text: `canonicalize` adds one on Windows, a configured path has none. The one copy: the folder
+/// rules here, the file browser and the native picker (`server::browse`, `server::pick`).
+pub(crate) fn strip_verbatim(p: &str) -> String {
     if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = p.strip_prefix(r"\\?\") {
@@ -2169,7 +2170,7 @@ fn folder_key(p: &Path) -> String {
         cur = c.parent();
     }
     let p = resolved.unwrap_or_else(|| p.to_path_buf());
-    normalized(&without_verbatim(&p.to_string_lossy()))
+    normalized(&strip_verbatim(&p.to_string_lossy()))
 }
 
 /// Whether the [`folder_key`] `inner` is `outer` or lies below it.
@@ -2220,7 +2221,7 @@ pub fn protected_conflict(dir: &Path, data_root: &Path) -> Option<PathBuf> {
 /// [`WINDOWS_EXACT_SYSTEM_DIRS`]), compared as written and canonically where it exists.
 fn is_exact_system_dir(p: &Path) -> bool {
     let keys = [
-        normalized(&without_verbatim(&p.to_string_lossy())),
+        normalized(&strip_verbatim(&p.to_string_lossy())),
         folder_key(p),
     ];
     keys.iter().any(|n| {
@@ -2240,16 +2241,29 @@ fn is_exact_system_dir(p: &Path) -> bool {
     })
 }
 
+/// Whether `p` lies below `data_root` as written (no `..` component, compared [`normalized`]):
+/// the data root is the service's own, so the system-folder rule does not apply under it even
+/// when the root itself is in a system tree (an archive install in `C:\Program Files`, macOS's
+/// `/usr/local/var/...`). The protected folders under it are checked apart, canonically.
+fn under_data_root(p: &Path, data_root: &Path) -> bool {
+    !data_root.as_os_str().is_empty()
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && normalized(&p.to_string_lossy())
+            .starts_with(&format!("{}/", normalized(&data_root.to_string_lossy())))
+}
+
 /// The checks of a folder setting the web UI changes (the Config page's folders, the dataset,
-/// review and training folders), on top of [`validate_dir_setting`] / the browse checks: not a
-/// system folder ([`is_system_dir`], which also matches drive roots, `C:\Users`,
-/// `C:\ProgramData`, `/home`, ... exactly) and not a protected folder of the data root, nor a
-/// folder holding or inside one ([`protected_conflict`]; so not the data root itself). `key`
-/// names the setting. Only for a value that changes: a config file already holding such a value
-/// still loads (with a start warning, [`protected_dir_warnings`]); what would delete in it is
-/// refused instead.
+/// review and training folders), on top of [`validate_dir_setting`] / the browse checks: outside
+/// the data root ([`under_data_root`], the same test as [`validate_dir_setting`]), not a system
+/// folder ([`is_system_dir`], which also matches drive roots, `C:\Users`, `C:\ProgramData`,
+/// `/home`, ... exactly); anywhere, not a protected folder of the data root, nor a folder holding
+/// or inside one ([`protected_conflict`]; so not the data root itself). `key` names the setting.
+/// Only for a value that changes: a config file already holding such a value still loads (with a
+/// start warning, [`protected_dir_warnings`]); what would delete in it is refused instead.
 pub fn check_folder_edit(key: &str, dir: &Path, data_root: &Path) -> Result<()> {
-    if is_system_dir(dir) {
+    if !under_data_root(dir, data_root) && is_system_dir(dir) {
         anyhow::bail!(
             "{key}: {} is a system folder or holds other accounts' or programs' files; choose a \
              folder of your own (a folder inside it is fine, for example {})",
@@ -2270,10 +2284,11 @@ pub fn check_folder_edit(key: &str, dir: &Path, data_root: &Path) -> Result<()> 
 }
 
 /// The folder settings of `config` that a web edit would refuse ([`check_folder_edit`]), as
-/// start warnings: the service runs with them; retention does not prune such a saved-image folder
-/// or dataset until it is changed. Also a `training.dir` that exists and lets other accounts
-/// write in it ([`crate::private_dir::open_to_others`]: Windows' DACL, Unix `o+w`), which the
-/// Train tab would refuse. `download_dir` is the data root and is never checked; `models_dir` may
+/// start warnings: the service runs with them; retention does not prune a saved-image folder that
+/// is, holds or lies inside a protected folder ([`protected_conflict`]) until it is changed (in a
+/// system folder it deletes only the images the service saved). Also a `training.dir` that
+/// exists and lets other accounts write in it ([`crate::private_dir::open_to_others`]: Windows'
+/// DACL, Unix `o+w`), which the Train tab would refuse. `download_dir` is the data root and is never checked; `models_dir` may
 /// lie outside the data root (Docker's `/app/models`).
 pub fn protected_dir_warnings(config: &Config) -> Vec<String> {
     protected_dir_warnings_with(config, &crate::private_dir::open_to_others)
@@ -2318,10 +2333,17 @@ pub fn protected_dir_warnings_with(
         .into_iter()
         .filter_map(|(key, dir)| {
             check_folder_edit(key, &dir, &root).err().map(|e| {
-                if matches!(key, "save_image_path" | "collect.dir") {
+                // Retention's gate is the protected folders only (`retention::refused_folder`,
+                // saved images); the dataset prune touches only the collector's own day folders.
+                if key == "save_image_path" && protected_conflict(&dir, &root).is_some() {
                     format!(
                         "{e:#}. The service runs with it, but retention prunes nothing there \
                          until it is changed (Config page, or the config file)"
+                    )
+                } else if key == "save_image_path" {
+                    format!(
+                        "{e:#}. The service runs with it; retention there deletes only the \
+                         images the service saved (Config page, or the config file, to change it)"
                     )
                 } else {
                     format!(
@@ -2413,10 +2435,7 @@ pub fn validate_dir_setting(key: &str, raw: &str, data_root: &Path) -> Result<Op
     } else {
         data_root.join(raw)
     };
-    let under_root = !data_root.as_os_str().is_empty()
-        && normalized(&resolved.to_string_lossy())
-            .starts_with(&format!("{}/", normalized(&data_root.to_string_lossy())));
-    if !under_root && is_system_tree(&resolved) {
+    if !under_data_root(&resolved, data_root) && is_system_tree(&resolved) {
         bail!(
             "{key}: {} is a system directory; choose a folder of your own (for example under {})",
             resolved.display(),
@@ -3219,6 +3238,86 @@ mod tests {
         // A training folder that does not exist yet is not looked at.
         c.training.dir = Some(root.join("later"));
         assert_eq!(super::protected_dir_warnings_with(&c, &open).len(), 2);
+    }
+
+    /// S1 review: each start warning says what its cause changes. Only a saved-image folder that
+    /// is, holds or lies inside a protected folder is left unpruned; a saved-image folder that is
+    /// a system folder is still pruned of the service's own images, and the dataset folder is
+    /// pruned by the collector inside its own day folders, so neither says "prunes nothing".
+    #[test]
+    fn start_warnings_name_their_cause() {
+        let root = crate::test_dirs::TempDir::new("protected-cause");
+        let system = std::path::PathBuf::from(if cfg!(windows) { r"D:\" } else { "/home" });
+        let closed = |_: &std::path::Path| -> anyhow::Result<crate::private_dir::Openness> {
+            Ok(crate::private_dir::Openness::Closed)
+        };
+        let mut c = super::Config {
+            download_dir: Some(root.to_path_buf()),
+            save_image_path: Some(system.clone()),
+            ..super::Config::default()
+        };
+        c.collect.dir = Some(root.join("auth"));
+        let w = super::protected_dir_warnings_with(&c, &closed);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with("save_image_path: "), "{w:?}");
+        assert!(!w[0].contains("prunes nothing"), "{w:?}");
+        assert!(w[0].contains("only the images the service saved"), "{w:?}");
+        assert!(w[1].starts_with("collect.dir: "), "{w:?}");
+        assert!(!w[1].contains("prunes nothing"), "{w:?}");
+        c.save_image_path = Some(root.join("auth"));
+        let w = super::protected_dir_warnings_with(&c, &closed);
+        assert!(w[0].contains("retention prunes nothing there"), "{w:?}");
+    }
+
+    /// S1 review: a data root inside a system tree (an archive install in `C:\Program Files`,
+    /// macOS's `/usr/local/var/...`) still takes folder edits under it, as
+    /// [`super::validate_dir_setting`] does; its protected folders and system folders outside it
+    /// stay refused, and a default config there starts without a warning.
+    #[test]
+    fn folder_edits_under_a_data_root_in_a_system_tree_are_accepted() {
+        let root = std::path::PathBuf::from(if cfg!(windows) {
+            r"C:\Program Files\BlueOnyxPrism"
+        } else {
+            "/usr/local/var/x"
+        });
+        assert!(super::is_system_dir(&root));
+        for p in [
+            root.join("dataset2"),
+            root.join("models"),
+            root.join("logs"),
+        ] {
+            assert!(
+                super::check_folder_edit("collect.dir", &p, &root).is_ok(),
+                "{}",
+                p.display()
+            );
+        }
+        for p in [
+            root.clone(),
+            root.join("auth"),
+            root.join("tools").join("hf"),
+        ] {
+            assert!(
+                super::check_folder_edit("collect.dir", &p, &root).is_err(),
+                "{}",
+                p.display()
+            );
+        }
+        let outside = if cfg!(windows) {
+            r"C:\Program Files\Other"
+        } else {
+            "/usr/local/var/other"
+        };
+        assert!(super::check_folder_edit("collect.dir", Path::new(outside), &root).is_err());
+        // `..` never counts as under the root.
+        let up = root.join("..").join("Other");
+        assert!(super::check_folder_edit("collect.dir", &up, &root).is_err());
+        let c = super::Config {
+            download_dir: Some(root.clone()),
+            ..super::Config::default()
+        };
+        let w = super::protected_dir_warnings(&c);
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]

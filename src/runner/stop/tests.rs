@@ -391,6 +391,23 @@ fn service_manager_stop_budgets_cover_the_app_s_hard_bound() {
     );
 }
 
+/// S1: the archive install script opens the firewall on the Domain and Private profiles only,
+/// like the MSI (`BOP_FIREWALL_PROFILES` = 3, Domain + Private), for a new rule and for an
+/// existing one it updates; both scoped to the local subnet.
+#[test]
+fn the_install_scripts_open_the_firewall_on_domain_and_private_only() {
+    let ps1 = repo_file("scripts/install_service.ps1");
+    assert!(ps1.contains("Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private"));
+    assert!(ps1.contains("-RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow"));
+    assert_eq!(ps1.matches("-Profile Domain,Private").count(), 2);
+    let wxs = repo_file("packaging/windows/main.wxs");
+    assert!(wxs.contains(r#"<Property Id="BOP_FIREWALL_PROFILES" Value="3" />"#));
+    assert_eq!(
+        wxs.matches(r#"Profile="[BOP_FIREWALL_PROFILES]""#).count(),
+        2
+    );
+}
+
 #[test]
 fn an_abandoned_benchmark_names_its_device() {
     let running = crate::benchmark::service::Running {

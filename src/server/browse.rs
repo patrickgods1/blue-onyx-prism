@@ -142,13 +142,9 @@ pub(super) async fn browse(
 
 /// `s` without the Windows `\\?\` verbatim prefix (`\\?\UNC\server\share` is
 /// `\\server\share`): canonical paths carry it; dialogs, the folder settings and the forms do not.
-/// The one spelling [`display`], [`plain`] and [`super::pick`] compare and show.
-pub(super) fn strip_verbatim(s: &str) -> String {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
-    }
-    s.strip_prefix(r"\\?\").unwrap_or(s).to_string()
-}
+/// The one spelling [`display`], [`plain`] and [`super::pick`] compare and show; the same function
+/// the folder rules use ([`crate::config::strip_verbatim`]).
+pub(super) use crate::config::strip_verbatim;
 
 /// Display form of a path: canonical, without the Windows `\\?\` verbatim prefix
 /// ([`strip_verbatim`]); lossy for a name that is not valid Unicode (it is only shown).

@@ -423,7 +423,7 @@ struct FolderBody {
 /// browsable folder, one picked in the native dialog or one already in use ([`allowed_folder`]),
 /// and pass the folder rules of web edits ([`crate::config::check_folder_edit`]: no drive root,
 /// nothing that is, holds or lies inside the data root's `auth`, `tools`, `openvino` or
-/// `onnxruntime`).
+/// `onnxruntime`) unless it is the folder already under review (only a change is checked).
 pub(in crate::server) async fn folder(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -448,7 +448,17 @@ pub(in crate::server) async fn folder(
                 );
             }
             let same = dataset.canonicalize().is_ok_and(|d| browse::plain(&d) == p);
+            // Only a change is checked: the folder already under review, re-saved unchanged,
+            // keeps a value a config file held from before the folder rules (it gets a start
+            // warning, `config::protected_dir_warnings`).
+            let unchanged = config.collect.review_dir.is_some()
+                && config
+                    .collect
+                    .resolved_review_dir(&config.data_root())
+                    .canonicalize()
+                    .is_ok_and(|d| browse::plain(&d) == p);
             if !same
+                && !unchanged
                 && let Err(e) =
                     crate::config::check_folder_edit("review folder", &p, &config.data_root())
             {

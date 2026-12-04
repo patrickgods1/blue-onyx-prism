@@ -1,4 +1,5 @@
-# Python deps for scripts/build_bench_sets.py (benchmark image manifests). Python 3.10+.
-# The export venv (.venv, scripts/requirements-export.txt) already has Pillow; otherwise:
+# Python deps for scripts/build_bench_sets.py (benchmark image manifests). Python 3.11+ (Pillow
+# 13 needs it). The by-hand export venv (.venv, README "Exporting models") already has Pillow;
+# otherwise:
 #   uv venv --python 3.11 .venv-bench && uv pip install -p .venv-bench -r scripts/requirements-bench.txt
 Pillow==13.0.0

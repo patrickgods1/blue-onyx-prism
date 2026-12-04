@@ -12,11 +12,12 @@
 //! files, so the saved-image prune counts and deletes only what the writer makes there, an
 //! annotated `<stem>_od.jpg` and, beside it, its reference `<stem>.jpg` ([`saved_images`]), one
 //! saved image per pair, directly in the folder; anything else is never counted or touched. A
-//! save-image or dataset folder that is, holds or lies inside a protected data folder
+//! save-image folder that is, holds or lies inside a protected data folder
 //! ([`crate::config::protected_conflict`]: `auth`, `tools`, `openvino`, `onnxruntime`) is never
-//! pruned by the sweeper (warned once per folder). Between sweeps the image writer keeps a running
-//! byte count and a free-space floor of [`MIN_FREE_MB`] (`worker/save.rs`), so a burst cannot fill
-//! the disk in the ten minutes between two ticks.
+//! pruned, by the sweeper or the image writer (warned once per folder); the dataset prune touches
+//! only the collector's own frames and runs wherever `collect.dir` is. Between sweeps the image
+//! writer keeps a running byte count and a free-space floor of [`MIN_FREE_MB`] (`worker/save.rs`),
+//! so a burst cannot fill the disk in the ten minutes between two ticks.
 //!
 //! Crash repair (audit 2026-11 phase 2): the dataset prune's walk also finds what an interrupted
 //! write or a killed pass left (stale temporary files, orphan sidecars, day folders whose index
@@ -162,7 +163,9 @@ pub struct DatasetUsage {
 /// annotated image and is never left unowned), and the reference of each entry that has one.
 /// Regular files only (a symlink is never followed or listed), named exactly as the writer names
 /// them; every other file (a `.png`, a `.jpg` with no `_od.jpg` beside it, anything the user put
-/// there) is not listed, so retention never deletes it. A missing folder lists nothing.
+/// there, and macOS's `._*` / `.DS_Store` metadata files even when named like the writer's,
+/// [`crate::collect::layout::is_os_metadata`]) is not listed, so retention never deletes it. A
+/// missing folder lists nothing.
 pub fn saved_images(
     dir: &Path,
 ) -> Result<(Vec<Entry>, std::collections::HashMap<PathBuf, PathBuf>)> {
@@ -185,7 +188,7 @@ pub fn saved_images(
         let Some(name) = ent.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if !name.ends_with(REFERENCE_EXT) {
+        if !name.ends_with(REFERENCE_EXT) || crate::collect::layout::is_os_metadata(&name) {
             continue;
         }
         let Ok(meta) = ent.metadata() else { continue };
@@ -946,7 +949,8 @@ pub struct SweeperConfig {
 /// Folder settings the sweeper already warned about ([`refused_folder`]), once per process.
 static REFUSED_WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Whether the sweeper leaves the folder `dir` of setting `key` unpruned: it is, holds or lies
+/// Whether retention (the sweeper and the image writer's own prune, `worker/save.rs`) leaves the
+/// saved-image folder `dir` of setting `key` unpruned: it is, holds or lies
 /// inside a protected folder of the data root ([`crate::config::protected_conflict`]; a config
 /// file can hold such a value, the web UI refuses it). Warned once per folder and process.
 pub(crate) fn refused_folder(key: &str, dir: &Path, data_root: &Path) -> bool {
@@ -994,9 +998,9 @@ fn sweep(
     if shutdown.is_cancelled() {
         return;
     }
-    if let Some(ds) = &cfg.dataset
-        && !refused_folder("collect.dir", &ds.dir, &cfg.data_root)
-    {
+    // The dataset prune deletes only the collector's own frames, inside its day folders, so a
+    // `collect.dir` the web UI would refuse is still pruned (the start warning names it).
+    if let Some(ds) = &cfg.dataset {
         crate::collect::global().request_prune(ds.clone());
     }
     match free_space_warning(&cfg.data_root, cfg.min_free_mb) {
@@ -1868,6 +1872,36 @@ mod tests {
             &mut |p| std::fs::remove_file(p),
         );
         assert_eq!((r.failed, r.remaining), (0, 0), "{r:?}");
+    }
+
+    /// S1 review: macOS metadata files copied in with a folder (`._<name>`, `.DS_Store`) are not
+    /// saved images, even when named like one, and are never listed or pruned (as the dataset
+    /// walk skips them, [`layout::is_os_metadata`]).
+    #[test]
+    fn os_metadata_files_are_not_saved_images() {
+        let d = Tmp::new();
+        for name in [
+            "a_od.jpg",
+            "a.jpg",
+            "._a_od.jpg",
+            "._a.jpg",
+            "._b_od.jpg",
+            ".DS_Store",
+        ] {
+            std::fs::write(d.path().join(name), b"x").unwrap();
+        }
+        let (entries, pairs) = saved_images(d.path()).unwrap();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|(p, _, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a_od.jpg"]);
+        assert_eq!(pairs.len(), 1);
+        let r = prune_saved_images(d.path(), 0, 0, &CancellationToken::new()).unwrap();
+        assert_eq!(r.remaining, 1, "{r:?}");
+        for name in ["._a_od.jpg", "._a.jpg", "._b_od.jpg", ".DS_Store"] {
+            assert!(d.path().join(name).exists(), "{name}");
+        }
     }
 
     /// RA-104: a cancel stops the saved-image prune between two deletions.
