@@ -429,3 +429,52 @@ async fn no_page_links_to_the_detection_api() {
     }
     assert!(state.network.detection.list().is_empty());
 }
+
+/// A refused Blue Iris upload is read to its end before the 403 (S2b's `drain_refused`), so the
+/// client reads the answer on a usable connection rather than a reset mid-upload; one declaring
+/// more than `DISCARD_LIMIT` is answered without being read.
+#[tokio::test]
+async fn a_refused_upload_is_read_to_its_end() {
+    use futures_util::StreamExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let state = default_state();
+    let upload = |length: Option<u64>| {
+        let read = Arc::new(AtomicBool::new(false));
+        let flag = read.clone();
+        let chunks = futures_util::stream::iter(
+            [&b"--X\r\n"[..], &[b'z'; 4096][..], &b"\r\n--X--\r\n"[..]]
+                .map(|c| Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(c))),
+        )
+        .chain(futures_util::stream::poll_fn(move |_| {
+            flag.store(true, Ordering::SeqCst);
+            std::task::Poll::Ready(None)
+        }));
+        let mut b = Request::post("/v1/vision/detection")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=X");
+        if let Some(n) = length {
+            b = b.header(header::CONTENT_LENGTH, n);
+        }
+        let req = plain(anonymous(from_peer(
+            b.body(Body::from_stream(chunks)).unwrap(),
+            REMOTE,
+        )));
+        (req, read)
+    };
+    let (req, read) = upload(None);
+    let (s, _, b) = call(&state, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let answer: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(answer["command"], "detect", "refused by detection_clients");
+    assert!(
+        read.load(Ordering::SeqCst),
+        "the upload was read to its end"
+    );
+    let past = crate::server::detect::DISCARD_LIMIT as u64 + 1;
+    let (req, read) = upload(Some(past));
+    let (s, _, _) = call(&state, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(
+        !read.load(Ordering::SeqCst),
+        "a declared length past the limit is not read"
+    );
+}

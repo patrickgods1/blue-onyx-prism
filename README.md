@@ -1339,10 +1339,12 @@ account file is read, so a damaged `users.json` never stops detection):
 The TCP peer and every address a forwarding header names must be allowed, so a reverse proxy on
 this machine does not pass its LAN clients off as "this machine". A refused caller gets **403**
 with the CodeProject.AI error shape (`success: false`, `message`, `error`, `command`) naming the
-entry to add, and since a refused Blue Iris misses alerts, the refusal is also an ERROR in the log
-(at most once a minute; on Windows it reaches the Event Log) and a warning on the signed-in Home
-page that names the refused addresses and the exact line to set (it goes away once they are
-allowed). It applies at once; the Config page shows it read-only.
+entry to add. Its upload is read and dropped first (up to the upload size limit, while a few
+such reads are free), so Blue Iris reads the 403 instead of a broken connection. Since a refused
+Blue Iris misses alerts, the refusal is also an ERROR in the log (each new address's first
+refusal, then at most once a minute; on Windows it reaches the Event Log) and a warning on the
+signed-in Home page that names each refused address with the exact line to set (it goes away once
+they are allowed). It applies at once; the Config page shows it read-only.
 
 The Test page uses `POST /v1/test/detect` on HTTPS instead (signed in or the API token), so it
 works from any browser whatever this list says.
