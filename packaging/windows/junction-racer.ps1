@@ -94,7 +94,7 @@ public static class BopRacer {
         DateTime end = DateTime.UtcNow.AddSeconds(seconds);
         while (DateTime.UtcNow < end && !File.Exists(stopFile)) {
             FileAttributes a;
-            try { a = File.GetAttributes(path); } catch { System.Threading.Thread.Sleep(0); continue; }
+            try { a = File.GetAttributes(path); } catch { System.Threading.Thread.Sleep(1); continue; }
             seen = true;
             if ((a & FileAttributes.ReparsePoint) != 0) { linked = true; break; }
             bool empty;

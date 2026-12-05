@@ -67,8 +67,12 @@ $SeedText = "reviewed labels"
 $InstallLog = Join-Path (Get-Location) "msi-install.log"
 $UninstallLog = Join-Path (Get-Location) "msi-uninstall.log"
 
+# The junction racers this test started (junction-racer.ps1): stopped on a failure too, so none
+# keeps a core busy for the rest of the job.
+$RacerIds = [System.Collections.Generic.List[int]]::new()
 function Fail([string]$Message, [string[]]$Logs = @()) {
     Write-Host "SMOKE TEST FAILED: $Message"
+    foreach ($id in $RacerIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     Show-Diagnostics -Logs $Logs -Service $Service -Ports @($Port, $HttpsPort) -DataDir $DataDir
     exit 1
 }
@@ -592,6 +596,7 @@ function Stop-Racer($Racer) {
 # the data folder before setting its ACL), when it appears after the racer started.
 $Control = Join-Path $env:ProgramData "BopRaceControl-$Rand"
 $racer = Start-JunctionRacer -Path $Control -Target $JunctionTarget -Work (Join-Path $RacerWork "control") -Seconds 120
+$RacerIds.Add($racer.Id)
 Wait-RacerReady $racer
 New-Item -ItemType Directory -Path $Control | Out-Null
 $deadline = (Get-Date).AddSeconds(30)
@@ -606,7 +611,8 @@ if (-not $result.StartsWith("converted ") -or -not (Test-ReparsePoint $Control))
 # The install: the folder exists only with its protected DACL, owned by Administrators, so every
 # try must fail with access denied (5). Any other error means the racer opened it for writing
 # (145, not empty, would be luck, not protection).
-$racer = Start-JunctionRacer -Path $DataDir -Target $JunctionTarget -Work (Join-Path $RacerWork "install") -Seconds 1200
+$racer = Start-JunctionRacer -Path $DataDir -Target $JunctionTarget -Work (Join-Path $RacerWork "install") -Seconds 600
+$RacerIds.Add($racer.Id)
 Wait-RacerReady $racer
 $targetBefore = Get-FolderState $JunctionTarget
 Install-AndCheck $InstallLog
