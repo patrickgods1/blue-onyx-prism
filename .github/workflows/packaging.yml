@@ -183,23 +183,37 @@ jobs:
             dist/*.log
           if-no-files-found: ignore
 
-  # DIAGNOSTIC, temporary (S1b, PR #261; remove before the PR leaves draft): does a repair (/fa) of
-  # the latest published MSI, service running, also end the hosted runner? Tells a regression in
-  # this branch from an older product or runner issue. No build; each step on its own, so the step
-  # list shows where a lost runner stopped.
-  repair-diag-release:
-    name: repair diagnostic (latest release, windows)
+  # DIAGNOSTIC, temporary (S1b, PR #261; remove before the PR leaves draft): does a repair (/fa) with
+  # the service running end the hosted runner for an MSI without this branch's changes too? The
+  # latest published release (0.2.0) and main at this branch's base (890763e, packaging run
+  # 47444354408's artifact). No build; each step on its own, so the step list shows where a lost
+  # runner stopped.
+  repair-diag:
+    name: repair diagnostic (${{ matrix.source }}, windows)
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [release, base]
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Download the latest release's MSI
+      - name: Download the MSI
         shell: bash
         run: |
-          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
-          echo "release $tag"
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir old --pattern '*-windows-x86_64.msi'
+          if [ "${{ matrix.source }}" = release ]; then
+            tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
+            echo "release $tag"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir old --pattern '*-windows-x86_64.msi'
+          else
+            gh run download 47444354408 --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D base
+            mkdir -p old
+            mv base/*.msi old/
+          fi
           ls -la old
       - name: Install it
         shell: pwsh
@@ -209,9 +223,14 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'install.log') -PassThru
           if (-not $p.WaitForExit(300000)) { throw 'msiexec /i still running after 5 min' }
           "msiexec /i exited $($p.ExitCode)"
-          Start-Sleep -Seconds 60
+          $code = 0
+          $deadline = (Get-Date).AddSeconds(180)
+          while ($code -ne 200 -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 3
+            try { $code = [int](Invoke-WebRequest -Uri http://127.0.0.1:32168/v1/status -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = 0 }
+          }
+          "status $code"
           Get-Service BlueOnyxPrismService | Format-List Name, Status
-          try { (Invoke-WebRequest -Uri http://127.0.0.1:32168/v1/status -UseBasicParsing -TimeoutSec 10).StatusCode } catch { "status: $($_.Exception.Message)" }
       - name: Repair it (/fa, service running)
         shell: pwsh
         timeout-minutes: 10
@@ -225,12 +244,13 @@ jobs:
       - name: After the repair
         shell: pwsh
         run: |
-          Start-Sleep -Seconds 30
+          Start-Sleep -Seconds 60
           "$(Get-Date -Format HH:mm:ss) still here"
+          Get-Service BlueOnyxPrismService | Format-List Name, Status
           Get-Content repair.log -Tail 40
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: repair-diagnostic-release
+          name: repair-diagnostic-${{ matrix.source }}
           path: "*.log"
           if-no-files-found: ignore
