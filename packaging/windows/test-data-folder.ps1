@@ -102,6 +102,13 @@ function Remove([string]$Root) {
     return [pscustomobject]@{ Code = $out[-1]; Text = (($out | Select-Object -SkipLast 1) -join "`n") }
 }
 function Sddl([string]$Path) { return Get-BopSddl $Path }
+# A file's SDDL without Get-Acl: its module may not load in a powershell.exe started from pwsh 7.
+function FileSddl([string]$Path) {
+    $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    $file = New-Object System.IO.FileInfo($Path)
+    if ($BopAclExtensions) { $sec = $BopAclExtensions::GetAccessControl($file, $sections) } else { $sec = $file.GetAccessControl($sections) }
+    return $sec.GetSecurityDescriptorSddlForm($sections)
+}
 
 Check (@(Get-BopAncestorProblems -Path (Join-Path $Base 'x') -Trusted $mine).Count -eq 0) 'the temp folder has no unsafe folder above it'
 
@@ -117,8 +124,8 @@ Check ($freshOwner -eq $me) "and the owner asked for ($freshOwner)"
 Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $fresh 'auth')) -Dacl (Get-BopAuthDacl $BopLS -Admin $me)) 'auth has its own protected DACL'
 Set-Content -LiteralPath (Join-Path $fresh 'config.json') -Value '{}'
 New-Item -ItemType Directory -Path (Join-Path $fresh 'logs') | Out-Null
-Check ((Get-Acl -LiteralPath (Join-Path $fresh 'config.json')).Sddl -match '\(A;ID;0x1200a9;;;BU\)') 'a file in the root inherits Users read'
-Check ((Get-Acl -LiteralPath (Join-Path $fresh 'logs')).Sddl -notmatch ';BU\)') 'a subfolder does not'
+Check ((FileSddl (Join-Path $fresh 'config.json')) -match '\(A;ID;0x1200a9;;;BU\)') 'a file in the root inherits Users read'
+Check ((Sddl (Join-Path $fresh 'logs')) -notmatch ';BU\)') 'a subfolder does not'
 $r = Install $fresh
 Check ($r.Code -eq 0 -and $r.Text -match 'kept;' -and $r.Text -notmatch 'set the permissions') "running again keeps it and changes nothing ($($r.Text))"
 

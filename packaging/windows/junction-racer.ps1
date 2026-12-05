@@ -203,7 +203,7 @@ public static class BopRestricted {
 }
 '@
 
-# Start the racer as described above; returns its process id. $Work: a folder this function makes
+# Start the racer as described above; returns its process (Id, Process) and its files. $Work: a folder this function makes
 # writable for Users (the racer's script copy, its TEMP for Add-Type, its log and marker files).
 function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int]$Seconds = 300) {
     if (-not ('BopRestricted' -as [type])) { Add-Type -TypeDefinition $LauncherSource }
@@ -222,7 +222,15 @@ function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int
     } finally {
         $env:TEMP, $env:TMP = $saved
     }
-    return [pscustomobject]@{ Id = $id; Log = $log; Stop = $stop; Ready = $ready }
+    # The process with its handle open: a later Kill or HasExited reaches this racer even after
+    # Windows gave its id to another process.
+    try {
+        $proc = [System.Diagnostics.Process]::GetProcessById($id)
+        $null = $proc.Handle
+    } catch {
+        throw "the junction racer (pid $id) exited at once: $($_.Exception.Message)"
+    }
+    return [pscustomobject]@{ Id = $id; Process = $proc; Log = $log; Stop = $stop; Ready = $ready }
 }
 
 # Runs a cmd.exe command line (cmd /d /c <Command>) with the racer's token: what any local user

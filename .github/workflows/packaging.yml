@@ -95,10 +95,38 @@ jobs:
         shell: bash
         timeout-minutes: 15
         run: packaging/build-installers.sh ${{ matrix.target }} dist
+      # Windows: one step per round of smoke-test.ps1 (each starts from what the one before left),
+      # so even a run whose runner is lost names the round it was in.
       - name: Smoke-test installers
         shell: bash
         timeout-minutes: 25
         working-directory: dist
+        env:
+          SMOKE_ROUNDS: "1"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 2: repair, plain uninstall)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "2"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 3: a 0.2.0 folder, the manual step)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "3"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 4: token folder, REMOVEDATA=1)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "4"
         run: ../packaging/smoke-test-installers.sh .
       # From the latest published release (gh release download) to the installer built above:
       # seeded config edit, label file, frame and runs.json kept, service up, one detection.

@@ -5,7 +5,9 @@
 # Windows: the smoke test bounds each program it starts (msiexec, icacls, the CLI); as a last line
 # it runs under `timeout` too (SMOKE_TEST_TIMEOUT, default 20m, under the workflow step's 25 min),
 # so a hang ends here with packaging/windows/diagnose.ps1's report, in the step log and in
-# <dir>/smoke-diagnostics.log (uploaded with the msiexec logs), instead of in the runner's cancel.
+# <dir>/smoke-diagnostics-<rounds>.log (uploaded with the msiexec logs), instead of in the runner's cancel.
+# SMOKE_ROUNDS (Windows only, default 1,2,3,4): the rounds of smoke-test.ps1 to run; CI runs each
+# round as a step of its own, so the step list shows which round a lost runner was in.
 set -euo pipefail
 
 DIR="${1:?Usage: $0 <dir>}"
@@ -18,12 +20,13 @@ one() { # exactly one file matching the glob
 }
 
 windows() {
-  local msi limit rc=0
+  local msi limit rounds rc=0
   msi="$(one "$DIR/*.msi")"
   limit="${SMOKE_TEST_TIMEOUT:-20m}"
+  rounds="${SMOKE_ROUNDS:-1,2,3,4}"
   # -NonInteractive: a prompt fails instead of waiting; stdin from /dev/null: nothing reads the
   # runner's.
-  local cmd=(pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/smoke-test.ps1" -Msi "$msi")
+  local cmd=(pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/smoke-test.ps1" -Msi "$msi" -Rounds "$rounds")
   # coreutils' timeout (Git Bash has it), not Windows' timeout.exe, which only waits.
   if ! timeout --version >/dev/null 2>&1; then
     "${cmd[@]}" </dev/null
@@ -34,7 +37,7 @@ windows() {
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "SMOKE TEST FAILED: still running after $limit (stopped; anything it started, msiexec say, may still run). The machine's state follows." >&2
     timeout 180s pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/diagnose.ps1" -LogDir "$DIR" \
-      </dev/null 2>&1 | tee "$DIR/smoke-diagnostics.log" || true
+      </dev/null 2>&1 | tee "$DIR/smoke-diagnostics-${rounds//,/-}.log" || true
   fi
   return "$rc"
 }

@@ -124,7 +124,7 @@ The MSI does not change `ServicesPipeTimeout`.
 
 ## CI smoke test
 
-`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169]` (elevated): installs, checks service/account/HTTP/config, the
+`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4]` (elevated): installs, checks service/account/HTTP/config, the
 data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
 `auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
@@ -143,6 +143,11 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   copy the config and dataset back) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
   folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
 
+These are four rounds (1: refusals and the racer; 2: repair; 3: the 0.2.0 folder and the manual step; 4: the token
+folder), each starting from what the one before left on disk. `packaging.yml` runs each as a step of its own
+(`SMOKE_ROUNDS`), so a lost runner still shows its round in the step list; each round and its sub-steps also print
+a timed `::notice::` line. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
+
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
 installs the latest release; when its data folder is not protected (0.2.0), the upgrade must be refused with the old
@@ -152,6 +157,6 @@ Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs 
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether
 an installation holds the `_MSIExecute` mutex, processes, free memory, who holds the ports, the msiexec log and the service log
 tails, recent events), kills the process tree and fails naming what hung. `packaging/smoke-test-installers.sh` also runs the
-whole smoke test under `timeout` (`SMOKE_TEST_TIMEOUT`, default 20 min, under the step's 25), then `diagnose.ps1` into
-`dist/smoke-diagnostics.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
+smoke test (or the rounds of one step) under `timeout` (`SMOKE_TEST_TIMEOUT`, default 20 min, under the step's 25), then
+`diagnose.ps1` into `dist/smoke-diagnostics-<rounds>.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
 the server": no step log, no artifacts), which is how the stuck Windows smoke tests of 2026-11-09, -14 and -16 ended.

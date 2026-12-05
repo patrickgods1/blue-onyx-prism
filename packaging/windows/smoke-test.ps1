@@ -30,11 +30,20 @@
     HTTP port the service listens on (default 32168).
 .PARAMETER HttpsPort
     HTTPS port of the web UI, for its firewall rule (default 32169).
+.PARAMETER Rounds
+    The rounds to run, comma-separated, in order (default 1,2,3,4). 1: refusals and the junction
+    racer (ends with nothing installed and no data folder); 2: install, repair, plain uninstall
+    (leaves the data folder); 3: over that folder, then a 0.2.0 folder and the manual step (leaves
+    the data folder); 4: a token folder, then REMOVEDATA=1 (leaves nothing). A round after the
+    first needs the state the round before it left.
 #>
 param(
     [Parameter(Mandatory)][string]$Msi,
     [int]$Port = 32168,
-    [int]$HttpsPort = 32169
+    [int]$HttpsPort = 32169,
+    # Which rounds to run, in order ("1,2,3,4", the default; CI runs each as a step of its own).
+    # Each round starts from the state the one before left on disk.
+    [string]$Rounds = "1,2,3,4"
 )
 
 Set-StrictMode -Version Latest
@@ -69,10 +78,22 @@ $UninstallLog = Join-Path (Get-Location) "msi-uninstall.log"
 
 # The junction racers this test started (junction-racer.ps1): stopped on a failure too, so none
 # keeps a core busy for the rest of the job.
-$RacerIds = [System.Collections.Generic.List[int]]::new()
+# Held as Process objects with their handle open, never as bare ids: Windows reuses an id once the
+# racer exited, and a Stop-Process on it could end any process, the runner's own included.
+$Racers = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+function Stop-Racers {
+    foreach ($p in $Racers) {
+        try { if (-not $p.HasExited) { $p.Kill() } } catch { Write-Host "could not stop junction racer $($p.Id): $($_.Exception.Message)" }
+    }
+    $Racers.Clear()
+}
+# A marker of where the test is: a notice annotation (shown in the run's summary) with the time.
+function Write-Phase([string]$Text) {
+    Write-Host "::notice::smoke $(Get-Date -Format 'HH:mm:ss'): $Text"
+}
 function Fail([string]$Message, [string[]]$Logs = @()) {
     Write-Host "SMOKE TEST FAILED: $Message"
-    foreach ($id in $RacerIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    Stop-Racers
     Show-Diagnostics -Logs $Logs -Service $Service -Ports @($Port, $HttpsPort) -DataDir $DataDir
     exit 1
 }
@@ -362,7 +383,7 @@ function Assert-WebUi([string]$Log) {
 
 # $Mode: /i (install) or /fa (repair: every file again, the custom actions again).
 function Install-AndCheck([string]$Log, [string]$Mode = "/i") {
-    Write-Host "Running msiexec $Mode $Msi ..."
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Msi ..."
     $rc = Run-Msiexec $Mode @($Mode, $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
@@ -456,7 +477,7 @@ function Assert-DataKept([string]$Log) {
 
 # $Properties: what is passed to msiexec. Only REMOVEDATA=1 may delete the data folder.
 function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
-    Write-Host "Uninstalling ($($Properties -join ' ')) ..."
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Uninstalling ($($Properties -join ' ')) ..."
     $rc = Run-Msiexec "/x $($Properties -join ' ')" (@("/x", $Msi, "/qn", "/norestart", "/l*v", $Log) + $Properties) $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec /x exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
@@ -518,7 +539,7 @@ function Get-FolderState([string]$Path) {
 
 # msiexec /i with $Extra must exit 1603 with $Expect in its log and install nothing.
 function Install-Refused([string]$What, [string]$Log, [string[]]$Extra, [string]$Expect) {
-    Write-Host "== refused: $What"
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') == refused: $What"
     $rc = Run-Msiexec "/i ($What)" (@("/i", $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
     if ($rc -ne 1603) { Fail "msiexec /i ($What) exited with $rc $(Get-MsiexecMeaning $rc), expected 1603 (refused)" @($Log) }
     $hit = @(Select-String -LiteralPath $Log -SimpleMatch $Expect)
@@ -528,159 +549,190 @@ function Install-Refused([string]$What, [string]$Log, [string[]]$Extra, [string]
 }
 
 $Rand = [guid]::NewGuid().ToString("N").Substring(0, 8)
-# A folder the junctions point at, with a file in it: what an attacker would aim the install at.
-$JunctionTarget = "C:\BopJunctionTarget-$Rand"
-New-Item -ItemType Directory -Path $JunctionTarget | Out-Null
-Set-Content -LiteralPath (Join-Path $JunctionTarget "victim.txt") -Value "must stay"
-if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before the test: the runner is not clean" }
 
-# Another folder: refused before anything is installed (setup runs programs from it as SYSTEM).
-$Elsewhere = "C:\BopElsewhere-$Rand\"
-Install-Refused "INSTALLFOLDER=$Elsewhere" (Join-Path (Get-Location) "msi-refused-installfolder.log") @("INSTALLFOLDER=$Elsewhere") "Blue Onyx Prism installs only into"
-if (Test-Path -LiteralPath $Elsewhere) { Fail "$Elsewhere was made by a refused install" }
-if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir was made by an install refused for its INSTALLFOLDER" }
+function Invoke-Round1 {
+    Write-Phase "round 1: refusals, then a fresh install raced by a non-admin"
+    # ---- 1a. Refused with nothing changed ----------------------------------------------------
+    # A folder the junctions point at, with a file in it: what an attacker would aim the install at.
+    $JunctionTarget = "C:\BopJunctionTarget-$Rand"
+    New-Item -ItemType Directory -Path $JunctionTarget | Out-Null
+    Set-Content -LiteralPath (Join-Path $JunctionTarget "victim.txt") -Value "must stay"
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before the test: the runner is not clean" }
 
-# A data folder another account made first, with a file in it (as a non-admin: owned by that
-# account, ProgramData's permissions inherited).
-$code = Invoke-AsNonAdmin "mkdir `"$DataDir`" && echo planted> `"$DataDir\blue_onyx_prism_config_service.json`""
-if ($code -ne 0) { Fail "a non-admin could not make $DataDir (cmd exit $code): the case below would test nothing" }
-$owner = Get-OwnerSid $DataDir
-if ($owner -eq "S-1-5-32-544" -or $owner -eq "S-1-5-18") { Fail "the folder the non-admin made is owned by ${owner}: the case below would test nothing" }
-$before = Get-FolderState $DataDir
-$log = Join-Path (Get-Location) "msi-refused-foreign-owner.log"
-Install-Refused "data folder owned by $owner" $log @() $StopMarker
-if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir`n--- before:`n$before`n--- after:`n$(Get-FolderState $DataDir)" @($log) }
-Write-Host "$DataDir (owner $owner) and the file planted in it are unchanged."
-Remove-Item -LiteralPath $DataDir -Recurse -Force
+    # Another folder: refused before anything is installed (setup runs programs from it as SYSTEM).
+    $Elsewhere = "C:\BopElsewhere-$Rand\"
+    Install-Refused "INSTALLFOLDER=$Elsewhere" (Join-Path (Get-Location) "msi-refused-installfolder.log") @("INSTALLFOLDER=$Elsewhere") "Blue Onyx Prism installs only into"
+    if (Test-Path -LiteralPath $Elsewhere) { Fail "$Elsewhere was made by a refused install" }
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir was made by an install refused for its INSTALLFOLDER" }
 
-# A data folder that is a junction (made by a non-admin): refused, its target untouched.
-$code = Invoke-AsNonAdmin "mklink /J `"$DataDir`" `"$JunctionTarget`""
-if ($code -ne 0 -or -not (Test-ReparsePoint $DataDir)) { Fail "a non-admin could not make $DataDir a junction (cmd exit $code): the case below would test nothing" }
-$before = Get-FolderState $JunctionTarget
-$log = Join-Path (Get-Location) "msi-refused-junction.log"
-Install-Refused "data folder is a junction" $log @() $StopMarker
-if (-not (Test-ReparsePoint $DataDir)) { Fail "$DataDir is no longer the junction it was" @($log) }
-if ((Get-FolderState $JunctionTarget) -cne $before) { Fail "the refused install changed the junction's target $JunctionTarget`n--- before:`n$before`n--- after:`n$(Get-FolderState $JunctionTarget)" @($log) }
-Write-Host "The junction and its target $JunctionTarget are unchanged."
-# rmdir of a junction removes the junction, never what it points at.
-& cmd.exe /d /c rmdir "$DataDir"
-if (Test-Path -LiteralPath $DataDir) { Fail "could not remove the junction $DataDir" }
+    # A data folder another account made first, with a file in it (as a non-admin: owned by that
+    # account, ProgramData's permissions inherited).
+    $code = Invoke-AsNonAdmin "mkdir `"$DataDir`" && echo planted> `"$DataDir\blue_onyx_prism_config_service.json`""
+    if ($code -ne 0) { Fail "a non-admin could not make $DataDir (cmd exit $code): the case below would test nothing" }
+    $owner = Get-OwnerSid $DataDir
+    if ($owner -eq "S-1-5-32-544" -or $owner -eq "S-1-5-18") { Fail "the folder the non-admin made is owned by ${owner}: the case below would test nothing" }
+    $before = Get-FolderState $DataDir
+    $log = Join-Path (Get-Location) "msi-refused-foreign-owner.log"
+    Install-Refused "data folder owned by $owner" $log @() $StopMarker
+    if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir`n--- before:`n$before`n--- after:`n$(Get-FolderState $DataDir)" @($log) }
+    Write-Host "$DataDir (owner $owner) and the file planted in it are unchanged."
+    Remove-Item -LiteralPath $DataDir -Recurse -Force
 
-# ---- 1. A fresh install while a non-admin races to make the new folder a junction ----------------
+    # A data folder that is a junction (made by a non-admin): refused, its target untouched.
+    $code = Invoke-AsNonAdmin "mklink /J `"$DataDir`" `"$JunctionTarget`""
+    if ($code -ne 0 -or -not (Test-ReparsePoint $DataDir)) { Fail "a non-admin could not make $DataDir a junction (cmd exit $code): the case below would test nothing" }
+    $before = Get-FolderState $JunctionTarget
+    $log = Join-Path (Get-Location) "msi-refused-junction.log"
+    Install-Refused "data folder is a junction" $log @() $StopMarker
+    if (-not (Test-ReparsePoint $DataDir)) { Fail "$DataDir is no longer the junction it was" @($log) }
+    if ((Get-FolderState $JunctionTarget) -cne $before) { Fail "the refused install changed the junction's target $JunctionTarget`n--- before:`n$before`n--- after:`n$(Get-FolderState $JunctionTarget)" @($log) }
+    Write-Host "The junction and its target $JunctionTarget are unchanged."
+    # rmdir of a junction removes the junction, never what it points at.
+    & cmd.exe /d /c rmdir "$DataDir"
+    if (Test-Path -LiteralPath $DataDir) { Fail "could not remove the junction $DataDir" }
 
-$RacerWork = Join-Path ([System.IO.Path]::GetTempPath()) "bop-racer-$Rand"
+    # ---- 1b. A fresh install while a non-admin races to make the new folder a junction -------
 
-# Waits until the racer started ($Racer.Ready says admin=False), else fails.
-function Wait-RacerReady($Racer) {
-    $deadline = (Get-Date).AddSeconds(90)
-    while (-not (Test-Path -LiteralPath $Racer.Ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if (-not (Test-Path -LiteralPath $Racer.Ready)) { Fail "the junction racer (pid $($Racer.Id)) did not start within 90 s" }
-    $ready = (Get-Content -LiteralPath $Racer.Ready -Raw).Trim()
-    if ($ready -ne "admin=False") {
-        $log = if (Test-Path -LiteralPath $Racer.Log) { Get-Content -LiteralPath $Racer.Log -Raw } else { "" }
-        Fail "the junction racer is not a non-admin or failed to start ('$ready' $log)"
+    $RacerWork = Join-Path ([System.IO.Path]::GetTempPath()) "bop-racer-$Rand"
+
+    # Waits until the racer started ($Racer.Ready says admin=False), else fails.
+    function Wait-RacerReady($Racer) {
+        $deadline = (Get-Date).AddSeconds(90)
+        while (-not (Test-Path -LiteralPath $Racer.Ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        if (-not (Test-Path -LiteralPath $Racer.Ready)) { Fail "the junction racer (pid $($Racer.Id)) did not start within 90 s" }
+        $ready = (Get-Content -LiteralPath $Racer.Ready -Raw).Trim()
+        if ($ready -ne "admin=False") {
+            $log = if (Test-Path -LiteralPath $Racer.Log) { Get-Content -LiteralPath $Racer.Log -Raw } else { "" }
+            Fail "the junction racer is not a non-admin or failed to start ('$ready' $log)"
+        }
     }
+
+    # Stops the racer (if still running) and returns its result line.
+    function Stop-Racer($Racer) {
+        Set-Content -LiteralPath $Racer.Stop -Value "stop"
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not (Test-Path -LiteralPath $Racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        if (-not (Test-Path -LiteralPath $Racer.Log)) { Fail "the junction racer (pid $($Racer.Id)) wrote no result within 60 s of being stopped" }
+        Start-Sleep -Milliseconds 500
+        if (-not $Racer.Process.WaitForExit(30000)) { Fail "the junction racer (pid $($Racer.Id)) still runs 30 s after writing its result" }
+        [void]$Racers.Remove($Racer.Process)
+        return (Get-Content -LiteralPath $Racer.Log -Raw).Trim()
+    }
+
+    # Control: the racer converts a folder that inherits ProgramData's permissions (as main's MSI made
+    # the data folder before setting its ACL), when it appears after the racer started.
+    Write-Phase "round 1: racer control"
+    $Control = Join-Path $env:ProgramData "BopRaceControl-$Rand"
+    $racer = Start-JunctionRacer -Path $Control -Target $JunctionTarget -Work (Join-Path $RacerWork "control") -Seconds 120
+    $Racers.Add($racer.Process)
+    Wait-RacerReady $racer
+    New-Item -ItemType Directory -Path $Control | Out-Null
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    $result = Stop-Racer $racer
+    Write-Host "Racer control on $Control`: $result"
+    if (-not $result.StartsWith("converted ") -or -not (Test-ReparsePoint $Control)) {
+        Fail "the junction racer did not convert $Control, a folder with ProgramData's permissions: it cannot show anything about the install"
+    }
+    & cmd.exe /d /c rmdir "$Control"
+
+    # The install: the folder exists only with its protected DACL, owned by Administrators, so every
+    # try must fail with access denied (5). Any other error means the racer opened it for writing
+    # (145, not empty, would be luck, not protection).
+    Write-Phase "round 1: fresh install with the racer"
+    $racer = Start-JunctionRacer -Path $DataDir -Target $JunctionTarget -Work (Join-Path $RacerWork "install") -Seconds 600
+    $Racers.Add($racer.Process)
+    Wait-RacerReady $racer
+    $targetBefore = Get-FolderState $JunctionTarget
+    Install-AndCheck $InstallLog
+    $result = Stop-Racer $racer
+    Write-Host "Racer on $DataDir during the install: $result"
+    if ($result -notmatch '^not-converted seen=True tries=(\d+) tries-while-empty=\d+ errors=5:(\d+) admin=False$' -or [int64]$Matches[1] -lt 1 -or $Matches[1] -ne $Matches[2]) {
+        Fail "the junction racer's result is '$result', expected every try on $DataDir refused with access denied (5)" @($InstallLog)
+    }
+    if ((Get-FolderState $JunctionTarget) -cne $targetBefore) { Fail "$JunctionTarget changed during the install" @($InstallLog) }
+    Write-Phase "round 1: uninstall with REMOVEDATA=1"
+    Uninstall-AndCheck $UninstallLog @("REMOVEDATA=1")
+
+    # Round 1 used these; nothing later does.
+    Remove-Item -LiteralPath $JunctionTarget -Recurse -Force
+    Remove-Item -LiteralPath $RacerWork -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 1 passed: refused with nothing changed (another INSTALLFOLDER, a data folder another account made, a junction); a non-admin racing the fresh install was refused every time; REMOVEDATA=1 left nothing behind."
 }
 
-# Stops the racer (if still running) and returns its result line.
-function Stop-Racer($Racer) {
-    Set-Content -LiteralPath $Racer.Stop -Value "stop"
-    $deadline = (Get-Date).AddSeconds(60)
-    while (-not (Test-Path -LiteralPath $Racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if (-not (Test-Path -LiteralPath $Racer.Log)) { Fail "the junction racer (pid $($Racer.Id)) wrote no result within 60 s of being stopped" }
-    Start-Sleep -Milliseconds 500
-    return (Get-Content -LiteralPath $Racer.Log -Raw).Trim()
+function Invoke-Round2 {
+    Write-Phase "round 2: install, repair, plain uninstall"
+    # ---- 2. Install, repair, plain uninstall: only the data stays -----------------------------------
+
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log")
+    Set-SeedFile
+    Install-AndCheck (Join-Path (Get-Location) "msi-repair-2.log") "/fa"
+    Assert-DataKept (Join-Path (Get-Location) "msi-repair-2.log")
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-default.log")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 2 passed: a repair and a plain uninstall keep the data."
 }
 
-# Control: the racer converts a folder that inherits ProgramData's permissions (as main's MSI made
-# the data folder before setting its ACL), when it appears after the racer started.
-$Control = Join-Path $env:ProgramData "BopRaceControl-$Rand"
-$racer = Start-JunctionRacer -Path $Control -Target $JunctionTarget -Work (Join-Path $RacerWork "control") -Seconds 120
-$RacerIds.Add($racer.Id)
-Wait-RacerReady $racer
-New-Item -ItemType Directory -Path $Control | Out-Null
-$deadline = (Get-Date).AddSeconds(30)
-while (-not (Test-Path -LiteralPath $racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-$result = Stop-Racer $racer
-Write-Host "Racer control on $Control`: $result"
-if (-not $result.StartsWith("converted ") -or -not (Test-ReparsePoint $Control)) {
-    Fail "the junction racer did not convert $Control, a folder with ProgramData's permissions: it cannot show anything about the install"
+function Invoke-Round3 {
+    Write-Phase "round 3: over this MSI's folder, then a 0.2.0 folder and the manual step"
+    # ---- 3. Over this MSI's folder; then a 0.2.0 folder: refused, then the README's manual step ------
+
+    $Log3 = Join-Path (Get-Location) "msi-install-3.log"
+    Install-AndCheck $Log3
+    Assert-DataKept $Log3
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-3.log")
+
+    Write-Phase "round 3: a 0.2.0 folder"
+    Set-OlderVersionData
+    $before = Get-FolderState $DataDir
+    $log = Join-Path (Get-Location) "msi-refused-older.log"
+    Install-Refused "a 0.2.0 data folder" $log @() $StopMarker
+    if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir" @($log) }
+    Write-Host "$DataDir (0.2.0 permissions) is unchanged."
+
+    # README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the config
+    # and the dataset back, start the service.
+    Write-Phase "round 3: the manual step"
+    $Old = "$DataDir.old"
+    Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
+    $Log3b = Join-Path (Get-Location) "msi-install-3b.log"
+    Install-AndCheck $Log3b
+    Stop-Service $Service
+    Copy-Item -LiteralPath (Join-Path $Old "blue_onyx_prism_config_service.json") -Destination $Config -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
+    Copy-Item -Path (Join-Path $Old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
+    Start-Service $Service
+    $deadline = (Get-Date).AddSeconds(120)
+    $code = 0
+    while ($code -ne 200 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
+    }
+    if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the config was copied back (last: $code)" @($Log3b) }
+    Assert-DataKept $Log3b
+    Assert-Hardening $Log3b
+    & cmd.exe /d /c rd /s /q "$Old"
+    if (Test-Path -LiteralPath $Old) { Fail "could not remove $Old" }
+    Write-Host "The manual step worked: installed with the config and dataset copied back."
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 3 passed: refused a 0.2.0 folder with nothing changed; the README's manual step works; KEEPDATA=1 keeps the data."
 }
-& cmd.exe /d /c rmdir "$Control"
 
-# The install: the folder exists only with its protected DACL, owned by Administrators, so every
-# try must fail with access denied (5). Any other error means the racer opened it for writing
-# (145, not empty, would be luck, not protection).
-$racer = Start-JunctionRacer -Path $DataDir -Target $JunctionTarget -Work (Join-Path $RacerWork "install") -Seconds 600
-$RacerIds.Add($racer.Id)
-Wait-RacerReady $racer
-$targetBefore = Get-FolderState $JunctionTarget
-Install-AndCheck $InstallLog
-$result = Stop-Racer $racer
-Write-Host "Racer on $DataDir during the install: $result"
-if ($result -notmatch '^not-converted seen=True tries=(\d+) tries-while-empty=\d+ errors=5:(\d+) admin=False$' -or [int64]$Matches[1] -lt 1 -or $Matches[1] -ne $Matches[2]) {
-    Fail "the junction racer's result is '$result', expected every try on $DataDir refused with access denied (5)" @($InstallLog)
+function Invoke-Round4 {
+    Write-Phase "round 4: a token folder, then REMOVEDATA=1"
+    # ---- 4. A token in tools\hf of a trusted folder: protected; REMOVEDATA=1 removes everything ------
+
+    New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $TokenDir "token") -Value "not-a-real-token"
+    $Log4 = Join-Path (Get-Location) "msi-install-4.log"
+    Install-AndCheck $Log4
+    Assert-TokenFolderProtected $Log4
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 4 passed: the token folder is protected; REMOVEDATA=1 leaves nothing behind."
 }
-if ((Get-FolderState $JunctionTarget) -cne $targetBefore) { Fail "$JunctionTarget changed during the install" @($InstallLog) }
-Uninstall-AndCheck $UninstallLog @("REMOVEDATA=1")
 
-# ---- 2. Install, repair, plain uninstall: only the data stays -----------------------------------
-
-Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log")
-Set-SeedFile
-Install-AndCheck (Join-Path (Get-Location) "msi-repair-2.log") "/fa"
-Assert-DataKept (Join-Path (Get-Location) "msi-repair-2.log")
-Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-default.log")
-
-# ---- 3. Over this MSI's folder; then a 0.2.0 folder: refused, then the README's manual step ------
-
-$Log3 = Join-Path (Get-Location) "msi-install-3.log"
-Install-AndCheck $Log3
-Assert-DataKept $Log3
-Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-3.log")
-
-Set-OlderVersionData
-$before = Get-FolderState $DataDir
-$log = Join-Path (Get-Location) "msi-refused-older.log"
-Install-Refused "a 0.2.0 data folder" $log @() $StopMarker
-if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir" @($log) }
-Write-Host "$DataDir (0.2.0 permissions) is unchanged."
-
-# README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the config
-# and the dataset back, start the service.
-$Old = "$DataDir.old"
-Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
-$Log3b = Join-Path (Get-Location) "msi-install-3b.log"
-Install-AndCheck $Log3b
-Stop-Service $Service
-Copy-Item -LiteralPath (Join-Path $Old "blue_onyx_prism_config_service.json") -Destination $Config -Force
-New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
-Copy-Item -Path (Join-Path $Old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
-Start-Service $Service
-$deadline = (Get-Date).AddSeconds(120)
-$code = 0
-while ($code -ne 200 -and (Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 2
-    try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
+$RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($n in $RoundList) {
+    if ($n -notmatch '^[1-4]$') { Fail "-Rounds: unknown round '$n' (1 to 4)" }
 }
-if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the config was copied back (last: $code)" @($Log3b) }
-Assert-DataKept $Log3b
-Assert-Hardening $Log3b
-& cmd.exe /d /c rd /s /q "$Old"
-if (Test-Path -LiteralPath $Old) { Fail "could not remove $Old" }
-Write-Host "The manual step worked: installed with the config and dataset copied back."
-Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
-
-# ---- 4. A token in tools\hf of a trusted folder: protected; REMOVEDATA=1 removes everything ------
-
-New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
-Set-Content -LiteralPath (Join-Path $TokenDir "token") -Value "not-a-real-token"
-$Log4 = Join-Path (Get-Location) "msi-install-4.log"
-Install-AndCheck $Log4
-Assert-TokenFolderProtected $Log4
-Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
-
-Remove-Item -LiteralPath $JunctionTarget -Recurse -Force
-Remove-Item -LiteralPath $RacerWork -Recurse -Force -ErrorAction SilentlyContinue
-
-Write-Host "SMOKE TEST PASSED (refused with nothing changed: another INSTALLFOLDER, a data folder another account made, a junction, a 0.2.0 folder; a non-admin racing the fresh install was refused every time; the README's manual step works; a repair, a plain uninstall and KEEPDATA=1 keep the data; REMOVEDATA=1 leaves nothing behind)."
+foreach ($n in $RoundList) { & "Invoke-Round$n" }
+Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."

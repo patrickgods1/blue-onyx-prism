@@ -15,7 +15,10 @@ fn the_data_folder_rule_passes_its_checks() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = repo.join("packaging/windows/test-data-folder.ps1");
     let base = common::temp_dir("data_folder_script");
+    // A PSModulePath inherited from pwsh 7 (CI's default shell) makes Windows PowerShell load
+    // PowerShell 7's modules, which fail; without it powershell.exe uses its own default.
     let out = Command::new("powershell.exe")
+        .env_remove("PSModulePath")
         .args([
             "-NoLogo",
             "-NoProfile",
