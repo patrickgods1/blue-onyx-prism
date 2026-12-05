@@ -173,8 +173,11 @@ $file = Join-Path $Base 'file'
 Set-Content -LiteralPath $file -Value 'f'
 $r = Install $file
 Check ($r.Code -eq 1 -and $r.Text -match 'is a file') "a file is refused ($($r.Text))"
-$out = @(Invoke-BopMsiInstall -Root $fresh -ProgramFolder $prog -Owner $me -Owners @($BopBA, $BopSY) -Admin $me 6>&1)
-Check ($out[-1] -eq 1 -and ($out -join ' ') -match 'is owned by') 'a root owned by another account is refused'
+# -Trusted: the folders above stay trusted (this user's temp folder), so only the root's owner
+# can refuse it; without it the folders above refused first, on a message that differs by machine.
+$out = @(Invoke-BopMsiInstall -Root $fresh -ProgramFolder $prog -Owner $me -Owners @($BopBA, $BopSY) -Trusted @($me) -Admin $me 6>&1)
+$text = ($out | Select-Object -SkipLast 1) -join ' '
+Check ($out[-1] -eq 1 -and $text -match "$([regex]::Escape($fresh)) cannot be used safely: it is owned by") "a root owned by an account that may not own it is refused ($text)"
 
 # auth as a junction inside an accepted root: refused.
 $withLink = Join-Path $Base 'auth-link'

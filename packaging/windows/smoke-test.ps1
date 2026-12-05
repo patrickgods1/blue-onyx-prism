@@ -31,19 +31,19 @@
 .PARAMETER HttpsPort
     HTTPS port of the web UI, for its firewall rule (default 32169).
 .PARAMETER Rounds
-    The rounds to run, comma-separated, in order (default 1,2,3,4). 1: refusals and the junction
-    racer (ends with nothing installed and no data folder); 2: install, repair, plain uninstall
-    (leaves the data folder); 3: over that folder, then a 0.2.0 folder and the manual step (leaves
-    the data folder); 4: a token folder, then REMOVEDATA=1 (leaves nothing). A round after the
-    first needs the state the round before it left.
+    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6). 1: refusals and the
+    junction racer (ends with nothing installed and no data folder); 2: install, seed file; 3:
+    repair (/fa); 4: plain uninstall (leaves the data folder); 5: over that folder, then a 0.2.0
+    folder and the manual step (leaves the data folder); 6: a token folder, then REMOVEDATA=1
+    (leaves nothing). A round after the first needs the state the round before it left.
 #>
 param(
     [Parameter(Mandatory)][string]$Msi,
     [int]$Port = 32168,
     [int]$HttpsPort = 32169,
-    # Which rounds to run, in order ("1,2,3,4", the default; CI runs each as a step of its own).
+    # Which rounds to run, in order ("1,2,3,4,5,6", the default; CI runs each as a step of its own).
     # Each round starts from the state the one before left on disk.
-    [string]$Rounds = "1,2,3,4"
+    [string]$Rounds = "1,2,3,4,5,6"
 )
 
 Set-StrictMode -Version Latest
@@ -660,28 +660,37 @@ function Invoke-Round1 {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 1 passed: refused with nothing changed (another INSTALLFOLDER, a data folder another account made, a junction); a non-admin racing the fresh install was refused every time; REMOVEDATA=1 left nothing behind."
 }
 
+# ---- 2 to 4. Install, repair, plain uninstall: only the data stays -------------------------------
 function Invoke-Round2 {
-    Write-Phase "round 2: install, repair, plain uninstall"
-    # ---- 2. Install, repair, plain uninstall: only the data stays -----------------------------------
-
+    Write-Phase "round 2: install"
     Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log")
     Set-SeedFile
-    Install-AndCheck (Join-Path (Get-Location) "msi-repair-2.log") "/fa"
-    Assert-DataKept (Join-Path (Get-Location) "msi-repair-2.log")
-    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-default.log")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 2 passed: a repair and a plain uninstall keep the data."
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 2 passed: installed, a seed file written."
 }
 
 function Invoke-Round3 {
-    Write-Phase "round 3: over this MSI's folder, then a 0.2.0 folder and the manual step"
-    # ---- 3. Over this MSI's folder; then a 0.2.0 folder: refused, then the README's manual step ------
+    Write-Phase "round 3: repair (/fa)"
+    Install-AndCheck (Join-Path (Get-Location) "msi-repair-3.log") "/fa"
+    Assert-DataKept (Join-Path (Get-Location) "msi-repair-3.log")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 3 passed: a repair keeps the data."
+}
 
-    $Log3 = Join-Path (Get-Location) "msi-install-3.log"
+function Invoke-Round4 {
+    Write-Phase "round 4: plain uninstall"
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-default.log")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 4 passed: a plain uninstall keeps the data."
+}
+
+function Invoke-Round5 {
+    Write-Phase "round 5: over this MSI's folder, then a 0.2.0 folder and the manual step"
+    # ---- 5. Over this MSI's folder; then a 0.2.0 folder: refused, then the README's manual step ------
+
+    $Log3 = Join-Path (Get-Location) "msi-install-5.log"
     Install-AndCheck $Log3
     Assert-DataKept $Log3
-    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-3.log")
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-5.log")
 
-    Write-Phase "round 3: a 0.2.0 folder"
+    Write-Phase "round 5: a 0.2.0 folder"
     Set-OlderVersionData
     $before = Get-FolderState $DataDir
     $log = Join-Path (Get-Location) "msi-refused-older.log"
@@ -691,10 +700,10 @@ function Invoke-Round3 {
 
     # README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the config
     # and the dataset back, start the service.
-    Write-Phase "round 3: the manual step"
+    Write-Phase "round 5: the manual step"
     $Old = "$DataDir.old"
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
-    $Log3b = Join-Path (Get-Location) "msi-install-3b.log"
+    $Log3b = Join-Path (Get-Location) "msi-install-5b.log"
     Install-AndCheck $Log3b
     Stop-Service $Service
     Copy-Item -LiteralPath (Join-Path $Old "blue_onyx_prism_config_service.json") -Destination $Config -Force
@@ -714,25 +723,25 @@ function Invoke-Round3 {
     if (Test-Path -LiteralPath $Old) { Fail "could not remove $Old" }
     Write-Host "The manual step worked: installed with the config and dataset copied back."
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 3 passed: refused a 0.2.0 folder with nothing changed; the README's manual step works; KEEPDATA=1 keeps the data."
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 5 passed: refused a 0.2.0 folder with nothing changed; the README's manual step works; KEEPDATA=1 keeps the data."
 }
 
-function Invoke-Round4 {
-    Write-Phase "round 4: a token folder, then REMOVEDATA=1"
-    # ---- 4. A token in tools\hf of a trusted folder: protected; REMOVEDATA=1 removes everything ------
+function Invoke-Round6 {
+    Write-Phase "round 6: a token folder, then REMOVEDATA=1"
+    # ---- 6. A token in tools\hf of a trusted folder: protected; REMOVEDATA=1 removes everything ------
 
     New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
     Set-Content -LiteralPath (Join-Path $TokenDir "token") -Value "not-a-real-token"
-    $Log4 = Join-Path (Get-Location) "msi-install-4.log"
+    $Log4 = Join-Path (Get-Location) "msi-install-6.log"
     Install-AndCheck $Log4
     Assert-TokenFolderProtected $Log4
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 4 passed: the token folder is protected; REMOVEDATA=1 leaves nothing behind."
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 6 passed: the token folder is protected; REMOVEDATA=1 leaves nothing behind."
 }
 
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $RoundList) {
-    if ($n -notmatch '^[1-4]$') { Fail "-Rounds: unknown round '$n' (1 to 4)" }
+    if ($n -notmatch '^[1-6]$') { Fail "-Rounds: unknown round '$n' (1 to 6)" }
 }
 foreach ($n in $RoundList) { & "Invoke-Round$n" }
 Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."

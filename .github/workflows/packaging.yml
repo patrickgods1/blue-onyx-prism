@@ -104,7 +104,7 @@ jobs:
         env:
           SMOKE_ROUNDS: "1"
         run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 2: repair, plain uninstall)"
+      - name: "Smoke-test installers (Windows round 2: install)"
         if: runner.os == 'Windows'
         shell: bash
         timeout-minutes: 25
@@ -112,7 +112,7 @@ jobs:
         env:
           SMOKE_ROUNDS: "2"
         run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 3: a 0.2.0 folder, the manual step)"
+      - name: "Smoke-test installers (Windows round 3: repair)"
         if: runner.os == 'Windows'
         shell: bash
         timeout-minutes: 25
@@ -120,13 +120,29 @@ jobs:
         env:
           SMOKE_ROUNDS: "3"
         run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 4: token folder, REMOVEDATA=1)"
+      - name: "Smoke-test installers (Windows round 4: plain uninstall)"
         if: runner.os == 'Windows'
         shell: bash
         timeout-minutes: 25
         working-directory: dist
         env:
           SMOKE_ROUNDS: "4"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 5: a 0.2.0 folder, the manual step)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "5"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 6: token folder, REMOVEDATA=1)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "6"
         run: ../packaging/smoke-test-installers.sh .
       # From the latest published release (gh release download) to the installer built above:
       # seeded config edit, label file, frame and runs.json kept, service up, one detection.

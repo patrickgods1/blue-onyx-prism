@@ -124,7 +124,7 @@ The MSI does not change `ServicesPipeTimeout`.
 
 ## CI smoke test
 
-`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4]` (elevated): installs, checks service/account/HTTP/config, the
+`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6]` (elevated): installs, checks service/account/HTTP/config, the
 data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
 `auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
@@ -143,8 +143,8 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   copy the config and dataset back) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
   folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
 
-These are four rounds (1: refusals and the racer; 2: repair; 3: the 0.2.0 folder and the manual step; 4: the token
-folder), each starting from what the one before left on disk. `packaging.yml` runs each as a step of its own
+These are six rounds (1: refusals and the racer; 2: install; 3: repair; 4: plain uninstall; 5: the 0.2.0 folder and
+the manual step; 6: the token folder), each starting from what the one before left on disk. `packaging.yml` runs each as a step of its own
 (`SMOKE_ROUNDS`), so a lost runner still shows its round in the step list; each round and its sub-steps also print
 a timed `::notice::` line. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
 

@@ -401,18 +401,19 @@ $BopUpgradeHelp = 'See "Upgrading from 0.2.0 or earlier" in the README (https://
 # MSI, install / repair / upgrade (deferred, as SYSTEM): check the program folder and the data
 # folder, make the data folder when missing, give it, auth and tools\hf their DACLs. 0 when done,
 # 1 when setup must stop (the MSI then rolls back). -Root, -ProgramFolder, -Owner (the owner a new
-# folder gets), -Owners (who may own the data folder) and -Admin (the account in Administrators'
-# place in the DACLs) exist for the tests, which run without administrator rights; the MSI passes
-# none.
+# folder gets), -Owners (who may own the data folder), -Trusted (who else may own or change the
+# program folder and the folders above the data folder, not the data folder itself) and -Admin
+# (the account in Administrators' place in the DACLs) exist for the tests, which run without
+# administrator rights; the MSI passes none.
 function Invoke-BopMsiInstall {
-    param([string]$Root = '', [string]$ProgramFolder = '', [string]$Owner = $BopBA, [string[]]$Owners = @($BopBA, $BopSY), [string]$Admin = $BopBA)
+    param([string]$Root = '', [string]$ProgramFolder = '', [string]$Owner = $BopBA, [string[]]$Owners = @($BopBA, $BopSY), [string[]]$Trusted = @(), [string]$Admin = $BopBA)
     try {
         # First, and the defaults inside the try: in Constrained Language a .NET call would end
         # the script with no message of ours.
         Assert-BopFullLanguage
         if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
         if (-not $ProgramFolder) { $ProgramFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism' }
-        $trusted = @($BopBA, $BopSY, $BopTI) + $Owners
+        $trusted = @($BopBA, $BopSY, $BopTI) + $Owners + $Trusted
         # The program folder: the service exe and the preshutdown custom action run from it.
         if ($null -ne (Get-BopAttributes $ProgramFolder)) {
             $p = @(Get-BopFolderProblems -Path $ProgramFolder -Owners $trusted -Writers ($trusted + $BopCO))
