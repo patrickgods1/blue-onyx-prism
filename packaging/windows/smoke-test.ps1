@@ -106,6 +106,9 @@ function Fail([string]$Message, [string[]]$Logs = @()) {
 # installation, a custom action or a service that does not return): diagnostics, then it is
 # killed and the test fails naming it, well before the step's timeout.
 $MsiexecSeconds = 300
+# The repair rounds flush the msiexec log after every line ("!"): CI uploads it while the round
+# runs, so a run whose runner is lost still shows the last action (DIAGNOSTIC, temporary).
+$script:MsiLogOption = "/l*v"
 function Run-Msiexec([string]$What, [string[]]$MsiArgs, [string]$Log) {
     $r = Invoke-Bounded -What "msiexec $What" -File "msiexec.exe" -Arguments $MsiArgs -Seconds $MsiexecSeconds -Logs @($Log)
     if ($r.TimedOut) { Fail "msiexec $What did not finish within $MsiexecSeconds s (killed; its log and the machine's state are above)" @($Log) }
@@ -386,7 +389,7 @@ function Assert-WebUi([string]$Log) {
 # $Mode: /i (install) or /fa (repair: every file again, the custom actions again).
 function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @()) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Msi $($Extra -join ' ') ..."
-    $rc = Run-Msiexec $Mode (@($Mode, $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
+    $rc = Run-Msiexec $Mode (@($Mode, $Msi, "/qn", "/norestart", $script:MsiLogOption, $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
     if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
@@ -683,6 +686,7 @@ function Invoke-Round3 {
 function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before, [string[]]$Extra) {
     Write-Phase "round $Round`: install for the repair ($What)"
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round $Round" }
+    $script:MsiLogOption = "/l*v!"
     Install-AndCheck (Join-Path (Get-Location) "msi-install-$Round.log")
     Set-SeedFile
     & $Before

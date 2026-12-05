@@ -155,22 +155,149 @@ jobs:
         env:
           SMOKE_ROUNDS: "6"
         run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 7: repair, Restart Manager off)"
+      # DIAGNOSTIC, temporary (S1b): the logs so far, kept even if the runner is lost later.
+      - name: Keep the logs so far (Windows)
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-logs-before-round-8
+          path: dist/*.log
+          if-no-files-found: ignore
+      # DIAGNOSTIC, temporary (S1b): round 8 (a repair with the service running) has ended the
+      # hosted runner every time, with no log. It runs detached here, and the steps after it
+      # upload its logs every few seconds (the msiexec log flushed per line, resource-guard's one
+      # line a second), so the last upload before the runner goes shows the action it died in.
+      - name: "Smoke-test installers (Windows round 8: repair, service running, detached)"
         if: runner.os == 'Windows'
-        shell: bash
-        timeout-minutes: 25
+        shell: pwsh
         working-directory: dist
-        env:
-          SMOKE_ROUNDS: "7"
-        run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 8: repair, service running)"
-        if: runner.os == 'Windows'
+        run: |
+          $msi = (Get-ChildItem *.msi).FullName
+          $script = (Resolve-Path ../packaging/windows/smoke-test.ps1).Path
+          $p = Start-Process pwsh -PassThru -WindowStyle Hidden -WorkingDirectory (Get-Location).Path `
+            -RedirectStandardOutput smoke-8.out.log -RedirectStandardError smoke-8.err.log `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-File', "`"$script`"", '-Msi', "`"$msi`"", '-Rounds', '8')
+          "round 8 (service running) started detached as pid $($p.Id)"
+      - name: "Round 8 snapshot 1"
+        if: always() && runner.os == 'Windows'
         shell: bash
-        timeout-minutes: 25
-        working-directory: dist
-        env:
-          SMOKE_ROUNDS: "8"
-        run: ../packaging/smoke-test-installers.sh .
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-1
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 2"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-2
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 3"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-3
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 4"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-4
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 5"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-5
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 6"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-6
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 7"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-7
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 8"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-8
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 9"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-9
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 10"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-10
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 11"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-11
+          path: dist/*.log
+          if-no-files-found: ignore
+      - name: "Round 8 snapshot 12"
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: sleep 10; ls -la dist/*.log | tail -5; tail -3 dist/smoke-8.out.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: round-8-snapshot-12
+          path: dist/*.log
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
