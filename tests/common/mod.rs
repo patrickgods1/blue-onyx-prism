@@ -558,6 +558,56 @@ pub fn thread_count() -> Option<usize> {
     }
 }
 
+/// Wait until the copy of `model` that a reload replaced is gone, then return true; false where
+/// it cannot be seen (every OS but Linux) and when `timeout` runs out.
+///
+/// `/stats.json` shows the reload once the replacement is installed, while the old worker still
+/// holds its compiled model (on Linux CI about 160 MB of RSS for IPcam-general on OpenVINO CPU).
+/// A Ready model reloads beside its old worker: the `swap-<model>` thread installs the
+/// replacement and spawns `stop-<model>` before it ends (`registry::Served::finish_replacement`);
+/// a model that does not serve is replaced at once, `stop-<model>` spawned inside the save
+/// request. `stop-<model>` lives until the old worker's thread has ended (its engine dropped) or
+/// handed the engine to a `reap-<model>` thread. None of the three left = the old copy is
+/// freed. Thread names come from `/proc/self/task/*/comm` (cut to 15 bytes by the kernel).
+pub async fn wait_retired(model: &str, timeout: Duration) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let names: Vec<String> = ["swap", "stop", "reap"]
+            .iter()
+            .map(|p| {
+                let mut n = format!("{p}-{model}");
+                while n.len() > 15 {
+                    n.pop();
+                }
+                n
+            })
+            .collect();
+        let deadline = Instant::now() + timeout;
+        loop {
+            let busy = std::fs::read_dir("/proc/self/task")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|t| {
+                    let comm = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
+                    names.iter().any(|n| comm.trim_end() == n)
+                });
+            if !busy {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (model, timeout);
+        false
+    }
+}
+
 /// Resident set size of this process in KiB; None on Windows.
 pub fn rss_kb() -> Option<u64> {
     #[cfg(unix)]
