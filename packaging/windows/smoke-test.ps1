@@ -722,6 +722,24 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before, [string
 function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } @() }
 function Invoke-Round7 { Invoke-Repair 7 "Restart Manager off" {} @("MSIRESTARTMANAGERCONTROL=Disable") }
 function Invoke-Round8 { Invoke-Repair 8 "service running" {} @() }
+# DIAGNOSTIC, temporary: round 8 in three parts, the repair itself started by the workflow on its
+# own (packaging.yml), so the logs can be uploaded while it runs. 9: install and seed, the service
+# left running; 10: after the repair, the data kept, then uninstall with REMOVEDATA=1.
+function Invoke-Round9 {
+    Write-Phase "round 9: install for a detached repair"
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 9" }
+    $script:MsiLogOption = "/l*v!"
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-9.log")
+    Set-SeedFile
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 9 passed: installed, seeded, the service running."
+}
+function Invoke-Round10 {
+    Write-Phase "round 10: after the detached repair"
+    $log = Join-Path (Get-Location) "msi-repair-9.log"
+    Assert-DataKept $log
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-10.log") @("REMOVEDATA=1")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 10 passed: the repair kept the data."
+}
 
 function Invoke-Round4 {
     Write-Phase "round 4: over this MSI's folder, then a 0.2.0 folder and the manual step"
@@ -783,7 +801,7 @@ function Invoke-Round5 {
 
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $RoundList) {
-    if ($n -notmatch '^[1-8]$') { Fail "-Rounds: unknown round '$n' (1 to 8)" }
+    if ($n -notmatch '^([1-9]|10)$') { Fail "-Rounds: unknown round '$n' (1 to 10)" }
 }
 foreach ($n in $RoundList) { & "Invoke-Round$n" }
 Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."
