@@ -169,10 +169,12 @@ jobs:
           if-no-files-found: ignore
 
   # DIAGNOSTIC, temporary (S1b, PR #261; remove before the PR leaves draft): a repair (/fa) of this
-  # branch's MSI with the service running has ended the hosted runner within seconds; the same
-  # repair of 0.2.0's and of main's MSI does not. Each variant on its own VM, no build: this
-  # branch's MSI from packaging run 47557673689 (built from the same MSI sources as this commit),
-  # edited with the Windows Installer API where the variant says so.
+  # branch's MSI with the service running hangs or ends the hosted runner within seconds (with
+  # and without PORT/HTTPS_PORT, without the BopDataFolder action on a repair, without
+  # MsiLogging); /fomus and the same /fa of 0.2.0's and of main's MSI do not. A lost runner keeps
+  # no log, so this step reports from inside the repair through commit statuses (context
+  # repair-diag): about twice a second the last action in the msiexec log (flushed per line), the
+  # service's state and process count. The last status before the runner goes names the action.
   repair-diag:
     name: repair diagnostic (${{ matrix.variant }}, windows)
     runs-on: windows-latest
@@ -180,53 +182,28 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: write
     strategy:
       fail-fast: false
       matrix:
-        variant: [control-props, no-ca-on-repair, no-msilogging]
+        variant: [branch, base]
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download the MSI
         shell: bash
         run: |
-          gh run download 47557673689 --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
+          if [ "${{ matrix.variant }}" = branch ]; then run=47557673689; else run=47444354408; fi
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
           mkdir -p old
           mv art/*.msi old/
           ls -la old
-      - name: Edit the MSI (${{ matrix.variant }})
-        shell: powershell
-        run: |
-          $msi = (Get-ChildItem old\*.msi).FullName
-          $sql = switch ('${{ matrix.variant }}') {
-            'no-ca-on-repair' { "UPDATE ``InstallExecuteSequence`` SET ``Condition``='NOT REMOVE~=" + '"ALL"' + " AND NOT REINSTALL' WHERE ``Action``='BopDataFolder'" }
-            'no-msilogging' { "DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'" }
-            default { $null }
-          }
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db = $installer.OpenDatabase($msi, $(if ($sql) { 1 } else { 0 }))
-          if ($sql) {
-            "SQL: $sql"
-            $view = $db.OpenView($sql)
-            $view.Execute()
-            $view.Close()
-            $db.Commit()
-          }
-          foreach ($q in "SELECT ``Action``, ``Condition`` FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolder'", "SELECT ``Property``, ``Value`` FROM ``Property`` WHERE ``Property``='MsiLogging'") {
-            $v = $db.OpenView($q); $v.Execute()
-            while ($r = $v.Fetch()) { "row: $($r.StringData(1)) | $($r.StringData(2))" }
-            $v.Close()
-          }
-          [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
-          [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
-          [GC]::Collect(); [GC]::WaitForPendingFinalizers()
       - name: Install it
         shell: powershell
         timeout-minutes: 10
         run: |
           $msi = (Get-ChildItem old\*.msi).FullName
-          $props = if ('${{ matrix.variant }}' -eq 'control-plain') { @() } else { @('PORT=32168', 'HTTPS_PORT=32169') }
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'install.log') + $props)
+          $p = Start-Process msiexec.exe -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'install.log', 'PORT=32168', 'HTTPS_PORT=32169')
           if (-not $p.WaitForExit(300000)) { throw 'msiexec /i still running after 5 min' }
           "msiexec /i exited $($p.ExitCode)"
           $code = 0
@@ -236,25 +213,49 @@ jobs:
             try { $code = [int](Invoke-WebRequest -Uri http://127.0.0.1:32168/v1/status -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = 0 }
           }
           "status $code"
-          Get-Service BlueOnyxPrismService | Format-List Name, Status
-      - name: Repair it (service running)
+      - name: Repair it (/fa, service running), reporting through commit statuses
         shell: powershell
         timeout-minutes: 10
         run: |
           $msi = (Get-ChildItem old\*.msi).FullName
-          $mode = if ('${{ matrix.variant }}' -eq 'fomus') { '/fomus' } else { '/fa' }
-          $props = if ('${{ matrix.variant }}' -eq 'control-plain') { @() } else { @('PORT=32168', 'HTTPS_PORT=32169') }
-          "$(Get-Date -Format HH:mm:ss) repair ($mode) starts"
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@($mode, "`"$msi`"", '/qn', '/norestart', '/l*v', 'repair.log') + $props)
-          if (-not $p.WaitForExit(300000)) { throw 'msiexec repair still running after 5 min' }
-          "$(Get-Date -Format HH:mm:ss) msiexec $mode exited $($p.ExitCode)"
-          Get-Service BlueOnyxPrismService | Format-List Name, Status
+          $log = Join-Path (Get-Location) 'repair.log'
+          $sha = '${{ github.event.pull_request.head.sha || github.sha }}'
+          $ctx = 'repair-diag/${{ matrix.variant }}'
+          function Post([string]$Text) {
+            $t = if ($Text.Length -gt 138) { $Text.Substring(0, 138) } else { $Text }
+            & gh api "repos/$env:GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context=$ctx -f description=$t 2>&1 | Out-Null
+          }
+          Post "$(Get-Date -Format HH:mm:ss.f) starting /fa"
+          $p = Start-Process msiexec.exe -PassThru -ArgumentList @('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169')
+          $end = (Get-Date).AddSeconds(120)
+          $last = ''
+          while ((Get-Date) -lt $end) {
+            $line = ''
+            try {
+              $fs = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+              $len = $fs.Length; $take = [Math]::Min($len, 16384); [void]$fs.Seek($len - $take, 'Begin')
+              $buf = New-Object byte[] $take; [void]$fs.Read($buf, 0, $take); $fs.Close()
+              $text = [System.Text.Encoding]::Unicode.GetString($buf)
+              if ($text -notmatch 'Action|op:') { $text = [System.Text.Encoding]::UTF8.GetString($buf) }
+              $hits = [regex]::Matches($text, '(Action start [0-9:]+: [^.]+|Executing op: [A-Za-z]+\([^,)]{0,40})')
+              if ($hits.Count -gt 0) { $line = $hits[$hits.Count - 1].Value }
+            } catch { $line = "log: $($_.Exception.Message)" }
+            $svc = (Get-CimInstance Win32_Service -Filter "Name='BlueOnyxPrismService'" -ErrorAction SilentlyContinue)
+            $svcText = if ($svc) { "$($svc.State)#$($svc.ProcessId)" } else { 'none' }
+            $procs = @(Get-Process).Count
+            $exited = if ($p.HasExited) { " msiexec=$($p.ExitCode)" } else { '' }
+            $msg = "$(Get-Date -Format HH:mm:ss.f) $line | svc=$svcText procs=$procs$exited"
+            if ($msg.Substring(11) -ne $last) { Post $msg; $last = $msg.Substring(11) }
+            if ($p.HasExited -and $exited) { Start-Sleep -Seconds 2 }
+            Start-Sleep -Milliseconds 300
+          }
+          "msiexec exited: $($p.HasExited) $($p.ExitCode)"
+          Post "$(Get-Date -Format HH:mm:ss.f) step done, msiexec exited=$($p.HasExited) code=$($p.ExitCode)"
       - name: After the repair
         shell: powershell
         run: |
-          Start-Sleep -Seconds 60
+          Start-Sleep -Seconds 30
           "$(Get-Date -Format HH:mm:ss) still here"
-          Get-Service BlueOnyxPrismService | Format-List Name, Status
           Get-Content repair.log -Tail 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
