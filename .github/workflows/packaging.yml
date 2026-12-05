@@ -183,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [control-plain, control-props, no-ca-on-repair, no-msilogging, fomus]
+        variant: [control-props, no-ca-on-repair, no-msilogging]
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -203,23 +203,23 @@ jobs:
             'no-msilogging' { "DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'" }
             default { $null }
           }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi, $(if ($sql) { 1 } else { 0 }))
           if ($sql) {
             "SQL: $sql"
-            $installer = New-Object -ComObject WindowsInstaller.Installer
-            $db = $installer.OpenDatabase($msi, 1)
             $view = $db.OpenView($sql)
             $view.Execute()
             $view.Close()
             $db.Commit()
-            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($db)
           }
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db = $installer.OpenDatabase($msi, 0)
-          foreach ($q in "SELECT ``Action``, ``Condition``, ``Sequence`` FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolder'", "SELECT ``Property``, ``Value`` FROM ``Property`` WHERE ``Property``='MsiLogging'") {
+          foreach ($q in "SELECT ``Action``, ``Condition`` FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolder'", "SELECT ``Property``, ``Value`` FROM ``Property`` WHERE ``Property``='MsiLogging'") {
             $v = $db.OpenView($q); $v.Execute()
             while ($r = $v.Fetch()) { "row: $($r.StringData(1)) | $($r.StringData(2))" }
             $v.Close()
           }
+          [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+          [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+          [GC]::Collect(); [GC]::WaitForPendingFinalizers()
       - name: Install it
         shell: powershell
         timeout-minutes: 10
