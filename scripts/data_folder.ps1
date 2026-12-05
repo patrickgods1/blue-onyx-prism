@@ -19,7 +19,7 @@
       Such a folder can only hold what those accounts wrote, so its contents are not walked.
     - Above it, no folder up to the drive root may let anyone else rename or delete it
       (Get-BopAncestorProblems): a renamed parent would let them put another folder in its place.
-    - Descriptors are read with [System.IO.Directory]::GetAccessControl, which opens a junction
+    - Descriptors are read with DirectoryInfo.GetAccessControl, which opens a junction
       itself and never its target, so a folder swapped for a link between two reads shows the
       link's own owner (whoever made it) and fails.
 
@@ -234,11 +234,18 @@ function Get-BopAttributes([string]$Path) {
     }
 }
 
+# Windows PowerShell 5.1 (.NET Framework) has DirectoryInfo.GetAccessControl / SetAccessControl
+# and Directory.CreateDirectory(path, security); PowerShell 7 (.NET 5 and later) has them only as
+# System.IO.FileSystemAclExtensions, which PowerShell does not call as extension methods.
+$BopAclExtensions = 'System.IO.FileSystemAclExtensions' -as [type]
+
 # The owner and DACL of the folder $Path itself as SDDL. GetAccessControl opens a junction or
-# symbolic link itself, never its target.
+# symbolic link itself, never its target (checked: a junction shows its own owner and DACL).
 function Get-BopSddl([string]$Path) {
     $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
-    return [System.IO.Directory]::GetAccessControl($Path, $sections).GetSecurityDescriptorSddlForm($sections)
+    $dir = New-Object System.IO.DirectoryInfo($Path)
+    if ($BopAclExtensions) { $sec = $BopAclExtensions::GetAccessControl($dir, $sections) } else { $sec = $dir.GetAccessControl($sections) }
+    return $sec.GetSecurityDescriptorSddlForm($sections)
 }
 
 function Test-BopLink([System.IO.FileAttributes]$Attributes) {
@@ -290,7 +297,11 @@ function Get-BopAncestorProblems {
 function New-BopProtectedFolder([string]$Path, [string]$Sddl) {
     $sec = New-Object System.Security.AccessControl.DirectorySecurity
     $sec.SetSecurityDescriptorSddlForm($Sddl)
-    [void][System.IO.Directory]::CreateDirectory($Path, $sec)
+    if ($BopAclExtensions) {
+        $BopAclExtensions::Create((New-Object System.IO.DirectoryInfo($Path)), $sec)
+    } else {
+        [void][System.IO.Directory]::CreateDirectory($Path, $sec)
+    }
 }
 
 # Set the DACL of the folder $Path to $Dacl (protected; the owner is kept). Windows passes the
@@ -299,7 +310,8 @@ function New-BopProtectedFolder([string]$Path, [string]$Sddl) {
 function Set-BopDacl([string]$Path, [string]$Dacl) {
     $sec = New-Object System.Security.AccessControl.DirectorySecurity
     $sec.SetSecurityDescriptorSddlForm($Dacl, [System.Security.AccessControl.AccessControlSections]::Access)
-    [System.IO.Directory]::SetAccessControl($Path, $sec)
+    $dir = New-Object System.IO.DirectoryInfo($Path)
+    if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($dir, $sec) } else { $dir.SetAccessControl($sec) }
 }
 
 # A folder below an accepted data folder: made with $Dacl when missing and -Create, else given

@@ -3,7 +3,12 @@
 .SYNOPSIS
     Upgrade test for the MSI (CI only; modifies the machine). Installs the published OldMsi, seeds
     what a user has (a config edit, allow_remote_admin: true, a reviewed label file and its frame,
-    a training runs.json), upgrades to NewMsi and checks: the service runs the new exe (the
+    a training runs.json) and upgrades to NewMsi. A data folder the old version left without a
+    protected DACL (0.1.0, 0.2.0: inherited, writable by every local account) must stop the
+    upgrade: exit 1603, the reason in the log, the old version still installed and serving, the
+    data unchanged. The README's manual step ("Upgrading from 0.2.0 or earlier": stop the service,
+    rename the folder to BlueOnyxPrism.old, install, copy the config, dataset and training folder
+    back, start the service) then makes it succeed. Either way it checks: the service runs the new exe (the
     retired allow_remote_admin is no reason to refuse the config), the API token was rotated once
     for it, the web UI answers over HTTPS in setup mode and the plain port sends browsers there,
     it answers a detection, every seeded file and the config edit are unchanged, and the Visual
@@ -151,9 +156,51 @@ foreach ($f in $Labels, $Frame, $Runs) {
     $before[$f] = Get-Sha $f
 }
 $oldPid = Get-ServicePid
+$oldVersion = @(Get-Products)[0].DisplayVersion
 
-Write-Host "== upgrade to $NewMsi"
-Install-Msi $NewMsi (Join-Path $here "msi-upgrade-new.log")
+# Read here with Get-Acl, not with scripts\data_folder.ps1 (the code under test).
+if (-not (Get-Acl -LiteralPath $DataDir).AreAccessRulesProtected) {
+    Write-Host "== upgrade to $NewMsi over the old version's data folder (inherits its permissions): refused"
+    $log = Join-Path $here "msi-upgrade-refused.log"
+    $script:Logs += $log
+    $r = Invoke-Bounded -What "msiexec /i $NewMsi (refused)" -File "msiexec.exe" -Arguments @("/i", $NewMsi, "/qn", "/norestart", "/l*v", $log, "PORT=$Port") -Seconds $MsiexecSeconds -Logs @($log)
+    if ($r.TimedOut) { Fail "msiexec /i $NewMsi did not finish within $MsiexecSeconds s (killed)" }
+    if ([int]$r.ExitCode -ne 1603) { Fail "msiexec /i $NewMsi exited with $($r.ExitCode) $(Get-MsiexecMeaning ([int]$r.ExitCode)), expected 1603: the old data folder must stop the upgrade" }
+    $hit = @(Select-String -LiteralPath $log -SimpleMatch "Blue Onyx Prism setup stopped:")
+    if ($hit.Count -eq 0) { Fail "the refused upgrade's log has no 'Blue Onyx Prism setup stopped:' line" }
+    Write-Host "Refused (1603): $($hit[0].Line.Trim())"
+    # MajorUpgrade afterInstallInitialize: the old version's removal was rolled back with the rest.
+    $products = @(Get-Products)
+    if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $oldVersion) {
+        Fail "after the refused upgrade the installed products are '$(($products | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ')', expected only the old $oldVersion"
+    }
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Service $Service -ErrorAction SilentlyContinue).Status -ne "Running" -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+    if ((Get-Service $Service -ErrorAction SilentlyContinue).Status -ne "Running") { Fail "the old version's service is not Running after the refused upgrade" }
+    Wait-Ready "on the old version after the refused upgrade"
+    if ((Get-TimeoutValue) -ne $TimeoutEdit) { Fail "the refused upgrade changed the config (request_timeout_secs is '$(Get-TimeoutValue)')" }
+    foreach ($f in $Labels, $Frame, $Runs) {
+        if (-not (Test-Path -LiteralPath $f) -or (Get-Sha $f) -ne $before[$f]) { Fail "the refused upgrade changed or removed $f" }
+    }
+    Write-Host "The old version $oldVersion is still installed and serving; the data is unchanged."
+
+    Write-Host "== the README's manual step"
+    Stop-Service $Service
+    $old = "$DataDir.old"
+    Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $old)
+    Install-Msi $NewMsi (Join-Path $here "msi-upgrade-new.log")
+    Stop-Service $Service
+    Copy-Item -LiteralPath (Join-Path $old "blue_onyx_prism_config_service.json") -Destination $Config -Force
+    foreach ($sub in "dataset", "training") {
+        New-Item -ItemType Directory -Force -Path (Join-Path $DataDir $sub) | Out-Null
+        Copy-Item -Path (Join-Path $old "$sub\*") -Destination (Join-Path $DataDir $sub) -Recurse -Force
+    }
+    Start-Service $Service
+    & cmd.exe /d /c rd /s /q "$old"
+} else {
+    Write-Host "== upgrade to $NewMsi"
+    Install-Msi $NewMsi (Join-Path $here "msi-upgrade-new.log")
+}
 $products = @(Get-Products)
 Write-Host "Installed: $(($products | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ')"
 if ($products.Count -ne 1) { Fail "$($products.Count) Blue Onyx Prism products installed after the upgrade, expected 1 (the old one was not removed)" }

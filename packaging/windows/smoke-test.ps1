@@ -2,11 +2,24 @@
 <#
 .SYNOPSIS
     Install / run / uninstall smoke test for the Blue Onyx Prism MSI (CI; modifies the machine).
-    Installs four times: an uninstall with REMOVEDATA=1 must leave nothing behind; a plain one
-    keeps only the data folder, a seeded dataset file included; an install over that data with an
-    older version's ACL corrects it, and KEEPDATA=1 (old scripts) keeps it again, even with REMOVEDATA=1; a last install
-    over it and REMOVEDATA=1 removes everything, the protected token folder too. Each install also
-    checks the data folder's DACL, the auth folder's protected DACL, the service's required
+    First the installs that must stop with nothing changed (exit 1603, the reason in the log, no
+    product, the folder and what was planted in it untouched): another INSTALLFOLDER, a data
+    folder another account made first (with a file in it), and a data folder that is a junction.
+    Both are planted by a process with Administrators removed from its token (junction-racer.ps1),
+    as any local user could. Then:
+    1. A fresh install while that process keeps trying to turn the data folder into a junction
+       (first shown to convert a folder made the way main's MSI made it, in the same job): it must
+       fail with access denied on every try; REMOVEDATA=1 then leaves nothing.
+    2. An install, a repair (/fa) and a plain uninstall: the data (a seeded dataset file) stays.
+    3. An install over that data (a folder this MSI made) keeps it. The folder is then given a
+       0.2.0 ACL (inherited, Users modify, a token in tools\hf): the install stops and changes
+       nothing; the README's manual step (rename it to BlueOnyxPrism.old, install, copy the
+       config and dataset back) makes it succeed. KEEPDATA=1 (old scripts) keeps the data, even
+       with REMOVEDATA=1.
+    4. A Hugging Face token in tools\hf of a trusted folder: the install protects its folder;
+       REMOVEDATA=1 removes everything.
+    Each install also
+    checks the data folder's owner and DACL, the auth folder's protected DACL, the service's required
     privileges, both firewall rules' scope and profiles, that the service runs on the Visual
     C++ runtime installed next to it, and the web UI: HTTPS answers behind a sign-in, the plain
     port sends browsers there, and `setup-code` prints the first account's code from the
@@ -29,6 +42,9 @@ $ErrorActionPreference = "Stop"
 # Invoke-Bounded, Show-Diagnostics: every program this test starts has a time limit, and a hang or
 # a failed check prints the machine's state before the test fails.
 . (Join-Path $PSScriptRoot "bounded.ps1")
+# Invoke-AsNonAdmin, Start-JunctionRacer: what another local account could do, for the cases a
+# data folder must be refused in and the race the install must not lose.
+. (Join-Path $PSScriptRoot "junction-racer.ps1")
 
 # The HTTP status of a failed Invoke-WebRequest, 0 when there was none (refused, timed out,
 # connection closed). Under StrictMode a missing .Response property would throw instead.
@@ -138,16 +154,39 @@ function Assert-ExactDacl([string]$Path, [hashtable]$Expected, [string[]]$Logs) 
     if ($aces.Count -ne $Expected.Count) { Fail "$Path has $($aces.Count) ACEs, expected $($Expected.Count)" $Logs }
 }
 
+# The owner of $Path as a SID string (Get-Acl reads the item itself).
+function Get-OwnerSid([string]$Path) {
+    return (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+}
+
+function Test-ReparsePoint([string]$Path) {
+    return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+# Checked here with icacls and Get-Acl, not with scripts\data_folder.ps1: a mistake in that
+# script's own reading of a descriptor must not pass both.
 function Assert-Hardening([string]$Log) {
+    if (Test-ReparsePoint $DataDir) { Fail "$DataDir is a reparse point (junction or link)" @($Log) }
+    $owner = Get-OwnerSid $DataDir
+    if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { Fail "$DataDir is owned by $owner, expected Administrators or SYSTEM" @($Log) }
+    # Users: read the folder and the files directly in it (the tray reads the port from the
+    # config), nothing below: (OI)(NP) reaches files in the folder and no subfolder.
     Assert-ExactDacl $DataDir @{
         $Administrators = "(OI)(CI)(F)"
         $LocalSystem    = "(OI)(CI)(F)"
         $LocalService   = "(OI)(CI)(M)"
-        $BuiltinUsers   = "(OI)(CI)(RX)"
+        $BuiltinUsers   = "(OI)(NP)(RX)"
     } @($Log)
-    # What the service created inherits that, on an upgrade too.
+    # The service writes the config anew (write_atomic): the new file inherits that, on an upgrade too.
     Assert-NoUserWrite $Config @($Log)
-    Write-Host "Data folder DACL is protected; Users can only read."
+    $userRead = @(Get-Aces $Config @($Log) | Where-Object { $_.Account -eq $BuiltinUsers -and $_.Rights -eq "(I)(RX)" })
+    if ($userRead.Count -ne 1) { Fail "$Config does not let Users read it ((I)(RX)): the tray could not read the port" @($Log) }
+    foreach ($sub in @(Get-ChildItem -LiteralPath $DataDir -Directory -Force)) {
+        if (@(Get-Aces $sub.FullName @($Log) | Where-Object { $_.Account -eq $BuiltinUsers }).Count -gt 0) {
+            Fail "$($sub.FullName) has an entry for $BuiltinUsers (only the data folder and its files may)" @($Log)
+        }
+    }
+    Write-Host "Data folder: a real folder owned by $owner, DACL protected; Users read it and its files only."
 
     $svcKey = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Service"
     if (-not $svcKey.PSObject.Properties["RequiredPrivileges"]) { Fail "the service has no RequiredPrivileges value" @($Log) }
@@ -316,11 +355,15 @@ function Assert-WebUi([string]$Log) {
     Write-Host "setup-code prints a code; $codeFile has no entry for Users."
 }
 
-function Install-AndCheck([string]$Log) {
-    Write-Host "Installing $Msi ..."
-    $rc = Run-Msiexec "/i" @("/i", $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") $Log
-    if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec /i exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
+# $Mode: /i (install) or /fa (repair: every file again, the custom actions again).
+function Install-AndCheck([string]$Log, [string]$Mode = "/i") {
+    Write-Host "Running msiexec $Mode $Msi ..."
+    $rc = Run-Msiexec $Mode @($Mode, $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") $Log
+    if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
+    if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
+        Fail "the log has no line from scripts\data_folder.ps1 (did the BopDataFolder action run?)" @($Log)
+    }
 
     $svc = Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30
     if (-not $svc) { Fail "service $Service does not exist after install" @($Log) }
@@ -440,23 +483,197 @@ function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
     }
 }
 
-# 1. REMOVEDATA=1: nothing may be left behind.
+# ---- Refusals: nothing installed, nothing changed ------------------------------------------------
+
+# What scripts\data_folder.ps1 writes before every refusal (WixQuietExec copies it into the log).
+$StopMarker = "Blue Onyx Prism setup stopped:"
+
+function Assert-NoProduct([string]$Log) {
+    if (Get-Service $Service -ErrorAction SilentlyContinue) { Fail "service $Service is registered after a refused install" @($Log) }
+    $arp = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -like "Blue Onyx Prism*" }
+    if ($arp) { Fail "an Apps & features entry exists after a refused install" @($Log) }
+    if (Test-Path -LiteralPath $ProgDir) {
+        $left = (Get-ChildItem -LiteralPath $ProgDir -Recurse -Force | Select-Object -First 20 | ForEach-Object { $_.FullName }) -join ", "
+        Fail "$ProgDir exists after a refused install ($left)" @($Log)
+    }
+}
+
+# Everything a refused install must leave as it was: attributes, owner and DACL (SDDL) of $Path
+# and of everything below it, and every file's SHA-256. $Path must be a real folder.
+function Get-FolderState([string]$Path) {
+    $lines = @("$Path|$([System.IO.File]::GetAttributes($Path))|$((Get-Acl -LiteralPath $Path).Sddl)")
+    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Recurse -Force | Sort-Object FullName)) {
+        $hash = ""
+        if (-not $item.PSIsContainer) { $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash }
+        $lines += "$($item.FullName)|$($item.Attributes)|$((Get-Acl -LiteralPath $item.FullName).Sddl)|$hash"
+    }
+    return ($lines -join "`n")
+}
+
+# msiexec /i with $Extra must exit 1603 with $Expect in its log and install nothing.
+function Install-Refused([string]$What, [string]$Log, [string[]]$Extra, [string]$Expect) {
+    Write-Host "== refused: $What"
+    $rc = Run-Msiexec "/i ($What)" (@("/i", $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
+    if ($rc -ne 1603) { Fail "msiexec /i ($What) exited with $rc $(Get-MsiexecMeaning $rc), expected 1603 (refused)" @($Log) }
+    $hit = @(Select-String -LiteralPath $Log -SimpleMatch $Expect)
+    if ($hit.Count -eq 0) { Fail "the log of the refused install ($What) has no '$Expect'" @($Log) }
+    Write-Host "Refused (1603): $($hit[0].Line.Trim())"
+    Assert-NoProduct $Log
+}
+
+$Rand = [guid]::NewGuid().ToString("N").Substring(0, 8)
+# A folder the junctions point at, with a file in it: what an attacker would aim the install at.
+$JunctionTarget = "C:\BopJunctionTarget-$Rand"
+New-Item -ItemType Directory -Path $JunctionTarget | Out-Null
+Set-Content -LiteralPath (Join-Path $JunctionTarget "victim.txt") -Value "must stay"
+if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before the test: the runner is not clean" }
+
+# Another folder: refused before anything is installed (setup runs programs from it as SYSTEM).
+$Elsewhere = "C:\BopElsewhere-$Rand\"
+Install-Refused "INSTALLFOLDER=$Elsewhere" (Join-Path (Get-Location) "msi-refused-installfolder.log") @("INSTALLFOLDER=$Elsewhere") "Blue Onyx Prism installs only into"
+if (Test-Path -LiteralPath $Elsewhere) { Fail "$Elsewhere was made by a refused install" }
+if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir was made by an install refused for its INSTALLFOLDER" }
+
+# A data folder another account made first, with a file in it (as a non-admin: owned by that
+# account, ProgramData's permissions inherited).
+$code = Invoke-AsNonAdmin "mkdir `"$DataDir`" && echo planted> `"$DataDir\blue_onyx_prism_config_service.json`""
+if ($code -ne 0) { Fail "a non-admin could not make $DataDir (cmd exit $code): the case below would test nothing" }
+$owner = Get-OwnerSid $DataDir
+if ($owner -eq "S-1-5-32-544" -or $owner -eq "S-1-5-18") { Fail "the folder the non-admin made is owned by ${owner}: the case below would test nothing" }
+$before = Get-FolderState $DataDir
+$log = Join-Path (Get-Location) "msi-refused-foreign-owner.log"
+Install-Refused "data folder owned by $owner" $log @() $StopMarker
+if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir`n--- before:`n$before`n--- after:`n$(Get-FolderState $DataDir)" @($log) }
+Write-Host "$DataDir (owner $owner) and the file planted in it are unchanged."
+Remove-Item -LiteralPath $DataDir -Recurse -Force
+
+# A data folder that is a junction (made by a non-admin): refused, its target untouched.
+$code = Invoke-AsNonAdmin "mklink /J `"$DataDir`" `"$JunctionTarget`""
+if ($code -ne 0 -or -not (Test-ReparsePoint $DataDir)) { Fail "a non-admin could not make $DataDir a junction (cmd exit $code): the case below would test nothing" }
+$before = Get-FolderState $JunctionTarget
+$log = Join-Path (Get-Location) "msi-refused-junction.log"
+Install-Refused "data folder is a junction" $log @() $StopMarker
+if (-not (Test-ReparsePoint $DataDir)) { Fail "$DataDir is no longer the junction it was" @($log) }
+if ((Get-FolderState $JunctionTarget) -cne $before) { Fail "the refused install changed the junction's target $JunctionTarget`n--- before:`n$before`n--- after:`n$(Get-FolderState $JunctionTarget)" @($log) }
+Write-Host "The junction and its target $JunctionTarget are unchanged."
+# rmdir of a junction removes the junction, never what it points at.
+& cmd.exe /d /c rmdir "$DataDir"
+if (Test-Path -LiteralPath $DataDir) { Fail "could not remove the junction $DataDir" }
+
+# ---- 1. A fresh install while a non-admin races to make the new folder a junction ----------------
+
+$RacerWork = Join-Path ([System.IO.Path]::GetTempPath()) "bop-racer-$Rand"
+
+# Waits until the racer started ($Racer.Ready says admin=False), else fails.
+function Wait-RacerReady($Racer) {
+    $deadline = (Get-Date).AddSeconds(90)
+    while (-not (Test-Path -LiteralPath $Racer.Ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path -LiteralPath $Racer.Ready)) { Fail "the junction racer (pid $($Racer.Id)) did not start within 90 s" }
+    $ready = (Get-Content -LiteralPath $Racer.Ready -Raw).Trim()
+    if ($ready -ne "admin=False") {
+        $log = if (Test-Path -LiteralPath $Racer.Log) { Get-Content -LiteralPath $Racer.Log -Raw } else { "" }
+        Fail "the junction racer is not a non-admin or failed to start ('$ready' $log)"
+    }
+}
+
+# Stops the racer (if still running) and returns its result line.
+function Stop-Racer($Racer) {
+    Set-Content -LiteralPath $Racer.Stop -Value "stop"
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $Racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path -LiteralPath $Racer.Log)) { Fail "the junction racer (pid $($Racer.Id)) wrote no result within 60 s of being stopped" }
+    Start-Sleep -Milliseconds 500
+    return (Get-Content -LiteralPath $Racer.Log -Raw).Trim()
+}
+
+# Control: the racer converts a folder that inherits ProgramData's permissions (as main's MSI made
+# the data folder before setting its ACL), when it appears after the racer started.
+$Control = Join-Path $env:ProgramData "BopRaceControl-$Rand"
+$racer = Start-JunctionRacer -Path $Control -Target $JunctionTarget -Work (Join-Path $RacerWork "control") -Seconds 120
+Wait-RacerReady $racer
+New-Item -ItemType Directory -Path $Control | Out-Null
+$deadline = (Get-Date).AddSeconds(30)
+while (-not (Test-Path -LiteralPath $racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+$result = Stop-Racer $racer
+Write-Host "Racer control on $Control`: $result"
+if (-not $result.StartsWith("converted ") -or -not (Test-ReparsePoint $Control)) {
+    Fail "the junction racer did not convert $Control, a folder with ProgramData's permissions: it cannot show anything about the install"
+}
+& cmd.exe /d /c rmdir "$Control"
+
+# The install: the folder exists only with its protected DACL, owned by Administrators, so every
+# try must fail with access denied (5). Any other error means the racer opened it for writing
+# (145, not empty, would be luck, not protection).
+$racer = Start-JunctionRacer -Path $DataDir -Target $JunctionTarget -Work (Join-Path $RacerWork "install") -Seconds 1200
+Wait-RacerReady $racer
+$targetBefore = Get-FolderState $JunctionTarget
 Install-AndCheck $InstallLog
+$result = Stop-Racer $racer
+Write-Host "Racer on $DataDir during the install: $result"
+if ($result -notmatch '^not-converted seen=True tries=(\d+) tries-while-empty=\d+ errors=5:(\d+) admin=False$' -or [int64]$Matches[1] -lt 1 -or $Matches[1] -ne $Matches[2]) {
+    Fail "the junction racer's result is '$result', expected every try on $DataDir refused with access denied (5)" @($InstallLog)
+}
+if ((Get-FolderState $JunctionTarget) -cne $targetBefore) { Fail "$JunctionTarget changed during the install" @($InstallLog) }
 Uninstall-AndCheck $UninstallLog @("REMOVEDATA=1")
-# 2. Over the deleted folder, then a plain uninstall, as from Settings > Apps: only the data stays.
+
+# ---- 2. Install, repair, plain uninstall: only the data stays -----------------------------------
+
 Install-AndCheck (Join-Path (Get-Location) "msi-install-2.log")
 Set-SeedFile
+Install-AndCheck (Join-Path (Get-Location) "msi-repair-2.log") "/fa"
+Assert-DataKept (Join-Path (Get-Location) "msi-repair-2.log")
 Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-default.log")
-# 3. Over that data, with an older version's ACL: the install corrects it and keeps the data. Then
-# what an old script passes, and a REMOVEDATA that is not 1: both keep it.
-Set-OlderVersionData
+
+# ---- 3. Over this MSI's folder; then a 0.2.0 folder: refused, then the README's manual step ------
+
 $Log3 = Join-Path (Get-Location) "msi-install-3.log"
 Install-AndCheck $Log3
 Assert-DataKept $Log3
-Assert-TokenFolderProtected $Log3
+Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-3.log")
+
+Set-OlderVersionData
+$before = Get-FolderState $DataDir
+$log = Join-Path (Get-Location) "msi-refused-older.log"
+Install-Refused "a 0.2.0 data folder" $log @() $StopMarker
+if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir" @($log) }
+Write-Host "$DataDir (0.2.0 permissions) is unchanged."
+
+# README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the config
+# and the dataset back, start the service.
+$Old = "$DataDir.old"
+Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
+$Log3b = Join-Path (Get-Location) "msi-install-3b.log"
+Install-AndCheck $Log3b
+Stop-Service $Service
+Copy-Item -LiteralPath (Join-Path $Old "blue_onyx_prism_config_service.json") -Destination $Config -Force
+New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
+Copy-Item -Path (Join-Path $Old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
+Start-Service $Service
+$deadline = (Get-Date).AddSeconds(120)
+$code = 0
+while ($code -ne 200 -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 2
+    try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
+}
+if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the config was copied back (last: $code)" @($Log3b) }
+Assert-DataKept $Log3b
+Assert-Hardening $Log3b
+& cmd.exe /d /c rd /s /q "$Old"
+if (Test-Path -LiteralPath $Old) { Fail "could not remove $Old" }
+Write-Host "The manual step worked: installed with the config and dataset copied back."
 Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
-# 4. REMOVEDATA=1 also removes the protected token folder.
-Install-AndCheck (Join-Path (Get-Location) "msi-install-4.log")
+
+# ---- 4. A token in tools\hf of a trusted folder: protected; REMOVEDATA=1 removes everything ------
+
+New-Item -ItemType Directory -Force -Path $TokenDir | Out-Null
+Set-Content -LiteralPath (Join-Path $TokenDir "token") -Value "not-a-real-token"
+$Log4 = Join-Path (Get-Location) "msi-install-4.log"
+Install-AndCheck $Log4
+Assert-TokenFolderProtected $Log4
 Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
 
-Write-Host "SMOKE TEST PASSED (a plain uninstall and KEEPDATA=1 keep only the data folder; a reinstall keeps its data and corrects an older ACL; REMOVEDATA=1 leaves nothing behind)."
+Remove-Item -LiteralPath $JunctionTarget -Recurse -Force
+Remove-Item -LiteralPath $RacerWork -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host "SMOKE TEST PASSED (refused with nothing changed: another INSTALLFOLDER, a data folder another account made, a junction, a 0.2.0 folder; a non-admin racing the fresh install was refused every time; the README's manual step works; a repair, a plain uninstall and KEEPDATA=1 keep the data; REMOVEDATA=1 leaves nothing behind)."

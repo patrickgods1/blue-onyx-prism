@@ -5,7 +5,9 @@
     ProgramData's inherited permissions (any user may make an empty folder a junction when an
     entry gives it write-data or write-attributes on it; no privilege is needed).
 .DESCRIPTION
-    Dot-sourced (no -Path): defines Start-JunctionRacer, which starts this script again in a
+    Dot-sourced (no -RacerPath): defines Invoke-AsNonAdmin (one cmd.exe command line with that token,
+    which the smoke test uses to plant data folders the way another user could) and
+    Start-JunctionRacer, which starts this script again in a
     process whose token is the caller's with Administrators made deny-only, every privilege but
     SeChangeNotify removed and Medium integrity: what is left are the groups every local user has
     (Everyone, Users, Authenticated Users, ...) and the caller's own account, which no entry under
@@ -13,21 +15,22 @@
     station: it dies with STATUS_DLL_INIT_FAILED). An elevated caller needs no extra privilege for
     that (CreateProcessAsUser takes a restricted copy of its own token).
 
-    Run with -Path: waits for -Path to exist (it never makes it: a new junction in its place would
+    Run with -RacerPath: waits for it to exist (it never makes it: a new junction in its place would
     be refused by the check for that, which the other smoke-test cases cover), then tries
-    FSCTL_SET_REPARSE_POINT (a mount point to -Target) on it as fast as it can, through a handle
-    opened for write-attributes or for write-data, until it succeeds, -StopFile appears or
-    -Seconds pass. Writes the outcome to -Log: "converted" or not, how many tries met the folder
-    empty, and the Win32 error of each kind (5 access denied, 145 not empty, ...). -Ready is made
+    FSCTL_SET_REPARSE_POINT (a mount point to -RacerTarget) on it as fast as it can, through a handle
+    opened for write-attributes or for write-data, until it succeeds, -RacerStop appears or
+    -RacerSeconds pass. Writes the outcome to -RacerLog: "converted" or not, how many tries met the folder
+    empty, and the Win32 error of each kind (5 access denied, 145 not empty, ...). -RacerReady is made
     when the loop starts.
 #>
+# Prefixed: a dot-sourced script's parameters land in the caller's scope.
 param(
-    [string]$Path = '',
-    [string]$Target = '',
-    [string]$Log = '',
-    [string]$StopFile = '',
-    [string]$Ready = '',
-    [int]$Seconds = 300
+    [string]$RacerPath = '',
+    [string]$RacerTarget = '',
+    [string]$RacerLog = '',
+    [string]$RacerStop = '',
+    [string]$RacerReady = '',
+    [int]$RacerSeconds = 300
 )
 
 $RacerSource = @'
@@ -143,12 +146,16 @@ public static class BopRestricted {
     static extern bool CreateProcessAsUserW(IntPtr token, string app, string cmd, IntPtr pa, IntPtr ta, bool inherit,
         uint flags, IntPtr env, string cwd, ref StartupInfo si, out ProcessInformation pi);
 
-    // Start cmd with this process's token, minus Administrators (and userSid unless empty) and its privileges, at
-    // Medium integrity. Returns the process id.
-    public static int Start(string app, string cmd, string userSid) {
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
+
+    // Start cmd with this process's token, Administrators made deny-only, every privilege but
+    // SeChangeNotify removed, at Medium integrity.
+    static ProcessInformation Launch(string app, string cmd) {
         IntPtr token;
         if (!OpenProcessToken(GetCurrentProcess(), 0xF01FF, out token)) throw new System.ComponentModel.Win32Exception();
-        string[] off = userSid.Length > 0 ? new[] { "S-1-5-32-544", "S-1-5-114", userSid } : new[] { "S-1-5-32-544", "S-1-5-114" };
+        string[] off = { "S-1-5-32-544", "S-1-5-114" };
         var disable = new SidAndAttributes[off.Length];
         for (int i = 0; i < off.Length; i++) {
             IntPtr p; if (!ConvertStringSidToSidW(off[i], out p)) throw new System.ComponentModel.Win32Exception();
@@ -171,8 +178,27 @@ public static class BopRestricted {
         // CREATE_NO_WINDOW
         if (!CreateProcessAsUserW(restricted, app, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref si, out pi))
             throw new System.ComponentModel.Win32Exception();
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(restricted); CloseHandle(token);
+        CloseHandle(pi.hThread); CloseHandle(restricted); CloseHandle(token);
+        return pi;
+    }
+
+    // Returns the process id; the process runs on.
+    public static int Start(string app, string cmd) {
+        ProcessInformation pi = Launch(app, cmd);
+        CloseHandle(pi.hProcess);
         return pi.dwProcessId;
+    }
+
+    // Waits up to ms; returns the exit code, or -1 when it was still running (then killed).
+    public static long Run(string app, string cmd, uint ms) {
+        ProcessInformation pi = Launch(app, cmd);
+        try {
+            if (WaitForSingleObject(pi.hProcess, ms) != 0) { TerminateProcess(pi.hProcess, 1); return -1; }
+            uint code; GetExitCodeProcess(pi.hProcess, out code);
+            return code;
+        } finally {
+            CloseHandle(pi.hProcess);
+        }
     }
 }
 '@
@@ -188,28 +214,38 @@ function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int
     $ps = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
     $log = Join-Path $Work 'racer.log'; $stop = Join-Path $Work 'stop'; $ready = Join-Path $Work 'ready'
     Remove-Item -LiteralPath $log, $stop, $ready -Force -ErrorAction SilentlyContinue
-    $cmd = "`"$ps`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$copy`" -Path `"$Path`" -Target `"$Target`" -Log `"$log`" -StopFile `"$stop`" -Ready `"$ready`" -Seconds $Seconds"
+    $cmd = "`"$ps`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$copy`" -RacerPath `"$Path`" -RacerTarget `"$Target`" -RacerLog `"$log`" -RacerStop `"$stop`" -RacerReady `"$ready`" -RacerSeconds $Seconds"
     $saved = $env:TEMP, $env:TMP
     $env:TEMP = $Work; $env:TMP = $Work
     try {
-        $id = [BopRestricted]::Start($ps, $cmd, '')
+        $id = [BopRestricted]::Start($ps, $cmd)
     } finally {
         $env:TEMP, $env:TMP = $saved
     }
     return [pscustomobject]@{ Id = $id; Log = $log; Stop = $stop; Ready = $ready }
 }
 
-if ($Path) {
+# Runs a cmd.exe command line (cmd /d /c <Command>) with the racer's token: what any local user
+# could do. Returns its exit code; a run past $Seconds is killed and throws.
+function Invoke-AsNonAdmin([string]$Command, [int]$Seconds = 60) {
+    if (-not ('BopRestricted' -as [type])) { Add-Type -TypeDefinition $LauncherSource }
+    $cmd = Join-Path ([Environment]::GetFolderPath('System')) 'cmd.exe'
+    $code = [BopRestricted]::Run($cmd, "`"$cmd`" /d /c $Command", [uint32]($Seconds * 1000))
+    if ($code -eq -1) { throw "as a non-admin, cmd /c $Command did not finish within $Seconds s" }
+    return $code
+}
+
+if ($RacerPath) {
     $ErrorActionPreference = 'Stop'
     try {
         Add-Type -TypeDefinition $RacerSource
         $who = [System.Security.Principal.WindowsIdentity]::GetCurrent()
         $admin = (New-Object System.Security.Principal.WindowsPrincipal($who)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-        Set-Content -LiteralPath $Ready -Value "admin=$admin"
-        $result = [BopRacer]::Race($Path, $Target, $StopFile, $Seconds)
-        Set-Content -LiteralPath $Log -Value "$result admin=$admin"
+        Set-Content -LiteralPath $RacerReady -Value "admin=$admin"
+        $result = [BopRacer]::Race($RacerPath, $RacerTarget, $RacerStop, $RacerSeconds)
+        Set-Content -LiteralPath $RacerLog -Value "$result admin=$admin"
     } catch {
-        Set-Content -LiteralPath $Log -Value "racer-failed $($_.Exception.Message)"
-        if ($Ready) { Set-Content -LiteralPath $Ready -Value 'failed' }
+        Set-Content -LiteralPath $RacerLog -Value "racer-failed $($_.Exception.Message)"
+        if ($RacerReady) { Set-Content -LiteralPath $RacerReady -Value 'failed' }
     }
 }
