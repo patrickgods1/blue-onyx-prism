@@ -687,8 +687,30 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before, [string
     Set-SeedFile
     & $Before
     Write-Phase "round $Round`: repair (/fa, $What)"
+    # DIAGNOSTIC, temporary (resource-guard.ps1): one line a second of the machine's state, and
+    # it stops what would take the machine down, so this round can end with a log.
+    $guardLog = Join-Path (Get-Location) "guard-$Round.log"
+    $guardStop = Join-Path (Get-Location) "guard-$Round.stop"
+    Remove-Item -LiteralPath $guardLog, $guardStop -Force -ErrorAction SilentlyContinue
+    $ps = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+    $guard = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', "`"$(Join-Path $PSScriptRoot 'resource-guard.ps1')`"", '-Log', "`"$guardLog`"", '-Stop', "`"$guardStop`"", '-Seconds', '900')
+    Start-Sleep -Seconds 3
     $log = Join-Path (Get-Location) "msi-repair-$Round.log"
-    Install-AndCheck $log "/fa" $Extra
+    try {
+        Install-AndCheck $log "/fa" $Extra
+        Start-Sleep -Seconds 20
+    } finally {
+        Set-Content -LiteralPath $guardStop -Value stop
+        [void]$guard.WaitForExit(15000)
+        if (Test-Path -LiteralPath $guardLog) {
+            $lines = @(Get-Content -LiteralPath $guardLog)
+            Write-Host "---- guard-$Round.log ($($lines.Count) lines; TRIPPED lines and the last 40) ----"
+            $lines | Where-Object { $_ -match 'TRIPPED|killed|killing|most processes' } | ForEach-Object { Write-Host $_ }
+            $lines | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+        }
+    }
     Assert-DataKept $log
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$Round.log") @("REMOVEDATA=1")
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $Round passed: a repair ($What) keeps the data."

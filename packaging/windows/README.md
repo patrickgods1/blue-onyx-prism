@@ -149,8 +149,8 @@ Restart Manager off, 8 with the service running). Rounds 2 to 5 start from what 
 `packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs rounds 1 to 5. A repair with the service running has ended the hosted runner ("lost communication",
-no log) in round 8's place; rounds 6 and 7 and the temporary `repair-diagnostic` job (the latest release's MSI) are
-there to find out why. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
+no log) in rounds 7 and 8, while the same repair of the latest release (0.2.0) and of main at this branch's base
+survived; `resource-guard.ps1` (temporary) samples the machine during the repair rounds to find out why. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
