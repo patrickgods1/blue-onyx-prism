@@ -145,8 +145,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ../packaging/upgrade-test.sh ${{ matrix.target }} .
-      # Repairs last, each on its own: a repair with the service running has ended the hosted
-      # runner with no log; 6 and 7 tell apart what does it.
+      # Repairs last, each on its own. Round 6 stops the service first; rounds 7 and 8 (service
+      # running) end the hosted runner within seconds and are left out until the repair-diag job
+      # below finds out why.
       - name: "Smoke-test installers (Windows round 6: repair, service stopped first)"
         if: runner.os == 'Windows'
         shell: bash
@@ -155,172 +156,6 @@ jobs:
         env:
           SMOKE_ROUNDS: "6"
         run: ../packaging/smoke-test-installers.sh .
-      # DIAGNOSTIC, temporary (S1b): the logs so far, kept even if the runner is lost later.
-      - name: Keep the logs so far (Windows)
-        if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-logs-before-round-8
-          path: dist/*.log
-          if-no-files-found: ignore
-      # DIAGNOSTIC, temporary (S1b): a repair with the service running has ended the hosted runner
-      # every time, with no log. Round 9 installs and seeds (service left running); the repair is
-      # then started on its own, with resource-guard.ps1, and the steps after it upload dist/*.log
-      # about every 12 s (the msiexec log flushed per line, the guard's one line a second), so the
-      # last upload before the runner goes shows the action it died in. Round 10 checks the data
-      # and uninstalls.
-      - name: "Smoke-test installers (Windows round 9: install for a detached repair)"
-        if: runner.os == 'Windows'
-        shell: bash
-        timeout-minutes: 25
-        working-directory: dist
-        env:
-          SMOKE_ROUNDS: "9"
-        run: ../packaging/smoke-test-installers.sh .
-      - name: "Repair (/fa, service running), detached"
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: dist
-        run: |
-          $msi = (Get-ChildItem *.msi).FullName
-          $here = (Get-Location).Path
-          $guard = (Resolve-Path ../packaging/windows/resource-guard.ps1).Path
-          $ps = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
-          Start-Process -FilePath $ps -WindowStyle Hidden -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-            '-File', "`"$guard`"", '-Log', "`"$here\guard-9.log`"", '-Stop', "`"$here\guard-9.stop`"", '-Seconds', '600') | Out-Null
-          Start-Sleep -Seconds 3
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList @('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$here\msi-repair-9.log`"", 'PORT=32168', 'HTTPS_PORT=32169')
-          "$(Get-Date -Format HH:mm:ss) msiexec /fa started as pid $($p.Id)"
-      - name: "Repair snapshot 1"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-1
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 2"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-2
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 3"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-3
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 4"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-4
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 5"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-5
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 6"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-6
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 7"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-7
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 8"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-8
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 9"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-9
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 10"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-10
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 11"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-11
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Repair snapshot 12"
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: sleep 8; date -u +%H:%M:%S; tail -2 dist/guard-9.log || true; tail -2 dist/msi-repair-9.log || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && runner.os == 'Windows'
-        with:
-          name: repair-snapshot-12
-          path: dist/*.log
-          if-no-files-found: ignore
-      - name: "Smoke-test installers (Windows round 10: after the detached repair)"
-        if: runner.os == 'Windows'
-        shell: bash
-        timeout-minutes: 25
-        working-directory: dist
-        env:
-          SMOKE_ROUNDS: "10"
-        run: |
-          touch guard-9.stop
-          ../packaging/smoke-test-installers.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -331,4 +166,99 @@ jobs:
             dist/*.rpm
             dist/*.pkg
             dist/*.log
+          if-no-files-found: ignore
+
+  # DIAGNOSTIC, temporary (S1b, PR #261; remove before the PR leaves draft): a repair (/fa) of this
+  # branch's MSI with the service running has ended the hosted runner within seconds; the same
+  # repair of 0.2.0's and of main's MSI does not. Each variant on its own VM, no build: this
+  # branch's MSI from packaging run 47557673689 (built from the same MSI sources as this commit),
+  # edited with the Windows Installer API where the variant says so.
+  repair-diag:
+    name: repair diagnostic (${{ matrix.variant }}, windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control-plain, control-props, no-ca-on-repair, no-msilogging, fomus]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the MSI
+        shell: bash
+        run: |
+          gh run download 47557673689 --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
+          mkdir -p old
+          mv art/*.msi old/
+          ls -la old
+      - name: Edit the MSI (${{ matrix.variant }})
+        shell: powershell
+        run: |
+          $msi = (Get-ChildItem old\*.msi).FullName
+          $sql = switch ('${{ matrix.variant }}') {
+            'no-ca-on-repair' { "UPDATE ``InstallExecuteSequence`` SET ``Condition``='NOT REMOVE~=" + '"ALL"' + " AND NOT REINSTALL' WHERE ``Action``='BopDataFolder'" }
+            'no-msilogging' { "DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'" }
+            default { $null }
+          }
+          if ($sql) {
+            "SQL: $sql"
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $db = $installer.OpenDatabase($msi, 1)
+            $view = $db.OpenView($sql)
+            $view.Execute()
+            $view.Close()
+            $db.Commit()
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($db)
+          }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi, 0)
+          foreach ($q in "SELECT ``Action``, ``Condition``, ``Sequence`` FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolder'", "SELECT ``Property``, ``Value`` FROM ``Property`` WHERE ``Property``='MsiLogging'") {
+            $v = $db.OpenView($q); $v.Execute()
+            while ($r = $v.Fetch()) { "row: $($r.StringData(1)) | $($r.StringData(2))" }
+            $v.Close()
+          }
+      - name: Install it
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $msi = (Get-ChildItem old\*.msi).FullName
+          $props = if ('${{ matrix.variant }}' -eq 'control-plain') { @() } else { @('PORT=32168', 'HTTPS_PORT=32169') }
+          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'install.log') + $props)
+          if (-not $p.WaitForExit(300000)) { throw 'msiexec /i still running after 5 min' }
+          "msiexec /i exited $($p.ExitCode)"
+          $code = 0
+          $deadline = (Get-Date).AddSeconds(240)
+          while ($code -ne 200 -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 3
+            try { $code = [int](Invoke-WebRequest -Uri http://127.0.0.1:32168/v1/status -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = 0 }
+          }
+          "status $code"
+          Get-Service BlueOnyxPrismService | Format-List Name, Status
+      - name: Repair it (service running)
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $msi = (Get-ChildItem old\*.msi).FullName
+          $mode = if ('${{ matrix.variant }}' -eq 'fomus') { '/fomus' } else { '/fa' }
+          $props = if ('${{ matrix.variant }}' -eq 'control-plain') { @() } else { @('PORT=32168', 'HTTPS_PORT=32169') }
+          "$(Get-Date -Format HH:mm:ss) repair ($mode) starts"
+          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@($mode, "`"$msi`"", '/qn', '/norestart', '/l*v', 'repair.log') + $props)
+          if (-not $p.WaitForExit(300000)) { throw 'msiexec repair still running after 5 min' }
+          "$(Get-Date -Format HH:mm:ss) msiexec $mode exited $($p.ExitCode)"
+          Get-Service BlueOnyxPrismService | Format-List Name, Status
+      - name: After the repair
+        shell: powershell
+        run: |
+          Start-Sleep -Seconds 60
+          "$(Get-Date -Format HH:mm:ss) still here"
+          Get-Service BlueOnyxPrismService | Format-List Name, Status
+          Get-Content repair.log -Tail 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: repair-diagnostic-${{ matrix.variant }}
+          path: "*.log"
           if-no-files-found: ignore
