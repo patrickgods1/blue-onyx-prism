@@ -1,0 +1,510 @@
+<#
+.SYNOPSIS
+    The Windows data-folder rule: fail closed. Shared by the MSI and scripts\install_service.ps1.
+.DESCRIPTION
+    A data folder holds the service's config, its HTTPS key and accounts (auth), and the OpenVINO /
+    ONNX Runtime DLLs it loads. Whoever can write it controls the service, so it is used only when
+    nobody but Administrators, SYSTEM and the service's own account could ever have written it.
+    Nothing here repairs or moves aside a folder that fails the rule: setup stops, names why, and
+    the README's "Upgrading from 0.2.0 or earlier" is the one manual way on.
+
+    - A new folder is made in one call with its owner (Administrators) and protected DACL
+      (New-BopProtectedFolder): it is never, not even for an instant, writable by other accounts,
+      so nobody can turn it into a junction or put a file in it. It is checked again afterwards:
+      a folder someone else made first (CreateDirectory does not fail on an existing one) fails.
+    - An existing folder is accepted only when it is a real folder (not a junction, symbolic link
+      or any other reparse point), owned by Administrators or SYSTEM, its DACL protected, and no
+      allow entry gives a write, delete or permission right to anyone but Administrators, SYSTEM
+      and the service's account (Get-BopFolderProblems). A NULL DACL, or no DACL (exFAT), fails.
+      Such a folder can only hold what those accounts wrote, so its contents are not walked.
+    - Above it, no folder up to the drive root may let anyone else rename or delete it
+      (Get-BopAncestorProblems): a renamed parent would let them put another folder in its place.
+    - Descriptors are read with DirectoryInfo.GetAccessControl, which opens a junction
+      itself and never its target, so a folder swapped for a link between two reads shows the
+      link's own owner (whoever made it) and fails.
+
+    The MSI installs this file into its program folder (only C:\Program Files\Blue Onyx Prism: the
+    folder cannot be chosen, and only administrators can make or change it) and runs it as SYSTEM
+    from there, with -BopMode Install after InstallFiles and -BopMode Remove before RemoveFiles
+    (WixQuietExec copies the output into the MSI log). Not as -EncodedCommand text inside the
+    MSI: Microsoft Defender blocks a compressed encoded PowerShell command line as malware
+    (!#SLF:CMD_HSTR:General.ML.B, seen while testing this). scripts\install_service.ps1 and the
+    tests dot-source it with no arguments, which only defines the functions. Needs Windows
+    PowerShell 5.1 or later in Full Language mode (Constrained Language can neither read a
+    security descriptor this way nor make a folder with one in one call: setup stops and says so).
+
+    Pure parts (Get-BopSddlProblems, Get-BopRightsProblems, Test-BopSddlExact) work on SDDL text
+    and are tested by tests/it/data_folder_script.rs through packaging\windows\test-data-folder.ps1.
+.PARAMETER BopMode
+    Install or Remove: run that MSI step and exit with its code. Empty (dot-sourced): define the
+    functions only. The other parameters exist for the tests (folders of their own, the runner
+    in Administrators' place); the MSI passes none. Every name starts with Bop because a
+    dot-sourced script's parameters land in the caller's scope.
+#>
+param(
+    [ValidateSet('', 'Install', 'Remove')][string]$BopMode = '',
+    [string]$BopRoot = '',
+    [string]$BopProgramFolder = '',
+    [string]$BopOwner = '',
+    [string[]]$BopOwners = @(),
+    [string]$BopAdmin = ''
+)
+
+# Well-known SIDs (never account names: they are translated on a non-English Windows).
+$BopBA = 'S-1-5-32-544'                                   # BUILTIN\Administrators
+$BopSY = 'S-1-5-18'                                       # NT AUTHORITY\SYSTEM
+$BopLS = 'S-1-5-19'                                       # NT AUTHORITY\LOCAL SERVICE (the MSI's service)
+$BopCO = 'S-1-3-0'                                        # CREATOR OWNER (inherit-only entries)
+$BopTI = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # NT SERVICE\TrustedInstaller
+
+# Rights that only read: list / read data 0x1, read EA 0x8, traverse / execute 0x20, read
+# attributes 0x80, READ_CONTROL, SYNCHRONIZE, GENERIC_EXECUTE, GENERIC_READ. Every other bit
+# (write, append / add folder, write EA, delete child, write attributes, DELETE, WRITE_DAC,
+# WRITE_OWNER, GENERIC_WRITE, GENERIC_ALL, and bits that mean nothing yet) counts as a change.
+$BopReadOnly = [int64]0x1 -bor 0x8 -bor 0x20 -bor 0x80 -bor 0x20000 -bor 0x100000 -bor 0x20000000 -bor 2147483648
+# Rights on a folder that let an account delete or rename it, or give itself that right:
+# DELETE, WRITE_DAC, WRITE_OWNER, MAXIMUM_ALLOWED, GENERIC_ALL.
+$BopDeleteSelf = [int64]0x10000 -bor 0x40000 -bor 0x80000 -bor 0x2000000 -bor 0x10000000
+# Rights on a folder that let an account delete or rename what is in it: FILE_DELETE_CHILD and
+# the same escalations.
+$BopDeleteChild = [int64]0x40 -bor 0x40000 -bor 0x80000 -bor 0x2000000 -bor 0x10000000
+
+# The data folder's DACL (protected; every folder and file below inherits it): Administrators and
+# SYSTEM full control, $Service modify (the service writes its downloads, logs and config there),
+# and with -UsersReadFiles, Users read and execute on the folder itself and the files directly in
+# it ((OI)(NP): no subfolder inherits it), so the tray, which runs as the logged-in user, reads
+# the port from the config. Not a grant on the config file itself: the service replaces that file
+# on every save (a new file renamed over it), which would drop such a grant.
+function Get-BopRootDacl([string]$Service, [switch]$UsersReadFiles, [string]$Admin = $BopBA) {
+    $dacl = Get-BopBaseDacl $Service 0x1301bf $Admin
+    if ($UsersReadFiles) { $dacl += '(A;OINP;0x1200a9;;;BU)' }
+    return $dacl
+}
+# <data root>\auth (HTTPS key, accounts, API token; src/private_dir.rs): $Service modify, no Users.
+function Get-BopAuthDacl([string]$Service, [string]$Admin = $BopBA) {
+    return Get-BopBaseDacl $Service 0x1301bf $Admin
+}
+# <data root>\tools\hf (the Hugging Face token of hf-login; src/resources/hf_token.rs): $Service reads.
+function Get-BopTokenDacl([string]$Service, [string]$Admin = $BopBA) {
+    return Get-BopBaseDacl $Service 0x1200a9 $Admin
+}
+# $Admin and SYSTEM full control, $Service $Mask; no entry of its own when $Service is SYSTEM
+# (scripts\install_service.ps1 -Account LocalSystem), which Windows would merge with the other.
+function Get-BopBaseDacl([string]$Service, [int]$Mask, [string]$Admin) {
+    $dacl = "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)"
+    if ($Service -ne $BopSY -and $Service -ne 'SY') { $dacl += ('(A;OICI;0x{0:x};;;{1})' -f $Mask, $Service) }
+    return $dacl
+}
+
+function Write-BopLine([string]$Text) {
+    # The host: stdout of powershell.exe, which WixQuietExec copies into the MSI log line by line
+    # (the information stream, 6, inside PowerShell).
+    Write-Host $Text
+}
+
+# $Text on one line (exception messages carry line breaks).
+function Get-BopOneLine([string]$Text) {
+    return (($Text -split '\s+') -join ' ').Trim()
+}
+
+# An account's name for a message, else its SID.
+function Get-BopName([string]$Sid) {
+    try {
+        return (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        return $Sid
+    }
+}
+
+# The allow entries of $Sd's DACL as objects (Sid, Flags, Mask, InheritOnly), $null when the DACL
+# holds an entry this rule does not understand (a compound or custom entry, an audit entry).
+function Get-BopAllowAces($Sd) {
+    $aces = @()
+    foreach ($ace in $Sd.DiscretionaryAcl) {
+        if (-not ($ace -is [System.Security.AccessControl.KnownAce])) { return $null }
+        $q = $ace.AceQualifier
+        if ($q -eq [System.Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+        if ($q -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed) { return $null }
+        $flags = [int]$ace.AceFlags -band 0x1F
+        $aces += [pscustomobject]@{
+            Sid         = $ace.SecurityIdentifier.Value
+            Flags       = $flags
+            Mask        = ([int64]$ace.AccessMask) -band 4294967295
+            InheritOnly = (($flags -band 0x8) -ne 0)
+        }
+    }
+    return , $aces
+}
+
+# Why the security descriptor $Sddl (owner and DACL) fails the rule; empty when it passes. Each
+# reason completes "it ...". $Owners: who may own it; $Writers: who may hold any right beyond
+# reading (inherit-only entries included: they reach what is created inside); -Protected: the DACL
+# must not inherit from the folder above.
+function Get-BopSddlProblems {
+    param([string]$Sddl, [string[]]$Owners, [string[]]$Writers, [switch]$Protected)
+    try {
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
+    } catch {
+        return @("has permissions that cannot be read ($(Get-BopOneLine $_.Exception.Message))")
+    }
+    $problems = @()
+    $owner =if ($sd.Owner) { $sd.Owner.Value } else { '' }
+    if ($Owners -notcontains $owner) {
+        $who = if ($owner) { Get-BopName $owner } else { 'nobody' }
+        $problems += "is owned by $who (only $(($Owners | ForEach-Object { Get-BopName $_ }) -join ' or ') may own it)"
+    }
+    $present = [System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent
+    if ((($sd.ControlFlags -band $present) -eq 0) -or ($null -eq $sd.DiscretionaryAcl)) {
+        return $problems + 'has no access list at all, so every account may change it (a NULL DACL, or a drive without permissions such as exFAT or FAT32)'
+    }
+    $isProtected = ($sd.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -ne 0
+    if ($Protected -and -not $isProtected) {
+        $problems += 'takes its permissions from the folder above it (its DACL is not protected)'
+    }
+    $aces = Get-BopAllowAces $sd
+    if ($null -eq $aces) { return $problems + 'has a permission entry of a kind this setup does not accept' }
+    $named = @()
+    foreach ($a in $aces) {
+        if ((($a.Mask -band (-bnot $BopReadOnly)) -ne 0) -and ($Writers -notcontains $a.Sid) -and ($named -notcontains $a.Sid)) {
+            $named += $a.Sid
+            $problems += "lets $(Get-BopName $a.Sid) change it (rights 0x$('{0:X}' -f $a.Mask))"
+        }
+    }
+    return $problems
+}
+
+# Why the descriptor $Sddl of a folder lets someone outside $Trusted hold one of $Rights on it
+# (entries that apply to the folder itself only; inherit-only entries do not), or own it when
+# -Owner is given. Each reason completes "it ...". Used for the folders above a data folder.
+function Get-BopRightsProblems {
+    param([string]$Sddl, [string[]]$Trusted, [int64]$Rights, [string]$What, [switch]$Owner)
+    try {
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
+    } catch {
+        return @("has permissions that cannot be read ($(Get-BopOneLine $_.Exception.Message))")
+    }
+    $problems = @()
+    if ($Owner) {
+        $o = if ($sd.Owner) { $sd.Owner.Value } else { '' }
+        if ($Trusted -notcontains $o) {
+            $who = if ($o) { Get-BopName $o } else { 'nobody' }
+            $problems += "is owned by $who, who can always give itself the right to $What"
+        }
+    }
+    $present = [System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent
+    if ((($sd.ControlFlags -band $present) -eq 0) -or ($null -eq $sd.DiscretionaryAcl)) {
+        return $problems + "has no access list at all, so every account may $What"
+    }
+    $aces = Get-BopAllowAces $sd
+    if ($null -eq $aces) { return $problems + 'has a permission entry of a kind this setup does not accept' }
+    $named = @()
+    foreach ($a in $aces) {
+        if ($a.InheritOnly) { continue }
+        if ((($a.Mask -band $Rights) -ne 0) -and ($Trusted -notcontains $a.Sid) -and ($named -notcontains $a.Sid)) {
+            $named += $a.Sid
+            $problems += "lets $(Get-BopName $a.Sid) $What"
+        }
+    }
+    return $problems
+}
+
+# True when the DACL of $Sddl holds exactly the allow entries of $Dacl (any order), no deny
+# entries, and is protected. Owners are not compared.
+function Test-BopSddlExact {
+    param([string]$Sddl, [string]$Dacl)
+    try {
+        $have = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
+        $want = New-Object System.Security.AccessControl.RawSecurityDescriptor($Dacl)
+    } catch {
+        return $false
+    }
+    if ($null -eq $have.DiscretionaryAcl) { return $false }
+    if (($have.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -eq 0) { return $false }
+    $h = Get-BopAllowAces $have
+    $w = Get-BopAllowAces $want
+    if ($null -eq $h -or $null -eq $w) { return $false }
+    if ($h.Count -ne $have.DiscretionaryAcl.Count) { return $false }
+    $key = { param($a) "$($a.Sid)|$($a.Flags)|$($a.Mask)" }
+    $hk = @($h | ForEach-Object { & $key $_ } | Sort-Object)
+    $wk = @($w | ForEach-Object { & $key $_ } | Sort-Object)
+    return (($hk -join ';') -ceq ($wk -join ';'))
+}
+
+# The attributes of $Path itself (a link's own, never its target's), $null when nothing is there.
+function Get-BopAttributes([string]$Path) {
+    try {
+        return [System.IO.File]::GetAttributes($Path)
+    } catch [System.IO.FileNotFoundException] {
+        return $null
+    } catch [System.IO.DirectoryNotFoundException] {
+        return $null
+    }
+}
+
+# Windows PowerShell 5.1 (.NET Framework) has DirectoryInfo.GetAccessControl / SetAccessControl
+# and Directory.CreateDirectory(path, security); PowerShell 7 (.NET 5 and later) has them only as
+# System.IO.FileSystemAclExtensions, which PowerShell does not call as extension methods.
+$BopAclExtensions = 'System.IO.FileSystemAclExtensions' -as [type]
+
+# The owner and DACL of the folder $Path itself as SDDL. GetAccessControl opens a junction or
+# symbolic link itself, never its target (checked: a junction shows its own owner and DACL).
+function Get-BopSddl([string]$Path) {
+    $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    $dir = New-Object System.IO.DirectoryInfo($Path)
+    if ($BopAclExtensions) { $sec = $BopAclExtensions::GetAccessControl($dir, $sections) } else { $sec = $dir.GetAccessControl($sections) }
+    return $sec.GetSecurityDescriptorSddlForm($sections)
+}
+
+function Test-BopLink([System.IO.FileAttributes]$Attributes) {
+    return ($Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+}
+
+# Why the folder $Path fails the rule (see Get-BopSddlProblems); empty when it passes.
+function Get-BopFolderProblems {
+    param([string]$Path, [string[]]$Owners, [string[]]$Writers, [switch]$Protected)
+    $a = Get-BopAttributes $Path
+    if ($null -eq $a) { return @('does not exist') }
+    if (Test-BopLink $a) { return @('is a link (a junction, symbolic link or other reparse point), so it may lead anywhere') }
+    if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { return @('is a file, not a folder') }
+    return @(Get-BopSddlProblems -Sddl (Get-BopSddl $Path) -Owners $Owners -Writers $Writers -Protected:$Protected)
+}
+
+# Why a folder above $Path lets someone outside $Trusted rename or delete $Path or a folder on the
+# way to it, so as to put another folder in its place; empty when none does. Every folder from
+# $Path's parent up to the drive root: no link, its entries for itself (the drive root's
+# included) give nobody else delete-child; below the drive root also no delete / permission
+# rights and an owner in $Trusted. Each reason is a sentence naming the folder.
+function Get-BopAncestorProblems {
+    param([string]$Path, [string[]]$Trusted)
+    $problems = @()
+    $child = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    while ($true) {
+        $parent = [System.IO.Path]::GetDirectoryName($child)
+        if (-not $parent) { break }
+        $isDriveRoot = -not [System.IO.Path]::GetDirectoryName($parent)
+        $a = Get-BopAttributes $parent
+        if ($null -eq $a) { $problems += "$parent does not exist"; break }
+        if (Test-BopLink $a) { $problems += "$parent is a link (a junction or symbolic link)"; break }
+        $sddl = Get-BopSddl $parent
+        foreach ($p in @(Get-BopRightsProblems -Sddl $sddl -Trusted $Trusted -Rights $BopDeleteChild -What "rename or delete $child")) {
+            $problems += "$parent $p"
+        }
+        if ($isDriveRoot) { break }
+        foreach ($p in @(Get-BopRightsProblems -Sddl $sddl -Trusted $Trusted -Rights $BopDeleteSelf -What "rename or delete it" -Owner)) {
+            $problems += "$parent $p"
+        }
+        $child = $parent
+    }
+    return $problems
+}
+
+# Make the folder $Path with the security descriptor $Sddl (owner and protected DACL) in one call:
+# no instant without them. Does nothing on an existing folder (CreateDirectory does not fail on
+# one), so the caller checks the result. Full Language only.
+function New-BopProtectedFolder([string]$Path, [string]$Sddl) {
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetSecurityDescriptorSddlForm($Sddl)
+    if ($BopAclExtensions) {
+        $BopAclExtensions::Create((New-Object System.IO.DirectoryInfo($Path)), $sec)
+    } else {
+        [void][System.IO.Directory]::CreateDirectory($Path, $sec)
+    }
+}
+
+# Set the DACL of the folder $Path to $Dacl (protected; the owner is kept). Windows passes the
+# change on to what inherits from it below (links are not followed; a folder with a protected DACL
+# keeps its own). Only for a folder this rule already accepted, which nobody else can swap.
+function Set-BopDacl([string]$Path, [string]$Dacl) {
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetSecurityDescriptorSddlForm($Dacl, [System.Security.AccessControl.AccessControlSections]::Access)
+    $dir = New-Object System.IO.DirectoryInfo($Path)
+    if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($dir, $sec) } else { $dir.SetAccessControl($sec) }
+}
+
+# A folder below an accepted data folder: made with $Dacl when missing and -Create, else given
+# exactly $Dacl unless it has it already. Only Administrators, SYSTEM and the service could have
+# made it, so its owner is not checked; a link is refused (exception).
+function Initialize-BopSubfolder([string]$Path, [string]$Dacl, [string]$Owner, [switch]$Create) {
+    $a = Get-BopAttributes $Path
+    if ($null -eq $a) {
+        if (-not $Create) { return }
+        New-BopProtectedFolder $Path "O:$Owner$Dacl"
+        $a = Get-BopAttributes $Path
+    }
+    if (Test-BopLink $a) { throw "$Path is a link (a junction or symbolic link); remove the link and run setup again." }
+    if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { throw "$Path is a file, not a folder; remove it and run setup again." }
+    if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) {
+        Set-BopDacl $Path $Dacl
+        Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Path."
+    }
+    if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) { throw "$Path does not have the permissions setup gave it." }
+}
+
+# The SID of the virtual account NT SERVICE\<Name>: S-1-5-80- and the SHA-1 of the upper-case
+# name (UTF-16LE) as five little-endian 32-bit numbers. Known before the service exists, so a
+# check can name it before anything is changed. (TrustedInstaller gives $BopTI.)
+function Get-BopServiceSid([string]$Name) {
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::Unicode.GetBytes($Name.ToUpperInvariant()))
+    } finally {
+        $sha.Dispose()
+    }
+    $parts = for ($i = 0; $i -lt 20; $i += 4) { [System.BitConverter]::ToUInt32($hash, $i) }
+    return 'S-1-5-80-' + ($parts -join '-')
+}
+
+# Why the folder $Path cannot hold a data folder because of its volume, $null when it can: a
+# local NTFS or ReFS volume only (no network path; exFAT and FAT keep no permissions at all).
+function Get-BopVolumeProblem([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.StartsWith('\\')) { return "$full is a network path; use a folder on a local NTFS drive" }
+    $root = [System.IO.Path]::GetPathRoot($full)
+    try {
+        $drive = New-Object System.IO.DriveInfo($root)
+        $format = $drive.DriveFormat
+        $type = $drive.DriveType
+    } catch {
+        return "the drive of $full ($root) cannot be read: $(Get-BopOneLine $_.Exception.Message)"
+    }
+    if ($type -ne [System.IO.DriveType]::Fixed) { return "$full is on a $type drive ($root); use a folder on a local NTFS drive" }
+    if ($format -ne 'NTFS' -and $format -ne 'ReFS') { return "$full is on a drive formatted $format ($root), which keeps no permissions; use a folder on an NTFS drive" }
+    return $null
+}
+
+# The SIDs of the user accounts in the local Administrators group, and the caller's own when it is
+# an administrator. Folders and files an elevated administrator makes are owned by that account,
+# not by Administrators, on client Windows ("Object creator", the default of "System objects:
+# Default owner for objects created by members of the Administrators group").
+function Get-BopAdminAccounts {
+    $sids = @()
+    try {
+        $sids += @(Get-LocalGroupMember -SID $BopBA -ErrorAction Stop | Where-Object { $_.SID } | ForEach-Object { $_.SID.Value })
+    } catch {
+        # Get-LocalGroupMember fails on a group with an orphaned member; the caller is enough then.
+    }
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    if ((New-Object System.Security.Principal.WindowsPrincipal($me)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $sids += $me.User.Value
+    }
+    return @($sids | Select-Object -Unique)
+}
+
+function Assert-BopFullLanguage {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        throw "Windows PowerShell runs in $($ExecutionContext.SessionState.LanguageMode) mode on this PC (an application control policy such as WDAC or AppLocker), and that mode can neither check a folder's permissions nor make a folder with them in one step. Allow Windows PowerShell to run this setup in Full Language mode (ask whoever manages the policy), then run setup again."
+    }
+}
+
+$BopUpgradeHelp = 'See "Upgrading from 0.2.0 or earlier" in the README (https://github.com/patrickgods1/blue-onyx-prism#upgrading-from-020-or-earlier): stop the service, rename the folder (for example to BlueOnyxPrism.old), run setup again, then copy back your config and what else you trust.'
+
+# MSI, install / repair / upgrade (deferred, as SYSTEM): check the program folder and the data
+# folder, make the data folder when missing, give it, auth and tools\hf their DACLs. 0 when done,
+# 1 when setup must stop (the MSI then rolls back). -Root, -ProgramFolder, -Owner (the owner a new
+# folder gets), -Owners (who may own the data folder), -Trusted (who else may own or change the
+# program folder and the folders above the data folder, not the data folder itself) and -Admin
+# (the account in Administrators' place in the DACLs) exist for the tests, which run without
+# administrator rights; the MSI passes none.
+function Invoke-BopMsiInstall {
+    param([string]$Root = '', [string]$ProgramFolder = '', [string]$Owner = $BopBA, [string[]]$Owners = @($BopBA, $BopSY), [string[]]$Trusted = @(), [string]$Admin = $BopBA)
+    try {
+        # First, and the defaults inside the try: in Constrained Language a .NET call would end
+        # the script with no message of ours.
+        Assert-BopFullLanguage
+        if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
+        if (-not $ProgramFolder) { $ProgramFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism' }
+        $trusted = @($BopBA, $BopSY, $BopTI) + $Owners + $Trusted
+        # The program folder: the service exe and the preshutdown custom action run from it.
+        if ($null -ne (Get-BopAttributes $ProgramFolder)) {
+            $p = @(Get-BopFolderProblems -Path $ProgramFolder -Owners $trusted -Writers ($trusted + $BopCO))
+            if ($p.Count -gt 0) {
+                Write-BopLine "Blue Onyx Prism setup stopped: the program folder $ProgramFolder cannot be used safely: it $($p -join '; it '). Setup changed nothing. Delete that folder (or give it the permissions of C:\Program Files) and run setup again."
+                return 1
+            }
+        }
+        $p = @(Get-BopAncestorProblems -Path $Root -Trusted $trusted)
+        if ($p.Count -gt 0) {
+            Write-BopLine "Blue Onyx Prism setup stopped: $Root cannot be used safely, because another account could replace it: $($p -join '; '). Setup changed nothing."
+            return 1
+        }
+        $made = $false
+        if ($null -eq (Get-BopAttributes $Root)) {
+            New-BopProtectedFolder $Root ("O:$Owner" + (Get-BopRootDacl $BopLS -UsersReadFiles -Admin $Admin))
+            $made = $true
+        }
+        $writers = @($Admin, $BopSY, $BopLS)
+        $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers $writers -Protected)
+        if ($p.Count -gt 0) {
+            if ($made) {
+                Write-BopLine "Blue Onyx Prism setup stopped: $Root was made by another account at the moment setup made it, so it cannot be used safely: it $($p -join '; it '). Setup changed nothing in it. Delete it in an elevated PowerShell (Remove-Item -LiteralPath '$Root' -Recurse -Force) and run setup again."
+            } else {
+                Write-BopLine "Blue Onyx Prism setup stopped: $Root cannot be used safely: it $($p -join '; it '). Setup changed nothing in it. A folder like this was made by version 0.2.0 or earlier, or by another account before setup, and other local accounts may have put files in it that the service would load. $BopUpgradeHelp"
+            }
+            return 1
+        }
+        $rootDacl = Get-BopRootDacl $BopLS -UsersReadFiles -Admin $Admin
+        if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
+            Set-BopDacl $Root $rootDacl
+            Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Root."
+        }
+        Initialize-BopSubfolder (Join-Path $Root 'auth') (Get-BopAuthDacl $BopLS -Admin $Admin) $Owner -Create
+        Initialize-BopSubfolder (Join-Path $Root 'tools\hf') (Get-BopTokenDacl $BopLS -Admin $Admin) $Owner
+        # Again, now that auth is in it: a folder with something in it cannot become a junction,
+        # and nobody but Administrators, SYSTEM and LocalService can change it from here on.
+        $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers $writers -Protected)
+        if ($p.Count -gt 0 -or -not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
+            Write-BopLine "Blue Onyx Prism setup stopped: $Root changed while setup prepared it: it $(($p + 'does not have the permissions setup gave it') -join '; it '). Delete it in an elevated PowerShell (Remove-Item -LiteralPath '$Root' -Recurse -Force) and run setup again."
+            return 1
+        }
+        $how = if ($made) { 'made' } else { 'kept' }
+        Write-BopLine "Blue Onyx Prism data folder: $Root $how; owner, permissions, auth and tools\hf checked."
+        return 0
+    } catch {
+        Write-BopLine "Blue Onyx Prism setup stopped: checking the data folder $Root failed: $(Get-BopOneLine $_.Exception.Message)"
+        return 1
+    }
+}
+
+# MSI, uninstall with REMOVEDATA=1 (deferred, as SYSTEM): delete the data folder, but only one
+# that passes the rule; any other is left where it is, with a line in the log (never a failure:
+# an uninstall does not stop over the data folder). rd /s does not follow junctions or symbolic
+# links below it (it removes the link), and in an accepted folder no other account can swap a
+# folder for a link while it runs.
+function Invoke-BopMsiRemove {
+    param([string]$Root = '', [string[]]$Owners = @($BopBA, $BopSY), [string]$Admin = $BopBA)
+    try {
+        Assert-BopFullLanguage
+        if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
+        if ($null -eq (Get-BopAttributes $Root)) {
+            Write-BopLine "Blue Onyx Prism data folder: $Root does not exist; nothing to delete."
+            return 0
+        }
+        $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers @($Admin, $BopSY, $BopLS) -Protected)
+        if ($p.Count -gt 0) {
+            Write-BopLine "Blue Onyx Prism uninstall left $Root in place: it $($p -join '; it '). Delete it by hand if it is yours."
+            return 0
+        }
+        $cmd = Join-Path ([Environment]::GetFolderPath('System')) 'cmd.exe'
+        $proc = Start-Process -FilePath $cmd -ArgumentList "/d /c rd /s /q `"$Root`"" -NoNewWindow -Wait -PassThru
+        if ($null -ne (Get-BopAttributes $Root)) {
+            Write-BopLine "Blue Onyx Prism uninstall could not delete all of $Root (exit $($proc.ExitCode); a file in use?). Delete the rest by hand."
+        } else {
+            Write-BopLine "Blue Onyx Prism data folder: deleted $Root."
+        }
+        return 0
+    } catch {
+        Write-BopLine "Blue Onyx Prism uninstall left the data folder $Root in place: $(Get-BopOneLine $_.Exception.Message)"
+        return 0
+    }
+}
+
+if ($BopMode) {
+    $bopArgs = @{}
+    if ($BopRoot) { $bopArgs.Root = $BopRoot }
+    if ($BopOwners.Count -gt 0) { $bopArgs.Owners = $BopOwners }
+    if ($BopAdmin) { $bopArgs.Admin = $BopAdmin }
+    if ($BopMode -eq 'Remove') { exit (Invoke-BopMsiRemove @bopArgs) }
+    if ($BopProgramFolder) { $bopArgs.ProgramFolder = $BopProgramFolder }
+    if ($BopOwner) { $bopArgs.Owner = $BopOwner }
+    exit (Invoke-BopMsiInstall @bopArgs)
+}

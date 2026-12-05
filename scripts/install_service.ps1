@@ -1,30 +1,54 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Installs Blue Onyx Prism as a Windows service (BlueOnyxPrismService).
 .DESCRIPTION
+    First it checks, and changes nothing until every check passed (the rule of
+    scripts\data_folder.ps1, which the MSI uses too; a refusal names the folder and the reason):
+    - The install dir (the folder of blue-onyx-prism-service.exe) is a real folder (no junction or
+      link), owned by Administrators, SYSTEM, TrustedInstaller or an administrator's account, and
+      nobody else can write to it: the service runs the exe from there and loads the OpenVINO /
+      ONNX Runtime DLLs below it. C:\Program Files\BlueOnyxPrism, extracted as administrator,
+      passes, and so does a folder an earlier run of this script set up; a folder in a user
+      profile or a new one straight under C:\ (where every signed-in user may write) does not.
+    - No folder above it (or above the data root) lets anyone else rename or delete it, so
+      nobody can put another folder in its place.
+    - The data root (download_dir from the config when it names one, else the install dir) is on
+      a local NTFS or ReFS drive. A download_dir that exists must be a real folder owned by
+      Administrators, SYSTEM or an administrator, its DACL protected, and nobody but those and
+      the service account able to write to it; one that does not exist yet is made by this
+      script with that DACL (the folder above it must exist). Nothing is repaired or moved: a
+      folder that fails stays as it is and the script stops.
+    - The folders the service writes (models, cache, tools, openvino, onnxruntime, .downloads,
+      auth, tools\hf and the models_dir / cache_dir / save_image_path / log_path the config
+      names) are not junctions or links.
+    Then it changes, in this order. A failure from here on is not undone (the old service may
+    already be deleted): fix its cause and run the script again, which starts over.
     - Creates the Application event log source "BlueOnyxPrism"
     - Raises ServicesPipeTimeout to 600000 ms so the service has time to compile models on first start
       (machine-wide; the previous value is recorded under HKLM:\SOFTWARE\BlueOnyxPrism and
       uninstall_service.ps1 restores it)
-    - Registers the service (auto start) pointing at blue-onyx-prism-service.exe, running as the
-      virtual account "NT SERVICE\BlueOnyxPrismService" by default (no password, no rights beyond
-      what this script grants)
-    - Resets the install dir ACL: Administrators and SYSTEM full control, Users read and execute.
-      The service account gets Modify only on its data: models, cache, tools, the runtime
+    - Stops and deletes an existing service of this name (and the pre-rename
+      BlueOnyxOpenVINOService), then registers the service (auto start) pointing at
+      blue-onyx-prism-service.exe, running as the virtual account "NT SERVICE\BlueOnyxPrismService"
+      by default (no password, no rights beyond what this script grants)
+    - Sets the install dir's own DACL: Administrators and SYSTEM full control, Users read and
+      execute. The service account gets Modify only on its data: models, cache, tools, the runtime
       download dirs (openvino, onnxruntime, .downloads), the service config file and the files it
       keeps next to it, plus any download_dir / models_dir / cache_dir / save_image_path /
       log_path the config names. It can create new files in the install dir (staging dirs, the
-      config's temp file) but cannot change the exe or the files shipped with it.
+      config's temp file) but cannot change the exe or the files shipped with it. Nothing below
+      is reset: auth and tools\hf keep their own DACLs.
     - Restricts the service token: service SID type "unrestricted" (the NT SERVICE\BlueOnyxPrismService
       SID is in the token, so the ACL grants above apply under any account) and required
       privileges SeChangeNotifyPrivilege only (every other privilege is removed from the process)
-    - Creates <data root>\auth (the HTTPS certificate's key) with a protected DACL of its own:
-      Administrators and SYSTEM full control, the service account Modify, no Users
+    - Gives <data root>\auth (the HTTPS certificate's key, the accounts; made when missing) and
+      <data root>\tools\hf (a Hugging Face token) protected DACLs of their own: Administrators and
+      SYSTEM full control, the service account Modify (tools\hf: read), no Users
     - Configures automatic restart on failure and firewall rules for the HTTP and HTTPS ports,
       both limited to the local subnet and the Domain and Private network profiles
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout),
       so an OS restart gives the service time for its bounded stop
+    Needs Windows PowerShell 5.1, or PowerShell 7.2 or later, in Full Language mode.
 .PARAMETER InstallDir
     Directory containing blue-onyx-prism-service.exe (default: the parent of this script's folder).
 .PARAMETER Port
@@ -39,13 +63,17 @@
     account needs the "Log on as a service" right.
 .PARAMETER NoStart
     Do not start the service after installing.
+.PARAMETER CheckOnly
+    Run the checks only and change nothing (needs no administrator rights): says whether this
+    install dir and data root would be accepted.
 #>
 param(
     [string]$InstallDir = (Split-Path -Parent $PSScriptRoot),
     [int]$Port = 32168,
     [int]$HttpsPort = 32169,
     [string]$Account = "",
-    [switch]$NoStart
+    [switch]$NoStart,
+    [switch]$CheckOnly
 )
 
 Set-StrictMode -Version Latest
@@ -55,8 +83,17 @@ $DisplayName = "Blue Onyx Prism"
 $EventSource = "BlueOnyxPrism"
 $VirtualAccount = "NT SERVICE\$ServiceName"
 $ConfigName = "blue_onyx_prism_config_service.json"
-if ($HttpsPort -eq $Port) {
-    throw "-Port and -HttpsPort are both $Port; the service needs two ports (plain HTTP for Blue Iris, HTTPS for the web UI). Pass two different values."
+
+# The data-folder rule (the Bop* functions and SIDs), shared with the MSI.
+$ruleScript = Join-Path $PSScriptRoot "data_folder.ps1"
+if (-not (Test-Path -LiteralPath $ruleScript)) {
+    throw "$ruleScript is missing; extract the whole release archive and run this script from its scripts folder."
+}
+. $ruleScript
+
+# A refusal: nothing has been changed yet.
+function Stop-Install([string]$Why) {
+    throw "Blue Onyx Prism install stopped before changing anything: $Why"
 }
 
 # Run sc.exe and fail on a non-zero exit code (sc.exe never throws on its own; it reports
@@ -93,20 +130,140 @@ function Remove-ServiceIfPresent([string]$Name) {
     }
 }
 
-$InstallDir = (Resolve-Path $InstallDir).Path.TrimEnd('\')
-$exe = Join-Path $InstallDir "blue-onyx-prism-service.exe"
-if (-not (Test-Path $exe)) {
-    throw "blue-onyx-prism-service.exe not found in '$InstallDir'. Pass -InstallDir."
+# ---- Checks: nothing up to "Changes" alters the machine ----------------------------------------
+
+$elevated = (New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $elevated -and -not $CheckOnly) {
+    throw "Run this script in an elevated PowerShell (right-click PowerShell, Run as administrator), or pass -CheckOnly to only check."
 }
-if (-not (Test-Path (Join-Path $InstallDir "openvino"))) {
-    Write-Warning "No 'openvino' folder next to the service exe. Run 'blue-onyx-prism setup-openvino' first."
+try {
+    Assert-BopFullLanguage
+} catch {
+    Stop-Install $_.Exception.Message
 }
-if ($InstallDir -like "$env:SystemDrive\Users\*") {
-    Write-Warning "The install dir is under a user profile; its ACL is reset to Administrators/SYSTEM full and Users read-only. Prefer e.g. C:\Program Files\BlueOnyxPrism."
+if ($HttpsPort -eq $Port) {
+    Stop-Install "-Port and -HttpsPort are both $Port; the service needs two ports (plain HTTP for Blue Iris, HTTPS for the web UI). Pass two different values."
 }
 
+$InstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+$exe = Join-Path $InstallDir "blue-onyx-prism-service.exe"
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Stop-Install "blue-onyx-prism-service.exe not found in '$InstallDir'. Pass -InstallDir."
+}
+if (-not (Test-Path -LiteralPath (Join-Path $InstallDir "openvino"))) {
+    Write-Warning "No 'openvino' folder next to the service exe. Run 'blue-onyx-prism setup-openvino' first."
+}
+
+# The service's account as a SID: the virtual account's is known before the service exists.
 $useSystem = $Account -ieq "LocalSystem" -or $Account -ieq "NT AUTHORITY\SYSTEM"
 $runAs = if ($Account -and -not $useSystem) { $Account } elseif ($useSystem) { "LocalSystem" } else { $VirtualAccount }
+if ($useSystem) {
+    $svcSid = $BopSY
+} elseif ($Account) {
+    try {
+        $svcSid = (New-Object System.Security.Principal.NTAccount($Account)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        Stop-Install "the account '$Account' was not found ($($_.Exception.Message))."
+    }
+} else {
+    $svcSid = Get-BopServiceSid $ServiceName
+}
+
+# Who may own and change what the service runs and loads: Administrators, SYSTEM,
+# TrustedInstaller (Program Files) and the administrators' own accounts.
+$admins = @(Get-BopAdminAccounts)
+$trusted = @($BopBA, $BopSY, $BopTI) + $admins
+
+$p = @(Get-BopFolderProblems -Path $InstallDir -Owners $trusted -Writers ($trusted + $BopCO + $svcSid))
+if ($p.Count -gt 0) {
+    Stop-Install "the install dir $InstallDir cannot be used safely: it $($p -join '; it '). Other accounts could have put DLLs in it that the service would load. Extract the release archive again, as administrator, into a folder only administrators can change, such as C:\Program Files\BlueOnyxPrism, and run this script from there."
+}
+$p = @(Get-BopAncestorProblems -Path $InstallDir -Trusted $trusted)
+if ($p.Count -gt 0) {
+    Stop-Install "the install dir $InstallDir could be replaced by another account: $($p -join '; '). Move it into a folder only administrators can change, such as C:\Program Files\BlueOnyxPrism."
+}
+
+# The config next to the exe names the data root and the folders the service writes. One that
+# cannot be read is a refusal: this script would not know which folders to check.
+$cfgFile = Join-Path $InstallDir $ConfigName
+$cfg = $null
+if (Test-Path -LiteralPath $cfgFile) {
+    try {
+        $cfg = Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json
+    } catch {
+        Stop-Install "$cfgFile cannot be read as JSON ($($_.Exception.Message)). Fix it (or move it away to start from defaults) and run this script again."
+    }
+}
+# A config path as a full path ($Base for a relative one), $null when the config omits it.
+function Get-ConfigPath([string]$Name, [string]$Base) {
+    if ($null -eq $cfg) { return $null }
+    $m = $cfg.PSObject.Properties[$Name]
+    if (-not $m -or -not $m.Value) { return $null }
+    $v = [string]$m.Value
+    if (-not [System.IO.Path]::IsPathRooted($v)) { $v = Join-Path $Base $v }
+    return [System.IO.Path]::GetFullPath($v).TrimEnd('\')
+}
+$dataRoot = Get-ConfigPath "download_dir" $InstallDir
+if (-not $dataRoot) { $dataRoot = $InstallDir }
+$separateRoot = $dataRoot -ine $InstallDir
+
+foreach ($dir in @($InstallDir, $dataRoot) | Select-Object -Unique) {
+    $v = Get-BopVolumeProblem $dir
+    if ($v) { Stop-Install "$v (without permissions every account could change what the service loads)." }
+}
+
+$makeRoot = $false
+if ($separateRoot) {
+    $p = @(Get-BopAncestorProblems -Path $dataRoot -Trusted $trusted)
+    if ($p.Count -gt 0) {
+        Stop-Install "download_dir $dataRoot could be replaced by another account: $($p -join '; '). Choose a download_dir in a folder only administrators can change."
+    }
+    if ($null -eq (Get-BopAttributes $dataRoot)) {
+        $parent = [System.IO.Path]::GetDirectoryName($dataRoot)
+        if ($null -eq (Get-BopAttributes $parent)) {
+            Stop-Install "the folder above download_dir $dataRoot ($parent) does not exist. Create it, as administrator, somewhere only administrators can change, and run this script again (it makes $dataRoot itself)."
+        }
+        $makeRoot = $true
+    } else {
+        $p = @(Get-BopFolderProblems -Path $dataRoot -Owners $trusted -Writers (@($BopBA, $BopSY, $svcSid) + $admins) -Protected)
+        if ($p.Count -gt 0) {
+            Stop-Install "download_dir $dataRoot cannot be used safely: it $($p -join '; it '). Other accounts may have put files in it that the service would load. Rename it (for example to $(Split-Path -Leaf $dataRoot).old), run this script again (it then makes a new $dataRoot), and copy back what you trust."
+        }
+    }
+}
+
+# Folders the service writes, which this script grants it Modify on. A link there would send the
+# grant, and the service's writes, somewhere else.
+$dataDirs = [System.Collections.Generic.List[string]]::new()
+foreach ($d in @("models", "cache", "tools", "openvino", "onnxruntime", ".downloads")) {
+    $dataDirs.Add((Join-Path $InstallDir $d))
+}
+# Paths the service config names (relative ones resolve against the install dir; models_dir
+# against download_dir).
+foreach ($d in @(
+        (Get-ConfigPath "models_dir" $dataRoot),
+        (Get-ConfigPath "cache_dir" $InstallDir),
+        (Get-ConfigPath "save_image_path" $InstallDir),
+        (Get-ConfigPath "log_path" $InstallDir))) {
+    if ($d) { $dataDirs.Add($d) }
+}
+$dataDirs = @($dataDirs | Where-Object { $_ -ine $dataRoot } | Select-Object -Unique)
+$authDir = Join-Path $dataRoot "auth"
+$tokenDir = Join-Path $dataRoot "tools\hf"
+foreach ($d in @($dataDirs) + @($authDir, $tokenDir)) {
+    $a = Get-BopAttributes $d
+    if ($null -eq $a) { continue }
+    if (Test-BopLink $a) { Stop-Install "$d is a junction or symbolic link. Remove the link (rmdir removes a link and leaves its target alone) and run this script again." }
+    if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { Stop-Install "$d is a file, not a folder. Move it away and run this script again." }
+}
+$made = if ($makeRoot) { " (to be made)" } else { "" }
+Write-Host "Checks passed: install dir $InstallDir, data root $dataRoot$made, service account $runAs ($svcSid)."
+if ($CheckOnly) {
+    Write-Host "-CheckOnly: nothing was changed."
+    return
+}
+
+# ---- Changes -----------------------------------------------------------------------------------
 
 Write-Host "Creating event log source $EventSource ..."
 try {
@@ -187,85 +344,51 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # --- Permissions --------------------------------------------------------------------------------
-# Well-known SIDs, so the script works on non-English Windows.
-$Admins = "*S-1-5-32-544"; $System = "*S-1-5-18"; $Users = "*S-1-5-32-545"; $CreatorOwner = "*S-1-3-0"
+# SIDs, so the script works on non-English Windows (and before the virtual account resolves).
+$Admins = "*$BopBA"; $System = "*$BopSY"; $Users = "*S-1-5-32-545"; $CreatorOwner = "*$BopCO"; $Svc = "*$svcSid"
 
-Write-Host "Resetting the ACL of $InstallDir (Administrators/SYSTEM full, Users read+execute) ..."
+Write-Host "Setting the ACL of $InstallDir (Administrators/SYSTEM full, Users read+execute) ..."
+# The folder itself; what is below inherits it, except folders with a protected DACL of their own
+# (auth, tools\hf), which keep it. Never `icacls <dir>\* /reset /T`: that resets those too.
 Invoke-Icacls $InstallDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" /Q
-# Everything below inherits that ACL again (explicit grants from earlier installs are dropped).
-Invoke-Icacls "$InstallDir\*" /reset /T /C /Q
+
+if ($makeRoot) {
+    New-BopProtectedFolder $dataRoot ("O:$BopBA" + (Get-BopRootDacl $svcSid))
+    $p = @(Get-BopFolderProblems -Path $dataRoot -Owners @($BopBA) -Writers @($BopBA, $BopSY, $svcSid) -Protected)
+    if ($p.Count -gt 0) {
+        throw "download_dir $dataRoot was made by another account at the moment this script made it: it $($p -join '; it '). Delete it and run this script again."
+    }
+    Write-Host "Made $dataRoot (Administrators, SYSTEM and the service account only)."
+} elseif ($separateRoot -and -not $useSystem) {
+    Invoke-Icacls $dataRoot /grant "${Svc}:(OI)(CI)M" /Q
+}
 
 if (-not $useSystem) {
-    $svcAcct = $runAs
     # The install dir itself: read, plus create files (WD) and folders (AD), this folder only. With
     # CREATOR OWNER Modify (inherit only), what the service creates (staging dirs, the config's
     # temp file, .installed.json, .downloads.lock, benchmark.json) stays writable for it, while the
     # exe and the shipped files remain read-only.
-    Invoke-Icacls $InstallDir /grant "${svcAcct}:(OI)(CI)RX" "${svcAcct}:(WD,AD)" "${CreatorOwner}:(OI)(CI)(IO)M" /Q
+    Invoke-Icacls $InstallDir /grant "${Svc}:(OI)(CI)RX" "${Svc}:(WD,AD)" "${CreatorOwner}:(OI)(CI)(IO)M" /Q
 
-    # Data dirs (created when missing) and files: Modify, inherited by everything inside.
-    $dataDirs = [System.Collections.Generic.List[string]]::new()
-    foreach ($d in @("models", "cache", "tools", "openvino", "onnxruntime", ".downloads")) {
-        $dataDirs.Add((Join-Path $InstallDir $d))
-    }
-    # Paths the service config names (relative ones resolve against the install dir; models_dir
-    # against download_dir).
-    $configPath = Join-Path $InstallDir $ConfigName
-    if (Test-Path $configPath) {
-        try {
-            $cfg = Get-Content -Raw $configPath | ConvertFrom-Json
-            # A key the config omits reads as $null (strict mode would otherwise throw on it).
-            $key = { param($n) $m = $cfg.PSObject.Properties[$n]; if ($m) { $m.Value } else { $null } }
-            $resolve = {
-                param($p, $base)
-                if (-not $p) { return $null }
-                if ([System.IO.Path]::IsPathRooted($p)) { return $p }
-                return (Join-Path $base $p)
-            }
-            $root = & $resolve (& $key "download_dir") $InstallDir
-            if (-not $root) { $root = $InstallDir }
-            foreach ($p in @(
-                    (& $resolve (& $key "download_dir") $InstallDir),
-                    (& $resolve (& $key "models_dir") $root),
-                    (& $resolve (& $key "cache_dir") $InstallDir),
-                    (& $resolve (& $key "save_image_path") $InstallDir),
-                    (& $resolve (& $key "log_path") $InstallDir))) {
-                if ($p) { $dataDirs.Add($p) }
-            }
-        } catch { Write-Warning "Could not read $configPath ($_); grant Modify on its data paths by hand." }
-    }
-    foreach ($d in ($dataDirs | Select-Object -Unique)) {
-        if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
-        Invoke-Icacls $d /grant "${svcAcct}:(OI)(CI)M" /C /Q
+    # Data dirs (made when missing) and files: Modify, inherited by everything inside.
+    foreach ($d in $dataDirs) {
+        if ($null -eq (Get-BopAttributes $d)) { [void][System.IO.Directory]::CreateDirectory($d) }
+        Invoke-Icacls $d /grant "${Svc}:(OI)(CI)M" /C /Q
     }
     foreach ($f in @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")) {
         $p = Join-Path $InstallDir $f
-        if (Test-Path $p) { Invoke-Icacls $p /grant "${svcAcct}:M" /Q }
+        if (Test-Path -LiteralPath $p) { Invoke-Icacls $p /grant "${Svc}:M" /Q }
     }
-    Write-Host "Granted $svcAcct Modify on: $(($dataDirs | Select-Object -Unique) -join ', ') and the config file."
-    Write-Host "A save_image_path or log_path added later needs: icacls <dir> /grant `"${svcAcct}:(OI)(CI)M`""
+    Write-Host "Granted $runAs Modify on: $((@($dataDirs) + $(if ($separateRoot) { @($dataRoot) } else { @() })) -join ', ') and the config file."
+    Write-Host "A save_image_path or log_path added later needs: icacls <dir> /grant `"${runAs}:(OI)(CI)M`""
 }
 
-# <data root>\auth (src/private_dir.rs): the HTTPS certificate's private key, later the accounts.
-# The install dir lets Users read, so this folder gets a protected DACL of its own (after the
-# reset above, which would otherwise undo it): Administrators and SYSTEM full control, the service
-# account Modify (it writes its certificate there), no Users.
-$dataRoot = $InstallDir
-$cfgFile = Join-Path $InstallDir $ConfigName
-if (Test-Path $cfgFile) {
-    try {
-        $cfgJson = Get-Content -Raw $cfgFile | ConvertFrom-Json
-        $dl = $cfgJson.PSObject.Properties["download_dir"]
-        if ($dl -and $dl.Value) {
-            $dataRoot = if ([System.IO.Path]::IsPathRooted($dl.Value)) { $dl.Value } else { Join-Path $InstallDir $dl.Value }
-        }
-    } catch { Write-Warning "Could not read $cfgFile ($_); protecting $InstallDir\auth." }
-}
-$authDir = Join-Path $dataRoot "auth"
-if (-not (Test-Path $authDir)) { New-Item -ItemType Directory -Force -Path $authDir | Out-Null }
-$authGrants = @("${Admins}:(OI)(CI)F", "${System}:(OI)(CI)F")
-if (-not $useSystem) { $authGrants += "${runAs}:(OI)(CI)M" }
-Invoke-Icacls $authDir /inheritance:r /grant:r @authGrants /Q
+# <data root>\auth (src/private_dir.rs): the HTTPS certificate's private key, the accounts. The
+# install dir lets Users read, so this folder has a protected DACL of its own: Administrators and
+# SYSTEM full control, the service account Modify (it writes its certificate there), no Users.
+# <data root>\tools\hf (hf-login's token): the same, the service account read only.
+Initialize-BopSubfolder $authDir (Get-BopAuthDacl $svcSid) $BopBA -Create
+Initialize-BopSubfolder $tokenDir (Get-BopTokenDacl $svcSid) $BopBA
 Write-Host "Protected $authDir (Administrators, SYSTEM and the service account only)."
 
 # Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
@@ -299,4 +422,4 @@ if (-not $NoStart) {
 
 Write-Host ""
 Write-Host "Manage with:  net start $ServiceName | net stop $ServiceName | .\scripts\uninstall_service.ps1"
-Write-Host "Config file:  $(Join-Path $InstallDir $ConfigName)"
+Write-Host "Config file:  $cfgFile"
