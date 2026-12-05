@@ -11,9 +11,10 @@
 //! sessions and devices `users.json` no longer allows (an account removed by the CLI while the
 //! service was stopped), and the first flush writes that.
 
-use super::devices::Devices;
+use super::devices::{DEVICE_FAILURE_BUDGET, Devices};
 use super::lockout::UnknownNames;
 use super::lockout::{self, Decision};
+use super::opaque::{self, Digest};
 use super::sessions::{FLUSH_EVERY_SECS, Sessions};
 use super::{Cached, Snapshot};
 use crate::sync::LockExt;
@@ -67,8 +68,8 @@ impl Auth {
         me
     }
 
-    /// Drop the sessions and devices the accounts no longer allow (gone, disabled, another
-    /// generation; a device whose account is gone or replaced), when the accounts read.
+    /// Drop the sessions and devices the accounts no longer allow (gone, another generation; a
+    /// device whose account is gone or replaced), when the accounts read.
     fn prune_users(&self, now: u64) {
         if let Snapshot::Users(users) = &*self.users.get() {
             self.sessions.prune_users(users, now);
@@ -116,72 +117,106 @@ impl Auth {
 }
 
 /// Sign-in attempts in flight per name (the account's normalized name, or the key of a name
-/// with no account): decided as allowed, being checked, and not yet recorded. The lockout decision
-/// counts them as failures already, so a burst of concurrent guesses (from many addresses) is
-/// judged as if they came one at a time: below [`lockout::DELAY_AFTER`] they may run side by side;
-/// from there on, while one is in flight, the next waits as if it had failed just now, so at most
-/// one guess runs per delay window; and the account can never pass [`lockout::DISABLE_AT`].
+/// with no account) and per trusted device (the SHA-256 of its cookie, never the cookie):
+/// decided as allowed, being checked, and not yet recorded. The lockout decision counts them as
+/// failures already, so a burst of concurrent guesses (from many addresses) is judged as if they
+/// came one at a time: below [`lockout::DELAY_AFTER`] they may run side by side; from there on,
+/// while one is in flight, the next waits as if it had failed just now, so at most one guess runs
+/// per delay window. A trusted device skips the account's wait only while its recorded failures
+/// plus its attempts in flight stay below [`DEVICE_FAILURE_BUDGET`]: one stolen device cookie
+/// buys at most that many guesses past the wait, however many are sent at once.
 #[derive(Debug, Clone, Default)]
 pub struct Attempts {
-    map: Arc<Mutex<HashMap<String, u32>>>,
+    map: Arc<Mutex<InFlight>>,
+}
+
+/// The counts of [`Attempts`]; an entry exists only while an attempt is in flight.
+#[derive(Debug, Default)]
+struct InFlight {
+    names: HashMap<String, u32>,
+    devices: HashMap<Digest, u32>,
+}
+
+/// One less in flight under `key` (the entry goes at 0).
+fn release<K: std::hash::Hash + Eq>(map: &mut HashMap<K, u32>, key: &K) {
+    if let Some(n) = map.get_mut(key) {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            map.remove(key);
+        }
+    }
 }
 
 /// One attempt's place in [`Attempts`]; dropping it (once the result is recorded) frees it.
 #[derive(Debug)]
 #[must_use]
 pub struct AttemptSlot {
-    map: Arc<Mutex<HashMap<String, u32>>>,
+    map: Arc<Mutex<InFlight>>,
     key: String,
+    device: Option<Digest>,
 }
 
 impl Drop for AttemptSlot {
     fn drop(&mut self) {
         let mut map = self.map.lock_recover();
-        if let Some(n) = map.get_mut(&self.key) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                map.remove(&self.key);
-            }
+        release(&mut map.names, &self.key);
+        if let Some(d) = &self.device {
+            release(&mut map.devices, d);
         }
     }
 }
 
 impl Attempts {
-    /// Decide an attempt on `key` at `now` and, when it may run, take its slot. `base` runs under
-    /// the same lock (so a result recorded meanwhile is either in what it reads or still counted
-    /// in flight) and returns the recorded state and whether the account's wait is skipped (a
-    /// trusted device; never a disabled account).
+    /// Decide an attempt on `key` at `now`, from the browser with the device cookie `device`
+    /// (its value as sent), and when it may run, take its slot; else the seconds it must wait.
+    /// `base` runs under the same lock (so a result recorded meanwhile is either in what it reads
+    /// or still counted in flight) and returns the recorded state and, when `device` is a trusted
+    /// device of the account, that device's recorded failures (see the type's docs for what they
+    /// allow).
     pub fn reserve(
         &self,
         key: &str,
+        device: Option<&[u8]>,
         now: u64,
-        base: impl FnOnce() -> (lockout::State, bool),
-    ) -> Result<AttemptSlot, Decision> {
+        base: impl FnOnce() -> (lockout::State, Option<u32>),
+    ) -> Result<AttemptSlot, u64> {
         let mut map = self.map.lock_recover();
-        let (state, skip_wait) = base();
-        let in_flight = map.get(key).copied().unwrap_or(0);
-        let decision = lockout::decide(&effective(&state, in_flight, now), now);
-        match decision {
+        let (state, trusted) = base();
+        let in_flight = map.names.get(key).copied().unwrap_or(0);
+        let device = trusted.and_then(|recorded| {
+            let digest = device.and_then(opaque::digest_of)?;
+            let pending = map.devices.get(&digest).copied().unwrap_or(0);
+            Some((
+                digest,
+                recorded.saturating_add(pending) < DEVICE_FAILURE_BUDGET,
+            ))
+        });
+        match lockout::decide(&effective(&state, in_flight, now), now) {
             Decision::Allow => {}
-            Decision::Wait(_) if skip_wait => {}
-            refused => return Err(refused),
+            Decision::Wait(_) if device.is_some_and(|(_, skips)| skips) => {}
+            Decision::Wait(secs) => return Err(secs),
         }
-        *map.entry(key.to_string()).or_insert(0) += 1;
+        *map.names.entry(key.to_string()).or_insert(0) += 1;
+        let device = device.map(|(digest, _)| digest);
+        if let Some(d) = device {
+            *map.devices.entry(d).or_insert(0) += 1;
+        }
         Ok(AttemptSlot {
             map: Arc::clone(&self.map),
             key: key.to_string(),
+            device,
         })
     }
 
     /// Attempts in flight on `key` (tests; the decision counts them in [`Self::reserve`]).
     #[cfg(test)]
     pub fn in_flight(&self, key: &str) -> u32 {
-        self.map.lock_recover().get(key).copied().unwrap_or(0)
+        self.map.lock_recover().names.get(key).copied().unwrap_or(0)
     }
 
     /// Attempts in flight on every name.
     pub fn total(&self) -> u32 {
-        self.map.lock_recover().values().sum()
+        self.map.lock_recover().names.values().sum()
     }
 }
 
@@ -193,7 +228,6 @@ fn effective(state: &lockout::State, in_flight: u32, now: u64) -> lockout::State
     lockout::State {
         failures: state.failures.saturating_add(in_flight),
         last_failure: Some(now),
-        disabled: state.disabled,
     }
 }
 
@@ -215,54 +249,111 @@ mod tests {
         lockout::State {
             failures,
             last_failure,
-            disabled: false,
         }
     }
 
     /// In-flight attempts count as failures made now: side by side below the delay, one at a
-    /// time from there, never past the disabling count, and a trusted device skips only the wait.
+    /// time from there, and a trusted device skips only the wait.
     #[test]
     fn attempts_in_flight_count_as_failures() {
         let a = Attempts::default();
         let now = 1_000_000;
+        let cookie = crate::secret::random_hex(32);
+        let dev_cookie = Some(cookie.as_bytes());
         // Nine recorded: one more may run, then the tenth in flight makes the next wait.
         let first = a
-            .reserve("alice", now, || (state(9, Some(now - 5000)), false))
+            .reserve("alice", None, now, || (state(9, Some(now - 5000)), None))
             .unwrap();
         assert_eq!(a.in_flight("alice"), 1);
         assert_eq!(
-            a.reserve("alice", now, || (state(9, Some(now - 5000)), false))
+            a.reserve("alice", None, now, || (state(9, Some(now - 5000)), None))
                 .unwrap_err(),
-            Decision::Wait(lockout::delay(10))
+            lockout::delay(10)
+        );
+        // A cookie that is no trusted device of the account skips nothing.
+        assert!(
+            a.reserve("alice", dev_cookie, now, || (
+                state(9, Some(now - 5000)),
+                None
+            ))
+            .is_err()
         );
         // Below the delay several run at once.
         let few: Vec<_> = (0..5)
-            .map(|_| a.reserve("bob", now, || (state(0, None), false)).unwrap())
+            .map(|_| {
+                a.reserve("bob", None, now, || (state(0, None), None))
+                    .unwrap()
+            })
             .collect();
         assert_eq!(a.in_flight("bob"), 5);
         drop(few);
         assert_eq!(a.in_flight("bob"), 0);
         // A trusted device skips the wait, and still takes a slot.
         let dev = a
-            .reserve("alice", now, || (state(9, Some(now - 5000)), true))
+            .reserve("alice", dev_cookie, now, || {
+                (state(9, Some(now - 5000)), Some(0))
+            })
             .unwrap();
         assert_eq!(a.in_flight("alice"), 2);
         drop((first, dev));
         // Freed and recorded: the normal rule decides again.
         assert!(
-            a.reserve("alice", now, || (state(10, Some(now - 5000)), false))
+            a.reserve("alice", None, now, || (state(10, Some(now - 5000)), None))
                 .is_ok()
         );
-        // 99 recorded and one in flight: the next is refused as disabled, even trusted.
-        let last = a.reserve("carol", now, || (state(99, Some(now - 10_000)), false));
+        // Waits only: 99 recorded and one in flight, the next waits the longest delay, never
+        // more; a trusted device with budget left still skips it.
+        let last = a.reserve("carol", None, now, || (state(99, Some(now - 10_000)), None));
         let last = last.unwrap_or_else(|d| panic!("{d:?}"));
         assert_eq!(
-            a.reserve("carol", now, || (state(99, Some(now - 10_000)), true))
+            a.reserve("carol", None, now, || (state(99, Some(now - 10_000)), None))
                 .unwrap_err(),
-            Decision::Disabled
+            lockout::MAX_DELAY_SECS
         );
-        drop(last);
+        let trusted = a
+            .reserve("carol", dev_cookie, now, || {
+                (state(99, Some(now - 10_000)), Some(0))
+            })
+            .unwrap();
+        drop((last, trusted));
         assert_eq!(a.total(), 0, "every slot was given back");
+        assert!(a.map.lock_recover().devices.is_empty());
+    }
+
+    /// A stolen device cookie sent many times at once: its recorded failures plus its attempts
+    /// in flight reach [`DEVICE_FAILURE_BUDGET`], and from there it waits like every browser,
+    /// so at most that many guesses ever skip the account's wait. Another trusted device keeps
+    /// its own budget.
+    #[test]
+    fn a_trusted_device_skips_the_wait_only_within_its_own_budget_in_flight_included() {
+        let a = Attempts::default();
+        let now = 1_000_000;
+        let waiting = state(40, Some(now - 1));
+        let stolen = crate::secret::random_hex(32);
+        for recorded in [0, 3, DEVICE_FAILURE_BUDGET - 1] {
+            let mut held = Vec::new();
+            for _ in 0..50 {
+                match a.reserve("dave", Some(stolen.as_bytes()), now, || {
+                    (waiting, Some(recorded))
+                }) {
+                    Ok(slot) => held.push(slot),
+                    Err(wait) => assert!(wait > 0),
+                }
+            }
+            assert_eq!(
+                held.len() as u32,
+                DEVICE_FAILURE_BUDGET - recorded,
+                "{recorded} recorded"
+            );
+            // The owner's own device is another budget.
+            let own = crate::secret::random_hex(32);
+            let mine = a
+                .reserve("dave", Some(own.as_bytes()), now, || (waiting, Some(0)))
+                .unwrap();
+            drop((held, mine));
+        }
+        assert_eq!(a.total(), 0);
+        assert!(a.map.lock_recover().devices.is_empty());
     }
 
     #[test]

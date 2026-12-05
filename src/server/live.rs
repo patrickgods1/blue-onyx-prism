@@ -816,7 +816,7 @@ pub(super) async fn config_json(
     let admin = tls
         && foreign.is_none()
         && matches!(
-            super::auth::authenticate(&state, peer, &headers).await,
+            super::auth::authenticate(&state, peer, &headers, super::auth::Scope::Admin).await,
             super::auth::Outcome::SignedIn(_)
         );
     let answer = if admin {

@@ -1,15 +1,37 @@
 //! Per-account lockout (pure; the caller passes `now` in unix seconds).
 //!
-//! NIST SP 800-63B-4 3.2.2 asks for at most 100 consecutive failures per account. Here:
+//! Waits only, never disabling: an account is never shut by failures, so a guesser on the
+//! network cannot lock its owner out (an owner's own browser also skips the wait with its device
+//! cookie, `accounts::devices`). Here:
 //! - fewer than [`DELAY_AFTER`] (10) failures in a row: every attempt is allowed;
 //! - from 10 on: an attempt is refused without hashing until `last_failure + delay`, the delay
 //!   1 s at 10 failures and doubling with each further one, capped at [`MAX_DELAY_SECS`]
-//!   (15 min; reached at 20 failures); a `last_failure` more than the delay ahead of `now` (stamped
-//!   while the clock ran ahead) is not waited for, so a corrected clock never refuses an account
-//!   until the wall clock catches up;
-//! - at [`DISABLE_AT`] (100) in a row the account is disabled until `user unlock` or
-//!   `user reset-password` (which clear it), whatever the time;
-//! - a success resets the count.
+//!   (15 min, reached at 20 failures in a row: 1, 2, 4, ... 512 s, then 900 s). While the count
+//!   stays at 20 or more an account takes at most one guess per 15 minutes, 96 a day, however
+//!   many addresses send them (in-flight attempts count as failures,
+//!   `accounts::process::Attempts`). The owner's successful sign-in resets the count, which
+//!   gives a guesser about 20 quicker guesses again (10 free, then the doubling waits), so the
+//!   bound in practice is 96 a day plus about 20 per success of the owner; against passwords of
+//!   15 or more characters checked against a blocklist (`accounts::password`) that is no way in.
+//!
+//!   This departs from NIST SP 800-63B-4 on purpose: it says a verifier SHALL limit consecutive
+//!   failed attempts to no more than 100 by disabling the authenticator, and treats waits as an
+//!   additional technique. Disabling lets anyone who can reach the sign-in page lock the owner
+//!   out (until `user unlock` on the server), and the service answers only the local network,
+//!   with long, blocklist-checked passwords: there a guesser's 96 a day cannot find a password,
+//!   while a lockout they could cause at will is a real outage. So the count never disables,
+//!   it only waits;
+//! - a `last_failure` more than the delay ahead of `now` (stamped while the clock ran ahead) is
+//!   not waited for, so a corrected clock never refuses an account until the wall clock catches
+//!   up;
+//! - a success resets the count; so do `user unlock` and `user reset-password`.
+//!
+//! Earlier versions disabled an account at 100 failures in a row (`"disabled": true` in
+//! `users.json`). That key is no longer read or written: such an account waits like any other
+//! with its count (at most [`MAX_DELAY_SECS`] after its last failure), and the next write of the
+//! file drops the key. The count stops at [`MAX_STORED_FAILURES`] (99; the file is written with
+//! at most that too), so going back to an earlier version never finds an account disabled by
+//! this one (the delay is the same from 20 on).
 //!
 //! [`UnknownNames`] applies the same rules, in memory, to names that have no account, so the
 //! answers (and their delays) never tell which names exist. It holds at most
@@ -19,12 +41,13 @@ use std::collections::HashMap;
 
 /// Failures in a row after which attempts wait.
 pub const DELAY_AFTER: u32 = 10;
-/// Failures in a row at which the account is disabled.
-pub const DISABLE_AT: u32 = 100;
 /// The delay at [`DELAY_AFTER`] failures.
 pub const FIRST_DELAY_SECS: u64 = 1;
 /// The longest delay.
 pub const MAX_DELAY_SECS: u64 = 15 * 60;
+/// The highest count kept and written: one below the 100 at which earlier versions disable an
+/// account (see the module docs).
+pub const MAX_STORED_FAILURES: u32 = 99;
 /// Names [`UnknownNames`] remembers at most.
 pub const UNKNOWN_NAMES_CAP: usize = 1024;
 
@@ -35,8 +58,6 @@ pub struct State {
     pub failures: u32,
     /// When the last one happened (unix seconds).
     pub last_failure: Option<u64>,
-    /// Disabled (stays until unlocked).
-    pub disabled: bool,
 }
 
 /// What to do with an attempt.
@@ -46,8 +67,6 @@ pub enum Decision {
     Allow,
     /// Refuse without checking; this many seconds are left (at least 1).
     Wait(u64),
-    /// Refuse without checking: the account is disabled.
-    Disabled,
 }
 
 /// The delay after `failures` consecutive failures (0 below [`DELAY_AFTER`]).
@@ -64,9 +83,6 @@ pub fn delay(failures: u32) -> u64 {
 
 /// The decision for an attempt at `now` on an account in `state`.
 pub fn decide(state: &State, now: u64) -> Decision {
-    if state.disabled || state.failures >= DISABLE_AT {
-        return Decision::Disabled;
-    }
     let wait = delay(state.failures);
     if wait == 0 {
         return Decision::Allow;
@@ -91,11 +107,9 @@ pub fn decide(state: &State, now: u64) -> Decision {
 
 /// `state` after a failure at `now`.
 pub fn on_failure(state: &State, now: u64) -> State {
-    let failures = state.failures.saturating_add(1);
     State {
-        failures,
+        failures: state.failures.saturating_add(1).min(MAX_STORED_FAILURES),
         last_failure: Some(now),
-        disabled: state.disabled || failures >= DISABLE_AT,
     }
 }
 
@@ -173,6 +187,23 @@ impl UnknownNames {
 mod tests {
     use super::*;
 
+    /// Earlier versions disable an account at 100 failures in a row: the count stops at 99, so
+    /// going back to one never finds an account disabled by this one.
+    #[test]
+    fn the_count_stops_below_what_earlier_versions_disable_at() {
+        let s = State {
+            failures: 98,
+            last_failure: Some(5),
+        };
+        let s = on_failure(&s, 6);
+        assert_eq!(s.failures, MAX_STORED_FAILURES);
+        let s = on_failure(&s, 7);
+        assert_eq!(s.failures, MAX_STORED_FAILURES);
+        const { assert!(MAX_STORED_FAILURES < 100) };
+        assert_eq!(s.last_failure, Some(7), "still stamped");
+        assert_eq!(delay(s.failures), MAX_DELAY_SECS);
+    }
+
     fn after(n: u32, at: u64) -> State {
         (0..n).fold(State::default(), |s, _| on_failure(&s, at))
     }
@@ -198,6 +229,9 @@ mod tests {
         for (failures, want) in table {
             assert_eq!(delay(failures), want, "{failures}");
         }
+        // The cap lands at 20 in a row; while the count stays there, 96 guesses a day.
+        assert!(delay(19) < MAX_DELAY_SECS && delay(20) == MAX_DELAY_SECS);
+        assert_eq!(86_400 / MAX_DELAY_SECS, 96);
     }
 
     #[test]
@@ -237,11 +271,6 @@ mod tests {
         assert_eq!(decide(&near, now), Decision::Allow);
         let near = after(40, now + MAX_DELAY_SECS);
         assert_eq!(decide(&near, now), Decision::Wait(2 * MAX_DELAY_SECS));
-        // Disabled stays disabled whatever the stamp.
-        assert_eq!(
-            decide(&after(100, now + 365 * 86_400), now),
-            Decision::Disabled
-        );
     }
 
     // QA-232 (lockout half): the stamps a file can hold at the edges. No stamp (a hand-edited
@@ -253,7 +282,6 @@ mod tests {
         let unstamped = State {
             failures: 15,
             last_failure: None,
-            disabled: false,
         };
         assert_eq!(decide(&unstamped, now), Decision::Allow);
         assert_eq!(decide(&unstamped, 0), Decision::Wait(delay(15)));
@@ -270,23 +298,27 @@ mod tests {
         assert_eq!(decide(&after(15, now), now), Decision::Wait(delay(15)));
     }
 
+    /// No count disables: a hundred, a thousand or `u32::MAX` failures in a row wait at most
+    /// [`MAX_DELAY_SECS`] after the last one, then the next attempt is checked.
     #[test]
-    fn a_hundred_in_a_row_disable_until_unlocked() {
+    fn no_count_of_failures_disables_an_account() {
         let t = 5_000;
-        let s = after(99, t);
-        assert!(!s.disabled);
-        let s = on_failure(&s, t);
-        assert_eq!(s.failures, 100);
-        assert!(s.disabled);
-        assert_eq!(decide(&s, t + 10 * 365 * 86_400), Decision::Disabled);
-        // Disabled stays through more failures, and a success does not happen (no check runs).
-        assert!(on_failure(&s, t).disabled);
-        assert_eq!(on_success(&s), State::default());
-        let flagged = State {
-            disabled: true,
-            ..State::default()
+        // Counts past MAX_STORED_FAILURES only come from earlier versions' files.
+        for n in [99, 100, 101, 1_000, u32::MAX] {
+            let s = State {
+                failures: n,
+                last_failure: Some(t),
+            };
+            assert_eq!(decide(&s, t), Decision::Wait(MAX_DELAY_SECS), "{n}");
+            assert_eq!(decide(&s, t + MAX_DELAY_SECS), Decision::Allow, "{n}");
+            assert_eq!(decide(&s, t + 10 * 365 * 86_400), Decision::Allow, "{n}");
+        }
+        let most = State {
+            failures: u32::MAX,
+            last_failure: Some(t),
         };
-        assert_eq!(decide(&flagged, t), Decision::Disabled);
+        assert_eq!(on_failure(&most, t).failures, MAX_STORED_FAILURES);
+        assert_eq!(decide(&most, t + MAX_DELAY_SECS), Decision::Allow);
     }
 
     #[test]
@@ -313,7 +345,8 @@ mod tests {
         for _ in 0..88 {
             u.record_failure("ghost", t);
         }
-        assert_eq!(u.decide("ghost", t), Decision::Disabled);
+        assert_eq!(u.decide("ghost", t), Decision::Wait(MAX_DELAY_SECS));
+        assert_eq!(u.decide("ghost", t + MAX_DELAY_SECS), Decision::Allow);
         // Bounded: the name with the oldest failure goes first.
         for i in 0..UNKNOWN_NAMES_CAP + 50 {
             u.record_failure(&format!("n{i}"), t);

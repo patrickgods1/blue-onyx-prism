@@ -134,7 +134,7 @@ pub fn user(
             writeln!(
                 out,
                 "Set a new password for {}; its sessions end, and its failed attempts were \
-                 cleared (it is unlocked).",
+                 cleared (it waits no more).",
                 user.name
             )?;
         }
@@ -142,7 +142,8 @@ pub fn user(
             let user = store.unlock(name)?;
             writeln!(
                 out,
-                "Unlocked {}: its failed attempts were cleared; its sessions stay.",
+                "Unlocked {}: its failed attempts were cleared, so it waits no more; its sessions \
+                 stay.",
                 user.name
             )?;
         }
@@ -150,7 +151,7 @@ pub fn user(
     Ok(())
 }
 
-/// `user list`: names, dates, failures and the disabled flag; never hashes.
+/// `user list`: names, dates and failures in a row; never hashes.
 fn list(store: &Store, out: &mut dyn Write) -> Result<()> {
     let Some(users) = store.load()? else {
         writeln!(
@@ -171,19 +172,18 @@ fn list(store: &Store, out: &mut dyn Write) -> Result<()> {
     }
     writeln!(
         out,
-        "{:<32}  {:<22}  {:<22}  {:>8}  DISABLED",
+        "{:<32}  {:<22}  {:<22}  {:>8}",
         "NAME", "CREATED", "PASSWORD CHANGED", "FAILURES"
     )?;
     let zone = crate::clock::zone();
     for u in &users.users {
         writeln!(
             out,
-            "{:<32}  {:<22}  {:<22}  {:>8}  {}",
+            "{:<32}  {:<22}  {:<22}  {:>8}",
             u.name,
             zone.display_unix(u.created),
             zone.display_unix(u.password_changed),
             u.failures,
-            if u.disabled { "yes" } else { "no" }
         )?;
     }
     Ok(())

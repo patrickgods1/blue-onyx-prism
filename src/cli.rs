@@ -140,14 +140,19 @@ pub enum Command {
     HfLogin,
     /// Delete the token saved by `hf-login`. `HF_TOKEN` and the `hf` CLI's own login stay.
     HfLogout,
-    /// Print the API token scripts and Prometheus send as `Authorization: Bearer` to the HTTPS
-    /// port (made if there is none). Run it as the service's account, with the service's config.
+    /// Print the API token scripts send as `Authorization: Bearer` to the HTTPS port (made if
+    /// there is none), or with `--metrics` the metrics token, which opens `GET /prometheus` only
+    /// (for a Prometheus scraper). Run it as the service's account, with the service's config.
     /// Stdout holds the token and nothing else.
     AdminToken {
         /// Replace the token. A running service uses the new one at once (scripts need the new
         /// one; browsers signed in with an account are not affected).
         #[arg(long)]
         rotate: bool,
+        /// The metrics token instead of the API token: accepted on `/prometheus` only, and made
+        /// by the first `admin-token --metrics` (never at start).
+        #[arg(long)]
+        metrics: bool,
         /// The service's config file, which says where the token lives (default:
         /// <exe_dir>/blue_onyx_prism_config.json; `--config` before the subcommand works too).
         #[arg(long)]
@@ -226,12 +231,12 @@ pub enum UserCommand {
     },
     /// Remove an account; never the last one.
     Remove { name: String },
-    /// List the accounts: name, created, password changed, failed attempts, disabled.
+    /// List the accounts: name, created, password changed, failed attempts in a row.
     List,
-    /// Set a new password (asks for it); ends the account's sessions and unlocks it. The way
+    /// Set a new password (asks for it); ends the account's sessions and clears its wait. The way
     /// back in when a password is forgotten.
     ResetPassword { name: String },
-    /// Clear an account's failed attempts after it was delayed or disabled by wrong passwords.
+    /// Clear an account's failed attempts, so it no longer waits after wrong passwords.
     Unlock { name: String },
 }
 
@@ -630,8 +635,13 @@ impl Cli {
                 classes: abs(&classes),
             },
             Command::ListModels { dir } => Command::ListModels { dir: abs(&dir) },
-            Command::AdminToken { rotate, config } => Command::AdminToken {
+            Command::AdminToken {
                 rotate,
+                metrics,
+                config,
+            } => Command::AdminToken {
+                rotate,
+                metrics,
                 config: abs(&config),
             },
             Command::User { action, config } => Command::User {
@@ -1582,7 +1592,7 @@ mod tests {
             .absolutized(Path::new("/work"));
         assert!(matches!(
             cli.command,
-            Some(Command::AdminToken { rotate: true, config: Some(ref p) })
+            Some(Command::AdminToken { rotate: true, metrics: false, config: Some(ref p) })
                 if p.as_path() == Path::new("/work/c.json")
         ));
         let cli = Cli::try_parse_from(["x", "--config", "c.json", "admin-token"]).unwrap();
@@ -1591,9 +1601,41 @@ mod tests {
             cli.command,
             Some(Command::AdminToken {
                 rotate: false,
+                metrics: false,
                 config: None
             })
         ));
+        // `--metrics`, with or without `--rotate`, in any order; it takes no value.
+        for args in [
+            &["x", "admin-token", "--metrics"][..],
+            &[
+                "x",
+                "admin-token",
+                "--rotate",
+                "--metrics",
+                "--config",
+                "c.json",
+            ],
+            &[
+                "x",
+                "admin-token",
+                "--metrics",
+                "--config",
+                "c.json",
+                "--rotate",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(
+                    cli.command,
+                    Some(Command::AdminToken { metrics: true, rotate, .. })
+                        if rotate == args.contains(&"--rotate")
+                ),
+                "{args:?}"
+            );
+        }
+        assert!(Cli::try_parse_from(["x", "admin-token", "--metrics=abc"]).is_err());
         assert_eq!(cli.config.as_deref(), Some(Path::new("c.json")));
         let cli = Cli::try_parse_from(["bop", "--config", "c.json", "hf-logout"]).unwrap();
         assert!(matches!(cli.command, Some(Command::HfLogout)));

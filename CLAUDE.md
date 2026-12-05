@@ -35,7 +35,7 @@ cargo run -- benchmark --list-datasets       # built-in image sets (assets/bench
 cargo run -- train refine [--dry-run] [--with-model <name>]   # every `train` subcommand: docs/TRAINING.md, "Command line"
 cargo run -- train autolabel --sam3 [--dry-run]   # --dry-run previews frames and a rough time, runs nothing
 cargo run -- train retry-export <run>        # a failed run's kept checkpoint: export, install, benchmark again
-cargo run -- admin-token [--rotate] [--config <file>]   # API token for scripts / Prometheus (stdout holds nothing else)
+cargo run -- admin-token [--rotate] [--metrics] [--config <file>]   # API token for scripts; --metrics: the /prometheus-only token (stdout holds nothing else)
 cargo run -- user add|remove|reset-password|unlock <name> | user list   # web UI accounts; passwords never in argv
 cargo run -- setup-code | tls-fingerprint | tls-regenerate   # first-account code; cert SHA-256 + URLs; new self-signed cert
 cargo run -- hf-login | hf-logout            # Hugging Face token for gated downloads (no echo or stdin, never argv)
@@ -175,7 +175,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `guard::referer_on_host`). Icons and the manifest stay open routes: browsers fetch them without cookies.
   - Everything else is HTTPS and signed in, every address alike (`admin_only` -> `auth::authenticate`): a
     `__Host-bop_session` cookie or `Authorization: Bearer <API token>` (`admin_token.rs`, read per check, own
-    `admin_failures` bucket). `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll that leaves the idle
+    per-address `admin_failures` bucket, no /64 tier); the metrics token (`auth/metrics-token`, `admin-token --metrics`)
+    passes only on exactly `GET|HEAD /prometheus` (`auth::Scope::Metrics`), elsewhere it is a wrong token. `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll that leaves the idle
     clock alone. `users.json` missing -> browsers 303 `/setup`; broken -> 503, never setup. Unauthenticated answers are
     `no-store`; HTML pages get the user name at `<!--bop:user-->` and the zone at `<html data-tz="<!--bop:tz-->">`
     (`auth::personalize`; the outermost `auth::fill_zone` fills the zone on pages without a session).
@@ -185,7 +186,13 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     only an extra condition, for `/v1/fs/pick` and token rotation.
   - `/login`, `/logout`, `/setup` (`login_routes`): per-address `FailureLimit::reserve` before hashing, lockout decided
     with in-flight attempts counted as failures (`accounts::process::Attempts`), a `Logins` permit, the result written
-    after the answer (`auth::record_later`), a new session id each time. The Config page's Accounts card
+    after the answer (`auth::record_later`), a new session id each time. The IPv6 /64 tier keeps `NET_RETAIN` (16) failures and refuses at
+    `NET_MAX_FAILURES` (10) from `NET_MIN_ADDRESSES` (4) addresses; fe80 is per address. Hashing: one address holds at
+    most all permits but one; an attempt over its share waits its turn within `hash_wait` (`Logins::acquire`). Lockout
+    only waits (doubling to 15 min from 20 in a row; never disabled, a deliberate departure from SP 800-63B-4; a legacy
+    `disabled` loads as a wait); the stored count stops at `lockout::MAX_STORED_FAILURES` (99) so earlier builds never
+    disable; a trusted device skips the wait until `DEVICE_FAILURE_BUDGET` (10) failures, in-flight included
+    (`Attempts`). The Config page's Accounts card
     (`server/accounts.rs`) re-checks the current password through the same path (`server::accounts::reauth`; wrong =
     403, never 401; the API token is refused).
   - Accounts (`src/accounts/`): `auth/users.json` fails closed (only a missing file is setup mode), Argon2id behind a

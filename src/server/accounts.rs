@@ -6,10 +6,10 @@
 //!   `.../unlock`, `.../password`, `.../sign-out-everywhere`.
 //! - **Your current password** confirms every one of them ([`reauth`]), checked by the same
 //!   machinery as `/login`: the per-address reservation before hashing, the account's attempt
-//!   slot and lockout (a device cookie of the account skips only its delay), a hashing permit,
-//!   one answer for a wrong password and a disabled account, and a failure counted against the
-//!   signed-in account. A wrong one answers **403**, never 401: a 401 sends the page to `/login`
-//!   (`assets/live.js`), and the person is signed in. The API token has no password, so it
+//!   slot and lockout (a device cookie of the account skips only its wait, within the device's
+//!   own budget), a hashing permit, and a failure counted against the signed-in account. A wrong
+//!   one answers **403**, never 401: a 401 sends the page to `/login` (`assets/live.js`), and
+//!   the person is signed in. The API token has no password, so it
 //!   cannot use these routes at all (manage accounts with `blue-onyx-prism user ...` on the
 //!   server, or sign in).
 //! - **Answers:** browsers get the Config page again at the card (`#accounts`) with a notice or
@@ -22,15 +22,15 @@
 //!
 //! Every change is logged with who made it and from where; never a password, hash, session or
 //! device id. A refusal that costs no hashing (the API token, the address limit, the account's
-//! wait or disabled state, every hashing slot busy) logs at most one line a minute per kind
+//! wait, every hashing slot busy) logs at most one line a minute per kind
 //! ([`WARN_EVERY`], with the `dropped` count), as a sign-in's do: a client that keeps posting
 //! could log thousands a second. A checked wrong password logs one line per attempt (hashing and
-//! the limits pace them), and says when the account now waits or is disabled. Everything is
+//! the limits pace them), and says when the account now waits. Everything is
 //! written to the data root the process started with ([`crate::accounts::Auth::data_root`]).
 
 use super::auth::{self, SignedIn, Via};
 use super::{AppState, blocking, wants_html};
-use crate::accounts::lockout::{self, Decision};
+use crate::accounts::lockout;
 use crate::accounts::sessions::{ABSOLUTE_SECS, SessionId};
 use crate::accounts::{self, Refused, Snapshot, Store, cookies, password};
 use crate::logthrottle::Throttle;
@@ -53,12 +53,10 @@ static TOKEN_WARNS: Throttle = Throttle::new(WARN_EVERY);
 static ADDRESS_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// "current password not checked: the account waits after failures in a row".
 static WAIT_WARNS: Throttle = Throttle::new(WARN_EVERY);
-/// "current password not checked: the account is disabled ...".
-static DISABLED_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// "current password not checked: every password-hashing slot stayed busy".
 static BUSY_WARNS: Throttle = Throttle::new(WARN_EVERY);
 
-/// What a wrong current password (or a disabled account) reads.
+/// What a wrong current password reads.
 const WRONG_CURRENT: &str = "Wrong password: type the password you sign in with as your current \
                              password. Nothing was changed.";
 /// What the API token reads on these routes.
@@ -76,9 +74,9 @@ pub(super) struct AccountRow {
     pub(super) name: String,
     pub(super) created: String,
     pub(super) password_changed: String,
-    /// "none", "3 in a row", "disabled after 100 in a row", ...
+    /// "none", "3 in a row", "12 in a row (each attempt waits)", ...
     pub(super) failures: String,
-    /// Whether `failures` is worth a colour (some failures, or disabled).
+    /// Whether `failures` is worth a colour (some failures).
     pub(super) warn: bool,
     /// The signed-in account.
     pub(super) you: bool,
@@ -104,13 +102,11 @@ fn when(secs: u64) -> String {
 
 /// The failures column of `u`.
 fn failures_text(u: &accounts::User) -> String {
-    if u.disabled {
+    if u.failures >= lockout::DELAY_AFTER {
         format!(
-            "disabled after {} in a row (unlock it below)",
-            u.failures.max(1)
+            "{} in a row (each attempt waits; unlock it below)",
+            u.failures
         )
-    } else if u.failures >= lockout::DELAY_AFTER {
-        format!("{} in a row (each attempt waits)", u.failures)
     } else if u.failures > 0 {
         format!("{} in a row", u.failures)
     } else {
@@ -132,7 +128,7 @@ impl AccountsPanel {
                         created: when(u.created),
                         password_changed: when(u.password_changed),
                         failures: failures_text(u),
-                        warn: u.disabled || u.failures > 0,
+                        warn: u.failures > 0,
                         you: false,
                     })
                     .collect();
@@ -171,15 +167,15 @@ impl AccountsPanel {
     /// Mark who is signed in (`signed`): their row says "you", the token gets no forms.
     pub(super) fn signed_in(&mut self, signed: Option<&SignedIn>) {
         let Some(s) = signed else { return };
-        match s.via {
-            Via::Token => self.token = true,
-            Via::Session => {
-                for r in &mut self.rows {
-                    r.you = r.name == s.user;
-                }
-                self.me = Some(s.user.clone());
-            }
+        if s.via != Via::Session {
+            // The API token (the metrics token never reaches an account page).
+            self.token = true;
+            return;
         }
+        for r in &mut self.rows {
+            r.you = r.name == s.user;
+        }
+        self.me = Some(s.user.clone());
     }
 }
 
@@ -220,7 +216,7 @@ impl Ctx {
             headers,
             html,
         };
-        if ctx.signed.via == Via::Token {
+        if ctx.signed.via != Via::Session {
             if let Some(dropped) = TOKEN_WARNS.allow_now() {
                 warn!(peer = %ctx.who(), dropped, "an account change with the API token was refused");
             }
@@ -381,7 +377,7 @@ impl Ctx {
 enum Denied {
     /// No current password typed: nothing was counted.
     Empty,
-    /// Wrong, or the account is disabled (the same answer; the log says which): counted.
+    /// Wrong: counted.
     Wrong,
     /// Too many attempts (the address's or the account's): wait this many seconds.
     Wait(u64),
@@ -427,26 +423,23 @@ async fn reauth<T: Send + 'static>(
     let now = accounts::now();
     let device = auth::cookie(&ctx.headers, cookies::DEVICE).map(<[u8]>::to_vec);
     let mut account: Option<accounts::User> = None;
-    let slot = state.auth.attempts.reserve(&me, now, || {
-        account = auth::account_now(state, Some(&me));
-        match &account {
-            Some(u) => auth::lockout_base(state, u, device.as_deref(), now),
-            None => (lockout::State::default(), false),
-        }
-    });
+    let slot = state
+        .auth
+        .attempts
+        .reserve(&me, device.as_deref(), now, || {
+            account = auth::account_now(state, Some(&me));
+            match &account {
+                Some(u) => auth::lockout_base(state, u, device.as_deref(), now),
+                None => (lockout::State::default(), None),
+            }
+        });
     let slot = match slot {
         Ok(slot) => slot,
-        Err(Decision::Wait(secs)) => {
+        Err(secs) => {
             if let Some(dropped) = WAIT_WARNS.allow_now() {
                 warn!(peer = %who, user = %me, wait = secs, dropped, "current password not checked: the account waits after failures in a row");
             }
             return Err(Denied::Wait(secs));
-        }
-        Err(_) => {
-            if let Some(dropped) = DISABLED_WARNS.allow_now() {
-                warn!(peer = %who, user = %me, dropped, "current password not checked: the account is disabled after too many wrong passwords; `blue-onyx-prism user unlock <name>` on the server enables it");
-            }
-            return Err(Denied::Wrong);
         }
     };
     let Some(user) = account else {
@@ -456,17 +449,19 @@ async fn reauth<T: Send + 'static>(
         return Err(Denied::Wrong);
     };
     let st = Arc::clone(state);
+    let peer = ctx.peer;
     blocking(move || {
-        let Some(permit) = st.login.hashing.acquire(st.login.hash_wait) else {
+        let Some(hashing) = st.login.acquire(peer) else {
             auth::refund(&st, reserved);
             drop(slot);
             if let Some(dropped) = BUSY_WARNS.allow_now() {
-                warn!(peer = %who, user = %user.name, dropped, "current password not checked: every password-hashing slot stayed busy; answered 503");
+                warn!(peer = %who, user = %user.name, dropped, "current password not checked: no password-hashing slot came free in time (this address's share, or every slot, stayed busy); answered 503");
             }
             return Err(Denied::Busy);
         };
         st.login.hashed.fetch_add(1, Ordering::Relaxed);
-        let good = auth::verify_logged(&user, &current, &permit);
+        let permit = &hashing.permit;
+        let good = auth::verify_logged(&user, &current, permit);
         let store = Store::open(st.auth.data_root());
         if good {
             auth::refund(&st, reserved);
@@ -475,7 +470,7 @@ async fn reauth<T: Send + 'static>(
             {
                 warn!(user = %user.name, "could not reset the account's failure count: {e:#}");
             }
-            let out = action(&st, &permit);
+            let out = action(&st, permit);
             st.auth.users.invalidate();
             drop(slot);
             return Ok(out);
@@ -500,13 +495,10 @@ async fn reauth<T: Send + 'static>(
 }
 
 /// What the log line of a wrong current password adds about the account once that failure is
-/// counted (`state`, None when the account is gone): disabled, or now waiting before each
-/// attempt (extra [14]: an operator who sees it knows `user unlock` is the way out), else nothing.
+/// counted (`state`, None when the account is gone): now waiting before each attempt (extra
+/// [14]: an operator who sees it knows `user unlock` is the way out), else nothing.
 fn after_wrong(state: Option<&lockout::State>) -> &'static str {
     match state {
-        Some(s) if s.disabled => {
-            "; the account is now disabled until `blue-onyx-prism user unlock <name>` on the server"
-        }
         Some(s) if s.failures >= lockout::DELAY_AFTER => {
             "; the account now waits before each attempt (`blue-onyx-prism user unlock <name>` on \
              the server clears it)"
@@ -691,7 +683,7 @@ pub(super) async fn remove(
     }
 }
 
-/// `POST /config/accounts/unlock`: clear the wrong-password count and the disabled flag of the
+/// `POST /config/accounts/unlock`: clear the wrong-password count (and so the wait) of the
 /// account `name`, confirmed with the signed-in account's `current` password.
 pub(super) async fn unlock(
     State(state): State<Arc<AppState>>,

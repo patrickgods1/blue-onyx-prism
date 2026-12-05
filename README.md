@@ -1192,8 +1192,9 @@ of the in-flight or upload-read slots; a single Blue Iris is never refused for i
 - `blue_onyx_prism_dataset_requests_total`, `blue_onyx_prism_dataset_offered_total`, `blue_onyx_prism_dataset_saved_total`, `blue_onyx_prism_dataset_no_bucket_total`, `blue_onyx_prism_dataset_frames_total{bucket}`, `blue_onyx_prism_dataset_dropped_total{reason="queue_full|rate|dup|disk|error"}`, `blue_onyx_prism_dataset_bytes` and `blue_onyx_prism_dataset_collect_disabled`: the dataset collector (`collect`).
 
 `log_path`, `port`, `https_port`, `tls_cert_path`, `tls_key_path` and `bind_address` changes need
-a full process restart. `/prometheus` (like `/stats.json` and `/v1/devices`) needs the API token
-over HTTPS; see [Signing in](#signing-in) for a scrape config.
+a full process restart. `/prometheus` needs the metrics token (`blue-onyx-prism admin-token
+--metrics`, which opens nothing else) or the API token over HTTPS; see [Signing in](#signing-in)
+for a scrape config.
 
 ### HTTPS
 
@@ -1356,13 +1357,13 @@ in](#signing-in) says how browsers use them). They are managed in the browser on
 (Server tab, **Accounts** card) or on the server with the commands below.
 
 **The Accounts card** lists every account (name, created, password changed, wrong passwords in a
-row or disabled; never a hash) and marks yours, then offers:
+row; never a hash) and marks yours, then offers:
 
 - **Change my password** (current, new twice). Every other browser signed in to your account is
   signed out; this one stays signed in under a new session id, and its device cookie stays.
 - **Add an account** (its name and password twice, then *your* current password).
 - **Unlock or remove an account** (*your* current password). Unlock forgets an account's wrong
-  passwords and lifts the 100-in-a-row disabling. Remove ends that account's sessions and device
+  passwords, so it no longer waits. Remove ends that account's sessions and device
   cookies at once; the last account cannot be removed, and removing your own signs you out.
 - **Sign out everywhere** (*your* current password): every session of your account ends, this one
   included.
@@ -1385,8 +1386,9 @@ config (the Windows service, the packages, Docker: `docker exec -it blue-onyx-pr
   `blue-onyx-prism user add <name>` creates an account without a code, the first one included.
 - `user add <name>`, `user remove <name>` (never the last account; its sessions and device cookies
   end, and a new account of the same name inherits none of them), `user list` (name, created,
-  password changed, failed attempts, disabled; never the hashes), `user reset-password <name>`,
-  `user unlock <name>`. Names are 1 to 32 characters of `a-z`, `0-9`, `.`, `_`, `-` (upper case
+  password changed, failed attempts in a row; never the hashes), `user reset-password <name>`,
+  `user unlock <name>` (clears the wait after wrong passwords). Names are 1 to 32 characters of
+  `a-z`, `0-9`, `.`, `_`, `-` (upper case
   is lowered).
 - **Passwords** (NIST SP 800-63B): 15 to 128 characters, counted after Unicode normalization
   (NFC), no rules about digits or symbols; a passphrase of four or more words works well. Refused:
@@ -1396,10 +1398,15 @@ config (the Windows service, the packages, Docker: `docker exec -it blue-onyx-pr
   line or the environment.
 - Stored in `<data root>/auth/users.json` as Argon2id hashes (m = 19 MiB, t = 2, p = 1), in the
   private `auth` folder. After 10 wrong passwords in a row an account waits 1 s before the next
-  try, doubling with each further one up to 15 minutes; at 100 in a row it is disabled until
-  `user unlock` or `user reset-password`.
+  try, doubling with each further one up to 15 minutes from 20 in a row on: 96 tries a day while
+  the count stays there (the owner's sign-in resets it, which gives a guesser about 20 quicker
+  tries again). It is never disabled: a guesser can make it wait, never shut it, and a browser
+  that signed in to it before skips the wait ([Signing in](#signing-in)); `user unlock` or
+  `user reset-password` clear the wait. (Earlier versions disabled an account at 100 in a row:
+  such an account now just waits, and the right password after the wait signs in. The count
+  stops at 99, so going back to such a version never finds an account disabled.)
 - **Recovery:** a forgotten password is reset on the server with `blue-onyx-prism user
-  reset-password <name>` (it also unlocks the account and ends its sessions). If `users.json`
+  reset-password <name>` (it also clears the account's wait and ends its sessions). If `users.json`
   cannot be read or is damaged, nobody can sign in and setup does not reopen: restore the file
   from a backup, or delete it to start over with a new setup code.
 
@@ -1452,25 +1459,45 @@ polling on its own, or a reload it makes, does not count, so a tab left open sig
 the account removed. Sessions survive a restart of the service.
 
 **Wrong passwords.** Every refusal reads "Wrong username or password." Five wrong attempts a
-minute from one address, or 30 from all addresses of one IPv6 /64 together, answer **429** with
-`Retry-After`, the right password included. An account waits 1 s after 10 wrong passwords in a
-row, doubling up to 15 minutes, and is disabled at 100 until `blue-onyx-prism user unlock
-<name>`; names without an account get the same answers. Attempts still being checked count as
-failures already, so guesses sent at once from many addresses are judged as if one at a time. A browser that signed in to that account before (its device cookie)
-skips the account's wait, never the per-address limit nor a disabled account. A forgotten
-password: `blue-onyx-prism user reset-password <name>` on the server.
+minute from one address answer **429** with `Retry-After`, the right password included. An IPv6
+host can use any address of its /64, so once wrong attempts come from 4 or more addresses of one
+/64, that /64 may make 10 a minute together (16 at most, whatever the order); one address alone
+is limited by itself only, and link-local addresses (`fe80::`) always count one by one. An
+account waits 1 s after 10 wrong passwords in a row, doubling up to 15 minutes from 20 in a row
+on (96 guesses a day while the count stays there; the owner's sign-in resets it, which gives a
+guesser about 20 quicker guesses again), and is never disabled; `blue-onyx-prism user unlock
+<name>` clears the wait. Names without an account get the same answers. Attempts still being checked count as failures already, so guesses sent at
+once from many addresses are judged as if one at a time. A browser that signed in to that
+account before (its device cookie) skips the account's wait until that browser itself has sent
+10 wrong passwords (counted on the server, attempts in flight included); then it waits like
+everyone. It never skips the per-address limit. One address checks at most all
+password-hashing slots but one at a time; one more of it (a double-click, a second tab) waits
+for its turn up to 2 seconds, then answers **503**, try again. So one address cannot keep
+everyone else from signing in (a machine with one hashing slot, 3 physical cores or fewer, has
+none to spare). The per-address limit does not stop a guesser on the same link who changes
+addresses (link-local `fe80::` addresses, or IPv4 aliases, count one by one): for that the
+account's wait is the bound. A forgotten password: `blue-onyx-prism user reset-password <name>`
+on the server.
 
-**The API token, for scripts and Prometheus.** 256 random bits in `<data root>/auth/admin-token`
-(the private `auth` folder), made at the first start. `blue-onyx-prism admin-token` prints it
-(stdout holds nothing else); `--rotate`, or *Rotate token* on the Config page in a browser on the
-server itself, replaces it at once. Send it as `Authorization: Bearer <token>` to the HTTPS port;
-wrong tokens are limited like passwords (counted apart from them, so a misconfigured scraper does
-not block a person's sign-in). The certificate is self-signed: give the
-client `<data root>/auth/tls/cert.pem` (copied from the server; `tls-fingerprint` names it) rather
-than turning verification off.
+**The API token, for scripts.** 256 random bits in `<data root>/auth/admin-token`
+(the private `auth` folder), made at the first start. `blue-onyx-prism admin-token [--rotate]
+[--config <file>]` prints it (stdout holds nothing else); `--rotate`, or *Rotate token* on the
+Config page in a browser on the server itself, replaces it at once. Send it as
+`Authorization: Bearer <token>` to the HTTPS port; it opens every page and API a signed-in
+account does. Wrong tokens are limited per address, five a minute (counted apart from passwords,
+so a misconfigured scraper does not block a person's sign-in, and never by /64: one wrong scraper
+does not block a correct one beside it). The certificate is self-signed: give the client
+`<data root>/auth/tls/cert.pem` (copied from the server; `tls-fingerprint` names it) rather than
+turning verification off.
+
+**The metrics token, for Prometheus.** `blue-onyx-prism admin-token --metrics [--rotate]
+[--config <file>]` prints a second token (made by its first run, never at start) kept in
+`<data root>/auth/metrics-token`, with the same rules. It opens `GET /prometheus` and nothing else:
+sent anywhere else it is refused as a wrong token (and counted as one). A scraper's config then
+holds no credential that can change the server. The API token works on `/prometheus` too.
 
 ```sh
-TOKEN=$(blue-onyx-prism admin-token)
+TOKEN=$(blue-onyx-prism admin-token --metrics)
 curl --cacert cert.pem -H "Authorization: Bearer $TOKEN" https://localhost:32169/prometheus
 ```
 
@@ -1480,7 +1507,7 @@ scrape_configs:
     scheme: https
     metrics_path: /prometheus
     authorization:
-      credentials_file: /etc/prometheus/blue-onyx-prism.token
+      credentials_file: /etc/prometheus/blue-onyx-prism.token   # admin-token --metrics
     tls_config:
       ca_file: /etc/prometheus/blue-onyx-prism.pem   # cert.pem of the server
       # insecure_skip_verify: true accepts any certificate, so whoever answers on that address
@@ -1727,7 +1754,7 @@ the service's own stop short.
 | GET | `/v1/fs/browse` | read-only file browser behind the Config page's *Browse...* buttons and the Train tab's footage import: `?path=<dir>&kind=model`, `classes` or `video`; lists only folders and `.onnx`/`.xml` (or `.yaml`/`.yml`, or `.mp4`/`.mkv`/`.avi`/`.mov`) files of the machine running the service |
 | GET | `/v1/status` | readiness for Blue Iris, Docker `HEALTHCHECK` or systemd: `{ready, status: ready/degraded/initializing/failed, models[{name,state,device,detail}], loading, uptimeSecs, generation, version, fileLogCapped}` (`loading`: the models still downloading or compiling; `fileLogCapped`: today's log file reached its cap); HTTP 200 when ready or degraded (a usable model next to one that failed or is still loading), 503 while no model is usable yet (`initializing`) or none can load (`failed`) |
 | GET | `/v1/status/updateavailable` | GitHub release check |
-| GET | `/`, `/stats`, `/stats.json`, `/prometheus` | UI and metrics (sign-in or the API token) |
+| GET | `/`, `/stats`, `/stats.json`, `/prometheus` | UI and metrics (sign-in or the API token; `/prometheus` also the metrics token) |
 | GET | `/logs`, `/logs.json?after=<seq>&level=<min>` | log page; recent log events newer than `after` at `level` (`trace`..`error`) or more severe, with `last` as the next cursor |
 | GET, POST | `/test`, `/config` | test page, config editor |
 | POST | `/config/restart`, `/config/loglevel` | reload config, change log level |
@@ -1889,11 +1916,12 @@ test-blue-onyx-prism --save out.jpg                    # annotated copy of the i
 Also `--url` (default `http://127.0.0.1:32168`; another machine's address needs this one in that
 server's `detection_clients`) and `--interval-ms`. Exits non-zero if any
 response has `success: false` or a non-200 status. The open-loop mode (`--rate R --duration S`)
-samples the server's memory from `/prometheus`, which needs the API token over HTTPS:
-`--https-port` (default 32169) with `--token-file <file>` (`-` reads it from stdin:
-`blue-onyx-prism admin-token | test-blue-onyx-prism --token-file - ...`; never a value on the
-command line, where `ps` shows it), or `--config <the server's config>` to read the token and pin
-the certificate from its files (`--cert <pem>` names the certificate; `--insecure` accepts any,
+samples the server's memory from `/prometheus`, which needs the metrics token (or the API token)
+over HTTPS: `--https-port` (default 32169) with `--token-file <file>` (`-` reads it from stdin:
+`blue-onyx-prism admin-token --metrics | test-blue-onyx-prism --token-file - ...`; never a value
+on the command line, where `ps` shows it), or `--config <the server's config>` to read the metrics
+token (the API token while there is none) and pin the certificate from its files (`--cert <pem>`
+names the certificate; `--insecure` accepts any,
 for throwaway test servers only).
 
 ## Troubleshooting
