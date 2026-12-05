@@ -250,7 +250,7 @@ impl AppState {
             log_reload: None,
             benchmark: crate::benchmark::service::BenchmarkService::new(),
             side_jobs: Arc::default(),
-            admin_failures: Arc::default(),
+            admin_failures: Arc::new(std::sync::Mutex::new(FailureLimit::per_address())),
             login: Arc::default(),
             auth: Arc::new(auth),
             // A fixed table, never this machine's: tests decide who is local.
@@ -342,7 +342,7 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
     vec![
         ("/", get(welcome)),
         ("/stats.json", get(stats_json)),
-        ("/prometheus", get(prometheus)),
+        (auth::METRICS_PATH, get(prometheus)),
         ("/v1/devices", get(devices_json)),
         ("/v1/resources", get(resources_json)),
         ("/v1/resources/download", post(resources_download)),
@@ -798,7 +798,18 @@ pub(super) async fn admin_only(
         return refusal;
     }
     let peer = peer_of(&req);
-    match auth::authenticate(&state, peer, req.headers()).await {
+    // The metrics token opens the route that serves the metrics and nothing else. This layer
+    // runs on matched routes only and axum routes the path exactly as sent (no decoding, no
+    // `..` or slash folding), so the path equal to the metrics route's is that route and any
+    // other spelling is another route or none: refused there, never let through.
+    let metrics = req.uri().path() == auth::METRICS_PATH
+        && matches!(*req.method(), Method::GET | Method::HEAD);
+    let scope = if metrics {
+        auth::Scope::Metrics
+    } else {
+        auth::Scope::Admin
+    };
+    match auth::authenticate(&state, peer, req.headers(), scope).await {
         auth::Outcome::SignedIn(signed) => {
             let user = (signed.via == auth::Via::Session).then(|| signed.user.clone());
             let poll_load = auth::cookie(req.headers(), auth::POLL_COOKIE).is_some();
@@ -1211,7 +1222,6 @@ mod tests {
                 generation: 1,
                 failures: 0,
                 last_failure: None,
-                disabled: false,
             }],
         };
         let first = test_state();

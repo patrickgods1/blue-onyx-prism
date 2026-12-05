@@ -6,27 +6,36 @@
 //! - **Credentials** (HTTPS only: the plain port never reaches an admin route, see
 //!   `server::plain_gate`): a session cookie (`__Host-bop_session`, [`crate::accounts::cookies`])
 //!   checked against the accounts as last read, or `Authorization: Bearer <API token>` for scripts
-//!   and Prometheus. Nothing else: the `bop_admin` cookie of earlier versions is ignored (and
-//!   cleared), and no address, loopback included, passes without one. A request with
-//!   `X-Prism-Poll: 1` (a page polling on its own) does not move the session's idle clock.
+//!   and Prometheus. The metrics token ([`crate::admin_token`], `admin-token --metrics`) passes
+//!   only on `GET`/`HEAD` of exactly [`METRICS_PATH`] ([`Scope`], decided in `server::admin_only`;
+//!   `GET /v1/config` never takes it); anywhere else it is compared with nothing and refused as a
+//!   wrong token, counted in the API token's bucket. Nothing else: the
+//!   `bop_admin` cookie of earlier versions is ignored (and cleared), and no address, loopback
+//!   included, passes without one. A request with `X-Prism-Poll: 1` (a page polling on its own)
+//!   does not move the session's idle clock.
 //! - **No accounts yet** (`users.json` missing) sends browsers to `/setup`; **a damaged accounts
 //!   file** closes sign-in (503) and never reopens setup (fail closed, [`crate::accounts`]).
-//! - **Per address** ([`FailureLimit`], keyed by [`peer_key`]): at most [`MAX_FAILURES`] wrong
-//!   attempts a [`WINDOW`], then 429 with `Retry-After`. A password or setup-code attempt reserves
-//!   its slot under the lock *before* hashing ([`FailureLimit::reserve`]) and gets it back on
+//! - **Per address** ([`FailureLimit`]): at most [`MAX_FAILURES`] wrong attempts a [`WINDOW`],
+//!   then 429 with `Retry-After`; an IPv6 /64 whose failures come from [`NET_MIN_ADDRESSES`]
+//!   addresses or more also meets [`NET_MAX_FAILURES`] (passwords and setup codes only). A
+//!   password or setup-code attempt reserves its slot under the lock *before* hashing ([`FailureLimit::reserve`]) and gets it back on
 //!   success, so concurrent guesses cannot pass the limit. Bearer failures count in a bucket of
-//!   their own (`AppState::admin_failures`), so a misconfigured scraper never blocks a person's
-//!   sign-in from the same address.
-//! - **Per account** ([`crate::accounts::lockout`]): after 10 failures in a row a doubling delay,
-//!   disabled at 100; names without an account get the same answers ([`crate::accounts::Auth`]
-//!   `unknown`). A browser with a device cookie of that account skips the delay (never the
-//!   per-address limit, never `disabled`). Every refusal reads like a wrong password (the 429s
-//!   say how long to wait); the log says which it was. Refusals decided before any hashing
-//!   (these limits, busy hashing, wrong or unreadable API tokens, closed sign-in) log at most one
-//!   line a minute per kind ([`WARN_EVERY`], with the `dropped` count); a checked password logs
-//!   every attempt.
+//!   their own (`AppState::admin_failures`, per address only), so a misconfigured scraper never
+//!   blocks a person's sign-in from the same address.
+//! - **Per account** ([`crate::accounts::lockout`]): after 10 failures in a row a doubling wait,
+//!   15 minutes from 20 on, never disabling; names without an account get the same answers
+//!   ([`crate::accounts::Auth`] `unknown`). A browser with a device cookie of that account skips
+//!   the wait until that device has 10 failures of its own (in flight included,
+//!   `accounts::process::Attempts`; never the per-address limit). Every refusal reads like a
+//!   wrong password (the 429s say how long to wait); the log says which it was. Refusals decided
+//!   before any hashing (these limits, busy hashing, wrong or unreadable API tokens, closed
+//!   sign-in) log at most one line a minute per kind ([`WARN_EVERY`], with the `dropped` count);
+//!   a checked password logs every attempt.
 //! - **Hashing** takes a permit of the process's semaphore ([`Logins::hashing`]) within
-//!   [`HASH_WAIT`], else 503 with `Retry-After`, and runs on the blocking pool.
+//!   [`HASH_WAIT`], else 503 with `Retry-After`, and runs on the blocking pool. One address
+//!   holds or waits for at most all permits but one ([`Logins::per_address`]; one more of it
+//!   waits for its turn within the same [`HASH_WAIT`], then the same 503), so it cannot take
+//!   every slot from everyone else.
 //!
 //! No password, hash, token, session or device id or setup code is in a log line, an answer or an
 //! error; an unknown name that was typed is never logged or repeated.
@@ -34,7 +43,6 @@
 use super::answer::json_error;
 use super::guard;
 use super::{AppState, blocking, encode_uri_component, render, wants_html};
-use crate::accounts::lockout::Decision;
 use crate::accounts::sessions::{Activity, SessionId};
 use crate::accounts::{self, Snapshot, cookies, lockout, password};
 use crate::admin_token::{self, AdminToken};
@@ -49,16 +57,28 @@ use axum::response::{IntoResponse, Response};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
 /// Wrong attempts one address may make in [`WINDOW`] (per bucket).
 pub(crate) const MAX_FAILURES: usize = 5;
-/// Wrong attempts all addresses of one IPv6 /64 together may make in [`WINDOW`] (per bucket): a
-/// host can pick any address of its prefix, but a whole SLAAC LAN (and all of `fe80::/64`) shares
-/// one, so this is looser than [`MAX_FAILURES`].
-pub(crate) const NET_MAX_FAILURES: usize = 30;
+/// Wrong passwords and setup codes all addresses of one IPv6 /64 together may make in [`WINDOW`],
+/// counted only once [`NET_MIN_ADDRESSES`] of its addresses are among them (see [`FailureLimit`]).
+pub(crate) const NET_MAX_FAILURES: usize = 10;
+/// Distinct addresses of one IPv6 /64 among its recent failures before [`NET_MAX_FAILURES`]
+/// applies. One host that picks a new address of its prefix for every guess (privacy addresses,
+/// any of 2^64) shows up as many addresses at once; a LAN's hosts each mistyping a password
+/// within the same minute, four of them, practically never. Below it the /64 adds nothing to
+/// the per-address limit, so one host at its limit never blocks its neighbours.
+pub(crate) const NET_MIN_ADDRESSES: usize = 4;
+/// Failures the /64 tier keeps per /64: one more than [`NET_MIN_ADDRESSES`] - 1 addresses can
+/// make at [`MAX_FAILURES`] each, so the kept failures of a window always show the fourth
+/// address. Keeping only [`NET_MAX_FAILURES`] would let a host rotate in runs of five (A x5,
+/// B x5, C x5, ...): no ten kept failures would ever come from four addresses.
+pub(crate) const NET_RETAIN: usize = (NET_MIN_ADDRESSES - 1) * MAX_FAILURES + 1;
+const _: () =
+    assert!(NET_RETAIN > (NET_MIN_ADDRESSES - 1) * MAX_FAILURES && NET_RETAIN >= NET_MAX_FAILURES);
 /// How long a wrong attempt counts.
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 /// Peers [`FailureLimit`] remembers.
@@ -81,6 +101,10 @@ pub(crate) const POLL_COOKIE: &str = "__Host-bop_poll";
 const WRONG: &str = "Wrong username or password.";
 /// What [`SignedIn::user`] holds for the API token.
 pub(crate) const TOKEN_USER: &str = "api-token";
+/// What [`SignedIn::user`] holds for the metrics token.
+pub(crate) const METRICS_USER: &str = "metrics-token";
+/// The one route the metrics token opens.
+pub(crate) const METRICS_PATH: &str = "/prometheus";
 /// At most one log line per this long for each kind of refusal logged before any hashing
 /// (refused tokens, sign-ins refused by a limit, sign-in closed): a guessing client would write
 /// one per request.
@@ -101,17 +125,20 @@ static TOKEN_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// The "the API token cannot be checked" warnings of this process: apart from
 /// [`TOKEN_WARNS`], so a scraper's wrong tokens never hide that the token file is unusable.
 static UNAVAILABLE_WARNS: Throttle = Throttle::new(WARN_EVERY);
+/// The "the metrics token cannot be checked" warnings of this process.
+static METRICS_UNAVAILABLE_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// The "sign-in is closed" warnings of this process.
 static CLOSED_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// Sign-in and setup attempts refused before any hashing (a limit of the address, the account
-/// or the name, a disabled account, every hashing slot busy): each costs microseconds, so a
+/// or the name, every hashing slot busy): each costs microseconds, so a
 /// locked-out client could log thousands a second. The warnings after a password was checked
 /// stay one per attempt: hashing and the per-address limit already pace them.
 static REFUSED_WARNS: Throttle = Throttle::new(WARN_EVERY);
 
 /// The prefix key of `ip`: an IPv4 address (also one mapped into IPv6) as it is, an IPv6 address
 /// by its /64. One host can pick any of the 2^64 addresses of its prefix (privacy addresses), so
-/// [`FailureLimit`] caps the /64 as well as the exact address, and the connection caps count by it.
+/// the connection caps count by it, and [`FailureLimit`] by it too once a /64 shows several
+/// addresses (link-local ones excepted, [`net_key`]).
 pub(crate) fn peer_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
@@ -122,16 +149,38 @@ pub(crate) fn peer_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Recent wrong attempts, oldest first, in two tiers: per exact address (IPv4, IPv6 /128;
-/// [`MAX_FAILURES`]) and, for IPv6, per /64 ([`peer_key`], [`NET_MAX_FAILURES`]), so one IPv6
-/// host at its limit does not block its neighbours, and one that rotates through addresses of its
-/// prefix still meets the /64 cap. Both are checked and counted under one lock. Bounded: at most
-/// [`MAX_PEERS`] keys per tier (the one whose last failure is oldest goes). Every method takes
-/// the time, so the tests need no sleep.
-#[derive(Debug, Default)]
+/// Recent wrong attempts, oldest first (with the address each came from), in two tiers: per exact
+/// address (IPv4, IPv6 /128; [`MAX_FAILURES`]) and, for IPv6 other than link-local, per /64
+/// ([`peer_key`]). The /64 tier keeps its last [`NET_RETAIN`] failures and refuses when those
+/// in the window are [`NET_MAX_FAILURES`] or more and come from at least [`NET_MIN_ADDRESSES`]
+/// addresses (so at most [`NET_RETAIN`] guesses a [`WINDOW`] from one /64): one address
+/// is limited by itself, so one IPv6 host at its limit does not block its neighbours, and one
+/// that rotates through addresses of its prefix meets the /64 cap after a few. Link-local
+/// addresses (`fe80::/10`) are counted per address only: every host of a link shares
+/// `fe80::/64`, so grouping them would let one neighbour block all. The API token's bucket
+/// ([`Self::per_address`]) has no /64 tier: a 256-bit token cannot be guessed, the limit only
+/// keeps a wrong scraper from filling the log, and it must not block a correct one beside it.
+/// Both tiers are checked and counted under one lock. Bounded: at most [`MAX_PEERS`] keys per
+/// tier (the one whose last failure is oldest goes), each with at most [`MAX_FAILURES`] or
+/// [`NET_RETAIN`] entries. Every method takes the time, so the tests need no sleep.
+#[derive(Debug)]
 pub(crate) struct FailureLimit {
-    peers: HashMap<IpAddr, VecDeque<Instant>>,
-    nets: HashMap<IpAddr, VecDeque<Instant>>,
+    peers: Tier,
+    /// None: per address only ([`Self::per_address`]).
+    nets: Option<Tier>,
+}
+
+/// One tier of [`FailureLimit`]: the failures of each key, oldest first, with their address.
+type Tier = HashMap<IpAddr, VecDeque<(Instant, IpAddr)>>;
+
+impl Default for FailureLimit {
+    /// Both tiers: the passwords' and setup codes' limit.
+    fn default() -> Self {
+        Self {
+            peers: Tier::new(),
+            nets: Some(Tier::new()),
+        }
+    }
 }
 
 /// An attempt [`FailureLimit::reserve`] counted in advance: give it back with
@@ -148,51 +197,69 @@ fn exact_key(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
-/// The /64 `ip` also counts under, for IPv6 only.
+/// The /64 `ip` also counts under: IPv6 only, never a link-local address (see [`FailureLimit`]).
 fn net_key(ip: IpAddr) -> Option<IpAddr> {
-    let key = peer_key(ip);
-    key.is_ipv6().then_some(key)
+    match ip.to_canonical() {
+        IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 != 0xfe80 => Some(peer_key(ip)),
+        _ => None,
+    }
 }
 
-/// One tier: seconds until `key` may try again under `max` failures a [`WINDOW`].
+/// One tier: seconds until `key` may try again under `max` failures a [`WINDOW`] from at least
+/// `min_addresses` distinct addresses, counted over every failure the tier keeps for it.
 fn tier_blocked(
-    map: &mut HashMap<IpAddr, VecDeque<Instant>>,
+    map: &mut Tier,
     key: IpAddr,
     max: usize,
+    min_addresses: usize,
     now: Instant,
 ) -> Option<u64> {
     let times = map.get_mut(&key)?;
     while times
         .front()
-        .is_some_and(|t| now.saturating_duration_since(*t) >= WINDOW)
+        .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= WINDOW)
     {
         times.pop_front();
     }
-    let Some(oldest) = times.front().copied() else {
+    let Some((oldest, _)) = times.front().copied() else {
         map.remove(&key);
         return None;
     };
     if times.len() < max {
         return None;
     }
-    // The wait ends when enough of the oldest have left the window.
-    let decisive = times.get(times.len() - max).copied().unwrap_or(oldest);
+    if min_addresses > 1 {
+        let mut seen: Vec<IpAddr> = Vec::with_capacity(min_addresses);
+        for (_, ip) in times.iter() {
+            if !seen.contains(ip) {
+                seen.push(*ip);
+                if seen.len() >= min_addresses {
+                    break;
+                }
+            }
+        }
+        if seen.len() < min_addresses {
+            return None;
+        }
+    }
+    // The wait ends when enough of the oldest have left the window (fewer than `max` remain).
+    let decisive = times.get(times.len() - max).map_or(oldest, |(t, _)| *t);
     let left = WINDOW.saturating_sub(now.saturating_duration_since(decisive));
     Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
 }
 
-/// One tier: one more failure of `key`.
-fn tier_fail(map: &mut HashMap<IpAddr, VecDeque<Instant>>, key: IpAddr, max: usize, now: Instant) {
+/// One tier: one more failure of `key`, from `ip`; the tier keeps the last `retain` of them.
+fn tier_fail(map: &mut Tier, key: IpAddr, ip: IpAddr, retain: usize, now: Instant) {
     if !map.contains_key(&key) && map.len() >= MAX_PEERS {
         map.retain(|_, times| {
             times
                 .back()
-                .is_some_and(|t| now.saturating_duration_since(*t) < WINDOW)
+                .is_some_and(|(t, _)| now.saturating_duration_since(*t) < WINDOW)
         });
         if map.len() >= MAX_PEERS {
             let oldest = map
                 .iter()
-                .min_by_key(|(_, times)| times.back().copied())
+                .min_by_key(|(_, times)| times.back().map(|(t, _)| *t))
                 .map(|(ip, _)| *ip);
             if let Some(ip) = oldest {
                 map.remove(&ip);
@@ -200,16 +267,16 @@ fn tier_fail(map: &mut HashMap<IpAddr, VecDeque<Instant>>, key: IpAddr, max: usi
         }
     }
     let times = map.entry(key).or_default();
-    times.push_back(now);
-    while times.len() > max {
+    times.push_back((now, ip));
+    while times.len() > retain {
         times.pop_front();
     }
 }
 
-/// One tier: take back the failure of `key` made at `at`.
-fn tier_refund(map: &mut HashMap<IpAddr, VecDeque<Instant>>, key: IpAddr, at: Instant) {
+/// One tier: take back the failure of `key` from `ip` made at `at`.
+fn tier_refund(map: &mut Tier, key: IpAddr, ip: IpAddr, at: Instant) {
     if let Some(times) = map.get_mut(&key) {
-        if let Some(i) = times.iter().rposition(|t| *t == at) {
+        if let Some(i) = times.iter().rposition(|e| *e == (at, ip)) {
             times.remove(i);
         }
         if times.is_empty() {
@@ -219,18 +286,34 @@ fn tier_refund(map: &mut HashMap<IpAddr, VecDeque<Instant>>, key: IpAddr, at: In
 }
 
 impl FailureLimit {
+    /// Per address only, no /64 tier: the API token's bucket (see the type's docs).
+    pub(crate) fn per_address() -> Self {
+        Self {
+            peers: Tier::new(),
+            nets: None,
+        }
+    }
+
+    /// The /64 tier and key `ip` also counts under, if any.
+    fn net(&mut self, ip: IpAddr) -> Option<(&mut Tier, IpAddr)> {
+        Some((self.nets.as_mut()?, net_key(ip)?))
+    }
+
     /// Seconds (rounded up, at least 1) until `ip` may try again; `None` when it may now.
     fn blocked(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
-        let exact = tier_blocked(&mut self.peers, exact_key(ip), MAX_FAILURES, now);
-        let net = net_key(ip).and_then(|k| tier_blocked(&mut self.nets, k, NET_MAX_FAILURES, now));
+        let exact = tier_blocked(&mut self.peers, exact_key(ip), MAX_FAILURES, 1, now);
+        let net = self
+            .net(ip)
+            .and_then(|(tier, k)| tier_blocked(tier, k, NET_MAX_FAILURES, NET_MIN_ADDRESSES, now));
         exact.max(net)
     }
 
     /// One more wrong attempt from `ip`.
     fn fail(&mut self, ip: IpAddr, now: Instant) {
-        tier_fail(&mut self.peers, exact_key(ip), MAX_FAILURES, now);
-        if let Some(k) = net_key(ip) {
-            tier_fail(&mut self.nets, k, NET_MAX_FAILURES, now);
+        let exact = exact_key(ip);
+        tier_fail(&mut self.peers, exact, exact, MAX_FAILURES, now);
+        if let Some((tier, k)) = self.net(ip) {
+            tier_fail(tier, k, exact, NET_RETAIN, now);
         }
     }
 
@@ -249,9 +332,10 @@ impl FailureLimit {
     /// Give back a [`Self::reserve`]d attempt (it succeeded): one entry with its time goes, in
     /// both tiers.
     pub(crate) fn refund(&mut self, r: Reserved) {
-        tier_refund(&mut self.peers, exact_key(r.ip), r.at);
-        if let Some(k) = net_key(r.ip) {
-            tier_refund(&mut self.nets, k, r.at);
+        let exact = exact_key(r.ip);
+        tier_refund(&mut self.peers, exact, exact, r.at);
+        if let Some((tier, k)) = self.net(r.ip) {
+            tier_refund(tier, k, exact, r.at);
         }
     }
 
@@ -269,10 +353,10 @@ impl FailureLimit {
     /// Make every failure `by` older.
     #[cfg(test)]
     pub(crate) fn age(&mut self, by: Duration) {
-        for t in self
+        for (t, _) in self
             .peers
             .values_mut()
-            .chain(self.nets.values_mut())
+            .chain(self.nets.iter_mut().flat_map(|n| n.values_mut()))
             .flatten()
         {
             *t = t.checked_sub(by).unwrap();
@@ -281,9 +365,10 @@ impl FailureLimit {
 }
 
 /// The sign-in guards of the process (one for every generation, like `admin_failures`): the
-/// per-address limit of passwords and setup codes, the hashing semaphore and how long a request
-/// waits for it, how many hashes ran (a counter for tests and diagnostics), and a pause before a
-/// sign-in's result is written (zero; tests make the write slow to show nobody waits for it).
+/// per-address limit of passwords and setup codes, the hashing semaphore, how long a request
+/// waits for it and the permits each address holds or waits for ([`Self::acquire`]), how many
+/// hashes ran (a counter for tests and diagnostics), and a pause before a sign-in's result is
+/// written (zero; tests make the write slow to show nobody waits for it).
 #[derive(Debug)]
 pub(crate) struct Logins {
     pub(crate) failures: Mutex<FailureLimit>,
@@ -291,6 +376,12 @@ pub(crate) struct Logins {
     pub(crate) hash_wait: Duration,
     pub(crate) hashed: AtomicU64,
     pub(crate) record_delay: Duration,
+    /// Attempts per address holding or waiting for a hashing permit; an entry exists only while
+    /// one does (so at most one per request in flight).
+    hashers: Mutex<HashMap<IpAddr, usize>>,
+    /// Notified when an attempt leaves [`Self::hashers`]: an attempt over its address's share
+    /// waits on it for its turn.
+    turn: Condvar,
 }
 
 impl Default for Logins {
@@ -301,7 +392,80 @@ impl Default for Logins {
             hash_wait: HASH_WAIT,
             hashed: AtomicU64::new(0),
             record_delay: Duration::ZERO,
+            hashers: Mutex::default(),
+            turn: Condvar::new(),
         }
+    }
+}
+
+/// A hashing permit and its address's share of them ([`Logins::acquire`]); dropping it gives
+/// both back.
+pub(crate) struct Hashing<'a> {
+    pub(crate) permit: password::Permit<'a>,
+    _hold: AddressHold<'a>,
+}
+
+/// One attempt of an address in [`Logins::hashers`].
+struct AddressHold<'a> {
+    logins: &'a Logins,
+    ip: IpAddr,
+}
+
+impl Drop for AddressHold<'_> {
+    fn drop(&mut self) {
+        let mut map = self.logins.hashers.lock_recover();
+        if let Some(n) = map.get_mut(&self.ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                map.remove(&self.ip);
+            }
+        }
+        drop(map);
+        self.logins.turn.notify_all();
+    }
+}
+
+impl Logins {
+    /// Permits one address may hold or wait for at once: all but one, so one address (one
+    /// script sending sign-ins side by side) never holds every hashing slot and someone else
+    /// can still sign in; one when there is a single permit (a machine of three physical cores
+    /// or fewer, `password::permits_for`: nothing can be left over there). Addresses count one
+    /// by one, an IPv6 /64 is not grouped: the per-address limit's /64 tier already bounds how
+    /// many attempts a rotating host gets in, and a household's addresses share one /64.
+    pub(crate) fn per_address(&self) -> usize {
+        self.hashing.total().saturating_sub(1).max(1)
+    }
+
+    /// A hashing permit for an attempt from `peer`, waiting at most `hash_wait` in all
+    /// (blocking): first for the address's turn while it holds or waits for its share
+    /// ([`Self::per_address`]; a double-click or a second tab waits for the first), then for a
+    /// free permit. None when either did not come in time: the caller answers "busy".
+    pub(crate) fn acquire(&self, peer: Option<SocketAddr>) -> Option<Hashing<'_>> {
+        let ip = peer.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |a| a.ip().to_canonical());
+        let deadline = Instant::now() + self.hash_wait;
+        let cap = self.per_address();
+        let mut map = self.hashers.lock_recover();
+        while map.get(&ip).is_some_and(|n| *n >= cap) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            map = self
+                .turn
+                .wait_timeout(map, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *map.entry(ip).or_insert(0) += 1;
+        drop(map);
+        let hold = AddressHold { logins: self, ip };
+        let permit = self
+            .hashing
+            .acquire(deadline.saturating_duration_since(Instant::now()))?;
+        Some(Hashing {
+            permit,
+            _hold: hold,
+        })
     }
 }
 
@@ -316,13 +480,25 @@ pub(crate) enum Via {
     Session,
     /// The API token (`Authorization: Bearer`).
     Token,
+    /// The metrics token, on [`METRICS_PATH`] only.
+    Metrics,
+}
+
+/// What a request may be signed in with besides a session and the API token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// Any admin route: the metrics token is a wrong token here.
+    Admin,
+    /// `GET`/`HEAD` [`METRICS_PATH`]: the metrics token passes too.
+    Metrics,
 }
 
 /// A request extension of every admin request that got through ([`super::admin_only`]): for
 /// templates and logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SignedIn {
-    /// The account's name ([`TOKEN_USER`] for the API token).
+    /// The account's name ([`TOKEN_USER`] for the API token, [`METRICS_USER`] for the metrics
+    /// token).
     pub(crate) user: String,
     pub(crate) via: Via,
 }
@@ -331,6 +507,8 @@ pub(crate) struct SignedIn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Verdict {
     Valid,
+    /// The metrics token, where it is in scope.
+    ValidMetrics,
     /// It shows a wrong one.
     Wrong,
     /// Too many wrong ones: wait this many seconds. Not compared.
@@ -394,21 +572,26 @@ pub(super) fn clear_poll_cookie(resp: &mut Response) {
     }
 }
 
-/// `presented` against `stored` for `ip`: limit first, then the comparison and the count under
-/// one lock.
+/// `presented` against the API token `api` and the metrics token `metrics` (each when there is
+/// one to compare: the caller passes the metrics token only where it is in scope) for `ip`:
+/// limit first, then the comparisons and the count under one lock.
 fn judge(
     limit: &Mutex<FailureLimit>,
     ip: IpAddr,
     now: Instant,
-    stored: &AdminToken,
+    api: Option<&AdminToken>,
+    metrics: Option<&AdminToken>,
     presented: &[u8],
 ) -> Verdict {
     let mut limit = limit.lock_recover();
     if let Some(wait) = limit.blocked(ip, now) {
         return Verdict::Limited(wait);
     }
-    if stored.matches(presented) {
+    if api.is_some_and(|t| t.matches(presented)) {
         return Verdict::Valid;
+    }
+    if metrics.is_some_and(|t| t.matches(presented)) {
+        return Verdict::ValidMetrics;
     }
     limit.fail(ip, now);
     Verdict::Wrong
@@ -421,16 +604,38 @@ pub(super) fn who(peer: Option<SocketAddr>) -> String {
     )
 }
 
-/// `presented` against the token file, for `peer`.
+/// `presented` against the token files, for `peer`: the API token's, and in `scope`
+/// [`Scope::Metrics`] the metrics token's too (a missing metrics token is none; either file
+/// unusable leaves the other one working).
 async fn token_attempt(
     state: &Arc<AppState>,
     peer: Option<SocketAddr>,
     presented: &[u8],
+    scope: Scope,
 ) -> Verdict {
-    let path = admin_token::path_in(state.auth.data_root());
-    let stored = blocking(move || admin_token::read(&path)).await;
-    let stored = match stored {
-        Ok(t) => t,
+    let root = state.auth.data_root().to_path_buf();
+    let (api, metrics) = blocking(move || {
+        let api = admin_token::read(&admin_token::path_in(&root));
+        let metrics = (scope == Scope::Metrics)
+            .then(|| admin_token::read_if_present(&admin_token::metrics_path_in(&root)));
+        (api, metrics)
+    })
+    .await;
+    let metrics = match metrics {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(t))) => Some(t),
+        Some(Err(e)) => {
+            if let Some(dropped) = METRICS_UNAVAILABLE_WARNS.allow_now() {
+                warn!(
+                    dropped,
+                    "the metrics token cannot be checked, so nobody passes with it: {e:#}"
+                );
+            }
+            None
+        }
+    };
+    let api = match api {
+        Ok(t) => Some(t),
         Err(e) => {
             if let Some(dropped) = UNAVAILABLE_WARNS.allow_now() {
                 warn!(
@@ -438,7 +643,10 @@ async fn token_attempt(
                     "the API token cannot be checked, so nobody passes with it: {e:#}"
                 );
             }
-            return Verdict::Unavailable;
+            if metrics.is_none() {
+                return Verdict::Unavailable;
+            }
+            None
         }
     };
     let ip = peer.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |a| a.ip());
@@ -446,10 +654,11 @@ async fn token_attempt(
         &state.admin_failures,
         ip,
         Instant::now(),
-        &stored,
+        api.as_ref(),
+        metrics.as_ref(),
         presented,
     );
-    if verdict != Verdict::Valid
+    if !matches!(verdict, Verdict::Valid | Verdict::ValidMetrics)
         && let Some(dropped) = TOKEN_WARNS.allow_now()
     {
         warn!(peer = %who(peer), ?verdict, dropped, "wrong API token");
@@ -457,18 +666,23 @@ async fn token_attempt(
     verdict
 }
 
-/// Who `headers` sign in as (see the module docs). The caller has checked the transport (HTTPS)
-/// and the `Host`.
+/// Who `headers` sign in as on a route of `scope` (see the module docs). The caller has checked
+/// the transport (HTTPS) and the `Host`.
 pub(super) async fn authenticate(
     state: &Arc<AppState>,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
+    scope: Scope,
 ) -> Outcome {
     if let Some(token) = bearer_token(headers) {
-        return match token_attempt(state, peer, token).await {
+        return match token_attempt(state, peer, token, scope).await {
             Verdict::Valid => Outcome::SignedIn(SignedIn {
                 user: TOKEN_USER.to_string(),
                 via: Via::Token,
+            }),
+            Verdict::ValidMetrics => Outcome::SignedIn(SignedIn {
+                user: METRICS_USER.to_string(),
+                via: Via::Metrics,
             }),
             other => Outcome::Token(other),
         };
@@ -908,16 +1122,22 @@ pub(super) fn account_now(state: &AppState, name: Option<&str>) -> Option<accoun
 }
 
 /// What an attempt on the account `u` at `now` is decided by (the base of
-/// `accounts::process::Attempts::reserve`): its recorded failures, and whether `device` (the
-/// request's device cookie) is a trusted device of this account, which skips only its wait
-/// (never a disabled account). The one rule `/login` and the Accounts card's password check share.
+/// `accounts::process::Attempts::reserve`): its recorded failures, and, when `device` (the
+/// request's device cookie) is a trusted device of this account, that device's recorded failures
+/// (it skips the wait within its budget). The one rule `/login` and the Accounts card's password
+/// check share.
 pub(super) fn lockout_base(
     state: &AppState,
     u: &accounts::User,
     device: Option<&[u8]>,
     now: u64,
-) -> (lockout::State, bool) {
-    let trusted = device.is_some_and(|d| state.auth.devices.trusted(d, &u.name, u.created, now));
+) -> (lockout::State, Option<u32>) {
+    let trusted = device.and_then(|d| {
+        state
+            .auth
+            .devices
+            .trusted_failures(d, &u.name, u.created, now)
+    });
     (u.lockout(), trusted)
 }
 
@@ -1037,48 +1257,39 @@ pub(super) async fn login_submit(
     // Decided and counted in flight under one lock, with the accounts read inside it: concurrent
     // attempts are judged as if one at a time (`accounts::process::Attempts`).
     let mut account: Option<accounts::User> = None;
-    let slot = state.auth.attempts.reserve(&key, now, || {
-        account = account_now(&state, name.as_deref());
-        match &account {
-            Some(u) => lockout_base(&state, u, device.as_deref(), now),
-            None => (state.auth.unknown.lock_recover().state(&key), false),
-        }
-    });
+    let slot = state
+        .auth
+        .attempts
+        .reserve(&key, device.as_deref(), now, || {
+            account = account_now(&state, name.as_deref());
+            match &account {
+                Some(u) => lockout_base(&state, u, device.as_deref(), now),
+                None => (state.auth.unknown.lock_recover().state(&key), None),
+            }
+        });
     let slot = match (slot, &account) {
         (Ok(slot), _) => slot,
-        (Err(Decision::Wait(secs)), Some(u)) => {
+        (Err(secs), Some(u)) => {
             if let Some(dropped) = REFUSED_WARNS.allow_now() {
                 warn!(peer = %who(peer), user = %u.name, failures = u.failures, wait = secs, dropped, "sign-in refused: the account waits after failures in a row");
             }
             return answer.wait(secs);
         }
-        (Err(Decision::Wait(secs)), None) => {
+        (Err(secs), None) => {
             if let Some(dropped) = REFUSED_WARNS.allow_now() {
                 warn!(peer = %who(peer), wait = secs, dropped, "sign-in refused: an unknown username waits after failures in a row");
             }
             return answer.wait(secs);
         }
-        (Err(_), Some(u)) => {
-            if let Some(dropped) = REFUSED_WARNS.allow_now() {
-                warn!(peer = %who(peer), user = %u.name, dropped, "sign-in refused: the account is disabled after too many wrong passwords; run `blue-onyx-prism user unlock <name>` on the server");
-            }
-            return answer.fail(StatusCode::UNAUTHORIZED, WRONG);
-        }
-        (Err(_), None) => {
-            if let Some(dropped) = REFUSED_WARNS.allow_now() {
-                warn!(peer = %who(peer), dropped, "sign-in refused: an unknown username, disabled after too many attempts");
-            }
-            return answer.fail(StatusCode::UNAUTHORIZED, WRONG);
-        }
     };
     let logins = Arc::clone(&state.login);
     let user = account.clone();
     let verified = blocking(move || {
-        let permit = logins.hashing.acquire(logins.hash_wait)?;
+        let hashing = logins.acquire(peer)?;
         logins.hashed.fetch_add(1, Ordering::Relaxed);
         Some(match &user {
-            Some(u) => verify_logged(u, &password, &permit),
-            None => password::dummy_verify(&password, &permit),
+            Some(u) => verify_logged(u, &password, &hashing.permit),
+            None => password::dummy_verify(&password, &hashing.permit),
         })
     })
     .await;
@@ -1086,7 +1297,7 @@ pub(super) async fn login_submit(
         refund(&state, reserved);
         drop(slot);
         if let Some(dropped) = REFUSED_WARNS.allow_now() {
-            warn!(peer = %who(peer), dropped, "sign-in not checked: every password-hashing slot stayed busy; answered 503");
+            warn!(peer = %who(peer), dropped, "sign-in not checked: no password-hashing slot came free in time (this address's share, or every slot, stayed busy); answered 503");
         }
         return answer.busy();
     };
@@ -1120,11 +1331,8 @@ pub(super) async fn login_submit(
                     st.auth.devices.record_failure(d, &u.name, u.created, now);
                 }
                 match accounts::Store::open(st.auth.data_root()).record_failure(&u.name, now) {
-                    Ok(Some(s)) if s.disabled => {
-                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account is now disabled until `blue-onyx-prism user unlock <name>` on the server")
-                    }
                     Ok(Some(s)) if s.failures >= lockout::DELAY_AFTER => {
-                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt")
+                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt (`blue-onyx-prism user unlock <name>` on the server clears it)")
                     }
                     Ok(_) => {
                         warn!(peer = %who, user = %u.name, "wrong password for a web UI account")
@@ -1321,13 +1529,13 @@ pub(super) async fn setup_submit(
     let root = state.auth.data_root().to_path_buf();
     let typed_name = f.username.trim().to_string();
     let outcome = blocking(move || {
-        let permit = logins.hashing.acquire(logins.hash_wait)?;
+        let hashing = logins.acquire(peer)?;
         let out = accounts::setup::create_first(
             &root,
             &f.code,
             &typed_name,
             &f.password,
-            &permit,
+            &hashing.permit,
             accounts::now(),
         );
         if !matches!(

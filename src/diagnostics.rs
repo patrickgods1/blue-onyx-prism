@@ -51,9 +51,9 @@ pub struct Live {
 }
 
 /// The values to scrub: the admin token (in `auth/` and where earlier versions kept it), the
-/// token `hf-login` saved, the Hugging Face token this process would use (`HF_TOKEN`, the `hf`
-/// CLI's file), the setup code (as stored and as printed), the password hashes of `users.json`
-/// and every token-like string of it and of `sessions.json` / `devices.json` ([`token_like`]),
+/// metrics token, the token `hf-login` saved, the Hugging Face token this process would use
+/// (`HF_TOKEN`, the `hf` CLI's file), the setup code (as stored and as printed), the password
+/// hashes of `users.json` and every token-like string of it and of `sessions.json` / `devices.json` ([`token_like`]),
 /// and the lines of the HTTPS key (generated, or the config's own `tls_key_path`). Never logged,
 /// never returned.
 pub fn known_secrets(config: &Config) -> Vec<String> {
@@ -67,6 +67,7 @@ pub fn known_secrets(config: &Config) -> Vec<String> {
     };
     out.extend(file(crate::admin_token::path(config)));
     out.extend(file(crate::admin_token::old_path(config)));
+    out.extend(file(crate::admin_token::metrics_path(config)));
     out.extend(file(crate::resources::hf_token::saved_token_path(&root)));
     if let Some(t) = crate::resources::hf_token::lookup(&root).token() {
         out.push(t.secret().to_string());
@@ -547,6 +548,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) const ADMIN: &str = "admintoken-PLANTED-4f1c9e";
+    pub(crate) const METRICS: &str = "metricstoken-PLANTED-9b3d20";
     pub(crate) const HF: &str = "hf_PLANTEDtokenvalue123456";
     /// An admin token where earlier versions kept it (the data root).
     pub(crate) const OLD_ADMIN: &str = "oldadmintoken-PLANTED-77aa01";
@@ -566,6 +568,7 @@ pub(crate) mod tests {
     pub(crate) fn planted_secrets() -> Vec<&'static str> {
         vec![
             ADMIN,
+            METRICS,
             HF,
             OLD_ADMIN,
             SETUP,
@@ -579,7 +582,7 @@ pub(crate) mod tests {
         ]
     }
 
-    /// A data root with every secret file planted (both token files, an old admin token, the
+    /// A data root with every secret file planted (the token files, an old admin token, the
     /// auth folder's accounts, sessions, devices, setup code and HTTPS key), a log dir with two
     /// days of logs (one line of today's quoting each secret), a frame and a label file in a
     /// dataset folder, and a config file naming it all.
@@ -592,6 +595,11 @@ pub(crate) mod tests {
         let auth = crate::private_dir::ensure(dir).unwrap();
         std::fs::write(crate::admin_token::path(&config), format!("{ADMIN}\n")).unwrap();
         std::fs::write(crate::admin_token::old_path(&config), OLD_ADMIN).unwrap();
+        std::fs::write(
+            crate::admin_token::metrics_path(&config),
+            format!("{METRICS}\n"),
+        )
+        .unwrap();
         std::fs::write(auth.join("setup-code"), format!("{SETUP}\n")).unwrap();
         std::fs::write(
             auth.join("users.json"),
@@ -686,11 +694,16 @@ pub(crate) mod tests {
         }
         // No part is one of the auth folder's files.
         assert!(
-            !names.iter().any(
-                |n| ["users", "sessions", "setup-code", "key.pem", "admin-token"]
-                    .iter()
-                    .any(|f| n.contains(f))
-            ),
+            !names.iter().any(|n| [
+                "users",
+                "sessions",
+                "setup-code",
+                "key.pem",
+                "admin-token",
+                "metrics-token"
+            ]
+            .iter()
+            .any(|f| n.contains(f))),
             "{names:?}"
         );
         let log = &all

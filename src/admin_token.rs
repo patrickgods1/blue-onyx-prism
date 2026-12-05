@@ -22,6 +22,14 @@
 //!
 //! [`AdminToken`] has no `Display` or `Serialize` and its `Debug` hides the value, so it cannot end
 //! up in a log line, an HTTP answer or an error by accident; no error here quotes the file.
+//!
+//! **The metrics token** (`<data root>/auth/metrics-token`, [`METRICS_FILE_NAME`]) is a second
+//! token of the same kind and the same rules (private folder, read per check, written through a
+//! temporary file and a rename under `auth/.lock`), for a Prometheus scraper: `server::auth`
+//! accepts it on `GET /prometheus` only, and anywhere else it is a wrong token. It is made by the
+//! first `blue-onyx-prism admin-token --metrics` (never at start: no file, no such token) and
+//! replaced by `--rotate` with it ([`for_metrics_command`]). A scraper's config then holds a
+//! credential that reads metrics and nothing else.
 
 use crate::config::Config;
 use crate::resources::hf_token;
@@ -32,6 +40,8 @@ use tracing::{info, warn};
 
 /// File name in `<data root>/auth/` (and, from earlier versions, in the data root itself).
 pub const FILE_NAME: &str = "admin-token";
+/// The metrics token's file name in `<data root>/auth/` (see the module docs).
+pub const METRICS_FILE_NAME: &str = "metrics-token";
 /// Hex characters of a token (256 bits).
 const TOKEN_LEN: usize = 64;
 /// The most of the file that is read: a token, its newline and room for the file to be too long.
@@ -71,6 +81,26 @@ pub fn path(config: &Config) -> PathBuf {
 /// it started with, `accounts::Auth::data_root`).
 pub fn path_in(data_root: &Path) -> PathBuf {
     crate::private_dir::path(data_root).join(FILE_NAME)
+}
+
+/// Where the metrics token of `config` lives: `<data root>/auth/metrics-token`.
+pub fn metrics_path(config: &Config) -> PathBuf {
+    metrics_path_in(&config.data_root())
+}
+
+/// The metrics token's path under the data root `data_root`.
+pub fn metrics_path_in(data_root: &Path) -> PathBuf {
+    crate::private_dir::path(data_root).join(METRICS_FILE_NAME)
+}
+
+/// What the token at `path` is called in messages, and the command that prints it.
+fn names(path: &Path) -> (&'static str, &'static str) {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(METRICS_FILE_NAME) => ("the metrics token", "blue-onyx-prism admin-token --metrics"),
+        Some(FILE_NAME) => ("the API token", "blue-onyx-prism admin-token"),
+        // A file of the user's own (the load test's `--token-file`): either token.
+        _ => ("the token", "blue-onyx-prism admin-token [--metrics]"),
+    }
 }
 
 /// Where earlier versions kept it: `<data root>/admin-token`.
@@ -180,10 +210,10 @@ fn load(path: &Path) -> Result<Option<AdminToken>> {
             .iter()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
     if !is_token {
+        let (what, command) = names(path);
         bail!(
-            "{} does not hold an admin token (64 hexadecimal characters), so no request passes \
-             with the API token; it was probably edited by hand. Replace it with `blue-onyx-prism \
-             admin-token --rotate`",
+            "{} does not hold a token (64 hexadecimal characters), so no request passes with \
+             {what}; it was probably edited by hand. Replace it with `{command} --rotate`",
             path.display()
         );
     }
@@ -191,9 +221,10 @@ fn load(path: &Path) -> Result<Option<AdminToken>> {
 }
 
 fn unreadable(path: &Path, e: &std::io::Error) -> anyhow::Error {
+    let (what, command) = names(path);
     anyhow::anyhow!(
-        "could not read the admin token in {} ({e}), so no request passes with the API token; run this as \
-         the service's account, or replace the file with `blue-onyx-prism admin-token --rotate`",
+        "could not read {what} in {} ({e}), so no request passes with it; run this as the \
+         service's account, or replace the file with `{command} --rotate`",
         path.display()
     )
 }
@@ -202,12 +233,25 @@ fn unreadable(path: &Path, e: &std::io::Error) -> anyhow::Error {
 pub fn read(path: &Path) -> Result<AdminToken> {
     match load(path)? {
         Some(t) => Ok(t),
-        None => bail!(
-            "{} does not exist, so no request passes with the API token; it is made at the \
-             service's start, or by `blue-onyx-prism admin-token`",
-            path.display()
-        ),
+        None => {
+            let (what, command) = names(path);
+            let made = if path.file_name().is_some_and(|n| n == FILE_NAME) {
+                "at the service's start, or "
+            } else {
+                ""
+            };
+            bail!(
+                "{} does not exist, so no request passes with {what}; it is made {made}by \
+                 `{command}`",
+                path.display()
+            )
+        }
     }
+}
+
+/// The token in `path`, `None` when there is no such file; unreadable or malformed is an error.
+pub fn read_if_present(path: &Path) -> Result<Option<AdminToken>> {
+    load(path)
 }
 
 /// Run `f` under `auth/.lock` (the lock of the folder holding `path`), the one lock of every
@@ -310,6 +354,18 @@ pub fn rotate_once_after_remote_admin(config: &Config) -> Result<bool> {
 /// none, replaced with `rotate`), after an old file was moved ([`prepare`]).
 pub fn for_command(config: &Config, rotate_it: bool) -> Result<AdminToken> {
     let path = prepare(config)?;
+    if rotate_it {
+        rotate(&path)
+    } else {
+        Ok(ensure(&path)?.0)
+    }
+}
+
+/// `blue-onyx-prism admin-token --metrics [--rotate]` for `config`: the metrics token to print
+/// (made when there is none, replaced with `rotate`), in the auth folder [`prepare`] makes.
+pub fn for_metrics_command(config: &Config, rotate_it: bool) -> Result<AdminToken> {
+    prepare(config)?;
+    let path = metrics_path(config);
     if rotate_it {
         rotate(&path)
     } else {
@@ -495,6 +551,67 @@ mod tests {
         assert_eq!(std::fs::read_to_string(old_path(&config)).unwrap(), old);
         assert_eq!(for_command(&config, false).unwrap().reveal(), new);
         assert_eq!(migrate(&d.join("none"), &p).unwrap(), Migrated::Nothing);
+    }
+
+    /// The metrics token: its own file beside the API token, made by the first `--metrics`
+    /// (never at start), kept, replaced by `--rotate`; neither command touches the other token.
+    /// A token file of the user's own (the load test's `--token-file`) may hold either token:
+    /// its messages say "the token".
+    #[test]
+    fn a_file_of_another_name_is_just_the_token() {
+        let d = dir();
+        let p = d.join("scrape.txt");
+        let e = format!("{:#}", read(&p).unwrap_err());
+        assert!(e.contains("no request passes with the token"), "{e}");
+        assert!(
+            !e.contains("API token") && !e.contains("service's start"),
+            "{e}"
+        );
+        std::fs::write(&p, "not a token").unwrap();
+        let e = format!("{:#}", read(&p).unwrap_err());
+        assert!(e.contains("with the token;") && !e.contains("API"), "{e}");
+    }
+
+    #[test]
+    fn the_metrics_token_is_its_own_file() {
+        let d = dir();
+        let config = config_in(&d);
+        ensure_for(&config);
+        let api = read(&path(&config)).unwrap();
+        assert!(!metrics_path(&config).exists(), "not made at start");
+        assert!(read_if_present(&metrics_path(&config)).unwrap().is_none());
+        let e = format!("{:#}", read(&metrics_path(&config)).unwrap_err());
+        assert!(e.contains("admin-token --metrics"), "{e}");
+        let m = for_metrics_command(&config, false).unwrap();
+        assert!(hex64(m.reveal()));
+        assert_ne!(m.reveal(), api.reveal());
+        assert_eq!(
+            metrics_path(&config).parent(),
+            path(&config).parent(),
+            "in auth/"
+        );
+        assert_eq!(for_metrics_command(&config, false).unwrap(), m, "kept");
+        let rotated = for_metrics_command(&config, true).unwrap();
+        assert_ne!(rotated, m);
+        assert_eq!(read(&metrics_path(&config)).unwrap(), rotated);
+        assert_eq!(read(&path(&config)).unwrap(), api, "the API token stays");
+        for_command(&config, true).unwrap();
+        assert_eq!(read(&metrics_path(&config)).unwrap(), rotated);
+        // A damaged file names its own command.
+        std::fs::write(metrics_path(&config), "nope").unwrap();
+        let e = format!("{:#}", read(&metrics_path(&config)).unwrap_err());
+        assert!(e.contains("admin-token --metrics --rotate"), "{e}");
+        assert!(read_if_present(&metrics_path(&config)).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for_metrics_command(&config, true).unwrap();
+            let mode = std::fs::metadata(metrics_path(&config))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     /// The service makes the token at every start, and moves an old one first.

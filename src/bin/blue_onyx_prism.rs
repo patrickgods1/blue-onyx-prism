@@ -118,14 +118,31 @@ fn service_config(cli: &Cli, config: Option<PathBuf>, what: &str) -> Result<Conf
 
 /// `admin-token`: the token on stdout, nothing else there. No config file means this is not the
 /// service's data root, and a token made here would be one nobody checks, so that is an error.
-fn admin_token_command(cli: &Cli, rotate: bool, config: Option<PathBuf>) -> Result<()> {
+fn admin_token_command(
+    cli: &Cli,
+    rotate: bool,
+    metrics: bool,
+    config: Option<PathBuf>,
+) -> Result<()> {
+    use blue_onyx_prism::admin_token;
     let config = service_config(cli, config, "token")?;
-    let token = blue_onyx_prism::admin_token::for_command(&config, rotate)?;
+    let (token, path) = if metrics {
+        (
+            admin_token::for_metrics_command(&config, rotate)?,
+            admin_token::metrics_path(&config),
+        )
+    } else {
+        (
+            admin_token::for_command(&config, rotate)?,
+            admin_token::path(&config),
+        )
+    };
     if rotate {
         eprintln!(
-            "Replaced {}. A running service uses the new token at once; signed-in browsers have \
-             to sign in again.",
-            blue_onyx_prism::admin_token::path(&config).display()
+            "Replaced {}. A running service uses the new token at once; whatever sends the old \
+             one (scripts, Prometheus) needs the new one. Browsers signed in with an account are \
+             not affected.",
+            path.display()
         );
     }
     println!("{}", token.reveal());
@@ -465,8 +482,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Command::HfLogin) => resources::hf_token::login(&read_config(&cli)?)?,
         Some(Command::HfLogout) => resources::hf_token::logout(&read_config(&cli)?)?,
-        Some(Command::AdminToken { rotate, config }) => {
-            admin_token_command(&cli, rotate, config)?;
+        Some(Command::AdminToken {
+            rotate,
+            metrics,
+            config,
+        }) => {
+            admin_token_command(&cli, rotate, metrics, config)?;
         }
         Some(Command::User { action, config }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
