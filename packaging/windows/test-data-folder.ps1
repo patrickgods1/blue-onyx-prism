@@ -111,7 +111,9 @@ $r = Install $fresh
 Check ($r.Code -eq 0) "a new root is made ($($r.Text))"
 Check ($r.Text -match 'made;') 'and says so'
 Check (Test-BopSddlExact -Sddl (Sddl $fresh) -Dacl $rootDacl) 'with exactly the root DACL'
-Check ((Sddl $fresh) -match "^O:$([regex]::Escape($me))") 'and the owner asked for'
+# By SID, not SDDL text: the built-in Administrator account (CI's runneradmin) prints as O:LA.
+$freshOwner = (New-Object System.Security.AccessControl.RawSecurityDescriptor((Sddl $fresh))).Owner.Value
+Check ($freshOwner -eq $me) "and the owner asked for ($freshOwner)"
 Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $fresh 'auth')) -Dacl (Get-BopAuthDacl $BopLS -Admin $me)) 'auth has its own protected DACL'
 Set-Content -LiteralPath (Join-Path $fresh 'config.json') -Value '{}'
 New-Item -ItemType Directory -Path (Join-Path $fresh 'logs') | Out-Null
