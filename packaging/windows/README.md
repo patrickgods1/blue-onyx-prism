@@ -124,7 +124,7 @@ The MSI does not change `ServicesPipeTimeout`.
 
 ## CI smoke test
 
-`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6]` (elevated): installs, checks service/account/HTTP/config, the
+`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6,7,8]` (elevated): installs, checks service/account/HTTP/config, the
 data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
 `auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
@@ -143,10 +143,14 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   copy the config and dataset back) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
   folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
 
-These are six rounds (1: refusals and the racer; 2: install; 3: repair; 4: plain uninstall; 5: the 0.2.0 folder and
-the manual step; 6: the token folder), each starting from what the one before left on disk. `packaging.yml` runs each as a step of its own
-(`SMOKE_ROUNDS`), so a lost runner still shows its round in the step list; each round and its sub-steps also print
-a timed `::notice::` line. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
+These are eight rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
+step; 5: the token folder; 6 to 8: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with
+Restart Manager off, 8 with the service running). Rounds 2 to 5 start from what the one before left on disk.
+`packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
+runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
+`release.yml` runs rounds 1 to 5. A repair with the service running has ended the hosted runner ("lost communication",
+no log) in round 8's place; rounds 6 and 7 and the temporary `repair-diagnostic` job (the latest release's MSI) are
+there to find out why. A racer is held by its process handle, so stopping it never reaches a process that got its id later.
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
@@ -157,6 +161,8 @@ Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs 
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether
 an installation holds the `_MSIExecute` mutex, processes, free memory, who holds the ports, the msiexec log and the service log
 tails, recent events), kills the process tree and fails naming what hung. `packaging/smoke-test-installers.sh` also runs the
-smoke test (or the rounds of one step) under `timeout` (`SMOKE_TEST_TIMEOUT`, default 20 min, under the step's 25), then
-`diagnose.ps1` into `dist/smoke-diagnostics-<rounds>.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
+smoke test (or the rounds of one step) with its output in `dist/smoke-<rounds>.log` (printed when it ends) and a deadline
+(`SMOKE_TEST_TIMEOUT`, default 10 min for one round, 20 for more, under the step's 25): past it, `taskkill /T` ends pwsh
+with everything it started (a process left behind could hold the step's output open), then `diagnose.ps1` writes
+`dist/smoke-diagnostics-<rounds>.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
 the server": no step log, no artifacts), which is how the stuck Windows smoke tests of 2026-11-09, -14 and -16 ended.

@@ -9,7 +9,7 @@
 # otherwise hold the step's output open and keep the step from ending, then
 # packaging/windows/diagnose.ps1 reports the machine's state (also in
 # <dir>/smoke-diagnostics-<rounds>.log; the workflow uploads both with the msiexec logs).
-# SMOKE_ROUNDS (Windows only, default 1,2,3,4,5,6): the rounds of smoke-test.ps1 to run; CI runs
+# SMOKE_ROUNDS (Windows only, default 1,2,3,4,5,6,7,8): the rounds of smoke-test.ps1 to run; CI runs
 # each round as a step of its own, so the step list shows which round a lost runner was in.
 set -euo pipefail
 
@@ -25,7 +25,7 @@ one() { # exactly one file matching the glob
 windows() {
   local msi limit rounds tag log pid winpid seconds waited=0 rc=0
   msi="$(one "$DIR/*.msi")"
-  rounds="${SMOKE_ROUNDS:-1,2,3,4,5,6}"
+  rounds="${SMOKE_ROUNDS:-1,2,3,4,5,6,7,8}"
   if [[ "$rounds" == *,* ]]; then limit="${SMOKE_TEST_TIMEOUT:-20m}"; else limit="${SMOKE_TEST_TIMEOUT:-10m}"; fi
   case "$limit" in
     *m) seconds=$(( ${limit%m} * 60 )) ;;
