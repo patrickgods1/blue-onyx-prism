@@ -177,10 +177,11 @@ function Assert-Hardening([string]$Log) {
         $LocalService   = "(OI)(CI)(M)"
         $BuiltinUsers   = "(OI)(NP)(RX)"
     } @($Log)
-    # The service writes the config anew (write_atomic): the new file inherits that, on an upgrade too.
+    # The service writes the config anew (write_atomic). CI showed its entries as explicit copies of
+    # the folder's (no (I)), so either form passes: Users read it and nothing more, on an upgrade too.
     Assert-NoUserWrite $Config @($Log)
-    $userRead = @(Get-Aces $Config @($Log) | Where-Object { $_.Account -eq $BuiltinUsers -and $_.Rights -eq "(I)(RX)" })
-    if ($userRead.Count -ne 1) { Fail "$Config does not let Users read it ((I)(RX)): the tray could not read the port" @($Log) }
+    $userRead = @(Get-Aces $Config @($Log) | Where-Object { $_.Account -eq $BuiltinUsers -and $_.Rights -match '^(\(I\))?\(RX\)$' })
+    if ($userRead.Count -ne 1) { Fail "$Config does not let Users read it ((RX)): the tray could not read the port" @($Log) }
     foreach ($sub in @(Get-ChildItem -LiteralPath $DataDir -Directory -Force)) {
         if (@(Get-Aces $sub.FullName @($Log) | Where-Object { $_.Account -eq $BuiltinUsers }).Count -gt 0) {
             Fail "$($sub.FullName) has an entry for $BuiltinUsers (only the data folder and its files may)" @($Log)

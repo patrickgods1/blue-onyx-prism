@@ -220,4 +220,92 @@ Check ($r.Code -eq 1 -and $r.Text -match '^Blue Onyx Prism setup stopped:') "-Bo
 $r = Invoke-AsMsi "-BopMode Remove -BopRoot `"$asMsi`" -BopOwners $me -BopAdmin $me"
 Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Remove deletes it ($($r.Text)$($r.Errors))"
 
+# --- Helpers of scripts\install_service.ps1 ---------------------------------------------------
+Check ((Get-BopServiceSid 'TrustedInstaller') -eq $BopTI) 'a virtual account SID is computed as Windows does (TrustedInstaller)'
+Check ((Get-BopServiceSid 'trustedinstaller') -eq $BopTI) 'whatever the case of the name'
+Check ((Get-BopAuthDacl $BopSY) -eq 'D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;SY)') 'a service running as SYSTEM gets no second SYSTEM entry'
+Check ((Get-BopVolumeProblem '\\server\share\data') -match 'network path') 'a network path is refused'
+Check ($null -eq (Get-BopVolumeProblem $Base)) "this test's NTFS folder is accepted"
+
+# install_service.ps1 -CheckOnly (changes nothing, needs no administrator rights): which install
+# dirs and data roots it accepts. The runner stands in for an administrator, so this part needs an
+# account in Administrators (CI has one); on a machine where it is not, it is skipped.
+$service = Join-Path (Split-Path -Parent $script) 'install_service.ps1'
+function Invoke-Check([string]$Dir) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+    $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$service`" -CheckOnly -InstallDir `"$Dir`""
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $err = $proc.StandardError.ReadToEndAsync()
+    $text = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit()
+    return [pscustomobject]@{ Code = $proc.ExitCode; Text = (Get-BopOneLine ($text + ' ' + $err.Result)) }
+}
+# A release folder: the service exe and, with -Config, a config naming paths.
+function New-InstallDir([string]$Name, [hashtable]$Config = $null) {
+    $dir = Join-Path $Base $Name
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    Set-Content -LiteralPath (Join-Path $dir 'blue-onyx-prism-service.exe') -Value 'not a real exe'
+    if ($Config) { Set-Content -LiteralPath (Join-Path $dir 'blue_onyx_prism_config_service.json') -Value ($Config | ConvertTo-Json) }
+    return $dir
+}
+if (@(Get-BopAdminAccounts) -notcontains $me) {
+    Write-Output "skipped: install_service.ps1 -CheckOnly cases ($me is not in Administrators)"
+} else {
+    $dir = New-InstallDir 'svc[1] ok'
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0 -and $r.Text -match 'Checks passed' -and $r.Text -match 'nothing was changed') "an install dir only administrators can change passes, [ ] in its name too ($($r.Text))"
+    Check (-not (Test-Path -LiteralPath (Join-Path $dir 'auth'))) '-CheckOnly makes nothing'
+
+    $dir = New-InstallDir 'svc-open'
+    & icacls.exe $dir /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'install dir .* cannot be used safely' -and $r.Text -match 'Program Files') "an install dir every user can write is refused ($($r.Text))"
+
+    $dir = New-InstallDir 'svc-auth-link'
+    & cmd.exe /d /c mklink /J "$(Join-Path $dir 'auth')" "$target" | Out-Null
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'auth is a junction') "an auth junction is refused ($($r.Text))"
+
+    $dir = New-InstallDir 'svc-models-link' @{ models_dir = $target }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0) "a models_dir that is a real folder passes ($($r.Text))"
+    $dir = New-InstallDir 'svc-models-link2' @{ models_dir = $link }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'is a junction') "a models_dir that is a junction is refused ($($r.Text))"
+
+    $data = Join-Path $Base 'svc-data-new'
+    $dir = New-InstallDir 'svc-data-new-dir' @{ download_dir = $data }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0 -and $r.Text -match 'to be made' -and -not (Test-Path -LiteralPath $data)) "a download_dir that does not exist yet passes and is not made by -CheckOnly ($($r.Text))"
+
+    $dir = New-InstallDir 'svc-data-noparent' @{ download_dir = (Join-Path $Base 'missing\data') }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'does not exist') "a download_dir whose parent is missing is refused ($($r.Text))"
+
+    $data = Join-Path $Base 'svc-data-open'
+    New-Item -ItemType Directory -Path $data | Out-Null
+    $dir = New-InstallDir 'svc-data-open-dir' @{ download_dir = $data }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'download_dir .* cannot be used safely' -and $r.Text -match 'not protected') "an existing download_dir that inherits its permissions is refused ($($r.Text))"
+
+    $data = Join-Path $Base 'svc-data-ok'
+    New-BopProtectedFolder $data ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    $dir = New-InstallDir 'svc-data-ok-dir' @{ download_dir = $data }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0) "an existing protected download_dir of an administrator passes ($($r.Text))"
+
+    $dir = New-InstallDir 'svc-data-unc' @{ download_dir = '\\server\share\data' }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'network path') "a download_dir on a network path is refused ($($r.Text))"
+
+    $dir = New-InstallDir 'svc-bad-json'
+    Set-Content -LiteralPath (Join-Path $dir 'blue_onyx_prism_config_service.json') -Value '{ not json'
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'cannot be read as JSON') "a config that is not JSON is refused ($($r.Text))"
+}
+
 Write-Output 'all ok'

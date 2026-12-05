@@ -76,17 +76,24 @@ $BopDeleteChild = [int64]0x40 -bor 0x40000 -bor 0x80000 -bor 0x2000000 -bor 0x10
 # the port from the config. Not a grant on the config file itself: the service replaces that file
 # on every save (a new file renamed over it), which would drop such a grant.
 function Get-BopRootDacl([string]$Service, [switch]$UsersReadFiles, [string]$Admin = $BopBA) {
-    $dacl = "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;$Service)"
+    $dacl = Get-BopBaseDacl $Service 0x1301bf $Admin
     if ($UsersReadFiles) { $dacl += '(A;OINP;0x1200a9;;;BU)' }
     return $dacl
 }
 # <data root>\auth (HTTPS key, accounts, API token; src/private_dir.rs): $Service modify, no Users.
 function Get-BopAuthDacl([string]$Service, [string]$Admin = $BopBA) {
-    return "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;$Service)"
+    return Get-BopBaseDacl $Service 0x1301bf $Admin
 }
 # <data root>\tools\hf (the Hugging Face token of hf-login; src/resources/hf_token.rs): $Service reads.
 function Get-BopTokenDacl([string]$Service, [string]$Admin = $BopBA) {
-    return "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;$Service)"
+    return Get-BopBaseDacl $Service 0x1200a9 $Admin
+}
+# $Admin and SYSTEM full control, $Service $Mask; no entry of its own when $Service is SYSTEM
+# (scripts\install_service.ps1 -Account LocalSystem), which Windows would merge with the other.
+function Get-BopBaseDacl([string]$Service, [int]$Mask, [string]$Admin) {
+    $dacl = "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)"
+    if ($Service -ne $BopSY -and $Service -ne 'SY') { $dacl += ('(A;OICI;0x{0:x};;;{1})' -f $Mask, $Service) }
+    return $dacl
 }
 
 function Write-BopLine([string]$Text) {
@@ -331,6 +338,56 @@ function Initialize-BopSubfolder([string]$Path, [string]$Dacl, [string]$Owner, [
         Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Path."
     }
     if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) { throw "$Path does not have the permissions setup gave it." }
+}
+
+# The SID of the virtual account NT SERVICE\<Name>: S-1-5-80- and the SHA-1 of the upper-case
+# name (UTF-16LE) as five little-endian 32-bit numbers. Known before the service exists, so a
+# check can name it before anything is changed. (TrustedInstaller gives $BopTI.)
+function Get-BopServiceSid([string]$Name) {
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::Unicode.GetBytes($Name.ToUpperInvariant()))
+    } finally {
+        $sha.Dispose()
+    }
+    $parts = for ($i = 0; $i -lt 20; $i += 4) { [System.BitConverter]::ToUInt32($hash, $i) }
+    return 'S-1-5-80-' + ($parts -join '-')
+}
+
+# Why the folder $Path cannot hold a data folder because of its volume, $null when it can: a
+# local NTFS or ReFS volume only (no network path; exFAT and FAT keep no permissions at all).
+function Get-BopVolumeProblem([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.StartsWith('\\')) { return "$full is a network path; use a folder on a local NTFS drive" }
+    $root = [System.IO.Path]::GetPathRoot($full)
+    try {
+        $drive = New-Object System.IO.DriveInfo($root)
+        $format = $drive.DriveFormat
+        $type = $drive.DriveType
+    } catch {
+        return "the drive of $full ($root) cannot be read: $(Get-BopOneLine $_.Exception.Message)"
+    }
+    if ($type -ne [System.IO.DriveType]::Fixed) { return "$full is on a $type drive ($root); use a folder on a local NTFS drive" }
+    if ($format -ne 'NTFS' -and $format -ne 'ReFS') { return "$full is on a drive formatted $format ($root), which keeps no permissions; use a folder on an NTFS drive" }
+    return $null
+}
+
+# The SIDs of the user accounts in the local Administrators group, and the caller's own when it is
+# an administrator. Folders and files an elevated administrator makes are owned by that account,
+# not by Administrators, on client Windows ("Object creator", the default of "System objects:
+# Default owner for objects created by members of the Administrators group").
+function Get-BopAdminAccounts {
+    $sids = @()
+    try {
+        $sids += @(Get-LocalGroupMember -SID $BopBA -ErrorAction Stop | Where-Object { $_.SID } | ForEach-Object { $_.SID.Value })
+    } catch {
+        # Get-LocalGroupMember fails on a group with an orphaned member; the caller is enough then.
+    }
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    if ((New-Object System.Security.Principal.WindowsPrincipal($me)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $sids += $me.User.Value
+    }
+    return @($sids | Select-Object -Unique)
 }
 
 function Assert-BopFullLanguage {
