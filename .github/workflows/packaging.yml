@@ -187,11 +187,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The branch MSI (PR run: the branch merged onto a50920c) with one 12 s pause right before
-          # StartServices (the runner is lost during it), twice; the reporter adds the service's
-          # processes, free memory and the latest System / Application events.
-          - { variant: pausestart-a, run: 47557673689, edits: pausestart }
-          - { variant: pausestart-b, run: 47557673689, edits: pausestart }
+          # The branch MSI (PR run: the branch merged onto a50920c) without StartServices (with and
+          # without a 12 s pause after the files): the step starts the service itself 10 s after
+          # msiexec ends, after reporting pending file renames and the program files.
+          - { variant: pausestart-nostart, run: 47557673689, edits: 'pausestart,nostart' }
+          - { variant: nostart, run: 47557673689, edits: nostart }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -249,6 +249,7 @@ jobs:
           $end = (Get-Date).AddSeconds(240)
           $t0 = Get-Date
           $lastProcs = ''
+          $startedSvc = $false
           $last = ''
           while ((Get-Date) -lt $end) {
             $line = ''
@@ -276,6 +277,18 @@ jobs:
             $procMsg = "r=$runner free=$avail $svcProcs ev=$ev"
             if ($procMsg -ne $lastProcs) {
               $keep = $ctx; $ctx = "$keep/procs"; Post "$(Get-Date -Format HH:mm:ss.f) $procMsg"; $ctx = $keep; $lastProcs = $procMsg
+            }
+            if ($p.HasExited -and -not $startedSvc -and '${{ matrix.edits }}' -match 'nostart') {
+              $pending = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ }).Count
+              $files = @(Get-ChildItem 'C:\Program Files\Blue Onyx Prism' -File | ForEach-Object { "$($_.Name.Substring(0, [Math]::Min(12, $_.Name.Length)))=$($_.Length)" }) -join ' '
+              Post "$(Get-Date -Format HH:mm:ss.f) renames=$pending $files"
+              $cfg = @(Get-ChildItem 'C:\Config.Msi' -Force -ErrorAction SilentlyContinue).Count
+              $svcExe = Get-Item 'C:\Program Files\Blue Onyx Prism\blue-onyx-prism-service.exe'
+              Post "$(Get-Date -Format HH:mm:ss.f) configmsi=$cfg exe=$($svcExe.Length) $($svcExe.LastWriteTimeUtc.ToString('HH:mm:ss')) starting the service in 10 s"
+              Start-Sleep -Seconds 10
+              Post "$(Get-Date -Format HH:mm:ss.f) sc start now"
+              Start-Process sc.exe -ArgumentList 'start', 'BlueOnyxPrismService' -WindowStyle Hidden
+              $startedSvc = $true
             }
             if ($p.HasExited -and $exited) { Start-Sleep -Seconds 2 }
             Start-Sleep -Milliseconds 300

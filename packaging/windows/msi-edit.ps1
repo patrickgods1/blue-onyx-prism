@@ -9,7 +9,8 @@
     datadir (main's Permanent DataDirComponent with CreateFolder back), nosys (System64Folder out
     of the Directory table, RemoveProgramFolder's directory back to CommonAppDataFolder), noscript
     (no data_folder.ps1 component and no BopDataFolder actions), nolog (no MsiLogging), pauses
-    (12 s waits between the repair's steps), pausestop, pausestart, waitstop (StopServices waits).
+    (12 s waits between the repair's steps), pausestop, pausestart, waitstop (StopServices waits),
+    nostart (no StartServices).
 #>
 param([Parameter(Mandatory)][string]$Msi, [string]$Edits = '')
 $ErrorActionPreference = 'Stop'
@@ -37,6 +38,8 @@ $sql = @{
     pausestop  = @()
     pausestart = @()
     # The candidate fix: StopServices waits for the service to stop before files are replaced.
+    # nostart: StartServices out of the sequence (the diagnostic starts the service itself).
+    nostart  = @("DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='StartServices'")
     waitstop = @("UPDATE ``ServiceControl`` SET ``Wait``=1 WHERE ``ServiceControl``='BlueOnyxPrismServiceControl'")
 }
 # pauses: deferred 12 s waits (as SYSTEM, ping; repair only) between the actions of the repair, so
