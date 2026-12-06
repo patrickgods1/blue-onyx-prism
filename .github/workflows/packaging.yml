@@ -187,12 +187,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The branch MSI (PR run: the branch merged onto a50920c) as built, with one 12 s pause
-          # right after StopServices, one right before StartServices, and with StopServices waiting.
-          - { variant: control, run: 47557673689, edits: '' }
-          - { variant: pausestop, run: 47557673689, edits: pausestop }
-          - { variant: pausestart, run: 47557673689, edits: pausestart }
-          - { variant: waitstop, run: 47557673689, edits: waitstop }
+          # The branch MSI (PR run: the branch merged onto a50920c) with one 12 s pause right before
+          # StartServices (the runner is lost during it), twice; the reporter adds the service's
+          # processes, free memory and the latest System / Application events.
+          - { variant: pausestart-a, run: 47557673689, edits: pausestart }
+          - { variant: pausestart-b, run: 47557673689, edits: pausestart }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -270,7 +269,11 @@ jobs:
             if ($msg.Substring(11) -ne $last) { Post $msg; $last = $msg.Substring(11) }
             $runner = @(Get-Process -Name 'Runner.Listener', 'Runner.Worker' -ErrorAction SilentlyContinue).Count
             $fresh = @(Get-Process | Where-Object { try { $_.StartTime -gt $t0 } catch { $false } } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ','
-            $procMsg = "runner=$runner new=$fresh"
+            $svcProcs = @(Get-Process -Name 'blue-onyx-prism-service', 'blue-onyx-prism', 'WerFault', 'powershell' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName.Substring(0, [Math]::Min(8, $_.ProcessName.Length)))#$($_.Id):$([int]($_.WorkingSet64 / 1MB))M:$([int]$_.CPU)s" }) -join ' '
+            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+            $avail = if ($os) { "$([int]($os.FreePhysicalMemory / 1024))M" } else { '?' }
+            $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = $t0; Level = 1, 2, 3 } -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)/$($_.ProviderName.Substring(0, [Math]::Min(10, $_.ProviderName.Length)))" }) -join ','
+            $procMsg = "r=$runner free=$avail $svcProcs ev=$ev"
             if ($procMsg -ne $lastProcs) {
               $keep = $ctx; $ctx = "$keep/procs"; Post "$(Get-Date -Format HH:mm:ss.f) $procMsg"; $ctx = $keep; $lastProcs = $procMsg
             }
