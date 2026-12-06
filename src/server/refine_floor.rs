@@ -15,7 +15,7 @@
 //!   training run's, else 384, with 10 px (the measured knee: under 8 px such objects were found 6%
 //!   of the time at 384).
 //! - `POST /v1/refine/size-floor` `{px, input}` or `{off: true}`: saves `collect.size_floor`
-//!   through [`save_config`], like the static cap. Accepted and added labels never change for it:
+//!   through [`save_setting`], like the static cap. Accepted and added labels never change for it:
 //!   it applies at the next export and in the dataset check; only the rule below writes.
 //! - `POST /v1/refine/ignore-mode` `{mode: "background" | "drop-frame"}`: saves `training.ignore`
 //!   (what a training frame with ignore regions becomes), read by the next training run.
@@ -31,7 +31,7 @@
 
 use super::answer::{json_body, json_fail};
 use super::refine::{label_files_changed, recall_report};
-use super::review::{push_failed, push_past_limit};
+use super::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
 use super::walk_cache::{WalkCache, wanted_key};
 use super::{AppState, blocking, save_config, training};
 use crate::collect::labels::SizeFloor;
@@ -39,6 +39,7 @@ use crate::collect::labels::bulk;
 use crate::collect::labels::export::{self, FloorCounts};
 use crate::collect::labels::queue::{Filters, QueueSource};
 use crate::collect::labels::{MAX_FLOOR_INPUT, MAX_FLOOR_PX, MIN_FLOOR_INPUT, MIN_FLOOR_PX};
+use crate::config::Config;
 #[cfg(test)]
 use crate::sync::LockExt;
 use crate::training::dataset::IgnoreMode;
@@ -56,7 +57,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Largest request body of the three POST routes.
-pub(super) const BODY_LIMIT: usize = 4 * 1024;
+pub(super) use super::refine::CARD_BODY_LIMIT as BODY_LIMIT;
 /// Frames the rule writes at most per call (also its default).
 pub(super) const RESOLVE_LIMIT: usize = 500;
 /// How long a walk's answer is kept.
@@ -86,7 +87,7 @@ fn floor_opt(f: Option<SizeFloor>) -> serde_json::Value {
 // The walk and its cache
 
 /// What one walk knows about a floor.
-struct Computed {
+pub(super) struct Computed {
     /// None with no floor shown.
     counts: Option<FloorCounts>,
     /// Pending proposals the rule would dismiss under the shown floor, and the unreviewed frames
@@ -140,56 +141,30 @@ fn key_of(f: Option<SizeFloor>) -> String {
     f.map_or_else(|| "-".into(), |f| format!("{}@{}", f.px.to_bits(), f.input))
 }
 
-/// The walks' answers per folder, class list and floor (one per process, [`CACHE`]; a test makes
-/// its own, so other tests clearing the process's cannot touch it). No stamp: nothing outside the
-/// files and the key changes a floor's answer. Derefs to its [`WalkCache`] (`forget`, and what the
-/// tests look at).
-struct Cache(WalkCache<Arc<Computed>>);
+/// The walks' answers of the process per folder, class list and floor; a test makes its own, so
+/// other tests clearing the process's cannot touch it. No stamp: nothing outside the files and the
+/// key changes a floor's answer. Dropped by a floor save and by
+/// [`super::refine::label_files_changed`].
+pub(super) static CACHE: WalkCache<Arc<Computed>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
-impl std::ops::Deref for Cache {
-    type Target = WalkCache<Arc<Computed>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-static CACHE: Cache = Cache::new();
-
-/// Drop every kept answer of the process (a floor was saved or the rule wrote).
-pub(super) fn forget() {
-    CACHE.forget();
-}
-
-/// How many times [`forget`] dropped the answers (tests of other modules).
-#[cfg(test)]
-pub(super) fn forgotten() -> u64 {
-    CACHE.generation.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-impl Cache {
-    const fn new() -> Self {
-        Self(WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR))
-    }
-
-    fn computed(
-        &self,
-        dir: &Path,
-        classes: &[String],
-        hidden: &[String],
-        shown: Option<SizeFloor>,
-        saved: Option<SizeFloor>,
-    ) -> Arc<Computed> {
-        let key = format!(
-            "{}\u{1f}{}\u{1f}{}",
-            wanted_key(dir, classes, hidden),
-            key_of(shown),
-            key_of(saved)
-        );
-        self.get_or_walk(key, "", || {
-            Arc::new(compute(dir, classes, hidden, shown, saved))
-        })
-    }
+/// [`compute`], kept in `cache` [`KEEP_FOR`].
+fn computed(
+    cache: &WalkCache<Arc<Computed>>,
+    dir: &Path,
+    classes: &[String],
+    hidden: &[String],
+    shown: Option<SizeFloor>,
+    saved: Option<SizeFloor>,
+) -> Arc<Computed> {
+    let key = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        wanted_key(dir, classes, hidden),
+        key_of(shown),
+        key_of(saved)
+    );
+    cache.get_or_walk(key, "", || {
+        Arc::new(compute(dir, classes, hidden, shown, saved))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -239,9 +214,8 @@ fn floor_from_query(q: &BTreeMap<String, String>) -> Result<Option<SizeFloor>, S
 
 /// The answer of `GET /v1/refine/floor` for `state` and the floor asked for (None = the saved).
 fn floor_of(state: &AppState, asked: Option<SizeFloor>) -> serde_json::Value {
-    let config = state.config_read().clone();
-    let dir = config.collect.resolved_review_dir(&config.data_root());
-    let saved = config.collect.size_floor;
+    let ctx = review_ctx(state);
+    let saved = ctx.size_floor();
     let shown = asked.or(saved);
     let mut v = serde_json::json!({
         "success": true,
@@ -258,29 +232,23 @@ fn floor_of(state: &AppState, asked: Option<SizeFloor>) -> serde_json::Value {
         "counts": null,
         "pending": { "boxes": 0, "frames": 0 },
         "restorable": { "boxes": 0, "frames": 0 },
-        "ignore_mode": config.training.ignore.as_str(),
+        "ignore_mode": ctx.config.training.ignore.as_str(),
     });
     let Some(o) = v.as_object_mut() else {
         return v;
     };
     // An unplugged drive is never an empty dataset: nothing is read from it.
-    if let Some(why) = config.collect.review_folder_problem(&dir) {
+    if let Some(why) = ctx.folder_problem() {
         o.insert("folder_missing".into(), true.into());
         o.insert("message".into(), why.into());
         return v;
     }
-    let (input, from) = suggested_input(state, &dir);
+    let (input, from) = suggested_input(state, &ctx.dir);
     o.insert(
         "suggested".into(),
         serde_json::json!({ "px": SUGGESTED_PX, "input": input, "from": from }),
     );
-    let all = CACHE.computed(
-        &dir,
-        &config.collect.classes,
-        &config.collect.hidden_classes,
-        shown,
-        saved,
-    );
+    let all = computed(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, shown, saved);
     o.insert(
         "restorable".into(),
         serde_json::json!({ "boxes": all.restorable_boxes, "frames": all.restorable_frames }),
@@ -331,6 +299,29 @@ pub(super) async fn floor(
 }
 
 // ---------------------------------------------------------------------------------------------
+// The settings routes' save (this card's and the Static objects card's)
+
+/// Save a setting of a card (the size floor, the ignore mode, the static cap) through
+/// [`save_config`] with `edit` (which also validates), off the async workers: 200 `{success: true,
+/// message, <key>: <value>}` with the key and value `saved` gives (run only once the save went
+/// through), or 400 `{success: false, message: "Not saved: <why>"}`.
+pub(super) async fn save_setting(
+    state: Arc<AppState>,
+    edit: impl FnOnce(&mut Config) -> anyhow::Result<()> + Send + 'static,
+    saved: impl FnOnce() -> (&'static str, serde_json::Value) + Send + 'static,
+) -> Response {
+    blocking(move || match save_config(&state, "refine page", edit) {
+        Ok(message) => {
+            let (key, value) = saved();
+            Json(serde_json::json!({ "success": true, "message": message, key: value }))
+                .into_response()
+        }
+        Err(e) => json_fail(StatusCode::BAD_REQUEST, format!("Not saved: {e:#}")),
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
 // POST /v1/refine/size-floor and /v1/refine/ignore-mode
 
 /// Body of `POST /v1/refine/size-floor`.
@@ -374,24 +365,17 @@ pub(super) async fn size_floor(
             );
         }
     };
-    blocking(move || {
-        let r = save_config(&state, "refine page", |c| {
+    save_setting(
+        state,
+        move |c| {
             c.collect.size_floor = new;
             c.collect.validate(&c.data_root())
-        });
-        match r {
-            Ok(message) => {
-                forget();
-                Json(serde_json::json!({
-                    "success": true,
-                    "message": message,
-                    "size_floor": floor_opt(new),
-                }))
-                .into_response()
-            }
-            Err(e) => json_fail(StatusCode::BAD_REQUEST, format!("Not saved: {e:#}")),
-        }
-    })
+        },
+        move || {
+            CACHE.forget();
+            ("size_floor", floor_opt(new))
+        },
+    )
     .await
 }
 
@@ -414,21 +398,14 @@ pub(super) async fn ignore_mode(
         Err((status, message)) => return json_fail(status, message),
     };
     let mode = b.mode;
-    blocking(move || {
-        let r = save_config(&state, "refine page", |c| {
+    save_setting(
+        state,
+        move |c| {
             c.training.ignore = mode;
             c.training.validate()
-        });
-        match r {
-            Ok(message) => Json(serde_json::json!({
-                "success": true,
-                "message": message,
-                "mode": mode.as_str(),
-            }))
-            .into_response(),
-            Err(e) => json_fail(StatusCode::BAD_REQUEST, format!("Not saved: {e:#}")),
-        }
-    })
+        },
+        move || ("mode", mode.as_str().into()),
+    )
     .await
 }
 
@@ -470,30 +447,24 @@ pub(super) async fn resolve_small(
     }
     let (dry_run, restore) = (b.dry_run, b.restore);
     blocking(move || {
-        let config = state.config_read().clone();
-        let saved = config.collect.size_floor;
+        let ctx = review_ctx(&state);
+        let saved = ctx.size_floor();
         if saved.is_none() && !restore {
             return json_fail(
                 StatusCode::BAD_REQUEST,
                 "Not run: no size floor is saved. Set one in the Too small card and save it first.",
             );
         }
-        let dir = config.collect.resolved_review_dir(&config.data_root());
-        if let Some(why) = config.collect.review_folder_problem(&dir) {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "success": false, "folder_missing": true, "message": why,
-                })),
-            )
-                .into_response();
+        if let Some(why) = ctx.folder_problem() {
+            return folder_unavailable(why);
         }
-        let filters = rule_filters(&config.collect.classes, &config.collect.hidden_classes);
+        let dir = &ctx.dir;
+        let filters = rule_filters(&ctx.classes, &ctx.hidden);
         let o = match saved {
             Some(floor) if !restore => {
-                bulk::bulk_resolve_small(&dir, &filters, floor, dry_run, limit)
+                bulk::bulk_resolve_small(dir, &filters, floor, dry_run, limit)
             }
-            _ => bulk::bulk_restore_small(&dir, &filters, saved, dry_run, limit),
+            _ => bulk::bulk_restore_small(dir, &filters, saved, dry_run, limit),
         };
         let frames = if dry_run { o.eligible } else { o.done_count };
         if !dry_run {
@@ -896,32 +867,33 @@ mod tests {
             input: 384,
         };
         // A cache of its own: other tests clear the process's at any time.
-        let cache = Cache::new();
-        let first = cache.computed(&review, &classes, &none, Some(f10), None);
-        let again = cache.computed(&review, &classes, &none, Some(f10), None);
+        let cache = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+        let first = computed(&cache, &review, &classes, &none, Some(f10), None);
+        let again = computed(&cache, &review, &classes, &none, Some(f10), None);
         assert!(Arc::ptr_eq(&first, &again), "kept");
-        forget();
+        CACHE.forget();
         assert!(Arc::ptr_eq(
             &first,
-            &cache.computed(&review, &classes, &none, Some(f10), None)
+            &computed(&cache, &review, &classes, &none, Some(f10), None)
         ));
-        let other = cache.computed(&review, &classes, &none, Some(f20), None);
+        let other = computed(&cache, &review, &classes, &none, Some(f20), None);
         assert!(!Arc::ptr_eq(&first, &other), "another floor");
-        let saved = cache.computed(&review, &classes, &none, Some(f10), Some(f10));
+        let saved = computed(&cache, &review, &classes, &none, Some(f10), Some(f10));
         assert!(!Arc::ptr_eq(&first, &saved), "another saved floor");
         let hid = vec!["car".to_string()];
         assert!(!Arc::ptr_eq(
             &first,
-            &cache.computed(&review, &classes, &hid, Some(f10), None)
+            &computed(&cache, &review, &classes, &hid, Some(f10), None)
         ));
         cache.forget();
         assert!(!Arc::ptr_eq(
             &first,
-            &cache.computed(&review, &classes, &none, Some(f10), None)
+            &computed(&cache, &review, &classes, &none, Some(f10), None)
         ));
         // Bounded: many floors never keep more than KEEP answers.
         for px in 1..=20 {
-            cache.computed(
+            computed(
+                &cache,
                 &review,
                 &classes,
                 &none,

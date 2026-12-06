@@ -207,13 +207,7 @@ pub(in crate::server) async fn rescore(State(state): State<Arc<AppState>>) -> Re
         let cfg = state.config_read().clone();
         let src = Source::of(&cfg);
         if let Some(why) = src.problem {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "success": false, "folder_missing": true, "message": why,
-                })),
-            )
-                .into_response();
+            return crate::server::review::folder_unavailable(why);
         }
         let preds = crate::benchmark::search::preds_path(&state.config_path);
         let done = crate::benchmark::cameras::rescore::rescore_locked(&held, &cfg, &path, &preds);

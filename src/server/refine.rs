@@ -31,6 +31,7 @@
 //! writes boxes (through [`suggestions::accept`]) or the config.
 
 use super::answer::{json_body, json_fail};
+use super::review::{folder_unavailable, in_list_spelling, review_ctx};
 use super::train_area::{REFINE, tab_title};
 use super::walk_cache::{WalkCache, wanted_key};
 use super::{AppState, Shared, blocking, render, training};
@@ -61,8 +62,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Largest request body of `POST /v1/refine/check`.
+/// Largest request body of `POST /v1/refine/check` (its scene and camera lists).
 pub(super) const BODY_LIMIT: usize = 16 * 1024;
+/// Largest request body of the cards' POST routes (`refine_floor`, `refine_spots`): a few small
+/// fields each.
+pub(super) const CARD_BODY_LIMIT: usize = 4 * 1024;
 /// How long a walk's counts answer the Refine tab.
 const OPEN_TTL: Duration = Duration::from_secs(60);
 /// How long a walk's counts answer the Train area's strip without a new walk: it polls every 30 s
@@ -274,7 +278,8 @@ impl Drop for Refreshed {
 /// is given with no walk; otherwise a walk starts on its own thread (at most one per key at a time
 /// and one started per key per [`STRIP_WALK_EVERY`]), which still waits its turn on the one walk at
 /// a time, so never two walks at once, and a later call finds its answer. An older answer of the
-/// same queue is given meanwhile.
+/// same queue is given meanwhile. `hidden` is taken in the class list's spelling
+/// ([`in_list_spelling`]), as the Refine tab keeps its counts, so a hand-edited `BIRD` finds them.
 pub(super) fn open_cached(
     dir: &Path,
     classes: &[String],
@@ -291,6 +296,7 @@ fn open_cached_in(
     hidden: &[String],
     stamp: &str,
 ) -> Option<Open> {
+    let hidden = &in_list_spelling(hidden, classes);
     let key = wanted_key(dir, classes, hidden);
     // Another queue: the answer is of the checks before, and no number is better than its.
     let kept = store
@@ -353,9 +359,9 @@ pub(super) fn forget_counts() {
 /// left the others stale (QA-091).
 pub(super) fn label_files_changed() {
     OPEN.forget();
-    super::refine_spots::forget();
-    super::refine_floor::forget();
-    super::refine_coverage::forget();
+    super::refine_spots::CACHE.forget();
+    super::refine_floor::CACHE.forget();
+    super::refine_coverage::CACHE.forget();
 }
 
 /// Count the open suggestions of `dir` now and keep the answer, as the Refine tab does; whether
@@ -610,8 +616,8 @@ fn quick_models(
 /// quick check's (`quick_report`, `quick_report_problem`), each its mode's last one.
 fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
     let revision = state.config.revision();
-    let config = state.config_read().clone();
-    let dir = config.collect.resolved_review_dir(&config.data_root());
+    let ctx = review_ctx(state);
+    let (config, dir) = (&ctx.config, &ctx.dir);
     let runs = training::records(state);
     let tasks = training::tasks(state);
     let mut v = serde_json::json!({
@@ -625,8 +631,8 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
         "last": last_of(&tasks),
         "capability": capability_bits(
             cap,
-            check::tighten_weights_ready(&config),
-            &config,
+            check::tighten_weights_ready(config),
+            config,
             revision,
         ),
         "limits": {
@@ -638,26 +644,21 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
         return v;
     };
     // An unplugged drive is never an empty dataset: nothing is read from it.
-    if let Some(why) = config.collect.review_folder_problem(&dir) {
+    if let Some(why) = ctx.folder_problem() {
         o.insert("folder_missing".into(), true.into());
         o.insert("message".into(), why.into());
         return v;
     }
     for (key, (report, problem)) in [
-        ("report", read_report(&dir)),
-        ("quick_report", read_quick_report(&dir)),
+        ("report", read_report(dir)),
+        ("quick_report", read_quick_report(dir)),
     ] {
         o.insert(key.into(), serde_json::to_value(report).unwrap_or_default());
         if let Some(p) = problem {
             o.insert(format!("{key}_problem"), p.into());
         }
     }
-    let open = open_counts(
-        &dir,
-        &config.collect.classes,
-        &config.collect.hidden_classes,
-        &queue_stamp(&tasks),
-    );
+    let open = open_counts(dir, &ctx.classes, &ctx.hidden, &queue_stamp(&tasks));
     o.insert(
         "open".into(),
         serde_json::to_value(open).unwrap_or_default(),
@@ -904,6 +905,9 @@ impl Refusal {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
+        if self.folder_missing {
+            return folder_unavailable(self.message);
+        }
         let body = match self.needs_confirm {
             Some((open, tightens, frames)) => serde_json::json!({
                 "success": false,
@@ -1115,10 +1119,10 @@ mod tests {
     fn label_files_changed_drops_every_refine_cache() {
         let counts = || {
             (
-                OPEN.generation.load(Ordering::SeqCst),
-                super::super::refine_spots::forgotten(),
-                super::super::refine_floor::forgotten(),
-                super::super::refine_coverage::forgotten(),
+                OPEN.forgotten(),
+                super::super::refine_spots::CACHE.forgotten(),
+                super::super::refine_floor::CACHE.forgotten(),
+                super::super::refine_coverage::CACHE.forgotten(),
             )
         };
         let before = counts();
@@ -1768,6 +1772,28 @@ mod tests {
         for k in store.kept.lock_recover().values_mut() {
             k.at = Instant::now() - ago;
         }
+    }
+
+    /// QA-112 for the strip: the Refine tab keeps its counts under the class list's spelling of the
+    /// hidden classes ([`review_ctx`]), and the strip, handed the config's hand-edited `PERSON`,
+    /// finds them without a walk of its own.
+    #[test]
+    fn the_strip_finds_the_tabs_count_under_a_hand_edited_hidden_spelling() {
+        let store = store();
+        let dir = scratch();
+        let review = dir.join("dataset");
+        frame_with(
+            &review,
+            "patio",
+            "h1",
+            vec![suggestion(Kind::Add, None, Some(FAR))],
+        );
+        let classes = vec!["car".to_string(), "person".to_string()];
+        let tab = open_counts_in(store, &review, &classes, &["person".to_string()], "");
+        assert_eq!(tab.add, 1);
+        let strip = open_cached_in(store, &review, &classes, &["PERSON".to_string()], "");
+        assert_eq!(strip, Some(tab));
+        assert_eq!(store.walks.load(Ordering::SeqCst), 1, "no walk of its own");
     }
 
     /// The strip's read never waits: nothing before the first walk, then the kept answer, nothing
