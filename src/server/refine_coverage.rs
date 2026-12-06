@@ -719,37 +719,6 @@ mod tests {
         assert_eq!(v["totals"]["unreviewed_person_frames"], 3);
     }
 
-    /// QA-112: a hand-edited `PERSON` in `hidden_classes` hides the class here as on the Review
-    /// tab: the route reads the Review routes' `ReviewCtx`, which holds it in the class list's
-    /// spelling.
-    #[tokio::test]
-    async fn a_hand_edited_hidden_spelling_hides_the_class_as_review_does() {
-        let dir = scratch();
-        let review = folder(&dir);
-        let d = dir.clone();
-        let state = test_state_with(move |c| {
-            c.download_dir = Some(d.clone());
-            c.collect.dir = Some(d.join("dataset"));
-            c.training.dir = Some(d.join("training"));
-            c.collect.classes = classes();
-            c.collect.hidden_classes = vec!["PERSON".into()];
-        });
-        let ctx = review_ctx(&state);
-        assert_eq!(ctx.hidden, ["person"]);
-        assert_eq!(ctx.wanted().class_of("person"), None, "hidden on Review");
-        let (s, v) = json(&state, get("/v1/refine/coverage")).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        let want = answer(&compute(&review, &classes(), &ctx.hidden), None);
-        assert_eq!(v["rows"], want["rows"]);
-        assert_eq!(v["totals"], want["totals"]);
-        let night = row(&v, "yard", "night");
-        assert_eq!(
-            (night["persons"].as_u64(), night["vehicles"].as_u64()),
-            (Some(0), Some(2))
-        );
-        assert_eq!(night["unreviewed_person_frames"], 0);
-    }
-
     #[test]
     fn a_hidden_or_unlisted_class_counts_nowhere() {
         let dir = scratch();

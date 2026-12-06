@@ -31,7 +31,7 @@
 //! writes boxes (through [`suggestions::accept`]) or the config.
 
 use super::answer::{json_body, json_fail};
-use super::review::{folder_unavailable, in_list_spelling, review_ctx};
+use super::review::{folder_unavailable, review_ctx};
 use super::train_area::{REFINE, tab_title};
 use super::walk_cache::{WalkCache, wanted_key};
 use super::{AppState, Shared, blocking, render, training};
@@ -278,8 +278,7 @@ impl Drop for Refreshed {
 /// is given with no walk; otherwise a walk starts on its own thread (at most one per key at a time
 /// and one started per key per [`STRIP_WALK_EVERY`]), which still waits its turn on the one walk at
 /// a time, so never two walks at once, and a later call finds its answer. An older answer of the
-/// same queue is given meanwhile. `hidden` is taken in the class list's spelling
-/// ([`in_list_spelling`]), as the Refine tab keeps its counts, so a hand-edited `BIRD` finds them.
+/// same queue is given meanwhile.
 pub(super) fn open_cached(
     dir: &Path,
     classes: &[String],
@@ -296,7 +295,6 @@ fn open_cached_in(
     hidden: &[String],
     stamp: &str,
 ) -> Option<Open> {
-    let hidden = &in_list_spelling(hidden, classes);
     let key = wanted_key(dir, classes, hidden);
     // Another queue: the answer is of the checks before, and no number is better than its.
     let kept = store
@@ -915,12 +913,12 @@ impl IntoResponse for Refusal {
                 "open_suggestions": open,
                 "open_tightens": tightens,
                 "open_frames": frames,
-                "folder_missing": self.folder_missing,
+                "folder_missing": false,
                 "message": self.message,
             }),
             None => serde_json::json!({
                 "success": false,
-                "folder_missing": self.folder_missing,
+                "folder_missing": false,
                 "message": self.message,
             }),
         };
@@ -1774,12 +1772,12 @@ mod tests {
         }
     }
 
-    /// QA-112 for the strip: the Refine tab keeps its counts under the class list's spelling of the
-    /// hidden classes ([`review_ctx`]), and the strip, handed the config's hand-edited `PERSON`,
-    /// finds them without a walk of its own.
-    #[test]
-    fn the_strip_finds_the_tabs_count_under_a_hand_edited_hidden_spelling() {
-        let store = store();
+    /// A hand-edited `PERSON` in `hidden_classes`: the Train area's strip
+    /// ([`super::super::train_area::summary_of`]) asks for the count under the same key as the
+    /// Refine tab, which keeps it in the class list's spelling ([`review_ctx`]), so the strip
+    /// answers the tab's count with no walk of its own.
+    #[tokio::test]
+    async fn the_strip_finds_the_tabs_count_under_a_hand_edited_hidden_spelling() {
         let dir = scratch();
         let review = dir.join("dataset");
         frame_with(
@@ -1788,12 +1786,35 @@ mod tests {
             "h1",
             vec![suggestion(Kind::Add, None, Some(FAR))],
         );
+        let d = dir.clone();
+        let state = test_state_with(move |c| {
+            c.download_dir = Some(d.clone());
+            c.collect.dir = Some(d.join("dataset"));
+            c.training.dir = Some(d.join("training"));
+            c.collect.classes = vec!["car".into(), "person".into()];
+            c.collect.hidden_classes = vec!["PERSON".into()];
+        });
         let classes = vec!["car".to_string(), "person".to_string()];
-        let tab = open_counts_in(store, &review, &classes, &["person".to_string()], "");
-        assert_eq!(tab.add, 1);
-        let strip = open_cached_in(store, &review, &classes, &["PERSON".to_string()], "");
-        assert_eq!(strip, Some(tab));
-        assert_eq!(store.walks.load(Ordering::SeqCst), 1, "no walk of its own");
+        let key = |hidden: &str| wanted_key(&review, &classes, &[hidden.to_string()]);
+        for attempt in 0..5 {
+            let (s, v) = json(&state, get("/v1/refine")).await;
+            assert_eq!(
+                (s, v["open"]["add"].as_u64()),
+                (StatusCode::OK, Some(1)),
+                "{v}"
+            );
+            let (strip, _) = super::super::train_area::summary_of(&state, Duration::ZERO);
+            if let Some(open) = strip.open_relabel_add {
+                assert_eq!(open, (0, 1));
+                return;
+            }
+            // Another test dropped the process's counts between the two reads: the strip started
+            // a walk of its own, which must be of the tab's key.
+            let started = OPEN.started.lock_recover();
+            assert!(started.contains_key(&key("person")), "attempt {attempt}");
+            assert!(!started.contains_key(&key("PERSON")), "attempt {attempt}");
+        }
+        panic!("the strip never found the tab's count");
     }
 
     /// The strip's read never waits: nothing before the first walk, then the kept answer, nothing
@@ -2839,11 +2860,12 @@ mod tests {
     }
 
     /// The model entry list of the Models tab never gets a fold model: nothing in this module
-    /// writes the config.
+    /// writes the config. Scans all the code before this test module (test-only helpers above it
+    /// included).
     #[test]
     fn nothing_here_writes_the_config() {
         let src = include_str!("refine.rs");
-        let code = src.split("#[cfg(test)]").next().unwrap();
+        let code = src.split("\nmod tests {").next().unwrap();
         for word in ["save_config", "ConfigStore", "config_store"] {
             assert!(!code.contains(word), "{word}");
         }

@@ -56,8 +56,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Largest request body of the three POST routes.
-pub(super) use super::refine::CARD_BODY_LIMIT as BODY_LIMIT;
 /// Frames the rule writes at most per call (also its default).
 pub(super) const RESOLVE_LIMIT: usize = 500;
 /// How long a walk's answer is kept.

@@ -45,8 +45,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Largest request body of the two POST routes.
-pub(super) use super::refine::CARD_BODY_LIMIT as BODY_LIMIT;
 /// How long a walk's answer is kept.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 /// Most answers kept at once (folders under review x class lists).

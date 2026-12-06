@@ -400,25 +400,24 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         (
             "/v1/refine/accept-spot",
             post(refine_spots::accept_spot_route)
-                .layer(DefaultBodyLimit::max(refine_spots::BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/static-cap",
-            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine_spots::BODY_LIMIT)),
+            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         ("/v1/refine/floor", get(refine_floor::floor)),
         (
             "/v1/refine/size-floor",
-            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/ignore-mode",
-            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/resolve-small",
-            post(refine_floor::resolve_small)
-                .layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::resolve_small).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         ("/train/dataset", get(train_area::dataset_page)),
         ("/train/train", get(training::train_tab)),
