@@ -39,16 +39,23 @@ cargo build --release --locked --bins
     stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
     nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
     puts the old version's removal inside the transaction, so a refused upgrade leaves it installed and running.
-    With 0.2.0 or earlier installed (an `Upgrade` row, `BOP_OLD_RELEASE`; a pre-release build numbered 0.2.0 too)
-    and the folder there (`DirectorySearch`, `BOP_OLD_DATADIR`), a launch condition stops setup before
-    InstallInitialize instead, with the README's step in its message, so no old version's removal is ever rolled back
-    (its rollback would put files back as SYSTEM into a program folder an older setup let you choose).
+    With 0.2.0 or earlier installed (an `Upgrade` row, `BOP_OLD_RELEASE`; a development build numbered 0.2.0 too,
+    unless it wrote the marker `HKLM\SOFTWARE\BlueOnyxPrism` `DataFolderRule` = 1 that every build with this rule
+    writes, `BOP_RULE_MARKER`), two launch conditions stop setup before InstallInitialize instead, so no old version's
+    removal is ever rolled back (its rollback would put files back as SYSTEM): anything at the data folder's place, a
+    folder (`DirectorySearch`, `BOP_OLD_DATADIR`) or a file any user can make there (`FileSearch`,
+    `BOP_OLD_DATAFILE`), with the README's step in the message; and the old service exe outside
+    `C:\Program Files\Blue Onyx Prism` (`ComponentSearch` on its component GUID, the same in 0.1.0 and 0.2.0,
+    `BOP_OLD_PROGRAM`), whose setup let you choose a folder other accounts may change: uninstall it first, with the
+    data folder set aside, because its uninstall deletes it. The marker keeps the next build, still numbered 0.2.0,
+    from stopping over an install of this one.
   - No folder above it may let another account rename or delete it, and the program folder must pass the same
     owner and write check (it is fixed at `C:\Program Files\Blue Onyx Prism`: the custom action runs from there).
-    The custom actions pass the folders Windows Installer resolved (`-BopRoot "[CommonAppDataFolder]BlueOnyxPrism"
-    -BopProgramFolder "[ProgramFiles64Folder]Blue Onyx Prism"`); the script stops unless they are the folders
-    Windows knows and it runs from `<program folder>\scripts` (a `CommonAppDataFolder=` on the command line would
-    otherwise have it check one folder while the service uses another). As SYSTEM it loads only Windows
+    The custom actions pass the folders Windows Installer resolved (`-BopRoot "[DATADIR]\"`, the folder of the
+    config the service starts with, and `-BopProgramFolder "[ProgramFiles64Folder]Blue Onyx Prism"`); the script stops
+    unless they are the folders Windows knows and it runs from `<program folder>\scripts`, a folder it can name (a
+    `DATADIR=` or `CommonAppDataFolder=` on the command line would otherwise have it check one folder while the
+    service uses another). As SYSTEM it loads only Windows
     PowerShell's own modules (`PSModulePath` set first: a folder of the machine's path others can write could
     otherwise plant one).
   - Its DACL is then made exactly: Administrators/SYSTEM full control, LocalService modify, Users read and execute on
@@ -143,8 +150,8 @@ data folder's owner, reparse attribute and exact DACL (read with icacls and `Get
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
 
 - Refused with exit 1603, the reason in the log, no product and the folder unchanged (owner, DACL and SHA-256 of every
-  file): another `INSTALLFOLDER`; a data folder a non-admin made first, with a file in it; a data folder that is a
-  junction a non-admin made (its target unchanged).
+  file): another `INSTALLFOLDER`; another `DATADIR`; a data folder a non-admin made first, with a file in it; a data
+  folder that is a junction a non-admin made (its target unchanged).
 - A fresh install while a non-admin (`junction-racer.ps1`: the runner's token with Administrators deny-only, no
   privileges, Medium integrity) tries `FSCTL_SET_REPARSE_POINT` on the data folder as fast as it can. It must see the
   folder and fail with access denied (5) on every try. A control run first, in the same job, shows the racer converts a
@@ -153,7 +160,8 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   `CreateDirectory` with a security descriptor applying it as the folder is created.
 - Install, repair (`/fa`), plain uninstall: the data stays. An install over that folder keeps it. The folder given a
   0.2.0 ACL and a token is refused and unchanged; the README's manual step (rename to `BlueOnyxPrism.old`, install,
-  copy the dataset back, never the config) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
+  copy the dataset back with `robocopy /E /XJ /COPY:DAT`, which leaves a junction planted in it behind, never the
+  config) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
   folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
 
 These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
@@ -162,8 +170,10 @@ the service running, as a user would run it). Rounds 2 to 5 start from what the 
 `packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
-and the wait for the process after it (`BopWaitServiceExit`, whose `Blue Onyx Prism stop wait:` line it requires in the
-repair's log): without them the repair replaced the program's files while the stopping service was still exiting,
+and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
+is LocalService's, so another account's process of the same name cannot hold up a repair or an upgrade; its
+`Blue Onyx Prism stop wait:` line is required in the repair's log; before the repair, round 7 runs that line from
+`main.wxs` against the running service with a 2 s limit, which must count its process and exit 1): without them the repair replaced the program's files while the stopping service was still exiting,
 started the service inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
 process handle, so stopping it never reaches a process that got its id later.
 
@@ -171,7 +181,11 @@ process handle, so stopping it never reaches a process that got its id later.
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
 installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
 any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
-then the manual step (without the config, whose one edit is typed in again) must make it succeed.
+also with a file where the data folder was, then the manual step (without the config, whose one edit is typed in
+again; the dataset through robocopy past a planted junction) must make it succeed. Then the old release installed
+into a folder of its own (`INSTALLFOLDER=C:\BopOld-...`) must stop the upgrade at the other launch condition, and,
+when this build is numbered like the old release (so the upgrade uses a stand-in one patch above it), an install of
+this build must upgrade to that stand-in: the `DataFolderRule` marker.
 
 Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs through `bounded.ps1`'s `Invoke-Bounded`:
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether

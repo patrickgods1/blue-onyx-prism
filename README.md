@@ -265,19 +265,23 @@ deletes it with no option to keep it. Upgrade to a newer version first, then uni
 
 Windows MSI only. Versions 0.1.0 and 0.2.0 left `C:\ProgramData\BlueOnyxPrism` writable by every
 account on the PC, and the service loads DLLs and models from it, so a newer installer does not use
-that folder. With 0.2.0 or earlier installed and that folder there, setup stops before it changes
-anything, with a message that starts "Blue Onyx Prism setup stopped:" (a pre-release build numbered
-0.2.0 counts too); a folder like that without the old version installed stops setup the same way,
-with "Setup ended because of an error; nothing was changed". Either way the version you have keeps
-running. The one step: set the old folder aside, then install. In an elevated PowerShell (Start,
-type *PowerShell*, *Run as administrator*):
+that folder. With 0.2.0 or earlier installed (or a development build from before this rule, also
+numbered 0.2.0) and that folder there, or a file of that name, setup stops before it changes
+anything, with a message that starts "Blue Onyx Prism setup stopped:"; a folder like that without
+the old version installed stops setup the same way, with "Setup ended because of an error; nothing
+was changed". Either way the version you have keeps running. The one step: set the old folder
+aside, then install. In an elevated PowerShell (Start, type *PowerShell*, *Run as administrator*):
 
 ```powershell
 Stop-Service BlueOnyxPrismService
 Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old
 ```
 
-Then run the installer again. It makes a new `C:\ProgramData\BlueOnyxPrism` and the service starts
+Then run the installer again. If you installed the old version into a folder other than
+`C:\Program Files\Blue Onyx Prism`, setup stops with a message naming that folder: this version
+installs only there, and a failed upgrade would write the old files back into a folder other
+accounts may be able to change. Set the data folder aside first, as above (the old version's
+uninstall deletes it), then uninstall the old version (*Settings*, *Apps*), then run the installer. It makes a new `C:\ProgramData\BlueOnyxPrism` and the service starts
 from scratch: it downloads OpenVINO, ONNX Runtime and the default model again (the tools for
 exporting and training too, when you use them) and rebuilds its cache, which takes a few minutes;
 the web UI asks you to create the first account, and the HTTPS certificate is new.
@@ -303,10 +307,20 @@ cannot hurt the new install:
   C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json add-model --path <file>`, elevated),
   never from the old folder: a file you recognize by name can hold other bytes.
 - `dataset`, if you collected frames (pre-release builds only): frames and label files, which the
-  service reads as data. Copy it back as administrator, with the service stopped
-  (`Stop-Service BlueOnyxPrismService`, copy, `Start-Service BlueOnyxPrismService`). Not
-  `training`: its runs hold checkpoints and models that the training tools and the service load;
-  train again from the dataset.
+  service reads as data. Copy it back with this command, which skips junctions and links (`/XJ`:
+  another account could have planted one that leads to your own files) and takes no permissions
+  along (`/COPY:DAT`), in an elevated PowerShell with the service stopped. First check that the
+  `dataset` folder itself is no link (the first line prints nothing for a real folder):
+
+  ```powershell
+  (Get-Item -Force C:\ProgramData\BlueOnyxPrism.old\dataset).LinkType
+  Stop-Service BlueOnyxPrismService
+  robocopy C:\ProgramData\BlueOnyxPrism.old\dataset C:\ProgramData\BlueOnyxPrism\dataset /E /XJ /COPY:DAT
+  Start-Service BlueOnyxPrismService
+  ```
+
+  Not `training`: its runs hold checkpoints and models that the training tools and the service
+  load; train again from the dataset.
 - Never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`: they come back by themselves, and a
   copy would bring along whatever another account put there.
 

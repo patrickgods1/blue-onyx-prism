@@ -91,14 +91,72 @@ fn the_msi_waits_for_the_stop_and_not_for_the_start() {
     }
 }
 
+/// The value of the `SetProperty` with this `Id`, `&quot;` unescaped.
+fn set_property(wxs: &str, id: &str) -> String {
+    let start = wxs
+        .find(&format!(r#"<SetProperty Id="{id}""#))
+        .unwrap_or_else(|| panic!("the SetProperty {id}"));
+    let rest = &wxs[start..];
+    let value = &rest[rest.find(r#"Value=""#).unwrap() + 7..];
+    let value = value[..value.find('"').unwrap()].replace("&quot;", "\"");
+    assert!(!value.contains('&'), "only &quot; is escaped: {value}");
+    value
+}
+
+/// `value` as Windows Installer formats it: every `[...]` must be one of `props`, which are
+/// replaced by their values, and no `{ }` may hold a `[` (Windows Installer drops a `{ }`
+/// segment whose property is empty and keeps the others as they are).
+fn format_msi(value: &str, props: &[(&str, &str)]) -> String {
+    let found: Vec<&str> = value
+        .match_indices('[')
+        .map(|(i, _)| &value[i..i + value[i..].find(']').unwrap() + 1])
+        .collect();
+    for prop in &found {
+        assert!(
+            props.iter().any(|(name, _)| name == prop),
+            "{prop} is formatted by Windows Installer: {value}"
+        );
+    }
+    for (i, _) in value.match_indices('{') {
+        let group = &value[i..i + value[i..].find('}').expect("{ closes") + 1];
+        assert!(!group.contains('['), "a {{ }} holds a [ ]: {group}");
+    }
+    props.iter().fold(value.to_string(), |text, (name, with)| {
+        text.replace(name, with)
+    })
+}
+
+/// Runs a command line as WixQuietExec starts it: the quoted program, then the rest as is.
+fn run_line(line: &str) -> (Option<i32>, String) {
+    use std::os::windows::process::CommandExt;
+    let (program, args) = line[1..].split_once("\" ").expect("a quoted program");
+    let out = Command::new(program)
+        .raw_arg(args)
+        .env_remove("PSModulePath")
+        .output()
+        .expect("run the line");
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string()
+        + String::from_utf8_lossy(&out.stderr).trim();
+    (out.status.code(), text)
+}
+
+fn system32() -> String {
+    std::env::var("SystemRoot").unwrap() + r"\System32\"
+}
+
 /// The folders the MSI's two script steps pass: the ones Windows Installer resolved, which the
-/// script compares with the ones Windows knows. The test-only parameters (`-BopAnyFolders` skips
-/// that comparison; owners and admin stand-ins) never appear in the MSI.
+/// script compares with the ones Windows knows. The data folder is DATADIR, the folder of the
+/// config the service starts with, so a DATADIR= on the command line is refused rather than
+/// leaving the service on a folder nobody checked. The test-only parameters (`-BopAnyFolders`
+/// skips that comparison; owners and admin stand-ins) never appear in the MSI.
 #[test]
 fn the_msi_passes_its_folders_and_no_test_parameter() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
-    let folders = r#" -BopRoot &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />"#;
+    assert!(wxs.contains(
+        r#"Arguments="--config &quot;[DATADIR]blue_onyx_prism_config_service.json&quot;""#
+    ));
+    let folders = r#" -BopRoot &quot;[DATADIR]\&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />"#;
     for mode in ["Install", "Remove"] {
         let call = format!(r#"-File &quot;[#DataFolderScript]&quot; -BopMode {mode}{folders}"#);
         assert!(
@@ -110,56 +168,111 @@ fn the_msi_passes_its_folders_and_no_test_parameter() {
     for test_only in ["-BopAnyFolders", "-BopOwner", "-BopAdmin"] {
         assert!(!wxs.contains(test_only), "main.wxs passes {test_only}");
     }
+
+    // The line as formatted (DATADIR ends with a backslash, so [DATADIR]\ before the quote),
+    // run with a stand-in script that prints what it was given.
+    let base = common::temp_dir("msi_script_folders");
+    let stub = base.join("data_folder.ps1");
+    std::fs::write(
+        &stub,
+        "param($BopMode, $BopRoot, $BopProgramFolder)\r\n\
+         Write-Host \"mode=$BopMode|root=$BopRoot|program=$BopProgramFolder|\"\r\n",
+    )
+    .unwrap();
+    let stub = stub.display().to_string();
+    for (mode, id) in [
+        ("Install", "BopDataFolder"),
+        ("Remove", "BopDataFolderRemove"),
+    ] {
+        let line = format_msi(
+            &set_property(&wxs, id),
+            &[
+                ("[System64Folder]", &system32()),
+                ("[#DataFolderScript]", &stub),
+                ("[DATADIR]", r"C:\ProgramData\BlueOnyxPrism\"),
+                ("[ProgramFiles64Folder]", r"C:\Program Files\"),
+            ],
+        );
+        let (code, text) = run_line(&line);
+        assert_eq!(code, Some(0), "{line}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                r"mode={mode}|root=C:\ProgramData\BlueOnyxPrism\|program=C:\Program Files\Blue Onyx Prism|"
+            ),
+            "{line}"
+        );
+    }
 }
 
-/// Version 0.2.0 or earlier installed with its data folder there: stopped by a launch condition,
-/// before anything changes, rather than by the script after the old version's removal.
+/// An installed version without the data-folder rule (0.2.0 or earlier, or a build from main
+/// before the rule, which is 0.2.0 too) is stopped by launch conditions, before anything
+/// changes, rather than by the script after the old version's removal, whose rollback would
+/// write the old files back as SYSTEM: when anything (a folder or a file) is at the data
+/// folder's place, and when its service exe is outside the one program folder. A build with the
+/// rule writes a marker that lets the next build upgrade it.
 #[test]
-fn the_msi_stops_over_an_older_data_folder_before_any_change() {
+fn the_msi_stops_over_an_older_version_before_any_change() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
-    assert!(wxs.contains(
-        r#"<UpgradeVersion Maximum="0.2.0" IncludeMaximum="yes" OnlyDetect="yes" Property="BOP_OLD_RELEASE" />"#
-    ));
-    assert!(wxs.contains(r#"<DirectorySearch Id="OldDataFolderSearch" Path="[CommonAppDataFolder]BlueOnyxPrism" Depth="0" />"#));
-    assert!(wxs.contains(
-        r#"<Launch Condition="Installed OR NOT BOP_OLD_RELEASE OR NOT BOP_OLD_DATADIR"
-            Message="Blue Onyx Prism setup stopped: "#
-    ));
+    for part in [
+        r#"<UpgradeVersion Maximum="0.2.0" IncludeMaximum="yes" OnlyDetect="yes" Property="BOP_OLD_RELEASE" />"#,
+        r#"<DirectorySearch Id="OldDataFolderSearch" Path="[CommonAppDataFolder]BlueOnyxPrism" Depth="0" />"#,
+        r#"<DirectorySearch Id="ProgramDataSearch" Path="[CommonAppDataFolder]" Depth="0">
+        <FileSearch Id="OldDataFileSearch" Name="BlueOnyxPrism" />"#,
+        // ServiceComponent's GUID in the published 0.1.0 and 0.2.0 MSIs (read from their
+        // Component tables; WiX derives it from the folder and file, so builds share it).
+        r#"<ComponentSearch Id="OldServiceExeSearch" Guid="9D2369AD-1E9C-5ED3-B4B7-219F020CA66E" Type="file" />"#,
+        // The marker: written by every install with the rule, read before the conditions.
+        r#"<RegistryValue Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="DataFolderRule" Type="integer" Value="1" KeyPath="yes" />"#,
+        r#"<RegistrySearch Id="DataFolderRuleSearch" Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="DataFolderRule" Type="raw" Bitness="always64" />"#,
+        // Known before LaunchConditions, in both sequences.
+        r#"<SetProperty Id="BOP_DEFAULT_INSTALLFOLDER" Value="[ProgramFiles64Folder]Blue Onyx Prism\" Before="LaunchConditions" Sequence="both" />"#,
+    ] {
+        assert!(wxs.contains(part), "main.wxs has {part}");
+    }
+    let marker = &wxs[wxs
+        .find(r#"<Component Id="DataFolderRuleComponent""#)
+        .unwrap()..];
+    let marker = &marker[..marker.find("</Component>").unwrap()];
+    assert!(marker.contains("DataFolderRule"), "{marker}");
+    let feature_group = &wxs[wxs.find(r#"<ComponentGroup Id="ProgramFiles""#).unwrap()..];
+    assert!(
+        feature_group[..feature_group.find("</ComponentGroup>").unwrap()]
+            .contains(r#"<Component Id="DataFolderRuleComponent""#),
+        "the marker is installed with the program"
+    );
+    let stopped = "Blue Onyx Prism setup stopped: version 0.2.0 or earlier (or a development build from before this rule) is installed";
+    for condition in [
+        "Installed OR BOP_RULE_MARKER OR NOT BOP_OLD_RELEASE OR (NOT BOP_OLD_DATADIR AND NOT BOP_OLD_DATAFILE)",
+        "Installed OR BOP_RULE_MARKER OR NOT BOP_OLD_RELEASE OR NOT BOP_OLD_PROGRAM OR BOP_OLD_PROGRAM ~= BOP_DEFAULT_INSTALLFOLDER",
+    ] {
+        let launch = format!("<Launch Condition=\"{condition}\"\n            Message=\"{stopped}");
+        assert!(wxs.contains(&launch), "main.wxs has {launch}");
+    }
 }
 
-/// The inline command of `BopWaitServiceExit`, as Windows Installer formats it with `folder` as
-/// INSTALLFOLDER, and the full command line WixQuietExec starts.
-fn wait_command(wxs: &str, folder: &str) -> String {
-    let start = wxs
-        .find(r#"<SetProperty Id="BopWaitServiceExit""#)
-        .expect("the wait's SetProperty");
-    let rest = &wxs[start..];
-    let value = &rest[rest.find(r#"Value=""#).unwrap() + 7..];
-    let value = &value[..value.find('"').unwrap()];
-    let value = value.replace("&quot;", "\"");
-    assert!(!value.contains('&'), "only &quot; is escaped: {value}");
-    // Windows Installer formats [ ] and { }: only these properties may be in it.
-    let props: Vec<&str> = value
-        .match_indices('[')
-        .map(|(i, _)| &value[i..i + value[i..].find(']').unwrap() + 1])
-        .collect();
-    assert_eq!(props, ["[System64Folder]", "[INSTALLFOLDER]"], "{value}");
-    assert!(!value.contains('{') && !value.contains('}'), "{value}");
-    let system = std::env::var("SystemRoot").unwrap() + r"\System32\";
-    value
-        .replace("[System64Folder]", &system)
-        .replace("[INSTALLFOLDER]", folder)
+/// The SID of the account running this test.
+fn my_sid() -> String {
+    let out = Command::new(system32() + "whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("whoami");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"');
+    assert!(sid.starts_with("S-1-5-"), "{text}");
+    sid.to_string()
 }
 
 /// After the stop and before the files: the MSI waits until the service's process has ended
-/// (Stopped comes before it), at most 60 s, and stops setup when one is still running. Never on
-/// an uninstall, which must not depend on PowerShell. Runs the command against stand-in
-/// processes of the same name: one in the install folder is waited for, one elsewhere is not
-/// (no clock: the wait returns while that one still runs).
+/// (Stopped comes before it), at most 60 s, and stops setup when one is still running. Only
+/// processes of the service's account (LocalService) count: any account can start a process of
+/// that name. Never on an uninstall, which must not depend on PowerShell. Runs the command
+/// against stand-in processes of the same name, run by this test's account: with the MSI's owner
+/// they are not waited for (no clock: the wait returns while one still runs); with this account
+/// as the owner one is waited for until it ends, and one that outlasts a short limit stops setup.
 #[test]
 fn the_msi_waits_for_the_service_process_to_end() {
-    use std::os::windows::process::CommandExt;
     use std::time::Duration;
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
@@ -175,16 +288,31 @@ fn the_msi_waits_for_the_service_process_to_end() {
         .unwrap()..];
     let action = &action[..action.find("/>").unwrap()];
     assert!(action.contains(r#"Impersonate="no""#) && action.contains(r#"Return="check""#));
-    let first = wait_command(&wxs, "");
-    let script = &first[first.find("-Command \"").expect("-Command") + 10..];
+    let line = format_msi(
+        &set_property(&wxs, "BopWaitServiceExit"),
+        &[("[System64Folder]", &system32())],
+    );
+    let script = &line[line.find("-Command \"").expect("-Command") + 10..];
     assert!(
         script.starts_with("$env:PSModulePath = $PSHOME + '\\Modules'; "),
         "PSModulePath first: {script}"
     );
-    assert!(script.contains("Wait-Process -Timeout 60 "));
+    let owner = "$owner = 'S-1-5-19'; ";
+    let limit = "$limit = 60; ";
+    for part in [owner, limit, "Wait-Process -Timeout $limit "] {
+        assert_eq!(script.matches(part).count(), 1, "{part} in {script}");
+    }
+    for path in ["Where-Object Path", "ExecutablePath", "INSTALLFOLDER"] {
+        assert!(!script.contains(path), "no process path counts: {script}");
+    }
+    // The line with another owner and limit.
+    let with = |sid: &str, seconds: u32| {
+        line.replace(owner, &format!("$owner = '{sid}'; "))
+            .replace(limit, &format!("$limit = {seconds}; "))
+    };
 
     // A real service of this name (another install) would be waited for too: skip then.
-    let tasks = Command::new("tasklist")
+    let tasks = Command::new(system32() + "tasklist.exe")
         .args(["/FI", "IMAGENAME eq blue-onyx-prism-service.exe", "/NH"])
         .output()
         .expect("tasklist");
@@ -193,69 +321,73 @@ fn the_msi_waits_for_the_service_process_to_end() {
         return;
     }
     let base = common::temp_dir("msi_wait_service_exit");
-    let folder = base.join("program");
-    let elsewhere = base.join("elsewhere");
-    let ping = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\PING.EXE");
-    for dir in [&folder, &elsewhere] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::copy(&ping, dir.join("blue-onyx-prism-service.exe")).unwrap();
-    }
-    let folder_text = format!("{}\\", folder.display());
-    let run = || {
-        // As WixQuietExec starts it: the quoted program, then the rest of the line as is.
-        let line = wait_command(&wxs, &folder_text);
-        let (program, args) = line[1..].split_once("\" ").expect("a quoted program");
-        let out = Command::new(program)
-            .raw_arg(args)
-            .env_remove("PSModulePath")
-            .output()
-            .expect("run the wait");
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (out.status.code(), text)
-    };
+    let exe = base.join("blue-onyx-prism-service.exe");
+    std::fs::copy(Path::new(&system32()).join("PING.EXE"), &exe).unwrap();
     // ping -n <count>: about count - 1 seconds.
-    let stand_in = |dir: &Path, count: &str| {
-        Command::new(dir.join("blue-onyx-prism-service.exe"))
+    let stand_in = |count: &str| {
+        Command::new(&exe)
             .args(["-n", count, "127.0.0.1"])
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap()
     };
+    let me = my_sid();
 
-    let (code, text) = run();
+    // Nothing of that name: nothing to wait for.
+    let (code, text) = run_line(&line);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.starts_with("Blue Onyx Prism stop wait: 0 process(es) of "),
+        text.starts_with(
+            "Blue Onyx Prism stop wait: 0 process(es) of the service account S-1-5-19 "
+        ),
         "{text}"
     );
 
-    let mut other = stand_in(&elsewhere, "60");
+    // Another account's process of that name (this test's, for the MSI's LocalService): not
+    // waited for, so it cannot hold up a repair or an upgrade.
+    let mut other = stand_in("60");
     std::thread::sleep(Duration::from_millis(300));
-    let (code, text) = run();
+    let (code, text) = run_line(&line);
     let other_running = other.try_wait().unwrap().is_none();
     other.kill().ok();
     other.wait().ok();
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.contains(" 0 process(es) of "),
-        "another folder's process is not waited for: {text}"
+        "another account's process is not waited for: {text}"
     );
     assert!(
         other_running,
-        "the wait returned only once the other folder's process ended: {text}"
+        "the wait returned only once the other account's process ended: {text}"
     );
 
-    // Long enough to outlast a slow PowerShell start, well under the 60 s bound.
-    let mut ours = stand_in(&folder, "10");
+    // This account as the owner: its process is waited for until it ends. Long enough to
+    // outlast a slow PowerShell start, well under the limit.
+    let mut ours = stand_in("10");
     std::thread::sleep(Duration::from_millis(300));
-    let (code, text) = run();
+    let (code, text) = run_line(&with(&me, 60));
     let ended = ours.try_wait().unwrap().is_some();
     ours.kill().ok();
     ours.wait().ok();
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains(" 1 process(es) of ") && text.contains(", 0 still running after "),
+        text.contains(&format!(" 1 process(es) of the service account {me} "))
+            && text.contains(", 0 still running after "),
         "{text}"
     );
     assert!(ended, "the wait returned before the process ended: {text}");
+
+    // One still running at the limit: exit 1, which stops setup (Return="check").
+    let mut stuck = stand_in("60");
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, text) = run_line(&with(&me, 2));
+    let still = stuck.try_wait().unwrap().is_none();
+    stuck.kill().ok();
+    stuck.wait().ok();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(" 1 process(es) of ") && text.contains(", 1 still running after "),
+        "{text}"
+    );
+    assert!(still, "the stand-in ended before the limit: {text}");
 }

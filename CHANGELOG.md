@@ -15,18 +15,21 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   DLLs and models from it. Setup now makes the folder so that only administrators, SYSTEM and the
   service can change it (every user can still read the folder and the config in it, for the tray),
   and when an existing one fails that check it stops, changes nothing and leaves the installed
-  version running; with 0.2.0 or earlier installed (a pre-release build numbered 0.2.0 too) and the
-  folder there, setup stops before it starts. The one manual step, in an elevated PowerShell,
-  before running the installer again: `Stop-Service BlueOnyxPrismService; Rename-Item
-  C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old`. OpenVINO, ONNX Runtime, the models, the tools
-  and the cache download, export or build again. Do not copy the old config back: set your
-  settings and models again, and copy back only your dataset, as README, *Upgrading from 0.2.0 or
-  earlier*, describes. `REMOVEDATA=1` deletes the folder only when it passes the same check, and
+  version running; with 0.2.0 or earlier installed (or a development build from before this
+  rule, also numbered 0.2.0) and a folder or file at that place, setup stops before it starts. The
+  one manual step, in an elevated PowerShell, before running the installer again: `Stop-Service
+  BlueOnyxPrismService; Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old`. OpenVINO,
+  ONNX Runtime, the models, the tools and the cache download, export or build again. Do not copy
+  the old config back: set your settings and models again, and copy back only your dataset, with
+  `robocopy ... /E /XJ /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
+  leaves junctions and permissions behind). An old version installed into a folder other than
+  `C:\Program Files\Blue Onyx Prism` stops setup too: uninstall it first, after setting its data
+  folder aside (its uninstall deletes it). `REMOVEDATA=1` deletes the folder only when it passes the same check, and
   removes a junction it finds in it without following it (it still trusts LocalService, the
   service's account, as 0.2.0 did: a follow-up deletes by handle).
-- Windows MSI: setup checks that the data and program folders Windows Installer resolved are
-  `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its PowerShell steps
-  load only Windows PowerShell's own modules.
+- Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
+  folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
+  PowerShell steps load only Windows PowerShell's own modules.
 - **Breaking (Windows MSI): the program folder is always `C:\Program Files\Blue Onyx Prism`.** Setup
   runs programs from it with full rights, so it must be a folder only administrators can change:
   the install-folder page is gone and `INSTALLFOLDER=` is refused. An install in a folder you chose
@@ -173,7 +176,9 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   declares 14.0 as its minimum (was 12.0).
 - The Windows MSI waits for the service to stop, and then for its process to end, before it
   replaces the program's files (up to 30 s for the stop and 60 s for the process; either one
-  still going fails setup and leaves the installed version running). Without the wait, a repair
+  still going fails setup and leaves the installed version running). Only processes running as
+  the service's account count, so another account's program of the same name cannot hold setup
+  up. Without the wait, a repair
   with the service running replaced the files while the service was still exiting and took the CI
   machine down.
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).

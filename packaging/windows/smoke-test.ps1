@@ -14,7 +14,7 @@
     3. An install over that data (a folder this MSI made) keeps it. The folder is then given a
        0.2.0 ACL (inherited, Users modify, a token in tools\hf): the install stops and changes
        nothing; the README's manual step (rename it to BlueOnyxPrism.old, install, copy the
-       config and dataset back) makes it succeed. KEEPDATA=1 (old scripts) keeps the data, even
+       dataset back with robocopy /XJ, past a junction planted in it) makes it succeed. KEEPDATA=1 (old scripts) keeps the data, even
        with REMOVEDATA=1.
     4. A Hugging Face token in tools\hf of a trusted folder: the install protects its folder;
        REMOVEDATA=1 removes everything.
@@ -456,6 +456,9 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
     if (-not (Test-Path (Join-Path $StartMenu "Blue Onyx Prism.lnk"))) { Fail "Start Menu shortcut 'Blue Onyx Prism' missing" @($Log) }
     if (-not (Get-ChildItem -Path $StartMenu -Filter "Blue Onyx Prism Web UI*" -ErrorAction SilentlyContinue)) { Fail "Start Menu shortcut 'Blue Onyx Prism Web UI' missing" @($Log) }
     if (-not (Test-Path $ProductKey)) { Fail "$ProductKey missing after install" @($Log) }
+    # The marker the next build's launch conditions read (main.wxs, BOP_RULE_MARKER).
+    $rule = (Get-ItemProperty -Path $ProductKey -Name DataFolderRule -ErrorAction SilentlyContinue).DataFolderRule
+    if ($rule -ne 1) { Fail "$ProductKey has no DataFolderRule = 1 after install (found '$rule')" @($Log) }
     Write-Host "Tray exe, Run value, Start Menu shortcuts and registry key present."
 
     # What the console exe creates when run from the program folder (config, downloads): not
@@ -566,6 +569,13 @@ function Invoke-Round1 {
     Install-Refused "INSTALLFOLDER=$Elsewhere" (Join-Path (Get-Location) "msi-refused-installfolder.log") @("INSTALLFOLDER=$Elsewhere") "Blue Onyx Prism installs only into"
     if (Test-Path -LiteralPath $Elsewhere) { Fail "$Elsewhere was made by a refused install" }
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir was made by an install refused for its INSTALLFOLDER" }
+
+    # Another data folder (DATADIR=, which the service's --config follows): refused by
+    # scripts\data_folder.ps1, which compares the folder it is given with the known one.
+    $OtherData = "C:\BopOtherData-$Rand\"
+    Install-Refused "DATADIR=$OtherData" (Join-Path (Get-Location) "msi-refused-datadir.log") @("DATADIR=$OtherData") "setup was given the data folder C:\BopOtherData-$Rand"
+    if (Test-Path -LiteralPath $OtherData) { Fail "$OtherData was made by a refused install" }
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir was made by an install refused for its DATADIR" }
 
     # A data folder another account made first, with a file in it (as a non-admin: owned by that
     # account, ProgramData's permissions inherited).
@@ -703,10 +713,47 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $tag passed: a repair ($What) keeps the data."
 }
 function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } }
+
+# The MSI's wait (main.wxs, BopWaitServiceExit's line, as WixQuietExec starts it, here as this
+# elevated administrator rather than SYSTEM) against the running service, with a 2 s limit instead
+# of 60: it must count the service's process (its token's user is LocalService) and, the service
+# still running, exit 1. Every repair so far reached the wait after that process had ended, so
+# this is what shows that the owner check finds the real service.
+function Assert-WaitSeesService {
+    $wxs = Get-Content -LiteralPath (Join-Path $PSScriptRoot "main.wxs") -Raw
+    $m = [regex]::Match($wxs, '<SetProperty Id="BopWaitServiceExit"[^>]*?Value="([^"]*)"')
+    if (-not $m.Success) { Fail "main.wxs has no BopWaitServiceExit SetProperty with a Value" }
+    $line = $m.Groups[1].Value.Replace('&quot;', '"').Replace('[System64Folder]', "$env:SystemRoot\System32\")
+    if ([regex]::Matches($line, [regex]::Escape('$limit = 60; ')).Count -ne 1) { Fail "BopWaitServiceExit's line has no single '`$limit = 60; ': $line" }
+    $line = $line.Replace('$limit = 60; ', '$limit = 2; ')
+    $cut = $line.IndexOf('" ', 1)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $line.Substring(1, $cut - 1)
+    $psi.Arguments = $line.Substring($cut + 2)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    [void]$psi.EnvironmentVariables.Remove('PSModulePath')
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $err = $proc.StandardError.ReadToEndAsync()
+    $out = $proc.StandardOutput.ReadToEndAsync()
+    if (-not $proc.WaitForExit(60000)) { $proc.Kill(); Fail "the MSI's wait line did not end within 60 s with a 2 s limit" }
+    $proc.WaitForExit()
+    $text = "$($out.Result.Trim()) $($err.Result.Trim())".Trim()
+    if ($proc.ExitCode -ne 1 -or $text -notmatch 'stop wait: 1 process\(es\) of the service account S-1-5-19 .*, 1 still running after') {
+        $svcPid = (Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30).ProcessId
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$svcPid" -ErrorAction SilentlyContinue | Invoke-CimMethod -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        Fail "the MSI's wait line did not see the running service (exit $($proc.ExitCode), expected 1): $text. Service pid $svcPid; GetOwnerSid: ReturnValue $($owner.ReturnValue), Sid '$($owner.Sid)'"
+    }
+    Write-Host "::notice::round 7 the MSI's wait against the running service (2 s limit): $text"
+}
+
 function Invoke-Round7 {
     Invoke-Repair 7 "service running" {
         $status = (Get-Service $Service).Status
         if ($status -ne 'Running') { Fail "the service is $status before the repair of round 7, expected Running" }
+        Assert-WaitSeesService
+        $status = (Get-Service $Service).Status
+        if ($status -ne 'Running') { Fail "the service is $status after the wait check, expected Running" }
     }
 }
 
@@ -728,15 +775,25 @@ function Invoke-Round4 {
     Write-Host "$DataDir (0.2.0 permissions) is unchanged."
 
     # README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the dataset
-    # back (never the config: the new install's own stays), start the service.
+    # back (never the config: the new install's own stays) with the README's robocopy, which skips
+    # junctions and links (/XJ) and copies no permissions (/COPY:DAT), start the service. A junction
+    # planted in the old dataset (as any account could, there) must not bring its target along.
     Write-Phase "round 4: the manual step"
     $Old = "$DataDir.old"
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
+    $Planted = "C:\BopPlanted-$Rand"
+    New-Item -ItemType Directory -Path $Planted | Out-Null
+    Set-Content -LiteralPath (Join-Path $Planted "secret.txt") -Value "not for the dataset"
+    & cmd.exe /d /c mklink /J "$(Join-Path $Old 'dataset\planted')" "$Planted" | Out-Null
+    if (-not (Test-ReparsePoint (Join-Path $Old "dataset\planted"))) { Fail "could not plant a junction in $Old\dataset" }
     $Log3b = Join-Path (Get-Location) "msi-install-4b.log"
     Install-AndCheck $Log3b
     Stop-Service $Service
-    New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
-    Copy-Item -Path (Join-Path $Old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
+    $r = Invoke-Bounded -What "robocopy (README)" -File "robocopy.exe" -Arguments @((Join-Path $Old "dataset"), (Join-Path $DataDir "dataset"), "/E", "/XJ", "/COPY:DAT") -Seconds 120 -Capture
+    if ($r.TimedOut -or $r.ExitCode -ge 8) { Fail "robocopy of the dataset failed (exit $($r.ExitCode)): $($r.Output + $r.Errors)" @($Log3b) }
+    if (Test-Path -LiteralPath (Join-Path $DataDir "dataset\planted")) { Fail "robocopy brought the planted junction (or its target) into $DataDir\dataset" @($Log3b) }
+    & cmd.exe /d /c rmdir "$(Join-Path $Old 'dataset\planted')"
+    Remove-Item -LiteralPath $Planted -Recurse -Force
     Start-Service $Service
     $deadline = (Get-Date).AddSeconds(120)
     $code = 0
