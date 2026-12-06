@@ -608,8 +608,8 @@ impl DatasetRow {
 }
 
 /// What every tab of the page shows (`train/training.html`, which each tab's template extends):
-/// the tab strip, the message line and the Jobs card. Rendered alone ([`TrainView::Jobs`]) it
-/// answers a job action of a tab without a page of its own here (the Refine tab's).
+/// the tab strip, the message line and the Jobs card. Rendered alone it answers a job action of
+/// a tab without a page of its own here (the Refine tab's).
 #[derive(Template)]
 #[template(path = "train/training.html")]
 pub(in crate::server) struct TrainPage {
@@ -760,57 +760,6 @@ macro_rules! shows_page {
     )*};
 }
 shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab);
-
-/// The page [`view`] answers: one tab's, or the shared part alone.
-pub(in crate::server) enum TrainView {
-    Import(ImportTab),
-    Autolabel(AutolabelTab),
-    Train(Box<TrainTab>),
-    Models(ModelsTab),
-    Jobs(TrainPage),
-}
-
-impl TrainView {
-    fn template(&self) -> &dyn askama::DynTemplate {
-        match self {
-            Self::Import(t) => t,
-            Self::Autolabel(t) => t,
-            Self::Train(t) => t.as_ref(),
-            Self::Models(t) => t,
-            Self::Jobs(t) => t,
-        }
-    }
-}
-
-/// Renders the variant's template, so the routes `render` a [`TrainView`] as any page.
-impl Template for TrainView {
-    /// The largest page's.
-    const SIZE_HINT: usize = TrainTab::SIZE_HINT;
-
-    fn render_into_with_values(
-        &self,
-        writer: &mut dyn std::fmt::Write,
-        values: &dyn askama::Values,
-    ) -> askama::Result<()> {
-        self.template().dyn_render_into_with_values(writer, values)
-    }
-}
-
-impl askama::FastWritable for TrainView {
-    fn write_into(
-        &self,
-        dest: &mut dyn std::fmt::Write,
-        values: &dyn askama::Values,
-    ) -> askama::Result<()> {
-        self.render_into_with_values(dest, values)
-    }
-}
-
-impl std::fmt::Display for TrainView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.render_into(f).map_err(|_| std::fmt::Error)
-    }
-}
 
 /// Finish now applies to `r`: running or paused in its training stage, not stopped and not
 /// exporting yet ([`TrainingService::finish`] checks the same).
@@ -1169,26 +1118,26 @@ pub(in crate::server) fn flash(
     r: Result<String, String>,
 ) -> axum::response::Response {
     match r {
-        Ok(m) => crate::server::render(&view(state, tab, Some(m), None)),
-        Err(e) => crate::server::render(&view(state, tab, None, Some(e))),
+        Ok(m) => view(state, tab, Some(m), None),
+        Err(e) => view(state, tab, None, Some(e)),
     }
 }
 
-/// The page of `tab` (any other tab: the Jobs card alone, [`TrainView::Jobs`]).
+/// The page of `tab` (any other tab: the Jobs card alone, [`TrainPage`]).
 pub(in crate::server) fn view(
     state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
-) -> TrainView {
-    tab_view(
+) -> axum::response::Response {
+    crate::server::html(tab_view(
         state,
         tab,
         message,
         error,
         runs(state),
         crate::training::capability_with_runs,
-    )
+    ))
 }
 
 /// [`view`] of the run records `all` on `cap`, so the page does not depend on the machine the
@@ -1201,7 +1150,7 @@ pub(super) fn view_with(
     error: Option<String>,
     all: Vec<RunRecord>,
     cap: Capability,
-) -> TrainView {
+) -> askama::Result<String> {
     tab_view(state, tab, message, error, all, move |_| cap)
 }
 
@@ -1214,15 +1163,15 @@ fn tab_view(
     error: Option<String>,
     all: Vec<RunRecord>,
     cap: impl FnOnce(&[RunRecord]) -> Capability,
-) -> TrainView {
+) -> askama::Result<String> {
     let config = state.config_read().clone();
     let page = shared_page(state, tab, message, error, &all);
     match tab {
-        IMPORT => TrainView::Import(import_tab(page, &config, &cap(&all))),
-        AUTOLABEL => TrainView::Autolabel(autolabel_tab(page, &config, &cap(&all))),
-        TRAIN => TrainView::Train(Box::new(train_tab(state, page, &config, &cap(&all)))),
-        MODELS => TrainView::Models(models_tab(page, &config, &all)),
-        _ => TrainView::Jobs(page),
+        IMPORT => import_tab(page, &config, &cap(&all)).render(),
+        AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
+        TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
+        MODELS => models_tab(page, &config, &all).render(),
+        _ => page.render(),
     }
 }
 
@@ -2163,35 +2112,80 @@ mod tests {
         assert_eq!(scenes[0].value, "all");
     }
 
-    /// Each tab renders its own cards on the shared page (its tab marked, the Jobs card, its own
-    /// script), and only Import, Auto-label and Train ask for the capability. A job action of the
-    /// Refine tab gets the Jobs card alone, with the Models script.
+    /// A finished run `id` of comparison group `group` that installed a model.
+    fn installed(id: &str, group: Option<&str>) -> RunRecord {
+        let mut r = crate::server::training::tests::record(
+            id,
+            SceneFilter::DAY,
+            group,
+            RunState::Done,
+            Some((0.5, 0.4, 0.3)),
+        );
+        r.output = Some(crate::training::job::TrainOutput {
+            name: format!("model-{id}"),
+            onnx: format!("model-{id}.onnx").into(),
+            yaml: format!("model-{id}.yaml").into(),
+            provenance: format!("model-{id}.provenance.json").into(),
+            family: crate::model::ModelFamilyKind::Yolo26,
+            classes: vec!["person".into()],
+            license: "AGPL-3.0".into(),
+            heldout: None,
+            device: "mps".into(),
+            train_seconds: 1.0,
+        });
+        r
+    }
+
+    /// The page of `tab` over `all` on a test state (`TempDir` kept alive by the caller), and
+    /// whether the capability was asked for.
+    fn page_of(root: &std::path::Path, tab: &'static str, all: Vec<RunRecord>) -> (String, bool) {
+        let dir = root.to_path_buf();
+        let state = crate::server::test_util::test_state_with(move |c| c.download_dir = Some(dir));
+        let probed = std::cell::Cell::new(false);
+        let page = tab_view(&state, tab, Some("done".into()), None, all, |_| {
+            probed.set(true);
+            mac()
+        })
+        .unwrap();
+        (page, probed.get())
+    }
+
+    /// Each tab renders its own cards on the shared page (its tab marked, the message, the Jobs
+    /// card, its own script) and no other tab's, and only Import, Auto-label and Train ask for the
+    /// capability. A job action of the Refine tab gets the Jobs card alone, with the Models script.
     #[test]
     fn each_tab_renders_only_its_own_cards() {
         use crate::server::train_area::REFINE;
         let root = crate::test_dirs::TempDir::new("train-view-tabs");
-        let dir = root.to_path_buf();
-        let state = crate::server::test_util::test_state_with(move |c| c.download_dir = Some(dir));
-        let cards = [
-            (IMPORT, "id=\"import\"", "train-import.js"),
-            (AUTOLABEL, "id=\"autolabel\"", "train-autolabel.js"),
-            (TRAIN, "id=\"machine\"", "train-train.js"),
-            (MODELS, "id=\"use\"", "train-models.js"),
-            (REFINE, "", "train-models.js"),
+        // A comparison group of two installed models: the Models tab's results and Comparison.
+        let all = || vec![installed("a", Some("g")), installed("b", Some("g"))];
+        let cards: [(&str, &[&str], &str); 5] = [
+            (
+                IMPORT,
+                &["id=\"import\"", "id=\"import-form\""],
+                "train-import.js",
+            ),
+            (
+                AUTOLABEL,
+                &["id=\"autolabel\"", "id=\"autolabel-form\""],
+                "train-autolabel.js",
+            ),
+            (
+                TRAIN,
+                &[
+                    "id=\"machine\"",
+                    "id=\"train\"",
+                    "id=\"datasets\"",
+                    "id=\"options\"",
+                ],
+                "train-train.js",
+            ),
+            (MODELS, &["id=\"use\"", "id=\"compare\""], "train-models.js"),
+            (REFINE, &[], "train-models.js"),
         ];
-        for (tab, card, script) in cards {
-            let probed = std::cell::Cell::new(false);
-            let page = tab_view(&state, tab, Some("done".into()), None, Vec::new(), |_| {
-                probed.set(true);
-                mac()
-            })
-            .render()
-            .unwrap();
-            assert_eq!(
-                probed.get(),
-                [IMPORT, AUTOLABEL, TRAIN].contains(&tab),
-                "{tab}"
-            );
+        for (tab, own, script) in cards {
+            let (page, probed) = page_of(&root, tab, all());
+            assert_eq!(probed, [IMPORT, AUTOLABEL, TRAIN].contains(&tab), "{tab}");
             assert!(
                 page.contains(&format!("<a href=\"/train/{tab}\" class=\"active\"")),
                 "{tab}"
@@ -2203,17 +2197,53 @@ mod tests {
                 "{tab}"
             );
             assert!(page.contains(&format!("/static/{script}?v=")), "{tab}");
+            for id in own {
+                assert!(page.contains(id), "{tab} lacks {id}");
+            }
             for (_, other, other_script) in cards {
-                if !other.is_empty() && other != card {
-                    assert!(!page.contains(other), "{tab} shows {other}");
+                for id in other.iter().filter(|id| !own.contains(id)) {
+                    assert!(!page.contains(id), "{tab} shows {id}");
                 }
                 if other_script != script {
                     assert!(!page.contains(other_script), "{tab} loads {other_script}");
                 }
             }
-            if !card.is_empty() {
-                assert!(page.contains(card), "{tab}");
-            }
+        }
+    }
+
+    /// The training charts' scripts load when a run is on the queue (its Jobs row, every tab) or
+    /// installed a model (the Models tab's results), and not without runs or for a finished run
+    /// without a model.
+    #[test]
+    fn chart_scripts_load_only_with_a_run_to_chart() {
+        use crate::server::train_area::REFINE;
+        let root = crate::test_dirs::TempDir::new("train-view-charts");
+        let charts = |tab, all| {
+            page_of(&root, tab, all)
+                .0
+                .contains("/static/bench-core.js?v=")
+        };
+        let busy = || {
+            vec![crate::server::training::tests::record(
+                "q",
+                SceneFilter::DAY,
+                None,
+                RunState::Running,
+                None,
+            )]
+        };
+        let no_model = crate::server::training::tests::record(
+            "n",
+            SceneFilter::DAY,
+            None,
+            RunState::Done,
+            None,
+        );
+        assert!(charts(MODELS, vec![installed("a", None)]));
+        assert!(!charts(MODELS, vec![no_model]));
+        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE] {
+            assert!(charts(tab, busy()), "{tab}");
+            assert!(!charts(tab, Vec::new()), "{tab}");
         }
     }
 }

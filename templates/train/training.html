@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{# The page of the Import, Auto-label, Train and Models tabs: each tab's template extends this and fills `tab`. Rendered alone (`TrainPage`), it answers a job action of another tab with only the Jobs card. #}
+{# The page of the Import, Auto-label, Train and Models tabs: each tab's template extends this and fills `card`. Rendered alone (`TrainPage`), it answers a job action of another tab with only the Jobs card. #}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/tabs.html" %}
@@ -7,7 +7,7 @@
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
 {% if jobs_busy %}{% include "train/jobs.html" %}{% endif %}
-{% block tab %}{% endblock %}
+{% block card %}{% endblock %}
 {% if !jobs_busy %}{% include "train/jobs.html" %}{% endif %}
 </div>
 {% if tab != "models" %}<script src="/static/class-picker.js?v={{ version }}"></script>

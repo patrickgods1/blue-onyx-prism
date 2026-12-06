@@ -1077,7 +1077,12 @@ pub(super) fn wants_html(headers: &HeaderMap) -> bool {
 }
 
 pub(super) fn render<T: Template>(t: &T) -> Response {
-    match t.render() {
+    html(t.render())
+}
+
+/// A rendered page, or a 500 naming the template error.
+pub(super) fn html(page: askama::Result<String>) -> Response {
+    match page {
         Ok(html) => Html(html).into_response(),
         Err(e) => {
             error!("template rendering failed: {e}");

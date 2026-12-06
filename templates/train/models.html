@@ -1,5 +1,5 @@
 {% extends "train/training.html" %}
-{% block tab %}<div class="card" id="use" data-verifiers="{{ verifiers }}">
+{% block card %}<div class="card" id="use" data-verifiers="{{ verifiers }}">
   <h2>Use a trained model</h2>
   {% include "revert.html" %}
   {% if results.is_empty() %}<p class="muted">No trained model yet: finished runs from the <a href="/train/train">Train</a> tab show here, with their held-out benchmark.</p>{% else %}

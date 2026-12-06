@@ -16,7 +16,7 @@ use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::json_fail;
 use crate::server::form::{all, checked, field, num};
 use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
-use crate::server::{AppState, Shared, blocking, render, save_config};
+use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
 use crate::training::service::{RunRecord, TrainingService};
@@ -31,22 +31,22 @@ use std::sync::Arc;
 
 /// `GET /train/import`.
 pub(in crate::server) async fn import_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, IMPORT, None, None))).await
+    blocking(move || view(&state, IMPORT, None, None)).await
 }
 
 /// `GET /train/autolabel`.
 pub(in crate::server) async fn autolabel_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, AUTOLABEL, None, None))).await
+    blocking(move || view(&state, AUTOLABEL, None, None)).await
 }
 
 /// `GET /train/train`.
 pub(in crate::server) async fn train_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, TRAIN, None, None))).await
+    blocking(move || view(&state, TRAIN, None, None)).await
 }
 
 /// `GET /train/models`.
 pub(in crate::server) async fn models_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, MODELS, None, None))).await
+    blocking(move || view(&state, MODELS, None, None)).await
 }
 
 /// Query of `GET /v1/training`: `poll=1` asks for the light answer of the page's tick, `have`
@@ -697,19 +697,14 @@ pub(in crate::server) async fn cancel(
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| s.cancel(&id));
         if ok {
-            render(&view(
-                &state,
-                tab,
-                Some(format!("Cancelling run {id}.")),
-                None,
-            ))
+            view(&state, tab, Some(format!("Cancelling run {id}.")), None)
         } else {
-            render(&view(
+            view(
                 &state,
                 tab,
                 None,
                 Some(format!("No queued or running run {id}.")),
-            ))
+            )
         }
     })
     .await
@@ -757,7 +752,7 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| if pause { s.pause(&id) } else { s.resume(&id) });
         match (ok, pause) {
-            (true, true) => render(&view(
+            (true, true) => view(
                 &state,
                 tab,
                 Some(format!(
@@ -765,20 +760,10 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
                      stays in use); nothing else starts until you resume or cancel it."
                 )),
                 None,
-            )),
-            (true, false) => render(&view(&state, tab, Some(format!("Resumed {id}.")), None)),
-            (false, true) => render(&view(
-                &state,
-                tab,
-                None,
-                Some(format!("No running job {id}.")),
-            )),
-            (false, false) => render(&view(
-                &state,
-                tab,
-                None,
-                Some(format!("No paused job {id}.")),
-            )),
+            ),
+            (true, false) => view(&state, tab, Some(format!("Resumed {id}.")), None),
+            (false, true) => view(&state, tab, None, Some(format!("No running job {id}."))),
+            (false, false) => view(&state, tab, None, Some(format!("No paused job {id}."))),
         }
     })
     .await
@@ -1080,7 +1065,7 @@ pub(in crate::server) async fn set_dir(
         let refused = |message: String| {
             (
                 StatusCode::CONFLICT,
-                render(&view(&state, TRAIN, None, Some(message))),
+                view(&state, TRAIN, None, Some(message)),
             )
                 .into_response()
         };
@@ -1106,12 +1091,7 @@ pub(in crate::server) async fn set_dir(
                 new.filter(|p| default.canonicalize().ok().as_ref() != Some(p))
             }
             Err(e) => {
-                return render(&view(
-                    &state,
-                    TRAIN,
-                    None,
-                    Some(format!("Not saved: {e:#}")),
-                ));
+                return view(&state, TRAIN, None, Some(format!("Not saved: {e:#}")));
             }
         };
         let save = || -> anyhow::Result<String> {
@@ -1152,9 +1132,9 @@ pub(in crate::server) async fn remove_env(State(state): State<Arc<AppState>>) ->
     blocking(move || {
         let paths = TrainPaths::for_config(&state.config_read());
         match remove_env_in(started_queue().as_deref(), &paths) {
-            Ok(message) => render(&view(&state, TRAIN, Some(message), None)),
+            Ok(message) => view(&state, TRAIN, Some(message), None),
             Err((code, message)) => {
-                (code, render(&view(&state, TRAIN, None, Some(message)))).into_response()
+                (code, view(&state, TRAIN, None, Some(message))).into_response()
             }
         }
     })

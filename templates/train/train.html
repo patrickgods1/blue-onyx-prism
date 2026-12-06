@@ -1,5 +1,5 @@
 {% extends "train/training.html" %}
-{% block tab %}<div class="card tr-wrap" id="machine">
+{% block card %}<div class="card tr-wrap" id="machine">
   <h2>This machine</h2>
   <p{% if !available %} class="error"{% endif %}>{{ summary }}</p>
   {% if !reasons.is_empty() %}
