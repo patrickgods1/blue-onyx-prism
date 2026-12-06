@@ -25,13 +25,34 @@ cargo build --release --locked --bins
 - Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
   restarts after 5 s / 30 s / 120 s (count reset after 1 h). Its only required privilege is `SeChangeNotifyPrivilege`:
   the SCM removes every other one from the process, as `scripts\install_service.ps1` does.
-- `C:\ProgramData\BlueOnyxPrism`: config, models, cache, logs. Its DACL is protected, so nothing is inherited from
-  `ProgramData` (whose ACL lets `Users` create files): Administrators/SYSTEM full control, LocalService modify, Users
-  read (the tray reads the port from the config). Commands that write here, such as `hf-login` or a `fetch` by hand,
-  need an elevated terminal. Every install, repair and upgrade sets this again, so an upgrade corrects an older install.
-  `tools\hf` has its own protected DACL, because it holds the Hugging Face token of `hf-login`, and Users cannot read it.
-  `auth` (the HTTPS certificate's private key, made by the service on its first start) has one too: Administrators/SYSTEM
-  full control, LocalService modify, no Users.
+- `C:\ProgramData\BlueOnyxPrism`: config, models, cache, logs. It fails closed (`scripts\data_folder.ps1`, installed
+  into the program folder and run as SYSTEM by the deferred custom action `BopDataFolder` after InstallFiles, before
+  the service is installed or started; WixQuietExec copies its lines into the MSI log):
+  - **A new folder** is made in one call with its owner (Administrators) and a protected DACL, so it is never writable
+    by another account, not even for an instant (`ProgramData`'s inherited entries let every user create files and
+    turn an empty folder into a junction). There is no `CreateFolder` for it: Windows Installer would make it with
+    those inherited entries first.
+  - **An existing folder** is used only when it is a real folder (not a junction or other reparse point), owned by
+    Administrators or SYSTEM, its DACL protected and no allow entry giving a write, delete or permission right to
+    anyone but Administrators, SYSTEM and LocalService (a NULL DACL fails). Anything else (0.1.0 and 0.2.0 left it
+    inherited and writable by Users) stops the install with exit code 1603, a line starting `Blue Onyx Prism setup
+    stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
+    nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
+    puts the old version's removal inside the transaction, so a refused upgrade leaves it installed and running.
+  - No folder above it may let another account rename or delete it, and the program folder must pass the same
+    owner and write check (it is fixed at `C:\Program Files\Blue Onyx Prism`: the custom action runs from there).
+  - Its DACL is then made exactly: Administrators/SYSTEM full control, LocalService modify, Users read and execute on
+    the folder and the files directly in it only (`(OI)(NP)`: the tray reads the port from the config; the service
+    replaces that file on every save, so a grant on the file itself would not last). Subfolders have no entry for
+    Users. `auth` (the HTTPS key, the accounts; made the same way when missing) has its own protected DACL:
+    Administrators/SYSTEM full control, LocalService modify, no Users; `tools\hf` (the Hugging Face token of
+    `hf-login`) too, LocalService read. Commands that write here, such as `hf-login` or a `fetch` by hand, need an
+    elevated terminal.
+  - What a folder that passes holds is not checked: only the accounts above could have written it. A folder that a
+    pre-release build protected after making it (mkdir, then icacls) could have been changed in between; set such a
+    folder aside the way the README describes for 0.2.0.
+  - Windows PowerShell must run in Full Language mode; under an application control policy that forces Constrained
+    Language the install stops and says so.
 - Application event log source `BlueOnyxPrism`, firewall rules `Blue Onyx Prism (<PORT>)` and
   `Blue Onyx Prism HTTPS (<HTTPS_PORT>)` (see below), Start Menu shortcuts "Blue Onyx Prism" (the tray icon app) and
   "Blue Onyx Prism Web UI" (`https://localhost:32169/`; the browser warns once about the self-signed certificate, compare
@@ -63,9 +84,11 @@ allow their TCP port from the local subnet only, on the Domain and Private netwo
 
 `PORT` (default 32168) and `HTTPS_PORT` (default 32169): firewall rule ports only; also set `port` / `https_port` in the
 config if you change them. They must differ (the install refuses otherwise). Example:
-`msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder can be changed in the UI or with `INSTALLFOLDER=`.
+`msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder cannot be changed: `INSTALLFOLDER=` is refused before anything is installed (`RefuseInstallFolder`), and an upgrade of an install in a folder an older version let you pick goes to `C:\Program Files\Blue Onyx Prism`. `MsiLogging` is on (`voicewarmup`), so even an install without `/l*v` leaves a log (`%TEMP%\MSI*.LOG`) that the error dialog names.
 
-`REMOVEDATA=1` on uninstall deletes the data folder (below). Only the value `1` does. `KEEPDATA=1` asked for keeping
+`REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check (then with
+`rd /s`, which removes a junction inside without following it); a folder that fails stays, with a line in the log. Only
+the value `1` does. `KEEPDATA=1` asked for keeping
 that folder before it became the default: it is still accepted, so old scripts work, and wins over `REMOVEDATA=1`.
 
 ## Uninstall
@@ -77,7 +100,7 @@ keeps files the MSI did not install).
 
 It keeps the data folder `C:\ProgramData\BlueOnyxPrism`: config, downloaded runtimes, models, logs
 and, unless they were pointed elsewhere, the dataset, reviewed labels and training runs, which no
-download brings back. A reinstall picks the folder up and sets its DACL again. To delete it too,
+download brings back. A reinstall picks the folder up when it passes the check above. To delete it too,
 which cannot be undone:
 
 ```powershell
@@ -101,17 +124,46 @@ The MSI does not change `ServicesPipeTimeout`.
 
 ## CI smoke test
 
-`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169]` (elevated): installs, checks service/account/HTTP/config, the
-data folder's DACL, the `auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray exe, Run value and shortcuts (the tray
-is not run), uninstalls, checks cleanup. Four rounds: `REMOVEDATA=1` leaves nothing behind; over the deleted folder, a plain
-uninstall keeps only the data folder, a seeded dataset file included; over that data with an older version's ACL and a
-token, both folders' DACLs are corrected, the data is intact and `KEEPDATA=1` keeps it; a last install and `REMOVEDATA=1`
-remove everything, the protected token folder too.
+`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6,7]` (elevated): installs, checks service/account/HTTP/config, the
+data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
+`auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
+exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
+
+- Refused with exit 1603, the reason in the log, no product and the folder unchanged (owner, DACL and SHA-256 of every
+  file): another `INSTALLFOLDER`; a data folder a non-admin made first, with a file in it; a data folder that is a
+  junction a non-admin made (its target unchanged).
+- A fresh install while a non-admin (`junction-racer.ps1`: the runner's token with Administrators deny-only, no
+  privileges, Medium integrity) tries `FSCTL_SET_REPARSE_POINT` on the data folder as fast as it can. It must see the
+  folder and fail with access denied (5) on every try. A control run first, in the same job, shows the racer converts a
+  `ProgramData` folder made with `New-Item` (as main's MSI made the data folder before setting its ACL). This shows the
+  folder never has inherited permissions while the racer looks; it is not a proof for every timing, which follows from
+  `CreateDirectory` with a security descriptor applying it as the folder is created.
+- Install, repair (`/fa`), plain uninstall: the data stays. An install over that folder keeps it. The folder given a
+  0.2.0 ACL and a token is refused and unchanged; the README's manual step (rename to `BlueOnyxPrism.old`, install,
+  copy the config and dataset back) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
+  folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
+
+These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
+step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with
+the service running, as a user would run it). Rounds 2 to 5 start from what the one before left on disk.
+`packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
+runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
+`release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`):
+without it the repair replaced the program's files while the stopping service was still exiting, started the service
+inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
+process handle, so stopping it never reaches a process that got its id later.
+
+`test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
+the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
+installs the latest release; when its data folder is not protected (0.2.0), the upgrade must be refused with the old
+version still installed and serving and the data unchanged, then the manual step must make it succeed.
 
 Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs through `bounded.ps1`'s `Invoke-Bounded`:
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether
 an installation holds the `_MSIExecute` mutex, processes, free memory, who holds the ports, the msiexec log and the service log
 tails, recent events), kills the process tree and fails naming what hung. `packaging/smoke-test-installers.sh` also runs the
-whole smoke test under `timeout` (`SMOKE_TEST_TIMEOUT`, default 20 min, under the step's 25), then `diagnose.ps1` into
-`dist/smoke-diagnostics.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
+smoke test (or the rounds of one step) with its output in `dist/smoke-<rounds>.log` (printed when it ends) and a deadline
+(`SMOKE_TEST_TIMEOUT`, default 10 min for one round, 20 for more, under the step's 25): past it, `taskkill /T` ends pwsh
+with everything it started (a process left behind could hold the step's output open), then `diagnose.ps1` writes
+`dist/smoke-diagnostics-<rounds>.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
 the server": no step log, no artifacts), which is how the stuck Windows smoke tests of 2026-11-09, -14 and -16 ended.

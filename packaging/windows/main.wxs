@@ -16,7 +16,13 @@
            Scope="perMachine"
            Compressed="yes">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Blue Onyx Prism is already installed. Uninstall it first if you really want to install an older version." />
+    <!-- afterInstallInitialize: the older version's removal runs inside this installation's
+         transaction, so when this one fails (BopDataFolder refusing a data folder it cannot trust,
+         say) Windows Installer rolls the removal back and the older version keeps running. The
+         default, afterInstallValidate, removes it before the transaction: a refused upgrade would
+         leave neither version installed. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Blue Onyx Prism is already installed. Uninstall it first if you really want to install an older version." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(var.RepoRoot)\assets\favicon.ico" />
@@ -50,10 +56,15 @@
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT EXISTING_SERVICE_IMAGEPATH) OR MSI_INSTALL_MARKER"
             Message="Blue Onyx Prism is already installed as a service by scripts\install_service.ps1. Run scripts\uninstall_service.ps1 as administrator first, then run this installer again." />
 
-    <!-- UI -->
-    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
-    <ui:WixUI Id="WixUI_InstallDir" />
+    <!-- UI: the licence, then Install. No folder choice: the program folder is always
+         C:\Program Files\Blue Onyx Prism (RefuseInstallFolder below). Custom actions run its
+         files as SYSTEM, so it must be a folder only administrators can create or change; a
+         chosen folder such as C:\BOP inherits "Authenticated Users: Modify" from the drive.
+         MsiLogging: every install writes a log (path in MsiLogFileLocation), which the error
+         page names, so a refusal's reason can be read after a plain double-click install. -->
+    <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="MsiLogging" Value="voicewarmup" />
 
     <!-- Directories -->
     <StandardDirectory Id="ProgramFiles6432Folder">
@@ -98,51 +109,40 @@
                   FileRef="ServiceExe"
                   ExeCommand="--set-preshutdown-timeout"
                   Execute="deferred" Impersonate="no" Return="ignore" />
-    <!-- The data folder's DACL: protected (nothing inherited from ProgramData, whose ACL lets Users
-         create files in every folder below it), same result as install_service.ps1 for its install
-         folder. Administrators and SYSTEM full control, LocalService modify, Users read (the tray,
-         which runs as the logged-in user, reads the port from the config).
+    <!-- The data folder C:\ProgramData\BlueOnyxPrism (config, auth with the HTTPS key and the
+         accounts, the runtime DLLs the service loads): fail closed. scripts\data_folder.ps1
+         (installed with the program, run as SYSTEM by WixQuietExec, which copies its output into
+         the install log) makes a missing folder in one step with its owner (Administrators) and
+         protected DACL, so it is never writable by other accounts, not even for an instant;
+         accepts an existing one only when it is a real folder (no junction or other link), owned
+         by Administrators or SYSTEM, with a protected DACL that lets nobody but Administrators,
+         SYSTEM and LocalService change it; and refuses anything else, changing nothing, with the
+         reason and the README's manual step ("Upgrading from 0.2.0 or earlier": 0.1.0 and 0.2.0
+         left the folder writable by every local account). Return="check": a refusal fails the
+         install, which rolls back (an upgrade puts the old version back). It then gives the
+         folder, auth (made in the same way when missing) and tools\hf (the Hugging Face token)
+         their DACLs: Administrators and SYSTEM full control, LocalService modify (tools\hf:
+         read), Users read and execute on the data folder and the files directly in it only (the
+         tray reads the port from the config; no subfolder inherits it), no Users on auth and
+         tools\hf. The script's header has the details.
 
-         icacls and not util:PermissionEx: that one merges into the ACL it finds, so the inherited
-         Users write stays. SIDs, because account names are translated on a non-English Windows.
-         No /T: children follow through inheritance, and a child with its own protected DACL
-         (tools\hf, below) must keep it. [CommonAppDataFolder]BlueOnyxPrism and not [DATADIR]: a
-         folder property ends in a backslash, which would escape the closing quote. Runs on every
-         install, repair and upgrade, so an upgrade corrects the ACL of an older install.
-         EnsureDataFolder: the folder is a Permanent component, and a failing icacls stops the
-         install, so its existence is not left to how CreateFolders treats a folder that an
-         uninstall with REMOVEDATA=1 deleted. An existing folder makes mkdir fail, which is
-         ignored. -->
-    <CustomAction Id="EnsureDataFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c mkdir &quot;[CommonAppDataFolder]BlueOnyxPrism&quot;"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="ProtectDataFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)M *S-1-5-32-545:(OI)(CI)RX /Q"
+         Not icacls (its /grant:r keeps an entry of the same account with other inheritance flags,
+         so a folder could keep Users write) and not util:PermissionEx (merges into what it finds).
+         The DataFolder component of 0.2.0 and earlier (CreateFolder) is gone: Windows Installer
+         would make the folder with ProgramData's inherited permissions before the script ran.
+         After InstallFiles (the script must be there), before InstallServices / StartServices
+         (nothing writes in the folder before it ran). Working folder System64Folder for every
+         custom action here, never one other accounts can write. -->
+    <SetProperty Id="BopDataFolder" Before="BopDataFolder" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Install" />
+    <CustomAction Id="BopDataFolder" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
-    <!-- A token saved by an older version sits in tools\hf with only the data folder's ACL, which
-         Users can read. hf-login protects this folder on its next save (src/resources/hf_token.rs);
-         this does it for a token that is already there. LocalService reads, as hf-login grants it.
-         Return="ignore": the folder exists only after a login. -->
-    <CustomAction Id="ProtectTokenFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism\tools\hf&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)RX /Q"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
-    <!-- <data root>\auth (src/private_dir.rs): the HTTPS certificate's private key, and later the
-         accounts. The data folder's DACL lets Users read, so this folder gets its own protected
-         one: Administrators and SYSTEM full control, LocalService modify (the service writes its
-         certificate there), no Users. Created first (mkdir of an existing folder fails, which is
-         ignored); then Return="check": a folder whose protection failed would hold the key
-         readable by every local account. The service leaves an existing folder's DACL alone. -->
-    <CustomAction Id="EnsureAuthFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c mkdir &quot;[CommonAppDataFolder]BlueOnyxPrism\auth&quot;"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="ProtectAuthFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]BlueOnyxPrism\auth&quot; /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-19:(OI)(CI)M /Q"
-                  Execute="deferred" Impersonate="no" Return="check" />
+    <!-- Only C:\Program Files\Blue Onyx Prism (see the UI above): an INSTALLFOLDER= on the command
+         line is refused before anything is installed. An upgrade of an install in a folder an
+         older version let you choose goes to this folder; the old folder keeps only what the
+         MSI did not install there. -->
+    <CustomAction Id="RefuseInstallFolder"
+                  Error="Blue Onyx Prism installs only into [BOP_DEFAULT_INSTALLFOLDER], a folder only administrators can change: its setup runs programs from it as SYSTEM. Run setup again without INSTALLFOLDER." />
     <!-- An uninstall (not the removal of the old version during an upgrade) deletes the program
          folder with whatever the program created in it (e.g. a config or downloads of the console
          exe run from there) when it is the default folder. A folder the user picked may hold
@@ -153,26 +153,29 @@
          REMOVEDATA=0. Return="ignore": a file that cannot be deleted never blocks the uninstall. -->
     <SetProperty Id="BOP_DEFAULT_INSTALLFOLDER" Value="[ProgramFiles64Folder]Blue Onyx Prism\" After="CostFinalize" Sequence="execute" />
     <CustomAction Id="RemoveProgramFolder"
-                  Directory="CommonAppDataFolder"
+                  Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[INSTALLFOLDER]&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="RemoveDataFolder"
-                  Directory="CommonAppDataFolder"
-                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[CommonAppDataFolder]BlueOnyxPrism&quot;"
+    <!-- REMOVEDATA=1: scripts\data_folder.ps1 deletes the data folder only when it passes the
+         same rule (anything else stays, with a line in the log): rd /s, which removes a junction
+         or symbolic link below it without following it, in a folder no other account can change
+         while it runs. Before RemoveFiles, which deletes the script; after StopServices. -->
+    <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Remove" />
+    <CustomAction Id="BopDataFolderRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="EnsureDataFolder" After="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="ProtectDataFolder" After="EnsureDataFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="ProtectTokenFolder" After="ProtectDataFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="EnsureAuthFolder" After="ProtectTokenFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="ProtectAuthFolder" After="EnsureAuthFolder" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="RefuseInstallFolder" Before="InstallValidate"
+              Condition="NOT REMOVE~=&quot;ALL&quot; AND NOT (INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER)" />
+      <Custom Action="BopDataFolder" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServicePrivileges" After="SetServiceFailureFlag" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServicePreshutdownTimeout" After="SetServicePrivileges" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="RemoveProgramFolder" After="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER" />
-      <Custom Action="RemoveDataFolder" After="RemoveProgramFolder"
+      <Custom Action="BopDataFolderRemove" Before="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA" />
     </InstallExecuteSequence>
 
@@ -190,15 +193,27 @@
                         Account="NT AUTHORITY\LocalService"
                         Arguments="--config &quot;[DATADIR]blue_onyx_prism_config_service.json&quot;"
                         Vital="yes" />
-        <ServiceControl Id="BlueOnyxPrismServiceControl"
+        <!-- Two rows for the one service, because the stop and the start need different waits.
+             The stop waits (up to 30 s, Windows Installer's limit) until the service has stopped:
+             without it InstallFiles replaced the program's files while the stopping service was
+             still exiting, and StartServices then started it inside the same transaction, which
+             took down the whole machine in CI (a repair with the service running; main's MSI
+             escaped only because its icacls actions sat between the stop and the files). A stop
+             that takes longer (a model compile, up to runner::SHUTDOWN_DEADLINE) fails with
+             error 1921 and rolls back, the installed version still running. -->
+        <ServiceControl Id="BlueOnyxPrismServiceStop"
                         Name="BlueOnyxPrismService"
-                        Start="install"
                         Stop="both"
                         Remove="uninstall"
+                        Wait="yes" />
+        <!-- The start does not wait: the service reports Running only once its port is bound and
+             gives up after 60 s when another program (CodeProject.AI, say) holds it; waiting
+             would fail the install (error 1920). The failure flag above restarts it until the
+             port is free. -->
+        <ServiceControl Id="BlueOnyxPrismServiceStart"
+                        Name="BlueOnyxPrismService"
+                        Start="install"
                         Wait="no" />
-        <!-- Wait="no": the service reports Running only once its port is bound and gives up after
-             60 s when another program (CodeProject.AI, say) holds it; waiting would fail the
-             install (error 1920). The failure flag above restarts it until the port is free. -->
         <util:EventSource Name="BlueOnyxPrism"
                           Log="Application"
                           EventMessageFile="[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
@@ -264,21 +279,15 @@
       <Component Id="TrainRequirementsComponent" Subdirectory="scripts" Bitness="always64">
         <File Id="TrainRequirementsFile" Source="$(var.RepoRoot)\scripts\requirements-model-train.txt" KeyPath="yes" />
       </Component>
+      <!-- The data folder rule, run by BopDataFolder / BopDataFolderRemove above. -->
+      <Component Id="DataFolderScriptComponent" Subdirectory="scripts" Bitness="always64">
+        <File Id="DataFolderScript" Source="$(var.RepoRoot)\scripts\data_folder.ps1" KeyPath="yes" />
+      </Component>
 
       <!-- Marks the service as owned by this MSI (see the launch condition above). -->
       <Component Id="InstallMarkerComponent" Bitness="always64">
         <RegistryValue Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="Installer" Type="string" Value="[ProductVersion]" KeyPath="yes" />
         <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Action="removeOnUninstall" />
-      </Component>
-    </ComponentGroup>
-
-    <!-- Data folder (config, models, cache, logs, dataset, training runs): Permanent, so an
-         upgrade and an uninstall keep it; only REMOVEDATA=1 deletes it (RemoveDataFolder above).
-         ProtectDataFolder above sets its DACL on every install, a reinstall over a kept folder
-         included; everything below inherits it. -->
-    <ComponentGroup Id="DataFolder" Directory="DATADIR">
-      <Component Id="DataDirComponent" Guid="2D8F6A14-5B7C-4E39-A0D1-93C4E7B15F68" Bitness="always64" Permanent="yes">
-        <CreateFolder />
       </Component>
     </ComponentGroup>
 
@@ -293,7 +302,6 @@
 
     <Feature Id="Main" Title="Blue Onyx Prism" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="ProgramFiles" />
-      <ComponentGroupRef Id="DataFolder" />
       <ComponentGroupRef Id="Shortcuts" />
     </Feature>
   </Package>

@@ -10,6 +10,28 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **Breaking (Windows MSI): a data folder of 0.2.0 or earlier stops the upgrade.** Those versions
+  left `C:\ProgramData\BlueOnyxPrism` writable by every account on the PC, and the service loads
+  DLLs and models from it. Setup now makes the folder so that only administrators, SYSTEM and the
+  service can change it (every user can still read the folder and the config in it, for the tray),
+  and when an existing one fails that check it stops, changes nothing and leaves the installed
+  version running. The one manual step, in an elevated PowerShell, before running the installer
+  again: `Stop-Service BlueOnyxPrismService; Rename-Item C:\ProgramData\BlueOnyxPrism
+  BlueOnyxPrism.old`. OpenVINO, ONNX Runtime, the default model, the tools and the cache download or
+  build again; copy back the config and your data as README, *Upgrading from 0.2.0 or earlier*,
+  describes. `REMOVEDATA=1` deletes the folder only when it passes the same check, never through a
+  junction.
+- **Breaking (Windows MSI): the program folder is always `C:\Program Files\Blue Onyx Prism`.** Setup
+  runs programs from it with full rights, so it must be a folder only administrators can change:
+  the install-folder page is gone and `INSTALLFOLDER=` is refused. An install in a folder you chose
+  moves there on upgrade (what the MSI did not install stays in the old folder).
+- **Breaking (Windows archive): `scripts\install_service.ps1` checks before it changes anything.**
+  It refuses an install dir other accounts can write (extract the archive as administrator into,
+  for example, `C:\Program Files\BlueOnyxPrism`), a folder above it or the data root that another
+  account could rename, a `download_dir` on a drive without permissions (exFAT, FAT, a network
+  path) or one that exists without a protected DACL, and junctions where the service writes. It no
+  longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
+  `-CheckOnly` runs just the checks.
 - **Breaking: the web UI moves to HTTPS with a login.** It is served at `https://<server>:32169/`
   (`https_port`, a self-signed certificate: compare its fingerprint with `blue-onyx-prism
   tls-fingerprint` once) and every page needs a sign-in with a username and password, from every
@@ -143,6 +165,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
   declares 14.0 as its minimum (was 12.0).
+- The Windows MSI waits for the service to stop before it replaces the program's files (up to
+  30 s; a longer stop fails setup and leaves the installed version running). Without the wait, a
+  repair with the service running replaced the files while the service was still exiting and took
+  the CI machine down.
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).
 - A model on a fallback device retries its better device (5 min to 1 h) and swaps only on success.
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.
