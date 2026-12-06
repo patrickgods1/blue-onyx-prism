@@ -9,7 +9,7 @@
     datadir (main's Permanent DataDirComponent with CreateFolder back), nosys (System64Folder out
     of the Directory table, RemoveProgramFolder's directory back to CommonAppDataFolder), noscript
     (no data_folder.ps1 component and no BopDataFolder actions), nolog (no MsiLogging), pauses
-    (12 s waits between the repair's steps).
+    (12 s waits between the repair's steps), pausestop, pausestart, waitstop (StopServices waits).
 #>
 param([Parameter(Mandatory)][string]$Msi, [string]$Edits = '')
 $ErrorActionPreference = 'Stop'
@@ -34,12 +34,21 @@ $sql = @{
         "DELETE FROM ``Component`` WHERE ``Component``='DataFolderScriptComponent'")
     nolog    = @("DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'")
     pauses   = @()
+    pausestop  = @()
+    pausestart = @()
+    # The candidate fix: StopServices waits for the service to stop before files are replaced.
+    waitstop = @("UPDATE ``ServiceControl`` SET ``Wait``=1 WHERE ``ServiceControl``='BlueOnyxPrismServiceControl'")
 }
-# pauses: deferred 12 s waits (as SYSTEM, ping; repair only) between the actions of the repair, so the live
-# status reporter can see which step the runner is lost after.
-foreach ($pause in @(@('PauseAfterStop', 1950), @('PauseAfterFiles', 4004), @('PauseAfterInstallServices', 5850), @('PauseBeforeStart', 5899), @('PauseAfterStart', 5950))) {
-    $sql.pauses += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('$($pause[0])', 3106, 'CommonAppDataFolder', '`"C:\Windows\System32\cmd.exe`" /c ping -n 13 127.0.0.1')"
-    $sql.pauses += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('$($pause[0])', 'Installed', $($pause[1]))"
+# pauses: deferred 12 s waits (as SYSTEM, ping; repair only) between the actions of the repair, so
+# the live status reporter can see which step the runner is lost after. pausestop: only the one
+# right after StopServices; pausestart: only the one right before StartServices.
+$pauseAt = @{ PauseAfterStop = 1950; PauseAfterFiles = 4004; PauseAfterInstallServices = 5850; PauseBeforeStart = 5899; PauseAfterStart = 5950 }
+$pauseSets = @{ pauses = @($pauseAt.Keys); pausestop = @('PauseAfterStop'); pausestart = @('PauseBeforeStart') }
+foreach ($set in $pauseSets.Keys) {
+    foreach ($name in $pauseSets[$set]) {
+        $sql[$set] += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('$name', 3106, 'CommonAppDataFolder', '`"C:\Windows\System32\cmd.exe`" /c ping -n 13 127.0.0.1')"
+        $sql[$set] += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('$name', 'Installed', $($pauseAt[$name]))"
+    }
 }
 $list = @($Edits -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $installer = New-Object -ComObject WindowsInstaller.Installer

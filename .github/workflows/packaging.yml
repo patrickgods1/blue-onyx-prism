@@ -187,10 +187,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # main at a50920c (S3 merged) and the branch MSI (PR run: the branch merged onto a50920c),
-          # both with 12 s pauses between the repair's steps (msi-edit.ps1 pauses).
-          - { variant: main-a50920c-pauses, run: 47542723857 }
-          - { variant: branch-pauses, run: 47557673689 }
+          # The branch MSI (PR run: the branch merged onto a50920c) as built, with one 12 s pause
+          # right after StopServices, one right before StartServices, and with StopServices waiting.
+          - { variant: control, run: 47557673689, edits: '' }
+          - { variant: pausestop, run: 47557673689, edits: pausestop }
+          - { variant: pausestart, run: 47557673689, edits: pausestart }
+          - { variant: waitstop, run: 47557673689, edits: waitstop }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -204,10 +206,10 @@ jobs:
           mkdir -p old
           mv art/*.msi old/
           ls -la old
-      - name: Add pauses to the MSI
+      - name: Edit the MSI (${{ matrix.edits }})
         shell: powershell
         run: |
-          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits pauses
+          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits '${{ matrix.edits }}'
       - name: Install it
         shell: powershell
         timeout-minutes: 10
