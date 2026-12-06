@@ -102,9 +102,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     -> `/v1/accounts/...`
   - `GET /dataset/image`, `/dataset/sidecar` -> `/v1/dataset/image`, `/v1/dataset/sidecar`;
     `POST /dataset/{settings,review,resume}` -> `/train/collect/...`
-  - `GET /v1/training` -> `/v1/train`; `/v1/training/{metric-columns,dataset-classes,
-    balance-preview,compare,switch-preview}` -> `/v1/train/...`; `GET /v1/training/import/preview`
-    -> `/v1/import/preview`; `POST /training/autolabel/preview` -> `/v1/autolabel/preview`
+  - `GET /v1/training` -> `/v1/train`;
+    `/v1/training/{metric-columns,dataset-classes,balance-preview,compare,switch-preview}` ->
+    `/v1/train/...`; `GET /v1/training/import/preview` -> `/v1/import/preview`;
+    `POST /training/autolabel/preview` -> `/v1/autolabel/preview`
   - `POST /training/import` -> `/train/import/start`; `POST /training/autolabel` ->
     `/train/autolabel/start`; `POST /training/{queue,datasets,dir,remove-env}` -> `/train/train/...`;
     `POST /training/{use,revert}` -> `/train/models/...`;
