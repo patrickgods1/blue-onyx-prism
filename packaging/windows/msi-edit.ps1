@@ -8,7 +8,8 @@
     Comma-separated: seq (RemoveExistingProducts back at 1401), norefuse (no RefuseInstallFolder),
     datadir (main's Permanent DataDirComponent with CreateFolder back), nosys (System64Folder out
     of the Directory table, RemoveProgramFolder's directory back to CommonAppDataFolder), noscript
-    (no data_folder.ps1 component and no BopDataFolder actions), nolog (no MsiLogging).
+    (no data_folder.ps1 component and no BopDataFolder actions), nolog (no MsiLogging), pauses
+    (12 s waits between the repair's steps).
 #>
 param([Parameter(Mandatory)][string]$Msi, [string]$Edits = '')
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,13 @@ $sql = @{
         "DELETE FROM ``File`` WHERE ``File``='DataFolderScript'",
         "DELETE FROM ``Component`` WHERE ``Component``='DataFolderScriptComponent'")
     nolog    = @("DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'")
+    pauses   = @()
+}
+# pauses: deferred 12 s waits (as SYSTEM, ping) between the actions of the repair, so the live
+# status reporter can see which step the runner is lost after.
+foreach ($pause in @(@('PauseAfterStop', 1950), @('PauseAfterFiles', 4004), @('PauseAfterInstallServices', 5850), @('PauseBeforeStart', 5899), @('PauseAfterStart', 5950))) {
+    $sql.pauses += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('$($pause[0])', 3106, 'INSTALLFOLDER', '`"C:\Windows\System32\cmd.exe`" /c ping -n 13 127.0.0.1')"
+    $sql.pauses += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Sequence``) VALUES ('$($pause[0])', $($pause[1]))"
 }
 $list = @($Edits -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $installer = New-Object -ComObject WindowsInstaller.Installer

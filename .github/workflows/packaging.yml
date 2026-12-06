@@ -187,11 +187,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # main at 890763e (the branch's merge base), main at a50920c (S3 merged), the branch MSI
-          # (PR run: the branch merged onto a50920c).
-          - { variant: main-890763e, run: 47444354408 }
-          - { variant: main-a50920c, run: 47542723857 }
-          - { variant: branch, run: 47557673689 }
+          # main at a50920c (S3 merged) and the branch MSI (PR run: the branch merged onto a50920c),
+          # both with 12 s pauses between the repair's steps (msi-edit.ps1 pauses).
+          - { variant: main-a50920c-pauses, run: 47542723857 }
+          - { variant: branch-pauses, run: 47557673689 }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -205,6 +204,10 @@ jobs:
           mkdir -p old
           mv art/*.msi old/
           ls -la old
+      - name: Add pauses to the MSI
+        shell: powershell
+        run: |
+          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits pauses
       - name: Install it
         shell: powershell
         timeout-minutes: 10
@@ -242,7 +245,9 @@ jobs:
           $extra = @()
           Post "$(Get-Date -Format HH:mm:ss.f) starting /fa"
           $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169') + $extra)
-          $end = (Get-Date).AddSeconds(120)
+          $end = (Get-Date).AddSeconds(240)
+          $t0 = Get-Date
+          $lastProcs = ''
           $last = ''
           while ((Get-Date) -lt $end) {
             $line = ''
@@ -261,6 +266,12 @@ jobs:
             $exited = if ($p.HasExited) { " msiexec=$($p.ExitCode)" } else { '' }
             $msg = "$(Get-Date -Format HH:mm:ss.f) $line | svc=$svcText procs=$procs$exited"
             if ($msg.Substring(11) -ne $last) { Post $msg; $last = $msg.Substring(11) }
+            $runner = @(Get-Process -Name 'Runner.Listener', 'Runner.Worker' -ErrorAction SilentlyContinue).Count
+            $fresh = @(Get-Process | Where-Object { try { $_.StartTime -gt $t0 } catch { $false } } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ','
+            $procMsg = "runner=$runner new=$fresh"
+            if ($procMsg -ne $lastProcs) {
+              $keep = $ctx; $ctx = "$keep/procs"; Post "$(Get-Date -Format HH:mm:ss.f) $procMsg"; $ctx = $keep; $lastProcs = $procMsg
+            }
             if ($p.HasExited -and $exited) { Start-Sleep -Seconds 2 }
             Start-Sleep -Milliseconds 300
           }
