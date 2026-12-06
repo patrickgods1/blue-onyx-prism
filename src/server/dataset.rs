@@ -845,6 +845,17 @@ mod tests {
             .await;
             assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
         }
+        // No path, or a blank one (a 404 before): the request lacks it.
+        for uri in [
+            "/dataset/image",
+            "/dataset/image?path=",
+            "/dataset/sidecar?path=+",
+        ] {
+            let (s, _, b) = call(&state, Request::get(uri).body(Body::empty()).unwrap()).await;
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{uri}: {v}");
+            assert!(v["message"].as_str().unwrap().contains("no `path`"), "{v}");
+        }
         let (s, json) = get_text(&state, "/v1/dataset").await;
         assert_eq!(s, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
