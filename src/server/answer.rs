@@ -3,7 +3,7 @@
 //! Two shapes, on purpose: [`json_fail`] (`{success: false, message}`) is what the page routes
 //! (review, refine, training, benchmark, ...) answer and what their scripts read; [`json_error`]
 //! (`{success: false, message, error}`) is the server core's refusals (sign-in, network and host
-//! rules, fallback, panics, static files), the Config page's live errors, `/logs.json` and the
+//! rules, fallback, panics, static files), the Config page's live errors, `/v1/logs` and the
 //! benchmark history routes, whose callers read `error`. Both carry `message`, so a client that
 //! reads `message` reads either.
 //!

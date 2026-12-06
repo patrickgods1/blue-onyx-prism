@@ -315,7 +315,7 @@ const settled = async (p) => { let done = false; p.then(() => { done = true; });
 (async () => {
   // A request the user makes: no poll header, the caller's headers untouched.
   const mine = {headers: {Accept: 'application/json'}};
-  await fetch('/v1/training', mine);
+  await fetch('/v1/train', mine);
   assert.strictEqual(header(sent.pop()), undefined);
   assert.deepStrictEqual(mine.headers, {Accept: 'application/json'}, 'the caller\'s object is not changed');
   // Polls: PrismPoll.fetch, a PrismPoll run, and background().
@@ -372,7 +372,7 @@ const settled = async (p) => { let done = false; p.then(() => { done = true; });
 
   // A 503 (sign-in closed) is the page's to show.
   replies.push(503);
-  const r = await fetch('/v1/training');
+  const r = await fetch('/v1/train');
   assert.strictEqual(r.status, 503);
   assert.deepStrictEqual(assigned, []);
   // A 401 elsewhere: no redirect.
@@ -404,7 +404,7 @@ const settled = async (p) => { let done = false; p.then(() => { done = true; });
   assert.strictEqual(looped.state().busy, false, 'the loop goes on');
   looped.stop();
   replies.push(401);
-  fetch('/v1/training');
+  fetch('/v1/train');
   await tick(); await tick();
   assert.strictEqual(assigned.length, 2, 'a later 401 redirects again');
   assigned.splice(0);

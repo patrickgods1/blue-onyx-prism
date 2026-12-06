@@ -1,4 +1,4 @@
-//! The queue form's readers (`POST /training/queue`, the balance preview, the class list): the
+//! The queue form's readers (`POST /train/train/queue`, the balance preview, the class list): the
 //! dataset side ([`data_fields`]: datasets, scenes, classes, merges, excluded mode, balance), one
 //! [`TrainRequest`] per ticked model ([`requests_from_form`]), the folder checks
 //! ([`checked_datasets`], [`checked_folder`]) and the Datasets list's edit ([`dataset_edit`]).
@@ -364,7 +364,7 @@ pub(crate) fn checked_folder(
 /// Folders on a volume without permissions that [`checked_training_dir`] already warned about.
 static NO_ACL_WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// The training folder of `POST /training/dir`: [`checked_folder`], then the folder rules of web
+/// The training folder of `POST /train/train/dir`: [`checked_folder`], then the folder rules of web
 /// edits ([`crate::config::check_folder_edit`]), then `openness` (the real one is
 /// [`crate::private_dir::open_to_others`]): a folder whose permissions let Everyone, Users,
 /// Authenticated Users or INTERACTIVE write (Windows), or others write (Unix `o+w`), is refused,
@@ -420,7 +420,7 @@ pub(crate) enum DatasetEdit {
     Remove(PathBuf),
 }
 
-/// The edit of a `POST /training/datasets` form: `remove` = path (a folder's Remove button)
+/// The edit of a `POST /train/train/datasets` form: `remove` = path (a folder's Remove button)
 /// wins; else `add` = path, or the queue form's "Another folder" (`dataset_path`, its Save
 /// folder button). The queue form's other fields (ticked folders, models, options) are ignored.
 pub(crate) fn dataset_edit(f: &[(String, String)]) -> anyhow::Result<DatasetEdit> {

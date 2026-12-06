@@ -332,7 +332,7 @@ fn login_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
 fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
     let mut core = vec![
         ("/", get(welcome)),
-        ("/stats.json", get(stats_json)),
+        ("/v1/stats", get(stats_json)),
         (auth::METRICS_PATH, get(prometheus)),
         ("/v1/devices", get(devices_json)),
         ("/v1/resources", get(resources_json)),
@@ -353,29 +353,23 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/v1/test/detect", post(network::clients::test_detect)),
         ("/config", get(config_page).post(config_submit)),
         ("/config/models", post(config_models)),
-        ("/config/models/remove", post(config_models_remove)),
+        ("/v1/models/remove", post(config_models_remove)),
         ("/config/restart", post(config_restart)),
-        ("/config/loglevel", post(config_loglevel)),
-        ("/config/admin-token/rotate", post(auth::rotate)),
-        ("/config/accounts/add", login_sized(post(accounts::add))),
+        ("/v1/logs/level", post(config_loglevel)),
+        ("/v1/admin-token/rotate", post(auth::rotate)),
+        ("/v1/accounts/add", login_sized(post(accounts::add))),
+        ("/v1/accounts/remove", login_sized(post(accounts::remove))),
+        ("/v1/accounts/unlock", login_sized(post(accounts::unlock))),
         (
-            "/config/accounts/remove",
-            login_sized(post(accounts::remove)),
-        ),
-        (
-            "/config/accounts/unlock",
-            login_sized(post(accounts::unlock)),
-        ),
-        (
-            "/config/accounts/password",
+            "/v1/accounts/password",
             login_sized(post(accounts::change_password)),
         ),
         (
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             login_sized(post(accounts::sign_out_everywhere)),
         ),
         ("/logs", get(logs_page)),
-        ("/logs.json", get(logs_json)),
+        ("/v1/logs", get(logs_json)),
     ];
     core.extend(train::routes());
     core.extend(review::routes());
@@ -1426,33 +1420,17 @@ mod tests {
         }
     }
 
-    /// One path the URL unification moves (`old` -> `new`; the README's HTTP API table lists
-    /// the routes): the one method it serves and the body limit its POST keeps (`None`: a GET,
-    /// or a POST whose handler reads no body). Every one is an admin route before and after; no
-    /// aliases: once moved, the old path is no route at all (404).
+    /// One path the URL unification moved (`old` -> `new`; the README's HTTP API table lists
+    /// the routes): the one method it serves and the body limit its POST keeps (`None`: a GET, a
+    /// POST whose handler reads no body, or one that answers 400 for any unreadable form, a body
+    /// over the limit included: `/v1/models/remove`, `/v1/logs/level`). Every one is an admin
+    /// route; no aliases: the old path is no route at all (404).
     struct Moved {
         method: &'static str,
         old: &'static str,
         new: &'static str,
         limit: Option<usize>,
     }
-
-    impl Moved {
-        /// The path served now.
-        fn live(&self) -> &'static str {
-            if MOVED_APPLIED { self.new } else { self.old }
-        }
-
-        /// The path that must be no route now (before the rename: the new one, so the table
-        /// cannot name a path some other route already has).
-        fn gone(&self) -> &'static str {
-            if MOVED_APPLIED { self.old } else { self.new }
-        }
-    }
-
-    /// Whether the routes of [`MOVED`] are served at their new paths (and [`DROPPED`] gone);
-    /// flipped by the commit that renames them.
-    const MOVED_APPLIED: bool = false;
 
     const fn moved(
         method: &'static str,
@@ -1468,10 +1446,10 @@ mod tests {
         }
     }
 
-    /// `BODY_LIMIT` on a form post is the router's default (no layer of its own), the limit
-    /// these routes have today. The router's own `BODY_LIMIT` layer caps every route, so one
-    /// byte over it is 413 on these rows whatever their own layer: it shows the POST is served and
-    /// reads a body; only [`JUNK_IS_HARMLESS`] rows also show the limit is not smaller.
+    /// `BODY_LIMIT` on a form post is the router's default (no layer of its own). The router's
+    /// own `BODY_LIMIT` layer caps every route, so one byte over it is 413 on these rows whatever
+    /// their own layer: it shows the POST is served and reads a body; only [`JUNK_IS_HARMLESS`]
+    /// rows also show the limit is not smaller.
     const MOVED: &[Moved] = &[
         moved("GET", "/stats.json", "/v1/stats", None),
         moved("GET", "/logs.json", "/v1/logs", None),
@@ -1519,7 +1497,7 @@ mod tests {
         moved(
             "GET",
             "/v1/training/import/preview",
-            "/v1/train/import/preview",
+            "/v1/import/preview",
             None,
         ),
         moved(
@@ -1612,30 +1590,75 @@ mod tests {
             "/train/jobs/retry-export",
             Some(BODY_LIMIT),
         ),
+        moved("POST", "/config/models/remove", "/v1/models/remove", None),
+        moved("POST", "/config/loglevel", "/v1/logs/level", None),
+        moved(
+            "POST",
+            "/config/admin-token/rotate",
+            "/v1/admin-token/rotate",
+            None,
+        ),
+        moved(
+            "POST",
+            "/config/accounts/add",
+            "/v1/accounts/add",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/remove",
+            "/v1/accounts/remove",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/unlock",
+            "/v1/accounts/unlock",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/password",
+            "/v1/accounts/password",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
     ];
 
-    /// The old pages' redirects (`GET`, 307 to a Train tab), dropped without a successor.
+    /// The old pages' redirects (`GET /dataset`, `/review`, `/training`), dropped without a
+    /// successor.
     const DROPPED: &[&str] = &["/dataset", "/review", "/training"];
 
-    /// The `MOVED` POSTs (by old path) whose handler is inert on a junk body of exactly their
-    /// limit: invalid JSON (400, nothing saved), previews that write nothing, and queue actions
-    /// on a run id nobody has. Every other POST would act on a body that fits, so it gets only the
-    /// over-the-limit probe.
+    /// The `MOVED` POSTs (by new path) whose handler is inert on a junk body of exactly their
+    /// limit: invalid JSON (400, nothing saved), previews that write nothing, queue actions on a
+    /// run id nobody has, and account forms that cannot be read (nothing changed). Every other
+    /// POST would act on a body that fits, so it gets only the over-the-limit probe.
     const JUNK_IS_HARMLESS: &[&str] = &[
-        "/v1/training/metric-columns",
-        "/v1/training/balance-preview",
-        "/training/autolabel/preview",
-        "/training/cancel",
-        "/training/finish",
-        "/training/pause",
-        "/training/resume",
+        "/v1/train/metric-columns",
+        "/v1/train/balance-preview",
+        "/v1/autolabel/preview",
+        "/train/jobs/cancel",
+        "/train/jobs/finish",
+        "/train/jobs/pause",
+        "/train/jobs/resume",
+        "/v1/accounts/add",
+        "/v1/accounts/remove",
+        "/v1/accounts/unlock",
+        "/v1/accounts/password",
+        "/v1/accounts/sign-out-everywhere",
     ];
 
     /// No aliases, same methods, same body limits: a moved path answers 404 at its old address
     /// (signed in or not, browser or script) and is an admin route at the new one, serving only
     /// its method, and a body one byte over its limit is refused there (413) before the handler
     /// runs, so nothing is queued or saved. Where a body of exactly the limit is harmless
-    /// ([`JUNK_IS_HARMLESS`]) it is sent too, so the limit is not smaller either.
+    /// ([`JUNK_IS_HARMLESS`]) it is sent too, so the limit is not smaller either. The dropped
+    /// redirects answer 404 the same way.
     #[tokio::test]
     async fn moved_urls_have_no_alias_and_keep_their_body_limits() {
         let routes = |list: Vec<(&'static str, MethodRouter<Shared>)>| -> Vec<&'static str> {
@@ -1648,46 +1671,48 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for m in MOVED {
             assert!(seen.insert(m.old) && seen.insert(m.new), "{} twice", m.old);
-            assert!(DROPPED.iter().all(|d| *d != m.old && *d != m.new));
         }
         for p in JUNK_IS_HARMLESS {
             assert!(
-                MOVED.iter().any(|m| m.old == *p && m.limit.is_some()),
+                MOVED.iter().any(|m| m.new == *p && m.limit.is_some()),
                 "{p}"
             );
         }
+        let gone = MOVED
+            .iter()
+            .map(|m| (m.method, m.old))
+            .chain(DROPPED.iter().map(|p| ("GET", *p)));
         let state = test_state();
-        // One buffer over the largest limit, sliced per route (allocated once).
-        let over = axum::body::Bytes::from(vec![b'x'; BODY_LIMIT + 1]);
-        for m in MOVED {
-            let (live, gone) = (m.live(), m.gone());
-            assert!(admin.contains(&live), "{live} should be an admin route");
-            assert!(
-                !routed.contains(&gone),
-                "{gone} must be no route (no alias)"
-            );
+        for (method, old) in gone {
+            assert!(!routed.contains(&old), "{old} must be no route (no alias)");
             for html in [false, true] {
                 for signed_in in [true, false] {
-                    let mut req = from(REMOTE, m.method, gone, html);
+                    let mut req = from(REMOTE, method, old, html);
                     if !signed_in {
                         req = anonymous(req);
                     }
                     let (s, _, _) = call(&state, req).await;
-                    assert_eq!(s, StatusCode::NOT_FOUND, "{} {gone}", m.method);
+                    assert_eq!(s, StatusCode::NOT_FOUND, "{method} {old}");
                 }
             }
+        }
+        // One buffer over the largest limit, sliced per route (allocated once).
+        let over = axum::body::Bytes::from(vec![b'x'; BODY_LIMIT + 1]);
+        for m in MOVED {
+            let new = m.new;
+            assert!(admin.contains(&new), "{new} should be an admin route");
             // Its own method only: the other one is not served.
             let other = if m.method == "GET" { "POST" } else { "GET" };
-            let (s, _, _) = call(&state, from(REMOTE, other, live, false)).await;
-            assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{other} {live}");
+            let (s, _, _) = call(&state, from(REMOTE, other, new, false)).await;
+            assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{other} {new}");
             let Some(limit) = m.limit else { continue };
             let post = |body: axum::body::Bytes| {
-                let kind = if live.ends_with("/metric-columns") {
+                let kind = if new.ends_with("/metric-columns") {
                     "application/json"
                 } else {
                     "application/x-www-form-urlencoded"
                 };
-                Request::post(live)
+                Request::post(new)
                     .header(header::CONTENT_TYPE, kind)
                     .body(Body::from(body))
                     .unwrap()
@@ -1696,48 +1721,51 @@ mod tests {
             assert_eq!(
                 s,
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "{live}: {}",
+                "{new}: {}",
                 String::from_utf8_lossy(&b)
             );
-            if JUNK_IS_HARMLESS.contains(&m.old) {
+            if JUNK_IS_HARMLESS.contains(&new) {
                 let (s, _, _) = call(&state, post(over.slice(..limit))).await;
-                assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{live}");
+                assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{new}");
             }
         }
-        for p in DROPPED {
-            assert_eq!(routed.contains(p), !MOVED_APPLIED, "{p}");
-            for html in [false, true] {
-                for signed_in in [true, false] {
-                    let mut req = from(REMOTE, "GET", p, html);
-                    if !signed_in {
-                        req = anonymous(req);
-                    }
-                    let (s, h, _) = call(&state, req).await;
-                    if MOVED_APPLIED {
-                        assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
-                    } else if !signed_in {
-                        // A browser is sent to sign in, a script refused.
-                        let want = if html {
-                            StatusCode::SEE_OTHER
-                        } else {
-                            StatusCode::UNAUTHORIZED
-                        };
-                        assert_eq!(s, want, "{p}");
-                    } else {
-                        assert_eq!(s, StatusCode::TEMPORARY_REDIRECT, "{p}");
-                        assert!(h[header::LOCATION].to_str().unwrap().starts_with("/train/"));
-                    }
-                }
-            }
-        }
+    }
+
+    /// README's "HTTP API" section names every route: by its path in backticks, followed by
+    /// its query or the closing backtick (the `/static/...` routes as `/static/*`; the
+    /// `/__test/*` routes exist only in tests).
+    #[test]
+    fn readme_api_table_names_every_route() {
+        let readme = include_str!("../README.md");
+        let section = readme
+            .split("\n## HTTP API\n")
+            .nth(1)
+            .expect("README has an HTTP API section");
+        let section = section.split("\n## ").next().unwrap_or(section);
+        assert!(section.contains("`/static/*`"));
+        let missing: Vec<&str> = open_routes()
+            .iter()
+            .chain(login_routes().iter())
+            .chain(admin_routes().iter())
+            .map(|(path, _)| *path)
+            .filter(|path| !path.starts_with("/static/"))
+            .filter(|path| {
+                !["`", "?", "["]
+                    .iter()
+                    .any(|end| section.contains(&format!("`{path}{end}")))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "README's HTTP API section does not name {missing:?}"
+        );
     }
 
     /// Every route of the router, classified. A new route must be added here: the test fails
     /// when the router has a path this list does not (and the other way round), and probes each
     /// path: anonymous on HTTPS, admin routes want a sign-in (401), login routes take none, open
     /// routes never answer 401 or 403; on the plain port only the open routes are served. The
-    /// paths of [`MOVED`] (and, until they go, [`DROPPED`]) are admin routes at whichever path
-    /// they are served now.
+    /// new paths of [`MOVED`] are admin routes.
     #[tokio::test]
     async fn router_classification() {
         const OPEN: &[&str] = &[
@@ -1775,15 +1803,7 @@ mod tests {
             "/v1/test/detect",
             "/config",
             "/config/models",
-            "/config/models/remove",
             "/config/restart",
-            "/config/loglevel",
-            "/config/admin-token/rotate",
-            "/config/accounts/add",
-            "/config/accounts/remove",
-            "/config/accounts/unlock",
-            "/config/accounts/password",
-            "/config/accounts/sign-out-everywhere",
             "/train",
             "/train/collect",
             "/train/import",
@@ -1866,8 +1886,7 @@ mod tests {
         let expected_admin: Vec<&str> = ADMIN_KEPT
             .iter()
             .copied()
-            .chain(MOVED.iter().map(Moved::live))
-            .chain(DROPPED.iter().copied().filter(|_| !MOVED_APPLIED))
+            .chain(MOVED.iter().map(|m| m.new))
             .collect();
         // Static files are open as a group (`/static/*`).
         let is_open = |p: &str| OPEN.contains(&p) || p.starts_with("/static/");
@@ -1991,7 +2010,7 @@ mod tests {
             ("GET", "/config"),
             ("POST", "/config"),
             ("GET", "/logs"),
-            ("GET", "/dataset/image?path=x.jpg"),
+            ("GET", "/v1/dataset/image?path=x.jpg"),
             ("POST", "/config/restart"),
             ("GET", "/v1/fs/browse"),
         ] {
@@ -2357,7 +2376,7 @@ mod tests {
         assert_eq!(h["x-frame-options"], "DENY");
         assert_eq!(h["content-security-policy"], guard::CSP);
         assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
-        let (s, h, _) = call(&state, from(REMOTE, "GET", "/stats.json", false)).await;
+        let (s, h, _) = call(&state, from(REMOTE, "GET", "/v1/stats", false)).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert_eq!(h[header::CACHE_CONTROL], "no-store");
@@ -2414,7 +2433,7 @@ mod tests {
         for (method, uri) in [
             ("DELETE", "/v1/devices"),
             ("PUT", "/"),
-            ("PATCH", "/stats.json"),
+            ("PATCH", "/v1/stats"),
         ] {
             let (s, _, _) = call(&state, from(REMOTE, method, uri, false)).await;
             assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
@@ -2435,7 +2454,7 @@ mod tests {
             ("GET", "/v1/fs/browse"),
             ("POST", "/v1/resources/export"),
             ("GET", "/"),
-            ("GET", "/stats.json"),
+            ("GET", "/v1/stats"),
             ("GET", "/prometheus"),
             ("GET", "/v1/devices"),
             // Last: signed in, it really restarts (the token is cancelled `RESTART_DELAY` later).

@@ -5,7 +5,7 @@
 {% if !available %}<p class="error">Log capture is not available in this process.</p>{% endif %}
 {% if file_capped %}<p class="error">Today's log file reached its size cap: until tomorrow only errors are written to it. Something logs far more than usual; the lines below show what.</p>{% endif %}
 <div class="card logbar">
-  <form method="post" action="/config/loglevel" class="inline" id="level-form">
+  <form method="post" action="/v1/logs/level" class="inline" id="level-form">
     <label class="inline-label">Server log level
       <select name="level" id="server-level">
       {% for l in log_levels %}<option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.value }}</option>{% endfor %}
@@ -33,7 +33,7 @@
     <span class="muted" id="log-status"></span> <span class="muted" id="follow-note" role="status" aria-live="polite"></span>
   </div>
 </div>
-<p class="muted">The last {{ capacity }} events this process logged at the server log level (newest last). Live JSON: <a href="/logs.json"><code>/logs.json?after=&lt;seq&gt;&amp;level=&lt;min&gt;</code></a>.</p>
-<div class="logview" id="logview" data-capacity="{{ capacity }}" role="log" aria-live="polite" aria-label="Log" tabindex="0"><noscript><p class="muted">The log view needs JavaScript; see <a href="/logs.json">/logs.json</a>.</p></noscript></div>
+<p class="muted">The last {{ capacity }} events this process logged at the server log level (newest last). Live JSON: <a href="/v1/logs"><code>/v1/logs?after=&lt;seq&gt;&amp;level=&lt;min&gt;</code></a>.</p>
+<div class="logview" id="logview" data-capacity="{{ capacity }}" role="log" aria-live="polite" aria-label="Log" tabindex="0"><noscript><p class="muted">The log view needs JavaScript; see <a href="/v1/logs">/v1/logs</a>.</p></noscript></div>
 <script src="/static/logs.js?v={{ version }}"></script>
 {% endblock %}

@@ -41,12 +41,12 @@
 <footer>
   <div>Blue Onyx Prism {{ crate::long_version() }} &middot; CodeProject.AI compatible API</div>
   {% if nav != "" %}<div class="endpoints">JSON:
-    <a href="/stats.json">stats</a> &middot;
+    <a href="/v1/stats">stats</a> &middot;
     <a href="/v1/config">config</a> &middot;
     <a href="/v1/devices">devices</a> &middot;
     <a href="/v1/resources">resources</a> &middot;
     <a href="/v1/benchmark">benchmark</a> &middot;
-    <a href="/logs.json">logs</a> &middot;
+    <a href="/v1/logs">logs</a> &middot;
     <a href="/v1/status/updateavailable">update</a> &middot;
     <a href="/prometheus">Prometheus metrics</a>
   </div>{% endif %}

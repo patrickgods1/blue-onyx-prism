@@ -858,11 +858,11 @@ pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     })
 }
 
-/// What `/logs.json` answers in a process that captures no log (both `message` and `error`, as
+/// What `/v1/logs` answers in a process that captures no log (both `message` and `error`, as
 /// its refusals: [`json_error`]).
 const NO_LOG_CAPTURE: &str = "log capture is not available in this process";
 
-/// `GET /logs.json?after=<seq>&level=<min>&limit=<n>`: captured log events newer than `after`
+/// `GET /v1/logs?after=<seq>&level=<min>&limit=<n>`: captured log events newer than `after`
 /// at `level` or more severe, oldest first. `last` is the cursor for the next poll; a `last`
 /// below the client's cursor means the process restarted. 400 ([`json_error`]) for a bad
 /// `after` / `level` or a query that cannot be read.
@@ -1038,7 +1038,7 @@ mod tests {
     }
 
     /// Home and Stats rank their rows by the benchmark (`data-best` = the model's place in the
-    /// cross-model ranking; `/stats.json` `best`), unbenchmarked models without one (after the
+    /// cross-model ranking; `/v1/stats` `best`), unbenchmarked models without one (after the
     /// ranked ones, in config order).
     #[tokio::test]
     async fn home_and_stats_carry_the_benchmark_rank() {
@@ -1068,7 +1068,7 @@ mod tests {
         let (_, stats) = get_text(&state, "/stats").await;
         assert!(stats.contains("data-sort=\"models\" data-sort-default=\"best\""));
         assert!(stats.contains("data-best=\"1\">"), "{stats}");
-        let (_, json) = get_text(&state, "/stats.json").await;
+        let (_, json) = get_text(&state, "/v1/stats").await;
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(v["models"][0]["best"].is_null(), "{v}");
         assert_eq!(v["models"][1]["best"], 1);
@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(!stats.contains("http-equiv=\"refresh\""));
         assert!(stats.contains("<script src=\"/static/stats.js?v="));
-        assert!(static_file("stats.js").is_some_and(|js| js.contains("fetch(\"/stats.json\"")));
+        assert!(static_file("stats.js").is_some_and(|js| js.contains("fetch(\"/v1/stats\"")));
         assert!(stats.contains("class=\"stats sticky-first rcards rgrid\""));
         // The device spec shows under the provider (it was a title only, which a finger cannot
         // open).
@@ -1129,7 +1129,7 @@ mod tests {
             "{stats}"
         );
 
-        let (s, json) = get_text(&state, "/stats.json").await;
+        let (s, json) = get_text(&state, "/v1/stats").await;
         assert_eq!(s, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["models"][0]["name"], "ipcam-general");
@@ -1162,7 +1162,7 @@ mod tests {
         assert!(cfg.contains("<option value=\"info\" selected>"));
         // One log level control on this page (the Server form); the JSON is under Advanced.
         assert_eq!(cfg.matches("name=\"log_level\"").count(), 1);
-        assert!(!cfg.contains("action=\"/config/loglevel\""));
+        assert!(!cfg.contains("action=\"/v1/logs/level\""));
         assert!(cfg.contains("<summary>Advanced: Models (JSON)</summary>"));
         assert!(cfg.contains("nav class=\"toc tabs\" role=\"tablist\""));
         assert!(cfg.contains("Local models (not in config)"));
@@ -1835,7 +1835,7 @@ console.log('ok');
         assert!(page.contains("<option value=\"info\" selected>info</option>"));
         assert!(page.contains("class=\"active\" aria-current=\"page\">Logs</a>"));
 
-        let (s, body) = get_text(&state, "/logs.json").await;
+        let (s, body) = get_text(&state, "/v1/logs").await;
         assert_eq!(s, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], true);
@@ -1845,24 +1845,24 @@ console.log('ok');
         assert_eq!(v["entries"][1]["level"], "WARN");
         assert_eq!(v["level"], "info");
 
-        let (_, body) = get_text(&state, "/logs.json?after=1&level=warn").await;
+        let (_, body) = get_text(&state, "/v1/logs?after=1&level=warn").await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let e = v["entries"].as_array().unwrap();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0]["seq"], 2);
 
-        let (_, body) = get_text(&state, "/logs.json?after=3").await;
+        let (_, body) = get_text(&state, "/v1/logs?after=3").await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(v["entries"].as_array().unwrap().is_empty());
         assert_eq!(v["last"], 3);
 
-        let (s, _) = get_text(&state, "/logs.json?level=loud").await;
+        let (s, _) = get_text(&state, "/v1/logs?level=loud").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        let (s, _) = get_text(&state, "/logs.json?after=x").await;
+        let (s, _) = get_text(&state, "/v1/logs?after=x").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
 
         // The level control applies through the handle and is saved.
-        let (s, _, b) = call(&state, post_form("/config/loglevel", "level=debug", false)).await;
+        let (s, _, b) = call(&state, post_form("/v1/logs/level", "level=debug", false)).await;
         assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
         assert_eq!(
             Config::load(&state.config_path).unwrap().log_level,
@@ -1871,7 +1871,7 @@ console.log('ok');
 
         // Without a handle the endpoint says so.
         let plain = test_state();
-        let (s, body) = get_text(&plain, "/logs.json").await;
+        let (s, body) = get_text(&plain, "/v1/logs").await;
         assert_eq!(s, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], false);

@@ -4,8 +4,7 @@
 // percent, time left, a link to where it lives): the training queue's jobs, and beside it the
 // Dataset tab's exports and X-AnyLabeling imports, a benchmark run and model exports; the count
 // on that tab's label, and the URL. A form's answer is the tab itself, rendered at the form's POST address: the address
-// bar goes to the tab's own URL, so a reload shows it again instead of asking to resubmit. An old
-// /training#import link (the redirect keeps its fragment) goes on to the card's new tab, and a
+// bar goes to the tab's own URL, so a reload shows it again instead of asking to resubmit. A
 // #fragment inside a closed section opens it.
 //
 // TrainArea (first part, nothing done at load, so node loads it; tests/it/js_training.rs): what the
@@ -34,7 +33,7 @@
 // - follow(): the Jobs card of the four tabs (the Models list shares parts): Remove with files
 //   asks first, each run's Log box keeps its open state, the run metrics (train-metrics.js) and
 //   settings lines, the early-stop notice's Continue, and live progress of the queued and running
-//   runs and import / auto-label jobs: GET /v1/training?poll=1 every 3 s while one is busy and the
+//   runs and import / auto-label jobs: GET /v1/train?poll=1 every 3 s while one is busy and the
 //   tab shows (a PrismPoll chain), then the page goes to its own address once one finishes, so the
 //   results show.
 (function (root) {
@@ -229,7 +228,7 @@
       return known.concat(raw.filter(function (k) { return known.indexOf(k) < 0; }).sort());
     }
     function saveColumns(list) {
-      return PrismFetch.send("/v1/training/metric-columns", {
+      return PrismFetch.send("/v1/train/metric-columns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ columns: list })
@@ -347,7 +346,7 @@
         if (tr) settingsLine(tr, r);
       });
     }
-    // The light answer of GET /v1/training?poll=1 (src/server/train/runs/poll.rs): the epochs this
+    // The light answer of GET /v1/train?poll=1 (src/server/train/runs/poll.rs): the epochs this
     // page holds are named in `have` and not sent again; TrainMetrics.poll puts the whole history
     // back on each run, so the answer reads as a full one. No capability (the Auto-label tab's GPU
     // fit check fetches it once), no losses, logs only of busy jobs, no metrics catalog after the
@@ -359,7 +358,7 @@
       var have = P ? P.have(pollStore) : "";
       // Any `have` (an empty one too) also says the page holds the metrics catalog: not sent again.
       var holds = have || (metricsState.metrics && metricsState.metrics.length);
-      return PrismFetch.send("/v1/training?poll=1" + (holds ? "&have=" + have : ""), { cache: "no-store" })
+      return PrismFetch.send("/v1/train?poll=1" + (holds ? "&have=" + have : ""), { cache: "no-store" })
         .then(function (res) {
           if (!res.ok) throw new Error("HTTP " + res.status);
           return res.body;
@@ -514,15 +513,6 @@
   var tab = strip.dataset.tab;
   var home = "/train/" + tab;
 
-  // Where the cards of the old Training page went.
-  var MOVED = {
-    import: "/train/import", autolabel: "/train/autolabel", review: "/train/review",
-    use: "/train/models#use", compare: "/train/models#compare"
-  };
-  if (tab === "train" && MOVED[location.hash.slice(1)]) {
-    location.replace(MOVED[location.hash.slice(1)]);
-    return;
-  }
   if (location.pathname !== home) {
     try { history.replaceState(null, "", home + location.hash); } catch (e) { /* stays */ }
   }

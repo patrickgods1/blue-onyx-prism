@@ -464,7 +464,7 @@ pub fn choice_now(
     (n, sentence(n, &why, limit))
 }
 
-/// One learned count per recipe key with measurements on this machine (`GET /v1/training`'s
+/// One learned count per recipe key with measurements on this machine (`GET /v1/train`'s
 /// `workers_learned`): `{family, size, imgsz, batch, workers, learned, limit, why, text}`, oldest
 /// key first.
 /// `forced` (`training.workers`) replaces the count and the text.

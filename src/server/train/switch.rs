@@ -1,7 +1,7 @@
-//! The safe default switch of the Models tab's Use card: `GET /v1/training/switch-preview`
+//! The safe default switch of the Models tab's Use card: `GET /v1/train/switch-preview`
 //! (what changes, the settings copied, the suggested threshold, the comparison with the current
-//! default) and `POST /training/revert` (also on Home). The pure part is
-//! [`crate::training::switch`]; `POST /training/use` ([`crate::server::train::runs`]) does the switch.
+//! default) and `POST /train/models/revert` (also on Home). The pure part is
+//! [`crate::training::switch`]; `POST /train/models/use` ([`crate::server::train::runs`]) does the switch.
 
 use crate::benchmark::{BenchmarkResults, configured_device, find_model, results_path};
 use crate::config::{Config, ModelConfig};
@@ -99,7 +99,7 @@ fn suggestion_on(
     switch::suggest(r, &name, Some(device), &picks)
 }
 
-/// `GET /v1/training/switch-preview` answer.
+/// `GET /v1/train/switch-preview` answer.
 #[derive(Debug, Serialize)]
 pub(in crate::server) struct Preview {
     /// The new model is the default already: only its threshold can change.
@@ -193,7 +193,7 @@ pub(in crate::server) fn preview_of(
     })
 }
 
-/// `GET /v1/training/switch-preview?id=<run>`: what "Use as default" would change, nothing
+/// `GET /v1/train/switch-preview?id=<run>`: what "Use as default" would change, nothing
 /// saved. 404 for an unknown run or one without a model.
 pub(in crate::server) async fn preview(
     State(state): State<Arc<AppState>>,
@@ -221,7 +221,7 @@ pub(in crate::server) async fn preview(
     .await
 }
 
-/// `POST /training/revert`: undo the last default switch (`forget=1`: drop a record that cannot
+/// `POST /train/models/revert`: undo the last default switch (`forget=1`: drop a record that cannot
 /// be used). Answers with the Models tab, from Home too: that is where the message shows.
 pub(in crate::server) async fn revert(
     State(state): State<Arc<AppState>>,

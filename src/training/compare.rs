@@ -1191,7 +1191,7 @@ mod tests {
             c.warnings
         );
         assert!(c.render_text().contains("at each run's threshold"));
-        // Serialized for `GET /v1/training/compare`.
+        // Serialized for `GET /v1/train/compare`.
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["rows"][0]["false_alerts"]["empty_frames"], 130);
         assert_eq!(v["rows"][0]["person_recall"], 0.39);

@@ -5,7 +5,7 @@
 //! - `GET /v1/refine/spots`: the review folder's spots ([`statics::overview`] over its reviewed
 //!   frames, off the async workers, kept 60 s per folder and class list and dropped when a check
 //!   starts or ends or a bulk accept writes) with, per spot, its newest labelled frame (`sample`,
-//!   `sample_size`, served by `/dataset/image`) and a padded `crop` of it around the box, so the page
+//!   `sample_size`, served by `/v1/dataset/image`) and a padded `crop` of it around the box, so the page
 //!   can show the place. `open_frames` is left out (the accept route finds the frames itself).
 //! - `POST /v1/refine/accept-spot`: every live `add` suggestion lying at one spot (by geometry,
 //!   [`statics::Table::spot_of_add`]: the spot id a check stored names a spot of that check's own
@@ -979,7 +979,7 @@ mod tests {
         let (s, h, _) = call(
             &state,
             get(&format!(
-                "/dataset/image?path={}",
+                "/v1/dataset/image?path={}",
                 sp["sample"].as_str().unwrap()
             )),
         )

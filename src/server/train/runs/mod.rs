@@ -1,7 +1,7 @@
 //! The Import, Auto-label, Train and Models tabs (`/train/...`, admin only, docs/TRAINING.md): what this machine can train
 //! (capability, environment state), the dataset picker (review export folders), the family /
 //! size picker with estimates and hardware fit, the run queue with live progress
-//! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/training`), finished runs with their benchmark and the
+//! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/train`), finished runs with their benchmark and the
 //! "Use as default / night model / verify model" actions (written with [`save_config`]).
 //!
 //! The queue ([`TrainingService`]) is one per process at a time, started on first use. It acts on
@@ -23,7 +23,7 @@
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
 //! run it follows, its downloads); `view` the page (one template per tab over the shared
 //! `TrainPage`, built from pure stages); `fields` the queue form's readers; `routes` the
-//! `/train/*`, `/training/*` and `/v1/training*` handlers; `poll` the page tick's light answer.
+//! `/train/*`, `/training/*` and `/v1/train*` handlers; `poll` the page tick's light answer.
 //!
 //! [`Hooks`]: crate::training::job::Hooks
 //! [`save_config`]: crate::server::save_config
@@ -49,7 +49,7 @@ pub(in crate::server) use routes::{
 };
 pub(in crate::server) use view::flash;
 
-/// The largest `POST /v1/training/balance-preview` body: the Train queue form's fields (every
+/// The largest `POST /v1/train/balance-preview` body: the Train queue form's fields (every
 /// ticked model, folder and setting), urlencoded, with ample room; a larger one is a 413 JSON
 /// answer.
 pub(in crate::server) const BALANCE_PREVIEW_LIMIT: usize = 256 * 1024;
@@ -207,7 +207,7 @@ impl QueueSlot {
 /// or edited on disk: then at the next queue, import, auto-label or remove): it moves when idle
 /// ([`TrainingService::set_store`]); while a job is queued or running, or while another process
 /// owns the new folder, it stays and moves on a later call. A guest on the right folder tries to
-/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/training`) never move it.
+/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
 fn sync_store(svc: &TrainingService, want: &std::path::Path) {
     if svc.store().as_deref() != Some(want) {
         if let Err(e) = svc.set_store(want) {

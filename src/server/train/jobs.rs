@@ -448,7 +448,7 @@ pub(in crate::server) fn view(
 /// Query of `GET /v1/train/jobs`: `task=<id>` adds that task's record (`task`, null when there
 /// is none), `tasks=busy` the records of every queued, running or paused task (`tasks`), both
 /// without `log` and `result` ([`task_brief`]). For a page that follows one job (Review) without
-/// the runs and histories of `GET /v1/training`.
+/// the runs and histories of `GET /v1/train`.
 #[derive(Debug, Default, serde::Deserialize)]
 pub(in crate::server) struct JobsQuery {
     #[serde(default)]

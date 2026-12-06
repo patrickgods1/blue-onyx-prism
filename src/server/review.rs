@@ -447,8 +447,8 @@ fn labels_answer(
         "success": true,
         "message": message,
         "frame": frame.rel.jpg(),
-        "image_url": format!("/dataset/image?path={q}"),
-        "sidecar_url": format!("/dataset/sidecar?path={q}"),
+        "image_url": format!("/v1/dataset/image?path={q}"),
+        "sidecar_url": format!("/v1/dataset/sidecar?path={q}"),
         "width": rec.width,
         "height": rec.height,
         "saved": is_saved,
@@ -1005,7 +1005,7 @@ mod tests {
         let (s, _, _) = call(
             &d.state,
             Request::get(format!(
-                "/dataset/image?path={}",
+                "/v1/dataset/image?path={}",
                 encode_uri_component(&rel)
             ))
             .body(Body::empty())
@@ -2694,7 +2694,7 @@ mod tests {
         frame("20261021T010203004Z_a", "car");
         frame("20261021T010204004Z_b", "dog");
         let post = |body: &str| {
-            Request::post("/training/autolabel/preview")
+            Request::post("/v1/autolabel/preview")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(body.to_string()))
                 .unwrap()
@@ -2773,7 +2773,7 @@ mod tests {
         );
 
         // Nothing was queued (the queue is shared with other tests).
-        let (_, t) = json(&d.state, get("/v1/training")).await;
+        let (_, t) = json(&d.state, get("/v1/train")).await;
         let queued = t["tasks"]
             .as_array()
             .unwrap()

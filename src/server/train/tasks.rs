@@ -1,7 +1,7 @@
-//! The Import and Auto-label tabs' forms (`POST /training/import`,
-//! `POST /training/autolabel`, also posted by the Review tab), the import preview
-//! (`GET /v1/training/import/preview`, the line under the path field), the auto-label preview
-//! (`POST /training/autolabel/preview`, both pages' Preview button), the models an auto-label
+//! The Import and Auto-label tabs' forms (`POST /train/import/start`,
+//! `POST /train/autolabel/start`, also posted by the Review tab), the import preview
+//! (`GET /v1/import/preview`, the line under the path field), the auto-label preview
+//! (`POST /v1/autolabel/preview`, both pages' Preview button), the models an auto-label
 //! run can use (`GET /v1/autolabel/models`) and the rows of their jobs.
 //! Both are planned like the CLI does ([`crate::training::import::plan_import`],
 //! [`crate::training::autolabel::plan_autolabel`]) and queued on the page's training queue
@@ -375,7 +375,7 @@ fn finish_from_form(
     Ok((!fin.is_empty()).then_some(fin))
 }
 
-/// `POST /training/import`. With `autolabel` ticked, the auto-label card's fields (posted with
+/// `POST /train/import/start`. With `autolabel` ticked, the auto-label card's fields (posted with
 /// an `al.` prefix) queue an auto-label of the import's frames right after it
 /// ([`chained_autolabel_fields`], [`crate::training::task::Task::after`]); the follow-up steps
 /// ([`finish_from_form`]) run after the last task. Everything is planned before anything is
@@ -486,7 +486,7 @@ pub(in crate::server) async fn import(
     .await
 }
 
-/// `GET /v1/training/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]`: what an import
+/// `GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]`: what an import
 /// of `path` would read ([`crate::training::import::preview::Preview`] plus `success` and the
 /// resolved `path`); a missing path, one outside the browsable (or natively picked) folders or
 /// nothing importable there is also 200, `{success: false, message}` (the page previews while the
@@ -547,8 +547,8 @@ pub(in crate::server) async fn import_preview(
     .await
 }
 
-/// `POST /training/autolabel`: the Auto-label tab, or with `Accept: application/json` 200
-/// `{success: true, message, id}` (the task id, polled in `GET /v1/training` `tasks[]`) / 400
+/// `POST /train/autolabel/start`: the Auto-label tab, or with `Accept: application/json` 200
+/// `{success: true, message, id}` (the task id, polled in `GET /v1/train` `tasks[]`) / 400
 /// `{success: false, message}`.
 pub(in crate::server) async fn autolabel(
     State(shared): State<Shared>,
@@ -601,7 +601,7 @@ pub(in crate::server) async fn autolabel(
     .await
 }
 
-/// `POST /training/autolabel/preview` with the fields of the auto-label form
+/// `POST /v1/autolabel/preview` with the fields of the auto-label form
 /// ([`autolabel_from_form`]): 200 `{success: true, ...}`
 /// ([`crate::training::autolabel::preview::AutolabelPreview`]) or 400 `{success: false, message}`.
 /// It reads every sidecar of the folder, so the pages call it on a click, never while typing.
@@ -1160,7 +1160,7 @@ mod tests {
         let q = crate::server::encode_uri_component(&root.join("snaps").display().to_string());
         let (s, json) = get_text(
             &state,
-            &format!("/v1/training/import/preview?path={q}&max_candidates=300"),
+            &format!("/v1/import/preview?path={q}&max_candidates=300"),
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{json}");
@@ -1181,10 +1181,10 @@ mod tests {
         );
         std::fs::remove_file(root.join("snaps/Drive.20240101_120000.mp4")).unwrap();
         // Outside the browsable folders, no path, a bad number: refused with a message.
-        let (s, json) = get_text(&state, "/v1/training/import/preview?path=%2Fetc").await;
+        let (s, json) = get_text(&state, "/v1/import/preview?path=%2Fetc").await;
         assert_eq!(s, StatusCode::OK, "{json}");
         assert!(json.contains("\"success\":false"), "{json}");
-        let (s, json) = get_text(&state, "/v1/training/import/preview").await;
+        let (s, json) = get_text(&state, "/v1/import/preview").await;
         assert_eq!(s, StatusCode::OK);
         assert!(json.contains("give a file or folder path"), "{json}");
         // A cross-site GET is refused before anything is walked; same-origin passes.
@@ -1193,7 +1193,7 @@ mod tests {
             ("same-origin", StatusCode::OK),
             ("none", StatusCode::OK),
         ] {
-            let req = axum::http::Request::get(format!("/v1/training/import/preview?path={q}"))
+            let req = axum::http::Request::get(format!("/v1/import/preview?path={q}"))
                 .header("sec-fetch-site", site)
                 .body(axum::body::Body::empty())
                 .unwrap();
@@ -1202,7 +1202,7 @@ mod tests {
         }
         let (s, json) = get_text(
             &state,
-            &format!("/v1/training/import/preview?path={q}&max_candidates=x"),
+            &format!("/v1/import/preview?path={q}&max_candidates=x"),
         )
         .await;
         assert_eq!(s, StatusCode::OK);
@@ -1211,7 +1211,7 @@ mod tests {
         let (_, _, b) = call(
             &state,
             post_form(
-                "/training/import",
+                "/train/import/start",
                 "source=url&url=http%3A%2F%2Fwww.insecam.org%2Fen%2F&license=x&confirm_license=on",
                 true,
             ),
@@ -1226,7 +1226,7 @@ mod tests {
         let (_, _, b) = call(
             &state,
             post_form(
-                "/training/import",
+                "/train/import/start",
                 "source=path&path=%2Fetc&confirm_license=on&select=dhash",
                 true,
             ),
@@ -1238,13 +1238,13 @@ mod tests {
             "source=path&path={}&confirm_license=on&select=dhash&frames=5",
             crate::server::encode_uri_component(&root.join("snaps").display().to_string())
         );
-        let (_, _, b) = call(&state, post_form("/training/import", &body, true)).await;
+        let (_, _, b) = call(&state, post_form("/train/import/start", &body, true)).await;
         let html = String::from_utf8(b).unwrap();
         assert!(html.contains("Queued: import of snaps"), "{html}");
         // Wait for it (the queue is the process's), then the frame is in the dataset.
         let mut done = false;
         for _ in 0..200 {
-            let (_, json) = get_text(&state, "/v1/training").await;
+            let (_, json) = get_text(&state, "/v1/train").await;
             let v: serde_json::Value = serde_json::from_str(&json).unwrap();
             let mine = v["tasks"]
                 .as_array()
@@ -1400,7 +1400,7 @@ mod tests {
         let r2 = root.clone();
         let state = test_state_with(move |c| c.download_dir = Some(r2));
         let post = |body: &str, accept: &str| {
-            Request::post("/training/autolabel")
+            Request::post("/train/autolabel/start")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::ACCEPT, accept)
                 .body(Body::from(body.to_string()))
@@ -1436,7 +1436,7 @@ mod tests {
         );
         let id = v["id"].as_str().unwrap().to_string();
         assert!(!id.is_empty());
-        let (_, json) = crate::server::test_util::get_text(&state, "/v1/training").await;
+        let (_, json) = crate::server::test_util::get_text(&state, "/v1/train").await;
         let t: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(
             t["tasks"]
@@ -1706,12 +1706,12 @@ mod tests {
         assert!(page.contains("import-autolabel"), "the import card's box");
         assert!(page.contains("import-after"), "its follow-up options");
         let tasks = |state: Arc<crate::server::AppState>| async move {
-            let (_, json) = get_text(&state, "/v1/training").await;
+            let (_, json) = get_text(&state, "/v1/train").await;
             let v: serde_json::Value = serde_json::from_str(&json).unwrap();
             v["tasks"].as_array().unwrap().clone()
         };
         let post = |state: Arc<crate::server::AppState>, body: String| async move {
-            let (_, _, b) = call(&state, post_form("/training/import", &body, true)).await;
+            let (_, _, b) = call(&state, post_form("/train/import/start", &body, true)).await;
             String::from_utf8(b).unwrap()
         };
         let src = format!(
@@ -1787,7 +1787,7 @@ mod tests {
         for id in [&imp_id, &al_id] {
             let _ = call(
                 &state,
-                post_form("/training/cancel", &format!("id={id}"), true),
+                post_form("/train/jobs/cancel", &format!("id={id}"), true),
             )
             .await;
         }

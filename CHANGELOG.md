@@ -89,6 +89,28 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   Blue Iris `timestampUTC`. Existing UTC day folders are kept: on the day of the switch, a UTC
   folder and a local one can share a date (docs/DATASET.md, "Time zone"). Blue Iris clip names
   are now read as local time in that zone (they were read as UTC).
+- **Breaking: web UI URLs follow one rule, with no aliases.** A route that answers JSON by
+  default is under `/v1/`; a page's form posts are under that page (`<page>/<action>`). The old
+  URLs answer 404. Blue Iris and the detection API, `/v1/status`, `/v1/status/updateavailable`,
+  `/v1/config`, `/prometheus`, `/v1/diagnostics`, `/login`, `/logout` and `/setup` do not move.
+  A script that changes the log level must post to `POST /v1/logs/level` (was
+  `POST /config/loglevel`). Pages left open across the upgrade need a reload. Moved:
+  - `GET /stats.json` -> `/v1/stats`; `GET /logs.json` -> `/v1/logs`;
+    `POST /config/loglevel` -> `/v1/logs/level`
+  - `POST /config/models/remove` -> `/v1/models/remove`; `POST /config/admin-token/rotate` ->
+    `/v1/admin-token/rotate`; `POST /config/accounts/{add,remove,unlock,password,sign-out-everywhere}`
+    -> `/v1/accounts/...`
+  - `GET /dataset/image`, `/dataset/sidecar` -> `/v1/dataset/image`, `/v1/dataset/sidecar`;
+    `POST /dataset/{settings,review,resume}` -> `/train/collect/...`
+  - `GET /v1/training` -> `/v1/train`; `/v1/training/{metric-columns,dataset-classes,
+    balance-preview,compare,switch-preview}` -> `/v1/train/...`; `GET /v1/training/import/preview`
+    -> `/v1/import/preview`; `POST /training/autolabel/preview` -> `/v1/autolabel/preview`
+  - `POST /training/import` -> `/train/import/start`; `POST /training/autolabel` ->
+    `/train/autolabel/start`; `POST /training/{queue,datasets,dir,remove-env}` -> `/train/train/...`;
+    `POST /training/{use,revert}` -> `/train/models/...`;
+    `POST /training/{cancel,finish,pause,resume,remove,retry-export}` -> `/train/jobs/...`
+  - The redirects from the old pages `/dataset`, `/review` and `/training` to the Train area are
+    gone (404); bookmarks need `/train/collect`, `/train/review` and `/train/train`.
 
 ### Added
 

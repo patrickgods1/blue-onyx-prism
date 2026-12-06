@@ -2,7 +2,7 @@
 {% block card %}<div class="card" id="import">
   <h2>Import footage</h2>
   <p class="muted">Frames from your own videos and image folders, a video URL or pinned open footage go into the dataset folder (<code>{{ dataset_dir }}</code>) and the Review queue, like collected frames. Scene changes are kept at a bounded rate, near duplicates dropped, and the frames picked by SigLIP 2, balanced by day / night / IR. Every frame records its source and licence.</p>
-  <form method="post" action="/training/import" class="tr-form" id="import-form">
+  <form method="post" action="/train/import/start" class="tr-form" id="import-form">
     <fieldset class="tr-radios">
       <legend>Source</legend>
       <label class="check"><input type="radio" name="source" value="path" checked> Files on this machine</label>

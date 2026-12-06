@@ -561,7 +561,7 @@ pub fn thread_count() -> Option<usize> {
 /// Wait until the copy of `model` that a reload replaced is gone, then return true; false where
 /// it cannot be seen (every OS but Linux) and when `timeout` runs out.
 ///
-/// `/stats.json` shows the reload once the replacement is installed, while the old worker still
+/// `/v1/stats` shows the reload once the replacement is installed, while the old worker still
 /// holds its compiled model (on Linux CI about 160 MB of RSS for IPcam-general on OpenVINO CPU).
 /// A Ready model reloads beside its old worker: the `swap-<model>` thread installs the
 /// replacement and spawns `stop-<model>` before it ends (`registry::Served::finish_replacement`);

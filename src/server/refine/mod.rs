@@ -1041,7 +1041,7 @@ fn start_check(
 /// `POST /v1/refine/check` with `{folds?, epochs?, scenes?, cameras?, gpu?, allow_large?,
 /// replace_open?, ignore_memory_check?}` (the last: start even when the memory commit check would
 /// refuse): queue the dataset check; 200 `{success: true, id, message}` (the task id, in
-/// `GET /v1/train/jobs` and `GET /v1/training` `tasks[]`), or a refusal `{success: false, message,
+/// `GET /v1/train/jobs` and `GET /v1/train` `tasks[]`), or a refusal `{success: false, message,
 /// folder_missing}`: 400 for a bad field, too few frames or a plan that cannot run, 409 for a check
 /// already in the queue, 503 for an unplugged review folder. A check that would replace open
 /// suggestions on the frames it checks (with the closer look, open `tighten` too: `open_tightens`,

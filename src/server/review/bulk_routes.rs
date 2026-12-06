@@ -519,7 +519,7 @@ struct SuggestOverlapsBody {
 /// `answered`, `passed_over`, `no_room`: [`select::Selection`]), and needs no GPU; its `memory` is `{refusal, override_label}` when
 /// a start now would be refused for memory commit on Windows ([`crate::training::commit::Preview`],
 /// null when it fits or there is no crop), and `ignore_memory_check: true` then starts it anyway.
-/// Otherwise `{success, message, id}`, the task id in `GET /v1/training` `tasks[]`.
+/// Otherwise `{success, message, id}`, the task id in `GET /v1/train` `tasks[]`.
 pub(in crate::server) async fn suggest_overlaps(
     State(shared): State<Shared>,
     headers: HeaderMap,

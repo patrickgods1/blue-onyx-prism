@@ -8,7 +8,7 @@
   <details class="tr-more" id="machine-advanced">
     <summary>Folders and training environment</summary>
   <p class="tr-fact"><span class="k">Training environment</span> {{ env_note }}</p>
-  <form method="post" action="/training/dir" class="tr-form" id="training-dir-form">
+  <form method="post" action="/train/train/dir" class="tr-form" id="training-dir-form">
     <div class="tr-field">
       <label for="training-dir">Training folder</label>
       <div class="with-browse tr-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" id="training-dir" name="training_dir" value="{{ training_dir_setting }}" autocomplete="off" placeholder="{{ training_dir_default }}"{% if jobs_busy %} disabled{% endif %}><button type="button" class="browse secondary" data-browse="folder" data-target="training_dir" data-title="Choose the training folder" hidden{% if jobs_busy %} disabled{% endif %}>Folder&hellip;</button><button type="submit" class="secondary"{% if jobs_busy %} disabled{% endif %}>Save</button></div>
@@ -16,11 +16,11 @@
     </div>
   </form>
   {% if env_ready %}
-  <form method="post" action="/training/remove-env" class="inline"><button type="submit" class="small danger">Remove training environment</button> <span class="muted small">uv and Python stay for the model export</span></form>
+  <form method="post" action="/train/train/remove-env" class="inline"><button type="submit" class="small danger">Remove training environment</button> <span class="muted small">uv and Python stay for the model export</span></form>
   {% endif %}
   </details>
 </div>
-<form method="post" action="/training/queue" class="card tr-form" id="train">
+<form method="post" action="/train/train/queue" class="card tr-form" id="train">
   <button type="submit" class="tr-default-submit" tabindex="-1" aria-hidden="true"{% if !available %} disabled{% endif %}>Queue training</button>
   <h2>Train</h2>
   {% if !available %}<p class="muted">Training is not available on this machine (see above); the saved dataset folders can still be managed.</p>{% endif %}
@@ -31,7 +31,7 @@
     <div class="tr-folder">
       <label class="check" title="{{ d.path }}"><input type="checkbox" name="dataset" value="{{ d.path }}"{% if !d.exists %} disabled{% else if d.saved %} checked{% endif %}> <span>{{ d.when }}{% if let Some(n) = d.frames %} <span class="muted small">{{ n }} frames{% if !d.split.is_empty() %}, {{ d.split }}{% endif %}</span>{% endif %}{% if !d.classes.is_empty() %}<span class="muted small tr-hint">{{ d.classes }}</span>{% endif %}</span>{% if !d.exists %} <span class="error-text small">missing</span>{% endif %}{% if !d.saved %} <span class="muted small">Dataset tab export</span>{% endif %}</label>
       <button type="button" class="term small muted tr-path" data-tip="{{ d.path }}" aria-label="Folder of the {{ d.when }} dataset">folder</button>
-      {% if d.saved %}<button type="submit" class="small secondary" formaction="/training/datasets" formnovalidate name="remove" value="{{ d.path }}">Remove</button>{% endif %}
+      {% if d.saved %}<button type="submit" class="small secondary" formaction="/train/train/datasets" formnovalidate name="remove" value="{{ d.path }}">Remove</button>{% endif %}
     </div>
     {% endfor %}
     <fieldset class="tr-scenes" id="train-scenes">
@@ -139,7 +139,7 @@
     <p class="muted small">Datasets are review export folders (YOLO layout: <code>classes.txt</code>, <code>images/</code>, <code>labels/</code>): the saved ones and the Dataset tab's exports under <code>{{ training_dir }}/exports</code>. The export's validation split (whole camera days) becomes the benchmark set; an export of one camera day has none, so a share of its frames is held out instead. Frames that several ticked exports share are used once.</p>
     <div class="tr-field">
       <label for="train-folder">Another folder</label>
-      <div class="with-browse tr-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" id="train-folder" name="dataset_path" autocomplete="off" placeholder="C:\BlueOnyx\exports\review-2026-10"><button type="button" class="browse secondary" data-browse="folder" data-target="dataset_path" data-title="Choose a review export folder" hidden>Folder&hellip;</button><button type="submit" class="secondary" formaction="/training/datasets" formnovalidate name="save" value="1">Save folder</button></div>
+      <div class="with-browse tr-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" id="train-folder" name="dataset_path" autocomplete="off" placeholder="C:\BlueOnyx\exports\review-2026-10"><button type="button" class="browse secondary" data-browse="folder" data-target="dataset_path" data-title="Choose a review export folder" hidden>Folder&hellip;</button><button type="submit" class="secondary" formaction="/train/train/datasets" formnovalidate name="save" value="1">Save folder</button></div>
       <p class="muted small">Used by this run when filled; Save folder keeps it in the list above.</p>
     </div>
   {% if available %}

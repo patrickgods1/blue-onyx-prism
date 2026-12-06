@@ -1,4 +1,4 @@
-//! The light answer of `GET /v1/training?poll=1&have=...` that `TrainArea.follow` (`assets/train-area.js`) asks for every
+//! The light answer of `GET /v1/train?poll=1&have=...` that `TrainArea.follow` (`assets/train-area.js`) asks for every
 //! few seconds: the epochs a page already holds are not sent again.
 //!
 //! `have` lists what the page holds, one `<run id>:<last epoch>:<prefix key>:<full key>` per run,

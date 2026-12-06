@@ -1625,7 +1625,7 @@ fn setup_refusal(
 // The API token's rotation
 // ---------------------------------------------------------------------------------------------
 
-/// `POST /config/admin-token/rotate` (the Config page's button): replace the API token. For a
+/// `POST /v1/admin-token/rotate` (the Config page's button): replace the API token. For a
 /// browser on the server itself only ([`super::direct_local`], on top of the sign-in every admin
 /// route needs), so a token that leaked cannot be used to lock everyone else out. Neither the page
 /// nor the JSON shows the new token.

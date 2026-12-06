@@ -1,7 +1,7 @@
 //! The Import, Auto-label, Train and Models tabs' scripts on a stub DOM, run in `node` with a fake
 //! clock and a fake `fetch`: the Jobs card every one of them shows (`TrainArea.follow` in
 //! `assets/train-area.js`: a busy run's state, step text and settings line kept current from
-//! `GET /v1/training?poll=1`, Finish now and the early-stop notice, and the page moving on once
+//! `GET /v1/train?poll=1`, Finish now and the early-stop notice, and the page moving on once
 //! the run ends), the Train tab's runs line (`assets/train-train.js`) and the shared `TrainArea`
 //! helpers (`jobs(query)`, the auto-label options kept for an import, the form toggles).
 //!
@@ -199,9 +199,9 @@ fn a_busy_run_is_followed_until_it_ends_and_the_page_moves_on() {
       extension: {extension: 2, text: 'Validation still improves.', keep_epoch: 11}},
     dataset: {warnings: ['few night frames']}, log: ['a', 'b']}, extra || {});
   answer = {runs: [run1('running')], tasks: []};
-  const W = page({path: '/train/train', body, scripts: TRAIN_TAB, route: req => /^\/v1\/training\?poll=1/.test(req.url) && answer ? {json: answer} : null});
+  const W = page({path: '/train/train', body, scripts: TRAIN_TAB, route: req => /^\/v1\/train\?poll=1/.test(req.url) && answer ? {json: answer} : null});
   await W.advance(0);
-  const polls = () => W.reqs.filter(r => /^\/v1\/training\?poll=1/.test(r.url)).length;
+  const polls = () => W.reqs.filter(r => /^\/v1\/train\?poll=1/.test(r.url)).length;
   assert.strictEqual(polls(), 1, 'asks at once: ' + W.reqs.map(r => r.url).join(' '));
   const f = n => row.querySelector('[data-field="' + n + '"]');
   assert.strictEqual(f('describe').textContent, 'train (3/6): epoch 12/50');

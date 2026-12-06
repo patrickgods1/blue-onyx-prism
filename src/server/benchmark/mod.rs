@@ -194,7 +194,7 @@ fn models_now(
 
 /// Each benchmarked model's place in the cross-model ranking ([`BenchmarkResults::ranking`],
 /// [`crate::benchmark::grade::Grades::rank_cmp`]), keyed by normalized model name: the `best`
-/// ordinal of the Home and Stats tables (`data-best`, `/stats.json` `best`). A model without a
+/// ordinal of the Home and Stats tables (`data-best`, `/v1/stats` `best`). A model without a
 /// graded result on its recommended device has none.
 fn ranks_of(ranking: &[crate::benchmark::report::RankRow]) -> HashMap<String, usize> {
     let mut out = HashMap::new();

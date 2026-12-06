@@ -70,7 +70,7 @@
   </div>
   <p class="muted">{{ bench_summary }} Measure models on the <a href="/benchmark/run">Benchmark</a>, then save devices and confidences on its <a href="/benchmark/tune">Tune &amp; save</a> step. More models: <a href="#tab-resources">download</a> them, add files from the models directory under <a href="#local-models">Local models</a>, or <a href="#custom-model">add a model by path</a>.</p>
 </form>
-<form method="post" action="/config/models/remove#at-models" id="model-remove" hidden></form>
+<form method="post" action="/v1/models/remove#at-models" id="model-remove" hidden></form>
 
 <section id="model-sources">
   <h2 id="custom-model">Add a model by path</h2>
@@ -328,7 +328,7 @@
   <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use <code>blue-onyx-prism user add|remove|unlock|reset-password</code> on the server.</p>
   {% else if accounts.closed.is_none() %}
   <div class="acct-forms">
-  <form method="post" action="/config/accounts/password#accounts" class="acct-form" id="acct-password">
+  <form method="post" action="/v1/accounts/password#accounts" class="acct-form" id="acct-password">
     <fieldset class="group">
       <legend>Change my password</legend>
       {% if let Some(me) = accounts.me %}<input type="text" name="username" value="{{ me }}" autocomplete="username" hidden>{% endif %}
@@ -339,7 +339,7 @@
       <div class="actions wide"><button type="submit">Change password</button></div>
     </fieldset>
   </form>
-  <form method="post" action="/config/accounts/add#accounts" class="acct-form" id="acct-add">
+  <form method="post" action="/v1/accounts/add#accounts" class="acct-form" id="acct-add">
     <fieldset class="group">
       <legend>Add an account</legend>
       <label>Username <input type="text" name="name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" required> <span class="muted">(1 to 32 of a-z, 0-9, '.', '_' and '-')</span></label>
@@ -349,7 +349,7 @@
       <div class="actions wide"><button type="submit">Add account</button></div>
     </fieldset>
   </form>
-  <form method="post" action="/config/accounts/unlock#accounts" class="acct-form" id="acct-manage">
+  <form method="post" action="/v1/accounts/unlock#accounts" class="acct-form" id="acct-manage">
     <fieldset class="group">
       <legend>Unlock or remove an account</legend>
       <label>Account
@@ -360,10 +360,10 @@
       </label>
       <label>Your current password <input type="password" name="current" autocomplete="current-password" maxlength="512" required></label>
       <p class="muted">Unlock forgets an account's wrong passwords (after 10 in a row each attempt waits, up to 15 minutes from 20 on; an account is never disabled). Remove signs it out everywhere; the last account cannot be removed, and removing your own signs you out.</p>
-      <div class="actions wide"><button type="submit">Unlock</button> <button type="submit" class="danger" formaction="/config/accounts/remove#accounts" data-confirm="Remove this account? It is signed out everywhere and can no longer sign in.">Remove</button></div>
+      <div class="actions wide"><button type="submit">Unlock</button> <button type="submit" class="danger" formaction="/v1/accounts/remove#accounts" data-confirm="Remove this account? It is signed out everywhere and can no longer sign in.">Remove</button></div>
     </fieldset>
   </form>
-  <form method="post" action="/config/accounts/sign-out-everywhere#accounts" class="acct-form" id="acct-everywhere">
+  <form method="post" action="/v1/accounts/sign-out-everywhere#accounts" class="acct-form" id="acct-everywhere">
     <fieldset class="group">
       <legend>Sign out everywhere</legend>
       <label>Your current password <input type="password" name="current" autocomplete="current-password" maxlength="512" required></label>
@@ -383,7 +383,7 @@
   <p><code>{{ t.command }}</code></p>
   <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file <code>blue-onyx-prism tls-fingerprint</code> names) rather than turning verification off.</p>
   {% if t.can_rotate %}
-  <form method="post" action="/config/admin-token/rotate#admin-token" class="inline"><button type="submit" class="danger small" data-confirm="Replace the API token? The old one stops working at once, so scripts and Prometheus need the new one.">Rotate token</button></form>
+  <form method="post" action="/v1/admin-token/rotate#admin-token" class="inline"><button type="submit" class="danger small" data-confirm="Replace the API token? The old one stops working at once, so scripts and Prometheus need the new one.">Rotate token</button></form>
   {% else %}
   <p class="muted">Rotating it is possible from a browser on the server itself, or with <code>blue-onyx-prism admin-token --rotate</code> there.</p>
   {% endif %}
