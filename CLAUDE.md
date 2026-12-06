@@ -572,7 +572,17 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (re-own the data root, `bop_own_data_root`); native installers in `packaging/` (WiX MSI, cargo-deb /
   cargo-generate-rpm metadata in Cargo.toml, pkgbuild pkg; built and smoke-tested by `packaging/build-installers.sh` /
   `smoke-test-installers.sh` in `release.yml` and `packaging.yml`; unsigned).
-  - The MSI sets a protected DACL with `icacls` (not `util:PermissionEx`, which merges), keeps only
+  - The MSI makes and checks `C:\ProgramData\BlueOnyxPrism` only through `scripts/data_folder.ps1` (`BopDataFolder`,
+    deferred as SYSTEM after InstallFiles; fails closed, never repairs a folder it did not make: wrong owner, link,
+    open ACL; `PSModulePath` pinned first; `-BopRoot "[DATADIR]\"` and `-BopProgramFolder` must equal the known folders,
+    the script must run from `<program folder>\scripts`) and sets the protected DACL itself (`icacls`, not
+    `util:PermissionEx`, which merges). It installs only to `C:\Program Files\Blue Onyx Prism`. Over a version without
+    the rule (<= 0.2.0 and no `HKLM\SOFTWARE\BlueOnyxPrism` `DataFolderRule` marker) launch conditions stop setup before
+    any change when a folder or file sits at the data folder's place or the old service exe is outside that program
+    folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit` waits
+    up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService (never by path; not on
+    uninstall); one still running stops setup. `REMOVEDATA=1` still trusts LocalService not to swap a folder during
+    `rd` (to be replaced by a delete by handle). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with
     `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`; a service config outside the exe dir
