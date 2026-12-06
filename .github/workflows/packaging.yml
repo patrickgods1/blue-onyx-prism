@@ -186,7 +186,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [control, seq, norefuse, datadir, nosys, noscript, all]
+        include:
+          # main at 890763e (the branch's merge base), main at a50920c (S3 merged), the branch MSI
+          # (PR run: the branch merged onto a50920c).
+          - { variant: main-890763e, run: 47444354408 }
+          - { variant: main-a50920c, run: 47542723857 }
+          - { variant: branch, run: 47557673689 }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -196,15 +201,10 @@ jobs:
       - name: Download the MSI
         shell: bash
         run: |
-          gh run download 47557673689 --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
+          gh run download ${{ matrix.run }} --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
           mkdir -p old
           mv art/*.msi old/
           ls -la old
-      - name: Edit the MSI (${{ matrix.variant }})
-        shell: powershell
-        run: |
-          $edits = switch ('${{ matrix.variant }}') { 'control' { '' } 'all' { 'seq,norefuse,datadir,nosys,noscript,nolog' } default { '${{ matrix.variant }}' } }
-          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits $edits
       - name: Install it
         shell: powershell
         timeout-minutes: 10
