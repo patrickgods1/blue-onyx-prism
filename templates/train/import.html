@@ -1,4 +1,5 @@
-<div class="card" id="import">
+{% extends "train/training.html" %}
+{% block tab %}<div class="card" id="import">
   <h2>Import footage</h2>
   <p class="muted">Frames from your own videos and image folders, a video URL or pinned open footage go into the dataset folder (<code>{{ dataset_dir }}</code>) and the Review queue, like collected frames. Scene changes are kept at a bounded rate, near duplicates dropped, and the frames picked by SigLIP 2, balanced by day / night / IR. Every frame records its source and licence.</p>
   <form method="post" action="/training/import" class="tr-form" id="import-form">
@@ -117,3 +118,4 @@
   </details>
   {% endif %}
 </div>
+{% endblock %}

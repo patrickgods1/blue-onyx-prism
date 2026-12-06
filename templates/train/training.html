@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{# The page of the Import, Auto-label, Train and Models tabs: each tab's template extends this and fills `tab`. Rendered alone (`TrainPage`), it answers a job action of another tab with only the Jobs card. #}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/tabs.html" %}
@@ -6,15 +7,12 @@
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
 {% if jobs_busy %}{% include "train/jobs.html" %}{% endif %}
-{% if tab == "import" %}{% include "train/import.html" %}{% endif %}
-{% if tab == "autolabel" %}{% include "train/autolabel.html" %}{% endif %}
-{% if tab == "train" %}{% include "train/train.html" %}{% endif %}
-{% if tab == "models" %}{% include "train/models.html" %}{% endif %}
+{% block tab %}{% endblock %}
 {% if !jobs_busy %}{% include "train/jobs.html" %}{% endif %}
 </div>
 {% if tab != "models" %}<script src="/static/class-picker.js?v={{ version }}"></script>
 {% endif %}{% if tab == "autolabel" %}<script src="/static/model-picker.js?v={{ version }}"></script>
-{% endif %}{% if !runs.is_empty() || !results.is_empty() %}<script src="/static/bench-core.js?v={{ version }}"></script>
+{% endif %}{% if charts %}<script src="/static/bench-core.js?v={{ version }}"></script>
 <script src="/static/bench-charts.js?v={{ version }}"></script>
 <script src="/static/train-metrics.js?v={{ version }}"></script>
 {% endif %}{# The tab's own script; every one ends with TrainArea.follow, the Jobs card. A job action of another tab answered with this page (Refine's Pause, read by its fetch) gets the Models one, as only its Jobs card shows. #}{% if tab == "import" %}<script src="/static/train-import.js?v={{ version }}"></script>
