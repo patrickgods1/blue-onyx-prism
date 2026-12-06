@@ -1,0 +1,55 @@
+<#
+.SYNOPSIS
+    DIAGNOSTIC, temporary (S1b, PR #261): edits an MSI's tables to take back one difference from
+    main's MSI at a time, for the repair diagnostic in packaging.yml (no build needed).
+.PARAMETER Msi
+    The MSI to edit in place.
+.PARAMETER Edits
+    Comma-separated: seq (RemoveExistingProducts back at 1401), norefuse (no RefuseInstallFolder),
+    datadir (main's Permanent DataDirComponent with CreateFolder back), nosys (System64Folder out
+    of the Directory table, RemoveProgramFolder's directory back to CommonAppDataFolder), noscript
+    (no data_folder.ps1 component and no BopDataFolder actions), nolog (no MsiLogging).
+#>
+param([Parameter(Mandatory)][string]$Msi, [string]$Edits = '')
+$ErrorActionPreference = 'Stop'
+$sql = @{
+    seq      = @("UPDATE ``InstallExecuteSequence`` SET ``Sequence``=1401 WHERE ``Action``='RemoveExistingProducts'")
+    norefuse = @("DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='RefuseInstallFolder'")
+    datadir  = @(
+        "INSERT INTO ``Component`` (``Component``, ``ComponentId``, ``Directory_``, ``Attributes``) VALUES ('DataDirComponent', '{2D8F6A14-5B7C-4E39-A0D1-93C4E7B15F68}', 'DATADIR', 272)",
+        "INSERT INTO ``CreateFolder`` (``Directory_``, ``Component_``) VALUES ('DATADIR', 'DataDirComponent')",
+        "INSERT INTO ``FeatureComponents`` (``Feature_``, ``Component_``) VALUES ('Main', 'DataDirComponent')")
+    nosys    = @(
+        "UPDATE ``CustomAction`` SET ``Source``='CommonAppDataFolder' WHERE ``Action``='RemoveProgramFolder'",
+        "DELETE FROM ``Directory`` WHERE ``Directory``='System64Folder'")
+    noscript = @(
+        "DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolder'",
+        "DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='SetBopDataFolder'",
+        "DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='BopDataFolderRemove'",
+        "DELETE FROM ``InstallExecuteSequence`` WHERE ``Action``='SetBopDataFolderRemove'",
+        "DELETE FROM ``FeatureComponents`` WHERE ``Component_``='DataFolderScriptComponent'",
+        "DELETE FROM ``MsiFileHash`` WHERE ``File_``='DataFolderScript'",
+        "DELETE FROM ``File`` WHERE ``File``='DataFolderScript'",
+        "DELETE FROM ``Component`` WHERE ``Component``='DataFolderScriptComponent'")
+    nolog    = @("DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'")
+}
+$list = @($Edits -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$db = $installer.OpenDatabase($Msi, $(if ($list.Count -gt 0) { 1 } else { 0 }))
+foreach ($e in $list) {
+    if (-not $sql.ContainsKey($e)) { throw "unknown edit '$e'" }
+    foreach ($q in $sql[$e]) {
+        "SQL ($e): $q"
+        $v = $db.OpenView($q); $v.Execute(); $v.Close()
+    }
+}
+if ($list.Count -gt 0) { $db.Commit() }
+foreach ($q in "SELECT ``Action``, ``Sequence`` FROM ``InstallExecuteSequence``", "SELECT ``Component``, ``Directory_`` FROM ``Component``", "SELECT ``Directory``, ``Directory_Parent`` FROM ``Directory``") {
+    $v = $db.OpenView($q); $v.Execute()
+    $rows = while ($r = $v.Fetch()) { "$($r.StringData(1))=$($r.StringData(2))" }
+    $v.Close()
+    "$($q.Split(' ')[-1]): $($rows -join ', ')"
+}
+[void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+[void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+[GC]::Collect(); [GC]::WaitForPendingFinalizers()

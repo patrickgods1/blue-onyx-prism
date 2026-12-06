@@ -186,18 +186,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [branch, branch-suppress, base]
+        variant: [control, seq, norefuse, datadir, nosys, noscript, all]
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Download the MSI
         shell: bash
         run: |
-          case "${{ matrix.variant }}" in base) run=47444354408 ;; *) run=47557673689 ;; esac
-          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
+          gh run download 47557673689 --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
           mkdir -p old
           mv art/*.msi old/
           ls -la old
+      - name: Edit the MSI (${{ matrix.variant }})
+        shell: powershell
+        run: |
+          $edits = switch ('${{ matrix.variant }}') { 'control' { '' } 'all' { 'seq,norefuse,datadir,nosys,noscript,nolog' } default { '${{ matrix.variant }}' } }
+          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits $edits
       - name: Install it
         shell: powershell
         timeout-minutes: 10
@@ -232,7 +239,7 @@ jobs:
               $null = & gh api "repos/$env:GITHUB_REPOSITORY/statuses/$sha" --method POST --input $body 2>&1
             } catch { }
           }
-          $extra = if ('${{ matrix.variant }}' -eq 'branch-suppress') { @('REBOOT=ReallySuppress', 'MSIRESTARTMANAGERCONTROL=Disable') } else { @() }
+          $extra = @()
           Post "$(Get-Date -Format HH:mm:ss.f) starting /fa"
           $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169') + $extra)
           $end = (Get-Date).AddSeconds(120)
