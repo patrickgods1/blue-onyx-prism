@@ -694,8 +694,9 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     Write-Phase "round $tag`: repair (/fa, $What)"
     $log = Join-Path (Get-Location) "msi-repair-$tag.log"
     Install-AndCheck $log "/fa"
-    $wait = @(Select-String -LiteralPath $log -SimpleMatch "Blue Onyx Prism stop wait:")
-    if ($wait.Count -eq 0) { Fail "the repair's log has no 'Blue Onyx Prism stop wait:' line (BopWaitServiceExit did not run)" @($log) }
+    # Its output, not its command line, which the log holds too ("... stop wait: ' + $p.Count ...").
+    $wait = @(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
+    if ($wait.Count -eq 0) { Fail "the repair's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line (BopWaitServiceExit did not run)" @($log) }
     Write-Host "::notice::round $tag $($wait[0].Line.Trim())"
     Assert-DataKept $log
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$tag.log") @("REMOVEDATA=1")
