@@ -999,7 +999,6 @@ pub(super) async fn fill_zone(resp: Response) -> Response {
 #[template(path = "login.html")]
 struct LoginTemplate {
     nav: &'static str,
-    version: &'static str,
     /// Where to go after signing in: checked by [`safe_next`], escaped by the template.
     next: String,
     /// The name typed last time, when it has the shape of one.
@@ -1010,7 +1009,6 @@ struct LoginTemplate {
 fn login_form(status: StatusCode, next: &str, username: &str, error: Option<String>) -> Response {
     let page = LoginTemplate {
         nav: "",
-        version: crate::VERSION,
         next: next.to_string(),
         username: username.to_string(),
         error,
@@ -1406,7 +1404,6 @@ pub(super) async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMa
 #[template(path = "setup.html")]
 struct SetupTemplate {
     nav: &'static str,
-    version: &'static str,
     /// The command that prints the code on the server.
     command: String,
     /// The command that prints the certificate's fingerprint on the server. The page never shows
@@ -1425,7 +1422,6 @@ fn setup_form(
 ) -> Response {
     let page = SetupTemplate {
         nav: "",
-        version: crate::VERSION,
         command: crate::resources::hf_token::cli_command_for(&state.config_path, "setup-code"),
         fingerprint_command: crate::resources::hf_token::cli_command_for(
             &state.config_path,

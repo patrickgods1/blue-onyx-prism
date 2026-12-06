@@ -26,8 +26,8 @@
   </div>
 </section>
 </div>
-<script src="/static/bench-core.js?v={{ version }}"></script>
-<script src="/static/bench-charts.js?v={{ version }}"></script>
-<script src="/static/bench-shell.js?v={{ version }}"></script>
-<script src="/static/bench-history.js?v={{ version }}"></script>
+<script src="/static/bench-core.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-charts.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-shell.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-history.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

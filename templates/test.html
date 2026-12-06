@@ -47,5 +47,5 @@
 </details>
 </section>
 {% endif %}
-<script src="/static/test.js?v={{ version }}"></script>
+<script src="/static/test.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

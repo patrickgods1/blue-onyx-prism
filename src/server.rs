@@ -392,6 +392,8 @@ pub(crate) enum Transport {
 /// (see [`Shared`]); a plain `Arc<AppState>` works for tests and makes a fixed one.
 pub(crate) fn router(state: impl Into<Shared>) -> Router {
     let shared: Shared = state.into();
+    // The pages' `?v=` tag, fixed from the start ([`pages::asset_tag`]).
+    pages::asset_tag();
     let mut open = Router::new();
     for (path, method) in open_routes() {
         // The detection API answers `detection_clients` only ([`network::clients`]).

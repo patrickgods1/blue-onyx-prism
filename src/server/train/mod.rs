@@ -1124,7 +1124,6 @@ struct DatasetTabTemplate {
     nav: &'static str,
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
     classes_json: String,
     classes_text: String,
     exports_dir: String,
@@ -1176,7 +1175,6 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
             nav: "train",
             tab: DATASET,
             tab_title: tab_title(DATASET),
-            version: crate::VERSION,
             classes_json: serde_json::to_string(&classes).unwrap_or_else(|_| "[]".into()),
             classes_text: classes.join(", "),
             exports_dir: crate::training::training_dir(&state.config_read())
@@ -2211,7 +2209,11 @@ mod tests {
                 let end = rest.find('"').unwrap();
                 let (path, after) = rest.split_at(end);
                 rest = after;
-                assert!(path.contains("?v="), "{url}: {path} has no version");
+                let tag = crate::server::pages::asset_tag();
+                assert!(
+                    path.ends_with(&format!("?v={tag}")),
+                    "{url}: {path} has no tag"
+                );
                 let (s, _) = get_text(&state, path).await;
                 assert_eq!(s, StatusCode::OK, "{url}: {path}");
                 seen += 1;

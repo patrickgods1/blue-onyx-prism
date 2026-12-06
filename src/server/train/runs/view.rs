@@ -617,7 +617,6 @@ pub(in crate::server) struct TrainPage {
     /// The tab of the Train area this renders ([`crate::server::train::TABS`]).
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
     message: Option<String>,
     error: Option<String>,
     /// The run queue ([`run_rows`]).
@@ -1189,7 +1188,6 @@ fn shared_page(
         nav: "train",
         tab,
         tab_title: tab_title(tab),
-        version: crate::VERSION,
         message,
         error,
         runs: run_rows(all),

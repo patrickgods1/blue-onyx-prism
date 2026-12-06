@@ -35,5 +35,5 @@
 </div>
 <p class="muted">The last {{ capacity }} events this process logged at the server log level (newest last). Live JSON: <a href="/v1/logs"><code>/v1/logs?after=&lt;seq&gt;&amp;level=&lt;min&gt;</code></a>.</p>
 <div class="logview" id="logview" data-capacity="{{ capacity }}" role="log" aria-live="polite" aria-label="Log" tabindex="0"><noscript><p class="muted">The log view needs JavaScript; see <a href="/v1/logs">/v1/logs</a>.</p></noscript></div>
-<script src="/static/logs.js?v={{ version }}"></script>
+<script src="/static/logs.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

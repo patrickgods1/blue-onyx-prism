@@ -22,8 +22,8 @@
 </section>
 {% include "benchmark/image_dialog.html" %}
 </div>
-<script src="/static/bench-core.js?v={{ version }}"></script>
-<script src="/static/bench-shell.js?v={{ version }}"></script>
-<script src="/static/bench-frames.js?v={{ version }}"></script>
-<script src="/static/bench-images.js?v={{ version }}"></script>
+<script src="/static/bench-core.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-shell.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-frames.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-images.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

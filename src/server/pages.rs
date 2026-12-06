@@ -164,6 +164,47 @@ pub(super) static STATIC_BINARY: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
+/// The `?v=` tag on every `/static/` URL a page names (`/static/live.js?v=<tag>`), so a browser
+/// that keeps a file for [`STATIC_CACHE`] fetches it again once it changed. A release build
+/// hashes what it embeds ([`STATIC_FILES`] and [`STATIC_BINARY`], [`content_tag`]): the tag
+/// changes with any asset, and only then, so a release that changes none keeps the browsers'
+/// copies. A debug build has no embedded copy to hash (it reads the files per request,
+/// [`static_body`], and sends `no-cache`), so its tag is the process's start time. Computed once:
+/// [`super::router`] asks for it at start, every page after.
+pub(crate) fn asset_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        if cfg!(debug_assertions) {
+            let start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("{:x}", start.as_millis())
+        } else {
+            content_tag(
+                STATIC_FILES
+                    .iter()
+                    .map(|(name, _, body)| (*name, body.as_bytes()))
+                    .chain(STATIC_BINARY.iter().map(|(name, _, body)| (*name, *body))),
+            )
+        }
+    })
+}
+
+/// 12 hex digits of the SHA-256 of `files` (name, body), each part length-prefixed so moving a
+/// byte from one file or name to the next changes the tag too.
+fn content_tag<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    for (name, body) in files {
+        for part in [name.as_bytes(), body] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+    }
+    let digest: Vec<u8> = hash.finalize().iter().take(6).copied().collect();
+    crate::secret::hex(&digest)
+}
+
 /// State text for the HTML pages and `/stats`: "Initializing (downloading ...)", "Ready", ...;
 /// a lazy model that has not been requested yet says so.
 fn state_label(w: &WorkerHandle) -> String {
@@ -413,7 +454,6 @@ struct StatsRow {
 #[template(path = "stats.html")]
 struct StatsTemplate {
     nav: &'static str,
-    version: &'static str,
     uptime: String,
     models: Vec<StatsRow>,
 }
@@ -500,7 +540,6 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
         .collect();
     render(&StatsTemplate {
         nav: "stats",
-        version: crate::VERSION,
         uptime: format_uptime(state.started.elapsed()),
         models,
     })
@@ -655,7 +694,6 @@ const LOWER_HINT: &str = "Lower Min confidence to see weaker detections.";
 #[template(path = "test.html")]
 struct TestTemplate {
     nav: &'static str,
-    version: &'static str,
     models: Vec<ModelChoice>,
     /// `{"<model>": {"t": <threshold now>, "night": <night_threshold>|null}}`: what test.js
     /// names when a detection finds nothing (the select's `data-thresholds`).
@@ -704,7 +742,6 @@ fn test_template(
         .collect();
     TestTemplate {
         nav: "test",
-        version: crate::VERSION,
         models,
         thresholds: serde_json::Value::Object(thresholds).to_string(),
         min_confidence,
@@ -821,7 +858,6 @@ pub(super) async fn test_submit(State(state): State<Arc<AppState>>, upload: Uplo
 #[template(path = "logs.html")]
 struct LogsTemplate {
     nav: &'static str,
-    version: &'static str,
     log_levels: Vec<LevelChoice>,
     /// Log capture is available (this process initialized logging).
     available: bool,
@@ -850,7 +886,6 @@ pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     let level = state.config_read().log_level.as_str().to_string();
     render(&LogsTemplate {
         nav: "logs",
-        version: crate::VERSION,
         log_levels: level_choices(&level),
         available: state.log_buffer().is_some(),
         capacity: crate::logbuf::DEFAULT_CAPACITY,
@@ -1107,7 +1142,8 @@ mod tests {
         assert!(home.contains("<a href=\"/logs\">Logs</a>"));
         assert!(home.contains("<a href=\"/prometheus\">Prometheus metrics</a>"));
         assert!(!home.contains("<b>evil</b>") && home.contains("&#60;b&#62;evil"));
-        assert!(home.contains("href=\"/static/style.css?v="));
+        let tag = asset_tag();
+        assert!(home.contains(&format!("href=\"/static/style.css?v={tag}\"")));
 
         let (s, stats) = get_text(&state, "/stats").await;
         assert_eq!(s, StatusCode::OK);
@@ -1200,6 +1236,33 @@ mod tests {
             cfg!(debug_assertions),
             "a debug build must show an edit on the next reload"
         );
+    }
+
+    /// The `?v=` tag follows the content: one changed byte, a renamed file, a byte moved from
+    /// one file to the next or an added file each give another tag; the same files the same tag.
+    #[test]
+    fn the_asset_tag_changes_when_the_content_does() {
+        let base: [(&str, &[u8]); 2] = [("a.js", &b"let x = 1;"[..]), ("b.css", &b"p{}"[..])];
+        let tag = content_tag(base);
+        assert_eq!(tag.len(), 12);
+        assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()), "{tag}");
+        assert_eq!(content_tag(base), tag, "the same files");
+        let changed: [&[(&str, &[u8])]; 4] = [
+            &[("a.js", &b"let x = 2;"[..]), ("b.css", &b"p{}"[..])],
+            &[("c.js", &b"let x = 1;"[..]), ("b.css", &b"p{}"[..])],
+            &[("a.js", &b"let x = 1"[..]), ("b.css", &b";p{}"[..])],
+            &[
+                ("a.js", &b"let x = 1;"[..]),
+                ("b.css", &b"p{}"[..]),
+                ("d.png", &b""[..]),
+            ],
+        ];
+        for files in changed {
+            assert_ne!(content_tag(files.iter().copied()), tag, "{files:?}");
+        }
+        // Every page names its assets with the one tag of this process, fixed at the start.
+        assert_eq!(asset_tag(), asset_tag());
+        assert!(!asset_tag().is_empty());
     }
 
     #[cfg(debug_assertions)]
@@ -1586,7 +1649,6 @@ mod tests {
         // The restart page passes its values as data attributes, HTML-escaped (SV-16).
         let html = super::super::config_page::MessageTemplate {
             nav: "config",
-            version: crate::VERSION,
             heading: "Restarting".into(),
             message: "m".into(),
             refresh_secs: 5,
@@ -1822,7 +1884,6 @@ console.log('ok');
         assert!(!page.contains("reached its size cap"), "{page}");
         let capped = render(&LogsTemplate {
             nav: "logs",
-            version: crate::VERSION,
             log_levels: level_choices("info"),
             available: true,
             capacity: 10,

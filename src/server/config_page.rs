@@ -724,7 +724,6 @@ pub(super) fn token_result(
 #[template(path = "config.html")]
 pub(super) struct ConfigTemplate {
     nav: &'static str,
-    version: &'static str,
     config_path: String,
     c: ConfigView,
     models: Vec<ModelSelectRow>,
@@ -1043,7 +1042,6 @@ pub(super) fn config_template(
         force_cpu_note,
         resources_enabled: state.resources.is_some(),
         nav: "config",
-        version: crate::VERSION,
         config_path: state.config_path.display().to_string(),
         c,
         models,
@@ -1387,7 +1385,6 @@ fn apply_log_level(state: &AppState, level: LogLevel) -> anyhow::Result<()> {
 #[template(path = "message.html")]
 pub(super) struct MessageTemplate {
     pub(super) nav: &'static str,
-    pub(super) version: &'static str,
     pub(super) heading: String,
     pub(super) message: String,
     pub(super) refresh_secs: u32,
@@ -1452,7 +1449,6 @@ fn restart_response_to(state: &AppState, message: String, url: String) -> Respon
     schedule_restart(state);
     render(&MessageTemplate {
         nav: "config",
-        version: crate::VERSION,
         heading: "Restarting\u{2026}".into(),
         message,
         refresh_secs: 5,

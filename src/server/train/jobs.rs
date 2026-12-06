@@ -52,7 +52,6 @@ struct JobsTabTemplate {
     nav: &'static str,
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
 }
 
 /// `GET /train/jobs`.
@@ -61,7 +60,6 @@ pub(in crate::server) async fn page() -> Response {
         nav: "train",
         tab: JOBS,
         tab_title: tab_title(JOBS),
-        version: crate::VERSION,
     })
 }
 

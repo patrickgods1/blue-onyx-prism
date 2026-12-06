@@ -397,7 +397,7 @@
   <p id="class-dialog-msg" class="form-msg" role="status"></p>
   <div class="actions"><button type="button" id="class-dialog-ok">Use these</button><button type="button" id="class-dialog-cancel" class="secondary">Cancel</button></div>
 </dialog>
-<script src="/static/class-picker.js?v={{ version }}"></script>
-<script src="/static/config.js?v={{ version }}"></script>
-<script src="/static/browse.js?v={{ version }}"></script>
+<script src="/static/class-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/config.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/browse.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

@@ -41,5 +41,5 @@
   <li><code>GET</code> or <code>POST /v1/vision/custom/list</code> &mdash; configured model names (the Config page lists them too).</li>
 </ul>
 <pre class="example">curl -F image=@test.jpg -F min_confidence=0.4 http://127.0.0.1:{{ port }}/v1/vision/detection</pre>
-<script src="/static/welcome.js?v={{ version }}"></script>
+<script src="/static/welcome.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}
