@@ -64,3 +64,25 @@ fn the_msi_makes_the_data_folder_only_through_the_script() {
     );
     assert!(wxs.contains(r#"<MajorUpgrade Schedule="afterInstallInitialize""#));
 }
+
+/// The MSI's stop waits for the service to stop (files replaced while it was still exiting, then
+/// a start in the same transaction, took the CI machine down on a repair with the service
+/// running); its start does not wait (the service reports Running only once its port is bound).
+#[test]
+fn the_msi_waits_for_the_stop_and_not_for_the_start() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
+    let controls: Vec<&str> = wxs
+        .split("<ServiceControl ")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("/>").expect("ServiceControl closes")])
+        .collect();
+    assert_eq!(controls.len(), 2, "two ServiceControl rows: {controls:?}");
+    for control in &controls {
+        let stops = control.contains("Stop=");
+        let starts = control.contains("Start=");
+        assert!(stops != starts, "a row either stops or starts: {control}");
+        let wait = if stops { r#"Wait="yes""# } else { r#"Wait="no""# };
+        assert!(control.contains(wait), "expected {wait}: {control}");
+    }
+}

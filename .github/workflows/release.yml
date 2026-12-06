@@ -186,10 +186,6 @@ jobs:
         shell: bash
         timeout-minutes: 25
         working-directory: dist
-        # Windows: rounds 1 to 5 of smoke-test.ps1; the repair rounds (6 to 8) run in packaging.yml
-        # only (a repair has ended the hosted runner with no log).
-        env:
-          SMOKE_ROUNDS: "1,2,3,4,5"
         run: ../packaging/smoke-test-installers.sh .
 
       - name: Upload installer logs

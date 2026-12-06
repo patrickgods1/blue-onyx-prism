@@ -145,9 +145,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ../packaging/upgrade-test.sh ${{ matrix.target }} .
-      # Repairs last, each on its own. Round 6 stops the service first; rounds 7 and 8 (service
-      # running) end the hosted runner within seconds and are left out until the repair-diag job
-      # below finds out why.
+      # Repairs last, each on its own: round 6 stops the service first, round 7 repairs with the
+      # service running (before the MSI's stop waited, that repair took the runner down).
       - name: "Smoke-test installers (Windows round 6: repair, service stopped first)"
         if: runner.os == 'Windows'
         shell: bash
@@ -155,6 +154,14 @@ jobs:
         working-directory: dist
         env:
           SMOKE_ROUNDS: "6"
+        run: ../packaging/smoke-test-installers.sh .
+      - name: "Smoke-test installers (Windows round 7: repair, service running)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "7,7,7"
         run: ../packaging/smoke-test-installers.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -166,144 +173,4 @@ jobs:
             dist/*.rpm
             dist/*.pkg
             dist/*.log
-          if-no-files-found: ignore
-
-  # DIAGNOSTIC, temporary (S1b, PR #261; remove before the PR leaves draft): a repair (/fa) of this
-  # branch's MSI with the service running hangs or ends the hosted runner within seconds (with
-  # and without PORT/HTTPS_PORT, without the BopDataFolder action on a repair, without
-  # MsiLogging); /fomus and the same /fa of 0.2.0's and of main's MSI do not. A lost runner keeps
-  # no log, so this step reports from inside the repair through commit statuses (context
-  # repair-diag): about twice a second the last action in the msiexec log (flushed per line), the
-  # service's state and process count. The last status before the runner goes names the action.
-  repair-diag:
-    name: repair diagnostic (${{ matrix.variant }}, windows)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-      statuses: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The branch MSI (PR run: the branch merged onto a50920c) without StartServices (with and
-          # without a 12 s pause after the files): the step starts the service itself 10 s after
-          # msiexec ends, after reporting pending file renames and the program files.
-          - { variant: pausestart-nostart, run: 47557673689, edits: 'pausestart,nostart' }
-          - { variant: nostart, run: 47557673689, edits: nostart }
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download the MSI
-        shell: bash
-        run: |
-          gh run download ${{ matrix.run }} --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
-          mkdir -p old
-          mv art/*.msi old/
-          ls -la old
-      - name: Edit the MSI (${{ matrix.edits }})
-        shell: powershell
-        run: |
-          & packaging/windows/msi-edit.ps1 -Msi (Get-ChildItem old\*.msi).FullName -Edits '${{ matrix.edits }}'
-      - name: Install it
-        shell: powershell
-        timeout-minutes: 10
-        run: |
-          $msi = (Get-ChildItem old\*.msi).FullName
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'install.log', 'PORT=32168', 'HTTPS_PORT=32169')
-          if (-not $p.WaitForExit(300000)) { throw 'msiexec /i still running after 5 min' }
-          "msiexec /i exited $($p.ExitCode)"
-          $code = 0
-          $deadline = (Get-Date).AddSeconds(240)
-          while ($code -ne 200 -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Seconds 3
-            try { $code = [int](Invoke-WebRequest -Uri http://127.0.0.1:32168/v1/status -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = 0 }
-          }
-          "status $code"
-      - name: Repair it (/fa, service running), reporting through commit statuses
-        shell: powershell
-        timeout-minutes: 10
-        run: |
-          $msi = (Get-ChildItem old\*.msi).FullName
-          $log = Join-Path (Get-Location) 'repair.log'
-          $sha = '${{ github.event.pull_request.head.sha || github.sha }}'
-          $ctx = 'repair-diag/${{ matrix.variant }}'
-          $ErrorActionPreference = 'Continue'
-          $body = Join-Path $env:RUNNER_TEMP 'status.json'
-          # A failed post never ends the step: the body goes as a JSON file (no argument splitting).
-          function Post([string]$Text) {
-            $t = if ($Text.Length -gt 138) { $Text.Substring(0, 138) } else { $Text }
-            try {
-              $json = @{ state = 'pending'; context = $ctx; description = $t } | ConvertTo-Json -Compress
-              [System.IO.File]::WriteAllText($body, $json)
-              $null = & gh api "repos/$env:GITHUB_REPOSITORY/statuses/$sha" --method POST --input $body 2>&1
-            } catch { }
-          }
-          $extra = @()
-          Post "$(Get-Date -Format HH:mm:ss.f) starting /fa"
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169') + $extra)
-          $end = (Get-Date).AddSeconds(240)
-          $t0 = Get-Date
-          $lastProcs = ''
-          $startedSvc = $false
-          $last = ''
-          while ((Get-Date) -lt $end) {
-            $line = ''
-            try {
-              $fs = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
-              $len = $fs.Length; $take = [Math]::Min($len, 16384); [void]$fs.Seek($len - $take, 'Begin')
-              $buf = New-Object byte[] $take; [void]$fs.Read($buf, 0, $take); $fs.Close()
-              $text = [System.Text.Encoding]::Unicode.GetString($buf)
-              if ($text -notmatch 'Action|op:') { $text = [System.Text.Encoding]::UTF8.GetString($buf) }
-              $hits = [regex]::Matches($text, '(Action start [0-9:]+: [^.]+|Executing op: [A-Za-z]+\([^,)]{0,40})')
-              if ($hits.Count -gt 0) { $line = $hits[$hits.Count - 1].Value }
-            } catch { $line = "log: $($_.Exception.Message)" }
-            $svc = (Get-CimInstance Win32_Service -Filter "Name='BlueOnyxPrismService'" -ErrorAction SilentlyContinue)
-            $svcText = if ($svc) { "$($svc.State)#$($svc.ProcessId)" } else { 'none' }
-            $procs = @(Get-Process).Count
-            $exited = if ($p.HasExited) { " msiexec=$($p.ExitCode)" } else { '' }
-            $msg = "$(Get-Date -Format HH:mm:ss.f) $line | svc=$svcText procs=$procs$exited"
-            if ($msg.Substring(11) -ne $last) { Post $msg; $last = $msg.Substring(11) }
-            $runner = @(Get-Process -Name 'Runner.Listener', 'Runner.Worker' -ErrorAction SilentlyContinue).Count
-            $fresh = @(Get-Process | Where-Object { try { $_.StartTime -gt $t0 } catch { $false } } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ','
-            $svcProcs = @(Get-Process -Name 'blue-onyx-prism-service', 'blue-onyx-prism', 'WerFault', 'powershell' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName.Substring(0, [Math]::Min(8, $_.ProcessName.Length)))#$($_.Id):$([int]($_.WorkingSet64 / 1MB))M:$([int]$_.CPU)s" }) -join ' '
-            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-            $avail = if ($os) { "$([int]($os.FreePhysicalMemory / 1024))M" } else { '?' }
-            $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = $t0; Level = 1, 2, 3 } -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)/$($_.ProviderName.Substring(0, [Math]::Min(10, $_.ProviderName.Length)))" }) -join ','
-            $procMsg = "r=$runner free=$avail $svcProcs ev=$ev"
-            if ($procMsg -ne $lastProcs) {
-              $keep = $ctx; $ctx = "$keep/procs"; Post "$(Get-Date -Format HH:mm:ss.f) $procMsg"; $ctx = $keep; $lastProcs = $procMsg
-            }
-            if ($p.HasExited -and -not $startedSvc -and '${{ matrix.edits }}' -match 'nostart') {
-              $pending = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ }).Count
-              $files = @(Get-ChildItem 'C:\Program Files\Blue Onyx Prism' -File | ForEach-Object { "$($_.Name.Substring(0, [Math]::Min(12, $_.Name.Length)))=$($_.Length)" }) -join ' '
-              Post "$(Get-Date -Format HH:mm:ss.f) renames=$pending $files"
-              $cfg = @(Get-ChildItem 'C:\Config.Msi' -Force -ErrorAction SilentlyContinue).Count
-              $svcExe = Get-Item 'C:\Program Files\Blue Onyx Prism\blue-onyx-prism-service.exe'
-              Post "$(Get-Date -Format HH:mm:ss.f) configmsi=$cfg exe=$($svcExe.Length) $($svcExe.LastWriteTimeUtc.ToString('HH:mm:ss')) starting the service in 10 s"
-              Start-Sleep -Seconds 10
-              Post "$(Get-Date -Format HH:mm:ss.f) sc start now"
-              Start-Process sc.exe -ArgumentList 'start', 'BlueOnyxPrismService' -WindowStyle Hidden
-              $startedSvc = $true
-            }
-            if ($p.HasExited -and $exited) { Start-Sleep -Seconds 2 }
-            Start-Sleep -Milliseconds 300
-          }
-          "msiexec exited: $($p.HasExited) $($p.ExitCode)"
-          Post "$(Get-Date -Format HH:mm:ss.f) step done, msiexec exited=$($p.HasExited) code=$($p.ExitCode)"
-      - name: After the repair
-        shell: powershell
-        run: |
-          Start-Sleep -Seconds 30
-          "$(Get-Date -Format HH:mm:ss) still here"
-          Get-Content repair.log -Tail 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: repair-diagnostic-${{ matrix.variant }}
-          path: "*.log"
           if-no-files-found: ignore

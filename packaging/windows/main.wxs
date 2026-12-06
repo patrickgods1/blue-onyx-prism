@@ -193,15 +193,27 @@
                         Account="NT AUTHORITY\LocalService"
                         Arguments="--config &quot;[DATADIR]blue_onyx_prism_config_service.json&quot;"
                         Vital="yes" />
-        <ServiceControl Id="BlueOnyxPrismServiceControl"
+        <!-- Two rows for the one service, because the stop and the start need different waits.
+             The stop waits (up to 30 s, Windows Installer's limit) until the service has stopped:
+             without it InstallFiles replaced the program's files while the stopping service was
+             still exiting, and StartServices then started it inside the same transaction, which
+             took down the whole machine in CI (a repair with the service running; main's MSI
+             escaped only because its icacls actions sat between the stop and the files). A stop
+             that takes longer (a model compile, up to runner::SHUTDOWN_DEADLINE) fails with
+             error 1921 and rolls back, the installed version still running. -->
+        <ServiceControl Id="BlueOnyxPrismServiceStop"
                         Name="BlueOnyxPrismService"
-                        Start="install"
                         Stop="both"
                         Remove="uninstall"
+                        Wait="yes" />
+        <!-- The start does not wait: the service reports Running only once its port is bound and
+             gives up after 60 s when another program (CodeProject.AI, say) holds it; waiting
+             would fail the install (error 1920). The failure flag above restarts it until the
+             port is free. -->
+        <ServiceControl Id="BlueOnyxPrismServiceStart"
+                        Name="BlueOnyxPrismService"
+                        Start="install"
                         Wait="no" />
-        <!-- Wait="no": the service reports Running only once its port is bound and gives up after
-             60 s when another program (CodeProject.AI, say) holds it; waiting would fail the
-             install (error 1920). The failure flag above restarts it until the port is free. -->
         <util:EventSource Name="BlueOnyxPrism"
                           Log="Application"
                           EventMessageFile="[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"

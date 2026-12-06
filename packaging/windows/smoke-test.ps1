@@ -31,21 +31,21 @@
 .PARAMETER HttpsPort
     HTTPS port of the web UI, for its firewall rule (default 32169).
 .PARAMETER Rounds
-    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7,8). 1: refusals and the
+    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7). 1: refusals and the
     junction racer (ends with nothing installed and no data folder); 2: install, seed file; 3:
     plain uninstall (leaves the data folder); 4: over that folder, then a 0.2.0 folder and the
     manual step (leaves the data folder); 5: a token folder, then REMOVEDATA=1 (leaves nothing);
-    6 to 8: a repair (/fa) each, from nothing to nothing: 6 with the service stopped first, 7 with
-    Restart Manager off, 8 with the service running. Rounds 2 to 5 need the state the round
+    6 and 7: a repair (/fa) each, from nothing to nothing: 6 with the service stopped first, 7
+    with the service running, as a user would run it. Rounds 2 to 5 need the state the round
     before left.
 #>
 param(
     [Parameter(Mandatory)][string]$Msi,
     [int]$Port = 32168,
     [int]$HttpsPort = 32169,
-    # Which rounds to run, in order ("1,2,3,4,5,6,7,8", the default; CI runs each as a step of its own).
+    # Which rounds to run, in order ("1,2,3,4,5,6,7", the default; CI runs each as a step of its own).
     # Each round starts from the state the one before left on disk.
-    [string]$Rounds = "1,2,3,4,5,6,7,8"
+    [string]$Rounds = "1,2,3,4,5,6,7"
 )
 
 Set-StrictMode -Version Latest
@@ -106,9 +106,6 @@ function Fail([string]$Message, [string[]]$Logs = @()) {
 # installation, a custom action or a service that does not return): diagnostics, then it is
 # killed and the test fails naming it, well before the step's timeout.
 $MsiexecSeconds = 300
-# The repair rounds flush the msiexec log after every line ("!"): CI uploads it while the round
-# runs, so a run whose runner is lost still shows the last action (DIAGNOSTIC, temporary).
-$script:MsiLogOption = "/l*v"
 function Run-Msiexec([string]$What, [string[]]$MsiArgs, [string]$Log) {
     $r = Invoke-Bounded -What "msiexec $What" -File "msiexec.exe" -Arguments $MsiArgs -Seconds $MsiexecSeconds -Logs @($Log)
     if ($r.TimedOut) { Fail "msiexec $What did not finish within $MsiexecSeconds s (killed; its log and the machine's state are above)" @($Log) }
@@ -389,7 +386,7 @@ function Assert-WebUi([string]$Log) {
 # $Mode: /i (install) or /fa (repair: every file again, the custom actions again).
 function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @()) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Msi $($Extra -join ' ') ..."
-    $rc = Run-Msiexec $Mode (@($Mode, $Msi, "/qn", "/norestart", $script:MsiLogOption, $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
+    $rc = Run-Msiexec $Mode (@($Mode, $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
     if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
@@ -679,66 +676,29 @@ function Invoke-Round3 {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 3 passed: a plain uninstall keeps the data."
 }
 
-# ---- 6 to 8. Repair (/fa), each round on its own: install, seed, repair, check, REMOVEDATA=1 ------
-# A repair with the service running ended the hosted runner ("lost communication", no log) twice;
-# 6 and 7 run first and tell apart what does it: 6 with the service stopped, 7 with Restart
-# Manager off, 8 as a user would run it.
-function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before, [string[]]$Extra) {
+# ---- 6, 7. Repair (/fa), each round on its own: install, seed, repair, check, REMOVEDATA=1 --------
+# 7 repairs with the service running, as a user would. Before the stop waited (main.wxs,
+# BlueOnyxPrismServiceStop), that repair replaced the files while the service was still exiting and
+# took the whole hosted runner down ("lost communication", no log).
+function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     Write-Phase "round $Round`: install for the repair ($What)"
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round $Round" }
-    $script:MsiLogOption = "/l*v!"
     Install-AndCheck (Join-Path (Get-Location) "msi-install-$Round.log")
     Set-SeedFile
     & $Before
     Write-Phase "round $Round`: repair (/fa, $What)"
-    # DIAGNOSTIC, temporary (resource-guard.ps1): one line a second of the machine's state, and
-    # it stops what would take the machine down, so this round can end with a log.
-    $guardLog = Join-Path (Get-Location) "guard-$Round.log"
-    $guardStop = Join-Path (Get-Location) "guard-$Round.stop"
-    Remove-Item -LiteralPath $guardLog, $guardStop -Force -ErrorAction SilentlyContinue
-    $ps = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
-    $guard = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList @(
-        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', "`"$(Join-Path $PSScriptRoot 'resource-guard.ps1')`"", '-Log', "`"$guardLog`"", '-Stop', "`"$guardStop`"", '-Seconds', '900')
-    Start-Sleep -Seconds 3
     $log = Join-Path (Get-Location) "msi-repair-$Round.log"
-    try {
-        Install-AndCheck $log "/fa" $Extra
-        Start-Sleep -Seconds 20
-    } finally {
-        Set-Content -LiteralPath $guardStop -Value stop
-        [void]$guard.WaitForExit(15000)
-        if (Test-Path -LiteralPath $guardLog) {
-            $lines = @(Get-Content -LiteralPath $guardLog)
-            Write-Host "---- guard-$Round.log ($($lines.Count) lines; TRIPPED lines and the last 40) ----"
-            $lines | Where-Object { $_ -match 'TRIPPED|killed|killing|most processes' } | ForEach-Object { Write-Host $_ }
-            $lines | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
-        }
-    }
+    Install-AndCheck $log "/fa"
     Assert-DataKept $log
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$Round.log") @("REMOVEDATA=1")
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $Round passed: a repair ($What) keeps the data."
 }
-function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } @() }
-function Invoke-Round7 { Invoke-Repair 7 "Restart Manager off" {} @("MSIRESTARTMANAGERCONTROL=Disable") }
-function Invoke-Round8 { Invoke-Repair 8 "service running" {} @() }
-# DIAGNOSTIC, temporary: round 8 in three parts, the repair itself started by the workflow on its
-# own (packaging.yml), so the logs can be uploaded while it runs. 9: install and seed, the service
-# left running; 10: after the repair, the data kept, then uninstall with REMOVEDATA=1.
-function Invoke-Round9 {
-    Write-Phase "round 9: install for a detached repair"
-    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 9" }
-    $script:MsiLogOption = "/l*v!"
-    Install-AndCheck (Join-Path (Get-Location) "msi-install-9.log")
-    Set-SeedFile
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 9 passed: installed, seeded, the service running."
-}
-function Invoke-Round10 {
-    Write-Phase "round 10: after the detached repair"
-    $log = Join-Path (Get-Location) "msi-repair-9.log"
-    Assert-DataKept $log
-    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-10.log") @("REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 10 passed: the repair kept the data."
+function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } }
+function Invoke-Round7 {
+    Invoke-Repair 7 "service running" {
+        $status = (Get-Service $Service).Status
+        if ($status -ne 'Running') { Fail "the service is $status before the repair of round 7, expected Running" }
+    }
 }
 
 function Invoke-Round4 {
@@ -801,7 +761,7 @@ function Invoke-Round5 {
 
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $RoundList) {
-    if ($n -notmatch '^([1-9]|10)$') { Fail "-Rounds: unknown round '$n' (1 to 10)" }
+    if ($n -notmatch '^[1-7]$') { Fail "-Rounds: unknown round '$n' (1 to 7)" }
 }
 foreach ($n in $RoundList) { & "Invoke-Round$n" }
 Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."

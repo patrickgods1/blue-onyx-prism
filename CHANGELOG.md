@@ -163,6 +163,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
   declares 14.0 as its minimum (was 12.0).
+- The Windows MSI waits for the service to stop before it replaces the program's files (up to
+  30 s; a longer stop fails setup and leaves the installed version running). Without the wait, a
+  repair with the service running replaced the files while the service was still exiting and took
+  the CI machine down.
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).
 - A model on a fallback device retries its better device (5 min to 1 h) and swaps only on success.
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.
