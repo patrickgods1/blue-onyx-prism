@@ -9,13 +9,13 @@
 //! auto-label form answers JSON (`{success, message, id}`) to a client that accepts
 //! `application/json`, else the Auto-label tab.
 
-use super::answer::json_fail;
-use super::form::{all, checked, field, num};
-use super::train_area::{AUTOLABEL, IMPORT};
-use super::training::{flash, service};
-use super::{Shared, blocking};
 use crate::config::Config;
 use crate::resources::catalog;
+use crate::server::answer::json_fail;
+use crate::server::form::{all, checked, field, num};
+use crate::server::train::runs::{flash, service};
+use crate::server::train::{AUTOLABEL, IMPORT};
+use crate::server::{Shared, blocking};
 use crate::training::autolabel::models::{self as al_models, ConfigWriter};
 use crate::training::autolabel::{
     AutolabelJob, AutolabelRequest, FrameFilter, GdinoSize, VlmSize, default_status,
@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A job of the queue as the page lists it.
-pub(super) struct TaskRow {
+pub(in crate::server) struct TaskRow {
     pub id: String,
     /// [`TaskKind::label`] in lower case: it follows the title in a muted line.
     pub kind: String,
@@ -46,14 +46,14 @@ pub(super) struct TaskRow {
 }
 
 /// Pinned footage offered by the import form.
-pub(super) struct FootageRow {
+pub(in crate::server) struct FootageRow {
     pub key: &'static str,
     pub title: &'static str,
     pub license: &'static str,
     pub size: String,
 }
 
-pub(super) fn footage() -> Vec<FootageRow> {
+pub(in crate::server) fn footage() -> Vec<FootageRow> {
     catalog::IMPORT_DATASETS
         .iter()
         .map(|r| FootageRow {
@@ -81,7 +81,7 @@ fn describe_row(r: &TaskRecord, tasks: &[TaskRecord]) -> String {
 }
 
 /// The newest jobs first, at most 30.
-pub(super) fn task_rows(tasks: &[TaskRecord]) -> Vec<TaskRow> {
+pub(in crate::server) fn task_rows(tasks: &[TaskRecord]) -> Vec<TaskRow> {
     tasks
         .iter()
         .rev()
@@ -222,7 +222,7 @@ pub(crate) fn frame_filter_text(f: &[(String, String)]) -> anyhow::Result<String
 /// `vlm_batch`, `prefetch`, `night_enhance`, `missing_unreviewed` and `vlm_min_on` (ticked = on; then
 /// `vlm_min_score` applies) count only when the form posts `run_options` (the Train tab's card);
 /// without it (the Review page, older forms) they keep the request's defaults. "Ticked" is
-/// [`super::form::checked`]: present and not `0`, `no`, `false`, `off` or empty, on every form here.
+/// [`crate::server::form::checked`]: present and not `0`, `no`, `false`, `off` or empty, on every form here.
 pub(crate) fn autolabel_from_form(f: &[(String, String)]) -> anyhow::Result<AutolabelRequest> {
     let with_model = match field(f, "mode") {
         Some("labelers") => None,
@@ -380,24 +380,28 @@ fn finish_from_form(
 /// ([`chained_autolabel_fields`], [`crate::training::task::Task::after`]); the follow-up steps
 /// ([`finish_from_form`]) run after the last task. Everything is planned before anything is
 /// queued: a bad auto-label setting imports nothing.
-pub(super) async fn import(State(shared): State<Shared>, body: axum::body::Bytes) -> Response {
+pub(in crate::server) async fn import(
+    State(shared): State<Shared>,
+    body: axum::body::Bytes,
+) -> Response {
     blocking(move || {
         let state = shared.current();
-        let f = super::form::parse(&body);
+        let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
         let result = (|| -> anyhow::Result<String> {
             let mut req = import_from_form(&f)?;
             if let ImportSource::Path(p) = &req.source {
                 // Only what the page's file browser may show.
-                let allowed = super::browse::allowed_path(&config, &p.to_string_lossy())
+                let allowed = crate::server::browse::allowed_path(&config, &p.to_string_lossy())
                     .map_err(|e| anyhow::anyhow!("{}", e.into_parts().1))?;
                 req.source = ImportSource::Path(allowed);
             }
             if let Some(d) = &req.out_dir {
                 // The same check (a browsable folder or one picked in the native dialog), or a
                 // folder an earlier import wrote to / under review.
-                let allowed = super::review::allowed_folder(&state, &config, &d.to_string_lossy())
-                    .map_err(|(_, m)| anyhow::anyhow!("save frames to: {m}"))?;
+                let allowed =
+                    crate::server::review::allowed_folder(&state, &config, &d.to_string_lossy())
+                        .map_err(|(_, m)| anyhow::anyhow!("save frames to: {m}"))?;
                 req.out_dir = Some(allowed);
             }
             let chained = checked(&f, "autolabel");
@@ -487,19 +491,19 @@ pub(super) async fn import(State(shared): State<Shared>, body: axum::body::Bytes
 /// resolved `path`); a missing path, one outside the browsable (or natively picked) folders or
 /// nothing importable there is also 200, `{success: false, message}` (the page previews while the
 /// path is typed, so these are not request errors). The path
-/// goes through the same check as the import itself ([`super::browse::allowed_path`]).
+/// goes through the same check as the import itself ([`crate::server::browse::allowed_path`]).
 ///
 /// The walk has a budget and runs one at a time ([`crate::training::import::preview`]): a large
 /// folder answers `truncated: true` with a "large folder: ..." summary, and a request replaced
 /// by a newer one while it waits or walks answers `{success: false, busy: true, message}` (the
 /// page drops answers to stale requests anyway). A browser request marked `Sec-Fetch-Site:
 /// cross-site` is 403: another site must not make the admin's browser walk the disks.
-pub(super) async fn import_preview(
+pub(in crate::server) async fn import_preview(
     State(shared): State<Shared>,
     headers: HeaderMap,
     Query(q): Query<Vec<(String, String)>>,
 ) -> Response {
-    if super::guard::fetch_site_cross(&headers) {
+    if crate::server::guard::fetch_site_cross(&headers) {
         return json_fail(
             StatusCode::FORBIDDEN,
             "Cross-site request refused: the import preview answers this server's own pages only.",
@@ -513,7 +517,7 @@ pub(super) async fn import_preview(
         let Some(raw) = field(&q, "path") else {
             return fail("give a file or folder path".into());
         };
-        let path = match super::browse::allowed_path(&config, raw) {
+        let path = match crate::server::browse::allowed_path(&config, raw) {
             Ok(p) => p,
             Err(e) => {
                 return fail(e.into_parts().1);
@@ -546,15 +550,15 @@ pub(super) async fn import_preview(
 /// `POST /training/autolabel`: the Auto-label tab, or with `Accept: application/json` 200
 /// `{success: true, message, id}` (the task id, polled in `GET /v1/training` `tasks[]`) / 400
 /// `{success: false, message}`.
-pub(super) async fn autolabel(
+pub(in crate::server) async fn autolabel(
     State(shared): State<Shared>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let json = super::wants_json(&headers);
+    let json = crate::server::wants_json(&headers);
     blocking(move || {
         let state = shared.current();
-        let f = super::form::parse(&body);
+        let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
         let result = (|| -> anyhow::Result<(String, String)> {
             let mut req = autolabel_from_form(&f)?;
@@ -603,13 +607,13 @@ pub(super) async fn autolabel(
 /// It reads every sidecar of the folder, so the pages call it on a click, never while typing.
 /// Nothing is queued or written, and no gate of a real run applies: an answer here does not mean
 /// this machine can run it.
-pub(super) async fn autolabel_preview(
+pub(in crate::server) async fn autolabel_preview(
     State(shared): State<Shared>,
     body: axum::body::Bytes,
 ) -> Response {
     blocking(move || {
         let state = shared.current();
-        let f = super::form::parse(&body);
+        let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
         let preview = autolabel_from_form(&f)
             .and_then(|r| crate::training::autolabel::preview_autolabel(&config, r))
@@ -647,7 +651,7 @@ fn attach_seams(shared: &Shared, config: &Config, job: &mut AutolabelJob) {
 }
 
 /// Saves the config entry a run with a local or catalog model adds (disabled) through
-/// [`super::save_config`], on the generation current at that moment.
+/// [`crate::server::save_config`], on the generation current at that moment.
 struct ServerConfigWriter {
     shared: Shared,
 }
@@ -658,7 +662,7 @@ impl ConfigWriter for ServerConfigWriter {
         edit: &mut dyn FnMut(&mut Config) -> anyhow::Result<()>,
     ) -> anyhow::Result<(Config, String)> {
         let state = self.shared.current();
-        let saved = super::save_config(&state, "autolabel", |c| edit(c))?;
+        let saved = crate::server::save_config(&state, "autolabel", |c| edit(c))?;
         let c = state.config_read().clone();
         Ok((c, saved))
     }
@@ -666,7 +670,7 @@ impl ConfigWriter for ServerConfigWriter {
 
 /// One device choice of `GET /v1/autolabel/models`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(super) struct DeviceChoice {
+pub(in crate::server) struct DeviceChoice {
     pub value: String,
     pub label: String,
 }
@@ -695,12 +699,12 @@ fn device_choices(sel: &crate::backend::select::Selection) -> Vec<DeviceChoice> 
 /// `GET /v1/autolabel/models`: `{success, models, devices, default_threshold}`: every model a
 /// run with a model can use ([`al_models::model_options`]: config, local files, catalog), the
 /// runnable devices (`auto` first) and the default score threshold.
-pub(super) async fn autolabel_models(State(shared): State<Shared>) -> Response {
+pub(in crate::server) async fn autolabel_models(State(shared): State<Shared>) -> Response {
     blocking(move || {
         let state = shared.current();
         let config = state.config_read().clone();
         let models = al_models::model_options(&config);
-        let snap = super::devices::devices_snapshot(&state);
+        let snap = crate::server::devices::devices_snapshot(&state);
         Json(serde_json::json!({
             "success": true,
             "models": models,
@@ -884,7 +888,7 @@ mod tests {
         ]);
         let e = autolabel_from_form(&f).unwrap_err().to_string();
         assert!(e.contains("pre-accepts nothing"), "{e}");
-        let page = include_str!("../../templates/train/autolabel.html");
+        let page = include_str!("../../../templates/train/autolabel.html");
         assert!(page.contains("name=\"missing_only\""));
         assert!(page.contains("eaves exports until you save it again"));
         for (k, v) in [
@@ -1117,7 +1121,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_forms_answer_with_the_page() {
-        let _queue = super::super::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         use crate::server::test_util::{call, get_text, post_form, test_state_with};
         use axum::http::StatusCode;
         let root = std::env::temp_dir().join(format!("bop-train-tasks-{}", uuid::Uuid::new_v4()));
@@ -1153,7 +1157,7 @@ mod tests {
         assert!(page.contains("import-preview"), "the preview line");
         // The preview of the folder: counts, the per-video budget and the summary line.
         std::fs::write(root.join("snaps/Drive.20240101_120000.mp4"), b"v").unwrap();
-        let q = super::super::encode_uri_component(&root.join("snaps").display().to_string());
+        let q = crate::server::encode_uri_component(&root.join("snaps").display().to_string());
         let (s, json) = get_text(
             &state,
             &format!("/v1/training/import/preview?path={q}&max_candidates=300"),
@@ -1232,7 +1236,7 @@ mod tests {
         // An image folder with the dHash selection imports without a GPU.
         let body = format!(
             "source=path&path={}&confirm_license=on&select=dhash&frames=5",
-            super::super::encode_uri_component(&root.join("snaps").display().to_string())
+            crate::server::encode_uri_component(&root.join("snaps").display().to_string())
         );
         let (_, _, b) = call(&state, post_form("/training/import", &body, true)).await;
         let html = String::from_utf8(b).unwrap();
@@ -1387,7 +1391,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_autolabel_form_answers_json_when_asked() {
-        let _queue = super::super::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         use crate::server::test_util::{call, test_state_with};
         use axum::body::Body;
         use axum::http::Request;
@@ -1682,7 +1686,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_import_can_queue_an_auto_label_of_its_frames() {
-        let _queue = super::super::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         use crate::server::test_util::{call, get_text, post_form, test_state_with};
         let root = std::env::temp_dir().join(format!("bop-train-chain-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("chainsnaps")).unwrap();
@@ -1712,7 +1716,7 @@ mod tests {
         };
         let src = format!(
             "source=path&path={}&confirm_license=on&select=dhash&frames=5",
-            super::super::encode_uri_component(&root.join("chainsnaps").display().to_string())
+            crate::server::encode_uri_component(&root.join("chainsnaps").display().to_string())
         );
 
         // Bad auto-label settings, a follow-up without its option: nothing is queued.

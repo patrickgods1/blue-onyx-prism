@@ -11,8 +11,8 @@
 // Everything is built with createElement / textContent (metric keys come from a training
 // script); colours come from CSS classes (CSP style-src 'self'). ES5, no build step.
 // poll.have(store) / poll.merge(store, runs): the history a page holds across the light polls of
-// GET /v1/training?poll=1&have=... (src/server/training/poll.rs). Pure, no DOM: checked against the
-// server's answers by node (server::training::poll tests).
+// GET /v1/training?poll=1&have=... (src/server/train/runs/poll.rs). Pure, no DOM: checked against the
+// server's answers by node (server::train::runs::poll tests).
 (function () {
   "use strict";
   var PB = window.PrismBench || {};

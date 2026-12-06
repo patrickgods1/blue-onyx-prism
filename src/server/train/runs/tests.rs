@@ -9,7 +9,7 @@ use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::train_area::{MODELS, TRAIN};
+use crate::server::train::{MODELS, TRAIN};
 use crate::training::capability::Capability;
 use crate::training::compare;
 use crate::training::dataset::{Balance, BalanceAxis, Excluded, SceneFilter};
@@ -29,13 +29,13 @@ use std::sync::atomic::AtomicBool;
 /// one, and the next run gets a fresh queue on its own state.
 #[test]
 fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
-    let control = super::super::test_util::test_state();
+    let control = crate::server::test_util::test_state();
     let control_weak = Arc::downgrade(&control);
     drop(control);
     assert!(control_weak.upgrade().is_none(), "a test state alone frees");
 
     let slot = QueueSlot::new();
-    let state = super::super::test_util::test_state();
+    let state = crate::server::test_util::test_state();
     let weak = Arc::downgrade(&state);
     let shared = Shared::from(state.clone());
     let svc = slot.get_or_start(&shared);
@@ -59,7 +59,7 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
     drop(svc);
 
     // The next run of the process.
-    let next = super::super::test_util::test_state();
+    let next = crate::server::test_util::test_state();
     let next_shared = Shared::from(next.clone());
     let fresh = slot.get_or_start(&next_shared);
     assert!(!fresh.stopped());
@@ -71,7 +71,7 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
 #[test]
 fn a_stopping_run_gets_a_closed_queue() {
     let slot = QueueSlot::new();
-    let state = super::super::test_util::test_state();
+    let state = crate::server::test_util::test_state();
     state.shutdown.cancel();
     let svc = slot.get_or_start(&Shared::from(state.clone()));
     assert!(svc.stopped());
@@ -86,11 +86,11 @@ fn a_stopping_run_gets_a_closed_queue() {
 /// message, never act on a dead run, once detached.
 #[test]
 fn the_target_follows_the_run_until_it_is_detached() {
-    let first = super::super::test_util::test_state();
+    let first = crate::server::test_util::test_state();
     let shared = Shared::from(first.clone());
     let target = Target::new(&shared);
     assert!(target.state().is_some_and(|s| Arc::ptr_eq(&s, &first)));
-    let second = super::super::test_util::test_state();
+    let second = crate::server::test_util::test_state();
     shared.swap(second.clone());
     assert!(target.state().is_some_and(|s| Arc::ptr_eq(&s, &second)));
     target.detach();
@@ -153,7 +153,7 @@ fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_its
     };
     labels::write(&Frame::resolve(&dir, &done).unwrap().labels, &reviewed).unwrap();
     // The first answer may take the walk's own time on a busy machine; it is the same number.
-    let walked = super::super::train_area::tally_of(&dir, std::time::Duration::from_secs(60));
+    let walked = crate::server::train::tally_of(&dir, std::time::Duration::from_secs(60));
     assert_eq!(walked.unwrap().to_review, 1);
     assert_eq!(
         unreviewed_now(&config),
@@ -1071,7 +1071,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let export = root.join("exports/review-1");
     std::fs::create_dir_all(&export).unwrap();
     std::fs::write(export.join("classes.txt"), "person\n").unwrap();
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let (_, _, b) = call(
         &state,
         post_form(
@@ -1085,10 +1085,12 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     assert!(!html.contains("Not saved"), "{html}");
     assert_eq!(
         state.config_read().training.datasets,
-        [super::super::browse::plain(&export.canonicalize().unwrap())]
+        [crate::server::browse::plain(
+            &export.canonicalize().unwrap()
+        )]
     );
-    let enc = super::super::encode_uri_component(
-        &super::super::browse::plain(&export.canonicalize().unwrap())
+    let enc = crate::server::encode_uri_component(
+        &crate::server::browse::plain(&export.canonicalize().unwrap())
             .display()
             .to_string(),
     );
@@ -1153,7 +1155,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let html = String::from_utf8(b).unwrap();
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("stay there (not moved)"), "{html}");
-    let runs = super::super::browse::plain(&runs.canonicalize().unwrap());
+    let runs = crate::server::browse::plain(&runs.canonicalize().unwrap());
     assert_eq!(state.config_read().training.dir, Some(runs.clone()));
     assert_eq!(crate::training::training_dir(&state.config_read()), runs);
     let (_, _, b) = call(
@@ -1652,7 +1654,7 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let total = |v: &serde_json::Value, name: &str| -> Option<u64> {
         v["runs"][0]["preflight"]["classes"]
             .as_array()
@@ -1779,7 +1781,7 @@ async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let (s, text) = get_text(
         &state,
         &format!("/v1/training/dataset-classes?dataset={enc}&dataset=%2Fno%2Fsuch%2Fexport"),
@@ -1979,7 +1981,7 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
         ..Baseline::default()
     });
     // The model is not in the config yet: the preview does not add it.
-    let p = super::super::training_switch::preview_of(&state, &rec).unwrap();
+    let p = crate::server::train::switch::preview_of(&state, &rec).unwrap();
     assert!(
         !state
             .config_read()
@@ -2886,7 +2888,7 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let post = |body: String| post_form("/v1/training/balance-preview", &body, false);
     let json = |b: &[u8]| -> serde_json::Value { serde_json::from_slice(b).unwrap() };
     // Class balance over two runs (all scenes, day): the raccoon frames repeat.
@@ -2997,7 +2999,7 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     // Over the route's cap: a JSON 413 (axum's plain-text one before).
     let big = format!(
         "dataset={enc}&pad={}",
-        "x".repeat(crate::server::BALANCE_PREVIEW_LIMIT)
+        "x".repeat(crate::server::train::runs::BALANCE_PREVIEW_LIMIT)
     );
     let (s, _, b) = call(&state, post(big)).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);

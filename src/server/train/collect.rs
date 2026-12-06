@@ -7,12 +7,12 @@
 //! same summary as JSON. Plain HTML forms: the page needs no script (`browse.js` only adds the
 //! folder field's Browse... button).
 
-use super::answer::json_fail;
-use super::form::{self, field, parse, value};
-use super::{AppState, blocking, encode_uri_component, render, save_config};
 use crate::collect::health::{Counts, DropCount, Health};
 use crate::collect::layout::{self, REVIEW_QUEUE_FILE, SCENES};
 use crate::collect::{Bucket, CollectConfig, CollectSettings, Status};
+use crate::server::answer::json_fail;
+use crate::server::form::{self, field, parse, value};
+use crate::server::{AppState, blocking, encode_uri_component, render, save_config};
 use askama::Template;
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -27,7 +27,10 @@ const MB: f64 = 1024.0 * 1024.0;
 /// Apply the page's settings form to `c`: checkboxes are on when present; a number field that
 /// is missing or empty keeps its value ([`field`]); the night interval and the folder read
 /// present-and-empty as unset ([`value`]). Errors name the field.
-pub(super) fn apply_form(c: &mut CollectConfig, fields: &[(String, String)]) -> anyhow::Result<()> {
+pub(in crate::server) fn apply_form(
+    c: &mut CollectConfig,
+    fields: &[(String, String)],
+) -> anyhow::Result<()> {
     use anyhow::Context;
     c.enabled = value(fields, "enabled").is_some();
     for b in Bucket::ALL {
@@ -312,8 +315,8 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         .collect();
     DatasetTemplate {
         nav: "train",
-        tab: super::train_area::COLLECT,
-        tab_title: super::train_area::tab_title(super::train_area::COLLECT),
+        tab: crate::server::train::COLLECT,
+        tab_title: crate::server::train::tab_title(crate::server::train::COLLECT),
         version: crate::VERSION,
         message,
         error,
@@ -357,12 +360,12 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
 }
 
 /// `GET /train/collect`.
-pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn page(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || render(&view(&state, None, None))).await
 }
 
 /// `POST /dataset/settings`: the toggles and limits.
-pub(super) async fn settings(
+pub(in crate::server) async fn settings(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -412,7 +415,7 @@ fn check_changed_dir(state: &AppState, fields: &[(String, String)]) -> Result<()
 }
 
 /// `POST /dataset/review`: queue the checked frames (`frame=<rel>`, repeated) for review.
-pub(super) async fn review(
+pub(in crate::server) async fn review(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -447,7 +450,7 @@ pub(super) async fn review(
 }
 
 /// `POST /dataset/resume`: re-arm the collector after a disk stop.
-pub(super) async fn resume(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn resume(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         if crate::collect::global().resume() {
             render(&view(
@@ -523,7 +526,7 @@ async fn serve(
 }
 
 /// `GET /dataset/image?path=...`.
-pub(super) async fn image(
+pub(in crate::server) async fn image(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -531,7 +534,7 @@ pub(super) async fn image(
 }
 
 /// `GET /dataset/sidecar?path=...` (the frame's `.jpg` path; answers its `.json`).
-pub(super) async fn sidecar(
+pub(in crate::server) async fn sidecar(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -540,7 +543,7 @@ pub(super) async fn sidecar(
 
 /// `GET /v1/dataset`: the settings, the summary, the disk stop reason, how much is protected
 /// (`usage`) and whether collection works (`collection`, [`Health`]).
-pub(super) async fn json(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn json(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let (c, settings) = {
             let cfg = state.config_read();
@@ -568,8 +571,8 @@ pub(super) async fn json(State(state): State<Arc<AppState>>) -> Response {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::test_util::{call, get_text, test_state_with};
     use super::*;
+    use crate::server::test_util::{call, get_text, test_state_with};
     use axum::body::Body;
     use axum::http::Request;
 

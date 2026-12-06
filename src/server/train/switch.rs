@@ -1,14 +1,14 @@
 //! The safe default switch of the Models tab's Use card: `GET /v1/training/switch-preview`
 //! (what changes, the settings copied, the suggested threshold, the comparison with the current
 //! default) and `POST /training/revert` (also on Home). The pure part is
-//! [`crate::training::switch`]; `POST /training/use` ([`super::training`]) does the switch.
+//! [`crate::training::switch`]; `POST /training/use` ([`crate::server::train::runs`]) does the switch.
 
-use super::form::field;
-use super::train_area::MODELS;
-use super::training::{flash, records};
-use super::{AppState, DevicesSnapshot, blocking, devices_snapshot};
 use crate::benchmark::{BenchmarkResults, configured_device, find_model, results_path};
 use crate::config::{Config, ModelConfig};
+use crate::server::form::field;
+use crate::server::train::MODELS;
+use crate::server::train::runs::{flash, records};
+use crate::server::{AppState, DevicesSnapshot, blocking, devices_snapshot};
 use crate::training::autolabel::catalog::{ModelClasses, model_classes};
 use crate::training::job::TrainOutput;
 use crate::training::switch::{self, Side, Suggestion, SwitchDiff};
@@ -39,7 +39,7 @@ impl<'a> Devices<'a> {
     fn of(state: &'a AppState) -> Self {
         Self {
             state,
-            loaded: super::benchmark::loaded_devices(state),
+            loaded: crate::server::benchmark::loaded_devices(state),
             snap: OnceCell::new(),
         }
     }
@@ -60,7 +60,7 @@ impl<'a> Devices<'a> {
 /// Tune view's cross-validated suggestion of the model on the device it runs on, for the saved
 /// goal ([`crate::benchmark::eval::tune::suggestions`], the rule of every other save; see
 /// [`switch::suggest`]).
-pub(super) fn suggestion_for(
+pub(in crate::server) fn suggestion_for(
     state: &AppState,
     cfg: &Config,
     m: &ModelConfig,
@@ -101,7 +101,7 @@ fn suggestion_on(
 
 /// `GET /v1/training/switch-preview` answer.
 #[derive(Debug, Serialize)]
-pub(super) struct Preview {
+pub(in crate::server) struct Preview {
     /// The new model is the default already: only its threshold can change.
     already_default: bool,
     #[serde(flatten)]
@@ -116,7 +116,7 @@ pub(super) struct Preview {
 }
 
 #[derive(Deserialize)]
-pub(super) struct PreviewQuery {
+pub(in crate::server) struct PreviewQuery {
     id: String,
 }
 
@@ -134,7 +134,7 @@ fn classes_of(
     }
 }
 
-pub(super) fn preview_of(
+pub(in crate::server) fn preview_of(
     state: &AppState,
     rec: &crate::training::service::RunRecord,
 ) -> anyhow::Result<Preview> {
@@ -195,7 +195,7 @@ pub(super) fn preview_of(
 
 /// `GET /v1/training/switch-preview?id=<run>`: what "Use as default" would change, nothing
 /// saved. 404 for an unknown run or one without a model.
-pub(super) async fn preview(
+pub(in crate::server) async fn preview(
     State(state): State<Arc<AppState>>,
     Query(q): Query<PreviewQuery>,
 ) -> Response {
@@ -223,15 +223,15 @@ pub(super) async fn preview(
 
 /// `POST /training/revert`: undo the last default switch (`forget=1`: drop a record that cannot
 /// be used). Answers with the Models tab, from Home too: that is where the message shows.
-pub(super) async fn revert(
+pub(in crate::server) async fn revert(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
     blocking(move || {
-        let f = super::form::parse(&body);
+        let f = crate::server::form::parse(&body);
         let forget = field(&f, "forget").is_some();
         let mut message = String::new();
-        let saved = super::save_config(&state, "default switch", |c| {
+        let saved = crate::server::save_config(&state, "default switch", |c| {
             if forget {
                 c.previous_default = None;
                 message = "The record of the last switch was dropped.".to_string();

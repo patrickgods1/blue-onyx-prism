@@ -15,7 +15,7 @@ use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
-use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
+use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
@@ -214,7 +214,7 @@ pub(in crate::server) async fn dataset_classes(
 const UNREVIEWED_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Frames of the folder under review not reviewed yet, for the pre-flight report: the Train strip's
-/// count ([`crate::server::train_area::tally_of`], kept, walked on its own thread, so the form never waits
+/// count ([`crate::server::train::tally_of`], kept, walked on its own thread, so the form never waits
 /// for a walk). Its `to_review` is [`crate::training::unreviewed_frames`] but for a frame whose
 /// sidecar does not read: that walk reads no sidecar, so such a frame counts here. None = not known:
 /// no such folder, or nothing counted yet.
@@ -223,7 +223,7 @@ pub(super) fn unreviewed_now(config: &crate::config::Config) -> Option<u64> {
     if !dir.is_dir() {
         return None;
     }
-    crate::server::train_area::tally_of(&dir, UNREVIEWED_WAIT).map(|t| t.to_review)
+    crate::server::train::tally_of(&dir, UNREVIEWED_WAIT).map(|t| t.to_review)
 }
 
 /// The models the form ticks, a small one when none is yet: the disk estimate needs one.
@@ -443,7 +443,7 @@ fn worker_lines(
 /// `POST /v1/training/balance-preview` with the queue form's fields (urlencoded): what
 /// balancing would do to each run's training frames ([`balance_preview_json`]). 400 with
 /// `{success: false, message}` for a bad field or folder, 413 over
-/// [`crate::server::BALANCE_PREVIEW_LIMIT`]; a
+/// [`crate::server::train::runs::BALANCE_PREVIEW_LIMIT`]; a
 /// browser request marked `Sec-Fetch-Site: cross-site` is 403.
 pub(in crate::server) async fn balance_preview(
     State(state): State<Arc<AppState>>,
@@ -841,7 +841,7 @@ pub(in crate::server) async fn remove(
 /// trained model as the default model, or as the night model / verifier of `target`. Default:
 /// `copy` copies the settings of the current default, `use_threshold` takes the suggested
 /// threshold (the Tune view's cross-validated suggestion for the saved goal, recomputed here,
-/// [`crate::server::training_switch::suggestion_for`]; refused when it must not be saved, and a
+/// [`crate::server::train::switch::suggestion_for`]; refused when it must not be saved, and a
 /// low-confidence one only with `confirm=1`, as the Tune step asks), `expect_current` the
 /// default the page's preview compared with. Verifier: `replace_verifier` names the existing
 /// verifier it may replace.
@@ -868,7 +868,7 @@ pub(in crate::server) async fn use_model(
                 let m = crate::benchmark::find_model(&config, &out.name).ok_or_else(|| {
                     anyhow::anyhow!("{} is not in the config, so it has no benchmark", out.name)
                 })?;
-                let s = crate::server::training_switch::suggestion_for(&state, &config, m)
+                let s = crate::server::train::switch::suggestion_for(&state, &config, m)
                     .map_err(anyhow::Error::msg)?;
                 if s.confirm && !checked(&f, "confirm") {
                     anyhow::bail!(

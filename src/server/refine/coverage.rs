@@ -26,15 +26,15 @@
 //! classes are [`VEHICLE_CLASSES`]. A frame of an unknown scene or camera name (not a path the
 //! walkers accept) is in no row.
 
-use super::refine::{queue_stamp, recall_report};
-use super::review::review_ctx;
-use super::walk_cache::{WalkCache, wanted_key};
-use super::{AppState, blocking, training};
 use crate::collect::labels::bulk::Wanted;
 use crate::collect::labels::queue::{self, Filters};
 use crate::collect::labels::repeats::VEHICLES;
 use crate::collect::labels::{LabelFile, Status};
 use crate::collect::layout::{self, SCENES};
+use crate::server::refine::{queue_stamp, recall_report};
+use crate::server::review::review_ctx;
+use crate::server::walk_cache::{WalkCache, wanted_key};
+use crate::server::{AppState, blocking, train::runs};
 #[cfg(test)]
 use crate::sync::LockExt;
 use crate::training::refine::report::{self, RECALL_DECIMALS, RefineReport};
@@ -77,17 +77,17 @@ struct Tally {
 
 /// One camera x scene, counted over its frames.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Row {
-    pub(super) camera: String,
-    pub(super) scene: String,
-    pub(super) reviewed: usize,
-    pub(super) persons: usize,
-    pub(super) vehicles: usize,
+pub(in crate::server) struct Row {
+    pub(in crate::server) camera: String,
+    pub(in crate::server) scene: String,
+    pub(in crate::server) reviewed: usize,
+    pub(in crate::server) persons: usize,
+    pub(in crate::server) vehicles: usize,
     /// Reviewed frames with at least one vehicle training box.
-    pub(super) vehicle_frames: usize,
-    pub(super) empty: usize,
-    pub(super) empty_confirmed: usize,
-    pub(super) unreviewed_person_frames: usize,
+    pub(in crate::server) vehicle_frames: usize,
+    pub(in crate::server) empty: usize,
+    pub(in crate::server) empty_confirmed: usize,
+    pub(in crate::server) unreviewed_person_frames: usize,
 }
 
 /// What `file` (frame `rel`) adds to its row; None for a path no walker accepts.
@@ -185,8 +185,9 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Vec<Row> {
 }
 
 /// The walks' answers of the process per folder and class list; a test makes its own, so other
-/// tests clearing the process's cannot touch it. Dropped by [`super::refine::label_files_changed`].
-pub(super) static CACHE: WalkCache<Arc<Vec<Row>>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+/// tests clearing the process's cannot touch it. Dropped by [`crate::server::refine::label_files_changed`].
+pub(in crate::server) static CACHE: WalkCache<Arc<Vec<Row>>> =
+    WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
 /// [`compute`], kept in `cache` [`KEEP_FOR`]; `stamp` names the checks on the queue: when one
 /// starts, ends or is cancelled the kept answer is dropped.
@@ -267,7 +268,7 @@ fn coverage_of(state: &AppState) -> serde_json::Value {
             "totals": totals(&[]),
         });
     }
-    let stamp = queue_stamp(&training::tasks(state));
+    let stamp = queue_stamp(&runs::tasks(state));
     let rows = rows(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
     answer(&rows, recall_report(&ctx.dir).as_ref())
 }
@@ -318,17 +319,17 @@ fn answer(rows: &[Row], report: Option<&RefineReport>) -> serde_json::Value {
 }
 
 /// `GET /v1/refine/coverage`: see the module docs.
-pub(super) async fn coverage(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn coverage(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || Json(coverage_of(&state)).into_response()).await
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::test_util::{call, test_state_with};
     use super::*;
     use crate::collect::labels::bulk::test_support::put_frame_at;
     use crate::collect::labels::{BoxState, Frame, LabelBox, Source};
+    use crate::server::test_util::{call, test_state_with};
     use crate::training::refine::judge::BoxFact;
     use crate::training::refine::report::{Mode, ModelInfo};
     use axum::body::Body;
@@ -653,7 +654,7 @@ mod tests {
         let state = state_in(&dir);
         let (s, _) = json(
             &state,
-            super::super::test_util::anonymous(get("/v1/refine/coverage")),
+            crate::server::test_util::anonymous(get("/v1/refine/coverage")),
         )
         .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);

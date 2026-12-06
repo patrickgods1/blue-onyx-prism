@@ -3,24 +3,34 @@
 //! `GET /train` (the most useful tab), the redirects of the old `/dataset`, `/review` and
 //! `/training` pages, `GET /v1/train/summary` (the counts of the status strip and the one suggested
 //! next action) with the pure rule [`next_step`], and the Dataset tab. The other tabs render in
-//! [`super::dataset`], [`super::review`], [`super::refine`] and [`super::training`].
+//! [`crate::server::train::collect`], [`super::review`], [`super::refine`] and [`crate::server::train::runs`].
 //!
 //! Nothing here walks the frames on the request path: the walk ([`queue::tally`], then [`auto_gap`]
 //! for the frames no auto-label run has seen) runs on its own thread and its answer is kept
 //! ([`tally_of`], [`walked_of`]), so a large dataset delays neither the pages (the strip is filled by
 //! `assets/train-area.js` after the page is up) nor this route.
 
+pub(super) mod collect;
+pub(super) mod jobs;
+pub(super) mod runs;
+pub(super) mod sam3_access;
+pub(super) mod switch;
+pub(super) mod tasks;
+
 use super::{AppState, blocking, encode_uri_component, render};
 use crate::collect::CollectSettings;
 use crate::collect::labels::queue::{self, Tally};
 use crate::collect::layout::SCENES;
+use crate::server::Shared;
 use crate::sync::LockExt;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::TaskKind;
 use askama::Template;
 use axum::Json;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{RawQuery, State};
 use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{MethodRouter, get, post};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -956,8 +966,8 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
     let tally = walked.as_ref().map(|w| w.0.clone());
     let gap = walked.map(|w| w.1);
     let brief = crate::collect::global().brief_of(&dataset_dir);
-    let runs = super::training::records(state);
-    let tasks = super::training::tasks(state);
+    let runs = crate::server::train::runs::records(state);
+    let tasks = crate::server::train::runs::tasks(state);
     let exports = crate::training::discover_exports(&config);
     let cap = crate::training::capability_now();
     let saved = config
@@ -1212,11 +1222,72 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
     .await
 }
 
+/// The Train area's routes (admin, [`crate::server::admin_routes`]): the tabs, their forms and
+/// their JSON, with their body limits.
+pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
+    vec![
+        ("/train", get(entry)),
+        ("/train/collect", get(collect::page)),
+        ("/train/import", get(runs::import_tab)),
+        ("/train/autolabel", get(runs::autolabel_tab)),
+        ("/train/dataset", get(dataset_page)),
+        ("/train/train", get(runs::train_tab)),
+        ("/train/models", get(runs::models_tab)),
+        ("/train/jobs", get(jobs::page)),
+        ("/v1/train/summary", get(summary)),
+        ("/v1/train/jobs", get(jobs::jobs)),
+        ("/dataset", get(old_dataset)),
+        ("/dataset/settings", post(collect::settings)),
+        ("/dataset/review", post(collect::review)),
+        ("/dataset/resume", post(collect::resume)),
+        ("/dataset/image", get(collect::image)),
+        ("/dataset/sidecar", get(collect::sidecar)),
+        ("/v1/dataset", get(collect::json)),
+        ("/review", get(old_review)),
+        ("/training", get(old_training)),
+        ("/v1/training", get(runs::json)),
+        (
+            "/v1/training/metric-columns",
+            super::small(post(runs::metric_columns)),
+        ),
+        ("/v1/training/dataset-classes", get(runs::dataset_classes)),
+        (
+            "/v1/training/balance-preview",
+            post(runs::balance_preview).layer(DefaultBodyLimit::max(runs::BALANCE_PREVIEW_LIMIT)),
+        ),
+        ("/v1/training/compare", get(runs::compare_json)),
+        ("/training/queue", post(runs::queue)),
+        ("/training/cancel", post(runs::cancel)),
+        ("/training/finish", post(runs::finish)),
+        ("/training/pause", post(runs::pause)),
+        ("/training/resume", post(runs::resume)),
+        ("/training/remove", post(runs::remove)),
+        ("/training/retry-export", post(runs::retry_export)),
+        ("/training/use", post(runs::use_model)),
+        ("/training/revert", post(switch::revert)),
+        ("/v1/training/switch-preview", get(switch::preview)),
+        ("/training/datasets", post(runs::datasets)),
+        ("/training/dir", post(runs::set_dir)),
+        ("/training/remove-env", post(runs::remove_env)),
+        ("/training/import", post(tasks::import)),
+        ("/v1/training/import/preview", get(tasks::import_preview)),
+        ("/training/autolabel", post(tasks::autolabel)),
+        (
+            "/training/autolabel/preview",
+            post(tasks::autolabel_preview),
+        ),
+        ("/v1/autolabel/models", get(tasks::autolabel_models)),
+        ("/v1/autolabel/sam3", get(sam3_access::status)),
+        ("/v1/autolabel/sam3/download", post(sam3_access::download)),
+        ("/v1/autolabel/sam3/remove", post(sam3_access::remove)),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_util::{call, get_text, post_form, test_state_with};
-    use super::super::training::{QUEUE_TEST_LOCK, own_queue};
     use super::*;
+    use crate::server::train::runs::{QUEUE_TEST_LOCK, own_queue};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
 

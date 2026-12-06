@@ -12,7 +12,7 @@ use super::{EXTRA_SETS, runs, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::AppState;
-use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
+use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
 use crate::training::dataset::{Balance, BalanceAxis, SceneFilter};
@@ -579,7 +579,7 @@ impl BalanceView {
 
 pub(super) struct DatasetRow {
     pub(super) path: String,
-    /// When it was exported, or the folder's name ([`crate::server::train_area::ExportRow`]).
+    /// When it was exported, or the folder's name ([`crate::server::train::ExportRow`]).
     pub(super) when: String,
     /// Its frames, when it has an export report.
     pub(super) frames: Option<u64>,
@@ -594,7 +594,7 @@ pub(super) struct DatasetRow {
 
 impl DatasetRow {
     fn of(path: String, dir: &std::path::Path, exists: bool, saved: bool) -> Self {
-        let r = crate::server::train_area::export_row(dir);
+        let r = crate::server::train::export_row(dir);
         Self {
             path,
             when: r.when,
@@ -614,7 +614,7 @@ impl DatasetRow {
 #[template(path = "train/training.html")]
 pub(in crate::server) struct TrainPage {
     nav: &'static str,
-    /// The tab of the Train area this renders ([`crate::server::train_area::TABS`]).
+    /// The tab of the Train area this renders ([`crate::server::train::TABS`]).
     tab: &'static str,
     tab_title: &'static str,
     version: &'static str,
@@ -623,7 +623,7 @@ pub(in crate::server) struct TrainPage {
     /// The run queue ([`run_rows`]).
     runs: Vec<RunRow>,
     /// Import and auto-label jobs.
-    tasks: Vec<crate::server::training_tasks::TaskRow>,
+    tasks: Vec<crate::server::train::tasks::TaskRow>,
     /// A job is queued or running (its table starts open).
     tasks_busy: bool,
     /// A run or task is queued or running (the Jobs card comes first, and the training folder
@@ -643,7 +643,7 @@ pub(in crate::server) struct ImportTab {
     import_large: Option<String>,
     /// The same for the auto-label run after it.
     autolabel_large: Option<String>,
-    footage: Vec<crate::server::training_tasks::FootageRow>,
+    footage: Vec<crate::server::train::tasks::FootageRow>,
     dataset_dir: String,
     /// Imports listed in the folder auto-label runs on (`collect.resolved_review_dir`, the
     /// Review tab's folder), so their Auto-label buttons find the frames.
@@ -1183,7 +1183,7 @@ fn shared_page(
     error: Option<String>,
     all: &[RunRecord],
 ) -> TrainPage {
-    let tasks = crate::server::training_tasks::task_rows(&tasks(state));
+    let tasks = crate::server::train::tasks::task_rows(&tasks(state));
     let tasks_busy = tasks.iter().any(|t| t.busy);
     TrainPage {
         nav: "train",
@@ -1213,7 +1213,7 @@ fn import_tab(page: TrainPage, config: &crate::config::Config, cap: &Capability)
         page,
         import_large,
         autolabel_large,
-        footage: crate::server::training_tasks::footage(),
+        footage: crate::server::train::tasks::footage(),
         dataset_dir: crate::collect::CollectSettings::for_config(config)
             .dir
             .display()
@@ -2036,7 +2036,7 @@ mod tests {
 
     #[test]
     fn run_rows_and_result_items_split_the_records_newest_first() {
-        use crate::server::training::tests::record;
+        use crate::server::train::runs::tests::record;
         let mut done = record(
             "d1",
             SceneFilter::DAY,
@@ -2114,7 +2114,7 @@ mod tests {
 
     /// A finished run `id` of comparison group `group` that installed a model.
     fn installed(id: &str, group: Option<&str>) -> RunRecord {
-        let mut r = crate::server::training::tests::record(
+        let mut r = crate::server::train::runs::tests::record(
             id,
             SceneFilter::DAY,
             group,
@@ -2155,7 +2155,7 @@ mod tests {
     /// capability. A job action of the Refine tab gets the Jobs card alone, with the Models script.
     #[test]
     fn each_tab_renders_only_its_own_cards() {
-        use crate::server::train_area::REFINE;
+        use crate::server::train::REFINE;
         let root = crate::test_dirs::TempDir::new("train-view-tabs");
         // A comparison group of two installed models: the Models tab's results and Comparison.
         let all = || vec![installed("a", Some("g")), installed("b", Some("g"))];
@@ -2216,7 +2216,7 @@ mod tests {
     /// without a model.
     #[test]
     fn chart_scripts_load_only_with_a_run_to_chart() {
-        use crate::server::train_area::REFINE;
+        use crate::server::train::REFINE;
         let root = crate::test_dirs::TempDir::new("train-view-charts");
         let charts = |tab, all| {
             page_of(&root, tab, all)
@@ -2224,7 +2224,7 @@ mod tests {
                 .contains("/static/bench-core.js?v=")
         };
         let busy = || {
-            vec![crate::server::training::tests::record(
+            vec![crate::server::train::runs::tests::record(
                 "q",
                 SceneFilter::DAY,
                 None,
@@ -2232,7 +2232,7 @@ mod tests {
                 None,
             )]
         };
-        let no_model = crate::server::training::tests::record(
+        let no_model = crate::server::train::runs::tests::record(
             "n",
             SceneFilter::DAY,
             None,

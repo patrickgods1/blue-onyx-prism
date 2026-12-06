@@ -235,7 +235,7 @@ A missing label file means "no objects" (the Ultralytics convention). `ignore.js
 lists [ignore regions](#ignore-regions); no file means none.
 
 Before the Export button, the Dataset tab's Export card can show two lines (`assets/train-dataset.js`,
-`train_area::size_floor_line`):
+`server::train::size_floor_line`):
 
 - **Open suggestions.** When the dataset check left open suggestions, one line: *The dataset check has N open
   suggestions (A missing boxes, V labels to verify, R other class, T better boxes) on M frames. An export uses
@@ -1203,7 +1203,7 @@ offered it (`training.datasets` or an export under `<training dir>/exports`); an
 
 **The results list** (Models tab, *Use a trained model*) groups the finished runs by what makes their
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
-their class merges (`server::training::view::result_groups`). Each group starts with a header row ("Held-out
+their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("Held-out
 set 3f2a1c…, 4 runs — scores compare only inside a group"; a held-out set two groups share names their
 classes and merges); a run without a benchmark is its own group ("Not benchmarked"), and so is a run
 of an older version without a fingerprint. Groups come newest first (by their newest run); inside a
@@ -3047,7 +3047,7 @@ web UI and shows its results; the check itself is the one above and changes no b
   *the tighter box* when the proposal lies (95% or more of it) inside the label, else *the better-fitting box*
   (larger or shifted; `ReviewRules.tightenWord`); the answers stay accept / *Keep my box*. Without a report the card
   says no check has run; a damaged or newer-format report is shown as a problem, never as an error page.
-- **Static objects** (between Findings and Coverage; `server/refine_spots.rs`): the [static spots](#static-spots)
+- **Static objects** (between Findings and Coverage; `server/refine/spots.rs`): the [static spots](#static-spots)
   of the reviewed frames of the folder under review (`statics::overview`; kept 60 s, dropped when a check starts
   or ends and after a bulk accept), the busiest 200 first (most missing boxes, then most frames). Per spot: the
   camera, what (the label), the place (the newest frame labelled there, `/dataset/image`, cropped around the box
@@ -3083,7 +3083,7 @@ web UI and shows its results; the check itself is the one above and changes no b
     (`POST /v1/refine/static-cap` `{cap}`, through the config's one writer like the other settings routes).
     Applies to the next training run; the pre-flight on the Train tab shows what it leaves out (its "Left out of
     training" list carries the static-cap line, once).
-- **Too small** (between Static objects and Coverage; `server/refine_floor.rs`): the size floor
+- **Too small** (between Static objects and Coverage; `server/refine/floor.rs`): the size floor
   (`collect.size_floor` `{px, input}`: a box whose short side at the model input is under `px` pixels is too
   small; default off) and the ignore mode (`training.ignore`). Objects below about one patch of the model's
   input cannot be learned, so with a floor an export writes them as ignore regions (out of the YOLO
@@ -3170,7 +3170,7 @@ web UI and shows its results; the check itself is the one above and changes no b
     after the floor (a parked car with a tiny accepted person beside it is parked only there).
 - **Coverage**: the recall per camera, scene and class of the full check's report, else of the quick check's,
   each with its 95% interval (the per-size table is on the Too small card).
-  A second table on the card, **Where the data is thin** (`server/refine_coverage.rs`, `GET /v1/refine/coverage`),
+  A second table on the card, **Where the data is thin** (`server/refine/coverage.rs`, `GET /v1/refine/coverage`),
   has one row per camera x scene of the review folder (sorted by camera, then day, night, ir): reviewed frames,
   person boxes, vehicle boxes (car, truck, bus, van, motorcycle, bicycle), empty frames (reviewed, no training box and
   no ignore region, ticked "empty" or not: the training plan's negatives; an unsure or too-small object is no negative; the
@@ -3235,7 +3235,7 @@ no `labeler_ms`.
 
 ### Next step
 
-The strip under the Train area's tabs (`GET /v1/train/summary`, `train_area::next_step`) shows the counts and
+The strip under the Train area's tabs (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
 finished model nobody decided about, nothing collected yet, then:
 
@@ -3263,7 +3263,7 @@ finished model nobody decided about, nothing collected yet, then:
    evidence as labelled, so the links leave it out and let the run's own marker check skip the frames the
    labelers looked at. It comes before the export rules: only a labeler's box
    brings a frame the camera's model missed up in the Review queue. The counts come from the same
-   background walk as the strip's other counts (`train_area::auto_gap`, after `queue::tally`, kept with it),
+   background walk as the strip's other counts (`server::train::auto_gap`, after `queue::tally`, kept with it),
    never from the request. The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review. The review step counts
    effort in boxes: *M boxes on N frames to review.* when every frame to review has a label file, else *N
@@ -3284,7 +3284,7 @@ The link is hidden on its own tab unless it asks for a list or card the page is 
 
 ### Jobs tab
 
-The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train_jobs.rs`) lists every job a person
+The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
 started that is still working, with its step, percent, time left and a link to where it lives; the
 count on the tab's label on every Train tab comes from the same answer. Everything is read from memory
 (the page asks every 3 s):

@@ -57,13 +57,16 @@ use crate::collect::labels::bulk::accept_one;
 use crate::collect::labels::queue::{Filters, Order};
 use crate::collect::labels::{self, Frame, LabelFile, bulk};
 use crate::collect::{Bucket, layout};
+use crate::server::Shared;
 use askama::Template;
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodRouter, get, post};
 use files::known_dirs;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -297,8 +300,8 @@ pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
         let dataset = CollectSettings::for_config(&config).dir;
         render(&ReviewTemplate {
             nav: "train",
-            tab: super::train_area::REVIEW,
-            tab_title: super::train_area::tab_title(super::train_area::REVIEW),
+            tab: crate::server::train::REVIEW,
+            tab_title: crate::server::train::tab_title(crate::server::train::REVIEW),
             version: crate::VERSION,
             dir: dir.display().to_string(),
             custom_dir: dir != dataset,
@@ -731,6 +734,60 @@ pub(super) async fn labels_post(
 pub(super) const ACCEPT_AUTO_DEFAULT_LIMIT: usize = 500;
 /// Most frames of one bulk accept.
 pub(super) const ACCEPT_AUTO_MAX_LIMIT: usize = 20_000;
+
+/// The Review tab's routes (admin, [`crate::server::admin_routes`]), with their body limits.
+pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
+    vec![
+        ("/train/review", get(page)),
+        ("/v1/review/next", get(next)),
+        (
+            "/v1/review/labels",
+            get(labels_get)
+                .post(labels_post)
+                .layer(DefaultBodyLimit::max(LABELS_BODY_LIMIT)),
+        ),
+        ("/v1/review/accept-auto", super::small(post(accept_auto))),
+        ("/v1/review/reject-low", super::small(post(reject_low))),
+        (
+            "/v1/review/reject-other-class",
+            super::small(post(reject_other_class)),
+        ),
+        (
+            "/v1/review/reject-unwanted-reviewed",
+            super::small(post(reject_unwanted_reviewed)),
+        ),
+        (
+            "/v1/review/reject-stacked",
+            super::small(post(reject_stacked)),
+        ),
+        (
+            "/v1/review/restore-reopened",
+            super::small(post(restore_reopened)),
+        ),
+        (
+            "/v1/review/suggest-overlaps",
+            super::small(post(suggest_overlaps)),
+        ),
+        ("/v1/review/export", super::small(post(export))),
+        ("/v1/review/import", super::small(post(import))),
+        ("/v1/review/classes", super::small(post(classes))),
+        ("/v1/review/class-catalog", get(class_catalog)),
+        ("/v1/review/history", get(history)),
+        ("/v1/review/reject-spot", super::small(post(reject_spot))),
+        ("/v1/review/accept-spot", super::small(post(accept_spot))),
+        (
+            "/v1/review/accept-repeats",
+            super::small(post(accept_repeats)),
+        ),
+        ("/v1/review/spots", get(spots)),
+        ("/v1/review/spots/parked", super::small(post(spots_parked))),
+        ("/v1/review/spots/retire", super::small(post(spots_retire))),
+        ("/v1/review/spots/moved", super::small(post(spots_moved))),
+        ("/v1/review/folder", super::small(post(folder))),
+        ("/v1/review/rescan", super::small(post(rescan))),
+    ]
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {

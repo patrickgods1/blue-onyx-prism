@@ -14,13 +14,13 @@
 //! A refusal is remembered per data root and token, without keeping the token (only its hash), so
 //! the panel can still show step 3 after a reload and a new login clears it.
 
-use super::answer::json_fail;
-use super::{AppState, Shared, blocking};
 use crate::config::Config;
 use crate::resources::catalog::{self, Gated, Resource};
 use crate::resources::export::train::{TrainLock, TrainPaths};
 use crate::resources::hf_token::{self, Access, HfToken, Lookup, Refusal};
 use crate::resources::manager::{self, Job, Manager, State as JobState};
+use crate::server::answer::json_fail;
+use crate::server::{AppState, Shared, blocking};
 use crate::sync::LockExt;
 use crate::training::pyenv;
 use crate::training::service::TrainingService;
@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 /// Where SAM 3 stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Sam3State {
+pub(in crate::server) enum Sam3State {
     NotRequested,
     NeedsLogin,
     TokenUnreadable,
@@ -50,7 +50,7 @@ pub(super) enum Sam3State {
 
 /// The answer of all three routes. Holds the token's source, never its value.
 #[derive(Debug, Serialize)]
-pub(super) struct Sam3Status {
+pub(in crate::server) struct Sam3Status {
     success: bool,
     state: Sam3State,
     message: String,
@@ -249,7 +249,7 @@ fn view(state: &AppState, t: &Target, tasks: &[TaskRecord]) -> Sam3Status {
 async fn view_now(state: &Arc<AppState>, t: &Arc<Target>) -> Sam3Status {
     let (state, t) = (state.clone(), t.clone());
     blocking(move || {
-        let tasks = super::training::tasks(&state);
+        let tasks = crate::server::train::runs::tasks(&state);
         view(&state, &t, &tasks)
     })
     .await
@@ -276,7 +276,7 @@ fn no_pin() -> Response {
 }
 
 /// `GET /v1/autolabel/sam3`.
-pub(super) async fn status(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn status(State(state): State<Arc<AppState>>) -> Response {
     let root = state.config_read().data_root();
     let Some(t) = Target::real(root) else {
         return no_pin();
@@ -286,7 +286,7 @@ pub(super) async fn status(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// `POST /v1/autolabel/sam3/download`.
-pub(super) async fn download(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn download(State(state): State<Arc<AppState>>) -> Response {
     let root = state.config_read().data_root();
     let Some(t) = Target::real(root) else {
         return no_pin();
@@ -408,7 +408,7 @@ async fn download_with(state: Arc<AppState>, t: Arc<Target>) -> Response {
 }
 
 /// `POST /v1/autolabel/sam3/remove`.
-pub(super) async fn remove(State(shared): State<Shared>) -> Response {
+pub(in crate::server) async fn remove(State(shared): State<Shared>) -> Response {
     let state = shared.current();
     drop(shared);
     let root = state.config_read().data_root();
@@ -418,8 +418,8 @@ pub(super) async fn remove(State(shared): State<Shared>) -> Response {
     blocking(move || {
         // The queue only when it was started: a Remove never makes this process the owner of
         // the training folder. Without one, the training lock covers a job of another process.
-        let queue = super::training::started_queue();
-        let tasks = super::training::tasks(&state);
+        let queue = crate::server::train::runs::started_queue();
+        let tasks = crate::server::train::runs::tasks(&state);
         remove_with(&state, &t, queue.as_deref(), &tasks)
     })
     .await
@@ -500,9 +500,9 @@ fn remove_with(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_util::*;
     use super::*;
     use crate::resources::catalog::{Layout, Part, Provides, ResourceKind};
+    use crate::server::test_util::*;
     use axum::body::Body;
     use axum::http::Request;
     use std::sync::atomic::{AtomicUsize, Ordering};

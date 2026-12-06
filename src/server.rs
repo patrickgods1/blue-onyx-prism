@@ -41,7 +41,6 @@ mod browse;
 #[cfg(test)]
 mod browser_tests;
 mod config_page;
-mod dataset;
 mod deadline;
 mod detect;
 mod devices;
@@ -56,22 +55,14 @@ mod network;
 mod pages;
 mod pick;
 mod refine;
-mod refine_coverage;
-mod refine_floor;
-mod refine_spots;
 mod resources;
 mod review;
-mod sam3_access;
 pub(crate) mod side_jobs;
 mod status;
 mod storage;
 #[cfg(test)]
 mod test_util;
-mod train_area;
-mod train_jobs;
-mod training;
-mod training_switch;
-mod training_tasks;
+mod train;
 mod walk_cache;
 
 pub(crate) use apply::{apply_config, reload_models, sync_config};
@@ -97,7 +88,7 @@ use resources::{
     models_add, resources_add_to_config, resources_download, resources_export,
     resources_export_cancel, resources_json, resources_remove,
 };
-pub(crate) use training::stop_for_exit as stop_training_for_exit;
+pub(crate) use train::runs::stop_for_exit as stop_training_for_exit;
 
 pub struct AppState {
     pub(crate) registry: Arc<ModelRegistry>,
@@ -305,11 +296,6 @@ fn open_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
     ]
 }
 
-/// The largest `POST /v1/training/balance-preview` body: the Train queue form's fields (every
-/// ticked model, folder and setting), urlencoded, with ample room; a larger one is a 413 JSON
-/// answer.
-const BALANCE_PREVIEW_LIMIT: usize = 256 * 1024;
-
 /// `m` with the review routes' small body limit ([`review::SMALL_BODY_LIMIT`]): the bulk and
 /// settings posts of the Review tab, whose bodies are a few fields. Without a layer a route
 /// falls back to the router's [`BODY_LIMIT`] (an upload's).
@@ -344,7 +330,7 @@ fn login_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
 /// ([`admin_only`]), under an IP address, `localhost` or an `allowed_hosts` name, and no
 /// cross-site state changes ([`guard::csrf`]).
 fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
-    vec![
+    let mut core = vec![
         ("/", get(welcome)),
         ("/stats.json", get(stats_json)),
         (auth::METRICS_PATH, get(prometheus)),
@@ -388,200 +374,14 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
             "/config/accounts/sign-out-everywhere",
             login_sized(post(accounts::sign_out_everywhere)),
         ),
-        ("/train", get(train_area::entry)),
-        ("/train/collect", get(dataset::page)),
-        ("/train/import", get(training::import_tab)),
-        ("/train/autolabel", get(training::autolabel_tab)),
-        ("/train/review", get(review::page)),
-        ("/train/refine", get(refine::page)),
-        ("/v1/refine", get(refine::status)),
-        ("/v1/refine/preview", get(refine::preview)),
-        (
-            "/v1/refine/check",
-            post(refine::start).layer(DefaultBodyLimit::max(refine::BODY_LIMIT)),
-        ),
-        ("/v1/refine/spots", get(refine_spots::spots)),
-        ("/v1/refine/coverage", get(refine_coverage::coverage)),
-        (
-            "/v1/refine/accept-spot",
-            post(refine_spots::accept_spot_route)
-                .layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/static-cap",
-            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        ("/v1/refine/floor", get(refine_floor::floor)),
-        (
-            "/v1/refine/size-floor",
-            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/ignore-mode",
-            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/resolve-small",
-            post(refine_floor::resolve_small).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        ("/train/dataset", get(train_area::dataset_page)),
-        ("/train/train", get(training::train_tab)),
-        ("/train/models", get(training::models_tab)),
-        ("/train/jobs", get(train_jobs::page)),
-        ("/v1/train/summary", get(train_area::summary)),
-        ("/v1/train/jobs", get(train_jobs::jobs)),
-        ("/dataset", get(train_area::old_dataset)),
-        ("/dataset/settings", post(dataset::settings)),
-        ("/dataset/review", post(dataset::review)),
-        ("/dataset/resume", post(dataset::resume)),
-        ("/dataset/image", get(dataset::image)),
-        ("/dataset/sidecar", get(dataset::sidecar)),
-        ("/v1/dataset", get(dataset::json)),
-        ("/review", get(train_area::old_review)),
-        ("/v1/review/next", get(review::next)),
-        (
-            "/v1/review/labels",
-            get(review::labels_get)
-                .post(review::labels_post)
-                .layer(DefaultBodyLimit::max(review::LABELS_BODY_LIMIT)),
-        ),
-        ("/v1/review/accept-auto", small(post(review::accept_auto))),
-        ("/v1/review/reject-low", small(post(review::reject_low))),
-        (
-            "/v1/review/reject-other-class",
-            small(post(review::reject_other_class)),
-        ),
-        (
-            "/v1/review/reject-unwanted-reviewed",
-            small(post(review::reject_unwanted_reviewed)),
-        ),
-        (
-            "/v1/review/reject-stacked",
-            small(post(review::reject_stacked)),
-        ),
-        (
-            "/v1/review/restore-reopened",
-            small(post(review::restore_reopened)),
-        ),
-        (
-            "/v1/review/suggest-overlaps",
-            small(post(review::suggest_overlaps)),
-        ),
-        ("/v1/review/export", small(post(review::export))),
-        ("/v1/review/import", small(post(review::import))),
-        ("/v1/review/classes", small(post(review::classes))),
-        ("/v1/review/class-catalog", get(review::class_catalog)),
-        ("/v1/review/history", get(review::history)),
-        ("/v1/review/reject-spot", small(post(review::reject_spot))),
-        ("/v1/review/accept-spot", small(post(review::accept_spot))),
-        (
-            "/v1/review/accept-repeats",
-            small(post(review::accept_repeats)),
-        ),
-        ("/v1/review/spots", get(review::spots)),
-        ("/v1/review/spots/parked", small(post(review::spots_parked))),
-        ("/v1/review/spots/retire", small(post(review::spots_retire))),
-        ("/v1/review/spots/moved", small(post(review::spots_moved))),
-        ("/v1/review/folder", small(post(review::folder))),
-        ("/v1/review/rescan", small(post(review::rescan))),
-        ("/training", get(train_area::old_training)),
-        ("/v1/training", get(training::json)),
-        (
-            "/v1/training/metric-columns",
-            small(post(training::metric_columns)),
-        ),
-        (
-            "/v1/training/dataset-classes",
-            get(training::dataset_classes),
-        ),
-        (
-            "/v1/training/balance-preview",
-            post(training::balance_preview).layer(DefaultBodyLimit::max(BALANCE_PREVIEW_LIMIT)),
-        ),
-        ("/v1/training/compare", get(training::compare_json)),
-        ("/training/queue", post(training::queue)),
-        ("/training/cancel", post(training::cancel)),
-        ("/training/finish", post(training::finish)),
-        ("/training/pause", post(training::pause)),
-        ("/training/resume", post(training::resume)),
-        ("/training/remove", post(training::remove)),
-        ("/training/retry-export", post(training::retry_export)),
-        ("/training/use", post(training::use_model)),
-        ("/training/revert", post(training_switch::revert)),
-        ("/v1/training/switch-preview", get(training_switch::preview)),
-        ("/training/datasets", post(training::datasets)),
-        ("/training/dir", post(training::set_dir)),
-        ("/training/remove-env", post(training::remove_env)),
-        ("/training/import", post(training_tasks::import)),
-        (
-            "/v1/training/import/preview",
-            get(training_tasks::import_preview),
-        ),
-        ("/training/autolabel", post(training_tasks::autolabel)),
-        (
-            "/training/autolabel/preview",
-            post(training_tasks::autolabel_preview),
-        ),
-        (
-            "/v1/autolabel/models",
-            get(training_tasks::autolabel_models),
-        ),
-        ("/v1/autolabel/sam3", get(sam3_access::status)),
-        ("/v1/autolabel/sam3/download", post(sam3_access::download)),
-        ("/v1/autolabel/sam3/remove", post(sam3_access::remove)),
         ("/logs", get(logs_page)),
         ("/logs.json", get(logs_json)),
-        ("/benchmark", get(benchmark::index)),
-        ("/benchmark/run", get(benchmark::run_page)),
-        ("/benchmark/compare", get(benchmark::compare_page)),
-        ("/benchmark/tune", get(benchmark::tune_page)),
-        ("/benchmark/history", get(benchmark::history_page)),
-        ("/benchmark/images", get(benchmark::images_page)),
-        (
-            "/v1/benchmark",
-            get(benchmark::status).post(benchmark::start),
-        ),
-        ("/v1/benchmark/cancel", post(benchmark::cancel)),
-        ("/v1/benchmark/apply", post(benchmark::apply)),
-        (
-            "/v1/benchmark/apply-threshold",
-            post(benchmark::apply_threshold),
-        ),
-        (
-            "/v1/benchmark/apply-profiles",
-            post(benchmark::apply_profiles),
-        ),
-        (
-            "/v1/benchmark/threshold-search",
-            get(benchmark::search_options).post(benchmark::threshold_search),
-        ),
-        ("/v1/benchmark/settings", post(benchmark::settings)),
-        (
-            "/v1/benchmark/datasets/remove",
-            post(benchmark::remove_dataset),
-        ),
-        ("/v1/benchmark/report", post(benchmark::save_report)),
-        ("/v1/benchmark/rescore", post(benchmark::rescore)),
-        ("/v1/benchmark/compare", get(benchmark::compare_route)),
-        ("/v1/benchmark/tune", get(benchmark::tune_route)),
-        (
-            "/v1/benchmark/tune/images",
-            get(benchmark::tune_images_route),
-        ),
-        ("/v1/benchmark/goal", post(benchmark::goal_route)),
-        ("/v1/benchmark/images", get(benchmark::images_detail)),
-        ("/v1/benchmark/image", get(benchmark::image_file)),
-        ("/v1/benchmark/history", get(benchmark::history_get)),
-        (
-            "/v1/benchmark/history/compare",
-            get(benchmark::history_compare),
-        ),
-        ("/v1/benchmark/history/pin", post(benchmark::history_pin)),
-        (
-            "/v1/benchmark/history/delete",
-            post(benchmark::history_delete),
-        ),
-    ]
+    ];
+    core.extend(train::routes());
+    core.extend(review::routes());
+    core.extend(refine::routes());
+    core.extend(benchmark::routes());
+    core
 }
 
 /// How a connection reached the server, a request extension the accept loop adds next to
@@ -997,9 +797,9 @@ pub(super) async fn plain_gate(
     )
 }
 
-/// See [`training::queue_busy`]: for the supervisor, which holds back GPU retries meanwhile.
+/// See [`train::runs::queue_busy`]: for the supervisor, which holds back GPU retries meanwhile.
 pub(crate) fn training_queue_busy() -> bool {
-    training::queue_busy()
+    train::runs::queue_busy()
 }
 
 /// The process-wide router state: the generation (`AppState`) that is current. A generation
@@ -1707,7 +1507,7 @@ mod tests {
             "POST",
             "/v1/training/balance-preview",
             "/v1/train/balance-preview",
-            Some(BALANCE_PREVIEW_LIMIT),
+            Some(train::runs::BALANCE_PREVIEW_LIMIT),
         ),
         moved("GET", "/v1/training/compare", "/v1/train/compare", None),
         moved(

@@ -430,7 +430,7 @@ mod tests {
     }
 
     fn run_with(id: &str, rows: Vec<EpochPoint>) -> RunRecord {
-        let mut r = crate::server::training::tests::record(
+        let mut r = crate::server::train::runs::tests::record(
             id,
             SceneFilter::default(),
             None,

@@ -4,7 +4,7 @@
 //!
 //! - the training queue: imports, auto-label runs, overlap checks, dataset checks and training
 //!   runs (their rows on their own tabs, `#job-<id>`);
-//! - side jobs beside it ([`super::side_jobs`]): dataset exports and X-AnyLabeling imports of the
+//! - side jobs beside it ([`crate::server::side_jobs`]): dataset exports and X-AnyLabeling imports of the
 //!   Dataset tab (`side-<n>`);
 //! - a benchmark run (`/benchmark/run`, id `benchmark`), from the benchmark runner's progress;
 //! - model exports, queued or running (the Config page's exported models, id
@@ -20,11 +20,11 @@
 //! ([`crate::training::eta`]), and the steps after it are unknown, so a step that is not the job's
 //! last says "in this step".
 
-use super::side_jobs::SideView;
-use super::train_area::{JOBS, TRAIN, tab_title, task_tab};
-use super::{AppState, blocking, render, training};
 use crate::benchmark::service::Running as BenchRunning;
 use crate::resources::export::{ExportState, ExportStatus};
+use crate::server::side_jobs::SideView;
+use crate::server::train::{JOBS, TRAIN, tab_title, task_tab};
+use crate::server::{AppState, blocking, render, train::runs};
 use crate::text::capitalized;
 use crate::training::estimate::{format_duration, to_u64};
 use crate::training::eta::JobTiming;
@@ -56,7 +56,7 @@ struct JobsTabTemplate {
 }
 
 /// `GET /train/jobs`.
-pub(super) async fn page() -> Response {
+pub(in crate::server) async fn page() -> Response {
     render(&JobsTabTemplate {
         nav: "train",
         tab: JOBS,
@@ -67,35 +67,35 @@ pub(super) async fn page() -> Response {
 
 /// A job of the list: on the queue or beside it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(super) struct JobLine {
-    pub(super) id: String,
+pub(in crate::server) struct JobLine {
+    pub(in crate::server) id: String,
     /// "Training", "Import", "Dataset export", "Benchmark", ...
-    pub(super) kind: &'static str,
+    pub(in crate::server) kind: &'static str,
     /// The run's model name, the task's title, the export's formats and folder, ...
-    pub(super) title: String,
-    pub(super) paused: bool,
+    pub(in crate::server) title: String,
+    pub(in crate::server) paused: bool,
     /// Waiting for its turn: nothing to measure yet.
-    pub(super) queued: bool,
+    pub(in crate::server) queued: bool,
     /// `Step 5 of 8`; empty before the first step.
-    pub(super) step: String,
+    pub(in crate::server) step: String,
     /// The step's name, capitalised: `Labelling`.
-    pub(super) phase: String,
+    pub(in crate::server) phase: String,
     /// The step's own short line: `312 of 900 frames`, `Epoch 12 of 50`.
-    pub(super) detail: String,
+    pub(in crate::server) detail: String,
     /// Of the whole job.
-    pub(super) percent: u8,
+    pub(in crate::server) percent: u8,
     /// `about 12 min left in this step`, `running for 3 min` until it can tell.
-    pub(super) time: String,
+    pub(in crate::server) time: String,
     /// The tab's (or page's) title, for the link.
-    pub(super) tab: &'static str,
+    pub(in crate::server) tab: &'static str,
     /// The job's row on its tab, or the card or page that shows it.
-    pub(super) link: String,
+    pub(in crate::server) link: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub(super) struct Jobs {
-    pub(super) active: Vec<JobLine>,
-    pub(super) queued: Vec<JobLine>,
+pub(in crate::server) struct Jobs {
+    pub(in crate::server) active: Vec<JobLine>,
+    pub(in crate::server) queued: Vec<JobLine>,
 }
 
 /// What the training stage has left, `least` to `most` seconds.
@@ -219,12 +219,12 @@ fn task_line(t: &TaskRecord, timing: Option<JobTiming>, tasks: &[TaskRecord]) ->
 
 /// What works beside the queue, read at `now` ([`beside`]).
 #[derive(Debug, Clone)]
-pub(super) struct Beside {
-    pub(super) side: Vec<SideView>,
-    pub(super) benchmark: Option<BenchRunning>,
+pub(in crate::server) struct Beside {
+    pub(in crate::server) side: Vec<SideView>,
+    pub(in crate::server) benchmark: Option<BenchRunning>,
     /// The exporter's busy (queued or running) exports.
-    pub(super) exports: Vec<ExportStatus>,
-    pub(super) now: Instant,
+    pub(in crate::server) exports: Vec<ExportStatus>,
+    pub(in crate::server) now: Instant,
 }
 
 impl Default for Beside {
@@ -412,7 +412,7 @@ fn export_line(s: &ExportStatus, now: Instant) -> Option<JobLine> {
 
 /// Every job of `runs` and `tasks` on the queue (`timing` is the queue's clock) and what works
 /// `beside` it: queue jobs first, then side jobs, the benchmark and model exports.
-pub(super) fn view(
+pub(in crate::server) fn view(
     runs: &[RunRecord],
     tasks: &[TaskRecord],
     timing: &dyn Fn(&str) -> Option<JobTiming>,
@@ -450,7 +450,7 @@ pub(super) fn view(
 /// without `log` and `result` ([`task_brief`]). For a page that follows one job (Review) without
 /// the runs and histories of `GET /v1/training`.
 #[derive(Debug, Default, serde::Deserialize)]
-pub(super) struct JobsQuery {
+pub(in crate::server) struct JobsQuery {
     #[serde(default)]
     task: Option<String>,
     #[serde(default)]
@@ -498,15 +498,15 @@ fn answer(
 /// queue's records are cloned under its locks and, without a started queue, `runs.json` and
 /// `tasks.json` are read; what works beside the queue is read from memory ([`beside`]); the
 /// answer is serialized there too.
-pub(super) async fn jobs(
+pub(in crate::server) async fn jobs(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(q): axum::extract::Query<JobsQuery>,
 ) -> Response {
     blocking(move || {
         let v = answer(
-            &training::records(&state),
-            &training::tasks(&state),
-            &training::job_timing,
+            &runs::records(&state),
+            &runs::tasks(&state),
+            &runs::job_timing,
             &beside(&state),
             &q,
         );
@@ -559,7 +559,7 @@ mod tests {
     }
 
     fn run(id: &str, state: RunState) -> RunRecord {
-        training::tests::record(id, SceneFilter::default(), None, state, None)
+        runs::tests::record(id, SceneFilter::default(), None, state, None)
     }
 
     #[test]

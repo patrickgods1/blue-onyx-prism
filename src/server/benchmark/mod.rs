@@ -54,8 +54,10 @@ use super::{AppState, DevicesSnapshot, devices_snapshot, global_device_label};
 use crate::benchmark::search::file_stamp;
 use crate::benchmark::{BenchmarkResults, configured_device, results_path};
 use crate::config::Config;
+use crate::server::Shared;
 use axum::extract::{RawQuery, State};
 use axum::response::Response;
+use axum::routing::{MethodRouter, get, post};
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -458,6 +460,41 @@ pub(super) async fn status(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     super::blocking(move || poll::answer(&state, query.as_deref(), if_none_match.as_deref())).await
+}
+
+/// The Benchmark pages and their JSON (admin, [`crate::server::admin_routes`]).
+pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
+    vec![
+        ("/benchmark", get(index)),
+        ("/benchmark/run", get(run_page)),
+        ("/benchmark/compare", get(compare_page)),
+        ("/benchmark/tune", get(tune_page)),
+        ("/benchmark/history", get(history_page)),
+        ("/benchmark/images", get(images_page)),
+        ("/v1/benchmark", get(status).post(start)),
+        ("/v1/benchmark/cancel", post(cancel)),
+        ("/v1/benchmark/apply", post(apply)),
+        ("/v1/benchmark/apply-threshold", post(apply_threshold)),
+        ("/v1/benchmark/apply-profiles", post(apply_profiles)),
+        (
+            "/v1/benchmark/threshold-search",
+            get(search_options).post(threshold_search),
+        ),
+        ("/v1/benchmark/settings", post(settings)),
+        ("/v1/benchmark/datasets/remove", post(remove_dataset)),
+        ("/v1/benchmark/report", post(save_report)),
+        ("/v1/benchmark/rescore", post(rescore)),
+        ("/v1/benchmark/compare", get(compare_route)),
+        ("/v1/benchmark/tune", get(tune_route)),
+        ("/v1/benchmark/tune/images", get(tune_images_route)),
+        ("/v1/benchmark/goal", post(goal_route)),
+        ("/v1/benchmark/images", get(images_detail)),
+        ("/v1/benchmark/image", get(image_file)),
+        ("/v1/benchmark/history", get(history_get)),
+        ("/v1/benchmark/history/compare", get(history_compare)),
+        ("/v1/benchmark/history/pin", post(history_pin)),
+        ("/v1/benchmark/history/delete", post(history_delete)),
+    ]
 }
 
 #[cfg(test)]

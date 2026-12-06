@@ -347,7 +347,7 @@
         if (tr) settingsLine(tr, r);
       });
     }
-    // The light answer of GET /v1/training?poll=1 (src/server/training/poll.rs): the epochs this
+    // The light answer of GET /v1/training?poll=1 (src/server/train/runs/poll.rs): the epochs this
     // page holds are named in `have` and not sent again; TrainMetrics.poll puts the whole history
     // back on each run, so the answer reads as a full one. No capability (the Auto-label tab's GPU
     // fit check fetches it once), no losses, logs only of busy jobs, no metrics catalog after the

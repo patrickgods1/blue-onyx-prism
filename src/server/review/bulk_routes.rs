@@ -609,7 +609,7 @@ pub(in crate::server) async fn suggest_overlaps(
             Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("Not queued: {e:#}")),
         };
         let title = crate::training::task::Task::title(&job);
-        match crate::server::training::service(&shared).enqueue_task(Box::new(job)) {
+        match crate::server::train::runs::service(&shared).enqueue_task(Box::new(job)) {
             Ok(id) => success(serde_json::json!({
                 "id": id,
                 "message": format!(

@@ -21,7 +21,7 @@
 //! lost its device ([`crate::backend::plan::Better`]) gets that candidate tried again with a long
 //! backoff ([`UPGRADE_FIRST_DELAY`] to [`UPGRADE_MAX_DELAY`]; each try costs a compile), beside
 //! the worker serving, which it replaces only if it loads. No try starts during a benchmark.
-//! The training queue is not checked: nothing outside `server::training` can see it.
+//! The training queue is not checked: nothing outside `server::train::runs` can see it.
 //! Tries of a device that a reaper still waits on are held (`crate::worker::hung_device`,
 //! audit 2026-11 RA-082): its hang has not cleared, and each try would leave one more backend
 //! that cannot be freed. The model stays where it serves and the schedule keeps its place; tries
