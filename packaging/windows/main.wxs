@@ -182,7 +182,7 @@
          subfolder for a junction after rd listed it, and rd would then delete the junction's
          target as SYSTEM (the script's Invoke-BopMsiRemove has the details; 0.2.0 and earlier did
          the same; the follow-up to PR #261 deletes by handle instead). Before RemoveFiles, which
-         deletes the script; after StopServices and BopWaitServiceExit. -->
+         deletes the script; after StopServices. -->
     <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Remove -BopRoot &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />
@@ -196,19 +196,20 @@
          is waited for too. At most 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop
          bound), then Return="check": one still running stops setup, which rolls back with the
          installed version's files untouched (the failure the wait exists to prevent is worse than
-         a refused setup); an uninstall (REMOVE=ALL) goes on, since nothing starts after it. Inline
-         -Command, not a script file: on an install or upgrade the program's files are not there
-         yet. No [ ] or { } in it besides the three properties: Windows Installer would read them as
-         formatting. PSModulePath first, as in data_folder.ps1. Its line in the log starts "Blue
+         a refused setup). Not on an uninstall (REMOVE=ALL): nothing starts after it, and an
+         uninstall must never depend on PowerShell running (a process still there only leaves a
+         file to delete at the next restart). Inline -Command, not a script file: on an install or
+         upgrade the program's files are not there yet. No [ ] or { } in it besides the two
+         properties: Windows Installer would read them as formatting. PSModulePath first, as in data_folder.ps1. Its line in the log starts "Blue
          Onyx Prism stop wait:" (smoke-test.ps1 round 7 checks it). -->
-    <SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $exe = '[INSTALLFOLDER]blue-onyx-prism-service.exe'; $t0 = Get-Date; $p = @(Get-Process -Name 'blue-onyx-prism-service' -ErrorAction SilentlyContinue | Where-Object Path -In @($exe, $null)); $p | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); Write-Host ('Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of ' + $exe + ' after the stop, ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops setup: restart Windows, then run setup again)'); exit (0 + ($left.Count -gt 0 -and '[REMOVE]' -ne 'ALL'))&quot;" />
+    <SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $exe = '[INSTALLFOLDER]blue-onyx-prism-service.exe'; $t0 = Get-Date; $p = @(Get-Process -Name 'blue-onyx-prism-service' -ErrorAction SilentlyContinue | Where-Object Path -In @($exe, $null)); $p | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); Write-Host ('Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of ' + $exe + ' after the stop, ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops setup: restart Windows, then run setup again)'); exit $left.Count&quot;" />
     <CustomAction Id="BopWaitServiceExit" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
       <Custom Action="RefuseInstallFolder" Before="InstallValidate"
               Condition="NOT REMOVE~=&quot;ALL&quot; AND NOT (INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER)" />
-      <Custom Action="BopWaitServiceExit" After="StopServices" />
+      <Custom Action="BopWaitServiceExit" After="StopServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="BopDataFolder" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />

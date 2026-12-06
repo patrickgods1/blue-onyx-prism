@@ -129,8 +129,8 @@ fn the_msi_stops_over_an_older_data_folder_before_any_change() {
 }
 
 /// The inline command of `BopWaitServiceExit`, as Windows Installer formats it with `folder` as
-/// INSTALLFOLDER and `remove` as REMOVE, and the full command line WixQuietExec starts.
-fn wait_command(wxs: &str, folder: &str, remove: &str) -> String {
+/// INSTALLFOLDER, and the full command line WixQuietExec starts.
+fn wait_command(wxs: &str, folder: &str) -> String {
     let start = wxs
         .find(r#"<SetProperty Id="BopWaitServiceExit""#)
         .expect("the wait's SetProperty");
@@ -144,36 +144,38 @@ fn wait_command(wxs: &str, folder: &str, remove: &str) -> String {
         .match_indices('[')
         .map(|(i, _)| &value[i..i + value[i..].find(']').unwrap() + 1])
         .collect();
-    assert_eq!(
-        props,
-        ["[System64Folder]", "[INSTALLFOLDER]", "[REMOVE]"],
-        "{value}"
-    );
+    assert_eq!(props, ["[System64Folder]", "[INSTALLFOLDER]"], "{value}");
     assert!(!value.contains('{') && !value.contains('}'), "{value}");
     let system = std::env::var("SystemRoot").unwrap() + r"\System32\";
     value
         .replace("[System64Folder]", &system)
         .replace("[INSTALLFOLDER]", folder)
-        .replace("[REMOVE]", remove)
 }
 
 /// After the stop and before the files: the MSI waits until the service's process has ended
-/// (Stopped comes before it), at most 60 s, and stops setup when one is still running (not an
-/// uninstall). Runs the command against a stand-in process of the same name: one in the
-/// install folder is waited for, one elsewhere is not.
+/// (Stopped comes before it), at most 60 s, and stops setup when one is still running. Never on
+/// an uninstall, which must not depend on PowerShell. Runs the command against stand-in
+/// processes of the same name: one in the install folder is waited for, one elsewhere is not
+/// (no clock: the wait returns while that one still runs).
 #[test]
 fn the_msi_waits_for_the_service_process_to_end() {
     use std::os::windows::process::CommandExt;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
-    assert!(wxs.contains(r#"<Custom Action="BopWaitServiceExit" After="StopServices" />"#));
+    let not_uninstall = r#"Condition="NOT REMOVE~=&quot;ALL&quot;""#;
+    assert!(wxs.contains(&format!(
+        r#"<Custom Action="BopWaitServiceExit" After="StopServices" {not_uninstall} />"#
+    )));
+    assert!(wxs.contains(&format!(
+        r#"<SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute" {not_uninstall}"#
+    )));
     let action = &wxs[wxs
         .find(r#"<CustomAction Id="BopWaitServiceExit""#)
         .unwrap()..];
     let action = &action[..action.find("/>").unwrap()];
     assert!(action.contains(r#"Impersonate="no""#) && action.contains(r#"Return="check""#));
-    let first = wait_command(&wxs, "", "");
+    let first = wait_command(&wxs, "");
     let script = &first[first.find("-Command \"").expect("-Command") + 10..];
     assert!(
         script.starts_with("$env:PSModulePath = $PSHOME + '\\Modules'; "),
@@ -199,49 +201,54 @@ fn the_msi_waits_for_the_service_process_to_end() {
         std::fs::copy(&ping, dir.join("blue-onyx-prism-service.exe")).unwrap();
     }
     let folder_text = format!("{}\\", folder.display());
-    let run = |remove: &str| {
+    let run = || {
         // As WixQuietExec starts it: the quoted program, then the rest of the line as is.
-        let line = wait_command(&wxs, &folder_text, remove);
+        let line = wait_command(&wxs, &folder_text);
         let (program, args) = line[1..].split_once("\" ").expect("a quoted program");
-        let started = Instant::now();
         let out = Command::new(program)
             .raw_arg(args)
             .env_remove("PSModulePath")
             .output()
             .expect("run the wait");
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (out.status.code(), text, started.elapsed())
+        (out.status.code(), text)
+    };
+    // ping -n <count>: about count - 1 seconds.
+    let stand_in = |dir: &Path, count: &str| {
+        Command::new(dir.join("blue-onyx-prism-service.exe"))
+            .args(["-n", count, "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
     };
 
-    let (code, text, _) = run("");
+    let (code, text) = run();
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.starts_with("Blue Onyx Prism stop wait: 0 process(es) of "),
         "{text}"
     );
 
-    let stand_in = |dir: &Path| {
-        Command::new(dir.join("blue-onyx-prism-service.exe"))
-            .args(["-n", "4", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap()
-    };
-    let mut other = stand_in(&elsewhere);
+    let mut other = stand_in(&elsewhere, "60");
     std::thread::sleep(Duration::from_millis(300));
-    let (code, text, took) = run("");
+    let (code, text) = run();
+    let other_running = other.try_wait().unwrap().is_none();
+    other.kill().ok();
+    other.wait().ok();
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.contains(" 0 process(es) of "),
         "another folder's process is not waited for: {text}"
     );
-    assert!(took < Duration::from_secs(2), "{took:?}: {text}");
-    other.kill().ok();
-    other.wait().ok();
+    assert!(
+        other_running,
+        "the wait returned only once the other folder's process ended: {text}"
+    );
 
-    let mut ours = stand_in(&folder);
+    // Long enough to outlast a slow PowerShell start, well under the 60 s bound.
+    let mut ours = stand_in(&folder, "10");
     std::thread::sleep(Duration::from_millis(300));
-    let (code, text, took) = run("");
+    let (code, text) = run();
     let ended = ours.try_wait().unwrap().is_some();
     ours.kill().ok();
     ours.wait().ok();
@@ -251,5 +258,4 @@ fn the_msi_waits_for_the_service_process_to_end() {
         "{text}"
     );
     assert!(ended, "the wait returned before the process ended: {text}");
-    assert!(took >= Duration::from_secs(1), "{took:?}: {text}");
 }

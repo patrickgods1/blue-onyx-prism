@@ -102,8 +102,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and
   `Fastly-Client-IP` join the forwarding headers that can only refuse a request.
 - Upgrading from 0.2.0 keeps every file: config, label files, sidecars, the review queue, training
-  runs and tasks, benchmark results (checked by frozen 0.2.0 fixtures and an install-then-upgrade
-  test). Training history moves out of `runs.json` into each run's `history.jsonl` at first start.
+  runs and tasks, benchmark results (checked by frozen 0.2.0 fixtures and the Linux and macOS
+  install-then-upgrade tests). The Windows MSI is the exception: its manual step (see *Upgrading*
+  above) leaves the old folder aside and brings back only the dataset. Training history moves out
+  of `runs.json` into each run's `history.jsonl` at first start.
 - Going back to 0.2.0 is not supported: 0.2.0 reads `runs.json` and `tasks.json` all or nothing, so
   one record of a kind it does not know (an overlaps task, say) makes it see an empty list, and its
   next save writes over the file. Copy the training folder (`<data root>/training`) first if you
