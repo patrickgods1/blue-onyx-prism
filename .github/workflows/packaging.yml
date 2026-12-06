@@ -186,14 +186,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [branch, base]
+        variant: [branch, branch-suppress, base]
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download the MSI
         shell: bash
         run: |
-          if [ "${{ matrix.variant }}" = branch ]; then run=47557673689; else run=47444354408; fi
+          case "${{ matrix.variant }}" in base) run=47444354408 ;; *) run=47557673689 ;; esac
           gh run download "$run" --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
           mkdir -p old
           mv art/*.msi old/
@@ -221,12 +221,20 @@ jobs:
           $log = Join-Path (Get-Location) 'repair.log'
           $sha = '${{ github.event.pull_request.head.sha || github.sha }}'
           $ctx = 'repair-diag/${{ matrix.variant }}'
+          $ErrorActionPreference = 'Continue'
+          $body = Join-Path $env:RUNNER_TEMP 'status.json'
+          # A failed post never ends the step: the body goes as a JSON file (no argument splitting).
           function Post([string]$Text) {
             $t = if ($Text.Length -gt 138) { $Text.Substring(0, 138) } else { $Text }
-            & gh api "repos/$env:GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context=$ctx -f description=$t 2>&1 | Out-Null
+            try {
+              $json = @{ state = 'pending'; context = $ctx; description = $t } | ConvertTo-Json -Compress
+              [System.IO.File]::WriteAllText($body, $json)
+              $null = & gh api "repos/$env:GITHUB_REPOSITORY/statuses/$sha" --method POST --input $body 2>&1
+            } catch { }
           }
+          $extra = if ('${{ matrix.variant }}' -eq 'branch-suppress') { @('REBOOT=ReallySuppress', 'MSIRESTARTMANAGERCONTROL=Disable') } else { @() }
           Post "$(Get-Date -Format HH:mm:ss.f) starting /fa"
-          $p = Start-Process msiexec.exe -PassThru -ArgumentList @('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169')
+          $p = Start-Process msiexec.exe -PassThru -ArgumentList (@('/fa', "`"$msi`"", '/qn', '/norestart', '/l*v!', "`"$log`"", 'PORT=32168', 'HTTPS_PORT=32169') + $extra)
           $end = (Get-Date).AddSeconds(120)
           $last = ''
           while ((Get-Date) -lt $end) {
