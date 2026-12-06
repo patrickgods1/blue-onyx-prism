@@ -467,7 +467,10 @@ pub(in crate::server) async fn images_detail(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
-    let q = query.map(|Query(q)| q).unwrap_or_default();
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return form::rejected(e).into_response(),
+    };
     crate::server::blocking(move || images_detail_blocking(&state, &q)).await
 }
 
@@ -542,7 +545,10 @@ pub(in crate::server) async fn image_file(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
-    let q = query.map(|Query(q)| q).unwrap_or_default();
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return form::rejected(e).into_response(),
+    };
     let (Some(set), Some(file)) = (q.get("set"), q.get("file")) else {
         return json_fail(StatusCode::BAD_REQUEST, "give `set` and `file`");
     };

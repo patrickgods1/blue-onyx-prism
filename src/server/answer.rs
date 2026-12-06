@@ -56,6 +56,15 @@ impl Refused {
     pub(super) fn into_parts(self) -> Problem {
         self.0
     }
+
+    pub(super) fn status(&self) -> StatusCode {
+        self.0.0
+    }
+
+    #[cfg(test)]
+    pub(super) fn message(&self) -> &str {
+        &self.0.1
+    }
 }
 
 impl From<Problem> for Refused {

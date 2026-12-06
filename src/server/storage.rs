@@ -44,7 +44,7 @@ pub(super) async fn status(State(state): State<Arc<AppState>>) -> Response {
     .await
 }
 
-/// The required field `key` of the form: 400 when the form could not be read or lacks it.
+/// The required field `key` of the form: 400 when the request could not be read or lacks it.
 fn required(
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
     key: &str,
@@ -58,9 +58,9 @@ fn required(
 /// `POST /v1/storage/clear` (`id`).
 pub(super) async fn clear(
     State(state): State<Arc<AppState>>,
-    form: Result<Form<HashMap<String, String>>, FormRejection>,
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Answer {
-    let id = required(form, "id")?;
+    let id = required(posted, "id")?;
     Ok(blocking(move || {
         let Some(what) = sweep::Clear::parse(&id) else {
             return json_fail(
@@ -103,9 +103,9 @@ pub(super) async fn clear(
 /// `POST /v1/storage/exports/remove` (`name`).
 pub(super) async fn remove_export(
     State(state): State<Arc<AppState>>,
-    form: Result<Form<HashMap<String, String>>, FormRejection>,
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Answer {
-    let name = required(form, "name")?;
+    let name = required(posted, "name")?;
     Ok(blocking(move || {
         let config = state.config_read().clone();
         let runs = super::training::records(&state);
@@ -247,7 +247,7 @@ mod tests {
             v["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("the form could not be read"),
+                .starts_with("the request could not be read"),
             "{v}"
         );
 

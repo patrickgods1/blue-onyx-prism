@@ -293,7 +293,7 @@ pub(super) fn allowed_path(cfg: &Config, raw: &str) -> Result<PathBuf, Refused> 
 /// Returns the canonical path when it exists, else the resolved one.
 pub(super) fn allowed_or_missing_inside_roots(cfg: &Config, raw: &str) -> Result<PathBuf, Refused> {
     match allowed_path(cfg, raw) {
-        Err(e) if e.0.0 == StatusCode::NOT_FOUND => {}
+        Err(e) if e.status() == StatusCode::NOT_FOUND => {}
         other => return other,
     }
     // `allowed_path` answers 404 only after the lexical check passed.
@@ -336,7 +336,7 @@ fn resolve(cfg: &Config, raw: &str, trust_picked: bool) -> Result<PathBuf, Refus
             StatusCode::FORBIDDEN,
             format!(
                 "{raw} is outside the browsable folders ({}). Pick it with Browse... on this \
-             computer's screen to use it anyway.",
+                 computer's screen to use it anyway.",
                 roots
                     .iter()
                     .map(|(_, r)| display(r))
@@ -670,11 +670,11 @@ mod tests {
     fn errors() {
         let (_root, cfg) = setup();
         assert_eq!(
-            list(&cfg, Some("nope/zzz"), None).unwrap_err().0.0,
+            list(&cfg, Some("nope/zzz"), None).unwrap_err().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            list(&cfg, None, Some("bogus")).unwrap_err().0.0,
+            list(&cfg, None, Some("bogus")).unwrap_err().status(),
             StatusCode::BAD_REQUEST
         );
     }
@@ -691,8 +691,12 @@ mod tests {
         {
             let parent = root.parent().unwrap();
             let e = list(&cfg, Some(&display(parent)), None).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::FORBIDDEN);
-            assert!(e.0.1.contains("outside the browsable folders"), "{}", e.0.1);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN);
+            assert!(
+                e.message().contains("outside the browsable folders"),
+                "{}",
+                e.message()
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -710,15 +714,15 @@ mod tests {
                 "/no/such/dir".into(),
             ] {
                 let e = list(&cfg, Some(&p), None).unwrap_err();
-                assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{p}: {}", e.0.1);
+                assert_eq!(e.status(), StatusCode::FORBIDDEN, "{p}: {}", e.message());
                 // The resolved absolute path of the server is not in the message.
-                assert!(!e.0.1.contains("not found"), "{p}: {}", e.0.1);
+                assert!(!e.message().contains("not found"), "{p}: {}", e.message());
             }
         }
         // Missing inside a root: 404, naming only what was asked for.
         let e = list(&cfg, Some("models/zzz"), None).unwrap_err();
-        assert_eq!(e.0.0, StatusCode::NOT_FOUND);
-        assert_eq!(e.0.1, "not found: models/zzz");
+        assert_eq!(e.status(), StatusCode::NOT_FOUND);
+        assert_eq!(e.message(), "not found: models/zzz");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -731,9 +735,9 @@ mod tests {
         std::fs::write(other.join("m.onnx"), b"x").unwrap();
         std::os::unix::fs::symlink(&other, root.join("models/link")).unwrap();
         let e = list(&cfg, Some("models/link"), None).unwrap_err();
-        assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{}", e.0.1);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
         let e = allowed_path(&cfg, "models/link/m.onnx").unwrap_err();
-        assert_eq!(e.0.0, StatusCode::FORBIDDEN);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN);
         // A symlink inside the root is fine.
         std::os::unix::fs::symlink(root.join("models/adir"), root.join("models/inner")).unwrap();
         assert!(list(&cfg, Some("models/inner"), None).is_ok());
@@ -754,10 +758,15 @@ mod tests {
             ("models/../etc".to_string(), "'..'"),
         ] {
             let e = list(&cfg, Some(&p), None).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::BAD_REQUEST, "{needle}: {}", e.0.1);
-            assert!(e.0.1.contains(needle), "{needle}: {}", e.0.1);
+            assert_eq!(
+                e.status(),
+                StatusCode::BAD_REQUEST,
+                "{needle}: {}",
+                e.message()
+            );
+            assert!(e.message().contains(needle), "{needle}: {}", e.message());
             let e = allowed_path(&cfg, &p).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::BAD_REQUEST, "{needle}");
+            assert_eq!(e.status(), StatusCode::BAD_REQUEST, "{needle}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -795,9 +804,13 @@ mod tests {
         let s = |p: &Path| p.to_string_lossy().into_owned();
 
         let e = allowed_path(&cfg, &s(&other)).unwrap_err();
-        assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{}", e.0.1);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
         let e = allowed_path(&cfg, &s(&other.join("nope"))).unwrap_err();
-        assert_eq!(e.0.0, StatusCode::FORBIDDEN, "no probing before a pick");
+        assert_eq!(
+            e.status(),
+            StatusCode::FORBIDDEN,
+            "no probing before a pick"
+        );
 
         super::super::pick::record_pick(&s(&other));
         let canon = other.canonicalize().unwrap();
@@ -811,7 +824,9 @@ mod tests {
             canon.join("clips")
         );
         assert_eq!(
-            allowed_path(&cfg, &s(&other.join("nope"))).unwrap_err().0.0,
+            allowed_path(&cfg, &s(&other.join("nope")))
+                .unwrap_err()
+                .status(),
             StatusCode::NOT_FOUND
         );
         for p in [
@@ -820,11 +835,17 @@ mod tests {
             other.join("escape"),
         ] {
             let e = allowed_path(&cfg, &s(&p)).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{}: {}", p.display(), e.0.1);
+            assert_eq!(
+                e.status(),
+                StatusCode::FORBIDDEN,
+                "{}: {}",
+                p.display(),
+                e.message()
+            );
         }
         // The page's listing keeps the roots rule.
         let e = list(&cfg, Some(&s(&other)), Some("folder")).unwrap_err();
-        assert_eq!(e.0.0, StatusCode::FORBIDDEN);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN);
         for d in [&root, &other, &sibling, &outside] {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -848,8 +869,8 @@ mod tests {
         // An unpicked share is still refused by the syntax check.
         let (root, cfg) = setup();
         let e = allowed_path(&cfg, r"\\nas-never-picked\share\m.onnx").unwrap_err();
-        assert_eq!(e.0.0, StatusCode::BAD_REQUEST);
-        assert!(e.0.1.contains("UNC"), "{}", e.0.1);
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
+        assert!(e.message().contains("UNC"), "{}", e.message());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -879,16 +900,16 @@ mod tests {
         });
         if !in_home {
             let e = ok(&other.join("m.onnx").to_string_lossy()).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{}", e.0.1);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
             #[cfg(unix)]
             {
                 std::os::unix::fs::symlink(&other, root.join("models/out")).unwrap();
                 let e = ok("models/out/new.onnx").unwrap_err();
-                assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{}", e.0.1);
+                assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
             }
         }
         let e = ok("models/../../x.onnx").unwrap_err();
-        assert_eq!(e.0.0, StatusCode::BAD_REQUEST);
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -905,7 +926,7 @@ mod tests {
             root.join("models")
         );
         assert_eq!(
-            allowed_path(&cfg, "models/nope.onnx").unwrap_err().0.0,
+            allowed_path(&cfg, "models/nope.onnx").unwrap_err().status(),
             StatusCode::NOT_FOUND
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -931,8 +952,8 @@ mod tests {
                 continue;
             }
             let e = allowed_path(&cfg, &raw).unwrap_err();
-            assert_eq!(e.0.0, StatusCode::FORBIDDEN, "{raw}: {}", e.0.1);
-            assert!(e.0.1.contains("secrets"), "{raw}: {}", e.0.1);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN, "{raw}: {}", e.message());
+            assert!(e.message().contains("secrets"), "{raw}: {}", e.message());
             assert!(list(&cfg, Some(&raw), Some("folder")).is_err(), "{raw}");
         }
         let l = list(&cfg, Some(&display(&root)), Some("folder")).unwrap();

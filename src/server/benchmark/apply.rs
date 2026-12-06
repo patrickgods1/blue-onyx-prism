@@ -99,13 +99,19 @@ fn results_for_apply(state: &AppState) -> Result<BenchmarkResults, Refused> {
     }
 }
 
+/// The form's `model` fields ([`all`]), owned: the results and the suggestions take a
+/// `&[String]` to limit themselves to.
+fn form_models(form: &[(String, String)]) -> Vec<String> {
+    all(form, "model").into_iter().map(str::to_string).collect()
+}
+
 /// The (model, device) pairs of an apply form: `all=1` takes the saved recommendations of
 /// the configured models (limited to the form's models, if any), else one `model` + `device`.
 fn device_picks(
     state: &AppState,
     form: &[(String, String)],
 ) -> Result<Vec<(String, Option<String>)>, Refused> {
-    let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
+    let models = form_models(form);
     if !checked(form, "all") {
         return match (models.as_slice(), value(form, "device")) {
             ([model], Some(device)) => Ok(vec![(model.clone(), Some(device.to_string()))]),
@@ -615,7 +621,7 @@ fn threshold_picks(
     state: &AppState,
     form: &[(String, String)],
 ) -> Result<(Vec<ThresholdPick>, Vec<String>), Refused> {
-    let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
+    let models = form_models(form);
     if checked(form, "all") {
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
@@ -815,7 +821,7 @@ fn profile_form(state: &AppState, form: &[(String, String)]) -> Result<ProfileFo
         }
     }
     if checked(form, "all") {
-        let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
+        let models = form_models(form);
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
         let (ok, skipped) = suggested(state, only, confirm)?;
@@ -981,7 +987,7 @@ mod tests {
             v["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("the form could not be read ("),
+                .starts_with("the request could not be read ("),
             "{v}"
         );
 

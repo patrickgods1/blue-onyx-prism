@@ -60,7 +60,7 @@ pub(super) fn rejected(e: impl std::fmt::Display) -> Refused {
     Refused::new(
         StatusCode::BAD_REQUEST,
         format!(
-            "the form could not be read ({e}); the page is probably out of date, so reload it \
+            "the request could not be read ({e}); the page is probably out of date, so reload it \
              and try again"
         ),
     )
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert_eq!(
             m,
-            "the form could not be read (Expected request with `Content-Type: x`); the page is \
+            "the request could not be read (Expected request with `Content-Type: x`); the page is \
              probably out of date, so reload it and try again"
         );
         let (s, m) = missing("id").into_parts();

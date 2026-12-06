@@ -3007,7 +3007,10 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     // Over the route's cap: a JSON 413 (axum's plain-text one before).
-    let big = format!("dataset={enc}&pad={}", "x".repeat(256 * 1024));
+    let big = format!(
+        "dataset={enc}&pad={}",
+        "x".repeat(crate::server::BALANCE_PREVIEW_LIMIT)
+    );
     let (s, _, b) = call(&state, post(big)).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(json(&b)["success"], false);

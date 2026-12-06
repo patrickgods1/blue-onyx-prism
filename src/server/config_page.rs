@@ -1168,12 +1168,12 @@ pub(super) async fn config_submit(
     signed: Option<Extension<super::auth::SignedIn>>,
     peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     let peer = peer.ok().map(|c| c.0);
     blocking(move || {
         let json = wants_json(&headers);
-        let pairs = match form {
+        let pairs = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
                 let (status, why) = form::rejected(e).into_parts();
@@ -1255,11 +1255,11 @@ fn check_new_model_paths<E>(
 pub(super) async fn config_models(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         let json = wants_json(&headers);
-        let form = match form {
+        let fields = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
                 let (status, why) = form::rejected(e).into_parts();
@@ -1270,9 +1270,9 @@ pub(super) async fn config_models(
                 return render(&config_template(&state, None, Some(msg), None));
             }
         };
-        let restart = form::all(&form, "action").contains(&"restart");
+        let restart = form::all(&fields, "action").contains(&"restart");
         let result = save_config(&state, "config page (Models card)", |c| {
-            live::models_card_edit(c, &form)
+            live::models_card_edit(c, &fields)
         });
         match result {
             Ok(msg) if restart => {
@@ -1305,12 +1305,12 @@ pub(super) async fn config_models(
 pub(super) async fn config_models_remove(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         use crate::resources::actions::{ActionError, remove_config_entry};
         let html = wants_html(&headers);
-        let name = match form {
+        let name = match posted {
             Ok(Form(f)) => form::field(&f, "name")
                 .map(str::to_string)
                 .ok_or_else(|| form::missing("name")),
@@ -1341,7 +1341,7 @@ pub(super) async fn config_models_remove(
                                 warn!("benchmark results of '{}' not dropped: {e:#}", o.name);
                                 done.push_str(&format!(
                                     "; its benchmark results stay ({e:#}): remove them on the \
-                                 Benchmark page"
+                                     Benchmark page"
                                 ));
                             }
                         }
@@ -1470,10 +1470,10 @@ pub(super) async fn config_loglevel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
-    form: Result<Form<HashMap<String, String>>, FormRejection>,
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let level = form
+        let level = posted
             .ok()
             .and_then(|Form(f)| form::field_in(&f, "level").map(str::to_string))
             .or_else(|| {

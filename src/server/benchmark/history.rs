@@ -60,7 +60,13 @@ pub(in crate::server) async fn history_get(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
-    let q = query.map(|Query(q)| q).unwrap_or_default();
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => {
+            let (status, message) = form::rejected(e).into_parts();
+            return json_error(status, message);
+        }
+    };
     crate::server::blocking(move || {
         let (_, h, _) = load(&state);
         let only = form::field_in(&q, "model");
@@ -95,7 +101,13 @@ pub(in crate::server) async fn history_compare(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
-    let q = query.map(|Query(q)| q).unwrap_or_default();
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => {
+            let (status, message) = form::rejected(e).into_parts();
+            return json_error(status, message);
+        }
+    };
     crate::server::blocking(move || {
         let field = |k| form::field_in(&q, k);
         let (Some(model), Some(a), Some(b)) = (field("model"), field("a"), field("b")) else {

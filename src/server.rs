@@ -1077,7 +1077,7 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 /// Whether an `Accept` header of `headers` names `mime` itself: every `Accept` header, every
 /// media range, case-insensitive, parameters (`q=`) ignored. A wildcard (`*/*`, `text/*`) names
 /// nothing: `fetch` sends `*/*` by default, and scripts must keep their JSON.
-pub(super) fn accepts(headers: &HeaderMap, mime: &str) -> bool {
+fn accepts(headers: &HeaderMap, mime: &str) -> bool {
     headers
         .get_all(header::ACCEPT)
         .iter()
