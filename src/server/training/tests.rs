@@ -2209,7 +2209,6 @@ fn the_random_picks_column_follows_the_fifty_frame_rule() {
 #[tokio::test]
 async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
     use crate::server::test_util::test_state_with;
-    use askama::Template;
     let root = std::env::temp_dir().join(format!("bop-train-rnd-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let r2 = root.clone();
@@ -2223,7 +2222,6 @@ async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
             recs,
             crate::training::capability::host_for_tests(),
         )
-        .render()
         .unwrap();
         let i = page.find("id=\"compare\"").expect("the Comparison card");
         page[i..].to_string()
@@ -2261,7 +2259,6 @@ async fn the_comparison_card_draws_the_random_picks_column_only_when_shown() {
 #[tokio::test]
 async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     use crate::server::test_util::{call, post_form, test_state_with};
-    use askama::Template;
     // The retry route moves the process's queue to this test's folder.
     let _queue = QUEUE_TEST_LOCK.lock().await;
     let root = std::env::temp_dir().join(format!("bop-train-retry-{}", uuid::Uuid::new_v4()));
@@ -2282,9 +2279,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     std::fs::write(dir.join("data/dataset.json"), "{}").unwrap();
     std::fs::write(dir.join("work/run/weights/best.pt"), vec![0u8; 3000]).unwrap();
     let cap = crate::training::capability::host_for_tests();
-    let page = view_with(&state, TRAIN, None, None, recs.clone(), cap.clone())
-        .render()
-        .unwrap();
+    let page = view_with(&state, TRAIN, None, None, recs.clone(), cap.clone()).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(
@@ -2308,9 +2303,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(row.contains("name=\"delete_files\""), "{row}");
     // The checkpoint gone: no button, the files line stays.
     std::fs::remove_dir_all(dir.join("work")).unwrap();
-    let page = view_with(&state, TRAIN, None, None, recs, cap)
-        .render()
-        .unwrap();
+    let page = view_with(&state, TRAIN, None, None, recs, cap).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(!row.contains("/training/retry-export"), "{row}");
@@ -2326,7 +2319,6 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
 #[test]
 fn the_results_list_groups_runs_by_comparable_heldout_set() {
     use crate::server::test_util::test_state_with;
-    use askama::Template;
     let root = std::env::temp_dir().join(format!("bop-train-groups-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let r2 = root.clone();
@@ -2376,7 +2368,6 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         recs,
         crate::training::capability::host_for_tests(),
     )
-    .render()
     .unwrap();
     let i = page.find("id=\"use\"").expect("the Use card");
     let card = &page[i..page[i..].find("</table>").map_or(page.len(), |e| i + e)];
@@ -2447,7 +2438,6 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
 #[tokio::test]
 async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     use crate::server::test_util::{get_text, test_state_with};
-    use askama::Template;
     let root = std::env::temp_dir().join(format!("bop-train-cmp-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let r2 = root.clone();
@@ -2479,7 +2469,6 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         recs.clone(),
         crate::training::capability::host_for_tests(),
     )
-    .render()
     .unwrap();
     // The run's dataset line carries its balance summary.
     let i = page.find("<tr data-run=\"r9\"").unwrap();
@@ -2556,7 +2545,6 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         recs,
         crate::training::capability::host_for_tests(),
     )
-    .render()
     .unwrap();
     let i = models.find("id=\"compare\"").expect("the Comparison card");
     let card = &models[i..];
@@ -3019,7 +3007,6 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
 
 #[test]
 fn the_balance_fieldset_starts_from_training_balance() {
-    use askama::Template;
     let state = crate::server::test_util::test_state_with(|c| {
         c.training.balance = Some(Balance {
             axes: Balance::parse_axes("scene,camera-day").unwrap(),
@@ -3036,7 +3023,6 @@ fn the_balance_fieldset_starts_from_training_balance() {
         Vec::new(),
         crate::training::capability::host_for_tests(),
     )
-    .render()
     .unwrap();
     assert!(page.contains("<details class=\"tr-more tr-balance\" id=\"train-balance\" open>"));
     assert!(page.contains("name=\"balance\" value=\"scene\" checked>"));
