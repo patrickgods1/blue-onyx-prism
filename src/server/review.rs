@@ -91,7 +91,7 @@ fn success(fields: serde_json::Value) -> Response {
 }
 
 /// The answer of a route that needs the folder under review while it is unavailable.
-fn folder_unavailable(message: String) -> Response {
+pub(super) fn folder_unavailable(message: String) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(serde_json::json!({ "success": false, "folder_missing": true, "message": message })),
@@ -187,24 +187,25 @@ pub(super) fn push_past_limit(message: &mut String, eligible: usize, limit: usiz
 
 /// What a review route reads of the config, from one snapshot ([`review_ctx`]): the class list,
 /// the hidden classes, the size floor and the folder of one request never come from two
-/// revisions (a `/v1/review/classes` save landing between two reads, QA-238).
-struct ReviewCtx {
+/// revisions (a `/v1/review/classes` save landing between two reads, QA-238). The Refine tab's
+/// routes read the same.
+pub(super) struct ReviewCtx {
     /// The config all of it was read from.
-    config: crate::config_store::ConfigRef,
+    pub(super) config: crate::config_store::ConfigRef,
     /// The folder under review (`collect.review_dir`, else the dataset folder).
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     /// `collect.classes`.
-    classes: Vec<String>,
+    pub(super) classes: Vec<String>,
     /// `collect.hidden_classes` in the class list's spelling ([`in_list_spelling`]): with
     /// `classes`, what the reviewer wants ([`Self::wanted`]).
-    hidden: Vec<String>,
+    pub(super) hidden: Vec<String>,
     /// The data root.
     root: PathBuf,
 }
 
 impl ReviewCtx {
     /// The classes the reviewer wants ([`bulk::Wanted`]).
-    fn wanted(&self) -> bulk::Wanted<'_> {
+    pub(super) fn wanted(&self) -> bulk::Wanted<'_> {
         bulk::Wanted {
             classes: &self.classes,
             hidden: &self.hidden,
@@ -212,14 +213,14 @@ impl ReviewCtx {
     }
 
     /// `collect.size_floor`.
-    fn size_floor(&self) -> Option<labels::SizeFloor> {
+    pub(super) fn size_floor(&self) -> Option<labels::SizeFloor> {
         self.config.collect.size_floor
     }
 
     /// Why the folder under review cannot be used, as the page words it; None when it can
     /// ([`crate::collect::CollectConfig::review_folder_problem`]: an absent folder is not an
     /// empty dataset).
-    fn folder_problem(&self) -> Option<String> {
+    pub(super) fn folder_problem(&self) -> Option<String> {
         self.config.collect.review_folder_problem(&self.dir)
     }
 
@@ -231,7 +232,7 @@ impl ReviewCtx {
 }
 
 /// The [`ReviewCtx`] of the current config.
-fn review_ctx(state: &AppState) -> ReviewCtx {
+pub(super) fn review_ctx(state: &AppState) -> ReviewCtx {
     let config = state.config_read();
     let root = config.data_root();
     ReviewCtx {
@@ -247,7 +248,7 @@ fn review_ctx(state: &AppState) -> ReviewCtx {
 /// `validate_hidden` does, ASCII case aside), a name of none as it is: a hand-edited config's
 /// `BIRD` against class `bird` is served as `bird`, so a page comparing names exactly hides the
 /// class from its pickers as it hides its boxes (QA-112).
-fn in_list_spelling(hidden: &[String], classes: &[String]) -> Vec<String> {
+pub(super) fn in_list_spelling(hidden: &[String], classes: &[String]) -> Vec<String> {
     hidden
         .iter()
         .map(|h| {

@@ -27,6 +27,7 @@
 //! walkers accept) is in no row.
 
 use super::refine::{queue_stamp, recall_report};
+use super::review::review_ctx;
 use super::walk_cache::{WalkCache, wanted_key};
 use super::{AppState, blocking, training};
 use crate::collect::labels::bulk::Wanted;
@@ -183,51 +184,22 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Vec<Row> {
     rows.into_values().collect()
 }
 
-/// The walks' answers per folder and class list (one per process, [`CACHE`]; a test makes its
-/// own, so other tests clearing the process's cannot touch it). Derefs to its [`WalkCache`]
-/// (`forget`, and what the tests look at).
-struct Cache(WalkCache<Arc<Vec<Row>>>);
+/// The walks' answers of the process per folder and class list; a test makes its own, so other
+/// tests clearing the process's cannot touch it. Dropped by [`super::refine::label_files_changed`].
+pub(super) static CACHE: WalkCache<Arc<Vec<Row>>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
-impl std::ops::Deref for Cache {
-    type Target = WalkCache<Arc<Vec<Row>>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// The process's walk answers.
-static CACHE: Cache = Cache::new();
-
-/// Drop every kept answer of the process (a label write changed what a walk finds).
-pub(super) fn forget() {
-    CACHE.forget();
-}
-
-/// How many times [`forget`] dropped the answers (tests of other modules).
-#[cfg(test)]
-pub(super) fn forgotten() -> u64 {
-    CACHE.generation.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-impl Cache {
-    const fn new() -> Self {
-        Self(WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR))
-    }
-
-    /// [`compute`], kept [`KEEP_FOR`]; `stamp` names the checks on the queue: when one starts,
-    /// ends or is cancelled the kept answer is dropped.
-    fn rows(
-        &self,
-        dir: &Path,
-        classes: &[String],
-        hidden: &[String],
-        stamp: &str,
-    ) -> Arc<Vec<Row>> {
-        self.get_or_walk(wanted_key(dir, classes, hidden), stamp, || {
-            Arc::new(compute(dir, classes, hidden))
-        })
-    }
+/// [`compute`], kept in `cache` [`KEEP_FOR`]; `stamp` names the checks on the queue: when one
+/// starts, ends or is cancelled the kept answer is dropped.
+fn rows(
+    cache: &WalkCache<Arc<Vec<Row>>>,
+    dir: &Path,
+    classes: &[String],
+    hidden: &[String],
+    stamp: &str,
+) -> Arc<Vec<Row>> {
+    cache.get_or_walk(wanted_key(dir, classes, hidden), stamp, || {
+        Arc::new(compute(dir, classes, hidden))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -284,10 +256,9 @@ fn recall_of(
 
 /// The answer of `GET /v1/refine/coverage` for `state`.
 fn coverage_of(state: &AppState) -> serde_json::Value {
-    let config = state.config_read().clone();
-    let dir = config.collect.resolved_review_dir(&config.data_root());
+    let ctx = review_ctx(state);
     // An unplugged drive is never an empty dataset: nothing is read from it.
-    if let Some(why) = config.collect.review_folder_problem(&dir) {
+    if let Some(why) = ctx.folder_problem() {
         return serde_json::json!({
             "success": true,
             "folder_missing": true,
@@ -297,13 +268,8 @@ fn coverage_of(state: &AppState) -> serde_json::Value {
         });
     }
     let stamp = queue_stamp(&training::tasks(state));
-    let rows = CACHE.rows(
-        &dir,
-        &config.collect.classes,
-        &config.collect.hidden_classes,
-        &stamp,
-    );
-    answer(&rows, recall_report(&dir).as_ref())
+    let rows = rows(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
+    answer(&rows, recall_report(&ctx.dir).as_ref())
 }
 
 /// The sums over `rows`.
@@ -855,24 +821,24 @@ mod tests {
         let review = folder(&dir);
         let none: Vec<String> = Vec::new();
         // A cache of its own: other tests clear the process's at any time.
-        let cache = Cache::new();
-        let first = cache.rows(&review, &classes(), &none, "");
+        let cache = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+        let first = rows(&cache, &review, &classes(), &none, "");
         assert_eq!(first.len(), 3);
-        let again = cache.rows(&review, &classes(), &none, "");
+        let again = rows(&cache, &review, &classes(), &none, "");
         assert!(Arc::ptr_eq(&first, &again), "kept");
-        forget();
-        let kept = cache.rows(&review, &classes(), &none, "");
+        CACHE.forget();
+        let kept = rows(&cache, &review, &classes(), &none, "");
         assert!(Arc::ptr_eq(&first, &kept), "another cache's forget");
-        let other_classes = cache.rows(&review, &classes()[..2], &none, "");
+        let other_classes = rows(&cache, &review, &classes()[..2], &none, "");
         assert!(!Arc::ptr_eq(&first, &other_classes), "another class list");
-        let other = cache.rows(&review, &classes(), &none, "t1:running");
+        let other = rows(&cache, &review, &classes(), &none, "t1:running");
         assert!(!Arc::ptr_eq(&first, &other), "a check changed state");
         cache.forget();
-        let third = cache.rows(&review, &classes(), &none, "t1:running");
+        let third = rows(&cache, &review, &classes(), &none, "t1:running");
         assert!(!Arc::ptr_eq(&other, &third), "dropped");
         // Bounded: more folders than KEEP leave at most KEEP.
         for i in 0..(KEEP + 3) {
-            cache.rows(&review.join(format!("x{i}")), &classes(), &none, "");
+            rows(&cache, &review.join(format!("x{i}")), &classes(), &none, "");
         }
         assert!(cache.kept.lock_recover().len() <= KEEP);
     }
