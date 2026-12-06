@@ -55,6 +55,23 @@
             Message="PORT and HTTPS_PORT are the same port; the service needs two (plain HTTP for Blue Iris, HTTPS for the web UI). Pass two different values, for example PORT=32168 HTTPS_PORT=32169." />
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR (NOT EXISTING_SERVICE_IMAGEPATH) OR MSI_INSTALL_MARKER"
             Message="Blue Onyx Prism is already installed as a service by scripts\install_service.ps1. Run scripts\uninstall_service.ps1 as administrator first, then run this installer again." />
+    <!-- Version 0.2.0 or earlier installed and C:\ProgramData\BlueOnyxPrism there: stop before
+         anything is changed, with the README's step. BopDataFolder would refuse that folder anyway
+         (0.1.0 and 0.2.0 left it writable by every local account), but only after the old
+         version's removal, inside the transaction, so the rollback would put the old version's
+         files back as SYSTEM into a program folder an older setup let you choose, which other
+         accounts may have replaced with a link by then. Stopping here (LaunchConditions, after
+         FindRelatedProducts and AppSearch, before InstallInitialize) leaves nothing to roll back.
+         Main's version stayed 0.2.0 between releases, so a pre-release build installed from it is
+         stopped too; its folder goes aside the same way. -->
+    <Upgrade Id="6B1D7C52-3E0A-4F5B-9C6E-8A2F41D0B7E3">
+      <UpgradeVersion Maximum="0.2.0" IncludeMaximum="yes" OnlyDetect="yes" Property="BOP_OLD_RELEASE" />
+    </Upgrade>
+    <Property Id="BOP_OLD_DATADIR">
+      <DirectorySearch Id="OldDataFolderSearch" Path="[CommonAppDataFolder]BlueOnyxPrism" Depth="0" />
+    </Property>
+    <Launch Condition="Installed OR NOT BOP_OLD_RELEASE OR NOT BOP_OLD_DATADIR"
+            Message="Blue Onyx Prism setup stopped: version 0.2.0 or earlier is installed, and this version does not use its data folder [BOP_OLD_DATADIR] (0.1.0 and 0.2.0 left it writable by every local account). Setup changed nothing. In an elevated PowerShell, run Stop-Service BlueOnyxPrismService, then Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old, then run setup again and set your settings again: see &quot;Upgrading from 0.2.0 or earlier&quot; in the README." />
 
     <!-- UI: the licence, then Install. No folder choice: the program folder is always
          C:\Program Files\Blue Onyx Prism (RefuseInstallFolder below). Custom actions run its
@@ -132,9 +149,11 @@
          would make the folder with ProgramData's inherited permissions before the script ran.
          After InstallFiles (the script must be there), before InstallServices / StartServices
          (nothing writes in the folder before it ran). Working folder System64Folder for every
-         custom action here, never one other accounts can write. -->
+         custom action here, never one other accounts can write. -BopRoot / -BopProgramFolder: the
+         folders Windows Installer resolved, which the script compares with the ones Windows knows
+         (a CommonAppDataFolder= or ProgramFiles64Folder= on the command line moves them). -->
     <SetProperty Id="BopDataFolder" Before="BopDataFolder" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Install" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Install -BopRoot &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />
     <CustomAction Id="BopDataFolder" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- Only C:\Program Files\Blue Onyx Prism (see the UI above): an INSTALLFOLDER= on the command
@@ -158,16 +177,38 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- REMOVEDATA=1: scripts\data_folder.ps1 deletes the data folder only when it passes the
          same rule (anything else stays, with a line in the log): rd /s, which removes a junction
-         or symbolic link below it without following it, in a folder no other account can change
-         while it runs. Before RemoveFiles, which deletes the script; after StopServices. -->
+         or symbolic link it finds below it without following it. Not safe against LocalService,
+         which the rule lets change the folder: a process of that shared account could swap a
+         subfolder for a junction after rd listed it, and rd would then delete the junction's
+         target as SYSTEM (the script's Invoke-BopMsiRemove has the details; 0.2.0 and earlier did
+         the same; the follow-up to PR #261 deletes by handle instead). Before RemoveFiles, which
+         deletes the script; after StopServices and BopWaitServiceExit. -->
     <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Remove" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Remove -BopRoot &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />
     <CustomAction Id="BopDataFolderRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- After StopServices, before RemoveFiles / InstallFiles: wait until no process of the
+         service exe is left. The stop's Wait="yes" waits for the service to report Stopped, and
+         its process ends after that (OpenVINO / ONNX Runtime unloading, under a second in CI): a
+         repair that replaced the files while that process still ran, then started the service in
+         the same transaction, took the whole CI machine down. A process whose path cannot be read
+         is waited for too. At most 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop
+         bound), then Return="check": one still running stops setup, which rolls back with the
+         installed version's files untouched (the failure the wait exists to prevent is worse than
+         a refused setup); an uninstall (REMOVE=ALL) goes on, since nothing starts after it. Inline
+         -Command, not a script file: on an install or upgrade the program's files are not there
+         yet. No [ ] or { } in it besides the three properties: Windows Installer would read them as
+         formatting. PSModulePath first, as in data_folder.ps1. Its line in the log starts "Blue
+         Onyx Prism stop wait:" (smoke-test.ps1 round 7 checks it). -->
+    <SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $exe = '[INSTALLFOLDER]blue-onyx-prism-service.exe'; $t0 = Get-Date; $p = @(Get-Process -Name 'blue-onyx-prism-service' -ErrorAction SilentlyContinue | Where-Object Path -In @($exe, $null)); $p | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); Write-Host ('Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of ' + $exe + ' after the stop, ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops setup: restart Windows, then run setup again)'); exit (0 + ($left.Count -gt 0 -and '[REMOVE]' -ne 'ALL'))&quot;" />
+    <CustomAction Id="BopWaitServiceExit" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <InstallExecuteSequence>
       <Custom Action="RefuseInstallFolder" Before="InstallValidate"
               Condition="NOT REMOVE~=&quot;ALL&quot; AND NOT (INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER)" />
+      <Custom Action="BopWaitServiceExit" After="StopServices" />
       <Custom Action="BopDataFolder" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />
@@ -198,9 +239,10 @@
              without it InstallFiles replaced the program's files while the stopping service was
              still exiting, and StartServices then started it inside the same transaction, which
              took down the whole machine in CI (a repair with the service running; main's MSI
-             escaped only because its icacls actions sat between the stop and the files). A stop
-             that takes longer (a model compile, up to runner::SHUTDOWN_DEADLINE) fails with
-             error 1921 and rolls back, the installed version still running. -->
+             escaped only because its icacls actions sat between the stop and the files). Stopped
+             is not the process's end: BopWaitServiceExit then waits for that. A stop that takes
+             longer than 30 s (a model compile, up to runner::SHUTDOWN_DEADLINE) fails with error
+             1921 and rolls back, the installed version still running. -->
         <ServiceControl Id="BlueOnyxPrismServiceStop"
                         Name="BlueOnyxPrismService"
                         Stop="both"

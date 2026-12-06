@@ -265,9 +265,12 @@ deletes it with no option to keep it. Upgrade to a newer version first, then uni
 
 Windows MSI only. Versions 0.1.0 and 0.2.0 left `C:\ProgramData\BlueOnyxPrism` writable by every
 account on the PC, and the service loads DLLs and models from it, so a newer installer does not use
-that folder: setup ends with "Setup ended because of an error; nothing was changed", and the
-version you have keeps running. The one step: set the old folder aside, then install. In an
-elevated PowerShell (Start, type *PowerShell*, *Run as administrator*):
+that folder. With 0.2.0 or earlier installed and that folder there, setup stops before it changes
+anything, with a message that starts "Blue Onyx Prism setup stopped:" (a pre-release build numbered
+0.2.0 counts too); a folder like that without the old version installed stops setup the same way,
+with "Setup ended because of an error; nothing was changed". Either way the version you have keeps
+running. The one step: set the old folder aside, then install. In an elevated PowerShell (Start,
+type *PowerShell*, *Run as administrator*):
 
 ```powershell
 Stop-Service BlueOnyxPrismService
@@ -279,15 +282,31 @@ from scratch: it downloads OpenVINO, ONNX Runtime and the default model again (t
 exporting and training too, when you use them) and rebuilds its cache, which takes a few minutes;
 the web UI asks you to create the first account, and the HTTPS certificate is new.
 
-To keep your settings and data, copy them back from `BlueOnyxPrism.old` (as administrator, with the
-service stopped: `Stop-Service BlueOnyxPrismService`, copy, `Start-Service BlueOnyxPrismService`):
+Anything in `BlueOnyxPrism.old` may have been changed by another account, so bring back only what
+cannot hurt the new install:
 
-- `blue_onyx_prism_config_service.json`. Open it in Notepad first: `download_dir`, `cache_dir`,
-  `log_path`, `models_dir`, `openvino_dir` and `onnxruntime_dir`, where present, must name
-  `C:\ProgramData\BlueOnyxPrism` or a folder in it, or a folder you made yourself. Delete any other
-  such line.
-- `dataset` and `training`, if you collected or trained (newer versions only), and models you added
-  yourself and recognize.
+- **Not the config file.** Do not copy `blue_onyx_prism_config_service.json` back, and do not paste
+  it into the new one: a single line someone else added is enough to take the new install over.
+  `tls_cert_path` / `tls_key_path` can name a certificate whose key they hold (they can then read
+  every sign-in on your network); `allowed_networks`, `detection_clients` and `allowed_hosts` widen
+  who may connect; a model's `path` or `classes`, `night_model` and `verify` can load model files
+  from a folder others can write; `save_image_path` and the `collect` folders can send camera
+  frames where others can read them; `download_dir`, `cache_dir`, `log_path`, `models_dir`,
+  `openvino_dir` and `onnxruntime_dir` can move what the service loads. Newer versions also read
+  keys 0.2.0 did not know, so a line that did nothing before can act now. Open the old file in
+  Notepad only to read your settings, and set them again in the web UI (*Config*) or by typing
+  them into the new file: plain values such as `port`, `request_timeout_secs` and
+  `confidence_threshold`, and the names of the models you used.
+- **Not models.** Add them again by name: catalog models download again and exported ones are
+  exported again (the Config page's *Resources* card, *Add to config*), and a model of your own
+  comes from your original file (`blue-onyx-prism.exe --config
+  C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json add-model --path <file>`, elevated),
+  never from the old folder: a file you recognize by name can hold other bytes.
+- `dataset`, if you collected frames (pre-release builds only): frames and label files, which the
+  service reads as data. Copy it back as administrator, with the service stopped
+  (`Stop-Service BlueOnyxPrismService`, copy, `Start-Service BlueOnyxPrismService`). Not
+  `training`: its runs hold checkpoints and models that the training tools and the service load;
+  train again from the dataset.
 - Never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`: they come back by themselves, and a
   copy would bring along whatever another account put there.
 

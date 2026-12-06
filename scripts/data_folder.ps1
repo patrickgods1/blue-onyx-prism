@@ -26,7 +26,13 @@
     The MSI installs this file into its program folder (only C:\Program Files\Blue Onyx Prism: the
     folder cannot be chosen, and only administrators can make or change it) and runs it as SYSTEM
     from there, with -BopMode Install after InstallFiles and -BopMode Remove before RemoveFiles
-    (WixQuietExec copies the output into the MSI log). Not as -EncodedCommand text inside the
+    (WixQuietExec copies the output into the MSI log), passing the folders Windows Installer
+    resolved: -BopRoot [CommonAppDataFolder]BlueOnyxPrism and -BopProgramFolder
+    [ProgramFiles64Folder]Blue Onyx Prism. Both must equal the folders Windows knows, and the
+    script must run from <program folder>\scripts (Get-BopMsiFolderProblem): a
+    CommonAppDataFolder= or ProgramFiles64Folder= on the msiexec command line would otherwise
+    have setup check one folder while the service uses another. As the MSI's step it first sets
+    PSModulePath to Windows PowerShell's own modules (see the top of the code). Not as -EncodedCommand text inside the
     MSI: Microsoft Defender blocks a compressed encoded PowerShell command line as malware
     (!#SLF:CMD_HSTR:General.ML.B, seen while testing this). scripts\install_service.ps1 and the
     tests dot-source it with no arguments, which only defines the functions. Needs Windows
@@ -37,9 +43,10 @@
     and are tested by tests/it/data_folder_script.rs through packaging\windows\test-data-folder.ps1.
 .PARAMETER BopMode
     Install or Remove: run that MSI step and exit with its code. Empty (dot-sourced): define the
-    functions only. The other parameters exist for the tests (folders of their own, the runner
-    in Administrators' place); the MSI passes none. Every name starts with Bop because a
-    dot-sourced script's parameters land in the caller's scope.
+    functions only. The MSI passes -BopRoot and -BopProgramFolder as above; the other parameters
+    exist for the tests (folders of their own with -BopAnyFolders, the runner in Administrators'
+    place), and the MSI passes none of them (tests/it/data_folder_script.rs checks main.wxs). Every
+    name starts with Bop because a dot-sourced script's parameters land in the caller's scope.
 #>
 param(
     [ValidateSet('', 'Install', 'Remove')][string]$BopMode = '',
@@ -47,8 +54,17 @@ param(
     [string]$BopProgramFolder = '',
     [string]$BopOwner = '',
     [string[]]$BopOwners = @(),
-    [string]$BopAdmin = ''
+    [string]$BopAdmin = '',
+    [switch]$BopAnyFolders
 )
+# First, before any cmdlet runs: as the MSI's step this runs as SYSTEM, and PowerShell loads a
+# cmdlet's module (Microsoft.PowerShell.Utility for Write-Host, ...) from the first folder of
+# PSModulePath that has one. A folder in the machine's PSModulePath that other accounts can write
+# (some programs' installers add one) would let them plant a module of that name. Windows
+# PowerShell's own modules only. A string, not Join-Path: that cmdlet would load
+# Microsoft.PowerShell.Management from the old path. Dot-sourced (scripts\install_service.ps1,
+# which may run in PowerShell 7, and the tests), the caller's path stays.
+if ($BopMode) { $env:PSModulePath = "$PSHOME\Modules" }
 
 # Well-known SIDs (never account names: they are translated on a non-English Windows).
 $BopBA = 'S-1-5-32-544'                                   # BUILTIN\Administrators
@@ -313,7 +329,8 @@ function New-BopProtectedFolder([string]$Path, [string]$Sddl) {
 
 # Set the DACL of the folder $Path to $Dacl (protected; the owner is kept). Windows passes the
 # change on to what inherits from it below (links are not followed; a folder with a protected DACL
-# keeps its own). Only for a folder this rule already accepted, which nobody else can swap.
+# keeps its own). Only for a folder this rule already accepted, which no account outside the rule
+# can swap (LocalService, one of its writers, could: see Invoke-BopMsiRemove).
 function Set-BopDacl([string]$Path, [string]$Dacl) {
     $sec = New-Object System.Security.AccessControl.DirectorySecurity
     $sec.SetSecurityDescriptorSddlForm($Dacl, [System.Security.AccessControl.AccessControlSections]::Access)
@@ -396,7 +413,32 @@ function Assert-BopFullLanguage {
     }
 }
 
-$BopUpgradeHelp = 'See "Upgrading from 0.2.0 or earlier" in the README (https://github.com/patrickgods1/blue-onyx-prism#upgrading-from-020-or-earlier): stop the service, rename the folder (for example to BlueOnyxPrism.old), run setup again, then copy back your config and what else you trust.'
+$BopUpgradeHelp = 'See "Upgrading from 0.2.0 or earlier" in the README (https://github.com/patrickgods1/blue-onyx-prism#upgrading-from-020-or-earlier): stop the service, rename the folder (for example to BlueOnyxPrism.old) and run setup again. Then set your settings again instead of copying the config back, and let models download again.'
+
+# Two paths are the same folder (case, a trailing \ and . / .. aside).
+function Test-BopSamePath([string]$A, [string]$B) {
+    return [System.IO.Path]::GetFullPath($A).TrimEnd('\') -ieq [System.IO.Path]::GetFullPath($B).TrimEnd('\')
+}
+
+# The MSI's step (-BopMode): -Root and -ProgramFolder are the folders Windows Installer resolved
+# ([CommonAppDataFolder]BlueOnyxPrism, [ProgramFiles64Folder]Blue Onyx Prism), which a
+# CommonAppDataFolder= or ProgramFiles64Folder= on the msiexec command line would move. They must
+# be the folders Windows knows, or setup would check and protect one folder while the service uses
+# another (or skip the program folder's check because that folder does not exist), and this script
+# must run from <program folder>\scripts. Why not, completing "setup ...", else $null.
+# -AnyFolders (tests: folders of their own) skips only the comparison with the known folders.
+function Get-BopMsiFolderProblem([string]$Root, [string]$ProgramFolder, [string]$ScriptFolder, [switch]$AnyFolders) {
+    if (-not $Root -or -not $ProgramFolder) { return 'was not told which data folder and program folder to use (-BopRoot, -BopProgramFolder)' }
+    if (-not $AnyFolders) {
+        $known = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism'
+        if (-not (Test-BopSamePath $Root $known)) { return "was given the data folder $Root, not $known (was CommonAppDataFolder set on the msiexec command line?)" }
+        $known = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism'
+        if (-not (Test-BopSamePath $ProgramFolder $known)) { return "was given the program folder $ProgramFolder, not $known (was ProgramFiles64Folder set on the msiexec command line?)" }
+    }
+    $scripts = Join-Path $ProgramFolder 'scripts'
+    if (-not $ScriptFolder -or -not (Test-BopSamePath $ScriptFolder $scripts)) { return "runs its check from $ScriptFolder, not from $scripts" }
+    return $null
+}
 
 # MSI, install / repair / upgrade (deferred, as SYSTEM): check the program folder and the data
 # folder, make the data folder when missing, give it, auth and tools\hf their DACLs. 0 when done,
@@ -404,13 +446,22 @@ $BopUpgradeHelp = 'See "Upgrading from 0.2.0 or earlier" in the README (https://
 # folder gets), -Owners (who may own the data folder), -Trusted (who else may own or change the
 # program folder and the folders above the data folder, not the data folder itself) and -Admin
 # (the account in Administrators' place in the DACLs) exist for the tests, which run without
-# administrator rights; the MSI passes none.
+# administrator rights; the MSI passes none. -ScriptFolder (the MSI's step: where this script runs
+# from) checks -Root and -ProgramFolder first (Get-BopMsiFolderProblem; -AnyFolders for the tests).
 function Invoke-BopMsiInstall {
-    param([string]$Root = '', [string]$ProgramFolder = '', [string]$Owner = $BopBA, [string[]]$Owners = @($BopBA, $BopSY), [string[]]$Trusted = @(), [string]$Admin = $BopBA)
+    param([string]$Root = '', [string]$ProgramFolder = '', [string]$Owner = $BopBA, [string[]]$Owners = @($BopBA, $BopSY), [string[]]$Trusted = @(), [string]$Admin = $BopBA,
+        [string]$ScriptFolder = '', [switch]$AnyFolders)
     try {
         # First, and the defaults inside the try: in Constrained Language a .NET call would end
         # the script with no message of ours.
         Assert-BopFullLanguage
+        if ($ScriptFolder) {
+            $why = Get-BopMsiFolderProblem $Root $ProgramFolder $ScriptFolder -AnyFolders:$AnyFolders
+            if ($why) {
+                Write-BopLine "Blue Onyx Prism setup stopped: setup $why. Setup changed nothing."
+                return 1
+            }
+        }
         if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
         if (-not $ProgramFolder) { $ProgramFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism' }
         $trusted = @($BopBA, $BopSY, $BopTI) + $Owners + $Trusted
@@ -467,13 +518,30 @@ function Invoke-BopMsiInstall {
 
 # MSI, uninstall with REMOVEDATA=1 (deferred, as SYSTEM): delete the data folder, but only one
 # that passes the rule; any other is left where it is, with a line in the log (never a failure:
-# an uninstall does not stop over the data folder). rd /s does not follow junctions or symbolic
-# links below it (it removes the link), and in an accepted folder no other account can swap a
-# folder for a link while it runs.
+# an uninstall does not stop over the data folder). -ScriptFolder, -ProgramFolder, -AnyFolders:
+# as for Invoke-BopMsiInstall.
+#
+# rd /s removes a junction or symbolic link it finds below the folder without following it, and
+# no account outside the rule can change the folder. The rule's writers include LocalService,
+# though, the service's account, which may rename and create anything in the folder: a process
+# running as LocalService (a shared account: any service using it, not only this one, which is
+# stopped by now) could swap a subfolder for a junction after rd listed it, and rd, which works
+# by path, would then delete the junction's target as SYSTEM. REMOVEDATA=1 trusts LocalService
+# that far, as 0.2.0 and earlier did. The follow-up to PR #261 (S1c) replaces rd with a delete
+# that opens each entry by handle and never follows a link (Rust's std::fs::remove_dir_all, in
+# the service exe) and gives the service its own SID instead of LocalService.
 function Invoke-BopMsiRemove {
-    param([string]$Root = '', [string[]]$Owners = @($BopBA, $BopSY), [string]$Admin = $BopBA)
+    param([string]$Root = '', [string[]]$Owners = @($BopBA, $BopSY), [string]$Admin = $BopBA,
+        [string]$ProgramFolder = '', [string]$ScriptFolder = '', [switch]$AnyFolders)
     try {
         Assert-BopFullLanguage
+        if ($ScriptFolder) {
+            $why = Get-BopMsiFolderProblem $Root $ProgramFolder $ScriptFolder -AnyFolders:$AnyFolders
+            if ($why) {
+                Write-BopLine "Blue Onyx Prism uninstall left the data folder in place: setup $why."
+                return 0
+            }
+        }
         if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
         if ($null -eq (Get-BopAttributes $Root)) {
             Write-BopLine "Blue Onyx Prism data folder: $Root does not exist; nothing to delete."
@@ -499,12 +567,11 @@ function Invoke-BopMsiRemove {
 }
 
 if ($BopMode) {
-    $bopArgs = @{}
-    if ($BopRoot) { $bopArgs.Root = $BopRoot }
+    # -Root and -ProgramFolder as given, empty included: Get-BopMsiFolderProblem refuses an empty one.
+    $bopArgs = @{ Root = $BopRoot; ProgramFolder = $BopProgramFolder; ScriptFolder = $PSScriptRoot; AnyFolders = $BopAnyFolders.IsPresent }
     if ($BopOwners.Count -gt 0) { $bopArgs.Owners = $BopOwners }
     if ($BopAdmin) { $bopArgs.Admin = $BopAdmin }
     if ($BopMode -eq 'Remove') { exit (Invoke-BopMsiRemove @bopArgs) }
-    if ($BopProgramFolder) { $bopArgs.ProgramFolder = $BopProgramFolder }
     if ($BopOwner) { $bopArgs.Owner = $BopOwner }
     exit (Invoke-BopMsiInstall @bopArgs)
 }

@@ -57,7 +57,7 @@ fn the_msi_makes_the_data_folder_only_through_the_script() {
         r#"<File Id="DataFolderScript" Source="$(var.RepoRoot)\scripts\data_folder.ps1""#
     ));
     assert!(wxs.contains(r#"<Custom Action="BopDataFolder" After="InstallFiles""#));
-    assert!(wxs.contains(r#"-File &quot;[#DataFolderScript]&quot; -BopMode Install"#));
+    assert!(wxs.contains(r#"-File &quot;[#DataFolderScript]&quot; -BopMode Install "#));
     assert!(
         !wxs.contains("<CreateFolder"),
         "main.wxs must not create folders itself"
@@ -89,4 +89,167 @@ fn the_msi_waits_for_the_stop_and_not_for_the_start() {
         };
         assert!(control.contains(wait), "expected {wait}: {control}");
     }
+}
+
+/// The folders the MSI's two script steps pass: the ones Windows Installer resolved, which the
+/// script compares with the ones Windows knows. The test-only parameters (`-BopAnyFolders` skips
+/// that comparison; owners and admin stand-ins) never appear in the MSI.
+#[test]
+fn the_msi_passes_its_folders_and_no_test_parameter() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
+    let folders = r#" -BopRoot &quot;[CommonAppDataFolder]BlueOnyxPrism&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />"#;
+    for mode in ["Install", "Remove"] {
+        let call = format!(r#"-File &quot;[#DataFolderScript]&quot; -BopMode {mode}{folders}"#);
+        assert!(
+            wxs.contains(&call),
+            "the {mode} step passes exactly: {call}"
+        );
+    }
+    assert_eq!(wxs.matches("[#DataFolderScript]").count(), 2);
+    for test_only in ["-BopAnyFolders", "-BopOwner", "-BopAdmin"] {
+        assert!(!wxs.contains(test_only), "main.wxs passes {test_only}");
+    }
+}
+
+/// Version 0.2.0 or earlier installed with its data folder there: stopped by a launch condition,
+/// before anything changes, rather than by the script after the old version's removal.
+#[test]
+fn the_msi_stops_over_an_older_data_folder_before_any_change() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
+    assert!(wxs.contains(
+        r#"<UpgradeVersion Maximum="0.2.0" IncludeMaximum="yes" OnlyDetect="yes" Property="BOP_OLD_RELEASE" />"#
+    ));
+    assert!(wxs.contains(r#"<DirectorySearch Id="OldDataFolderSearch" Path="[CommonAppDataFolder]BlueOnyxPrism" Depth="0" />"#));
+    assert!(wxs.contains(
+        r#"<Launch Condition="Installed OR NOT BOP_OLD_RELEASE OR NOT BOP_OLD_DATADIR"
+            Message="Blue Onyx Prism setup stopped: "#
+    ));
+}
+
+/// The inline command of `BopWaitServiceExit`, as Windows Installer formats it with `folder` as
+/// INSTALLFOLDER and `remove` as REMOVE, and the full command line WixQuietExec starts.
+fn wait_command(wxs: &str, folder: &str, remove: &str) -> String {
+    let start = wxs
+        .find(r#"<SetProperty Id="BopWaitServiceExit""#)
+        .expect("the wait's SetProperty");
+    let rest = &wxs[start..];
+    let value = &rest[rest.find(r#"Value=""#).unwrap() + 7..];
+    let value = &value[..value.find('"').unwrap()];
+    let value = value.replace("&quot;", "\"");
+    assert!(!value.contains('&'), "only &quot; is escaped: {value}");
+    // Windows Installer formats [ ] and { }: only these properties may be in it.
+    let props: Vec<&str> = value
+        .match_indices('[')
+        .map(|(i, _)| &value[i..i + value[i..].find(']').unwrap() + 1])
+        .collect();
+    assert_eq!(
+        props,
+        ["[System64Folder]", "[INSTALLFOLDER]", "[REMOVE]"],
+        "{value}"
+    );
+    assert!(!value.contains('{') && !value.contains('}'), "{value}");
+    let system = std::env::var("SystemRoot").unwrap() + r"\System32\";
+    value
+        .replace("[System64Folder]", &system)
+        .replace("[INSTALLFOLDER]", folder)
+        .replace("[REMOVE]", remove)
+}
+
+/// After the stop and before the files: the MSI waits until the service's process has ended
+/// (Stopped comes before it), at most 60 s, and stops setup when one is still running (not an
+/// uninstall). Runs the command against a stand-in process of the same name: one in the
+/// install folder is waited for, one elsewhere is not.
+#[test]
+fn the_msi_waits_for_the_service_process_to_end() {
+    use std::os::windows::process::CommandExt;
+    use std::time::{Duration, Instant};
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wxs = std::fs::read_to_string(repo.join("packaging/windows/main.wxs")).unwrap();
+    assert!(wxs.contains(r#"<Custom Action="BopWaitServiceExit" After="StopServices" />"#));
+    let action = &wxs[wxs
+        .find(r#"<CustomAction Id="BopWaitServiceExit""#)
+        .unwrap()..];
+    let action = &action[..action.find("/>").unwrap()];
+    assert!(action.contains(r#"Impersonate="no""#) && action.contains(r#"Return="check""#));
+    let first = wait_command(&wxs, "", "");
+    let script = &first[first.find("-Command \"").expect("-Command") + 10..];
+    assert!(
+        script.starts_with("$env:PSModulePath = $PSHOME + '\\Modules'; "),
+        "PSModulePath first: {script}"
+    );
+    assert!(script.contains("Wait-Process -Timeout 60 "));
+
+    // A real service of this name (another install) would be waited for too: skip then.
+    let tasks = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq blue-onyx-prism-service.exe", "/NH"])
+        .output()
+        .expect("tasklist");
+    if String::from_utf8_lossy(&tasks.stdout).contains("blue-onyx-prism-service") {
+        eprintln!("skipped: a blue-onyx-prism-service process runs on this machine");
+        return;
+    }
+    let base = common::temp_dir("msi_wait_service_exit");
+    let folder = base.join("program");
+    let elsewhere = base.join("elsewhere");
+    let ping = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+    for dir in [&folder, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::copy(&ping, dir.join("blue-onyx-prism-service.exe")).unwrap();
+    }
+    let folder_text = format!("{}\\", folder.display());
+    let run = |remove: &str| {
+        // As WixQuietExec starts it: the quoted program, then the rest of the line as is.
+        let line = wait_command(&wxs, &folder_text, remove);
+        let (program, args) = line[1..].split_once("\" ").expect("a quoted program");
+        let started = Instant::now();
+        let out = Command::new(program)
+            .raw_arg(args)
+            .env_remove("PSModulePath")
+            .output()
+            .expect("run the wait");
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.code(), text, started.elapsed())
+    };
+
+    let (code, text, _) = run("");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.starts_with("Blue Onyx Prism stop wait: 0 process(es) of "),
+        "{text}"
+    );
+
+    let stand_in = |dir: &Path| {
+        Command::new(dir.join("blue-onyx-prism-service.exe"))
+            .args(["-n", "4", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut other = stand_in(&elsewhere);
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, text, took) = run("");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(" 0 process(es) of "),
+        "another folder's process is not waited for: {text}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}: {text}");
+    other.kill().ok();
+    other.wait().ok();
+
+    let mut ours = stand_in(&folder);
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, text, took) = run("");
+    let ended = ours.try_wait().unwrap().is_some();
+    ours.kill().ok();
+    ours.wait().ok();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(" 1 process(es) of ") && text.contains(", 0 still running after "),
+        "{text}"
+    );
+    assert!(ended, "the wait returned before the process ended: {text}");
+    assert!(took >= Duration::from_secs(1), "{took:?}: {text}");
 }

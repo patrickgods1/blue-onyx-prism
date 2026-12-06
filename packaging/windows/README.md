@@ -39,8 +39,18 @@ cargo build --release --locked --bins
     stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
     nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
     puts the old version's removal inside the transaction, so a refused upgrade leaves it installed and running.
+    With 0.2.0 or earlier installed (an `Upgrade` row, `BOP_OLD_RELEASE`; a pre-release build numbered 0.2.0 too)
+    and the folder there (`DirectorySearch`, `BOP_OLD_DATADIR`), a launch condition stops setup before
+    InstallInitialize instead, with the README's step in its message, so no old version's removal is ever rolled back
+    (its rollback would put files back as SYSTEM into a program folder an older setup let you choose).
   - No folder above it may let another account rename or delete it, and the program folder must pass the same
     owner and write check (it is fixed at `C:\Program Files\Blue Onyx Prism`: the custom action runs from there).
+    The custom actions pass the folders Windows Installer resolved (`-BopRoot "[CommonAppDataFolder]BlueOnyxPrism"
+    -BopProgramFolder "[ProgramFiles64Folder]Blue Onyx Prism"`); the script stops unless they are the folders
+    Windows knows and it runs from `<program folder>\scripts` (a `CommonAppDataFolder=` on the command line would
+    otherwise have it check one folder while the service uses another). As SYSTEM it loads only Windows
+    PowerShell's own modules (`PSModulePath` set first: a folder of the machine's path others can write could
+    otherwise plant one).
   - Its DACL is then made exactly: Administrators/SYSTEM full control, LocalService modify, Users read and execute on
     the folder and the files directly in it only (`(OI)(NP)`: the tray reads the port from the config; the service
     replaces that file on every save, so a grant on the file itself would not last). Subfolders have no entry for
@@ -87,7 +97,10 @@ config if you change them. They must differ (the install refuses otherwise). Exa
 `msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder cannot be changed: `INSTALLFOLDER=` is refused before anything is installed (`RefuseInstallFolder`), and an upgrade of an install in a folder an older version let you pick goes to `C:\Program Files\Blue Onyx Prism`. `MsiLogging` is on (`voicewarmup`), so even an install without `/l*v` leaves a log (`%TEMP%\MSI*.LOG`) that the error dialog names.
 
 `REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check (then with
-`rd /s`, which removes a junction inside without following it); a folder that fails stays, with a line in the log. Only
+`rd /s`, which removes a junction it finds inside without following it); a folder that fails stays, with a line in the
+log. That check trusts LocalService, which may change the folder: a process of that shared account could swap a
+subfolder for a junction after `rd` listed it, and `rd` would delete the target as SYSTEM (as 0.2.0 and earlier did;
+the follow-up to PR #261 deletes by handle and gives the service its own SID). Only
 the value `1` does. `KEEPDATA=1` asked for keeping
 that folder before it became the default: it is still accepted, so old scripts work, and wins over `REMOVEDATA=1`.
 
@@ -140,7 +153,7 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   `CreateDirectory` with a security descriptor applying it as the folder is created.
 - Install, repair (`/fa`), plain uninstall: the data stays. An install over that folder keeps it. The folder given a
   0.2.0 ACL and a token is refused and unchanged; the README's manual step (rename to `BlueOnyxPrism.old`, install,
-  copy the config and dataset back) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
+  copy the dataset back, never the config) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
   folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
 
 These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
@@ -148,15 +161,17 @@ step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 wi
 the service running, as a user would run it). Rounds 2 to 5 start from what the one before left on disk.
 `packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
-`release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`):
-without it the repair replaced the program's files while the stopping service was still exiting, started the service
-inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
+`release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
+and the wait for the process after it (`BopWaitServiceExit`, whose `Blue Onyx Prism stop wait:` line it requires in the
+repair's log): without them the repair replaced the program's files while the stopping service was still exiting,
+started the service inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
 process handle, so stopping it never reaches a process that got its id later.
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
-installs the latest release; when its data folder is not protected (0.2.0), the upgrade must be refused with the old
-version still installed and serving and the data unchanged, then the manual step must make it succeed.
+installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
+any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
+then the manual step (without the config, whose one edit is typed in again) must make it succeed.
 
 Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs through `bounded.ps1`'s `Invoke-Bounded`:
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether

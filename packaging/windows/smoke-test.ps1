@@ -678,20 +678,28 @@ function Invoke-Round3 {
 
 # ---- 6, 7. Repair (/fa), each round on its own: install, seed, repair, check, REMOVEDATA=1 --------
 # 7 repairs with the service running, as a user would. Before the stop waited (main.wxs,
-# BlueOnyxPrismServiceStop), that repair replaced the files while the service was still exiting and
-# took the whole hosted runner down ("lost communication", no log).
+# BlueOnyxPrismServiceStop, then BopWaitServiceExit for the process), that repair replaced the files
+# while the service was still exiting and took the whole hosted runner down ("lost communication",
+# no log). The repair's log must hold BopWaitServiceExit's line. A round given more than once
+# (SMOKE_ROUNDS "7,7,7") writes its logs as msi-*-7.log, msi-*-7.2.log, ...
+$RepairRuns = @{}
 function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
-    Write-Phase "round $Round`: install for the repair ($What)"
-    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round $Round" }
-    Install-AndCheck (Join-Path (Get-Location) "msi-install-$Round.log")
+    $RepairRuns[$Round] = 1 + $RepairRuns[$Round]
+    $tag = if ($RepairRuns[$Round] -gt 1) { "$Round.$($RepairRuns[$Round])" } else { "$Round" }
+    Write-Phase "round $tag`: install for the repair ($What)"
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round $tag" }
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-$tag.log")
     Set-SeedFile
     & $Before
-    Write-Phase "round $Round`: repair (/fa, $What)"
-    $log = Join-Path (Get-Location) "msi-repair-$Round.log"
+    Write-Phase "round $tag`: repair (/fa, $What)"
+    $log = Join-Path (Get-Location) "msi-repair-$tag.log"
     Install-AndCheck $log "/fa"
+    $wait = @(Select-String -LiteralPath $log -SimpleMatch "Blue Onyx Prism stop wait:")
+    if ($wait.Count -eq 0) { Fail "the repair's log has no 'Blue Onyx Prism stop wait:' line (BopWaitServiceExit did not run)" @($log) }
+    Write-Host "::notice::round $tag $($wait[0].Line.Trim())"
     Assert-DataKept $log
-    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$Round.log") @("REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $Round passed: a repair ($What) keeps the data."
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$tag.log") @("REMOVEDATA=1")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $tag passed: a repair ($What) keeps the data."
 }
 function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } }
 function Invoke-Round7 {
@@ -718,15 +726,14 @@ function Invoke-Round4 {
     if ((Get-FolderState $DataDir) -cne $before) { Fail "the refused install changed $DataDir" @($log) }
     Write-Host "$DataDir (0.2.0 permissions) is unchanged."
 
-    # README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the config
-    # and the dataset back, start the service.
+    # README "Upgrading from 0.2.0 or earlier": set the old folder aside, install, copy the dataset
+    # back (never the config: the new install's own stays), start the service.
     Write-Phase "round 4: the manual step"
     $Old = "$DataDir.old"
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $Old)
     $Log3b = Join-Path (Get-Location) "msi-install-4b.log"
     Install-AndCheck $Log3b
     Stop-Service $Service
-    Copy-Item -LiteralPath (Join-Path $Old "blue_onyx_prism_config_service.json") -Destination $Config -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
     Copy-Item -Path (Join-Path $Old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
     Start-Service $Service
@@ -736,12 +743,12 @@ function Invoke-Round4 {
         Start-Sleep -Seconds 2
         try { $code = [int](Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/status" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { $code = Get-HttpCode $_ }
     }
-    if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the config was copied back (last: $code)" @($Log3b) }
+    if ($code -ne 200) { Fail "the service did not get ready (200) within 120 s after the dataset was copied back (last: $code)" @($Log3b) }
     Assert-DataKept $Log3b
     Assert-Hardening $Log3b
     & cmd.exe /d /c rd /s /q "$Old"
     if (Test-Path -LiteralPath $Old) { Fail "could not remove $Old" }
-    Write-Host "The manual step worked: installed with the config and dataset copied back."
+    Write-Host "The manual step worked: installed with the dataset copied back."
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-keepdata.log") @("KEEPDATA=1", "REMOVEDATA=1")
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 4 passed: refused a 0.2.0 folder with nothing changed; the README's manual step works; KEEPDATA=1 keeps the data."
 }

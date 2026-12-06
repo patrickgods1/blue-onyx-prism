@@ -3,17 +3,19 @@
 .SYNOPSIS
     Upgrade test for the MSI (CI only; modifies the machine). Installs the published OldMsi, seeds
     what a user has (a config edit, allow_remote_admin: true, a reviewed label file and its frame,
-    a training runs.json) and upgrades to NewMsi. A data folder the old version left without a
-    protected DACL (0.1.0, 0.2.0: inherited, writable by every local account) must stop the
-    upgrade: exit 1603, the reason in the log, the old version still installed and serving, the
-    data unchanged. The README's manual step ("Upgrading from 0.2.0 or earlier": stop the service,
-    rename the folder to BlueOnyxPrism.old, install, copy the config, dataset and training folder
-    back, start the service) then makes it succeed. Either way it checks: the service runs the new exe (the
-    retired allow_remote_admin is no reason to refuse the config), the API token was rotated once
-    for it, the web UI answers over HTTPS in setup mode and the plain port sends browsers there,
-    it answers a detection, every seeded file and the config edit are unchanged, and the Visual
-    C++ runtime the new MSI ships is in the program folder. Ends with an uninstall with
-    REMOVEDATA=1. Called by packaging/upgrade-test.sh.
+    a training runs.json) and upgrades to NewMsi. With 0.2.0 or earlier installed (its data
+    folder inherits ProgramData's permissions, writable by every local account) the upgrade must
+    stop at the MSI's launch condition, before any change: exit 1603, the message in the log, no
+    InstallInitialize, the old service's process untouched, the data unchanged. The README's
+    manual step ("Upgrading from 0.2.0 or earlier": stop the service, rename the folder to
+    BlueOnyxPrism.old, install, type the config edit in again instead of copying the config, copy
+    the dataset back, start the service) then makes it succeed. Either way it checks: the service
+    runs the new exe, the web UI answers over HTTPS in setup mode and the plain port sends browsers
+    there, it answers a detection, the config edit and the seeded files that came along are
+    unchanged, and the Visual C++ runtime the new MSI ships is in the program folder. An upgrade
+    from a later version (no manual step) also checks that the retired allow_remote_admin is no
+    reason to refuse the config and that the API token was rotated once for it. Ends with an
+    uninstall with REMOVEDATA=1. Called by packaging/upgrade-test.sh.
 .PARAMETER OldMsi
     The published MSI to upgrade from.
 .PARAMETER NewMsi
@@ -158,25 +160,28 @@ foreach ($f in $Labels, $Frame, $Runs) {
 $oldPid = Get-ServicePid
 $oldVersion = @(Get-Products)[0].DisplayVersion
 
-# Read here with Get-Acl, not with scripts\data_folder.ps1 (the code under test).
-if (-not (Get-Acl -LiteralPath $DataDir).AreAccessRulesProtected) {
-    Write-Host "== upgrade to $NewMsi over the old version's data folder (inherits its permissions): refused"
+# 0.2.0 or earlier (main.wxs: the Upgrade row BOP_OLD_RELEASE and its launch condition).
+$refused = [version]$oldVersion -le [version]"0.2.0"
+if ($refused) {
+    Write-Host "== upgrade to $NewMsi over $oldVersion and its data folder: refused before any change"
     $log = Join-Path $here "msi-upgrade-refused.log"
     $script:Logs += $log
     $r = Invoke-Bounded -What "msiexec /i $NewMsi (refused)" -File "msiexec.exe" -Arguments @("/i", $NewMsi, "/qn", "/norestart", "/l*v", $log, "PORT=$Port") -Seconds $MsiexecSeconds -Logs @($log)
     if ($r.TimedOut) { Fail "msiexec /i $NewMsi did not finish within $MsiexecSeconds s (killed)" }
-    if ([int]$r.ExitCode -ne 1603) { Fail "msiexec /i $NewMsi exited with $($r.ExitCode) $(Get-MsiexecMeaning ([int]$r.ExitCode)), expected 1603: the old data folder must stop the upgrade" }
-    $hit = @(Select-String -LiteralPath $log -SimpleMatch "Blue Onyx Prism setup stopped:")
-    if ($hit.Count -eq 0) { Fail "the refused upgrade's log has no 'Blue Onyx Prism setup stopped:' line" }
+    if ([int]$r.ExitCode -ne 1603) { Fail "msiexec /i $NewMsi exited with $($r.ExitCode) $(Get-MsiexecMeaning ([int]$r.ExitCode)), expected 1603: the old version and its data folder must stop the upgrade" }
+    $hit = @(Select-String -LiteralPath $log -SimpleMatch "Blue Onyx Prism setup stopped: version 0.2.0 or earlier is installed")
+    if ($hit.Count -eq 0) { Fail "the refused upgrade's log has no 'Blue Onyx Prism setup stopped: version 0.2.0 or earlier is installed' line (the launch condition)" }
     Write-Host "Refused (1603): $($hit[0].Line.Trim())"
-    # MajorUpgrade afterInstallInitialize: the old version's removal was rolled back with the rest.
+    # Stopped at LaunchConditions: the transaction (InstallInitialize, the old version's removal)
+    # never started, so nothing was rolled back.
+    $started = @(Select-String -LiteralPath $log -Pattern 'Action start [\d:]+: (InstallInitialize|RemoveExistingProducts|StopServices)\.')
+    if ($started.Count -gt 0) { Fail "the refused upgrade got to $($started[0].Line.Trim()): it must stop before any change" }
     $products = @(Get-Products)
     if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $oldVersion) {
         Fail "after the refused upgrade the installed products are '$(($products | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ')', expected only the old $oldVersion"
     }
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Service $Service -ErrorAction SilentlyContinue).Status -ne "Running" -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
     if ((Get-Service $Service -ErrorAction SilentlyContinue).Status -ne "Running") { Fail "the old version's service is not Running after the refused upgrade" }
+    if ((Get-ServicePid) -ne $oldPid) { Fail "the old version's service process changed ($oldPid -> $(Get-ServicePid)): the refused upgrade stopped it" }
     Wait-Ready "on the old version after the refused upgrade"
     if ((Get-TimeoutValue) -ne $TimeoutEdit) { Fail "the refused upgrade changed the config (request_timeout_secs is '$(Get-TimeoutValue)')" }
     foreach ($f in $Labels, $Frame, $Runs) {
@@ -190,11 +195,11 @@ if (-not (Get-Acl -LiteralPath $DataDir).AreAccessRulesProtected) {
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $old)
     Install-Msi $NewMsi (Join-Path $here "msi-upgrade-new.log")
     Stop-Service $Service
-    Copy-Item -LiteralPath (Join-Path $old "blue_onyx_prism_config_service.json") -Destination $Config -Force
-    foreach ($sub in "dataset", "training") {
-        New-Item -ItemType Directory -Force -Path (Join-Path $DataDir $sub) | Out-Null
-        Copy-Item -Path (Join-Path $old "$sub\*") -Destination (Join-Path $DataDir $sub) -Recurse -Force
-    }
+    # Not the old config: the setting is typed into the new one, and only the dataset is copied.
+    if ($null -eq (Get-TimeoutValue)) { Fail "the new $Config has no request_timeout_secs to set" }
+    [System.IO.File]::WriteAllText($Config, [regex]::Replace((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*\d+', "`"request_timeout_secs`": $TimeoutEdit"))
+    New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "dataset") | Out-Null
+    Copy-Item -Path (Join-Path $old "dataset\*") -Destination (Join-Path $DataDir "dataset") -Recurse -Force
     Start-Service $Service
     & cmd.exe /d /c rd /s /q "$old"
 } else {
@@ -217,10 +222,12 @@ if ((Get-ServicePid) -ne $newPid) { Fail "the service process changed again afte
 Write-Host "Service up on the new exe (pid $oldPid -> $newPid)."
 
 Write-Host "== the retired allow_remote_admin, the API token and the web UI"
-# The token the old version may have sent over plain HTTP was rotated once (marker), into the
-# protected auth folder; no account exists, so the service is in setup mode (setup code made).
+# No account exists, so the service is in setup mode (setup code made). Carried over by an upgrade
+# (not by the manual step, which leaves the old config behind): the token the old version may have
+# sent over plain HTTP was rotated once (marker), into the protected auth folder.
 $AuthDir = Join-Path $DataDir "auth"
-foreach ($name in ".token-rotated-v1", "admin-token", "setup-code") {
+$expected = if ($refused) { @("setup-code") } else { @(".token-rotated-v1", "admin-token", "setup-code") }
+foreach ($name in $expected) {
     if (-not (Test-Path -LiteralPath (Join-Path $AuthDir $name))) { Fail "$AuthDir\$name missing after the upgrade (allow_remote_admin token rotation / setup mode)" }
 }
 $tls = "https://127.0.0.1:$HttpsPort"
@@ -245,13 +252,15 @@ if ("$out" -notmatch '"label":"vehicle"') { Fail "the detection found no vehicle
 
 Write-Host "== the user's data"
 if ((Get-TimeoutValue) -ne $TimeoutEdit) { Fail "the config edit is gone: request_timeout_secs is '$(Get-TimeoutValue)', was $TimeoutEdit" }
-foreach ($f in $Labels, $Frame, $Runs) {
+# The manual step brings back the dataset only (README: not training, whose runs hold models).
+$kept = if ($refused) { @($Labels, $Frame) } else { @($Labels, $Frame, $Runs) }
+foreach ($f in $kept) {
     if (-not (Test-Path -LiteralPath $f)) { Fail "$f is gone after the upgrade" }
     if ((Get-Sha $f) -ne $before[$f]) { Fail "$f changed over the upgrade" }
 }
 $aside = @(Get-ChildItem -LiteralPath (Split-Path -Parent $Runs) -Filter "*corrupt*" -ErrorAction SilentlyContinue)
 if ($aside.Count -gt 0) { Fail "the new version set runs.json aside as damaged: $($aside.Name -join ', ')" }
-Write-Host "Config edit kept; label file, frame and runs.json unchanged."
+Write-Host "Config edit kept; $(($kept | ForEach-Object { Split-Path -Leaf $_ }) -join ', ') unchanged."
 
 Write-Host "== uninstall (REMOVEDATA=1)"
 $log = Join-Path $here "msi-upgrade-uninstall.log"

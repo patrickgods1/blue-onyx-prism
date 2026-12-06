@@ -208,15 +208,34 @@ $clm = "`$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; . 
 $text = (& powershell.exe -NoProfile -NonInteractive -Command $clm) -join ' '
 Check ($text -match 'ConstrainedLanguage mode' -and $text -match ' 1$' -and -not (Test-Path -LiteralPath (Join-Path $Base 'clm'))) "Constrained Language stops with a message ($text)"
 
-# As the MSI runs it: powershell.exe -File with -BopMode, output redirected (WixQuietExec), here
-# with this test's folders instead of ProgramData.
-function Invoke-AsMsi([string]$Arguments) {
+# The MSI's folders against the known ones (pure: reads the known folders, writes nothing).
+$knownRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism'
+$knownProg = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism'
+$knownScripts = Join-Path $knownProg 'scripts'
+Check ($null -eq (Get-BopMsiFolderProblem "$knownRoot\" $knownProg.ToUpperInvariant() $knownScripts)) 'the known folders pass (case and a trailing \ aside)'
+Check ((Get-BopMsiFolderProblem 'D:\Elsewhere' $knownProg $knownScripts) -match 'was given the data folder D:\\Elsewhere') 'another data folder is refused'
+Check ((Get-BopMsiFolderProblem $knownRoot 'D:\Elsewhere' 'D:\Elsewhere\scripts') -match 'was given the program folder D:\\Elsewhere') 'another program folder is refused'
+Check ((Get-BopMsiFolderProblem $knownRoot $knownProg 'D:\Elsewhere\scripts') -match 'runs its check from D:\\Elsewhere\\scripts') 'the script run from elsewhere is refused'
+Check ((Get-BopMsiFolderProblem '' $knownProg $knownScripts) -match 'was not told') 'no data folder is refused'
+Check ((Get-BopMsiFolderProblem $knownRoot '' $knownScripts) -match 'was not told') 'no program folder is refused'
+Check ($null -eq (Get-BopMsiFolderProblem 'D:\Elsewhere' 'D:\Prog' 'D:\Prog\scripts' -AnyFolders)) '-AnyFolders skips only the comparison with the known folders'
+Check ((Get-BopMsiFolderProblem 'D:\Elsewhere' 'D:\Prog' 'D:\Other\scripts' -AnyFolders) -match 'runs its check from') 'but not the script folder check'
+
+# As the MSI runs it: powershell.exe -File with -BopMode, output redirected (WixQuietExec), from
+# <program folder>\scripts, here with this test's folders instead of ProgramData and Program Files.
+# $ModulePath: the child's PSModulePath (default: none, powershell.exe's own).
+$asProg = Join-Path $Base 'as-msi-program'
+New-Item -ItemType Directory -Path (Join-Path $asProg 'scripts') | Out-Null
+$asScript = Join-Path $asProg 'scripts\data_folder.ps1'
+Copy-Item -LiteralPath $script -Destination $asScript
+function Invoke-AsMsi([string]$Arguments, [string]$From = $asScript, [string]$ModulePath = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
-    $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`" $Arguments"
+    $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$From`" $Arguments"
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if ($ModulePath) { $psi.EnvironmentVariables['PSModulePath'] = $ModulePath }
     $proc = [System.Diagnostics.Process]::Start($psi)
     $err = $proc.StandardError.ReadToEndAsync()
     $text = $proc.StandardOutput.ReadToEnd()
@@ -224,12 +243,33 @@ function Invoke-AsMsi([string]$Arguments) {
     return [pscustomobject]@{ Code = $proc.ExitCode; Text = $text.Trim(); Errors = $err.Result.Trim() }
 }
 $asMsi = Join-Path $Base 'as-msi'
-$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$asMsi`" -BopProgramFolder `"$prog`" -BopOwner $me -BopOwners $me -BopAdmin $me"
+$asArgs = "-BopProgramFolder `"$asProg`" -BopOwner $me -BopOwners $me -BopAdmin $me"
+# Not its folders: refused before anything is made (exit 1 / for Remove 0, the folder kept).
+$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$asMsi`" $asArgs"
+Check ($r.Code -eq 1 -and $r.Text -match '^Blue Onyx Prism setup stopped: setup was given the data folder' -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Install refuses folders that are not the known ones ($($r.Text)$($r.Errors))"
+$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$asMsi`" $asArgs -BopAnyFolders" $script
+Check ($r.Code -eq 1 -and $r.Text -match 'runs its check from' -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Install refuses a script outside <program folder>\scripts ($($r.Text)$($r.Errors))"
+$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$asMsi`" -BopOwner $me -BopOwners $me -BopAdmin $me -BopAnyFolders"
+Check ($r.Code -eq 1 -and $r.Text -match 'was not told' -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Install refuses without -BopProgramFolder ($($r.Text)$($r.Errors))"
+# Modules planted in the first folder of PSModulePath, exporting commands the script calls
+# (a module that exports none is never autoloaded): the MSI's step never loads them. Without the
+# PSModulePath line at the top of the script, Windows PowerShell loads all three from here.
+$planted = Join-Path $Base 'planted-modules'
+$canary = Join-Path $Base 'planted-module-ran'
+foreach ($m in @(@('Microsoft.PowerShell.Utility', 'Write-Host'), @('Microsoft.PowerShell.Management', 'Join-Path'), @('Microsoft.PowerShell.Security', 'Get-Acl'))) {
+    $name = $m[0]
+    New-Item -ItemType Directory -Path (Join-Path $planted $name) | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $planted "$name\$name.psm1"), "[System.IO.File]::AppendAllText('$canary', '$name ')`nfunction $($m[1]) { }`nExport-ModuleMember -Function $($m[1])`n")
+}
+$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$asMsi`" $asArgs -BopAnyFolders" -ModulePath "$planted;$PSHOME\Modules"
 Check ($r.Code -eq 0 -and $r.Text -match '^Blue Onyx Prism data folder: .* made;' -and -not $r.Errors) "-BopMode Install makes a root, plain text on stdout ($($r.Text)$($r.Errors))"
 Check (Test-BopSddlExact -Sddl (Sddl $asMsi) -Dacl $rootDacl) 'with exactly the root DACL'
-$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$old`" -BopProgramFolder `"$prog`" -BopOwner $me -BopOwners $me -BopAdmin $me"
+Check (-not (Test-Path -LiteralPath $canary)) "no module of the planted PSModulePath folder was loaded ($(if (Test-Path -LiteralPath $canary) { Get-Content -LiteralPath $canary }))"
+$r = Invoke-AsMsi "-BopMode Install -BopRoot `"$old`" $asArgs -BopAnyFolders"
 Check ($r.Code -eq 1 -and $r.Text -match '^Blue Onyx Prism setup stopped:') "-BopMode Install exits 1 on a 0.2.0-like root ($($r.Text)$($r.Errors))"
-$r = Invoke-AsMsi "-BopMode Remove -BopRoot `"$asMsi`" -BopOwners $me -BopAdmin $me"
+$r = Invoke-AsMsi "-BopMode Remove -BopRoot `"$asMsi`" $asArgs"
+Check ($r.Code -eq 0 -and $r.Text -match 'left the data folder in place: setup was given the data folder' -and (Test-Path -LiteralPath $asMsi)) "-BopMode Remove keeps folders that are not the known ones ($($r.Text)$($r.Errors))"
+$r = Invoke-AsMsi "-BopMode Remove -BopRoot `"$asMsi`" $asArgs -BopAnyFolders"
 Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Remove deletes it ($($r.Text)$($r.Errors))"
 
 # --- Helpers of scripts\install_service.ps1 ---------------------------------------------------

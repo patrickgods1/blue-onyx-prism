@@ -155,14 +155,78 @@ jobs:
         env:
           SMOKE_ROUNDS: "6"
         run: ../packaging/smoke-test-installers.sh .
-      - name: "Smoke-test installers (Windows round 7: repair, service running)"
+      - name: "Smoke-test installers (Windows round 7: repair, service running; ONE-OFF block 1 of 4)"
         if: runner.os == 'Windows'
         shell: bash
         timeout-minutes: 25
         working-directory: dist
         env:
-          SMOKE_ROUNDS: "7"
+          SMOKE_ROUNDS: "7,7,7,7,7"
         run: ../packaging/smoke-test-installers.sh .
+      # ONE-OFF (S1b, BopWaitServiceExit): round 7 twenty times; each block's logs before the next
+      # block writes over them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && always()
+        with:
+          name: round-7-block-1-logs
+          path: |
+            dist/*-7*.log
+            dist/smoke-7-7-7-7-7.log
+          if-no-files-found: ignore
+      - name: "Smoke-test installers (Windows round 7: repair, service running; ONE-OFF block 2 of 4)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "7,7,7,7,7"
+        run: ../packaging/smoke-test-installers.sh .
+      # ONE-OFF (S1b, BopWaitServiceExit): round 7 twenty times; each block's logs before the next
+      # block writes over them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && always()
+        with:
+          name: round-7-block-2-logs
+          path: |
+            dist/*-7*.log
+            dist/smoke-7-7-7-7-7.log
+          if-no-files-found: ignore
+      - name: "Smoke-test installers (Windows round 7: repair, service running; ONE-OFF block 3 of 4)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "7,7,7,7,7"
+        run: ../packaging/smoke-test-installers.sh .
+      # ONE-OFF (S1b, BopWaitServiceExit): round 7 twenty times; each block's logs before the next
+      # block writes over them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && always()
+        with:
+          name: round-7-block-3-logs
+          path: |
+            dist/*-7*.log
+            dist/smoke-7-7-7-7-7.log
+          if-no-files-found: ignore
+      - name: "Smoke-test installers (Windows round 7: repair, service running; ONE-OFF block 4 of 4)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "7,7,7,7,7"
+        run: ../packaging/smoke-test-installers.sh .
+      # ONE-OFF (S1b, BopWaitServiceExit): round 7 twenty times; each block's logs before the next
+      # block writes over them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && always()
+        with:
+          name: round-7-block-4-logs
+          path: |
+            dist/*-7*.log
+            dist/smoke-7-7-7-7-7.log
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
