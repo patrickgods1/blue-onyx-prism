@@ -98,6 +98,8 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
 Write-Host "Building $out (version $Version) ..."
 $wixArgs = @(
     "build", (Join-Path $PSScriptRoot "main.wxs"),
+    # WixUI strings of our own: the failed-install page names the data-folder check and the log.
+    "-loc", (Join-Path $PSScriptRoot "en-us.wxl"),
     "-acceptEula", "wix7",
     "-arch", "x64",
     "-d", "Version=$Version",

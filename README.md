@@ -213,7 +213,17 @@ port 32168. The installers are not code-signed yet:
   Start Menu shortcut to the web UI, and gives the service 75 s to stop at an OS shutdown (its
   preshutdown timeout; Windows' default is 10 s). Silent install: `msiexec /i <file>.msi /qn /norestart`. Uninstall from
   *Settings > Apps*; it keeps `C:\ProgramData\BlueOnyxPrism` ([what uninstalling keeps](#uninstalling-keeps-your-data)).
-  Upgrading to a newer MSI keeps it too. If you installed the service earlier with `scripts\install_service.ps1`,
+  Upgrading to a newer MSI keeps it too.
+  The program always goes to `C:\Program Files\Blue Onyx Prism` (setup runs programs from there with
+  full rights, so it must be a folder only administrators can change; an `INSTALLFOLDER=` is refused,
+  and an older install in a folder you chose moves there on upgrade). Setup makes
+  `C:\ProgramData\BlueOnyxPrism` so that only administrators, SYSTEM and the service can change it
+  (every user can read the folder and the files directly in it, such as the config the tray reads, but
+  nothing below). If that folder already exists and other accounts could have changed it (versions
+  0.1.0 and 0.2.0 left it that way), setup stops, changes nothing and keeps the installed version
+  running: see [Upgrading from 0.2.0 or earlier](#upgrading-from-020-or-earlier). The reason is in the
+  setup log (`msiexec /i <file>.msi /l*v setup.log`, a line starting `Blue Onyx Prism setup stopped:`).
+  If you installed the service earlier with `scripts\install_service.ps1`,
   run `scripts\uninstall_service.ps1` first; the MSI refuses to install over it. The console
   `blue-onyx-prism.exe` in Program Files still looks for a config next to itself, so pass
   `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` to work on the
@@ -250,6 +260,71 @@ Version 0.2.0 and older worked the other way round on two of these, and an insta
 uninstalls by its own rules: its MSI deletes the data unless you pass `KEEPDATA=1`, and `dnf remove`
 deletes it with no option to keep it. Upgrade to a newer version first, then uninstall that one.
 `KEEPDATA=1` is still accepted by newer MSIs, and wins over `REMOVEDATA=1`.
+
+### Upgrading from 0.2.0 or earlier
+
+Windows MSI only. Versions 0.1.0 and 0.2.0 left `C:\ProgramData\BlueOnyxPrism` writable by every
+account on the PC, and the service loads DLLs and models from it, so a newer installer does not use
+that folder. With 0.2.0 or earlier installed (or a development build from before this rule, also
+numbered 0.2.0) and that folder there, or a file of that name, setup stops before it changes
+anything, with a message that starts "Blue Onyx Prism setup stopped:"; a folder like that without
+the old version installed stops setup the same way, with "Setup ended because of an error; nothing
+was changed". Either way the version you have keeps running. The one step: set the old folder
+aside, then install. In an elevated PowerShell (Start, type *PowerShell*, *Run as administrator*):
+
+```powershell
+Stop-Service BlueOnyxPrismService
+Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old
+```
+
+Then run the installer again. If you installed the old version into a folder other than
+`C:\Program Files\Blue Onyx Prism`, setup stops with a message naming that folder: this version
+installs only there, and a failed upgrade would write the old files back into a folder other
+accounts may be able to change. Set the data folder aside first, as above (the old version's
+uninstall deletes it), then uninstall the old version (*Settings*, *Apps*), then run the installer. It makes a new `C:\ProgramData\BlueOnyxPrism` and the service starts
+from scratch: it downloads OpenVINO, ONNX Runtime and the default model again (the tools for
+exporting and training too, when you use them) and rebuilds its cache, which takes a few minutes;
+the web UI asks you to create the first account, and the HTTPS certificate is new.
+
+Anything in `BlueOnyxPrism.old` may have been changed by another account, so bring back only what
+cannot hurt the new install:
+
+- **Not the config file.** Do not copy `blue_onyx_prism_config_service.json` back, and do not paste
+  it into the new one: a single line someone else added is enough to take the new install over.
+  `tls_cert_path` / `tls_key_path` can name a certificate whose key they hold (they can then read
+  every sign-in on your network); `allowed_networks`, `detection_clients` and `allowed_hosts` widen
+  who may connect; a model's `path` or `classes`, `night_model` and `verify` can load model files
+  from a folder others can write; `save_image_path` and the `collect` folders can send camera
+  frames where others can read them; `download_dir`, `cache_dir`, `log_path`, `models_dir`,
+  `openvino_dir` and `onnxruntime_dir` can move what the service loads. Newer versions also read
+  keys 0.2.0 did not know, so a line that did nothing before can act now. Open the old file in
+  Notepad only to read your settings, and set them again in the web UI (*Config*) or by typing
+  them into the new file: plain values such as `port`, `request_timeout_secs` and
+  `confidence_threshold`, and the names of the models you used.
+- **Not models.** Add them again by name: catalog models download again and exported ones are
+  exported again (the Config page's *Resources* card, *Add to config*), and a model of your own
+  comes from your original file (`blue-onyx-prism.exe --config
+  C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json add-model --path <file>`, elevated),
+  never from the old folder: a file you recognize by name can hold other bytes.
+- `dataset`, if you collected frames (pre-release builds only): frames and label files, which the
+  service reads as data. Copy it back with this command, which skips junctions and links (`/XJ`:
+  another account could have planted one that leads to your own files) and takes no permissions
+  along (`/COPY:DAT`), in an elevated PowerShell with the service stopped. First check that the
+  `dataset` folder itself is no link (the first line prints nothing for a real folder):
+
+  ```powershell
+  (Get-Item -Force C:\ProgramData\BlueOnyxPrism.old\dataset).LinkType
+  Stop-Service BlueOnyxPrismService
+  robocopy C:\ProgramData\BlueOnyxPrism.old\dataset C:\ProgramData\BlueOnyxPrism\dataset /E /XJ /COPY:DAT
+  Start-Service BlueOnyxPrismService
+  ```
+
+  Not `training`: its runs hold checkpoints and models that the training tools and the service
+  load; train again from the dataset.
+- Never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`: they come back by themselves, and a
+  copy would bring along whatever another account put there.
+
+When the service works, delete `C:\ProgramData\BlueOnyxPrism.old`.
 
 **Tray / menu bar icon (Windows and macOS).** The Windows and macOS installers also install a small
 icon app that starts at login (Windows: system tray, macOS: menu bar) and shows whether the service is
@@ -1613,16 +1688,35 @@ the same way. The service managers wait 75 s before they kill it (systemd `Timeo
 launchd `ExitTimeOut`, Docker `stop_grace_period`, the Windows preshutdown timeout), so its own
 end always runs; keep that if you edit the unit, plist or compose file.
 
-**Windows** (elevated PowerShell, from the extracted archive):
+**Windows** (elevated PowerShell, from the archive extracted as administrator into a folder only
+administrators can change, such as `C:\Program Files\BlueOnyxPrism`):
 
 ```powershell
 .\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (local subnet; Domain and Private networks)
+.\scripts\install_service.ps1 -CheckOnly   # only the checks below; changes nothing, needs no administrator rights
 .\scripts\uninstall_service.ps1      # remove the service; the folder stays, with your data (it prints how to delete it)
 ```
 
+The script checks first and changes nothing when a check fails (the rule of the MSI's data folder,
+`scripts\data_folder.ps1`; the message names the folder and the reason). The install dir must be a
+real folder (no junction or link) owned by Administrators, SYSTEM, TrustedInstaller or an
+administrator, and nobody else may be able to write to it: the service runs its exe and loads the
+OpenVINO and ONNX Runtime DLLs from there, so a folder in a user profile or straight under `C:\`
+(every signed-in user may write there) is refused, while one an earlier run of the script set up
+passes. No folder above the install dir or the data root may let another account rename or delete
+it. The data root must be on a local NTFS or ReFS drive (exFAT and FAT keep no permissions). A
+`download_dir` that exists must be owned by Administrators, SYSTEM or an administrator, have a
+protected DACL and let nobody but those and the service write; rename one that does not (for
+example to `<name>.old`), run the script again, which then makes the folder with those
+permissions, and copy back what you trust. `models`, `cache`, `tools`, `openvino`, `onnxruntime`,
+`.downloads`, `auth`, `tools\hf` and the folders the config names must not be junctions or links.
+A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be
+removed: fix the cause and run the script again.
+
 The service runs as the virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalSystem. The
-script resets the install dir's ACL (Administrators and SYSTEM full control, Users read and
-execute) and gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
+script sets the install dir's own ACL (Administrators and SYSTEM full control, Users read and
+execute; nothing below is reset, so `auth` and `tools\hf` keep their own protected DACLs) and
+gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
 dirs `openvino`, `onnxruntime` and `.downloads` (so runtime downloads and updates keep working),
 `blue_onyx_prism_config_service.json` and the files it keeps next to it, plus any `download_dir`,
 `models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. It can add

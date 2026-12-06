@@ -2,10 +2,15 @@
 # Install, check and uninstall this runner's installer(s) in <dir> (CI only: it changes the
 # machine and needs admin / passwordless sudo). Usage: packaging/smoke-test-installers.sh <dir>
 #
-# Windows: the smoke test bounds each program it starts (msiexec, icacls, the CLI); as a last line
-# it runs under `timeout` too (SMOKE_TEST_TIMEOUT, default 20m, under the workflow step's 25 min),
-# so a hang ends here with packaging/windows/diagnose.ps1's report, in the step log and in
-# <dir>/smoke-diagnostics.log (uploaded with the msiexec logs), instead of in the runner's cancel.
+# Windows: the smoke test bounds each program it starts (msiexec, icacls, the CLI). As a last line
+# this script runs it with its output in <dir>/smoke-<rounds>.log (printed here when it ends) and
+# a deadline (SMOKE_TEST_TIMEOUT, default 10m for one round and 20m for more, under the workflow
+# step's 25 min): past it, taskkill /T ends pwsh with every process it started, which could
+# otherwise hold the step's output open and keep the step from ending, then
+# packaging/windows/diagnose.ps1 reports the machine's state (also in
+# <dir>/smoke-diagnostics-<rounds>.log; the workflow uploads both with the msiexec logs).
+# SMOKE_ROUNDS (Windows only, default 1,2,3,4,5,6,7): the rounds of smoke-test.ps1 to run; CI runs
+# each round as a step of its own, so the step list shows which round a lost runner was in.
 set -euo pipefail
 
 DIR="${1:?Usage: $0 <dir>}"
@@ -18,24 +23,41 @@ one() { # exactly one file matching the glob
 }
 
 windows() {
-  local msi limit rc=0
+  local msi limit rounds tag log pid winpid seconds waited=0 rc=0
   msi="$(one "$DIR/*.msi")"
-  limit="${SMOKE_TEST_TIMEOUT:-20m}"
+  rounds="${SMOKE_ROUNDS:-1,2,3,4,5,6,7}"
+  if [[ "$rounds" == *,* ]]; then limit="${SMOKE_TEST_TIMEOUT:-20m}"; else limit="${SMOKE_TEST_TIMEOUT:-10m}"; fi
+  case "$limit" in
+    *m) seconds=$(( ${limit%m} * 60 )) ;;
+    *s) seconds="${limit%s}" ;;
+    *) seconds="$limit" ;;
+  esac
+  tag="${rounds//,/-}"
+  log="$DIR/smoke-$tag.log"
   # -NonInteractive: a prompt fails instead of waiting; stdin from /dev/null: nothing reads the
-  # runner's.
-  local cmd=(pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/smoke-test.ps1" -Msi "$msi")
-  # coreutils' timeout (Git Bash has it), not Windows' timeout.exe, which only waits.
-  if ! timeout --version >/dev/null 2>&1; then
-    "${cmd[@]}" </dev/null
-    return
-  fi
-  timeout --kill-after=30s "$limit" "${cmd[@]}" </dev/null || rc=$?
-  # 124: the limit passed (timeout ended it); 137: it had to be killed after --kill-after.
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-    echo "SMOKE TEST FAILED: still running after $limit (stopped; anything it started, msiexec say, may still run). The machine's state follows." >&2
+  # runner's. Into a file, not the step's pipe: a process left behind cannot hold the step open.
+  pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/smoke-test.ps1" -Msi "$msi" -Rounds "$rounds" \
+    </dev/null >"$log" 2>&1 &
+  pid=$!
+  winpid="$(cat "/proc/$pid/winpid" 2>/dev/null || true)"
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$seconds" ]; do
+    sleep 2
+    waited=$((waited + 2))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    # The whole tree, by its Windows id, while pwsh still lives (taskkill /T follows parent ids).
+    if [ -n "$winpid" ]; then taskkill //T //F //PID "$winpid" >/dev/null 2>&1 || true; fi
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    cat "$log"
+    echo "SMOKE TEST FAILED: rounds $rounds still running after $limit (stopped with every process it started; msiexec's service-side work may still run). The machine's state follows." >&2
     timeout 180s pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/diagnose.ps1" -LogDir "$DIR" \
-      </dev/null 2>&1 | tee "$DIR/smoke-diagnostics.log" || true
+      </dev/null >"$DIR/smoke-diagnostics-$tag.log" 2>&1 || true
+    cat "$DIR/smoke-diagnostics-$tag.log"
+    return 124
   fi
+  wait "$pid" || rc=$?
+  cat "$log"
   return "$rc"
 }
 
