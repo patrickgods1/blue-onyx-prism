@@ -9,8 +9,11 @@
 //!   training environment setup holds the export lock.
 //! - `POST /v1/storage/exports/remove` (`name`): delete one review export; refused while a queued
 //!   or running training run reads it.
+//!
+//! Both POSTs answer 400 for a form without their field ([`form::missing`]).
 
-use super::{AppState, blocking};
+use super::answer::{Answer, Refused, json_fail};
+use super::{AppState, blocking, form};
 use crate::resources::catalog::format_size;
 use crate::storage::{self, sweep, usage};
 use axum::Json;
@@ -25,52 +28,44 @@ use std::time::Duration;
 /// How long `GET /v1/storage` waits for a measurement before answering `computing`.
 const WAIT: Duration = Duration::from_millis(1500);
 
-fn reply(code: StatusCode, v: serde_json::Value) -> Response {
-    (code, Json(v)).into_response()
-}
-
 /// `GET /v1/storage`.
 pub(super) async fn status(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let s = sweep::Settings::for_config(&state.config_read());
         let runs = super::training::records(&state);
         let (report, computing) = usage::current(s, runs, WAIT);
-        reply(
-            StatusCode::OK,
-            serde_json::json!({
-                "success": true,
-                "computing": computing,
-                "report": report.as_deref(),
-            }),
-        )
+        Json(serde_json::json!({
+            "success": true,
+            "computing": computing,
+            "report": report.as_deref(),
+        }))
+        .into_response()
     })
     .await
 }
 
-fn field(form: Result<Form<HashMap<String, String>>, FormRejection>, key: &str) -> String {
-    form.map(|Form(f)| f)
-        .unwrap_or_default()
-        .get(key)
-        .map(|v| v.trim().to_string())
-        .unwrap_or_default()
+/// The required field `key` of the form: 400 when the form could not be read or lacks it.
+fn required(
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
+    key: &str,
+) -> Result<String, Refused> {
+    let Form(f) = posted.map_err(form::rejected)?;
+    form::field_in(&f, key)
+        .map(str::to_string)
+        .ok_or_else(|| form::missing(key))
 }
 
 /// `POST /v1/storage/clear` (`id`).
 pub(super) async fn clear(
     State(state): State<Arc<AppState>>,
     form: Result<Form<HashMap<String, String>>, FormRejection>,
-) -> Response {
-    let id = field(form, "id");
-    blocking(move || {
+) -> Answer {
+    let id = required(form, "id")?;
+    Ok(blocking(move || {
         let Some(what) = sweep::Clear::parse(&id) else {
-            return reply(
+            return json_fail(
                 StatusCode::BAD_REQUEST,
-                serde_json::json!({
-                    "success": false,
-                    "message": format!(
-                        "'{id}' is not something the Storage card can clear; reload the page"
-                    ),
-                }),
+                format!("'{id}' is not something the Storage card can clear; reload the page"),
             );
         };
         let s = sweep::Settings::for_config(&state.config_read());
@@ -91,32 +86,27 @@ pub(super) async fn clear(
                 if !rep.kept.is_empty() {
                     message.push_str(&format!("; kept: {}", rep.kept.join("; ")));
                 }
-                reply(
-                    StatusCode::OK,
-                    serde_json::json!({
-                        "success": rep.kept.is_empty(),
-                        "message": message,
-                        "freed": freed,
-                        "removed": rep.removed,
-                    }),
-                )
+                Json(serde_json::json!({
+                    "success": rep.kept.is_empty(),
+                    "message": message,
+                    "freed": freed,
+                    "removed": rep.removed,
+                }))
+                .into_response()
             }
-            Err(e) => reply(
-                StatusCode::CONFLICT,
-                serde_json::json!({"success": false, "message": format!("{e:#}")}),
-            ),
+            Err(e) => json_fail(StatusCode::CONFLICT, format!("{e:#}")),
         }
     })
-    .await
+    .await)
 }
 
 /// `POST /v1/storage/exports/remove` (`name`).
 pub(super) async fn remove_export(
     State(state): State<Arc<AppState>>,
     form: Result<Form<HashMap<String, String>>, FormRejection>,
-) -> Response {
-    let name = field(form, "name");
-    blocking(move || {
+) -> Answer {
+    let name = required(form, "name")?;
+    Ok(blocking(move || {
         let config = state.config_read().clone();
         let runs = super::training::records(&state);
         let training = crate::training::training_dir(&config);
@@ -129,21 +119,16 @@ pub(super) async fn remove_export(
         let result = sweep::remove_export(&training, &name, &runs, &configured);
         usage::invalidate();
         match result {
-            Ok(r) => reply(
-                StatusCode::OK,
-                serde_json::json!({
-                    "success": true,
-                    "message": format!("removed the export {name} ({} freed)", format_size(r.bytes)),
-                    "freed": r.bytes,
-                }),
-            ),
-            Err(e) => reply(
-                StatusCode::CONFLICT,
-                serde_json::json!({"success": false, "message": format!("{e:#}")}),
-            ),
+            Ok(r) => Json(serde_json::json!({
+                "success": true,
+                "message": format!("removed the export {name} ({} freed)", format_size(r.bytes)),
+                "freed": r.bytes,
+            }))
+            .into_response(),
+            Err(e) => json_fail(StatusCode::CONFLICT, format!("{e:#}")),
         }
     })
-    .await
+    .await)
 }
 
 #[cfg(test)]
@@ -235,6 +220,36 @@ mod tests {
 
         let (code, _, _) = call(&state, post("/v1/storage/clear", "id=cache%3A..%2Fmodels")).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
+
+        // A missing or blank field, or a form that cannot be read, is a 400 that names it
+        // (an empty `name` reached the removal before and answered 409).
+        for (uri, body, key) in [
+            ("/v1/storage/clear", "", "`id`"),
+            ("/v1/storage/clear", "id=+", "`id`"),
+            ("/v1/storage/exports/remove", "name=", "`name`"),
+        ] {
+            let (code, _, b) = call(&state, post(uri, body)).await;
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{uri} {body}: {v}");
+            assert_eq!(v["success"], false);
+            assert!(v["message"].as_str().unwrap().contains(key), "{v}");
+        }
+        let (code, _, b) = call(
+            &state,
+            Request::post("/v1/storage/clear")
+                .body(Body::from("id=staging"))
+                .unwrap(),
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("the form could not be read"),
+            "{v}"
+        );
 
         let (code, _, _) = call(
             &state,

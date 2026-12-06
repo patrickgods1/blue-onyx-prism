@@ -1,7 +1,8 @@
 //! Byte caps on UTF-8 text (std only): [`cap_bytes`] cuts a string to at most N bytes on a
 //! character boundary, [`cap_name`] to [`MAX_NAME_BYTES`] for a client-chosen name (an upload's
 //! `image_name`, a static-memory camera key). Callers that cut by characters (an ellipsis for
-//! display) keep their own helpers: their limit counts something else.
+//! display) keep their own helpers: their limit counts something else. [`capitalized`] starts a
+//! sentence or a label with an upper-case letter.
 
 /// Longest client-chosen name kept, in bytes: an upload's `image_name` (cut at the request edge)
 /// and a [`crate::static_memory::camera_key`]. Both land in every dataset sidecar and in memory
@@ -25,9 +26,28 @@ pub fn cap_bytes(s: &str, max: usize) -> &str {
     s.get(..end).unwrap_or_default()
 }
 
+/// `s` with its first letter in upper case ("auto-label run" -> "Auto-label run"); the rest as
+/// it is.
+pub fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capitalized_changes_only_the_first_letter() {
+        assert_eq!(capitalized(""), "");
+        assert_eq!(capitalized("labelling"), "Labelling");
+        assert_eq!(capitalized("auto-label run"), "Auto-label run");
+        assert_eq!(capitalized("Export again"), "Export again");
+        assert_eq!(capitalized("éte NOW"), "Éte NOW");
+        // A letter whose upper case is two letters.
+        assert_eq!(capitalized("ßx"), "SSx");
+    }
 
     /// M2: a client-chosen name cannot grow what is kept per camera and written per frame.
     #[test]

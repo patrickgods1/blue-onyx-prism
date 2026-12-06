@@ -5,14 +5,14 @@
 //! config write goes through one `save_config` call; file I/O and search run in
 //! `server::blocking`.
 
-use super::{ApiError, form_field, form_models, json_fail};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
 use crate::config_form::{
     DeviceChange, ProfileChange, ThresholdChange, apply_device_thresholds, apply_model_devices,
     apply_model_thresholds,
 };
-use crate::server::form::checked;
+use crate::server::answer::{Refused, json_fail};
+use crate::server::form::{self, all, checked, value};
 use crate::server::{AppState, save_config, schedule_restart};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
@@ -38,7 +38,7 @@ pub(in crate::server) async fn apply(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || apply_blocking(&state, &form)).await
 }
@@ -85,14 +85,14 @@ fn apply_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Response 
 
 /// The saved results of the apply actions: 404 when there are none yet, 500 when they cannot
 /// be read.
-fn results_for_apply(state: &AppState) -> Result<BenchmarkResults, ApiError> {
+fn results_for_apply(state: &AppState) -> Result<BenchmarkResults, Refused> {
     match BenchmarkResults::load(&results_path(&state.config_path)) {
         Ok(Some(r)) => Ok(r),
-        Ok(None) => Err(ApiError::new(
+        Ok(None) => Err(Refused::new(
             StatusCode::NOT_FOUND,
             "no benchmark results yet; run a benchmark first",
         )),
-        Err(e) => Err(ApiError::new(
+        Err(e) => Err(Refused::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("{e:#}"),
         )),
@@ -104,12 +104,12 @@ fn results_for_apply(state: &AppState) -> Result<BenchmarkResults, ApiError> {
 fn device_picks(
     state: &AppState,
     form: &[(String, String)],
-) -> Result<Vec<(String, Option<String>)>, ApiError> {
-    let models = form_models(form);
+) -> Result<Vec<(String, Option<String>)>, Refused> {
+    let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
     if !checked(form, "all") {
-        return match (models.as_slice(), form_field(form, "device")) {
+        return match (models.as_slice(), value(form, "device")) {
             ([model], Some(device)) => Ok(vec![(model.clone(), Some(device.to_string()))]),
-            _ => Err(ApiError::new(
+            _ => Err(Refused::new(
                 StatusCode::BAD_REQUEST,
                 "give `model` and `device`, or `all=1` to apply every recommendation",
             )),
@@ -119,7 +119,7 @@ fn device_picks(
     let only = (!models.is_empty()).then_some(models.as_slice());
     let recs = results.recommendations(only);
     if recs.is_empty() {
-        return Err(ApiError::new(
+        return Err(Refused::new(
             StatusCode::NOT_FOUND,
             "the saved results recommend no device for these models",
         ));
@@ -196,10 +196,10 @@ fn device_outcome(
 /// The saved results and stored predictions, or a 400 telling to run a benchmark first.
 fn search_data(
     state: &AppState,
-) -> Result<(BenchmarkResults, Arc<crate::benchmark::search::StoredPreds>), ApiError> {
+) -> Result<(BenchmarkResults, Arc<crate::benchmark::search::StoredPreds>), Refused> {
     use crate::benchmark::search::{StoredPreds, preds_path};
     let none = || {
-        ApiError::new(
+        Refused::new(
             StatusCode::BAD_REQUEST,
             "no stored predictions: run a benchmark first (it stores the predictions the \
              threshold search needs)",
@@ -209,7 +209,7 @@ fn search_data(
         Ok(Some(r)) => r,
         Ok(None) => return Err(none()),
         Err(e) => {
-            return Err(ApiError::new(
+            return Err(Refused::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("{e:#}"),
             ));
@@ -218,7 +218,7 @@ fn search_data(
     match StoredPreds::load_cached(&preds_path(&state.config_path)) {
         Ok(Some(p)) if !p.runs.is_empty() => Ok((results, p)),
         Ok(_) => Err(none()),
-        Err(e) => Err(ApiError::new(
+        Err(e) => Err(Refused::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("{e:#}"),
         )),
@@ -248,11 +248,11 @@ pub(in crate::server) async fn search_options(State(state): State<Arc<AppState>>
     crate::server::blocking(move || {
         let (results, preds) = match search_data(&state) {
             Ok(d) => d,
-            Err(e) if e.status == StatusCode::BAD_REQUEST => {
+            Err(Refused((StatusCode::BAD_REQUEST, message))) => {
                 return Json(serde_json::json!({
                     "success": true,
                     "available": false,
-                    "message": e.message,
+                    "message": message,
                 }))
                 .into_response();
             }
@@ -284,7 +284,7 @@ pub(in crate::server) async fn threshold_search(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || threshold_search_blocking(&state, &form)).await
 }
@@ -365,7 +365,7 @@ pub(in crate::server) async fn apply_threshold(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || apply_threshold_blocking(&state, &form)).await
 }
@@ -530,11 +530,11 @@ fn skipped_note(skipped: &[String]) -> String {
 
 /// The refusal of an "apply all" that found nothing to apply because every suggestion of
 /// `skipped` cannot be saved (409), else the usual 404 `none`.
-fn nothing_to_apply(skipped: &[String], none: &str) -> ApiError {
+fn nothing_to_apply(skipped: &[String], none: &str) -> Refused {
     if skipped.is_empty() {
-        return ApiError::new(StatusCode::NOT_FOUND, none.to_string());
+        return Refused::new(StatusCode::NOT_FOUND, none.to_string());
     }
-    ApiError::new(
+    Refused::new(
         StatusCode::CONFLICT,
         format!(
             "not applied: {}; save those on the Benchmark's Tune step, or type a value",
@@ -551,15 +551,15 @@ fn suggested(
     state: &AppState,
     only: Option<&[String]>,
     confirm: bool,
-) -> Result<(Vec<crate::benchmark::eval::tune::Suggested>, Vec<String>), ApiError> {
+) -> Result<(Vec<crate::benchmark::eval::tune::Suggested>, Vec<String>), Refused> {
     let results = results_for_apply(state)?;
     let preds = crate::benchmark::search::StoredPreds::load_cached(
         &crate::benchmark::search::preds_path(&state.config_path),
     )
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+    .map_err(|e| Refused::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
     .filter(|p| !p.runs.is_empty())
     .ok_or_else(|| {
-        ApiError::new(
+        Refused::new(
             StatusCode::NOT_FOUND,
             "no stored predictions: run a benchmark first",
         )
@@ -614,8 +614,8 @@ struct ThresholdPick {
 fn threshold_picks(
     state: &AppState,
     form: &[(String, String)],
-) -> Result<(Vec<ThresholdPick>, Vec<String>), ApiError> {
-    let models = form_models(form);
+) -> Result<(Vec<ThresholdPick>, Vec<String>), Refused> {
+    let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
     if checked(form, "all") {
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
@@ -651,18 +651,18 @@ fn threshold_picks(
         return Ok((picks, skipped));
     }
     let usage = || {
-        ApiError::new(
+        Refused::new(
             StatusCode::BAD_REQUEST,
             "give `model` and `threshold` (repeated in pairs, each optionally followed by \
              `device` for a confidence profile), or `all=1` to apply every best threshold",
         )
     };
-    let parse = |t: &str, profile: bool| -> Result<Option<f32>, ApiError> {
+    let parse = |t: &str, profile: bool| -> Result<Option<f32>, Refused> {
         if t.eq_ignore_ascii_case("global") || (profile && t.eq_ignore_ascii_case("none")) {
             return Ok(None);
         }
         t.parse::<f32>().map(Some).map_err(|_| {
-            ApiError::new(
+            Refused::new(
                 StatusCode::BAD_REQUEST,
                 format!("threshold: '{t}' is not a number"),
             )
@@ -688,7 +688,7 @@ fn threshold_picks(
                     device: None,
                 })
             })
-            .collect::<Result<Vec<_>, ApiError>>()
+            .collect::<Result<Vec<_>, Refused>>()
             .map(|p| (p, Vec::new()));
     }
     // With profiles: each `model` starts a pick; its `threshold` and optional `device` follow.
@@ -725,7 +725,7 @@ fn threshold_picks(
                 device,
             })
         })
-        .collect::<Result<Vec<_>, ApiError>>()
+        .collect::<Result<Vec<_>, Refused>>()
         .map(|p| (p, Vec::new()))
 }
 
@@ -752,7 +752,7 @@ pub(in crate::server) async fn apply_profiles(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || apply_profiles_blocking(&state, &form)).await
 }
@@ -767,8 +767,8 @@ struct ProfileForm {
 }
 
 /// Parse an apply-profiles form (see [`apply_profiles`]); `all=1` reads the saved results.
-fn profile_form(state: &AppState, form: &[(String, String)]) -> Result<ProfileForm, ApiError> {
-    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
+fn profile_form(state: &AppState, form: &[(String, String)]) -> Result<ProfileForm, Refused> {
+    let bad = |m: String| Refused::new(StatusCode::BAD_REQUEST, m);
     let mut out = ProfileForm::default();
     for (k, v) in form {
         match k.as_str() {
@@ -815,7 +815,7 @@ fn profile_form(state: &AppState, form: &[(String, String)]) -> Result<ProfileFo
         }
     }
     if checked(form, "all") {
-        let models = form_models(form);
+        let models: Vec<String> = all(form, "model").into_iter().map(str::to_string).collect();
         let only = (!models.is_empty()).then_some(models.as_slice());
         let confirm = checked(form, "confirm");
         let (ok, skipped) = suggested(state, only, confirm)?;
@@ -952,6 +952,38 @@ mod tests {
         let saved = Config::load(&cfg_path).unwrap();
         assert_eq!(saved.models[1].device.as_deref(), Some("ort:coreml"));
         assert_eq!(*st.config_read(), saved);
+
+        // An empty device is the global one (what Undo posts back for `global`), never a missing
+        // field; then back, the fields trimmed.
+        let (s, v) = call(&st, post("/v1/benchmark/apply", "model=DFINE-S&device=")).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(Config::load(&cfg_path).unwrap().models[1].device, None);
+        let (s, v) = call(
+            &st,
+            post(
+                "/v1/benchmark/apply",
+                "model=+DFINE-S+&device=+ort%3Acoreml+",
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let saved = Config::load(&cfg_path).unwrap();
+        assert_eq!(saved.models[1].device.as_deref(), Some("ort:coreml"));
+
+        // A form that cannot be read (no form content type) is a 400 in the shared wording.
+        let unreadable = axum::http::Request::post("/v1/benchmark/apply")
+            .body(axum::body::Body::from("model=DFINE-S&device=ort%3Acpu"))
+            .unwrap();
+        let (s, v) = call(&st, unreadable).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["success"], false);
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("the form could not be read ("),
+            "{v}"
+        );
 
         // Invalid input changes nothing.
         for body in [

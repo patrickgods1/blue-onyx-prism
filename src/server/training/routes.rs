@@ -13,7 +13,7 @@ use super::view::{SCENE_CHOICES, flash, group_comparison, view};
 use super::{poll, records, runs, service, shown, started_queue, sync_store, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::answer::json_fail;
+use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
 use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, render, save_config};
@@ -442,12 +442,13 @@ fn worker_lines(
 
 /// `POST /v1/training/balance-preview` with the queue form's fields (urlencoded): what
 /// balancing would do to each run's training frames ([`balance_preview_json`]). 400 with
-/// `{success: false, message}` for a bad field or folder; a browser request marked
-/// `Sec-Fetch-Site: cross-site` is 403.
+/// `{success: false, message}` for a bad field or folder, 413 over
+/// [`crate::server::BALANCE_PREVIEW_LIMIT`]; a
+/// browser request marked `Sec-Fetch-Site: cross-site` is 403.
 pub(in crate::server) async fn balance_preview(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
     if crate::server::guard::fetch_site_cross(&headers) {
         return json_fail(
@@ -456,6 +457,10 @@ pub(in crate::server) async fn balance_preview(
              only.",
         );
     }
+    let body = match body_bytes(body) {
+        Ok(b) => b,
+        Err((status, message)) => return json_fail(status, message),
+    };
     blocking(move || {
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
@@ -516,21 +521,16 @@ struct MetricColumnsBody {
 /// `POST /v1/training/metric-columns` with `{columns: ["map", "f2", ...]}`: saves the per-epoch
 /// table's columns (`training.metric_columns`, [`crate::training::config::
 /// validate_metric_columns`]; the default list is stored as empty) and answers the effective
-/// list. 415 without a JSON body, 400 on a bad list.
+/// list. 413 over [`crate::server::review::SMALL_BODY_LIMIT`], 415 without a JSON body, 400 on a
+/// bad list.
 pub(in crate::server) async fn metric_columns(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
-    if !crate::server::answer::is_json(&headers) {
-        return json_fail(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "send the body as JSON (Content-Type: application/json)",
-        );
-    }
-    let b: MetricColumnsBody = match serde_json::from_slice(&body) {
+    let b: MetricColumnsBody = match json_body(&headers, body) {
         Ok(b) => b,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
+        Err((status, message)) => return json_fail(status, message),
     };
     blocking(move || {
         use crate::training::config::{DEFAULT_METRIC_COLUMNS, validate_metric_columns};

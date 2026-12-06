@@ -5,9 +5,10 @@
 //! - `GET` answers `{"available", "reason", "busy"}` without opening anything.
 //! - `POST` (JSON `{"kind": "video"|"folder"|"model"|"classes", "start"?: path}`) opens the
 //!   dialog and answers `{"path"}` or `{"cancelled": true}` (also after [`DIALOG_TIMEOUT`],
-//!   when the child is killed), else 409 `{"available": false, "message"}` (no desktop, a peer
-//!   that is not this machine, the dialog failed to start) or 409 `{"busy": true, "message"}`
-//!   (one dialog at a time, process-wide). An admin route: signed in (a session or the API
+//!   when the child is killed), else 409 `{"success": false, "available": false, "message"}` (no
+//!   desktop, a peer that is not this machine, the dialog failed to start), 409 `{"success":
+//!   false, "busy": true, "message"}` (one dialog at a time, process-wide) or 400 `{"success":
+//!   false, "message"}` (a body that is not that JSON). An admin route: signed in (a session or the API
 //!   token), the `Host` check of [`super::guard`] applies, and the POST passes the CSRF guard;
 //!   even signed in, a remote peer gets "unavailable", since the dialog would open on a screen it
 //!   cannot see. So
@@ -48,6 +49,7 @@
 //! the paths that person chose, for an hour. The in-page listing (`GET /v1/fs/browse`) keeps
 //! the roots rule (SV-10 unchanged), so a pick never widens what the page can list.
 
+use super::answer::json_fail;
 use super::browse::{plain, strip_verbatim};
 use super::guard::{host_part, request_host};
 use super::{AppState, blocking, loopback_peer};
@@ -855,7 +857,7 @@ fn local_peer(peer: Option<SocketAddr>) -> bool {
 fn unavailable(message: String) -> Response {
     (
         StatusCode::CONFLICT,
-        Json(serde_json::json!({ "available": false, "message": message })),
+        Json(serde_json::json!({ "success": false, "available": false, "message": message })),
     )
         .into_response()
 }
@@ -896,32 +898,28 @@ pub(super) async fn pick(
     let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
         Ok(b) => b,
         Err(e) => {
-            return (
+            return json_fail(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "message": format!("Cannot read the request: {e}") })),
-            )
-                .into_response();
+                format!("Cannot read the request: {e}"),
+            );
         }
     };
     let pr: PickRequest = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(e) => {
-            return (
+            return json_fail(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "message": format!(
-                        "Expected JSON {{\"kind\": \"video\"|\"folder\"|\"model\"|\"classes\", \
-                         \"start\": path}}: {e}"
-                    )
-                })),
-            )
-                .into_response();
+                format!(
+                    "Expected JSON {{\"kind\": \"video\"|\"folder\"|\"model\"|\"classes\", \
+                     \"start\": path}}: {e}"
+                ),
+            );
         }
     };
     let Some(guard) = BusyGuard::acquire() else {
         return (
             StatusCode::CONFLICT,
-            Json(serde_json::json!({ "busy": true, "message": BUSY_MESSAGE })),
+            Json(serde_json::json!({ "success": false, "busy": true, "message": BUSY_MESSAGE })),
         )
             .into_response();
     };
@@ -1521,6 +1519,7 @@ mod tests {
         assert_eq!(s, StatusCode::CONFLICT);
         let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(j["available"], false);
+        assert_eq!(j["success"], false, "every refusal carries `success`");
         assert!(j["message"].as_str().unwrap().contains("another machine"));
 
         let get = from_peer(
@@ -1532,10 +1531,16 @@ mod tests {
         let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(j["available"], false);
 
-        let (s, _, _) = call(&state, post(LOCAL, r#"{"kind":"photo"}"#)).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
-        let (s, _, _) = call(&state, post(LOCAL, "kind=folder")).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
+        for bad in [r#"{"kind":"photo"}"#, "kind=folder"] {
+            let (s, _, b) = call(&state, post(LOCAL, bad)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST);
+            let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(j["success"], false, "{j}");
+            assert!(
+                j["message"].as_str().unwrap().starts_with("Expected JSON"),
+                "{j}"
+            );
+        }
 
         // Local GET answers a shape (the value depends on the host's desktop).
         let get = Request::get("/v1/fs/pick").body(Body::empty()).unwrap();
@@ -1555,6 +1560,7 @@ mod tests {
             assert_eq!(s, StatusCode::CONFLICT);
             let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
             assert_eq!(j["busy"], true);
+            assert_eq!(j["success"], false);
             assert_eq!(j["message"], BUSY_MESSAGE);
         }
         drop(g);

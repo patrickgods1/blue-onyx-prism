@@ -7,7 +7,7 @@
 
 use super::{devices_snapshot, json_fail, models_now};
 use crate::benchmark::{BenchmarkResults, results_path};
-use crate::server::AppState;
+use crate::server::{AppState, form};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -26,13 +26,9 @@ pub(in crate::server) async fn save_report(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
-    let dir = form
-        .iter()
-        .find(|(k, _)| k == "dir")
-        .map(|(_, v)| v.trim().to_string())
-        .unwrap_or_default();
+    let dir = form::field(&form, "dir").unwrap_or_default().to_string();
     crate::server::blocking(move || save_blocking(&state, &dir)).await
 }
 

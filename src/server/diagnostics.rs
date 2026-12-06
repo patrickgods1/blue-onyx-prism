@@ -62,17 +62,13 @@ pub(super) async fn download(State(state): State<Arc<AppState>>) -> Response {
             bytes,
         )
             .into_response(),
-        Err(e) => (
+        Err(e) => super::answer::json_fail(
             StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(serde_json::json!({
-                "success": false,
-                "message": format!(
-                    "could not build the diagnostics zip: {e:#}. Try `blue-onyx-prism \
-                     diagnostics --out <dir>` on this machine, or check the log"
-                ),
-            })),
-        )
-            .into_response(),
+            format!(
+                "could not build the diagnostics zip: {e:#}. Try `blue-onyx-prism \
+                 diagnostics --out <dir>` on this machine, or check the log"
+            ),
+        ),
     }
 }
 

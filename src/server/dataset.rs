@@ -7,7 +7,8 @@
 //! same summary as JSON. Plain HTML forms: the page needs no script (`browse.js` only adds the
 //! folder field's Browse... button).
 
-use super::form::{field, parse, value};
+use super::answer::json_fail;
+use super::form::{self, field, parse, value};
 use super::{AppState, blocking, encode_uri_component, render, save_config};
 use crate::collect::health::{Counts, DropCount, Health};
 use crate::collect::layout::{self, REVIEW_QUEUE_FILE, SCENES};
@@ -466,11 +467,7 @@ pub(super) async fn resume(State(state): State<Arc<AppState>>) -> Response {
 }
 
 fn not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(serde_json::json!({ "success": false, "message": "not a frame of the dataset" })),
-    )
-        .into_response()
+    json_fail(StatusCode::NOT_FOUND, "not a frame of the dataset")
 }
 
 /// A frame's file `ext` for `?path=<scene>/<camera>/<date>/<stem>.jpg`.
@@ -479,12 +476,12 @@ async fn serve(
     q: Option<HashMap<String, String>>,
     ext: &'static str,
 ) -> Response {
-    let Some(rel) = q.and_then(|q| q.get("path").cloned()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "success": false, "message": "give `path`" })),
-        )
-            .into_response();
+    let Some(rel) = q
+        .as_ref()
+        .and_then(|q| form::field_in(q, "path"))
+        .map(str::to_string)
+    else {
+        return form::missing("path").into_response();
     };
     blocking(move || {
         let dirs = {

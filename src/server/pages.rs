@@ -858,6 +858,10 @@ pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     })
 }
 
+/// What `/logs.json` answers in a process that captures no log (both `message` and `error`, as
+/// its refusals: [`json_error`]).
+const NO_LOG_CAPTURE: &str = "log capture is not available in this process";
+
 /// `GET /logs.json?after=<seq>&level=<min>&limit=<n>`: captured log events newer than `after`
 /// at `level` or more severe, oldest first. `last` is the cursor for the next poll; a `last`
 /// below the client's cursor means the process restarted.
@@ -903,7 +907,8 @@ pub(super) async fn logs_json(
         }
         None => Json(serde_json::json!({
             "success": false,
-            "message": "log capture is not available in this process",
+            "message": NO_LOG_CAPTURE,
+            "error": NO_LOG_CAPTURE,
             "level": level,
             "entries": [],
             "last": 0,
@@ -977,7 +982,7 @@ pub(super) async fn favicon() -> Response {
     (
         [
             (header::CONTENT_TYPE, "image/x-icon"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::CACHE_CONTROL, ICON_CACHE),
         ],
         FAVICON_ICO,
     )
@@ -1862,7 +1867,11 @@ console.log('ok');
         let plain = test_state();
         let (s, body) = get_text(&plain, "/logs.json").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("\"success\":false"));
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], false);
+        // Its callers read `error` (answer.rs), logs.js reads `message`.
+        assert_eq!(v["error"], NO_LOG_CAPTURE);
+        assert_eq!(v["message"], NO_LOG_CAPTURE);
     }
 
     /// review-bulk.js reads its followed task through `TrainArea.jobs`: the Review tab must load

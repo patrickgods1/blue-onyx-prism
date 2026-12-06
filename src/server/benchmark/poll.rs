@@ -405,7 +405,7 @@ mod tests {
     use crate::benchmark::service::{ProgressView, RunRequest, RunState, Status};
     use crate::config::ModelConfig;
     use axum::body::Body;
-    use axum::http::{HeaderMap, Request, header};
+    use axum::http::{HeaderMap, Request, StatusCode, header};
     use tower::ServiceExt;
 
     #[test]

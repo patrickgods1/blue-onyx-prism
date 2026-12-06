@@ -7,14 +7,11 @@
 //! benchmark history routes, whose callers read `error`. Both carry `message`, so a client that
 //! reads `message` reads either.
 //!
-//! [`Refused`] is a refusal not built yet: a route returning [`Answer`] checks with `?`.
+//! [`Refused`] is a refusal not built yet: a route returning [`Answer`] checks with `?`; one
+//! that answers elsewhere (an HTML page, [`json_error`]) takes its [`Refused::into_parts`].
 //! [`json_body`] reads a POST's JSON body: 413 over the route's cap, 415 without a JSON content
-//! type, 400 when it does not parse.
-
-#![allow(
-    dead_code,
-    reason = "phase 9: the copies move over to these; the lead removes this allow"
-)]
+//! type, 400 when it does not parse; [`body_bytes`] is its first step, for a route whose body is
+//! not JSON.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -54,6 +51,11 @@ impl Refused {
     pub(super) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self((status, message.into()))
     }
+
+    /// Status and message, for an answer built elsewhere.
+    pub(super) fn into_parts(self) -> Problem {
+        self.0
+    }
 }
 
 impl From<Problem> for Refused {
@@ -81,20 +83,26 @@ pub(super) fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// The JSON body of a POST: 413 over the route's cap, 415 without a JSON content type, 400
-/// (`invalid JSON body: ...`) when it does not parse.
-pub(super) fn json_body<T: for<'de> Deserialize<'de>>(
-    headers: &HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<T, Problem> {
-    let body = body.map_err(|e| {
+/// The body of a POST: 413 over the route's cap (`DefaultBodyLimit`), else the rejection's own
+/// status when it could not be read.
+pub(super) fn body_bytes(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Problem> {
+    body.map_err(|e| {
         let s = e.status();
         if s == StatusCode::PAYLOAD_TOO_LARGE {
             (s, "request body too large".to_string())
         } else {
             (s, format!("could not read the request body: {e}"))
         }
-    })?;
+    })
+}
+
+/// The JSON body of a POST: 413 over the route's cap, 415 without a JSON content type, 400
+/// (`invalid JSON body: ...`) when it does not parse.
+pub(super) fn json_body<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<T, Problem> {
+    let body = body_bytes(body)?;
     if !is_json(headers) {
         return Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,

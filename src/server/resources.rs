@@ -1,8 +1,9 @@
 //! Resource, model-add and model-export endpoints of the admin API.
 
+use super::answer::json_fail;
 use super::apply::apply_config;
 use super::config_page::{config_template, save_config};
-use super::{AppState, blocking, render, wants_html};
+use super::{AppState, blocking, form, render, wants_html};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -42,15 +43,19 @@ pub(super) async fn resources_json(State(state): State<Arc<AppState>>) -> Respon
     .await
 }
 
-/// Form (or urlencoded API) fields of the resource actions: `id`, optional `confirm_large`
-/// ([`super::form::truthy`]: `0`, `no`, `false`, `off` or empty do not confirm).
-fn action_fields(form: &HashMap<String, String>) -> (String, bool) {
-    let id = form
-        .get("id")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let confirm = super::form::checked_in(form, "confirm_large");
-    (id, confirm)
+/// The form (or urlencoded API) fields of a resource action and its `id`; else the answer
+/// ([`action_outcome`]) of a form that could not be read or names no `id`: 400.
+fn action_form(
+    state: &AppState,
+    headers: &HeaderMap,
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
+) -> Result<(HashMap<String, String>, String), Box<Response>> {
+    let read = posted.map_err(form::rejected).and_then(|Form(f)| {
+        let id = form::field_in(&f, "id").ok_or_else(|| form::missing("id"))?;
+        let id = id.to_string();
+        Ok((f, id))
+    });
+    read.map_err(|e| Box::new(action_outcome(state, headers, "", Err(e.into_parts()))))
 }
 
 /// Answer a resource action: the config page (browsers) or `{success, message}` JSON with
@@ -115,11 +120,7 @@ fn action_outcome(
     }
     match result {
         Ok(m) => Json(serde_json::json!({"success": true, "message": m})).into_response(),
-        Err((status, e)) => (
-            status,
-            Json(serde_json::json!({"success": false, "message": e})),
-        )
-            .into_response(),
+        Err((status, e)) => json_fail(status, e),
     }
 }
 
@@ -137,8 +138,11 @@ pub(super) async fn resources_download(
     form: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let (id, confirm) = action_fields(&form);
+        let (fields, id) = match action_form(&state, &headers, form) {
+            Ok(f) => f,
+            Err(r) => return *r,
+        };
+        let confirm = form::checked_in(&fields, "confirm_large");
         let cfg = state.config_read().clone();
         let result = match &state.resources {
             Some(ctx) => crate::resources::actions::download(ctx, &cfg, &id, confirm),
@@ -158,8 +162,10 @@ pub(super) async fn resources_remove(
 ) -> Response {
     blocking(move || {
         use crate::resources::actions;
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let (id, _) = action_fields(&form);
+        let id = match action_form(&state, &headers, form) {
+            Ok((_, id)) => id,
+            Err(r) => return *r,
+        };
         let cfg = state.config_read().clone();
         let result = actions::remove(state.resources.as_ref(), &cfg, &id).map(|removed| {
             if removed.config_entries.is_empty() {
@@ -207,8 +213,10 @@ pub(super) async fn resources_add_to_config(
     form: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let (id, _) = action_fields(&form);
+        let id = match action_form(&state, &headers, form) {
+            Ok((_, id)) => id,
+            Err(r) => return *r,
+        };
         let mut outcome = String::new();
         let saved = save_config(&state, "resources add-to-config", |c| {
             outcome = crate::resources::actions::add_to_config(state.resources.as_ref(), c, &id)
@@ -239,12 +247,14 @@ pub(super) async fn models_add(
 ) -> Response {
     blocking(move || {
         use crate::resources::actions::{ActionError, CUSTOM_MODEL_ROW, CustomModel};
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let field = |k: &str| {
-            form.get(k)
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default()
+        let fields = match form {
+            Ok(Form(f)) => f,
+            Err(e) => {
+                let e = form::rejected(e).into_parts();
+                return action_outcome(&state, &headers, CUSTOM_MODEL_ROW, Err(e));
+            }
         };
+        let field = |k| form::field_in(&fields, k).unwrap_or_default().to_string();
         let some = |s: String| (!s.is_empty()).then_some(s);
         let family = match field("family").to_ascii_lowercase().as_str() {
             "" => Ok(crate::model::ModelFamilyKind::Auto),
@@ -346,9 +356,12 @@ pub(super) async fn resources_export(
     form: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let (id, confirm) = action_fields(&form);
-        let add = super::form::checked_in(&form, "add_to_config");
+        let (fields, id) = match action_form(&state, &headers, form) {
+            Ok(f) => f,
+            Err(r) => return *r,
+        };
+        let confirm = form::checked_in(&fields, "confirm_large");
+        let add = form::checked_in(&fields, "add_to_config");
         let cfg = state.config_read().clone();
         let on_done: Option<crate::resources::export::OnDone> = add.then(|| {
             let config = state.config.clone();
@@ -403,8 +416,10 @@ pub(super) async fn resources_export_cancel(
     form: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let form = form.map(|Form(f)| f).unwrap_or_default();
-        let (id, _) = action_fields(&form);
+        let id = match action_form(&state, &headers, form) {
+            Ok((_, id)) => id,
+            Err(r) => return *r,
+        };
         let result = match &state.resources {
             Some(ctx) => crate::resources::actions::cancel_export(ctx, &id),
             None => Err(no_manager()),
@@ -434,19 +449,55 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// QA-094: `confirm_large` of the download and export routes reads false-like values as off
-    /// (`no` confirmed a large download before).
-    #[test]
-    fn false_like_confirm_large_does_not_confirm() {
-        for v in crate::server::form::FALSE_LIKE {
-            let f = HashMap::from([
-                ("id".to_string(), " x ".to_string()),
-                ("confirm_large".to_string(), v.to_string()),
-            ]);
-            assert_eq!(action_fields(&f), ("x".to_string(), false), "{v:?}");
+    /// A resource action whose form names no `id` (absent or blank) or cannot be read is a 400
+    /// that says so (it went on with an empty id before: a 404 for resource ''); a browser gets
+    /// the Config page with the message.
+    #[tokio::test]
+    async fn an_action_without_an_id_is_a_400() {
+        let (state, root) = resources_state();
+        for uri in [
+            "/v1/resources/download",
+            "/v1/resources/remove",
+            "/v1/resources/add-to-config",
+            "/v1/resources/export",
+            "/v1/resources/export/cancel",
+        ] {
+            for body in ["", "id=+&confirm_large=1"] {
+                let (s, b) = post_action(&state, uri, body).await;
+                assert_eq!(s, StatusCode::BAD_REQUEST, "{uri} {body:?}: {b}");
+                assert_eq!(b["success"], false);
+                assert!(
+                    b["message"].as_str().unwrap().contains("no `id`"),
+                    "{uri}: {b}"
+                );
+            }
         }
-        let f = HashMap::from([("confirm_large".to_string(), "1".to_string())]);
-        assert!(action_fields(&f).1);
+        // No form content type: the form cannot be read.
+        let (s, _, b) = call(
+            &state,
+            axum::http::Request::post("/v1/resources/download")
+                .body(axum::body::Body::from("id=model%3Afixture-model"))
+                .unwrap(),
+        )
+        .await;
+        let b: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        assert!(
+            b["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("the form could not be read"),
+            "{b}"
+        );
+        // A browser: the page, with the message.
+        let (s, _, b) = call(&state, post_form("/v1/resources/download", "id=", true)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b).contains("the request has no"));
+        // The id is trimmed.
+        let (s, b) = post_action(&state, "/v1/resources/download", "id=+nope+").await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+        assert!(!b["message"].as_str().unwrap().contains(" nope "), "{b}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// QA-244: a large download with a false-like `confirm_large` is the large-download refusal

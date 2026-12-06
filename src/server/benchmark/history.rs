@@ -9,6 +9,7 @@
 use crate::benchmark::history::{self, History, HistoryEntry, comparable, history_path};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::server::AppState;
+use crate::server::form::{self, field};
 // The history routes answer `error` too ([`json_error`]); `message` keeps the shape of the other
 // benchmark endpoints.
 use crate::server::answer::json_error;
@@ -62,7 +63,7 @@ pub(in crate::server) async fn history_get(
     let q = query.map(|Query(q)| q).unwrap_or_default();
     crate::server::blocking(move || {
         let (_, h, _) = load(&state);
-        let only = q.get("model").map(|m| m.trim()).filter(|m| !m.is_empty());
+        let only = form::field_in(&q, "model");
         let key = crate::registry::normalize_name;
         let mut models = serde_json::Map::new();
         let mut comp = serde_json::Map::new();
@@ -96,7 +97,7 @@ pub(in crate::server) async fn history_compare(
 ) -> Response {
     let q = query.map(|Query(q)| q).unwrap_or_default();
     crate::server::blocking(move || {
-        let field = |k: &str| q.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
+        let field = |k| form::field_in(&q, k);
         let (Some(model), Some(a), Some(b)) = (field("model"), field("a"), field("b")) else {
             return json_error(
                 StatusCode::BAD_REQUEST,
@@ -126,21 +127,6 @@ pub(in crate::server) async fn history_compare(
         .into_response()
     })
     .await
-}
-
-/// The form fields, or why the form does not parse.
-fn form_of(
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
-) -> Result<Vec<(String, String)>, String> {
-    form.map(|Form(f)| f)
-        .map_err(|e| format!("invalid form: {e}"))
-}
-
-fn field<'f>(form: &'f [(String, String)], key: &str) -> Option<&'f str> {
-    form.iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.trim())
-        .filter(|v| !v.is_empty())
 }
 
 /// A pin or delete of a run the history (as read under its update lock) does not hold: 404,
@@ -239,9 +225,12 @@ pub(in crate::server) async fn history_pin(
     State(state): State<Arc<AppState>>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
-    let form = match form_of(form) {
-        Ok(f) => f,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
+    let form = match form {
+        Ok(Form(f)) => f,
+        Err(e) => {
+            let (status, message) = form::rejected(e).into_parts();
+            return json_error(status, message);
+        }
     };
     crate::server::blocking(move || {
         let (Some(model), Some(run_id)) = (field(&form, "model"), field(&form, "run_id")) else {
@@ -274,9 +263,12 @@ pub(in crate::server) async fn history_delete(
     State(state): State<Arc<AppState>>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
-    let form = match form_of(form) {
-        Ok(f) => f,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, e),
+    let form = match form {
+        Ok(Form(f)) => f,
+        Err(e) => {
+            let (status, message) = form::rejected(e).into_parts();
+            return json_error(status, message);
+        }
     };
     crate::server::blocking(move || {
         let model = field(&form, "model").map(str::to_string);

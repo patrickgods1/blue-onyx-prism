@@ -11,8 +11,7 @@ use crate::benchmark::search::file_stamp;
 use crate::benchmark::service::{RunRequest, SEVERAL_GPUS_WARNING, parse_devices};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::DatasetRef;
-use crate::server::form::truthy;
-use crate::server::{AppState, save_config};
+use crate::server::{AppState, form, save_config};
 use crate::training::service::RunRecord;
 use crate::training::task::TaskRecord;
 use axum::Json;
@@ -118,15 +117,7 @@ fn running_job(runs: &[RunRecord], tasks: &[TaskRecord]) -> Option<String> {
         tasks
             .iter()
             .find(|t| t.state.is_active())
-            .map(|t| format!("{} '{}'", sentence_start(t.kind.noun()), t.title))
-    })
-}
-
-/// `noun` starting a sentence: its first letter in upper case ("Auto-label run").
-fn sentence_start(noun: &str) -> String {
-    let mut chars = noun.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
+            .map(|t| format!("{} '{}'", crate::text::capitalized(t.kind.noun()), t.title))
     })
 }
 
@@ -142,7 +133,7 @@ pub(in crate::server) async fn start(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || start_blocking(&state, &form)).await
 }
@@ -176,7 +167,7 @@ fn start_blocking(state: &AppState, form: &[(String, String)]) -> Response {
         );
     }
     let gpus = gpu_devices(&req.devices);
-    if gpus.len() > 1 && !form.iter().any(|(k, v)| k == CONFIRM_GPUS && truthy(v)) {
+    if gpus.len() > 1 && !form::checked(form, CONFIRM_GPUS) {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
@@ -238,7 +229,7 @@ pub(in crate::server) async fn settings(
 ) -> Response {
     let mut form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || {
         if let Err(r) = add_folder(&state, &mut form) {
@@ -254,12 +245,7 @@ pub(in crate::server) async fn settings(
 /// Browse... in the last hour ([`crate::server::browse::allowed_path`]); otherwise the error
 /// answer.
 fn add_folder(state: &AppState, form: &mut Vec<(String, String)>) -> Result<(), Box<Response>> {
-    let Some(raw) = form
-        .iter()
-        .find(|(k, _)| k == "add_folder")
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    else {
+    let Some(raw) = form::field(form, "add_folder").map(str::to_string) else {
         return Ok(());
     };
     let shown = raw.strip_prefix(images::DIR_PREFIX).unwrap_or(&raw).trim();
@@ -344,19 +330,14 @@ pub(in crate::server) async fn remove_dataset(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || remove_dataset_blocking(&state, &form)).await
 }
 
 /// [`remove_dataset`] off the runtime threads: the config write (SV-06).
 fn remove_dataset_blocking(state: &AppState, form: &[(String, String)]) -> Response {
-    let Some(value) = form
-        .iter()
-        .find(|(k, _)| k == "dataset")
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    else {
+    let Some(value) = form::field(form, "dataset").map(str::to_string) else {
         return json_fail(
             StatusCode::BAD_REQUEST,
             "give `dataset`, the folder dataset to remove",

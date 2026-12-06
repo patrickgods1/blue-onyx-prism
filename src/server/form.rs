@@ -11,7 +11,16 @@
 //! fields in order, repeated names kept, as `axum::Form<Vec<(String, String)>>` does. Then one
 //! name per meaning: [`value`] is the first field trimmed, empty kept (present and empty means
 //! something: unset); [`field`] the first field trimmed and non-empty (empty = absent); [`all`]
-//! every such field trimmed and non-empty; [`num`] a [`field`] parsed as a number.
+//! every such field trimmed and non-empty; [`num`] a [`field`] parsed as a number. A form read
+//! into a map (axum's `Form<HashMap<..>>`, last value wins) has [`field_in`] and [`checked_in`].
+//!
+//! Refusals, one wording each on every route: [`rejected`] is the 400 of a form or query string
+//! that could not be read (axum's rejection), [`missing`] the 400 of a required field that is
+//! absent or empty. Both say the page is probably out of date: the pages always send them.
+
+use super::answer::Refused;
+use axum::http::StatusCode;
+use std::collections::HashMap;
 
 /// The fields of an `application/x-www-form-urlencoded` body in order, repeated names kept (the
 /// page's frame checkboxes and model ticks need them): `&`-separated, `+` is a space, `%` takes
@@ -39,6 +48,33 @@ pub(super) fn all<'a>(f: &'a [(String, String)], k: &str) -> Vec<&'a str> {
         .map(|(_, v)| v.trim())
         .filter(|v| !v.is_empty())
         .collect()
+}
+
+/// [`field`] for a form read into a map (one value per name).
+pub(super) fn field_in<'a>(f: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
+    f.get(k).map(|v| v.trim()).filter(|v| !v.is_empty())
+}
+
+/// The 400 of a form or query string that could not be read (`e`: axum's rejection).
+pub(super) fn rejected(e: impl std::fmt::Display) -> Refused {
+    Refused::new(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "the form could not be read ({e}); the page is probably out of date, so reload it \
+             and try again"
+        ),
+    )
+}
+
+/// The 400 of a request without the required field `k` (absent or empty).
+pub(super) fn missing(k: &str) -> Refused {
+    Refused::new(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "the request has no `{k}`; the page is probably out of date, so reload it and try \
+             again"
+        ),
+    )
 }
 
 /// The [`field`] `k` as a number; None when absent or empty, an error naming `what` when it does
@@ -73,7 +109,7 @@ pub(super) fn checked(f: &[(String, String)], k: &str) -> bool {
 }
 
 /// [`checked`] for a form read into a map (one value per name).
-pub(super) fn checked_in(f: &std::collections::HashMap<String, String>, k: &str) -> bool {
+pub(super) fn checked_in(f: &HashMap<String, String>, k: &str) -> bool {
     f.get(k).is_some_and(|v| truthy(v))
 }
 
@@ -183,11 +219,40 @@ mod tests {
         assert!(checked(&f("a", "on"), "a"));
         assert!(!checked(&f("a", "no"), "a"));
         assert!(!checked(&f("b", "on"), "a"));
-        let mut m = std::collections::HashMap::new();
+        let mut m = HashMap::new();
         assert!(!checked_in(&m, "a"));
         m.insert("a".to_string(), "0".to_string());
         assert!(!checked_in(&m, "a"));
         m.insert("a".to_string(), "1".to_string());
         assert!(checked_in(&m, "a"));
+    }
+
+    #[test]
+    fn field_in_trims_and_drops_empty() {
+        let m: HashMap<String, String> = [("a", " x "), ("e", "  "), ("z", "")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(field_in(&m, "a"), Some("x"));
+        assert_eq!(field_in(&m, "e"), None);
+        assert_eq!(field_in(&m, "z"), None);
+        assert_eq!(field_in(&m, "missing"), None);
+    }
+
+    #[test]
+    fn refusals_are_400_with_one_wording() {
+        let (s, m) = rejected("Expected request with `Content-Type: x`").into_parts();
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            m,
+            "the form could not be read (Expected request with `Content-Type: x`); the page is \
+             probably out of date, so reload it and try again"
+        );
+        let (s, m) = missing("id").into_parts();
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            m,
+            "the request has no `id`; the page is probably out of date, so reload it and try again"
+        );
     }
 }

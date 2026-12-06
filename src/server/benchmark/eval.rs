@@ -18,7 +18,6 @@
 //! snapshot file stamps, config revision, goal, set, scene, ...), so a page switching tabs does
 //! not recompute.
 
-use super::{ApiError, json_fail};
 use crate::benchmark::combos::{Inputs, Parts};
 use crate::benchmark::current::ModelNow;
 use crate::benchmark::eval::{Goal, compare, tune};
@@ -26,6 +25,8 @@ use crate::benchmark::search::file_stamp;
 use crate::benchmark::search::{CACHE_IDLE, IdleCache, StoredPreds, preds_path};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
+use crate::server::answer::{Answer, Refused, json_fail};
+use crate::server::form::{self, field_in as q};
 use crate::server::{AppState, save_config};
 use axum::Json;
 use axum::extract::rejection::{FormRejection, QueryRejection};
@@ -88,14 +89,14 @@ pub(super) fn load(
     state: &AppState,
     cfg: Config,
     now: HashMap<String, ModelNow>,
-) -> Result<Loaded, ApiError> {
+) -> Result<Loaded, Refused> {
     let mut results = BenchmarkResults::load_or_warn(&results_path(&state.config_path))
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
+        .ok_or_else(|| Refused::new(StatusCode::NOT_FOUND, "no benchmark results yet"))?;
     let preds = StoredPreds::load_cached(&preds_path(&state.config_path))
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+        .map_err(|e| Refused::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
         .filter(|p| !p.runs.is_empty())
         .ok_or_else(|| {
-            ApiError::new(
+            Refused::new(
                 StatusCode::NOT_FOUND,
                 "no stored predictions: run a benchmark first",
             )
@@ -143,13 +144,8 @@ impl Loaded {
     }
 }
 
-/// A trimmed, non-empty query value.
-fn q<'a>(m: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
-    m.get(k).map(|s| s.trim()).filter(|s| !s.is_empty())
-}
-
 /// The saved goal with what the query tries.
-fn goal_of(cfg: &Config, m: &HashMap<String, String>) -> Result<Goal, ApiError> {
+fn goal_of(cfg: &Config, m: &HashMap<String, String>) -> Result<Goal, Refused> {
     cfg.benchmark
         .goal
         .try_with(
@@ -158,14 +154,14 @@ fn goal_of(cfg: &Config, m: &HashMap<String, String>) -> Result<Goal, ApiError> 
             q(m, "classes"),
             q(m, "budget").or_else(|| q(m, "speed_budget_ms")),
         )
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| Refused::new(StatusCode::BAD_REQUEST, e))
 }
 
 /// The cached answer under `key`, else `make()`'s (cached when it succeeded).
 fn cached(
     key: String,
-    make: impl FnOnce() -> Result<serde_json::Value, ApiError>,
-) -> Result<Arc<serde_json::Value>, ApiError> {
+    make: impl FnOnce() -> Result<serde_json::Value, Refused>,
+) -> Result<Arc<serde_json::Value>, Refused> {
     cached_in(&VIEWS, key, make)
 }
 
@@ -173,8 +169,8 @@ fn cached(
 fn cached_in(
     cache: &'static ViewCache,
     key: String,
-    make: impl FnOnce() -> Result<serde_json::Value, ApiError>,
-) -> Result<Arc<serde_json::Value>, ApiError> {
+    make: impl FnOnce() -> Result<serde_json::Value, Refused>,
+) -> Result<Arc<serde_json::Value>, Refused> {
     if let Some(v) = cache.get(&key) {
         return Ok(v);
     }
@@ -183,7 +179,7 @@ fn cached_in(
     Ok(v)
 }
 
-fn answer(r: Result<Arc<serde_json::Value>, ApiError>) -> Response {
+fn answer(r: Result<Arc<serde_json::Value>, Refused>) -> Response {
     match r {
         Ok(v) => Json((*v).clone()).into_response(),
         Err(e) => e.into_response(),
@@ -192,31 +188,19 @@ fn answer(r: Result<Arc<serde_json::Value>, ApiError>) -> Response {
 
 type QueryMap = Result<Query<HashMap<String, String>>, QueryRejection>;
 
-fn query_map(query: QueryMap) -> Result<HashMap<String, String>, Box<Response>> {
-    query.map(|Query(q)| q).map_err(|e| {
-        Box::new(json_fail(
-            StatusCode::BAD_REQUEST,
-            format!("invalid query: {e}"),
-        ))
-    })
-}
-
 /// `GET /v1/benchmark/compare` (see the module docs).
 pub(in crate::server) async fn compare_route(
     State(state): State<Arc<AppState>>,
     query: QueryMap,
-) -> Response {
-    let m = match query_map(query) {
-        Ok(m) => m,
-        Err(r) => return *r,
-    };
-    crate::server::blocking(move || answer(compare_blocking(&state, &m))).await
+) -> Answer {
+    let Query(m) = query.map_err(form::rejected)?;
+    Ok(crate::server::blocking(move || answer(compare_blocking(&state, &m))).await)
 }
 
 fn compare_blocking(
     state: &AppState,
     m: &HashMap<String, String>,
-) -> Result<Arc<serde_json::Value>, ApiError> {
+) -> Result<Arc<serde_json::Value>, Refused> {
     let (revision, cfg) = state.config.snapshot();
     let goal = goal_of(&cfg, m)?;
     let set = q(m, "set").map(str::to_string);
@@ -224,7 +208,7 @@ fn compare_blocking(
     if let Some(s) = &scene
         && !compare::SCENES.contains(&s.as_str())
     {
-        return Err(ApiError::new(
+        return Err(Refused::new(
             StatusCode::BAD_REQUEST,
             format!("scene '{s}': use all, day, night or ir"),
         ));
@@ -253,21 +237,18 @@ fn saved_of(cfg: &Config, model: &str, device: &str) -> Option<(f32, String)> {
 pub(in crate::server) async fn tune_route(
     State(state): State<Arc<AppState>>,
     query: QueryMap,
-) -> Response {
-    let m = match query_map(query) {
-        Ok(m) => m,
-        Err(r) => return *r,
-    };
-    crate::server::blocking(move || answer(tune_blocking(&state, &m))).await
+) -> Answer {
+    let Query(m) = query.map_err(form::rejected)?;
+    Ok(crate::server::blocking(move || answer(tune_blocking(&state, &m))).await)
 }
 
 fn tune_blocking(
     state: &AppState,
     m: &HashMap<String, String>,
-) -> Result<Arc<serde_json::Value>, ApiError> {
+) -> Result<Arc<serde_json::Value>, Refused> {
     let (revision, cfg) = state.config.snapshot();
     let model = q(m, "model")
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "give `model`"))?
+        .ok_or_else(|| form::missing("model"))?
         .to_string();
     let device = q(m, "device").map(str::to_string);
     let set = q(m, "set").map(str::to_string);
@@ -293,7 +274,7 @@ fn tune_blocking(
                 saved: None,
             },
         )
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+        .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
         // The saved value of the device the view chose.
         let mut view = probe;
         view.saved = saved_of(&l.cfg, &view.model, &view.device).map(|(t, s)| tune::Saved {
@@ -308,22 +289,19 @@ fn tune_blocking(
 pub(in crate::server) async fn tune_images_route(
     State(state): State<Arc<AppState>>,
     query: QueryMap,
-) -> Response {
-    let m = match query_map(query) {
-        Ok(m) => m,
-        Err(r) => return *r,
-    };
-    crate::server::blocking(move || answer(tune_images_blocking(&state, &m))).await
+) -> Answer {
+    let Query(m) = query.map_err(form::rejected)?;
+    Ok(crate::server::blocking(move || answer(tune_images_blocking(&state, &m))).await)
 }
 
 fn tune_images_blocking(
     state: &AppState,
     m: &HashMap<String, String>,
-) -> Result<Arc<serde_json::Value>, ApiError> {
-    let bad = |s: String| ApiError::new(StatusCode::BAD_REQUEST, s);
+) -> Result<Arc<serde_json::Value>, Refused> {
+    let bad = |s: String| Refused::new(StatusCode::BAD_REQUEST, s);
     let (revision, cfg) = state.config.snapshot();
     let model = q(m, "model")
-        .ok_or_else(|| bad("give `model`".into()))?
+        .ok_or_else(|| form::missing("model"))?
         .to_string();
     let device = q(m, "device").map(str::to_string);
     let set = q(m, "set").map(str::to_string);
@@ -381,7 +359,7 @@ fn tune_images_blocking(
                 limit,
             },
         )
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+        .map_err(|e| Refused::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
         Ok(serde_json::json!({ "success": true, "images": ex }))
     })
 }
@@ -417,7 +395,7 @@ pub(in crate::server) async fn goal_route(
 ) -> Response {
     let form = match form {
         Ok(Form(f)) => f,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid form: {e}")),
+        Err(e) => return form::rejected(e).into_response(),
     };
     crate::server::blocking(move || goal_blocking(&state, &form)).await
 }

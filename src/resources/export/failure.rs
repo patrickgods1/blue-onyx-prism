@@ -248,7 +248,7 @@ pub(crate) fn classify(lines: &[String], ctx: &FailureContext<'_>) -> Option<Str
                 "Python crashed in native code ({}); the log above has its faulthandler stack. \
                  {} again; if it keeps crashing, {}",
                 quote(l),
-                capitalized(ctx.verb()),
+                crate::text::capitalized(ctx.verb()),
                 remove_env(ctx.task)
             ));
         }
@@ -262,20 +262,12 @@ pub(crate) fn classify(lines: &[String], ctx: &FailureContext<'_>) -> Option<Str
                 "Python exited without an error message{after} (likely a native crash in a \
                  library); the log above has a faulthandler stack if any. {} again; if it keeps \
                  failing, {}",
-                capitalized(ctx.verb()),
+                crate::text::capitalized(ctx.verb()),
                 remove_env(ctx.task)
             ));
         }
     }
     None
-}
-
-/// `verb` with its first letter in upper case ("Export again").
-fn capitalized(verb: &str) -> String {
-    let mut c = verb.chars();
-    c.next().map_or_else(String::new, |f| {
-        f.to_uppercase().chain(c).collect::<String>()
-    })
 }
 
 /// `e` with the classified cause in front when it is a [`ChildFailed`] that [`classify`]
