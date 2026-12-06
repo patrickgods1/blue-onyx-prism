@@ -1626,10 +1626,282 @@ mod tests {
         }
     }
 
+    /// One path the URL unification moves (`old` -> `new`; the README's HTTP API table lists
+    /// the routes): the one method it serves and the body limit its POST keeps (`None`: a GET,
+    /// or a POST whose handler reads no body). Every one is an admin route before and after; no
+    /// aliases: once moved, the old path is no route at all (404).
+    struct Moved {
+        method: &'static str,
+        old: &'static str,
+        new: &'static str,
+        limit: Option<usize>,
+    }
+
+    impl Moved {
+        /// The path served now.
+        fn live(&self) -> &'static str {
+            if MOVED_APPLIED { self.new } else { self.old }
+        }
+
+        /// The path that must be no route now (before the rename: the new one, so the table
+        /// cannot name a path some other route already has).
+        fn gone(&self) -> &'static str {
+            if MOVED_APPLIED { self.old } else { self.new }
+        }
+    }
+
+    /// Whether the routes of [`MOVED`] are served at their new paths (and [`DROPPED`] gone);
+    /// flipped by the commit that renames them.
+    const MOVED_APPLIED: bool = false;
+
+    const fn moved(
+        method: &'static str,
+        old: &'static str,
+        new: &'static str,
+        limit: Option<usize>,
+    ) -> Moved {
+        Moved {
+            method,
+            old,
+            new,
+            limit,
+        }
+    }
+
+    /// `BODY_LIMIT` on a form post is the router's default (no layer of its own), the limit
+    /// these routes have today; the probe proves no smaller layer crept in and none was lost.
+    const MOVED: &[Moved] = &[
+        moved("GET", "/stats.json", "/v1/stats", None),
+        moved("GET", "/logs.json", "/v1/logs", None),
+        moved("GET", "/dataset/image", "/v1/dataset/image", None),
+        moved("GET", "/dataset/sidecar", "/v1/dataset/sidecar", None),
+        moved(
+            "POST",
+            "/dataset/settings",
+            "/train/collect/settings",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/dataset/review",
+            "/train/collect/review",
+            Some(BODY_LIMIT),
+        ),
+        moved("POST", "/dataset/resume", "/train/collect/resume", None),
+        moved("GET", "/v1/training", "/v1/train", None),
+        moved(
+            "POST",
+            "/v1/training/metric-columns",
+            "/v1/train/metric-columns",
+            Some(review::SMALL_BODY_LIMIT),
+        ),
+        moved(
+            "GET",
+            "/v1/training/dataset-classes",
+            "/v1/train/dataset-classes",
+            None,
+        ),
+        moved(
+            "POST",
+            "/v1/training/balance-preview",
+            "/v1/train/balance-preview",
+            Some(BALANCE_PREVIEW_LIMIT),
+        ),
+        moved("GET", "/v1/training/compare", "/v1/train/compare", None),
+        moved(
+            "GET",
+            "/v1/training/switch-preview",
+            "/v1/train/switch-preview",
+            None,
+        ),
+        moved(
+            "GET",
+            "/v1/training/import/preview",
+            "/v1/train/import/preview",
+            None,
+        ),
+        moved(
+            "POST",
+            "/training/autolabel/preview",
+            "/v1/autolabel/preview",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/queue",
+            "/train/train/queue",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/datasets",
+            "/train/train/datasets",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/dir",
+            "/train/train/dir",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/remove-env",
+            "/train/train/remove-env",
+            None,
+        ),
+        moved(
+            "POST",
+            "/training/import",
+            "/train/import/start",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/autolabel",
+            "/train/autolabel/start",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/use",
+            "/train/models/use",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/revert",
+            "/train/models/revert",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/cancel",
+            "/train/jobs/cancel",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/finish",
+            "/train/jobs/finish",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/pause",
+            "/train/jobs/pause",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/resume",
+            "/train/jobs/resume",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/remove",
+            "/train/jobs/remove",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/retry-export",
+            "/train/jobs/retry-export",
+            Some(BODY_LIMIT),
+        ),
+    ];
+
+    /// The old pages' redirects (`GET`, 307 to a Train tab), dropped without a successor.
+    const DROPPED: &[&str] = &["/dataset", "/review", "/training"];
+
+    /// No aliases, same methods, same body limits: a moved path answers 404 at its old address
+    /// (signed in or not, browser or script) and is an admin route at the new one, serving only
+    /// its method, and a body one byte over its limit is refused there (413) before the handler
+    /// runs, so nothing is queued or saved. Where a body of exactly the limit is harmless (a 400
+    /// or a preview that writes nothing) it is sent too, so the limit is not smaller either.
+    #[tokio::test]
+    async fn moved_urls_have_no_alias_and_keep_their_body_limits() {
+        let routes = |list: Vec<(&'static str, MethodRouter<Shared>)>| -> Vec<&'static str> {
+            list.into_iter().map(|(p, _)| p).collect()
+        };
+        let admin = routes(admin_routes());
+        let mut routed = admin.clone();
+        routed.extend(routes(open_routes()));
+        routed.extend(routes(login_routes()));
+        let mut seen = std::collections::HashSet::new();
+        for m in MOVED {
+            assert!(seen.insert(m.old) && seen.insert(m.new), "{} twice", m.old);
+            assert!(DROPPED.iter().all(|d| *d != m.old && *d != m.new));
+        }
+        let state = test_state();
+        // One buffer over the largest limit, sliced per route (allocated once).
+        let over = axum::body::Bytes::from(vec![b'x'; BODY_LIMIT + 1]);
+        for m in MOVED {
+            let (live, gone) = (m.live(), m.gone());
+            assert!(admin.contains(&live), "{live} should be an admin route");
+            assert!(
+                !routed.contains(&gone),
+                "{gone} must be no route (no alias)"
+            );
+            for html in [false, true] {
+                for signed_in in [true, false] {
+                    let mut req = from(REMOTE, m.method, gone, html);
+                    if !signed_in {
+                        req = anonymous(req);
+                    }
+                    let (s, _, _) = call(&state, req).await;
+                    assert_eq!(s, StatusCode::NOT_FOUND, "{} {gone}", m.method);
+                }
+            }
+            // Its own method only: the other one is not served.
+            let other = if m.method == "GET" { "POST" } else { "GET" };
+            let (s, _, _) = call(&state, from(REMOTE, other, live, false)).await;
+            assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{other} {live}");
+            let Some(limit) = m.limit else { continue };
+            let post = |body: axum::body::Bytes| {
+                let kind = if live.ends_with("/metric-columns") {
+                    "application/json"
+                } else {
+                    "application/x-www-form-urlencoded"
+                };
+                Request::post(live)
+                    .header(header::CONTENT_TYPE, kind)
+                    .body(Body::from(body))
+                    .unwrap()
+            };
+            let (s, _, b) = call(&state, post(over.slice(..=limit))).await;
+            assert_eq!(
+                s,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{live}: {}",
+                String::from_utf8_lossy(&b)
+            );
+            // Junk of exactly the limit: invalid JSON (400, nothing saved) and a preview of no
+            // dataset (writes nothing). Every other POST here would act on a body that fits.
+            if live.ends_with("/metric-columns") || live.ends_with("/balance-preview") {
+                let (s, _, _) = call(&state, post(over.slice(..limit))).await;
+                assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{live}");
+            }
+        }
+        for p in DROPPED {
+            let (s, h, _) = call(&state, from(REMOTE, "GET", p, true)).await;
+            if MOVED_APPLIED {
+                assert!(!routed.contains(p), "{p} must be no route");
+                assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
+            } else {
+                assert_eq!(s, StatusCode::TEMPORARY_REDIRECT, "{p}");
+                assert!(h[header::LOCATION].to_str().unwrap().starts_with("/train/"));
+            }
+        }
+    }
+
     /// Every route of the router, classified. A new route must be added here: the test fails
     /// when the router has a path this list does not (and the other way round), and probes each
     /// path: anonymous on HTTPS, admin routes want a sign-in (401), login routes take none, open
-    /// routes never answer 401 or 403; on the plain port only the open routes are served.
+    /// routes never answer 401 or 403; on the plain port only the open routes are served. The
+    /// paths of [`MOVED`] (and, until they go, [`DROPPED`]) are admin routes at whichever path
+    /// they are served now.
     #[tokio::test]
     async fn router_classification() {
         const OPEN: &[&str] = &[
@@ -1644,9 +1916,9 @@ mod tests {
             "/apple-touch-icon-precomposed.png",
         ];
         const LOGIN: &[&str] = &["/login", "/logout", "/setup"];
-        const ADMIN: &[&str] = &[
+        // Admin routes that stay where they are (the moved ones come from `MOVED`).
+        const ADMIN_KEPT: &[&str] = &[
             "/",
-            "/stats.json",
             "/prometheus",
             "/v1/devices",
             "/v1/resources",
@@ -1699,14 +1971,7 @@ mod tests {
             "/train/jobs",
             "/v1/train/summary",
             "/v1/train/jobs",
-            "/dataset",
-            "/dataset/settings",
-            "/dataset/review",
-            "/dataset/resume",
-            "/dataset/image",
-            "/dataset/sidecar",
             "/v1/dataset",
-            "/review",
             "/v1/review/next",
             "/v1/review/labels",
             "/v1/review/accept-auto",
@@ -1730,35 +1995,11 @@ mod tests {
             "/v1/review/spots/moved",
             "/v1/review/folder",
             "/v1/review/rescan",
-            "/training",
-            "/v1/training",
-            "/v1/training/metric-columns",
-            "/v1/training/dataset-classes",
-            "/v1/training/balance-preview",
-            "/v1/training/compare",
-            "/training/queue",
-            "/training/cancel",
-            "/training/finish",
-            "/training/pause",
-            "/training/resume",
-            "/training/remove",
-            "/training/retry-export",
-            "/training/use",
-            "/training/revert",
-            "/v1/training/switch-preview",
-            "/training/datasets",
-            "/training/dir",
-            "/training/remove-env",
-            "/training/import",
-            "/v1/training/import/preview",
-            "/training/autolabel",
-            "/training/autolabel/preview",
             "/v1/autolabel/models",
             "/v1/autolabel/sam3",
             "/v1/autolabel/sam3/download",
             "/v1/autolabel/sam3/remove",
             "/logs",
-            "/logs.json",
             "/benchmark",
             "/benchmark/run",
             "/benchmark/compare",
@@ -1786,13 +2027,19 @@ mod tests {
             "/v1/benchmark/history/pin",
             "/v1/benchmark/history/delete",
         ];
+        let expected_admin: Vec<&str> = ADMIN_KEPT
+            .iter()
+            .copied()
+            .chain(MOVED.iter().map(Moved::live))
+            .chain(DROPPED.iter().copied().filter(|_| !MOVED_APPLIED))
+            .collect();
         // Static files are open as a group (`/static/*`).
         let is_open = |p: &str| OPEN.contains(&p) || p.starts_with("/static/");
         let open: Vec<&str> = open_routes().into_iter().map(|(p, _)| p).collect();
         let admin: Vec<&str> = admin_routes().into_iter().map(|(p, _)| p).collect();
         for p in &open {
             assert!(is_open(p), "open route {p} is not in the expected open set");
-            assert!(!ADMIN.contains(p), "{p} is both open and admin");
+            assert!(!expected_admin.contains(p), "{p} is both open and admin");
         }
         for p in OPEN {
             assert!(open.contains(p), "expected open route {p} is not routed");
@@ -1801,11 +2048,11 @@ mod tests {
         assert_eq!(login, LOGIN, "login routes");
         for p in &admin {
             assert!(
-                ADMIN.contains(p),
+                expected_admin.contains(p),
                 "admin route {p} is not in the expected admin set"
             );
         }
-        for p in ADMIN {
+        for p in &expected_admin {
             assert!(admin.contains(p), "expected admin route {p} is not routed");
         }
         let mut all: Vec<&str> = open
