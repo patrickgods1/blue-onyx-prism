@@ -1669,7 +1669,9 @@ mod tests {
     }
 
     /// `BODY_LIMIT` on a form post is the router's default (no layer of its own), the limit
-    /// these routes have today; the probe proves no smaller layer crept in and none was lost.
+    /// these routes have today. The router's own `BODY_LIMIT` layer caps every route, so one
+    /// byte over it is 413 on these rows whatever their own layer: it shows the POST is served and
+    /// reads a body; only [`JUNK_IS_HARMLESS`] rows also show the limit is not smaller.
     const MOVED: &[Moved] = &[
         moved("GET", "/stats.json", "/v1/stats", None),
         moved("GET", "/logs.json", "/v1/logs", None),
@@ -1815,11 +1817,25 @@ mod tests {
     /// The old pages' redirects (`GET`, 307 to a Train tab), dropped without a successor.
     const DROPPED: &[&str] = &["/dataset", "/review", "/training"];
 
+    /// The `MOVED` POSTs (by old path) whose handler is inert on a junk body of exactly their
+    /// limit: invalid JSON (400, nothing saved), previews that write nothing, and queue actions
+    /// on a run id nobody has. Every other POST would act on a body that fits, so it gets only the
+    /// over-the-limit probe.
+    const JUNK_IS_HARMLESS: &[&str] = &[
+        "/v1/training/metric-columns",
+        "/v1/training/balance-preview",
+        "/training/autolabel/preview",
+        "/training/cancel",
+        "/training/finish",
+        "/training/pause",
+        "/training/resume",
+    ];
+
     /// No aliases, same methods, same body limits: a moved path answers 404 at its old address
     /// (signed in or not, browser or script) and is an admin route at the new one, serving only
     /// its method, and a body one byte over its limit is refused there (413) before the handler
-    /// runs, so nothing is queued or saved. Where a body of exactly the limit is harmless (a 400
-    /// or a preview that writes nothing) it is sent too, so the limit is not smaller either.
+    /// runs, so nothing is queued or saved. Where a body of exactly the limit is harmless
+    /// ([`JUNK_IS_HARMLESS`]) it is sent too, so the limit is not smaller either.
     #[tokio::test]
     async fn moved_urls_have_no_alias_and_keep_their_body_limits() {
         let routes = |list: Vec<(&'static str, MethodRouter<Shared>)>| -> Vec<&'static str> {
@@ -1833,6 +1849,12 @@ mod tests {
         for m in MOVED {
             assert!(seen.insert(m.old) && seen.insert(m.new), "{} twice", m.old);
             assert!(DROPPED.iter().all(|d| *d != m.old && *d != m.new));
+        }
+        for p in JUNK_IS_HARMLESS {
+            assert!(
+                MOVED.iter().any(|m| m.old == *p && m.limit.is_some()),
+                "{p}"
+            );
         }
         let state = test_state();
         // One buffer over the largest limit, sliced per route (allocated once).
@@ -1877,21 +1899,35 @@ mod tests {
                 "{live}: {}",
                 String::from_utf8_lossy(&b)
             );
-            // Junk of exactly the limit: invalid JSON (400, nothing saved) and a preview of no
-            // dataset (writes nothing). Every other POST here would act on a body that fits.
-            if live.ends_with("/metric-columns") || live.ends_with("/balance-preview") {
+            if JUNK_IS_HARMLESS.contains(&m.old) {
                 let (s, _, _) = call(&state, post(over.slice(..limit))).await;
                 assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{live}");
             }
         }
         for p in DROPPED {
-            let (s, h, _) = call(&state, from(REMOTE, "GET", p, true)).await;
-            if MOVED_APPLIED {
-                assert!(!routed.contains(p), "{p} must be no route");
-                assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
-            } else {
-                assert_eq!(s, StatusCode::TEMPORARY_REDIRECT, "{p}");
-                assert!(h[header::LOCATION].to_str().unwrap().starts_with("/train/"));
+            assert_eq!(routed.contains(p), !MOVED_APPLIED, "{p}");
+            for html in [false, true] {
+                for signed_in in [true, false] {
+                    let mut req = from(REMOTE, "GET", p, html);
+                    if !signed_in {
+                        req = anonymous(req);
+                    }
+                    let (s, h, _) = call(&state, req).await;
+                    if MOVED_APPLIED {
+                        assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
+                    } else if !signed_in {
+                        // A browser is sent to sign in, a script refused.
+                        let want = if html {
+                            StatusCode::SEE_OTHER
+                        } else {
+                            StatusCode::UNAUTHORIZED
+                        };
+                        assert_eq!(s, want, "{p}");
+                    } else {
+                        assert_eq!(s, StatusCode::TEMPORARY_REDIRECT, "{p}");
+                        assert!(h[header::LOCATION].to_str().unwrap().starts_with("/train/"));
+                    }
+                }
             }
         }
     }
