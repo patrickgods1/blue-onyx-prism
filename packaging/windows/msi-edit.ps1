@@ -35,11 +35,11 @@ $sql = @{
     nolog    = @("DELETE FROM ``Property`` WHERE ``Property``='MsiLogging'")
     pauses   = @()
 }
-# pauses: deferred 12 s waits (as SYSTEM, ping) between the actions of the repair, so the live
+# pauses: deferred 12 s waits (as SYSTEM, ping; repair only) between the actions of the repair, so the live
 # status reporter can see which step the runner is lost after.
 foreach ($pause in @(@('PauseAfterStop', 1950), @('PauseAfterFiles', 4004), @('PauseAfterInstallServices', 5850), @('PauseBeforeStart', 5899), @('PauseAfterStart', 5950))) {
-    $sql.pauses += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('$($pause[0])', 3106, 'INSTALLFOLDER', '`"C:\Windows\System32\cmd.exe`" /c ping -n 13 127.0.0.1')"
-    $sql.pauses += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Sequence``) VALUES ('$($pause[0])', $($pause[1]))"
+    $sql.pauses += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('$($pause[0])', 3106, 'CommonAppDataFolder', '`"C:\Windows\System32\cmd.exe`" /c ping -n 13 127.0.0.1')"
+    $sql.pauses += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('$($pause[0])', 'Installed', $($pause[1]))"
 }
 $list = @($Edits -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $installer = New-Object -ComObject WindowsInstaller.Installer
