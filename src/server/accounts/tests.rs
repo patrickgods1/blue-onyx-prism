@@ -327,14 +327,13 @@ async fn wrong_current_passwords_meet_the_address_limit() {
 }
 
 /// Set the test user's failure state on disk (as `users.json` would hold it) and drop the cache.
-fn set_lockout(state: &AppState, failures: u32, last_failure: Option<u64>, disabled: bool) {
+fn set_lockout(state: &AppState, failures: u32, last_failure: Option<u64>) {
     store(state)
         .locked(|_, cur| {
             let mut users = cur.unwrap();
             for u in users.users.iter_mut().filter(|u| u.name == TEST_USER) {
                 u.failures = failures;
                 u.last_failure = last_failure;
-                u.disabled = disabled;
             }
             Ok((Some(users), ()))
         })
@@ -345,8 +344,8 @@ fn set_lockout(state: &AppState, failures: u32, last_failure: Option<u64>, disab
 /// QA-230: the card's password check follows the account's lockout like `/login`: an account
 /// that waits gets 429 with `Retry-After` and no hash, even with the right password; a trusted
 /// device cookie of the account skips only that wait (checked, then the failures reset); a
-/// device of another account skips nothing. A disabled account's session is no session at all
-/// (401 at the sign-in layer, before any check), so the card never hashes for it.
+/// device of another account skips nothing. Failures never end the session (no disabling): past
+/// the old disabling count the card still only waits.
 #[tokio::test]
 async fn the_current_password_follows_the_account_lockout() {
     let state = two_accounts();
@@ -354,7 +353,7 @@ async fn the_current_password_follows_the_account_lockout() {
     let route = "/config/accounts/sign-out-everywhere";
     let right = [("current", TEST_PASSWORD)];
     let waits = crate::accounts::lockout::DELAY_AFTER + 2;
-    set_lockout(&state, waits, Some(now), false);
+    set_lockout(&state, waits, Some(now));
     let before = hashed(&state);
     let (s, h, b) = call(&state, post(route, &right, false)).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{}", text(&b));
@@ -399,15 +398,19 @@ async fn the_current_password_follows_the_account_lockout() {
     assert_eq!(failures(&state, TEST_USER), 0);
     assert!(account(&state, TEST_USER).unwrap().last_failure.is_none());
 
-    // Disabled: the session itself ends, so nothing is checked or counted.
+    // Past the old disabling count: the session stays, the check waits.
     let session = session_of(&state, TEST_USER);
-    set_lockout(&state, 3, Some(now), true);
+    set_lockout(&state, 150, Some(now));
     let before = hashed(&state);
     let r = with_session(post(route, &right, false), &session);
     let (s, _, _) = call(&state, r).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
-    assert_eq!(hashed(&state), before, "no hash for a disabled account");
-    assert_eq!(failures(&state, TEST_USER), 3);
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(hashed(&state), before, "no hash while it waits");
+    assert_eq!(
+        failures(&state, TEST_USER),
+        crate::accounts::lockout::MAX_STORED_FAILURES,
+        "written as 99"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -623,22 +626,22 @@ async fn removing_your_own_account_signs_you_out() {
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn unlocking_clears_failures_and_disabled() {
+async fn unlocking_clears_failures_and_the_wait() {
     let state = two_accounts();
     store(&state)
         .locked(|_, cur| {
             let mut users = cur.unwrap();
             let bob = users.users.iter_mut().find(|u| u.name == BOB).unwrap();
-            bob.failures = 100;
+            bob.failures = 99;
             bob.last_failure = Some(crate::accounts::now());
-            bob.disabled = true;
             Ok((Some(users), ()))
         })
         .unwrap();
     state.auth.users.invalidate();
     // The card shows it.
     let (_, html) = get_text(&state, "/config").await;
-    assert!(html.contains("disabled after 100 in a row"), "{html}");
+    assert!(html.contains("99 in a row (each attempt waits"), "{html}");
+    assert!(!html.contains("disabled after"), "{html}");
     let (s, _, _) = call(
         &state,
         post(
@@ -649,7 +652,7 @@ async fn unlocking_clears_failures_and_disabled() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert!(account(&state, BOB).unwrap().disabled);
+    assert_eq!(account(&state, BOB).unwrap().failures, 99);
     let (s, _, b) = call(
         &state,
         post(
@@ -662,7 +665,6 @@ async fn unlocking_clears_failures_and_disabled() {
     assert_eq!(s, StatusCode::OK);
     assert!(text(&b).contains("Unlocked the account bob"));
     let bob = account(&state, BOB).unwrap();
-    assert!(!bob.disabled);
     assert_eq!(bob.failures, 0);
     assert_eq!(bob.last_failure, None);
 }
@@ -1081,20 +1083,23 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
     }
 }
 
-/// Extra [14]: the line of a wrong current password says when the account now waits, not only
-/// when it is disabled.
+/// Extra [14]: the line of a wrong current password says when the account now waits.
 #[test]
 fn a_wrong_current_password_says_when_the_account_starts_waiting() {
     use super::after_wrong;
-    use crate::accounts::lockout::{DELAY_AFTER, DISABLE_AT, State};
-    let at = |failures, disabled| State {
+    use crate::accounts::lockout::{DELAY_AFTER, State};
+    let at = |failures| State {
         failures,
         last_failure: Some(1),
-        disabled,
     };
     assert_eq!(after_wrong(None), "");
-    assert_eq!(after_wrong(Some(&at(DELAY_AFTER - 1, false))), "");
-    assert!(after_wrong(Some(&at(DELAY_AFTER, false))).contains("now waits"));
-    assert!(after_wrong(Some(&at(DISABLE_AT - 1, false))).contains("now waits"));
-    assert!(after_wrong(Some(&at(DISABLE_AT, true))).contains("disabled until"));
+    assert_eq!(after_wrong(Some(&at(DELAY_AFTER - 1))), "");
+    assert!(after_wrong(Some(&at(DELAY_AFTER))).contains("now waits"));
+    for n in [99, 100, 1_000] {
+        let line = after_wrong(Some(&at(n)));
+        assert!(
+            line.contains("now waits") && !line.contains("disabled"),
+            "{line}"
+        );
+    }
 }

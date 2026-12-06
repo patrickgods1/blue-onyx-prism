@@ -183,12 +183,11 @@ fn add_and_remove_never_the_last_account() {
 fn set_password_bumps_the_generation_and_clears_failures() {
     let d = scratch();
     let s = with_users(&d, &[]);
-    for t in 0..lockout::DISABLE_AT {
-        s.record_failure("alice", 1_000 + u64::from(t)).unwrap();
+    for t in 0..120 {
+        s.record_failure("alice", 1_000 + t).unwrap();
     }
     let before = s.load().unwrap().unwrap().get("alice").unwrap().clone();
-    assert!(before.disabled);
-    assert_eq!(before.failures, lockout::DISABLE_AT);
+    assert_eq!(before.failures, lockout::MAX_STORED_FAILURES, "stops at 99");
     let p = permit();
     let after = s.set_password("alice", PW2, &p, 5_000).unwrap();
     assert_eq!(after.generation, before.generation + 1);
@@ -239,6 +238,56 @@ fn unlock_clears_failures_but_keeps_the_generation() {
         s.load().unwrap().unwrap().get("alice").unwrap().lockout(),
         lockout::State::default()
     );
+}
+
+/// A `users.json` of an earlier version with an account disabled at 100 failures: it loads as a
+/// plain wait (15 minutes after its last failure, then the password is checked), a success
+/// clears it, and no write ever puts `disabled` back.
+#[test]
+fn an_account_disabled_by_an_earlier_version_only_waits() {
+    let d = scratch();
+    let s = with_users(&d, &[]);
+    let path = s.path();
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let last = 1_700_000_000_u64;
+    v["users"][0]["failures"] = 100.into();
+    v["users"][0]["last_failure"] = last.into();
+    v["users"][0]["disabled"] = true.into();
+    std::fs::write(&path, v.to_string()).unwrap();
+    let u = s.load().unwrap().unwrap().get("alice").unwrap().clone();
+    assert_eq!(u.failures, 100);
+    assert_eq!(
+        lockout::decide(&u.lockout(), last + 1),
+        lockout::Decision::Wait(lockout::MAX_DELAY_SECS - 1)
+    );
+    assert_eq!(
+        lockout::decide(&u.lockout(), last + lockout::MAX_DELAY_SECS),
+        lockout::Decision::Allow
+    );
+    // A success (the right password, once the wait is over) clears the count and the key.
+    s.record_success("alice").unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("disabled"), "{text}");
+    let u = s.load().unwrap().unwrap().get("alice").unwrap().clone();
+    assert_eq!(u.lockout(), lockout::State::default());
+    // Failures past the old disabling count never write it, and the count written stops at 99
+    // (earlier versions disable at 100).
+    for t in 0..150 {
+        s.record_failure("alice", last + t).unwrap();
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("disabled"), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["users"][0]["failures"], 99, "{text}");
+    // A count of an earlier version past that is written back as 99 too.
+    let mut v = v;
+    v["users"][0]["failures"] = 150.into();
+    std::fs::write(&path, v.to_string()).unwrap();
+    s.record_failure("alice", last + 200).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["users"][0]["failures"], 99);
 }
 
 #[test]

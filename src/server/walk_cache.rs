@@ -103,6 +103,12 @@ impl<T: Clone> WalkCache<T> {
         kept.clear();
     }
 
+    /// How many times [`Self::forget`] dropped the answers (tests of the caches' callers).
+    #[cfg(test)]
+    pub(super) fn forgotten(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// Put `kept` in `map` under `key`: answers past `evict_ttl` go first, then the oldest, so at
     /// most `keep` stay (each folder under review and class list ever asked about would otherwise
     /// stay for the life of the process).

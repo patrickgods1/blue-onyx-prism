@@ -25,12 +25,13 @@ use super::train_area::{JOBS, TRAIN, tab_title, task_tab};
 use super::{AppState, blocking, render, training};
 use crate::benchmark::service::Running as BenchRunning;
 use crate::resources::export::{ExportState, ExportStatus};
+use crate::text::capitalized;
 use crate::training::estimate::{format_duration, to_u64};
 use crate::training::eta::JobTiming;
 use crate::training::job::TrainStage;
 use crate::training::progress::TrainProgress;
 use crate::training::service::{RunRecord, RunState};
-use crate::training::task::{TaskKind, TaskRecord};
+use crate::training::task::TaskRecord;
 use askama::Template;
 use axum::Json;
 use axum::extract::State;
@@ -95,14 +96,6 @@ pub(super) struct JobLine {
 pub(super) struct Jobs {
     pub(super) active: Vec<JobLine>,
     pub(super) queued: Vec<JobLine>,
-}
-
-/// `Labelling` from `labelling`.
-fn capitalised(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or_else(String::new, |f| {
-        f.to_uppercase().chain(c).collect::<String>()
-    })
 }
 
 /// What the training stage has left, `least` to `most` seconds.
@@ -175,11 +168,11 @@ fn run_line(r: &RunRecord, timing: Option<JobTiming>) -> JobLine {
         paused: r.state == RunState::Paused,
         queued: r.state == RunState::Queued,
         step: step_text(r.step, r.steps),
-        phase: r.stage.map_or_else(String::new, |s| capitalised(s.label())),
+        phase: r.stage.map_or_else(String::new, |s| capitalized(s.label())),
         detail: training
             .as_ref()
             .and_then(TrainProgress::brief)
-            .map_or_else(|| r.detail.clone(), |b| capitalised(&b)),
+            .map_or_else(|| r.detail.clone(), |b| capitalized(&b)),
         percent: r.percent,
         time: if r.state == RunState::Queued {
             WAITING.to_string()
@@ -196,26 +189,16 @@ fn run_line(r: &RunRecord, timing: Option<JobTiming>) -> JobLine {
     }
 }
 
-/// A task's kind in a job line.
-const fn task_kind(kind: TaskKind) -> &'static str {
-    match kind {
-        TaskKind::Import => "Import",
-        TaskKind::Autolabel => "Auto-label",
-        TaskKind::Overlaps => "Overlap check",
-        TaskKind::Refine => "Dataset check",
-    }
-}
-
 fn task_line(t: &TaskRecord, timing: Option<JobTiming>, tasks: &[TaskRecord]) -> JobLine {
     let tab = task_tab(t.kind);
     JobLine {
         id: t.id.clone(),
-        kind: task_kind(t.kind),
+        kind: t.kind.label(),
         title: t.title.clone(),
         paused: t.state == RunState::Paused,
         queued: t.state == RunState::Queued,
         step: step_text(t.step, t.steps),
-        phase: t.stage.as_deref().map_or_else(String::new, capitalised),
+        phase: t.stage.as_deref().map_or_else(String::new, capitalized),
         detail: t.detail.clone(),
         percent: t.percent,
         time: if t.state == RunState::Queued {
@@ -298,7 +281,7 @@ fn side_line(v: &SideView) -> JobLine {
         step: r
             .filter(|r| r.steps > 1)
             .map_or_else(String::new, |r| step_text(r.step, r.steps)),
-        phase: r.map_or_else(String::new, |r| capitalised(r.stage)),
+        phase: r.map_or_else(String::new, |r| capitalized(r.stage)),
         detail: r.map_or_else(String::new, |r| r.detail.clone()),
         percent: r.map_or(0, |r| r.percent),
         time: time_text(
@@ -341,7 +324,7 @@ fn bench_line(b: &BenchRunning, now: Instant) -> JobLine {
         Some("download") => "Downloading image sets".to_string(),
         Some("pseudo-gt") => "Reference labels".to_string(),
         Some("benchmark") => "Measuring".to_string(),
-        Some(other) => capitalised(other),
+        Some(other) => capitalized(other),
     };
     let step = p
         .filter(|p| p.stage == "benchmark" && p.runs_total > 0)
@@ -351,7 +334,7 @@ fn bench_line(b: &BenchRunning, now: Instant) -> JobLine {
         });
     let detail = p.map_or_else(String::new, |p| {
         if !p.text.is_empty() {
-            capitalised(&p.text)
+            capitalized(&p.text)
         } else if p.model.is_empty() {
             String::new()
         } else if p.total > 0 {
@@ -412,7 +395,7 @@ fn export_line(s: &ExportStatus, now: Instant) -> Option<JobLine> {
             detail,
         } => Some(JobLine {
             step: step_text(*step, *steps),
-            phase: capitalised(stage.label()),
+            phase: capitalized(stage.label()),
             detail: detail.clone(),
             percent: *percent,
             time: time_text(
@@ -536,6 +519,7 @@ pub(super) async fn jobs(
 mod tests {
     use super::*;
     use crate::training::dataset::SceneFilter;
+    use crate::training::task::TaskKind;
 
     const NO_CLOCK: fn(&str) -> Option<JobTiming> = |_| None;
 

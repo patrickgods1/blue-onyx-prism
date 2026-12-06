@@ -1,10 +1,11 @@
 //! The config page and its writers (form, models, restart, log level).
 
+use super::answer::{json_error, json_fail};
 use super::apply::{apply_config_locked, sync_config};
 use super::devices::{DevicesSnapshot, devices_snapshot, force_cpu_note};
 use super::pages::level_choices;
 use super::resources::{FamilyChoice, family_choices};
-use super::{AppState, blocking, live, render, wants_html};
+use super::{AppState, blocking, form, live, render, wants_html, wants_json};
 use crate::backend::spec::{self, DeviceSpec};
 use crate::config::{Config, LogLevel};
 use crate::config_form::FORM_FIELDS;
@@ -1167,20 +1168,18 @@ pub(super) async fn config_submit(
     signed: Option<Extension<super::auth::SignedIn>>,
     peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     let peer = peer.ok().map(|c| c.0);
     blocking(move || {
-        let json = live::wants_json(&headers);
-        let pairs = match form {
+        let json = wants_json(&headers);
+        let pairs = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
-                let msg = format!(
-                    "Not saved: the form submission could not be read ({e}); the page is \
-                     probably out of date, so reload it and save again."
-                );
+                let (status, why) = form::rejected(e).into_parts();
+                let msg = format!("Not saved: {why}.");
                 if json {
-                    return live::error_json(StatusCode::BAD_REQUEST, msg);
+                    return json_error(status, msg);
                 }
                 return render(&config_template(&state, None, Some(msg), None));
             }
@@ -1208,7 +1207,7 @@ pub(super) async fn config_submit(
                 warn!("rejected config form: {e:#}");
                 let msg = format!("Not saved: {e:#}. Correct that value and save again.");
                 if json {
-                    return live::error_json(StatusCode::BAD_REQUEST, msg);
+                    return json_error(StatusCode::BAD_REQUEST, msg);
                 }
                 let mut t = config_template_at(&state, None, Some(msg), Some(&form), "server");
                 t.token_panel = token_panel(&state, peer, &headers);
@@ -1256,26 +1255,24 @@ fn check_new_model_paths<E>(
 pub(super) async fn config_models(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let json = live::wants_json(&headers);
-        let form = match form {
+        let json = wants_json(&headers);
+        let fields = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
-                let msg = format!(
-                    "Not saved: the form submission could not be read ({e}); the page is \
-                     probably out of date, so reload it and save again."
-                );
+                let (status, why) = form::rejected(e).into_parts();
+                let msg = format!("Not saved: {why}.");
                 if json {
-                    return live::error_json(StatusCode::BAD_REQUEST, msg);
+                    return json_error(status, msg);
                 }
                 return render(&config_template(&state, None, Some(msg), None));
             }
         };
-        let restart = form.iter().any(|(k, a)| k == "action" && a == "restart");
+        let restart = form::all(&fields, "action").contains(&"restart");
         let result = save_config(&state, "config page (Models card)", |c| {
-            live::models_card_edit(c, &form)
+            live::models_card_edit(c, &fields)
         });
         match result {
             Ok(msg) if restart => {
@@ -1291,7 +1288,7 @@ pub(super) async fn config_models(
                 warn!("rejected models selection: {e:#}");
                 let msg = format!("Models not saved: {e:#}. Correct that entry and save again.");
                 if json {
-                    return live::error_json(StatusCode::BAD_REQUEST, msg);
+                    return json_error(StatusCode::BAD_REQUEST, msg);
                 }
                 render(&config_template_at(&state, None, Some(msg), None, "models"))
             }
@@ -1308,53 +1305,54 @@ pub(super) async fn config_models(
 pub(super) async fn config_models_remove(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    form: Result<Form<Vec<(String, String)>>, FormRejection>,
+    posted: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     blocking(move || {
         use crate::resources::actions::{ActionError, remove_config_entry};
         let html = wants_html(&headers);
-        let name = form
-            .ok()
-            .and_then(|Form(f)| super::form::field(&f, "name").map(str::to_string))
-            .unwrap_or_default();
-        let result = if name.is_empty() {
-            Err(ActionError::BadRequest(
-                "no model name given (field `name`); reload the page and try again".into(),
-            ))
-        } else {
-            let mut outcome = None;
-            save_config(&state, "config page (remove model entry)", |c| {
-                outcome = Some(remove_config_entry(c, &name).map_err(|e| anyhow::anyhow!(e))?);
-                Ok(())
-            })
-            .map(|msg| {
-                // Files go only once the entry is saved out of the config.
-                let mut done = outcome
-                    .as_ref()
-                    .map(|o| o.delete_files())
-                    .unwrap_or_default();
-                // Its benchmark results go too (the Benchmark page lists what they hold).
-                if let Some(o) = &outcome {
-                    let results = crate::benchmark::results_path(&state.config_path);
-                    let keep = crate::benchmark::forget::configured_names(&state.config_read());
-                    match crate::benchmark::forget::forget_model(&results, &o.name, &keep) {
-                        Ok(f) if f.any() => done.push_str(" and dropped its benchmark results"),
-                        Ok(_) => {}
-                        Err(e) => {
-                            warn!("benchmark results of '{}' not dropped: {e:#}", o.name);
-                            done.push_str(&format!(
-                                "; its benchmark results stay ({e:#}): remove them on the \
-                                 Benchmark page"
-                            ));
+        let name = match posted {
+            Ok(Form(f)) => form::field(&f, "name")
+                .map(str::to_string)
+                .ok_or_else(|| form::missing("name")),
+            Err(e) => Err(form::rejected(e)),
+        };
+        let result = match name {
+            Err(e) => Err(ActionError::BadRequest(e.into_parts().1)),
+            Ok(name) => {
+                let mut outcome = None;
+                save_config(&state, "config page (remove model entry)", |c| {
+                    outcome = Some(remove_config_entry(c, &name).map_err(|e| anyhow::anyhow!(e))?);
+                    Ok(())
+                })
+                .map(|msg| {
+                    // Files go only once the entry is saved out of the config.
+                    let mut done = outcome
+                        .as_ref()
+                        .map(|o| o.delete_files())
+                        .unwrap_or_default();
+                    // Its benchmark results go too (the Benchmark page lists what they hold).
+                    if let Some(o) = &outcome {
+                        let results = crate::benchmark::results_path(&state.config_path);
+                        let keep = crate::benchmark::forget::configured_names(&state.config_read());
+                        match crate::benchmark::forget::forget_model(&results, &o.name, &keep) {
+                            Ok(f) if f.any() => done.push_str(" and dropped its benchmark results"),
+                            Ok(_) => {}
+                            Err(e) => {
+                                warn!("benchmark results of '{}' not dropped: {e:#}", o.name);
+                                done.push_str(&format!(
+                                    "; its benchmark results stay ({e:#}): remove them on the \
+                                     Benchmark page"
+                                ));
+                            }
                         }
                     }
-                }
-                format!("{done}. {msg}")
-            })
-            .map_err(|e| match e.downcast::<ActionError>() {
-                Ok(a) => a,
-                Err(e) => ActionError::Failed(format!("{e:#}")),
-            })
+                    format!("{done}. {msg}")
+                })
+                .map_err(|e| match e.downcast::<ActionError>() {
+                    Ok(a) => a,
+                    Err(e) => ActionError::Failed(format!("{e:#}")),
+                })
+            }
         };
         match result {
             Ok(msg) if html => render(&config_template_at(&state, Some(msg), None, None, "models")),
@@ -1365,7 +1363,7 @@ pub(super) async fn config_models_remove(
                 if html {
                     return render(&config_template_at(&state, None, Some(msg), None, "models"));
                 }
-                live::error_json(
+                json_error(
                     StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                     msg,
                 )
@@ -1472,21 +1470,20 @@ pub(super) async fn config_loglevel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
-    form: Result<Form<HashMap<String, String>>, FormRejection>,
+    posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        let level = form
+        let level = posted
             .ok()
-            .and_then(|Form(f)| f.get("level").cloned())
-            .or_else(|| query.ok().and_then(|Query(q)| q.get("level").cloned()));
+            .and_then(|Form(f)| form::field_in(&f, "level").map(str::to_string))
+            .or_else(|| {
+                let Query(q) = query.ok()?;
+                form::field_in(&q, "level").map(str::to_string)
+            });
         let result = (|| -> anyhow::Result<LogLevel> {
-            let raw = level.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "the request has no 'level' field (the page is probably out of date); \
-                     reload the page and pick a level again"
-                )
-            })?;
-            let level: LogLevel = raw.trim().parse()?;
+            let raw =
+                level.ok_or_else(|| anyhow::anyhow!(form::missing("level").into_parts().1))?;
+            let level: LogLevel = raw.parse()?;
             // Applied first, so nothing is saved when live control is unavailable; a failed save
             // puts the running level back, so "not changed" is true (QA-093).
             let before = state.config_read().log_level;
@@ -1525,11 +1522,7 @@ pub(super) async fn config_loglevel(
                 if html {
                     render(&config_template(&state, None, Some(msg), None))
                 } else {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "success": false, "message": msg })),
-                    )
-                        .into_response()
+                    json_fail(StatusCode::BAD_REQUEST, msg)
                 }
             }
         }
@@ -1982,8 +1975,14 @@ mod tests {
         };
         let (s, b) = post("name=nope").await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
-        let (s, b) = post("name=").await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        for body in ["name=", "name=+", ""] {
+            let (s, b) = post(body).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+            assert!(
+                b["message"].as_str().unwrap().contains("no `name`"),
+                "{body}: {b}"
+            );
+        }
         let (s, b) = post("name=ipcam-general").await;
         assert_eq!(s, StatusCode::CONFLICT, "{b}");
         assert!(
@@ -2142,9 +2141,16 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         let page = String::from_utf8(b).unwrap();
         assert!(
-            page.contains("level") && page.contains("reload the page"),
+            page.contains("the request has no")
+                && page.contains("level")
+                && page.contains("reload it"),
             "{page}"
         );
+        // A blank level is a missing one (it was parsed as the level '' before).
+        let (s, _, b) = call(&state, post_form("/config/loglevel", "level=+", false)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert!(v["message"].as_str().unwrap().contains("no `level`"), "{v}");
         assert!(!state.config_path.exists());
 
         assert!(!state.restart.is_cancelled());

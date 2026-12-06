@@ -9,6 +9,7 @@
 //! auto-label form answers JSON (`{success, message, id}`) to a client that accepts
 //! `application/json`, else the Auto-label tab.
 
+use super::answer::json_fail;
 use super::form::{all, checked, field, num};
 use super::train_area::{AUTOLABEL, IMPORT};
 use super::training::{flash, service};
@@ -25,7 +26,7 @@ use crate::training::service::RunState;
 use crate::training::task::{TaskKind, TaskRecord};
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +34,8 @@ use std::sync::Arc;
 /// A job of the queue as the page lists it.
 pub(super) struct TaskRow {
     pub id: String,
-    pub kind: &'static str,
+    /// [`TaskKind::label`] in lower case: it follows the title in a muted line.
+    pub kind: String,
     pub title: String,
     pub state: &'static str,
     pub busy: bool,
@@ -86,12 +88,7 @@ pub(super) fn task_rows(tasks: &[TaskRecord]) -> Vec<TaskRow> {
         .take(30)
         .map(|r| TaskRow {
             id: r.id.clone(),
-            kind: match r.kind {
-                TaskKind::Import => "import",
-                TaskKind::Autolabel => "auto-label",
-                TaskKind::Overlaps => "overlap check",
-                TaskKind::Refine => "dataset check",
-            },
+            kind: r.kind.label().to_ascii_lowercase(),
             title: r.title.clone(),
             state: r.state.as_str(),
             busy: r.state.is_busy(),
@@ -503,22 +500,16 @@ pub(super) async fn import_preview(
     Query(q): Query<Vec<(String, String)>>,
 ) -> Response {
     if super::guard::fetch_site_cross(&headers) {
-        return (
+        return json_fail(
             StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "success": false,
-                "message": "Cross-site request refused: the import preview answers this server's own pages only."
-            })),
-        )
-            .into_response();
+            "Cross-site request refused: the import preview answers this server's own pages only.",
+        );
     }
     blocking(move || {
         let state = shared.current();
         let config = state.config_read().clone();
         // A path being typed is not an error: 200 with success false and the reason.
-        let fail = |message: String| {
-            Json(serde_json::json!({"success": false, "message": message})).into_response()
-        };
+        let fail = |message: String| json_fail(StatusCode::OK, message);
         let Some(raw) = field(&q, "path") else {
             return fail("give a file or folder path".into());
         };
@@ -552,15 +543,6 @@ pub(super) async fn import_preview(
     .await
 }
 
-/// Whether the client asks for JSON (`Accept` names `application/json`).
-fn wants_json(headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::ACCEPT)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.to_ascii_lowercase().contains("application/json"))
-}
-
 /// `POST /training/autolabel`: the Auto-label tab, or with `Accept: application/json` 200
 /// `{success: true, message, id}` (the task id, polled in `GET /v1/training` `tasks[]`) / 400
 /// `{success: false, message}`.
@@ -569,7 +551,7 @@ pub(super) async fn autolabel(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let json = wants_json(&headers);
+    let json = super::wants_json(&headers);
     blocking(move || {
         let state = shared.current();
         let f = super::form::parse(&body);
@@ -604,13 +586,7 @@ pub(super) async fn autolabel(
             (Ok((m, id)), true) => {
                 Json(serde_json::json!({"success": true, "message": m, "id": id})).into_response()
             }
-            (Err(e), true) => (
-                StatusCode::BAD_REQUEST,
-                Json(
-                    serde_json::json!({"success": false, "message": format!("Not queued: {e:#}")}),
-                ),
-            )
-                .into_response(),
+            (Err(e), true) => json_fail(StatusCode::BAD_REQUEST, format!("Not queued: {e:#}")),
             (r, false) => flash(
                 &state,
                 AUTOLABEL,
@@ -645,11 +621,7 @@ pub(super) async fn autolabel_preview(
                 }
                 Json(v).into_response()
             }
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"success": false, "message": format!("{e:#}")})),
-            )
-                .into_response(),
+            Err(e) => json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
         }
     })
     .await
@@ -745,6 +717,7 @@ pub(super) async fn autolabel_models(State(shared): State<Shared>) -> Response {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use axum::http::header;
 
     fn form(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs

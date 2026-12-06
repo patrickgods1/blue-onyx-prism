@@ -5,7 +5,7 @@
 //!
 //! - [`password`]: the password policy (NFC, 15 ..= 128 code points, blocklist, no name inside)
 //!   and Argon2id hashing behind a process-wide semaphore. [`blocklist`]: the common passwords.
-//! - [`lockout`]: per-account delays and disabling (pure). [`setup`]: the one-time setup code
+//! - [`lockout`]: per-account waits (pure; never disabling). [`setup`]: the one-time setup code
 //!   that creates the first account. [`lock`]: `auth/.lock`.
 //! - [`sessions`] and [`devices`]: the web UI's sessions and device cookies (hashes only, in
 //!   `auth/sessions.json` / `auth/devices.json`), [`cookies`]: their names and `Set-Cookie`
@@ -13,7 +13,8 @@
 //!
 //! **The file** (`users.json`, format [`FORMAT`]):
 //! `{"format": 1, "users": [{"name", "hash", "created", "password_changed", "generation",
-//! "failures", "last_failure", "disabled"}]}`. Times are unix seconds (UTC), so lockout
+//! "failures", "last_failure"}]}` (a `"disabled"` key of earlier versions is ignored and dropped
+//! at the next write, [`lockout`]). Times are unix seconds (UTC), so lockout
 //! arithmetic needs no parsing; `user list` and the Accounts card show them in the configured
 //! zone ([`crate::clock::Zone::display_unix`]). `hash` is the PHC string of
 //! [`password::hash`]. `generation` starts at a random value ([`User::new`]) and is bumped by a
@@ -151,13 +152,18 @@ pub struct User {
     /// Unix seconds.
     pub password_changed: u64,
     pub generation: u64,
-    #[serde(default)]
+    /// At most [`lockout::MAX_STORED_FAILURES`] in the file (see [`lockout`]).
+    #[serde(default, serialize_with = "capped_failures")]
     pub failures: u32,
     /// Unix seconds.
     #[serde(default)]
     pub last_failure: Option<u64>,
-    #[serde(default)]
-    pub disabled: bool,
+}
+
+/// [`User::failures`] as written: never at the 100 that earlier versions disable at, also for a
+/// count an earlier version left higher.
+fn capped_failures<S: serde::Serializer>(failures: &u32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u32((*failures).min(lockout::MAX_STORED_FAILURES))
 }
 
 impl std::fmt::Debug for User {
@@ -170,14 +176,13 @@ impl std::fmt::Debug for User {
             .field("generation", &self.generation)
             .field("failures", &self.failures)
             .field("last_failure", &self.last_failure)
-            .field("disabled", &self.disabled)
             .finish()
     }
 }
 
 impl User {
-    /// A new account `name` with the password hash `hash`, created at `now`: no failures, not
-    /// disabled, and a random starting generation (see the module docs), so no session or
+    /// A new account `name` with the password hash `hash`, created at `now`: no failures and a
+    /// random starting generation (see the module docs), so no session or
     /// device cookie of an earlier account of the same name passes for it. The only place a
     /// [`User`] is made from nothing ([`Store::add_hashed`], [`setup::create_first`]).
     pub fn new(name: String, hash: String, now: u64) -> Self {
@@ -189,7 +194,6 @@ impl User {
             generation: first_generation(),
             failures: 0,
             last_failure: None,
-            disabled: false,
         }
     }
 
@@ -198,14 +202,12 @@ impl User {
         lockout::State {
             failures: self.failures,
             last_failure: self.last_failure,
-            disabled: self.disabled,
         }
     }
 
     fn set_lockout(&mut self, s: lockout::State) {
         self.failures = s.failures;
         self.last_failure = s.last_failure;
-        self.disabled = s.disabled;
     }
 }
 
@@ -424,7 +426,7 @@ impl Store {
     }
 
     /// Give `name` a new password (policy checked, hashed before the lock): the generation goes
-    /// up (its sessions end), `password_changed` is now, failures and disabled are cleared.
+    /// up (its sessions end), `password_changed` is now, failures are cleared.
     pub fn set_password(
         &self,
         name: &str,
@@ -453,7 +455,7 @@ impl Store {
         })
     }
 
-    /// Clear `name`'s failures and disabled flag (its sessions stay).
+    /// Clear `name`'s failures, so it waits no more (its sessions stay).
     pub fn unlock(&self, name: &str) -> Result<User> {
         let name = normalize_name(name).map_err(|_| Refused::UnknownName)?;
         self.change(|users| {
@@ -504,8 +506,7 @@ impl Store {
             let Some(u) = users.users.iter_mut().find(|u| u.name == name) else {
                 return Ok((None, ()));
             };
-            // A disabled account is never checked, so it cannot get here; keep it disabled.
-            if (u.failures == 0 && u.last_failure.is_none()) || u.disabled {
+            if u.failures == 0 && u.last_failure.is_none() {
                 return Ok((None, ()));
             }
             u.set_lockout(lockout::State::default());

@@ -512,7 +512,9 @@ impl Process {
                 log_reload: Some(log.clone()),
                 benchmark,
                 side_jobs: Arc::default(),
-                admin_failures: Arc::default(),
+                admin_failures: Arc::new(std::sync::Mutex::new(
+                    crate::server::FailureLimit::per_address(),
+                )),
                 login: Arc::default(),
                 auth,
                 network: server::network_state(),

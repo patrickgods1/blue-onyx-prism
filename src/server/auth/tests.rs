@@ -236,8 +236,7 @@ fn the_limit_keys_ipv6_peers_by_their_64() {
     assert_eq!(key("::ffff:10.0.0.5"), key("10.0.0.5"));
     assert_ne!(key("10.0.0.5"), key("10.0.0.6"));
 
-    // Two tiers (rewritten: one IPv6 host no longer blocks its whole /64). One address at its
-    // limit does not block another address of the same /64 ...
+    // Two tiers. One address at its limit does not block another address of the same /64 ...
     let mut l = FailureLimit::default();
     let t0 = Instant::now();
     let one: IpAddr = "fd00:0:0:7::1".parse().unwrap();
@@ -246,15 +245,23 @@ fn the_limit_keys_ipv6_peers_by_their_64() {
     }
     assert!(l.reserve(one, t0).is_err(), "the address is at its limit");
     assert_eq!(l.blocked("fd00:0:0:7:beef::9".parse().unwrap(), t0), None);
+    // ... nor do fewer than NET_MIN_ADDRESSES addresses, however many failures they fill the
+    // /64 with: below that a single address is limited by itself only.
     let mut l = FailureLimit::default();
-    for _ in 0..MAX_FAILURES {
-        assert!(l.reserve("fe80::1".parse().unwrap(), t0).is_ok());
+    for i in 0..(NET_MIN_ADDRESSES - 1) as u16 {
+        let ip = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 7, i, 0, 0, 1));
+        for _ in 0..MAX_FAILURES {
+            assert!(l.reserve(ip, t0).is_ok(), "address {i}");
+        }
     }
-    assert_eq!(
-        l.blocked("fe80::2".parse().unwrap(), t0),
-        None,
-        "link-local neighbours"
-    );
+    // (They fill more than NET_MAX_FAILURES, and less than the tier keeps.)
+    const {
+        assert!(
+            (NET_MIN_ADDRESSES - 1) * MAX_FAILURES >= NET_MAX_FAILURES
+                && (NET_MIN_ADDRESSES - 1) * MAX_FAILURES < NET_RETAIN
+        )
+    };
+    assert_eq!(l.blocked(fresh_in(7), t0), None, "too few addresses");
     // ... but rotating through addresses of one /64 meets the /64 cap.
     let mut l = FailureLimit::default();
     for i in 0..NET_MAX_FAILURES as u16 {
@@ -278,6 +285,24 @@ fn the_limit_keys_ipv6_peers_by_their_64() {
         l.reserve(fresh_in(9), t0).is_ok(),
         "the refund freed the /64 slot"
     );
+    // A minute later the /64 may try again.
+    assert!(l.blocked(fresh_in(9), t0 + WINDOW).is_none());
+    // Link-local addresses are counted per address only, however many of them fail.
+    let mut l = FailureLimit::default();
+    for _ in 0..MAX_FAILURES {
+        assert!(l.reserve("fe80::1".parse().unwrap(), t0).is_ok());
+    }
+    assert_eq!(
+        l.blocked("fe80::2".parse().unwrap(), t0),
+        None,
+        "link-local neighbours"
+    );
+    for i in 1..=200_u16 {
+        let ip = IpAddr::V6(std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, i, 0, 0, 1));
+        assert!(l.reserve(ip, t0).is_ok(), "link-local {i}");
+    }
+    assert_eq!(l.blocked("fe80::beef".parse().unwrap(), t0), None);
+    assert!(l.nets.as_ref().unwrap().is_empty(), "no /64 entry for fe80");
     // IPv4 neighbours are not lumped together.
     let mut l = FailureLimit::default();
     for _ in 0..5 {
@@ -285,6 +310,56 @@ fn the_limit_keys_ipv6_peers_by_their_64() {
     }
     assert!(l.blocked("10.0.0.5".parse().unwrap(), t0).is_some());
     assert_eq!(l.blocked("10.0.0.6".parse().unwrap(), t0), None);
+}
+
+/// The API token's bucket is per address only: addresses of one /64 sending wrong tokens never
+/// block another address of it, while each is still limited by itself.
+#[test]
+fn the_token_bucket_is_per_address_only() {
+    let mut l = FailureLimit::per_address();
+    let t0 = Instant::now();
+    // Rotating through addresses of one /64, one failure each: no /64 cap.
+    for i in 0..40_u16 {
+        let ip = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 7, i, 0, 0, 1));
+        assert!(l.reserve(ip, t0).is_ok(), "address {i}");
+    }
+    assert_eq!(l.blocked(fresh_in(7), t0), None);
+    // Each address is still limited by itself.
+    let one: IpAddr = "fd00:0:0:7::1".parse().unwrap();
+    for _ in 1..MAX_FAILURES {
+        assert!(l.reserve(one, t0).is_ok());
+    }
+    assert!(l.reserve(one, t0).is_err(), "at its limit");
+    assert_eq!(l.blocked(fresh_in(7), t0), None);
+    assert!(l.nets.is_none());
+}
+
+/// One host rotating through addresses of its /64 in runs of the per-address limit (5 guesses
+/// each) still meets the /64 cap after about four addresses: the tier keeps enough entries to
+/// see four distinct addresses among them.
+#[test]
+fn rotating_in_runs_of_the_address_limit_meets_the_64_cap() {
+    let mut l = FailureLimit::default();
+    let t0 = Instant::now();
+    let mut allowed = Vec::new();
+    for i in 0..20_u16 {
+        let ip = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 7, i, 0, 0, 1));
+        let ok = (0..MAX_FAILURES)
+            .filter(|_| l.reserve(ip, t0).is_ok())
+            .count();
+        allowed.push(ok);
+    }
+    let total: usize = allowed.iter().sum();
+    assert!(
+        total <= NET_RETAIN,
+        "{total} guesses a minute from one /64: {allowed:?}"
+    );
+    assert!(
+        allowed[NET_MIN_ADDRESSES..].iter().all(|n| *n == 0),
+        "{allowed:?}"
+    );
+    // A minute on, the /64 may try again.
+    assert_eq!(l.blocked(fresh_in(7), t0 + WINDOW), None);
 }
 
 fn fresh_in(net: u16) -> IpAddr {
@@ -639,6 +714,225 @@ async fn wrong_tokens_count_in_their_own_bucket() {
     assert_eq!(call(&state, r).await.0, StatusCode::OK);
 }
 
+/// Wrong tokens from 40 addresses of one IPv6 /64 never block a correct scraper at another
+/// address of it: the token's bucket has no /64 tier.
+#[tokio::test]
+async fn wrong_tokens_from_a_64_never_block_another_address_of_it() {
+    let state = token_state();
+    for i in 0..40 {
+        // The test LAN's IPv6 subnet is fd00::/64.
+        let peer = format!("[fd00::{:x}:1]:50000", i + 0x100);
+        let r = bearer(req(&peer, "GET", "/config", false), &token_b());
+        assert_eq!(call(&state, r).await.0, StatusCode::UNAUTHORIZED, "{peer}");
+    }
+    let r = bearer(
+        req("[fd00::beef:9]:50000", "GET", "/config", false),
+        &token_a(),
+    );
+    assert_eq!(call(&state, r).await.0, StatusCode::OK);
+}
+
+fn token_c() -> String {
+    "ef".repeat(32)
+}
+
+/// [`token_state`] with the metrics token file holding [`token_c`].
+fn metrics_state() -> Arc<AppState> {
+    let state = token_state();
+    std::fs::write(
+        crate::admin_token::metrics_path_in(state.auth.data_root()),
+        format!("{}\n", token_c()),
+    )
+    .unwrap();
+    state
+}
+
+/// The metrics token opens `GET`/`HEAD /prometheus` (its query too) and nothing else: no other
+/// route, no other method, and no other spelling of the path, which axum routes elsewhere (the
+/// 404 fallback) whatever the token. The API token still opens `/prometheus`.
+#[tokio::test]
+async fn the_metrics_token_opens_prometheus_only() {
+    let state = metrics_state();
+    for (method, uri) in [
+        ("GET", "/prometheus"),
+        ("HEAD", "/prometheus"),
+        ("GET", "/prometheus?x"),
+        ("GET", "/prometheus?x=1&y=/v1/config"),
+    ] {
+        let (s, h, b) = call(&state, bearer(req(REMOTE, method, uri, false), &token_c())).await;
+        assert_eq!(s, StatusCode::OK, "{method} {uri}: {}", text(&b));
+        assert!(
+            h[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain"),
+            "{method} {uri}"
+        );
+        if method == "GET" {
+            assert!(text(&b).contains("blue_onyx_prism_"), "{uri}");
+        }
+    }
+    let (s, _, _) = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/prometheus", false), &token_a()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "the API token too");
+    // Other routes: refused like a wrong token.
+    for (method, uri) in [
+        ("GET", "/config"),
+        ("GET", "/stats.json"),
+        ("GET", "/v1/devices"),
+        ("GET", "/logs.json"),
+        ("GET", "/"),
+        ("POST", "/v1/benchmark/cancel"),
+        ("POST", "/config/admin-token/rotate"),
+    ] {
+        let peer = "10.0.9.1:1";
+        let (s, h, b) = call(&state, bearer(req(peer, method, uri, false), &token_c())).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri}: {}", text(&b));
+        assert!(h.contains_key(header::WWW_AUTHENTICATE), "{method} {uri}");
+        assert!(
+            text(&b).contains("That API token is wrong"),
+            "{method} {uri}"
+        );
+        state.admin_failures.lock().unwrap().age(WINDOW);
+    }
+    // Another method on the metrics path is no metrics read either.
+    for method in ["POST", "PUT", "DELETE"] {
+        let (s, _, b) = call(
+            &state,
+            bearer(req("10.0.9.2:1", method, "/prometheus", false), &token_c()),
+        )
+        .await;
+        assert!(!s.is_success(), "{method}: {s}");
+        assert!(!text(&b).contains("blue_onyx_prism_"), "{method}");
+        state.admin_failures.lock().unwrap().age(WINDOW);
+    }
+    // Other spellings of the path: never the metrics, never another admin route; the API token
+    // shows they are routed nowhere (the same 404 with either token). These pass by routing
+    // alone; the admin routes above (`/config`, `/stats.json`, ...) are the scope's coverage.
+    for uri in [
+        "/prometheus/",
+        "//prometheus",
+        "/Prometheus",
+        "/PROMETHEUS",
+        "/prometheus/../v1/config",
+        "/prometheus/..%2Fconfig",
+        "/prometheus%2F..%2Fconfig",
+        "/%70rometheus",
+        "/prometheus;x",
+        "/prometheus/x",
+        "/x/../prometheus",
+    ] {
+        let mut statuses = Vec::new();
+        for token in [token_c(), token_a()] {
+            let (s, _, b) =
+                call(&state, bearer(req("10.0.9.3:1", "GET", uri, false), &token)).await;
+            assert!(!text(&b).contains("blue_onyx_prism_"), "{uri}");
+            assert!(!text(&b).contains("\"config\""), "{uri}");
+            statuses.push(s);
+        }
+        assert_eq!(statuses, [StatusCode::NOT_FOUND; 2], "{uri}");
+    }
+}
+
+/// `GET /v1/config` signs in by itself (an open route): the metrics token gets the minimal
+/// answer there, never the full config the API token gets.
+#[tokio::test]
+async fn the_metrics_token_never_gets_the_full_config() {
+    let state = metrics_state();
+    let full =
+        |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap()["config"].is_object();
+    let (s, _, b) = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/v1/config", false), &token_a()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(full(&b), "the API token");
+    let (s, _, b) = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/v1/config", false), &token_c()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!full(&b), "the metrics token: {}", text(&b));
+}
+
+/// A metrics token sent anywhere but `/prometheus` counts as a wrong token in the API token's
+/// bucket: five, then 429 for the right API token too. Its answer is the wrong token's, word for
+/// word.
+#[tokio::test]
+async fn the_metrics_token_elsewhere_counts_as_a_wrong_token() {
+    let state = metrics_state();
+    let wrong = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/config", false), &token_b()),
+    )
+    .await;
+    state.admin_failures.lock().unwrap().age(WINDOW);
+    let metrics = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/config", false), &token_c()),
+    )
+    .await;
+    assert_eq!(metrics.0, wrong.0);
+    assert_eq!(metrics.2, wrong.2);
+    for _ in 1..MAX_FAILURES {
+        let r = bearer(req(REMOTE, "GET", "/stats.json", false), &token_c());
+        assert_eq!(call(&state, r).await.0, StatusCode::UNAUTHORIZED);
+    }
+    let r = bearer(req(REMOTE, "GET", "/config", false), &token_a());
+    assert_eq!(call(&state, r).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let r = bearer(req(REMOTE, "GET", "/prometheus", false), &token_c());
+    assert_eq!(call(&state, r).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        state
+            .login
+            .failures
+            .lock()
+            .unwrap()
+            .count(REMOTE.parse::<SocketAddr>().unwrap().ip()),
+        0,
+        "the password bucket is another"
+    );
+}
+
+/// Either token file unusable leaves the other working: no metrics token is just none, and a
+/// broken API token file still lets the metrics token read the metrics (and nothing else).
+#[tokio::test]
+async fn either_token_file_failing_leaves_the_other_working() {
+    let state = token_state();
+    let r = bearer(req(REMOTE, "GET", "/prometheus", false), &token_a());
+    assert_eq!(call(&state, r).await.0, StatusCode::OK, "no metrics token");
+    let r = bearer(req(REMOTE, "GET", "/prometheus", false), &token_c());
+    assert_eq!(call(&state, r).await.0, StatusCode::UNAUTHORIZED);
+    let state = metrics_state();
+    std::fs::write(token_path(&state), "damaged").unwrap();
+    let r = bearer(req(REMOTE, "GET", "/prometheus", false), &token_c());
+    assert_eq!(call(&state, r).await.0, StatusCode::OK);
+    let (s, _, b) = call(
+        &state,
+        bearer(req(REMOTE, "GET", "/config", false), &token_c()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(
+        text(&b).contains("cannot read its API token"),
+        "{}",
+        text(&b)
+    );
+    let state = metrics_state();
+    std::fs::write(
+        crate::admin_token::metrics_path_in(state.auth.data_root()),
+        "damaged",
+    )
+    .unwrap();
+    let r = bearer(req(REMOTE, "GET", "/prometheus", false), &token_a());
+    assert_eq!(call(&state, r).await.0, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn rotating_invalidates_the_old_token_at_once() {
     let state = token_state();
@@ -976,7 +1270,15 @@ async fn wrong_passwords_and_unknown_names_answer_alike() {
 /// hashing), the others answer 429 without hashing; the right password is refused as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_wrong_logins_cannot_pass_the_address_limit() {
-    let state = test_state();
+    // Enough hashing permits that the per-address share (all but one) never answers 503 here,
+    // whatever this machine's core count: this test is about the failure limit.
+    let mut state = test_state();
+    Arc::get_mut(&mut state).unwrap().login = Arc::new(Logins {
+        hashing: Box::leak(Box::new(crate::accounts::password::Semaphore::new(
+            MAX_FAILURES + 2,
+        ))),
+        ..Logins::default()
+    });
     let attempts = (0..20).map(|i| {
         let state = state.clone();
         async move {
@@ -1020,10 +1322,10 @@ async fn concurrent_wrong_logins_cannot_pass_the_address_limit() {
 }
 
 /// After 10 failures in a row the account waits (429 without hashing, for unknown names too);
-/// a browser with the account's device cookie skips that wait, but neither the per-address limit
-/// nor a disabled account; at 100 the account is disabled and answers like a wrong password.
+/// a browser with the account's device cookie skips that wait, but not the per-address limit;
+/// past 100 in a row (an earlier version's `disabled: true` included) it still only waits.
 #[tokio::test]
-async fn account_lockout_device_cookies_and_disabling() {
+async fn account_lockout_device_cookies_and_waits_only() {
     let state = test_state();
     // A device cookie from a good sign-in first.
     let (_, h, _) = call(
@@ -1069,8 +1371,7 @@ async fn account_lockout_device_cookies_and_disabling() {
     );
     // The reset is written after the answer (`record_later`): wait for it.
     recorded(&state).await;
-    let failures = Store::open(&root(&state)).load().unwrap().unwrap().users[0].failures;
-    assert_eq!(failures, 0, "a success resets the count");
+    assert_eq!(failures(&state), 0, "a success resets the count");
     // But not the per-address limit.
     for i in 0..MAX_FAILURES {
         let (s, _, _) = call(
@@ -1096,28 +1397,42 @@ async fn account_lockout_device_cookies_and_disabling() {
     recorded(&state).await;
     let u = Store::open(&root(&state)).load().unwrap().unwrap().users[0].clone();
     assert_eq!(u.failures, 1);
-    // Disabled at 100: the right password, even with the device cookie, reads like a wrong one.
-    edit_user(&state, |u| {
-        u.failures = crate::accounts::lockout::DISABLE_AT;
-        u.disabled = true;
-        u.last_failure = Some(now - 3600);
-    });
+    // An account an earlier version disabled at 100 (the key in the file): its wait is over an
+    // hour after the last failure, so the right password signs in, without the device cookie
+    // too, and the next write drops the key. Within the wait it answers 429, never 401.
+    let plant = |last: u64| {
+        let path = Store::open(&root(&state)).path();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["users"][0]["failures"] = 100.into();
+        v["users"][0]["last_failure"] = last.into();
+        v["users"][0]["disabled"] = true.into();
+        std::fs::write(&path, v.to_string()).unwrap();
+        state.auth.users.invalidate();
+    };
+    plant(now);
     let before = hashed(&state);
-    for cookie in [None, Some(format!("__Host-bop_device={device}"))] {
-        let mut r = login("10.0.6.1:1", creds(TEST_USER, TEST_PASSWORD), true);
-        if let Some(c) = &cookie {
-            r = with_header(r, "cookie", c);
-        }
-        let (s, h, b) = call(&state, r).await;
-        assert_eq!(s, StatusCode::UNAUTHORIZED, "{cookie:?}");
-        assert!(text(&b).contains("Wrong username or password."));
-        assert!(cookie_set(&h, "__Host-bop_session").is_none());
-    }
-    assert_eq!(
-        hashed(&state),
-        before,
-        "a disabled account is never checked"
-    );
+    let (s, h, _) = call(
+        &state,
+        login("10.0.6.1:1", creds(TEST_USER, TEST_PASSWORD), true),
+    )
+    .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = h[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+    assert!(wait <= crate::accounts::lockout::MAX_DELAY_SECS, "{wait}");
+    assert_eq!(hashed(&state), before, "a waiting account is not checked");
+    plant(now - 3600);
+    let (s, h, b) = call(
+        &state,
+        login("10.0.6.2:1", creds(TEST_USER, TEST_PASSWORD), true),
+    )
+    .await;
+    assert_eq!(s, StatusCode::SEE_OTHER, "{}", text(&b));
+    assert!(cookie_set(&h, "__Host-bop_session").is_some());
+    recorded(&state).await;
+    assert_eq!(failures(&state), 0);
+    let file = std::fs::read_to_string(Store::open(&root(&state)).path()).unwrap();
+    assert!(!file.contains("disabled"), "{file}");
     // Unknown names wait the same way after 10 (five more counted here directly, so the delay
     // is 32 s and the next second cannot end it).
     let state = test_state();
@@ -1179,6 +1494,59 @@ async fn busy_hashing_answers_503() {
     drop(held);
     let (s, _, _) = call(&state, login(REMOTE, creds(TEST_USER, TEST_PASSWORD), true)).await;
     assert_eq!(s, StatusCode::SEE_OTHER);
+}
+
+/// One address holds or waits for at most all hashing permits but one: past that it waits for
+/// its turn within `hash_wait`, then is answered 503 (nothing counted), while another address
+/// still gets the last permit and signs in.
+#[tokio::test]
+async fn one_address_cannot_hold_every_hashing_slot() {
+    let mut state = test_state();
+    let sem: &'static crate::accounts::password::Semaphore =
+        Box::leak(Box::new(crate::accounts::password::Semaphore::new(4)));
+    Arc::get_mut(&mut state).unwrap().login = Arc::new(Logins {
+        hashing: sem,
+        hash_wait: Duration::from_millis(400),
+        ..Logins::default()
+    });
+    assert_eq!(state.login.per_address(), 3);
+    let busy: SocketAddr = REMOTE.parse().unwrap();
+    // The same address in another spelling (mapped into IPv6) is the same address.
+    let mapped: SocketAddr = "[::ffff:10.0.0.5]:9".parse().unwrap();
+    let held: Vec<_> = [busy, mapped, busy]
+        .into_iter()
+        .map(|p| state.login.acquire(Some(p)).unwrap())
+        .collect();
+    assert!(state.login.acquire(Some(busy)).is_none());
+    let t = Instant::now();
+    let (s, h, b) = call(&state, login(REMOTE, creds(TEST_USER, TEST_PASSWORD), true)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{}", text(&b));
+    assert_eq!(h[header::RETRY_AFTER], "2");
+    assert!(
+        t.elapsed() >= Duration::from_millis(400),
+        "waited for its turn first: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(state.login.failures.lock().unwrap().count(busy.ip()), 0);
+    // Another address gets the fourth permit.
+    let (s, _, b) = call(
+        &state,
+        login("10.0.0.77:1", creds(TEST_USER, TEST_PASSWORD), true),
+    )
+    .await;
+    assert_eq!(s, StatusCode::SEE_OTHER, "{}", text(&b));
+    // Given back: the address may hash again, and the map holds nothing.
+    drop(held);
+    assert!(state.login.acquire(Some(busy)).is_some());
+    let (s, _, _) = call(&state, login(REMOTE, creds(TEST_USER, TEST_PASSWORD), true)).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    // A single permit cannot be shared out: one address may take it.
+    let one = Logins {
+        hashing: Box::leak(Box::new(crate::accounts::password::Semaphore::new(1))),
+        ..Logins::default()
+    };
+    assert_eq!(one.per_address(), 1);
+    assert!(one.acquire(Some(busy)).is_some());
 }
 
 #[test]
@@ -1965,7 +2333,7 @@ async fn forwarding_headers_never_stand_in_for_a_sign_in() {
 
 /// 50 wrong sign-ins for one account at once, each from its own address: decided as if one at a
 /// time. Below the delay they run side by side; once failures plus attempts in flight reach 10,
-/// at most one more runs per delay window, so a burst cannot reach `disabled`.
+/// at most one more runs per delay window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_wrong_logins_for_one_account_are_judged_one_at_a_time() {
     let state = test_state();
@@ -2004,19 +2372,16 @@ async fn concurrent_wrong_logins_for_one_account_are_judged_one_at_a_time() {
         (crate::accounts::lockout::DELAY_AFTER as usize..=10 + extra_bound).contains(&wrong),
         "{wrong} checked in {elapsed} s: {statuses:?}"
     );
-    let u = Store::open(&root(&state)).load().unwrap().unwrap().users[0].clone();
-    assert!(!u.disabled);
-    assert!(u.failures < crate::accounts::lockout::DISABLE_AT);
 }
 
-/// Near the disabling count a burst cannot overshoot it: 99 recorded and 30 at once leave exactly
-/// one checked, 100 recorded, and the account disabled by that hundredth decided attempt.
+/// At the longest wait a burst gets one guess: 99 recorded (an hour ago) and 30 at once leave
+/// exactly one checked and 100 recorded; the account then waits 15 minutes, never more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_burst_cannot_pass_the_disabling_count() {
+async fn a_burst_at_the_longest_wait_gets_one_guess() {
     let state = test_state();
     let now = crate::accounts::now();
     edit_user(&state, |u| {
-        u.failures = crate::accounts::lockout::DISABLE_AT - 1;
+        u.failures = 98;
         u.last_failure = Some(now - 3600);
     });
     let attempts = (0..30).map(|i| {
@@ -2034,8 +2399,73 @@ async fn a_burst_cannot_pass_the_disabling_count() {
     recorded(&state).await;
     assert_eq!(hashed(&state), 1, "one attempt checked");
     let u = Store::open(&root(&state)).load().unwrap().unwrap().users[0].clone();
-    assert_eq!(u.failures, crate::accounts::lockout::DISABLE_AT);
-    assert!(u.disabled);
+    assert_eq!(u.failures, 99, "one failure recorded");
+    let left = match crate::accounts::lockout::decide(&u.lockout(), crate::accounts::now()) {
+        crate::accounts::lockout::Decision::Wait(s) => s,
+        other => panic!("{other:?}"),
+    };
+    assert!(left <= crate::accounts::lockout::MAX_DELAY_SECS, "{left}");
+}
+
+/// A stolen device cookie sent many times at once, each from its own address, at an account
+/// that waits: the device skips the wait for at most its own budget of guesses (attempts in
+/// flight count), then it waits like every browser. The results are written slowly here, so
+/// every attempt is still in flight when the next is decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stolen_device_cookie_skips_the_wait_for_its_budget_only() {
+    use crate::accounts::devices::DEVICE_FAILURE_BUDGET;
+    let mut state = test_state();
+    Arc::get_mut(&mut state).unwrap().login = Arc::new(Logins {
+        record_delay: Duration::from_millis(1500),
+        ..Logins::default()
+    });
+    let (_, h, _) = call(
+        &state,
+        login("10.0.1.1:1", creds(TEST_USER, TEST_PASSWORD), true),
+    )
+    .await;
+    let device = cookie_set(&h, "__Host-bop_device").unwrap();
+    recorded(&state).await;
+    let now = crate::accounts::now();
+    edit_user(&state, |u| {
+        u.failures = 40;
+        u.last_failure = Some(now);
+    });
+    let before = hashed(&state);
+    let attempts = (0..40).map(|i| {
+        let state = state.clone();
+        let device = device.clone();
+        async move {
+            let r = with_header(
+                login(
+                    &format!("10.8.{i}.1:1"),
+                    creds(TEST_USER, &format!("guess number {i} of many")),
+                    false,
+                ),
+                "cookie",
+                &format!("__Host-bop_device={device}"),
+            );
+            call(&state, r).await.0
+        }
+    });
+    let statuses = futures_util::future::join_all(attempts).await;
+    let checked = hashed(&state) - before;
+    assert_eq!(checked, u64::from(DEVICE_FAILURE_BUDGET), "{statuses:?}");
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == StatusCode::TOO_MANY_REQUESTS)
+            .count(),
+        40 - DEVICE_FAILURE_BUDGET as usize
+    );
+    recorded(&state).await;
+    // The device is spent: it waits like every other browser now, the right password included.
+    let r = with_header(
+        login("10.9.0.1:1", creds(TEST_USER, TEST_PASSWORD), true),
+        "cookie",
+        &format!("__Host-bop_device={device}"),
+    );
+    assert_eq!(call(&state, r).await.0, StatusCode::TOO_MANY_REQUESTS);
 }
 
 /// The accounts live in the data root the process started with (`Auth::data_root`): a running
@@ -2192,4 +2622,53 @@ async fn refused_sign_ins_are_logged_at_most_once_a_minute() {
         .count();
     // Another test may have taken this minute's line; either way, not one per request.
     assert!(lines <= 1, "{lines} lines");
+}
+
+/// An attempt over its address's hashing share waits (up to `hash_wait`) for one of that
+/// address's own attempts to finish, instead of a 503 at once: a double-click or two tabs on a
+/// machine of few permits. The free permit stays for other addresses meanwhile.
+#[test]
+fn an_attempt_over_its_hashing_share_waits_for_its_turn() {
+    let l = Logins {
+        hashing: Box::leak(Box::new(crate::accounts::password::Semaphore::new(2))),
+        hash_wait: Duration::from_secs(10),
+        ..Logins::default()
+    };
+    assert_eq!(l.per_address(), 1);
+    let at = |s: &str| Some(SocketAddr::new(s.parse().unwrap(), 9));
+    let first = l.acquire(at("10.0.0.5")).unwrap();
+    std::thread::scope(|s| {
+        let second = s.spawn(|| {
+            let t = Instant::now();
+            let got = l.acquire(at("::ffff:10.0.0.5")).map(|_| ());
+            (got, t.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!second.is_finished(), "the second attempt waits");
+        // Another address takes the free permit meanwhile, and gives it back.
+        drop(l.acquire(at("10.0.0.6")).expect("the other address"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!second.is_finished(), "still the first's turn");
+        drop(first);
+        let (got, waited) = second.join().unwrap();
+        assert!(got.is_some(), "its turn came");
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        assert!(waited < Duration::from_secs(9), "{waited:?}");
+    });
+    assert!(l.hashers.lock().unwrap().is_empty(), "given back");
+    // No turn within hash_wait: busy, after the wait.
+    let l = Logins {
+        hash_wait: Duration::from_millis(300),
+        ..l
+    };
+    let held = l.acquire(at("10.0.0.5")).unwrap();
+    let t = Instant::now();
+    assert!(l.acquire(at("10.0.0.5")).is_none());
+    assert!(
+        t.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        t.elapsed()
+    );
+    drop(held);
+    assert!(l.hashers.lock().unwrap().is_empty());
 }

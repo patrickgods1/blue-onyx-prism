@@ -295,6 +295,10 @@ async fn device_change_reloads_only_that_model() {
     served.stop().await;
 }
 
+/// Most RSS [`reload_model_n_times_does_not_leak`] lets nine reloads add: 64 MiB, about 7 MiB a
+/// reload.
+const RELOAD_RSS_SLACK_KIB: u64 = 64 * 1024;
+
 /// Reloading one model over and over must not accumulate threads or memory.
 #[tokio::test]
 #[ignore = "needs models/ and the runtime libraries; see tests/common"]
@@ -332,22 +336,56 @@ async fn reload_model_n_times_does_not_leak() {
         }
     };
 
+    // Each sample waits for the replaced copy to be freed, then runs now the trim its stop helper
+    // asks for (`trim_soon`, which runs seconds later). `/stats.json` shows the reload while the
+    // old worker still holds its compiled model, so a sample taken at once is one model high or
+    // not by timing: on Linux CI (2026-12) the RSS swung between ~255 and ~420 MB from one reload
+    // to the next, a failure read 400732 -> 557508 KiB (one extra copy), and samples taken after
+    // the wait stayed within 3% of each other after 10 and after 30 reloads. 60 s covers the
+    // longest a stop helper lives: the drain (`request_timeout_secs` 15 + 1 s) plus
+    // `registry::RETIRE_JOIN` (15 s).
+    let sample = || async {
+        let t = Instant::now();
+        let settled = common::wait_retired("ipcam-a", Duration::from_secs(60)).await;
+        let waited = t.elapsed();
+        blue_onyx_prism::backend::memory::trim();
+        (settled, waited, common::thread_count(), common::rss_kb())
+    };
     reload(1).await;
-    let threads0 = common::thread_count();
-    let rss0 = common::rss_kb();
+    let (settled0, waited0, threads0, rss0) = sample().await;
     for n in 2..=10 {
         reload(n).await;
     }
-    let threads1 = common::thread_count();
-    let rss1 = common::rss_kb();
-    eprintln!("after reload 1: threads {threads0:?}, rss {rss0:?} KiB");
-    eprintln!("after reload 10: threads {threads1:?}, rss {rss1:?} KiB");
+    let (settled1, waited1, threads1, rss1) = sample().await;
+    eprintln!(
+        "after reload 1: threads {threads0:?}, rss {rss0:?} KiB, settled {settled0} after {waited0:?}"
+    );
+    eprintln!(
+        "after reload 10: threads {threads1:?}, rss {rss1:?} KiB, settled {settled1} after {waited1:?}"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            settled0 && settled1,
+            "the replaced copy of ipcam-a was not freed within 60 s of its reload"
+        );
+    }
     match (threads0, threads1) {
         (Some(a), Some(b)) => assert!(b <= a + 2, "threads grew from {a} to {b}"),
         _ => eprintln!("thread count unavailable on this platform: assertion skipped"),
     }
-    if let (Some(a), Some(b)) = (rss0, rss1) {
-        assert!(b * 4 <= a * 5, "RSS grew more than 25%: {a} -> {b} KiB");
+    match (rss0, rss1) {
+        // Only where the wait can see the replaced copy go (Linux thread names). An absolute
+        // bound: settled samples moved by -9 to +4 MB over nine reloads on Linux CI, while 20 MiB
+        // leaked per load (+184 MB) must fail even when earlier tests in the same process have
+        // raised the base to ~800 MB (a 25% bound let that through).
+        (Some(a), Some(b)) if settled0 && settled1 => {
+            assert!(
+                b <= a + RELOAD_RSS_SLACK_KIB,
+                "RSS grew by more than {} MiB over nine reloads: {a} -> {b} KiB",
+                RELOAD_RSS_SLACK_KIB / 1024
+            );
+        }
+        _ => eprintln!("RSS not comparable on this platform: assertion skipped"),
     }
 
     let s = stats_of(&client, &base, "ipcam-a").await.unwrap();

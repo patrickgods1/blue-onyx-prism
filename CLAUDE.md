@@ -35,7 +35,7 @@ cargo run -- benchmark --list-datasets       # built-in image sets (assets/bench
 cargo run -- train refine [--dry-run] [--with-model <name>]   # every `train` subcommand: docs/TRAINING.md, "Command line"
 cargo run -- train autolabel --sam3 [--dry-run]   # --dry-run previews frames and a rough time, runs nothing
 cargo run -- train retry-export <run>        # a failed run's kept checkpoint: export, install, benchmark again
-cargo run -- admin-token [--rotate] [--config <file>]   # API token for scripts / Prometheus (stdout holds nothing else)
+cargo run -- admin-token [--rotate] [--metrics] [--config <file>]   # API token for scripts; --metrics: the /prometheus-only token (stdout holds nothing else)
 cargo run -- user add|remove|reset-password|unlock <name> | user list   # web UI accounts; passwords never in argv
 cargo run -- setup-code | tls-fingerprint | tls-regenerate   # first-account code; cert SHA-256 + URLs; new self-signed cert
 cargo run -- hf-login | hf-logout            # Hugging Face token for gated downloads (no echo or stdin, never argv)
@@ -122,10 +122,15 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 
 - **HTTP** (`src/server.rs` + `src/server/`): axum on a 2-thread tokio runtime (`runner.rs`); fs-heavy handlers run in
   `server::blocking`. The listener is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable
-  current `AppState`, so it survives generation restarts. Shared route helpers: `server/answer.rs` (`json_fail`
-  `{success,message}` for page routes, `json_error` `{success,message,error}` for core refusals, `Refused`/`Answer`,
-  `json_body`), `server/form.rs` (`parse`, `value`, `field`, `all`, `num`, `truthy`, `checked`), `server/walk_cache.rs`
-  (the refine walks' `WalkCache`); config entries by name through `Config::model*` / `ModelConfig::key` (pass raw names:
+  current `AppState`, so it survives generation restarts. Shared route helpers (one way each; never a local copy): `server/answer.rs`
+  (`json_fail` `{success,message}` for page routes, `json_error` `{success,message,error}` for core refusals,
+  `Refused`/`Answer` (`into_parts` / `status` for an HTML or `json_error` answer), `json_body`, `body_bytes`),
+  `server/form.rs` (`parse`, `value`, `field`, `all`, `num`, `truthy`, `checked`; `field_in` / `checked_in` for maps;
+  `rejected` / `missing`: the one 400 wording for an unreadable form or query and for a missing field; values are
+  trimmed), `server::wants_html` / `wants_json` (every Accept header, any case, parameters ignored, wildcards match
+  nothing; without Accept a `wants_html` route answers JSON and a `wants_json` route the page), `server/walk_cache.rs`
+  (the refine walks' `WalkCache`, one `static CACHE` per card), `review::folder_unavailable` (the one 503
+  `folder_missing` answer); config entries by name through `Config::model*` / `ModelConfig::key` (pass raw names:
   `normalize_name` is not idempotent).
   - Blue Iris calls `POST /v1/vision/detection` (default model), `POST /v1/vision/custom/{model}`,
     `POST /v1/vision/custom/list`. Responses use `api.rs` structs (camelCase; `Prediction` snake_case), byte-compatible
@@ -175,7 +180,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `guard::referer_on_host`). Icons and the manifest stay open routes: browsers fetch them without cookies.
   - Everything else is HTTPS and signed in, every address alike (`admin_only` -> `auth::authenticate`): a
     `__Host-bop_session` cookie or `Authorization: Bearer <API token>` (`admin_token.rs`, read per check, own
-    `admin_failures` bucket). `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll that leaves the idle
+    per-address `admin_failures` bucket, no /64 tier); the metrics token (`auth/metrics-token`, `admin-token --metrics`)
+    passes only on exactly `GET|HEAD /prometheus` (`auth::Scope::Metrics`), elsewhere it is a wrong token. `X-Prism-Poll: 1` (or the `__Host-bop_poll` cookie) marks a poll that leaves the idle
     clock alone. `users.json` missing -> browsers 303 `/setup`; broken -> 503, never setup. Unauthenticated answers are
     `no-store`; HTML pages get the user name at `<!--bop:user-->` and the zone at `<html data-tz="<!--bop:tz-->">`
     (`auth::personalize`; the outermost `auth::fill_zone` fills the zone on pages without a session).
@@ -185,7 +191,13 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     only an extra condition, for `/v1/fs/pick` and token rotation.
   - `/login`, `/logout`, `/setup` (`login_routes`): per-address `FailureLimit::reserve` before hashing, lockout decided
     with in-flight attempts counted as failures (`accounts::process::Attempts`), a `Logins` permit, the result written
-    after the answer (`auth::record_later`), a new session id each time. The Config page's Accounts card
+    after the answer (`auth::record_later`), a new session id each time. The IPv6 /64 tier keeps `NET_RETAIN` (16) failures and refuses at
+    `NET_MAX_FAILURES` (10) from `NET_MIN_ADDRESSES` (4) addresses; fe80 is per address. Hashing: one address holds at
+    most all permits but one; an attempt over its share waits its turn within `hash_wait` (`Logins::acquire`). Lockout
+    only waits (doubling to 15 min from 20 in a row; never disabled, a deliberate departure from SP 800-63B-4; a legacy
+    `disabled` loads as a wait); the stored count stops at `lockout::MAX_STORED_FAILURES` (99) so earlier builds never
+    disable; a trusted device skips the wait until `DEVICE_FAILURE_BUDGET` (10) failures, in-flight included
+    (`Attempts`). The Config page's Accounts card
     (`server/accounts.rs`) re-checks the current password through the same path (`server::accounts::reauth`; wrong =
     403, never 401; the API token is refused).
   - Accounts (`src/accounts/`): `auth/users.json` fails closed (only a missing file is setup mode), Argon2id behind a
@@ -439,7 +451,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   `/training` redirect (307). `GET /v1/train/summary` + `train_area::next_step` fill the strip (`queue::tally` on its own
   thread, a stale answer served while it walks; the check steps' counts come from `server::refine::open_cached`, never
   waited for). Jobs tab: `server/train_jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
-  Train / Models load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
+  Train / Models have one template struct each over the shared `TrainPage` (`server/training/view.rs::tab_view`;
+  each builds only what its tab shows) and load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
   (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
 
 - **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by

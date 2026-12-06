@@ -21,9 +21,9 @@
 //!
 //! The module is split by concern (QA-134): this file holds the process's queue slot and the
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
-//! run it follows, its downloads); `view` the page (`TrainingTemplate`, built from pure
-//! stages); `fields` the queue form's readers; `routes` the `/train/*`, `/training/*` and
-//! `/v1/training*` handlers; `poll` the page tick's light answer.
+//! run it follows, its downloads); `view` the page (one template per tab over the shared
+//! `TrainPage`, built from pure stages); `fields` the queue form's readers; `routes` the
+//! `/train/*`, `/training/*` and `/v1/training*` handlers; `poll` the page tick's light answer.
 //!
 //! [`Hooks`]: crate::training::job::Hooks
 //! [`save_config`]: super::save_config

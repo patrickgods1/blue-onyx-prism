@@ -3,12 +3,15 @@
 //! guessing that account's password elsewhere cannot lock its owner out.
 //!
 //! **How sign-in uses it** (the HTTP layer): an attempt for account `name` that shows a device
-//! cookie [`Devices::trusted`] for `name` (and that account's `created`) skips the account-wide
-//! lockout delay ([`super::lockout`]) and counts its failures against the device's own budget
-//! instead ([`Devices::record_failure`]; at [`DEVICE_FAILURE_BUDGET`] the device is forgotten and
-//! the browser is an unknown one again). It never skips the per-address limit, and never a
-//! `disabled` account. A successful sign-in calls [`Devices::record_success`] (budget reset,
-//! expiry extended) or, for a browser without a known device, [`Devices::issue`].
+//! cookie [`Devices::trusted`] for `name` (and that account's `created`) skips the account's
+//! lockout wait ([`super::lockout`]) while the device itself has fewer than
+//! [`DEVICE_FAILURE_BUDGET`] (10) failures, its attempts still being checked included
+//! (`super::process::Attempts`, so a stolen cookie sent many times at once gets no more). Each
+//! wrong password counts for the account and for the device ([`Devices::record_failure`],
+//! persisted with the device); at the budget the device is forgotten, and that browser waits like
+//! every other. It never skips the per-address limit. A successful sign-in calls
+//! [`Devices::record_success`] (budget reset, expiry extended) or, for a browser without a known
+//! device, [`Devices::issue`].
 //!
 //! Ids, hashing and the file work as for sessions ([`super::opaque`]): 64 lowercase hex
 //! characters in the cookie, only the SHA-256 in memory and in `auth/devices.json` (format
@@ -244,19 +247,27 @@ impl Devices {
     /// Whether `presented` (a cookie's value) is a device of the account `user` created at
     /// `account_created` (see the module docs) at `now` with budget left.
     pub fn trusted(&self, presented: &[u8], user: &str, account_created: u64, now: u64) -> bool {
-        let Some(key) = opaque::digest_of(presented) else {
-            return false;
-        };
+        self.trusted_failures(presented, user, account_created, now)
+            .is_some()
+    }
+
+    /// [`Self::trusted`], with the device's recorded failures when it is.
+    pub fn trusted_failures(
+        &self,
+        presented: &[u8],
+        user: &str,
+        account_created: u64,
+        now: u64,
+    ) -> Option<u32> {
+        let key = opaque::digest_of(presented)?;
         let mut s = self.state.lock_recover();
-        let Some(d) = s.map.get(&key) else {
-            return false;
-        };
+        let d = s.map.get(&key)?;
         if now >= d.expires {
             s.map.remove(&key);
             s.v.lazy();
-            return false;
+            return None;
         }
-        d.of(user, account_created) && d.failures < DEVICE_FAILURE_BUDGET
+        (d.of(user, account_created) && d.failures < DEVICE_FAILURE_BUDGET).then_some(d.failures)
     }
 
     /// What is kept of the device `id`, for tests and listings.

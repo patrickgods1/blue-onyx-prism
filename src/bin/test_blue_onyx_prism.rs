@@ -13,8 +13,9 @@
 //!   whatever is still in flight, as cameras do. Latency is measured from the scheduled start, so
 //!   a server that falls behind shows it. Reports p50/p95/p99/max, errors, 503s (overload), and
 //!   the server's resident memory read from its metrics every second (start, peak, end). The
-//!   metrics need the API token over HTTPS (`--https-port`, `--token-file` or `--config`; never
-//!   on the command line, where `ps` would show it): the client
+//!   metrics need the metrics token (`admin-token --metrics`; the API token works too) over HTTPS
+//!   (`--https-port`, `--token-file` or `--config`; never on the command line, where `ps` would
+//!   show it): the client
 //!   pins the server's certificate from its file (`--cert`, or the one `--config` names), or with
 //!   `--insecure` (tests only) accepts any certificate.
 
@@ -91,19 +92,20 @@ struct Args {
     #[arg(long, requires = "rate")]
     duration: Option<f64>,
     /// Open loop: metrics path sampled every second for the server's resident memory, over
-    /// HTTPS on --https-port with the API token.
+    /// HTTPS on --https-port with the metrics token.
     #[arg(long, default_value = "/prometheus")]
     metrics_path: String,
     /// The server's HTTPS port (the metrics need it: the plain port serves detection only).
     #[arg(long, default_value_t = blue_onyx_prism::DEFAULT_HTTPS_PORT)]
     https_port: u16,
-    /// A file holding the API token for the metrics (`-`: read one line from stdin, e.g.
-    /// `blue-onyx-prism admin-token | test-blue-onyx-prism --token-file - ...`); default: the
-    /// token file of --config. The token is never taken from the command line itself.
+    /// A file holding the metrics token (or the API token) for the metrics (`-`: read one line
+    /// from stdin, e.g. `blue-onyx-prism admin-token --metrics | test-blue-onyx-prism
+    /// --token-file - ...`); default: the metrics token file of --config, else its API token
+    /// file. The token is never taken from the command line itself.
     #[arg(long)]
     token_file: Option<PathBuf>,
-    /// The server's config file: where its API token and HTTPS certificate are (run as an
-    /// account that may read them).
+    /// The server's config file: where its metrics token (else its API token) and HTTPS
+    /// certificate are (run as an account that may read them).
     #[arg(long)]
     config: Option<PathBuf>,
     /// The HTTPS certificate (PEM) to pin for the metrics; default: the one --config names.
@@ -115,8 +117,8 @@ struct Args {
     insecure: bool,
 }
 
-/// The client and URL that sample the server's metrics over HTTPS, with the API token as a
-/// default header; `Err` says what is missing.
+/// The client and URL that sample the server's metrics over HTTPS, with the metrics token (or
+/// the API token) as a default header; `Err` says what is missing.
 fn metrics_client(args: &Args) -> Result<(reqwest::Client, String)> {
     let base = reqwest::Url::parse(&args.url).with_context(|| format!("--url {}", args.url))?;
     // `host_str` keeps an IPv6 address's brackets.
@@ -133,23 +135,19 @@ fn metrics_client(args: &Args) -> Result<(reqwest::Client, String)> {
             let mut line = String::new();
             std::io::stdin()
                 .read_line(&mut line)
-                .context("reading the API token from stdin")?;
+                .context("reading the metrics token from stdin")?;
             line.trim().to_string()
         }
         (Some(p), _) => blue_onyx_prism::admin_token::read(p)?.reveal().to_string(),
-        (None, Some(c)) => {
-            let path = blue_onyx_prism::admin_token::path(c);
-            blue_onyx_prism::admin_token::read(&path)?
-                .reveal()
-                .to_string()
-        }
+        (None, Some(c)) => config_token(c)?,
         (None, None) => bail!(
-            "the metrics need the API token: pass --token-file <file> (or `-` for stdin) or \
-             --config <the server's config file>"
+            "the metrics need the metrics token: pass --token-file <file> (or `-` for stdin, \
+             e.g. from `blue-onyx-prism admin-token --metrics`) or --config <the server's config \
+             file>"
         ),
     };
     if token.is_empty() {
-        bail!("the API token read for the metrics is empty");
+        bail!("the token read for the metrics is empty");
     }
     let builder = if args.insecure {
         reqwest::Client::builder()
@@ -174,6 +172,23 @@ fn metrics_client(args: &Args) -> Result<(reqwest::Client, String)> {
         client,
         format!("https://{host}:{}{}", args.https_port, args.metrics_path),
     ))
+}
+
+/// The token `config`'s server takes for its metrics: its metrics token, else (none made yet,
+/// `blue-onyx-prism admin-token --metrics` makes it) its API token.
+fn config_token(config: &blue_onyx_prism::config::Config) -> Result<String> {
+    use blue_onyx_prism::admin_token;
+    let token = match admin_token::read_if_present(&admin_token::metrics_path(config))? {
+        Some(t) => t,
+        None => {
+            eprintln!(
+                "no metrics token yet: sampling the metrics with the API token (`blue-onyx-prism \
+                 admin-token --metrics` makes a token that opens the metrics only)"
+            );
+            admin_token::read(&admin_token::path(config))?
+        }
+    };
+    Ok(token.reveal().to_string())
 }
 
 /// When each open-loop request is due: `i / rate` seconds for every `i` with `i / rate <
@@ -485,7 +500,7 @@ async fn run_open_loop(
             mb(last.1)
         ),
         _ => println!(
-            "server RSS: no samples (GET {metrics_url} with the API token gave no \
+            "server RSS: no samples (GET {metrics_url} with the token gave no \
              process_resident_memory_bytes; for {base}'s server pass --https-port and --token-file or \
              --config)"
         ),

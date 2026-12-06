@@ -11,7 +11,7 @@
 //!   to now, [`Activity::Poll`] (a page polling on its own) does not, so an open tab nobody
 //!   looks at signs out after an hour, and nothing extends a session past 12 hours.
 //! - **Accounts:** [`Sessions::check`] takes the accounts as the caller read them
-//!   ([`super::Cached`]). A session ends when its account is gone or disabled, or when the
+//!   ([`super::Cached`]). A session ends when its account is gone, or when the
 //!   account's `generation` is no longer the one the session was made with: a password change,
 //!   a reset or "sign out everywhere" by the CLI ends the live sessions without ever touching
 //!   this file, and so does `user remove` (a new account of the same name starts at a random
@@ -28,8 +28,8 @@
 //!   across a restart by that much at most. Expired entries are dropped at every flush.
 //!   A failed write is logged (throttled); memory stays authoritative and checks go on.
 
+use super::Users;
 use super::opaque::{self, Digest, Persist, Secret, Versions};
-use super::{Users, lockout};
 use crate::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -109,12 +109,6 @@ impl Record {
         let Some(u) = users.get(&self.user) else {
             return Some("account removed");
         };
-        if matches!(
-            lockout::decide(&u.lockout(), now),
-            lockout::Decision::Disabled
-        ) {
-            return Some("account disabled");
-        }
         (u.generation != self.generation).then_some("password changed or signed out everywhere")
     }
 }
@@ -418,7 +412,7 @@ impl Sessions {
         n
     }
 
-    /// Remove the sessions `users` no longer allows (gone, disabled, another generation) or the
+    /// Remove the sessions `users` no longer allows (gone, another generation) or the
     /// clock ended at `now`: how many. For the flusher, so a removed account's sessions leave
     /// the file without waiting for a request.
     pub fn prune_users(&self, users: &Users, now: u64) -> usize {
@@ -518,7 +512,6 @@ mod tests {
             generation,
             failures: 0,
             last_failure: None,
-            disabled: false,
         }
     }
 
@@ -650,11 +643,12 @@ mod tests {
                 .is_none()
         );
         assert!(s.record(&a).is_none());
-        // Disabled.
-        u.users[1].disabled = true;
+        // Failures in a row (a wait, never disabling) leave the session alone.
+        u.users[1].failures = 1_000;
+        u.users[1].last_failure = Some(T);
         assert!(
             s.check(b.reveal().as_bytes(), &u, T, Activity::User)
-                .is_none()
+                .is_some()
         );
         // Removed.
         u.users.retain(|x| x.name != "carol");
@@ -662,7 +656,7 @@ mod tests {
             s.check(c.reveal().as_bytes(), &u, T, Activity::User)
                 .is_none()
         );
-        assert!(s.is_empty());
+        assert_eq!(s.len(), 1, "only bob's is left");
     }
 
     /// QA-038: `user remove bob` and `user add bob` (the store, as the CLI does it; neither

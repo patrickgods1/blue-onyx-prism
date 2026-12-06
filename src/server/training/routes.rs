@@ -13,10 +13,10 @@ use super::view::{SCENE_CHOICES, flash, group_comparison, view};
 use super::{poll, records, runs, service, shown, started_queue, sync_store, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::answer::json_fail;
+use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
 use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
-use crate::server::{AppState, Shared, blocking, render, save_config};
+use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
 use crate::training::service::{RunRecord, TrainingService};
@@ -31,22 +31,22 @@ use std::sync::Arc;
 
 /// `GET /train/import`.
 pub(in crate::server) async fn import_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, IMPORT, None, None))).await
+    blocking(move || view(&state, IMPORT, None, None)).await
 }
 
 /// `GET /train/autolabel`.
 pub(in crate::server) async fn autolabel_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, AUTOLABEL, None, None))).await
+    blocking(move || view(&state, AUTOLABEL, None, None)).await
 }
 
 /// `GET /train/train`.
 pub(in crate::server) async fn train_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, TRAIN, None, None))).await
+    blocking(move || view(&state, TRAIN, None, None)).await
 }
 
 /// `GET /train/models`.
 pub(in crate::server) async fn models_tab(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || render(&view(&state, MODELS, None, None))).await
+    blocking(move || view(&state, MODELS, None, None)).await
 }
 
 /// Query of `GET /v1/training`: `poll=1` asks for the light answer of the page's tick, `have`
@@ -442,12 +442,13 @@ fn worker_lines(
 
 /// `POST /v1/training/balance-preview` with the queue form's fields (urlencoded): what
 /// balancing would do to each run's training frames ([`balance_preview_json`]). 400 with
-/// `{success: false, message}` for a bad field or folder; a browser request marked
-/// `Sec-Fetch-Site: cross-site` is 403.
+/// `{success: false, message}` for a bad field or folder, 413 over
+/// [`crate::server::BALANCE_PREVIEW_LIMIT`]; a
+/// browser request marked `Sec-Fetch-Site: cross-site` is 403.
 pub(in crate::server) async fn balance_preview(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
     if crate::server::guard::fetch_site_cross(&headers) {
         return json_fail(
@@ -456,6 +457,10 @@ pub(in crate::server) async fn balance_preview(
              only.",
         );
     }
+    let body = match body_bytes(body) {
+        Ok(b) => b,
+        Err((status, message)) => return json_fail(status, message),
+    };
     blocking(move || {
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
@@ -516,21 +521,16 @@ struct MetricColumnsBody {
 /// `POST /v1/training/metric-columns` with `{columns: ["map", "f2", ...]}`: saves the per-epoch
 /// table's columns (`training.metric_columns`, [`crate::training::config::
 /// validate_metric_columns`]; the default list is stored as empty) and answers the effective
-/// list. 415 without a JSON body, 400 on a bad list.
+/// list. 413 over [`crate::server::review::SMALL_BODY_LIMIT`], 415 without a JSON body, 400 on a
+/// bad list.
 pub(in crate::server) async fn metric_columns(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
-    if !crate::server::answer::is_json(&headers) {
-        return json_fail(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "send the body as JSON (Content-Type: application/json)",
-        );
-    }
-    let b: MetricColumnsBody = match serde_json::from_slice(&body) {
+    let b: MetricColumnsBody = match json_body(&headers, body) {
         Ok(b) => b,
-        Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
+        Err((status, message)) => return json_fail(status, message),
     };
     blocking(move || {
         use crate::training::config::{DEFAULT_METRIC_COLUMNS, validate_metric_columns};
@@ -697,19 +697,14 @@ pub(in crate::server) async fn cancel(
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| s.cancel(&id));
         if ok {
-            render(&view(
-                &state,
-                tab,
-                Some(format!("Cancelling run {id}.")),
-                None,
-            ))
+            view(&state, tab, Some(format!("Cancelling run {id}.")), None)
         } else {
-            render(&view(
+            view(
                 &state,
                 tab,
                 None,
                 Some(format!("No queued or running run {id}.")),
-            ))
+            )
         }
     })
     .await
@@ -757,7 +752,7 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| if pause { s.pause(&id) } else { s.resume(&id) });
         match (ok, pause) {
-            (true, true) => render(&view(
+            (true, true) => view(
                 &state,
                 tab,
                 Some(format!(
@@ -765,20 +760,10 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
                      stays in use); nothing else starts until you resume or cancel it."
                 )),
                 None,
-            )),
-            (true, false) => render(&view(&state, tab, Some(format!("Resumed {id}.")), None)),
-            (false, true) => render(&view(
-                &state,
-                tab,
-                None,
-                Some(format!("No running job {id}.")),
-            )),
-            (false, false) => render(&view(
-                &state,
-                tab,
-                None,
-                Some(format!("No paused job {id}.")),
-            )),
+            ),
+            (true, false) => view(&state, tab, Some(format!("Resumed {id}.")), None),
+            (false, true) => view(&state, tab, None, Some(format!("No running job {id}."))),
+            (false, false) => view(&state, tab, None, Some(format!("No paused job {id}."))),
         }
     })
     .await
@@ -1080,7 +1065,7 @@ pub(in crate::server) async fn set_dir(
         let refused = |message: String| {
             (
                 StatusCode::CONFLICT,
-                render(&view(&state, TRAIN, None, Some(message))),
+                view(&state, TRAIN, None, Some(message)),
             )
                 .into_response()
         };
@@ -1106,12 +1091,7 @@ pub(in crate::server) async fn set_dir(
                 new.filter(|p| default.canonicalize().ok().as_ref() != Some(p))
             }
             Err(e) => {
-                return render(&view(
-                    &state,
-                    TRAIN,
-                    None,
-                    Some(format!("Not saved: {e:#}")),
-                ));
+                return view(&state, TRAIN, None, Some(format!("Not saved: {e:#}")));
             }
         };
         let save = || -> anyhow::Result<String> {
@@ -1152,9 +1132,9 @@ pub(in crate::server) async fn remove_env(State(state): State<Arc<AppState>>) ->
     blocking(move || {
         let paths = TrainPaths::for_config(&state.config_read());
         match remove_env_in(started_queue().as_deref(), &paths) {
-            Ok(message) => render(&view(&state, TRAIN, Some(message), None)),
+            Ok(message) => view(&state, TRAIN, Some(message), None),
             Err((code, message)) => {
-                (code, render(&view(&state, TRAIN, None, Some(message)))).into_response()
+                (code, view(&state, TRAIN, None, Some(message))).into_response()
             }
         }
     })

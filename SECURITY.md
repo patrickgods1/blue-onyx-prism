@@ -31,20 +31,27 @@ The security model (README, *Signing in*, *HTTPS* and *Local network only*):
 - **HTTPS (port 32169) is everything else**, behind a sign-in from every address: username and
   password accounts (all administrators; Argon2id, 15 to 128 characters, a blocklist), server-side
   sessions in `__Host-` cookies (`Secure`, `HttpOnly`, `SameSite=Strict`; 1 h idle, 12 h
-  absolute), or the API token as `Authorization: Bearer` for scripts. Five wrong attempts a minute
-  per address, a doubling per-account delay after 10 and disabling at 100 (device cookies keep
-  their owner out of it), a bounded hashing pool. CSRF: `Origin`/`Referer` must be the same
-  `https://` origin and `same-site` requests are refused; DNS rebinding: admin routes answer only
-  under IP addresses, `localhost` and `allowed_hosts` names. The first account needs a one-time
-  setup code that only the server's account can read.
+  absolute), or the API token as `Authorization: Bearer` for scripts (a second, metrics-only
+  token opens `GET /prometheus` and nothing else). Five wrong attempts a minute per address (an
+  IPv6 /64 whose failures come from 4 or more addresses: 10 together), a doubling per-account
+  wait after 10 that reaches 15 minutes at 20 in a row and never disables the account (on
+  purpose, unlike NIST SP 800-63B-4's disabling at 100: a guesser cannot lock the owner out;
+  device cookies let the owner skip the wait for 10 failures of their own), a bounded hashing
+  pool of which one address holds all permits but one at most. CSRF: `Origin`/`Referer` must be
+  the same `https://` origin and `same-site` requests are refused; DNS rebinding: admin routes
+  answer only under IP addresses, `localhost` and `allowed_hosts` names. The first account needs
+  a one-time setup code that only the server's account can read.
 - **The certificate is self-signed** unless you configure your own: compare its fingerprint
   (`blue-onyx-prism tls-fingerprint`) the first time. There is no HSTS, so the browser's warning can
   be clicked through.
-- **Secrets** (password hashes, sessions, devices, the setup code, the API token, the TLS key) live
-  in `<data root>/auth/`, readable by the service's account and administrators only; nothing logs
-  or returns them.
+- **Secrets** (password hashes, sessions, devices, the setup code, the API token, the metrics
+  token, the TLS key) live in `<data root>/auth/`, readable by the service's account and
+  administrators only; nothing logs or returns them.
 - **Known limits:** Docker Desktop, rootless Docker and the userland proxy hide client addresses
   (bind the published ports to loopback or a LAN address); a reverse proxy's clients share its
   address for the limits; cookies are per host, not per port, so another HTTPS service on the same
   host name could read the session cookie; a Windows firewall scope of `localSubnet` is narrower
-  than the app's rule.
+  than the app's rule; link-local (`fe80::`) addresses and IPv4 aliases count one by one, so the
+  per-address limit does not bound a guesser on the same link who changes addresses (the
+  per-account wait does: 96 guesses a day while the count stays at 20 or more, about 20 more
+  after each sign-in of the owner).

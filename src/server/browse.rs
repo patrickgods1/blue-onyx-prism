@@ -17,6 +17,7 @@
 //! ([`list`]) never trusts picks: it stays inside the roots (SV-10 unchanged).
 
 use super::AppState;
+use super::answer::Refused;
 use crate::config::Config;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -97,29 +98,6 @@ pub(super) struct Listing {
     roots: Vec<Root>,
     entries: Vec<Entry>,
     truncated: bool,
-}
-
-#[derive(Debug)]
-pub(super) struct BrowseError {
-    status: StatusCode,
-    message: String,
-}
-
-impl BrowseError {
-    /// Status and message, for answers rendered elsewhere.
-    pub(super) fn into_parts(self) -> (StatusCode, String) {
-        (self.status, self.message)
-    }
-}
-
-impl IntoResponse for BrowseError {
-    fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(serde_json::json!({ "success": false, "message": self.message })),
-        )
-            .into_response()
-    }
 }
 
 /// `GET /v1/fs/browse`. The listing (`read_dir` + `metadata` per entry, up to
@@ -303,7 +281,7 @@ fn unc_rest(raw: &str) -> Option<&str> {
 /// bad syntax, 404 when it does not exist inside a root or pick, 403 otherwise (including a
 /// symlink whose target leaves every root and pick). Error messages repeat what the client
 /// sent, not the resolved path.
-pub(super) fn allowed_path(cfg: &Config, raw: &str) -> Result<PathBuf, BrowseError> {
+pub(super) fn allowed_path(cfg: &Config, raw: &str) -> Result<PathBuf, Refused> {
     resolve(cfg, raw, true)
 }
 
@@ -313,12 +291,9 @@ pub(super) fn allowed_path(cfg: &Config, raw: &str) -> Result<PathBuf, BrowseErr
 /// ancestor, canonicalized, does too or is free of symlinks (so a symlinked folder cannot
 /// lead out of the roots).
 /// Returns the canonical path when it exists, else the resolved one.
-pub(super) fn allowed_or_missing_inside_roots(
-    cfg: &Config,
-    raw: &str,
-) -> Result<PathBuf, BrowseError> {
+pub(super) fn allowed_or_missing_inside_roots(cfg: &Config, raw: &str) -> Result<PathBuf, Refused> {
     match allowed_path(cfg, raw) {
-        Err(e) if e.status == StatusCode::NOT_FOUND => {}
+        Err(e) if e.status() == StatusCode::NOT_FOUND => {}
         other => return other,
     }
     // `allowed_path` answers 404 only after the lexical check passed.
@@ -337,14 +312,14 @@ pub(super) fn allowed_or_missing_inside_roots(
         }
         ancestor = a.parent();
     }
-    Err(BrowseError {
-        status: StatusCode::FORBIDDEN,
-        message: format!("{raw} leads outside the browsable folders"),
-    })
+    Err(Refused::new(
+        StatusCode::FORBIDDEN,
+        format!("{raw} leads outside the browsable folders"),
+    ))
 }
 
 /// [`allowed_path`], trusting native picks only when `trust_picked` (never for [`list`]).
-fn resolve(cfg: &Config, raw: &str, trust_picked: bool) -> Result<PathBuf, BrowseError> {
+fn resolve(cfg: &Config, raw: &str, trust_picked: bool) -> Result<PathBuf, Refused> {
     let raw = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     let picked = |p: &Path| trust_picked && super::pick::picked_covers(p);
     crate::config::check_path_syntax("path", raw)
@@ -353,23 +328,22 @@ fn resolve(cfg: &Config, raw: &str, trust_picked: bool) -> Result<PathBuf, Brows
             Some(rest) if picked(Path::new(raw)) => crate::config::check_path_syntax("path", rest),
             _ => Err(e),
         })
-        .map_err(|e| BrowseError {
-            status: StatusCode::BAD_REQUEST,
-            message: e.to_string(),
-        })?;
+        .map_err(|e| Refused::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let roots = roots(cfg);
     let start = cfg.data_path(Path::new(raw));
-    let outside = || BrowseError {
-        status: StatusCode::FORBIDDEN,
-        message: format!(
-            "{raw} is outside the browsable folders ({}). Pick it with Browse... on this \
-             computer's screen to use it anyway.",
-            roots
-                .iter()
-                .map(|(_, r)| display(r))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+    let outside = || {
+        Refused::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{raw} is outside the browsable folders ({}). Pick it with Browse... on this \
+                 computer's screen to use it anyway.",
+                roots
+                    .iter()
+                    .map(|(_, r)| display(r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
     };
     if !inside_any(&start, &roots, cfg) && !picked(&start) {
         return Err(outside());
@@ -399,14 +373,14 @@ fn in_auth(cfg: &Config, p: &Path) -> bool {
 }
 
 /// The refusal of a path inside `<data root>/auth`; `shown` is what the client sent.
-fn secrets(shown: &str) -> BrowseError {
-    BrowseError {
-        status: StatusCode::FORBIDDEN,
-        message: format!(
+fn secrets(shown: &str) -> Refused {
+    Refused::new(
+        StatusCode::FORBIDDEN,
+        format!(
             "{shown} is inside the folder of the service's secrets (auth), which is never browsed \
              or used by a form"
         ),
-    }
+    )
 }
 
 /// `p` without the Windows verbatim prefix ([`strip_verbatim`]); unchanged elsewhere, so a name
@@ -427,20 +401,18 @@ pub(super) fn plain(p: &Path) -> PathBuf {
 }
 
 /// `shown` is what the client asked for (never a path the server resolved).
-fn io_error(shown: &str, e: &std::io::Error) -> BrowseError {
+fn io_error(shown: &str, e: &std::io::Error) -> Refused {
     match e.kind() {
-        std::io::ErrorKind::NotFound => BrowseError {
-            status: StatusCode::NOT_FOUND,
-            message: format!("not found: {shown}"),
-        },
-        std::io::ErrorKind::PermissionDenied => BrowseError {
-            status: StatusCode::FORBIDDEN,
-            message: format!("permission denied: {shown}"),
-        },
-        _ => BrowseError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: format!("cannot read {shown}: {}", e.kind()),
-        },
+        std::io::ErrorKind::NotFound => {
+            Refused::new(StatusCode::NOT_FOUND, format!("not found: {shown}"))
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            Refused::new(StatusCode::FORBIDDEN, format!("permission denied: {shown}"))
+        }
+        _ => Refused::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read {shown}: {}", e.kind()),
+        ),
     }
 }
 
@@ -449,10 +421,12 @@ pub(super) fn list(
     cfg: &Config,
     path: Option<&str>,
     kind: Option<&str>,
-) -> Result<Listing, BrowseError> {
-    let kind = Kind::parse(kind).ok_or_else(|| BrowseError {
-        status: StatusCode::BAD_REQUEST,
-        message: "unknown kind (use model, classes, video or folder)".to_string(),
+) -> Result<Listing, Refused> {
+    let kind = Kind::parse(kind).ok_or_else(|| {
+        Refused::new(
+            StatusCode::BAD_REQUEST,
+            "unknown kind (use model, classes, video or folder)".to_string(),
+        )
     })?;
     let raw = path
         .map(|p| p.trim().trim_matches(|c| c == '"' || c == '\'').trim())
@@ -696,11 +670,11 @@ mod tests {
     fn errors() {
         let (_root, cfg) = setup();
         assert_eq!(
-            list(&cfg, Some("nope/zzz"), None).unwrap_err().status,
+            list(&cfg, Some("nope/zzz"), None).unwrap_err().status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            list(&cfg, None, Some("bogus")).unwrap_err().status,
+            list(&cfg, None, Some("bogus")).unwrap_err().status(),
             StatusCode::BAD_REQUEST
         );
     }
@@ -717,11 +691,11 @@ mod tests {
         {
             let parent = root.parent().unwrap();
             let e = list(&cfg, Some(&display(parent)), None).unwrap_err();
-            assert_eq!(e.status, StatusCode::FORBIDDEN);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN);
             assert!(
-                e.message.contains("outside the browsable folders"),
+                e.message().contains("outside the browsable folders"),
                 "{}",
-                e.message
+                e.message()
             );
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -740,15 +714,15 @@ mod tests {
                 "/no/such/dir".into(),
             ] {
                 let e = list(&cfg, Some(&p), None).unwrap_err();
-                assert_eq!(e.status, StatusCode::FORBIDDEN, "{p}: {}", e.message);
+                assert_eq!(e.status(), StatusCode::FORBIDDEN, "{p}: {}", e.message());
                 // The resolved absolute path of the server is not in the message.
-                assert!(!e.message.contains("not found"), "{p}: {}", e.message);
+                assert!(!e.message().contains("not found"), "{p}: {}", e.message());
             }
         }
         // Missing inside a root: 404, naming only what was asked for.
         let e = list(&cfg, Some("models/zzz"), None).unwrap_err();
-        assert_eq!(e.status, StatusCode::NOT_FOUND);
-        assert_eq!(e.message, "not found: models/zzz");
+        assert_eq!(e.status(), StatusCode::NOT_FOUND);
+        assert_eq!(e.message(), "not found: models/zzz");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -761,9 +735,9 @@ mod tests {
         std::fs::write(other.join("m.onnx"), b"x").unwrap();
         std::os::unix::fs::symlink(&other, root.join("models/link")).unwrap();
         let e = list(&cfg, Some("models/link"), None).unwrap_err();
-        assert_eq!(e.status, StatusCode::FORBIDDEN, "{}", e.message);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
         let e = allowed_path(&cfg, "models/link/m.onnx").unwrap_err();
-        assert_eq!(e.status, StatusCode::FORBIDDEN);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN);
         // A symlink inside the root is fine.
         std::os::unix::fs::symlink(root.join("models/adir"), root.join("models/inner")).unwrap();
         assert!(list(&cfg, Some("models/inner"), None).is_ok());
@@ -784,10 +758,15 @@ mod tests {
             ("models/../etc".to_string(), "'..'"),
         ] {
             let e = list(&cfg, Some(&p), None).unwrap_err();
-            assert_eq!(e.status, StatusCode::BAD_REQUEST, "{needle}: {}", e.message);
-            assert!(e.message.contains(needle), "{needle}: {}", e.message);
+            assert_eq!(
+                e.status(),
+                StatusCode::BAD_REQUEST,
+                "{needle}: {}",
+                e.message()
+            );
+            assert!(e.message().contains(needle), "{needle}: {}", e.message());
             let e = allowed_path(&cfg, &p).unwrap_err();
-            assert_eq!(e.status, StatusCode::BAD_REQUEST, "{needle}");
+            assert_eq!(e.status(), StatusCode::BAD_REQUEST, "{needle}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -825,9 +804,13 @@ mod tests {
         let s = |p: &Path| p.to_string_lossy().into_owned();
 
         let e = allowed_path(&cfg, &s(&other)).unwrap_err();
-        assert_eq!(e.status, StatusCode::FORBIDDEN, "{}", e.message);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
         let e = allowed_path(&cfg, &s(&other.join("nope"))).unwrap_err();
-        assert_eq!(e.status, StatusCode::FORBIDDEN, "no probing before a pick");
+        assert_eq!(
+            e.status(),
+            StatusCode::FORBIDDEN,
+            "no probing before a pick"
+        );
 
         super::super::pick::record_pick(&s(&other));
         let canon = other.canonicalize().unwrap();
@@ -843,7 +826,7 @@ mod tests {
         assert_eq!(
             allowed_path(&cfg, &s(&other.join("nope")))
                 .unwrap_err()
-                .status,
+                .status(),
             StatusCode::NOT_FOUND
         );
         for p in [
@@ -853,16 +836,16 @@ mod tests {
         ] {
             let e = allowed_path(&cfg, &s(&p)).unwrap_err();
             assert_eq!(
-                e.status,
+                e.status(),
                 StatusCode::FORBIDDEN,
                 "{}: {}",
                 p.display(),
-                e.message
+                e.message()
             );
         }
         // The page's listing keeps the roots rule.
         let e = list(&cfg, Some(&s(&other)), Some("folder")).unwrap_err();
-        assert_eq!(e.status, StatusCode::FORBIDDEN);
+        assert_eq!(e.status(), StatusCode::FORBIDDEN);
         for d in [&root, &other, &sibling, &outside] {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -886,8 +869,8 @@ mod tests {
         // An unpicked share is still refused by the syntax check.
         let (root, cfg) = setup();
         let e = allowed_path(&cfg, r"\\nas-never-picked\share\m.onnx").unwrap_err();
-        assert_eq!(e.status, StatusCode::BAD_REQUEST);
-        assert!(e.message.contains("UNC"), "{}", e.message);
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
+        assert!(e.message().contains("UNC"), "{}", e.message());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -917,16 +900,16 @@ mod tests {
         });
         if !in_home {
             let e = ok(&other.join("m.onnx").to_string_lossy()).unwrap_err();
-            assert_eq!(e.status, StatusCode::FORBIDDEN, "{}", e.message);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
             #[cfg(unix)]
             {
                 std::os::unix::fs::symlink(&other, root.join("models/out")).unwrap();
                 let e = ok("models/out/new.onnx").unwrap_err();
-                assert_eq!(e.status, StatusCode::FORBIDDEN, "{}", e.message);
+                assert_eq!(e.status(), StatusCode::FORBIDDEN, "{}", e.message());
             }
         }
         let e = ok("models/../../x.onnx").unwrap_err();
-        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -943,7 +926,7 @@ mod tests {
             root.join("models")
         );
         assert_eq!(
-            allowed_path(&cfg, "models/nope.onnx").unwrap_err().status,
+            allowed_path(&cfg, "models/nope.onnx").unwrap_err().status(),
             StatusCode::NOT_FOUND
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -969,8 +952,8 @@ mod tests {
                 continue;
             }
             let e = allowed_path(&cfg, &raw).unwrap_err();
-            assert_eq!(e.status, StatusCode::FORBIDDEN, "{raw}: {}", e.message);
-            assert!(e.message.contains("secrets"), "{raw}: {}", e.message);
+            assert_eq!(e.status(), StatusCode::FORBIDDEN, "{raw}: {}", e.message());
+            assert!(e.message().contains("secrets"), "{raw}: {}", e.message());
             assert!(list(&cfg, Some(&raw), Some("folder")).is_err(), "{raw}");
         }
         let l = list(&cfg, Some(&display(&root)), Some("folder")).unwrap();

@@ -23,9 +23,10 @@
 
 use super::answer::{json_body, json_fail};
 use super::refine::{label_files_changed, queue_stamp};
-use super::review::{push_failed, push_past_limit};
+use super::refine_floor::save_setting;
+use super::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
 use super::walk_cache::{WalkCache, wanted_key};
-use super::{AppState, blocking, save_config, training};
+use super::{AppState, blocking, training};
 use crate::collect::labels::bulk::{LISTED, Wanted};
 use crate::collect::labels::export::{self, ClassFilter, ExportFrame, SplitConfig};
 use crate::collect::labels::refine as suggestions;
@@ -44,8 +45,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Largest request body of the two POST routes.
-pub(super) const BODY_LIMIT: usize = 4 * 1024;
 /// How long a walk's answer is kept.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 /// Most answers kept at once (folders under review x class lists).
@@ -75,7 +74,7 @@ struct Sample {
 }
 
 /// What one walk of the folder knows.
-struct Computed {
+pub(super) struct Computed {
     /// The spots of the reviewed frames (what `spots` summarises).
     table: statics::Table,
     spots: Vec<SpotSummary>,
@@ -150,56 +149,22 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Computed {
     }
 }
 
-/// The walks' answers per folder and class list (one per process, [`CACHE`]; a test makes its
-/// own, so other tests clearing the process's cannot touch it). Derefs to its [`WalkCache`]
-/// (`forget`, and what the tests look at).
-struct Cache(WalkCache<Arc<Computed>>);
+/// The walks' answers of the process per folder and class list; a test makes its own, so other
+/// tests clearing the process's cannot touch it. Dropped by [`super::refine::label_files_changed`].
+pub(super) static CACHE: WalkCache<Arc<Computed>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
-impl std::ops::Deref for Cache {
-    type Target = WalkCache<Arc<Computed>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// The process's walk answers.
-static CACHE: Cache = Cache::new();
-
-/// Drop every kept answer of the process (a label write changed what a walk finds).
-pub(super) fn forget() {
-    CACHE.forget();
-}
-
-/// How many times [`forget`] dropped the answers (tests of other modules).
-#[cfg(test)]
-pub(super) fn forgotten() -> u64 {
-    CACHE.generation.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// [`Cache::computed`] of the process.
-fn computed(dir: &Path, classes: &[String], hidden: &[String], stamp: &str) -> Arc<Computed> {
-    CACHE.computed(dir, classes, hidden, stamp)
-}
-
-impl Cache {
-    const fn new() -> Self {
-        Self(WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR))
-    }
-
-    /// [`compute`], kept [`KEEP_FOR`]; `stamp` names the checks on the queue: when one starts,
-    /// ends or is cancelled the kept answer is dropped.
-    fn computed(
-        &self,
-        dir: &Path,
-        classes: &[String],
-        hidden: &[String],
-        stamp: &str,
-    ) -> Arc<Computed> {
-        self.get_or_walk(wanted_key(dir, classes, hidden), stamp, || {
-            Arc::new(compute(dir, classes, hidden))
-        })
-    }
+/// [`compute`], kept in `cache` [`KEEP_FOR`]; `stamp` names the checks on the queue: when one
+/// starts, ends or is cancelled the kept answer is dropped.
+fn computed(
+    cache: &WalkCache<Arc<Computed>>,
+    dir: &Path,
+    classes: &[String],
+    hidden: &[String],
+    stamp: &str,
+) -> Arc<Computed> {
+    cache.get_or_walk(wanted_key(dir, classes, hidden), stamp, || {
+        Arc::new(compute(dir, classes, hidden))
+    })
 }
 
 /// The box `b` (normalised) with a margin, clamped to the frame: what the page shows of the place.
@@ -246,8 +211,7 @@ fn cap_bits(state: &AppState) -> serde_json::Value {
 
 /// The answer of `GET /v1/refine/spots` for `state`.
 fn spots_of(state: &AppState) -> serde_json::Value {
-    let config = state.config_read().clone();
-    let dir = config.collect.resolved_review_dir(&config.data_root());
+    let ctx = review_ctx(state);
     let mut v = serde_json::json!({
         "success": true,
         "folder_missing": false,
@@ -262,18 +226,13 @@ fn spots_of(state: &AppState) -> serde_json::Value {
         return v;
     };
     // An unplugged drive is never an empty dataset: nothing is read from it.
-    if let Some(why) = config.collect.review_folder_problem(&dir) {
+    if let Some(why) = ctx.folder_problem() {
         o.insert("folder_missing".into(), true.into());
         o.insert("message".into(), why.into());
         return v;
     }
     let stamp = queue_stamp(&training::tasks(state));
-    let all = computed(
-        &dir,
-        &config.collect.classes,
-        &config.collect.hidden_classes,
-        &stamp,
-    );
+    let all = computed(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
     let mut order: Vec<&SpotSummary> = all.spots.iter().collect();
     // Where boxes are missing first, then the biggest places.
     order.sort_by(|a, b| {
@@ -347,12 +306,6 @@ struct Outcome {
     written: Vec<String>,
 }
 
-/// Why a spot accept did not start.
-#[derive(Debug, PartialEq, Eq)]
-enum Refusal {
-    NoSuchSpot,
-}
-
 /// What [`accept_at_spot`] did to one frame.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct AtSpot {
@@ -412,7 +365,7 @@ fn accept_at_spot(
 }
 
 /// [`accept_at_spot`] over the frames `spot` lists as open in a fresh walk of `dir`: see the
-/// module docs. `limit` frames are written at most.
+/// module docs. `limit` frames are written at most. None when the walk finds no such spot.
 fn accept_spot(
     dir: &Path,
     wanted: &Wanted<'_>,
@@ -420,11 +373,9 @@ fn accept_spot(
     min: f32,
     limit: usize,
     dry_run: bool,
-) -> Result<Outcome, Refusal> {
+) -> Option<Outcome> {
     let all = compute(dir, wanted.classes, wanted.hidden);
-    let Some(found) = all.spots.iter().find(|s| s.spot.id == spot) else {
-        return Err(Refusal::NoSuchSpot);
-    };
+    let found = all.spots.iter().find(|s| s.spot.id == spot)?;
     let place = Place {
         table: &all.table,
         id: spot,
@@ -470,7 +421,7 @@ fn accept_spot(
         out.accepted = todo.iter().map(|(_, n)| n).sum();
         out.frames = todo.len();
         out.written = todo.iter().map(|(o, _)| o.rel.clone()).collect();
-        return Ok(out);
+        return Some(out);
     }
     for (open, _) in todo {
         let rel = open.rel.as_str();
@@ -510,7 +461,7 @@ fn accept_spot(
             }
         }
     }
-    Ok(out)
+    Some(out)
 }
 
 /// Up to `n` of `list` spread over it (the walk lists frames by day, so over the days).
@@ -564,30 +515,16 @@ pub(super) async fn accept_spot_route(
     }
     let dry_run = b.dry_run;
     blocking(move || {
-        let config = state.config_read().clone();
-        let dir = config.collect.resolved_review_dir(&config.data_root());
-        if let Some(why) = config.collect.review_folder_problem(&dir) {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "success": false, "folder_missing": true, "message": why,
-                })),
-            )
-                .into_response();
+        let ctx = review_ctx(&state);
+        if let Some(why) = ctx.folder_problem() {
+            return folder_unavailable(why);
         }
-        let wanted = Wanted {
-            classes: &config.collect.classes,
-            hidden: &config.collect.hidden_classes,
-        };
-        let o = match accept_spot(&dir, &wanted, &b.spot, min, limit, dry_run) {
-            Ok(o) => o,
-            Err(Refusal::NoSuchSpot) => {
-                return json_fail(
-                    StatusCode::NOT_FOUND,
-                    "No static spot with this id on the reviewed frames: a label change can move \
-                     or drop a spot. Reload the card and choose again.",
-                );
-            }
+        let Some(o) = accept_spot(&ctx.dir, &ctx.wanted(), &b.spot, min, limit, dry_run) else {
+            return json_fail(
+                StatusCode::NOT_FOUND,
+                "No static spot with this id on the reviewed frames: a label change can move or \
+                 drop a spot. Reload the card and choose again.",
+            );
         };
         if !dry_run {
             // Label writes tell the Review index and the repeats cache themselves; the Refine
@@ -674,7 +611,7 @@ struct CapBody {
 }
 
 /// `POST /v1/refine/static-cap` with `{cap}` (0 = off, at most [`MAX_STATIC_CAP`]): saves
-/// `training.static_cap` through [`save_config`]; the next training run reads it. 200 `{success,
+/// `training.static_cap` through [`save_setting`]; the next training run reads it. 200 `{success,
 /// message, cap}`, 400 for a number out of bounds.
 pub(super) async fn static_cap(
     State(state): State<Arc<AppState>>,
@@ -694,21 +631,14 @@ pub(super) async fn static_cap(
             ),
         );
     };
-    blocking(move || {
-        let r = save_config(&state, "refine page", |c| {
+    save_setting(
+        state,
+        move |c| {
             c.training.static_cap = cap;
             c.training.validate()
-        });
-        match r {
-            Ok(message) => Json(serde_json::json!({
-                "success": true,
-                "message": message,
-                "cap": cap,
-            }))
-            .into_response(),
-            Err(e) => json_fail(StatusCode::BAD_REQUEST, format!("Not saved: {e:#}")),
-        }
-    })
+        },
+        move || ("cap", cap.into()),
+    )
     .await
 }
 
@@ -1064,19 +994,19 @@ mod tests {
         let classes = vec!["car".to_string(), "person".to_string()];
         let none: Vec<String> = Vec::new();
         // A cache of its own: other tests clear the process's at any time.
-        let cache = Cache::new();
-        let first = cache.computed(&review, &classes, &none, "");
+        let cache = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+        let first = computed(&cache, &review, &classes, &none, "");
         assert_eq!(first.spots.len(), 1);
-        let again = cache.computed(&review, &classes, &none, "");
+        let again = computed(&cache, &review, &classes, &none, "");
         assert!(Arc::ptr_eq(&first, &again), "kept");
         // The process's cache dropped meanwhile does not touch this one.
-        forget();
-        let kept = cache.computed(&review, &classes, &none, "");
+        CACHE.forget();
+        let kept = computed(&cache, &review, &classes, &none, "");
         assert!(Arc::ptr_eq(&first, &kept), "another cache's forget");
-        let other = cache.computed(&review, &classes, &none, "t1:running");
+        let other = computed(&cache, &review, &classes, &none, "t1:running");
         assert!(!Arc::ptr_eq(&first, &other), "a check changed state");
         cache.forget();
-        let third = cache.computed(&review, &classes, &none, "t1:running");
+        let third = computed(&cache, &review, &classes, &none, "t1:running");
         assert!(!Arc::ptr_eq(&other, &third), "dropped");
     }
 
