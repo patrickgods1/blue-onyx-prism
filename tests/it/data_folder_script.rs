@@ -82,7 +82,11 @@ fn the_msi_waits_for_the_stop_and_not_for_the_start() {
         let stops = control.contains("Stop=");
         let starts = control.contains("Start=");
         assert!(stops != starts, "a row either stops or starts: {control}");
-        let wait = if stops { r#"Wait="yes""# } else { r#"Wait="no""# };
+        let wait = if stops {
+            r#"Wait="yes""#
+        } else {
+            r#"Wait="no""#
+        };
         assert!(control.contains(wait), "expected {wait}: {control}");
     }
 }
