@@ -4,7 +4,7 @@ use super::answer::json_error;
 use super::config_page::LevelChoice;
 use super::detect::{Upload, new_request_id, parse_detection_body, run_detection};
 use super::devices::{devices_snapshot, force_cpu_note, profile_view};
-use super::{AppState, blocking, default_name, render, state_view};
+use super::{AppState, blocking, default_name, form, render, state_view};
 use crate::config::LogLevel;
 use crate::metrics::{DropReason, Histogram};
 use crate::registry::ModelRegistry;
@@ -858,23 +858,34 @@ pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     })
 }
 
+/// What `/logs.json` answers in a process that captures no log (both `message` and `error`, as
+/// its refusals: [`json_error`]).
+const NO_LOG_CAPTURE: &str = "log capture is not available in this process";
+
 /// `GET /logs.json?after=<seq>&level=<min>&limit=<n>`: captured log events newer than `after`
 /// at `level` or more severe, oldest first. `last` is the cursor for the next poll; a `last`
-/// below the client's cursor means the process restarted.
+/// below the client's cursor means the process restarted. 400 ([`json_error`]) for a bad
+/// `after` / `level` or a query that cannot be read.
 pub(super) async fn logs_json(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
-    let q = query.map(|Query(q)| q).unwrap_or_default();
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => {
+            let (status, message) = form::rejected(e).into_parts();
+            return json_error(status, message);
+        }
+    };
     let bad = |msg: String| json_error(StatusCode::BAD_REQUEST, msg);
-    let after = match q.get("after").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    let after = match form::field_in(&q, "after") {
         None => 0,
         Some(v) => match v.parse::<u64>() {
             Ok(n) => n,
             Err(_) => return bad(format!("after: '{v}' is not a number")),
         },
     };
-    let min = match q.get("level").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    let min = match form::field_in(&q, "level") {
         None => None,
         Some(v) if v.eq_ignore_ascii_case("all") => None,
         Some(v) => match crate::logbuf::parse_level(v) {
@@ -882,9 +893,8 @@ pub(super) async fn logs_json(
             None => return bad(format!("level: '{v}' is not trace|debug|info|warn|error")),
         },
     };
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.trim().parse::<usize>().ok())
+    let limit = form::field_in(&q, "limit")
+        .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(crate::logbuf::MAX_PAGE)
         .clamp(1, crate::logbuf::MAX_PAGE);
     let level = state.config_read().log_level.as_str();
@@ -903,7 +913,8 @@ pub(super) async fn logs_json(
         }
         None => Json(serde_json::json!({
             "success": false,
-            "message": "log capture is not available in this process",
+            "message": NO_LOG_CAPTURE,
+            "error": NO_LOG_CAPTURE,
             "level": level,
             "entries": [],
             "last": 0,
@@ -977,7 +988,7 @@ pub(super) async fn favicon() -> Response {
     (
         [
             (header::CONTENT_TYPE, "image/x-icon"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::CACHE_CONTROL, ICON_CACHE),
         ],
         FAVICON_ICO,
     )
@@ -1862,7 +1873,11 @@ console.log('ok');
         let plain = test_state();
         let (s, body) = get_text(&plain, "/logs.json").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("\"success\":false"));
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], false);
+        // Its callers read `error` (answer.rs), logs.js reads `message`.
+        assert_eq!(v["error"], NO_LOG_CAPTURE);
+        assert_eq!(v["message"], NO_LOG_CAPTURE);
     }
 
     /// review-bulk.js reads its followed task through `TrainArea.jobs`: the Review tab must load

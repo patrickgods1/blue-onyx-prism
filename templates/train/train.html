@@ -1,4 +1,5 @@
-<div class="card tr-wrap" id="machine">
+{% extends "train/training.html" %}
+{% block card %}<div class="card tr-wrap" id="machine">
   <h2>This machine</h2>
   <p{% if !available %} class="error"{% endif %}>{{ summary }}</p>
   {% if !reasons.is_empty() %}
@@ -258,3 +259,4 @@
   {% endif %}
   </details>
 </form>
+{% endblock %}

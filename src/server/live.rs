@@ -9,7 +9,9 @@
 //! - the Config page's forms ([`server_form_edit`], [`models_card_edit`]): applied as
 //!   submitted (last write wins; the change log keeps what changed).
 
+use super::form::{all, field, value};
 use super::{AppState, ConfigView};
+use crate::benchmark::search::{FileStamp, file_stamp};
 use crate::config::{Config, validate_config};
 use crate::config_merge::{self, Pending};
 use crate::config_store::ConfigRef;
@@ -25,7 +27,6 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 /// Changes listed by `GET /v1/config`.
 pub(super) const CHANGES_SHOWN: usize = 20;
@@ -172,25 +173,23 @@ pub(super) struct BenchSummary {
     pub timestamp: String,
 }
 
-type BenchCache = Option<(PathBuf, Option<SystemTime>, u64, Arc<Option<BenchSummary>>)>;
+type BenchCache = Option<(PathBuf, FileStamp, Arc<Option<BenchSummary>>)>;
 static BENCH_CACHE: Mutex<BenchCache> = Mutex::new(None);
 
 /// The saved benchmark results' per-model facts (None when there are none), re-read only when
 /// the file changes.
 pub(super) fn bench_summary(path: &Path) -> Arc<Option<BenchSummary>> {
-    let md = std::fs::metadata(path).ok();
-    let stamp = md.as_ref().map(|m| (m.modified().ok(), m.len()));
-    let mut cache = BENCH_CACHE.lock_recover();
-    if let (Some(c), Some((mt, len))) = (cache.as_ref(), stamp)
-        && c.0 == path
-        && c.1 == mt
-        && c.2 == len
-    {
-        return c.3.clone();
-    }
-    let Some((mt, len)) = stamp else {
+    let stamp = file_stamp(path);
+    if stamp.is_none() {
         return Arc::new(None);
-    };
+    }
+    let mut cache = BENCH_CACHE.lock_recover();
+    if let Some(c) = cache.as_ref()
+        && c.0 == path
+        && c.1 == stamp
+    {
+        return c.2.clone();
+    }
     let hw = crate::backend::detect::hardware();
     let summary = crate::benchmark::BenchmarkResults::load_or_warn(path).map(|r| BenchSummary {
         count: r.models.len(),
@@ -226,7 +225,7 @@ pub(super) fn bench_summary(path: &Path) -> Arc<Option<BenchSummary>> {
             .collect(),
     });
     let summary = Arc::new(summary);
-    *cache = Some((path.to_path_buf(), mt, len, summary.clone()));
+    *cache = Some((path.to_path_buf(), stamp, summary.clone()));
     summary
 }
 
@@ -872,12 +871,6 @@ pub(super) fn server_form_edit(
     crate::config_form::apply_config_form(c, form)
 }
 
-fn field<'a>(form: &'a [(String, String)], k: &'a str) -> impl Iterator<Item = &'a str> {
-    form.iter()
-        .filter(move |(key, _)| key == k)
-        .map(|(_, v)| v.as_str())
-}
-
 /// A threshold typed in the Models card for `name` (`what`: "threshold", "default threshold");
 /// "" = None (`empty`: what an empty field means, for the error text).
 fn parse_card_threshold(
@@ -953,8 +946,11 @@ fn card_model<'a>(
 /// `threshold_default.<name>` sets `confidence_threshold` (the default for devices without a
 /// profile; "" = global), and `profile_remove.<name>` (repeatable, a device) removes a profile.
 pub(super) fn models_card_edit(c: &mut Config, form: &[(String, String)]) -> anyhow::Result<()> {
-    let enabled: Vec<String> = field(form, "enabled").map(str::to_string).collect();
-    let default = field(form, "default_model").next();
+    let enabled: Vec<String> = all(form, "enabled")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let default = field(form, "default_model");
     crate::config_form::apply_models_selection(c, &enabled, default)?;
     let devices: Vec<(String, Option<String>)> = form
         .iter()
@@ -978,9 +974,7 @@ pub(super) fn models_card_edit(c: &mut Config, form: &[(String, String)]) -> any
             continue;
         };
         let key_field = format!("threshold_key.{name}");
-        let key = field(form, &key_field)
-            .map(str::trim)
-            .find(|k| !k.is_empty());
+        let key = all(form, &key_field).first().copied();
         match key {
             Some(key) => {
                 let device = crate::config::device_threshold_key(key).map_err(|e| {
@@ -1023,7 +1017,7 @@ pub(super) fn models_card_edit(c: &mut Config, form: &[(String, String)]) -> any
         let v = v.trim();
         let night_threshold = if v == super::config_page::NIGHT_SELF {
             let key = format!("night_threshold.{name}");
-            let raw = field(form, &key).next().unwrap_or("");
+            let raw = value(form, &key).unwrap_or("");
             let t = parse_card_threshold(name, "night threshold", raw, "to turn it off")?;
             Some(t.ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1041,13 +1035,6 @@ pub(super) fn models_card_edit(c: &mut Config, form: &[(String, String)]) -> any
     validate_config(c)
 }
 
-pub(super) fn wants_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("application/json"))
-}
-
 /// JSON answer of a Config page form.
 pub(super) fn saved_json(state: &AppState, message: String, restarting: bool) -> Response {
     Json(json!({
@@ -1057,11 +1044,6 @@ pub(super) fn saved_json(state: &AppState, message: String, restarting: bool) ->
         "restarting": restarting,
     }))
     .into_response()
-}
-
-/// A Config page refusal: [`super::answer::json_error`] (`{success: false, message, error}`).
-pub(super) fn error_json(status: StatusCode, message: String) -> Response {
-    super::answer::json_error(status, message)
 }
 
 #[cfg(test)]

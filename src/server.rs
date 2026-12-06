@@ -305,6 +305,11 @@ fn open_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
     ]
 }
 
+/// The largest `POST /v1/training/balance-preview` body: the Train queue form's fields (every
+/// ticked model, folder and setting), urlencoded, with ample room; a larger one is a 413 JSON
+/// answer.
+const BALANCE_PREVIEW_LIMIT: usize = 256 * 1024;
+
 /// `m` with the review routes' small body limit ([`review::SMALL_BODY_LIMIT`]): the bulk and
 /// settings posts of the Review tab, whose bodies are a few fields. Without a layer a route
 /// falls back to the router's [`BODY_LIMIT`] (an upload's).
@@ -400,25 +405,24 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         (
             "/v1/refine/accept-spot",
             post(refine_spots::accept_spot_route)
-                .layer(DefaultBodyLimit::max(refine_spots::BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/static-cap",
-            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine_spots::BODY_LIMIT)),
+            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         ("/v1/refine/floor", get(refine_floor::floor)),
         (
             "/v1/refine/size-floor",
-            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/ignore-mode",
-            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         (
             "/v1/refine/resolve-small",
-            post(refine_floor::resolve_small)
-                .layer(DefaultBodyLimit::max(refine_floor::BODY_LIMIT)),
+            post(refine_floor::resolve_small).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
         ),
         ("/train/dataset", get(train_area::dataset_page)),
         ("/train/train", get(training::train_tab)),
@@ -484,7 +488,7 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/v1/training", get(training::json)),
         (
             "/v1/training/metric-columns",
-            post(training::metric_columns).layer(DefaultBodyLimit::max(16 * 1024)),
+            small(post(training::metric_columns)),
         ),
         (
             "/v1/training/dataset-classes",
@@ -492,7 +496,7 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ),
         (
             "/v1/training/balance-preview",
-            post(training::balance_preview).layer(DefaultBodyLimit::max(256 * 1024)),
+            post(training::balance_preview).layer(DefaultBodyLimit::max(BALANCE_PREVIEW_LIMIT)),
         ),
         ("/v1/training/compare", get(training::compare_json)),
         ("/training/queue", post(training::queue)),
@@ -1069,15 +1073,42 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
     }
 }
 
-pub(super) fn wants_html(headers: &HeaderMap) -> bool {
+/// Whether an `Accept` header of `headers` names `mime` itself: every `Accept` header, every
+/// media range, case-insensitive, parameters (`q=`) ignored. A wildcard (`*/*`, `text/*`) names
+/// nothing: `fetch` sends `*/*` by default, and scripts must keep their JSON.
+fn accepts(headers: &HeaderMap, mime: &str) -> bool {
     headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("text/html"))
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|range| {
+            range
+                .split(';')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(mime))
+        })
+}
+
+/// Whether the client asks for HTML ([`accepts`] `text/html`): browsers; everything else, a
+/// request without `Accept` included, gets JSON.
+pub(super) fn wants_html(headers: &HeaderMap) -> bool {
+    accepts(headers, "text/html")
+}
+
+/// Whether the client asks for JSON ([`accepts`] `application/json`): scripts and `data-ajax`
+/// forms; everything else, a request without `Accept` included, gets the HTML page.
+pub(super) fn wants_json(headers: &HeaderMap) -> bool {
+    accepts(headers, "application/json")
 }
 
 pub(super) fn render<T: Template>(t: &T) -> Response {
-    match t.render() {
+    html(t.render())
+}
+
+/// A rendered page, or a 500 naming the template error.
+pub(super) fn html(page: askama::Result<String>) -> Response {
+    match page {
         Ok(html) => Html(html).into_response(),
         Err(e) => {
             error!("template rendering failed: {e}");
@@ -1134,6 +1165,41 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::Request;
+
+    /// One Accept rule for every route: all `Accept` headers, any case, parameters ignored, a
+    /// wildcard names nothing; without the header `wants_html` routes answer JSON and
+    /// `wants_json` routes the page.
+    #[test]
+    fn accept_matching() {
+        let h = |values: &[&str]| {
+            let mut m = HeaderMap::new();
+            for v in values {
+                m.append(header::ACCEPT, v.parse().unwrap());
+            }
+            m
+        };
+        let none = h(&[]);
+        assert!(!wants_html(&none) && !wants_json(&none));
+        for star in [h(&["*/*"]), h(&["text/*, application/*"])] {
+            assert!(!wants_html(&star) && !wants_json(&star));
+        }
+        // Upper case and parameters (the first header alone was read, case-sensitively).
+        assert!(wants_html(&h(&["TEXT/HTML;q=0.9"])));
+        assert!(wants_json(&h(&["Application/JSON; charset=utf-8"])));
+        // The second of two headers, and a later range of a list.
+        assert!(wants_json(&h(&["text/plain", "application/json"])));
+        assert!(wants_html(&h(&["image/png", "text/plain, text/html"])));
+        // A browser's navigation names both html and */*.
+        let browser = h(&["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"]);
+        assert!(wants_html(&browser) && !wants_json(&browser));
+        // Whole types only: neither a suffix nor a longer name matches.
+        assert!(!wants_json(&h(&[
+            "application/json-seq",
+            "application/vnd.x+json"
+        ])));
+        assert!(!wants_html(&h(&["text/htmlx"])));
+        assert!(accepts(&h(&["text/csv"]), "text/csv"));
+    }
 
     // QA-229: the plain port's allow list matches whole segments, case and slashes included; a
     // `{param}` takes exactly one non-empty segment. A prefix or case-folding "simplification"

@@ -31,6 +31,7 @@
 //! writes boxes (through [`suggestions::accept`]) or the config.
 
 use super::answer::{json_body, json_fail};
+use super::review::{folder_unavailable, review_ctx};
 use super::train_area::{REFINE, tab_title};
 use super::walk_cache::{WalkCache, wanted_key};
 use super::{AppState, Shared, blocking, render, training};
@@ -61,8 +62,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Largest request body of `POST /v1/refine/check`.
+/// Largest request body of `POST /v1/refine/check` (its scene and camera lists).
 pub(super) const BODY_LIMIT: usize = 16 * 1024;
+/// Largest request body of the cards' POST routes (`refine_floor`, `refine_spots`): a few small
+/// fields each.
+pub(super) const CARD_BODY_LIMIT: usize = 4 * 1024;
 /// How long a walk's counts answer the Refine tab.
 const OPEN_TTL: Duration = Duration::from_secs(60);
 /// How long a walk's counts answer the Train area's strip without a new walk: it polls every 30 s
@@ -353,9 +357,9 @@ pub(super) fn forget_counts() {
 /// left the others stale (QA-091).
 pub(super) fn label_files_changed() {
     OPEN.forget();
-    super::refine_spots::forget();
-    super::refine_floor::forget();
-    super::refine_coverage::forget();
+    super::refine_spots::CACHE.forget();
+    super::refine_floor::CACHE.forget();
+    super::refine_coverage::CACHE.forget();
 }
 
 /// Count the open suggestions of `dir` now and keep the answer, as the Refine tab does; whether
@@ -610,8 +614,8 @@ fn quick_models(
 /// quick check's (`quick_report`, `quick_report_problem`), each its mode's last one.
 fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
     let revision = state.config.revision();
-    let config = state.config_read().clone();
-    let dir = config.collect.resolved_review_dir(&config.data_root());
+    let ctx = review_ctx(state);
+    let (config, dir) = (&ctx.config, &ctx.dir);
     let runs = training::records(state);
     let tasks = training::tasks(state);
     let mut v = serde_json::json!({
@@ -625,8 +629,8 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
         "last": last_of(&tasks),
         "capability": capability_bits(
             cap,
-            check::tighten_weights_ready(&config),
-            &config,
+            check::tighten_weights_ready(config),
+            config,
             revision,
         ),
         "limits": {
@@ -638,26 +642,21 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
         return v;
     };
     // An unplugged drive is never an empty dataset: nothing is read from it.
-    if let Some(why) = config.collect.review_folder_problem(&dir) {
+    if let Some(why) = ctx.folder_problem() {
         o.insert("folder_missing".into(), true.into());
         o.insert("message".into(), why.into());
         return v;
     }
     for (key, (report, problem)) in [
-        ("report", read_report(&dir)),
-        ("quick_report", read_quick_report(&dir)),
+        ("report", read_report(dir)),
+        ("quick_report", read_quick_report(dir)),
     ] {
         o.insert(key.into(), serde_json::to_value(report).unwrap_or_default());
         if let Some(p) = problem {
             o.insert(format!("{key}_problem"), p.into());
         }
     }
-    let open = open_counts(
-        &dir,
-        &config.collect.classes,
-        &config.collect.hidden_classes,
-        &queue_stamp(&tasks),
-    );
+    let open = open_counts(dir, &ctx.classes, &ctx.hidden, &queue_stamp(&tasks));
     o.insert(
         "open".into(),
         serde_json::to_value(open).unwrap_or_default(),
@@ -904,6 +903,9 @@ impl Refusal {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
+        if self.folder_missing {
+            return folder_unavailable(self.message);
+        }
         let body = match self.needs_confirm {
             Some((open, tightens, frames)) => serde_json::json!({
                 "success": false,
@@ -911,12 +913,12 @@ impl IntoResponse for Refusal {
                 "open_suggestions": open,
                 "open_tightens": tightens,
                 "open_frames": frames,
-                "folder_missing": self.folder_missing,
+                "folder_missing": false,
                 "message": self.message,
             }),
             None => serde_json::json!({
                 "success": false,
-                "folder_missing": self.folder_missing,
+                "folder_missing": false,
                 "message": self.message,
             }),
         };
@@ -1115,10 +1117,10 @@ mod tests {
     fn label_files_changed_drops_every_refine_cache() {
         let counts = || {
             (
-                OPEN.generation.load(Ordering::SeqCst),
-                super::super::refine_spots::forgotten(),
-                super::super::refine_floor::forgotten(),
-                super::super::refine_coverage::forgotten(),
+                OPEN.forgotten(),
+                super::super::refine_spots::CACHE.forgotten(),
+                super::super::refine_floor::CACHE.forgotten(),
+                super::super::refine_coverage::CACHE.forgotten(),
             )
         };
         let before = counts();
@@ -1768,6 +1770,51 @@ mod tests {
         for k in store.kept.lock_recover().values_mut() {
             k.at = Instant::now() - ago;
         }
+    }
+
+    /// A hand-edited `PERSON` in `hidden_classes`: the Train area's strip
+    /// ([`super::super::train_area::summary_of`]) asks for the count under the same key as the
+    /// Refine tab, which keeps it in the class list's spelling ([`review_ctx`]), so the strip
+    /// answers the tab's count with no walk of its own.
+    #[tokio::test]
+    async fn the_strip_finds_the_tabs_count_under_a_hand_edited_hidden_spelling() {
+        let dir = scratch();
+        let review = dir.join("dataset");
+        frame_with(
+            &review,
+            "patio",
+            "h1",
+            vec![suggestion(Kind::Add, None, Some(FAR))],
+        );
+        let d = dir.clone();
+        let state = test_state_with(move |c| {
+            c.download_dir = Some(d.clone());
+            c.collect.dir = Some(d.join("dataset"));
+            c.training.dir = Some(d.join("training"));
+            c.collect.classes = vec!["car".into(), "person".into()];
+            c.collect.hidden_classes = vec!["PERSON".into()];
+        });
+        let classes = vec!["car".to_string(), "person".to_string()];
+        let key = |hidden: &str| wanted_key(&review, &classes, &[hidden.to_string()]);
+        for attempt in 0..5 {
+            let (s, v) = json(&state, get("/v1/refine")).await;
+            assert_eq!(
+                (s, v["open"]["add"].as_u64()),
+                (StatusCode::OK, Some(1)),
+                "{v}"
+            );
+            let (strip, _) = super::super::train_area::summary_of(&state, Duration::ZERO);
+            if let Some(open) = strip.open_relabel_add {
+                assert_eq!(open, (0, 1));
+                return;
+            }
+            // Another test dropped the process's counts between the two reads: the strip started
+            // a walk of its own, which must be of the tab's key.
+            let started = OPEN.started.lock_recover();
+            assert!(started.contains_key(&key("person")), "attempt {attempt}");
+            assert!(!started.contains_key(&key("PERSON")), "attempt {attempt}");
+        }
+        panic!("the strip never found the tab's count");
     }
 
     /// The strip's read never waits: nothing before the first walk, then the kept answer, nothing
@@ -2813,11 +2860,12 @@ mod tests {
     }
 
     /// The model entry list of the Models tab never gets a fold model: nothing in this module
-    /// writes the config.
+    /// writes the config. Scans all the code before this test module (test-only helpers above it
+    /// included).
     #[test]
     fn nothing_here_writes_the_config() {
         let src = include_str!("refine.rs");
-        let code = src.split("#[cfg(test)]").next().unwrap();
+        let code = src.split("\nmod tests {").next().unwrap();
         for word in ["save_config", "ConfigStore", "config_store"] {
             assert!(!code.contains(word), "{word}");
         }

@@ -1,16 +1,18 @@
-//! The Import, Auto-label, Train and Models tabs' page ([`TrainingTemplate`], `train/training.html`):
-//! [`view`] reads the run records, the capability and the config, and [`view_with`] builds the
-//! template from pure stages, one per card: the environment line and GPU choices ([`env_view`]),
-//! the family / size grid ([`family_rows`]), the large-download confirmations
-//! ([`large_downloads`]), the run queue ([`run_rows`]), the finished runs in comparable groups
-//! ([`result_items`], [`result_groups`]), the Comparison cards ([`compare_cards`]) and the dataset
-//! list ([`dataset_rows`]).
+//! The Import, Auto-label, Train and Models tabs' pages: [`view`] reads the run records and the
+//! config, builds the part every tab shows ([`TrainPage`], `train/training.html`: the tab strip,
+//! the message line, the Jobs card from [`run_rows`]), then only what the asked tab shows, each tab
+//! its own template extending that page: [`ImportTab`], [`AutolabelTab`], [`TrainTab`],
+//! [`ModelsTab`]. What this machine can train ([`Capability`]) is probed only for the first three.
+//! The stages are pure, one per card: the environment line and GPU choices ([`env_view`]), the
+//! family / size grid ([`family_rows`]), the large-download confirmations ([`large_downloads`]),
+//! the finished runs in comparable groups ([`result_items`], [`result_groups`]), the Comparison
+//! cards ([`compare_cards`]) and the dataset list ([`dataset_rows`]).
 
 use super::{EXTRA_SETS, runs, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::AppState;
-use crate::server::train_area::tab_title;
+use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
 use crate::training::dataset::{Balance, BalanceAxis, SceneFilter};
@@ -605,106 +607,159 @@ impl DatasetRow {
     }
 }
 
+/// What every tab of the page shows (`train/training.html`, which each tab's template extends):
+/// the tab strip, the message line and the Jobs card. Rendered alone it answers a job action of
+/// a tab without a page of its own here (the Refine tab's).
 #[derive(Template)]
 #[template(path = "train/training.html")]
-pub(in crate::server) struct TrainingTemplate {
-    pub(super) nav: &'static str,
+pub(in crate::server) struct TrainPage {
+    nav: &'static str,
     /// The tab of the Train area this renders ([`crate::server::train_area::TABS`]).
-    pub(super) tab: &'static str,
-    pub(super) tab_title: &'static str,
-    pub(super) version: &'static str,
-    pub(super) message: Option<String>,
-    pub(super) error: Option<String>,
-    pub(super) available: bool,
-    pub(super) summary: String,
-    /// Where the open-vocabulary labelers run (PyTorch on Metal or CUDA), or why they cannot.
-    pub(super) labeler_device: String,
-    pub(super) reasons: Vec<String>,
-    pub(super) env_ready: bool,
-    pub(super) env_note: String,
-    /// "the training environment (about 450 MB)": what the Train confirmation names.
-    pub(super) env_download: String,
-    pub(super) allow_large: bool,
+    tab: &'static str,
+    tab_title: &'static str,
+    version: &'static str,
+    message: Option<String>,
+    error: Option<String>,
+    /// The run queue ([`run_rows`]).
+    runs: Vec<RunRow>,
+    /// Import and auto-label jobs.
+    tasks: Vec<crate::server::training_tasks::TaskRow>,
+    /// A job is queued or running (its table starts open).
+    tasks_busy: bool,
+    /// A run or task is queued or running (the Jobs card comes first, and the training folder
+    /// cannot change).
+    jobs_busy: bool,
+    /// A run is on the queue or installed a model: the training charts' scripts load.
+    charts: bool,
+}
+
+/// The Import tab (`train/import.html`).
+#[derive(Template)]
+#[template(path = "train/import.html")]
+pub(in crate::server) struct ImportTab {
+    page: TrainPage,
     /// What an import may need over the large-download gate (`None` = the confirmation is not
     /// shown: nothing large is missing, large downloads are allowed or there is no GPU).
-    pub(super) import_large: Option<String>,
-    /// The same for the auto-labelers.
-    pub(super) autolabel_large: Option<String>,
+    import_large: Option<String>,
+    /// The same for the auto-label run after it.
+    autolabel_large: Option<String>,
+    footage: Vec<crate::server::training_tasks::FootageRow>,
+    dataset_dir: String,
+    /// Imports listed in the folder auto-label runs on (`collect.resolved_review_dir`, the
+    /// Review tab's folder), so their Auto-label buttons find the frames.
+    imports: Vec<crate::training::import::write::ImportLine>,
+    /// That folder.
+    imports_dir: String,
+}
+
+/// The Auto-label tab (`train/autolabel.html`).
+#[derive(Template)]
+#[template(path = "train/autolabel.html")]
+pub(in crate::server) struct AutolabelTab {
+    page: TrainPage,
+    /// Where the open-vocabulary labelers run (PyTorch on Metal or CUDA), or why they cannot.
+    labeler_device: String,
+    /// The GPUs the labelers may run on ([`TrainTab::gpu_choices`]).
+    gpu_choices: Vec<GpuChoice>,
+    /// What a run may need over the large-download gate ([`ImportTab::import_large`]).
+    autolabel_large: Option<String>,
+}
+
+/// The Train tab (`train/train.html`).
+#[derive(Template)]
+#[template(path = "train/train.html")]
+pub(in crate::server) struct TrainTab {
+    page: TrainPage,
+    available: bool,
+    summary: String,
+    reasons: Vec<String>,
+    env_ready: bool,
+    env_note: String,
+    /// "the training environment (about 450 MB)": what the Train confirmation names.
+    env_download: String,
+    allow_large: bool,
     /// The GPUs the PyTorch jobs may run on, the automatic pick first; empty = nothing to choose
     /// (one GPU, Apple silicon, none): the selects are not shown.
     gpu_choices: Vec<GpuChoice>,
     /// What a GPU on another PyTorch build than the automatic pick's would download
     /// (`PyTorch cu130, about 3.1 GB, for NVIDIA GeForce RTX 5090`), when not set up.
     other_env: Option<String>,
-    pub(super) datasets: Vec<DatasetRow>,
-    pub(super) families: Vec<FamilyRow>,
+    datasets: Vec<DatasetRow>,
+    families: Vec<FamilyRow>,
     /// Most sizes of a family (the grid's size columns).
-    pub(super) size_cols: usize,
-    pub(super) notices: Vec<NoticeRow>,
-    pub(super) latencies: Vec<LatencyRow>,
+    size_cols: usize,
+    notices: Vec<NoticeRow>,
+    latencies: Vec<LatencyRow>,
     /// `training.epochs`, blank = each family's recommendation.
-    pub(super) epochs: String,
+    epochs: String,
     /// `training.patience`, blank = each family's recommendation.
-    pub(super) patience: String,
+    patience: String,
     /// `training.lr`, blank = each family's default.
-    pub(super) lr: String,
+    lr: String,
     /// Every family's default learning rate (the field's hint).
-    pub(super) lr_defaults: String,
+    lr_defaults: String,
     /// The LR schedule select, `training.lr_schedule` selected.
-    pub(super) lr_schedules: Vec<LrScheduleChoice>,
+    lr_schedules: Vec<LrScheduleChoice>,
     /// Which schedules each family takes and its final factor (the Advanced hint).
-    pub(super) lr_schedule_hint: String,
+    lr_schedule_hint: String,
     /// `training.lr_min_factor`, blank = each family's default.
-    pub(super) lr_min_factor: String,
+    lr_min_factor: String,
     /// "Select best by": [`recipe::SELECT_METRICS`], `training.select_metric` selected.
-    pub(super) select_metrics: Vec<SelectChoice>,
+    select_metrics: Vec<SelectChoice>,
     /// The selected choice's hint.
-    pub(super) select_hint: &'static str,
-    pub(super) scenes: Vec<SceneChoice>,
-    pub(super) balance: BalanceView,
-    /// Day / night / mixed comparisons of runs queued together, the latest first.
-    pub(super) comparisons: Vec<CompareCard>,
-    pub(super) public_available: bool,
+    select_hint: &'static str,
+    scenes: Vec<SceneChoice>,
+    balance: BalanceView,
+    public_available: bool,
     /// The public night subset is downloaded (else mixing it in needs the large-download
     /// confirmation).
-    pub(super) public_installed: bool,
+    public_installed: bool,
     /// Its download size (`926 MB`).
-    pub(super) public_size: String,
-    pub(super) extra_sets: Vec<&'static str>,
+    public_size: String,
+    extra_sets: Vec<&'static str>,
     /// The Benchmark devices checkboxes ([`bench_device_choices`]).
-    pub(super) bench_devices: Vec<BenchDeviceChoice>,
+    bench_devices: Vec<BenchDeviceChoice>,
     /// What none ticked runs on: the device `auto` picks (a model without its own device).
-    pub(super) bench_auto: String,
-    pub(super) runs: Vec<RunRow>,
-    /// Finished runs in groups whose held-out scores compare ([`result_groups`]).
-    pub(super) results: Vec<ResultGroup>,
-    pub(super) models: Vec<String>,
+    bench_auto: String,
     /// The models folder (where a trained model goes by default).
-    pub(super) models_dir: String,
-    pub(super) default_model: String,
-    /// The last default switch, while it can be reverted.
-    pub(super) revert: Option<crate::training::switch::RevertView>,
-    /// `{model: verifier}` as JSON: the Use card's confirm names the one replaced.
-    pub(super) verifiers: String,
-    pub(super) training_dir: String,
+    models_dir: String,
+    training_dir: String,
     /// `training.dir` as configured (empty = the default folder).
-    pub(super) training_dir_setting: String,
+    training_dir_setting: String,
     /// The default training folder (`<data root>/training`).
-    pub(super) training_dir_default: String,
-    /// Import and auto-label jobs.
-    pub(super) tasks: Vec<crate::server::training_tasks::TaskRow>,
-    /// A job is queued or running (its table starts open).
-    pub(super) tasks_busy: bool,
-    /// A run or task is queued or running (the training folder cannot change).
-    pub(super) jobs_busy: bool,
-    pub(super) footage: Vec<crate::server::training_tasks::FootageRow>,
-    pub(super) dataset_dir: String,
-    /// Imports listed in the folder auto-label runs on (`collect.resolved_review_dir`, the
-    /// Review tab's folder), so their Auto-label buttons find the frames.
-    pub(super) imports: Vec<crate::training::import::write::ImportLine>,
-    /// That folder.
-    pub(super) imports_dir: String,
+    training_dir_default: String,
 }
+
+/// The Models tab (`train/models.html`).
+#[derive(Template)]
+#[template(path = "train/models.html")]
+pub(in crate::server) struct ModelsTab {
+    page: TrainPage,
+    /// Finished runs in groups whose held-out scores compare ([`result_groups`]).
+    results: Vec<ResultGroup>,
+    /// Day / night / mixed comparisons of runs queued together, the latest first.
+    comparisons: Vec<CompareCard>,
+    models: Vec<String>,
+    default_model: String,
+    /// The last default switch, while it can be reverted.
+    revert: Option<crate::training::switch::RevertView>,
+    /// `{model: verifier}` as JSON: the Use card's confirm names the one replaced.
+    verifiers: String,
+}
+
+/// A tab's template reads the shared fields (`base.html`, `train/training.html`,
+/// `train/jobs.html`) as its own.
+macro_rules! shows_page {
+    ($($tab:ty),*) => {$(
+        impl std::ops::Deref for $tab {
+            type Target = TrainPage;
+            fn deref(&self) -> &TrainPage {
+                &self.page
+            }
+        }
+    )*};
+}
+shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab);
 
 /// Finish now applies to `r`: running or paused in its training stage, not stopped and not
 /// exporting yet ([`TrainingService::finish`] checks the same).
@@ -1063,24 +1118,31 @@ pub(in crate::server) fn flash(
     r: Result<String, String>,
 ) -> axum::response::Response {
     match r {
-        Ok(m) => crate::server::render(&view(state, tab, Some(m), None)),
-        Err(e) => crate::server::render(&view(state, tab, None, Some(e))),
+        Ok(m) => view(state, tab, Some(m), None),
+        Err(e) => view(state, tab, None, Some(e)),
     }
 }
 
+/// The page of `tab` (any other tab: the Jobs card alone, [`TrainPage`]).
 pub(in crate::server) fn view(
     state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
-) -> TrainingTemplate {
-    let all = runs(state);
-    let cap = crate::training::capability_with_runs(&all);
-    view_with(state, tab, message, error, all, cap)
+) -> axum::response::Response {
+    crate::server::html(tab_view(
+        state,
+        tab,
+        message,
+        error,
+        runs(state),
+        crate::training::capability_with_runs,
+    ))
 }
 
-/// [`view`] of the run records `all` on `cap` (tests pass their own, so the page does not
-/// depend on the machine they run on). The stages, in the order they read files and the queue.
+/// [`view`] of the run records `all` on `cap`, so the page does not depend on the machine the
+/// tests run on.
+#[cfg(test)]
 pub(super) fn view_with(
     state: &AppState,
     tab: &'static str,
@@ -1088,45 +1150,114 @@ pub(super) fn view_with(
     error: Option<String>,
     all: Vec<RunRecord>,
     cap: Capability,
-) -> TrainingTemplate {
+) -> askama::Result<String> {
+    tab_view(state, tab, message, error, all, move |_| cap)
+}
+
+/// The shared part of the page, then only what `tab` shows; `cap` (what this machine can train,
+/// from `all`'s measured memory peaks) is asked for only by the tabs that show it.
+fn tab_view(
+    state: &AppState,
+    tab: &'static str,
+    message: Option<String>,
+    error: Option<String>,
+    all: Vec<RunRecord>,
+    cap: impl FnOnce(&[RunRecord]) -> Capability,
+) -> askama::Result<String> {
     let config = state.config_read().clone();
-    let dataset_dir = crate::collect::CollectSettings::for_config(&config).dir;
-    let (bench_devices, bench_auto) =
-        bench_device_choices(state, &config.training.benchmark_devices);
-    let imports_dir = config.collect.resolved_review_dir(&config.data_root());
-    let paths = TrainPaths::for_config(&config);
-    let env = env_view(&cap, &paths, Platform::current());
-    let (families, size_cols) = family_rows(&cap);
-    let notices = notice_rows(&cap);
-    let latencies = latency_rows(&cap);
-    let (import_large, autolabel_large) =
-        large_downloads(&cap, config.allow_large_downloads, &env, &paths);
-    let run_rows = run_rows(&all);
-    let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
-    let current = crate::training::switch::current_default(&config).unwrap_or_default();
-    let results = result_groups(result_items(&all, &names, &current));
-    let default_model = config
-        .effective_default_index()
-        .and_then(|i| config.models.get(i))
-        .map(|m| m.effective_name())
-        .unwrap_or_default();
-    let task_rows = crate::server::training_tasks::task_rows(&tasks(state));
-    let tasks_busy = task_rows.iter().any(|t| t.busy);
-    let jobs_busy = tasks_busy || all.iter().any(|r| r.state.is_busy());
-    let (select_metrics, select_hint) = select_choices(&config.training);
-    TrainingTemplate {
+    let page = shared_page(state, tab, message, error, &all);
+    match tab {
+        IMPORT => import_tab(page, &config, &cap(&all)).render(),
+        AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
+        TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
+        MODELS => models_tab(page, &config, &all).render(),
+        _ => page.render(),
+    }
+}
+
+/// What every tab shows of the run records `all` and the task queue.
+fn shared_page(
+    state: &AppState,
+    tab: &'static str,
+    message: Option<String>,
+    error: Option<String>,
+    all: &[RunRecord],
+) -> TrainPage {
+    let tasks = crate::server::training_tasks::task_rows(&tasks(state));
+    let tasks_busy = tasks.iter().any(|t| t.busy);
+    TrainPage {
         nav: "train",
         tab,
         tab_title: tab_title(tab),
         version: crate::VERSION,
         message,
         error,
-        available: cap.available,
-        summary: cap.summary(),
+        runs: run_rows(all),
+        jobs_busy: tasks_busy || all.iter().any(|r| r.state.is_busy()),
+        // The queue's rows and the Models tab's results ([`result_items`]).
+        charts: all
+            .iter()
+            .any(|r| r.state != RunState::Done || r.output.is_some()),
+        tasks,
+        tasks_busy,
+    }
+}
+
+fn import_tab(page: TrainPage, config: &crate::config::Config, cap: &Capability) -> ImportTab {
+    let paths = TrainPaths::for_config(config);
+    let env = env_view(cap, &paths, Platform::current());
+    let (import_large, autolabel_large) =
+        large_downloads(cap, config.allow_large_downloads, &env, &paths);
+    let imports_dir = config.collect.resolved_review_dir(&config.data_root());
+    ImportTab {
+        page,
+        import_large,
+        autolabel_large,
+        footage: crate::server::training_tasks::footage(),
+        dataset_dir: crate::collect::CollectSettings::for_config(config)
+            .dir
+            .display()
+            .to_string(),
+        imports: recent_imports(&imports_dir),
+        imports_dir: imports_dir.display().to_string(),
+    }
+}
+
+fn autolabel_tab(
+    page: TrainPage,
+    config: &crate::config::Config,
+    cap: &Capability,
+) -> AutolabelTab {
+    let paths = TrainPaths::for_config(config);
+    let env = env_view(cap, &paths, Platform::current());
+    let (_, autolabel_large) = large_downloads(cap, config.allow_large_downloads, &env, &paths);
+    AutolabelTab {
+        page,
         labeler_device: cap.accelerator.as_ref().map_or_else(
             || "not available: needs an NVIDIA GPU or Apple silicon".to_string(),
             |a| format!("PyTorch on {}", a.torch_backend()),
         ),
+        gpu_choices: env.gpu_choices,
+        autolabel_large,
+    }
+}
+
+fn train_tab(
+    state: &AppState,
+    page: TrainPage,
+    config: &crate::config::Config,
+    cap: &Capability,
+) -> TrainTab {
+    let (bench_devices, bench_auto) =
+        bench_device_choices(state, &config.training.benchmark_devices);
+    let paths = TrainPaths::for_config(config);
+    let env = env_view(cap, &paths, Platform::current());
+    let (families, size_cols) = family_rows(cap);
+    let (select_metrics, select_hint) = select_choices(&config.training);
+    TrainTab {
+        page,
+        available: cap.available,
+        summary: cap.summary(),
         reasons: cap.reasons.clone(),
         env_ready: env.ready,
         env_note: env.note,
@@ -1134,13 +1265,11 @@ pub(super) fn view_with(
         gpu_choices: env.gpu_choices,
         other_env: env.other_env,
         allow_large: config.allow_large_downloads,
-        import_large,
-        autolabel_large,
-        datasets: dataset_rows(&config),
+        datasets: dataset_rows(config),
         families,
         size_cols,
-        notices,
-        latencies,
+        notices: notice_rows(cap),
+        latencies: latency_rows(cap),
         epochs: blank_or(config.training.epochs),
         patience: blank_or(config.training.patience),
         lr: blank_or(config.training.lr),
@@ -1152,7 +1281,6 @@ pub(super) fn view_with(
         select_hint,
         scenes: scene_choices(),
         balance: BalanceView::of(config.training.balance.as_ref()),
-        comparisons: compare_cards(&all),
         public_available: catalog::lila_night().is_some(),
         public_installed: crate::training::public_subset_installed(&config.data_root()),
         public_size: catalog::lila_night()
@@ -1161,14 +1289,8 @@ pub(super) fn view_with(
         extra_sets: EXTRA_SETS.to_vec(),
         bench_devices,
         bench_auto,
-        runs: run_rows,
-        results,
-        models: names,
-        default_model,
-        revert: crate::training::switch::revert_view(&config),
-        verifiers: serde_json::to_string(&crate::training::switch::verifiers(&config))
-            .unwrap_or_default(),
-        training_dir: crate::training::training_dir(&config).display().to_string(),
+        models_dir: paths.export.models.display().to_string(),
+        training_dir: crate::training::training_dir(config).display().to_string(),
         training_dir_setting: config
             .training
             .dir
@@ -1179,14 +1301,25 @@ pub(super) fn view_with(
             .dir_in(&config.data_root())
             .display()
             .to_string(),
-        models_dir: paths.export.models.display().to_string(),
-        tasks: task_rows,
-        tasks_busy,
-        jobs_busy,
-        footage: crate::server::training_tasks::footage(),
-        imports: recent_imports(&imports_dir),
-        imports_dir: imports_dir.display().to_string(),
-        dataset_dir: dataset_dir.display().to_string(),
+    }
+}
+
+fn models_tab(page: TrainPage, config: &crate::config::Config, all: &[RunRecord]) -> ModelsTab {
+    let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
+    let current = crate::training::switch::current_default(config).unwrap_or_default();
+    ModelsTab {
+        page,
+        results: result_groups(result_items(all, &names, &current)),
+        comparisons: compare_cards(all),
+        default_model: config
+            .effective_default_index()
+            .and_then(|i| config.models.get(i))
+            .map(|m| m.effective_name())
+            .unwrap_or_default(),
+        models: names,
+        revert: crate::training::switch::revert_view(config),
+        verifiers: serde_json::to_string(&crate::training::switch::verifiers(config))
+            .unwrap_or_default(),
     }
 }
 
@@ -1201,7 +1334,7 @@ struct EnvView {
     download: String,
     gpu_choices: Vec<GpuChoice>,
     /// What a GPU on another PyTorch build than the automatic pick's would download, when not set
-    /// up ([`TrainingTemplate::other_env`]).
+    /// up ([`TrainTab::other_env`]).
     other_env: Option<String>,
 }
 
@@ -1382,7 +1515,7 @@ fn latency_rows(cap: &Capability) -> Vec<LatencyRow> {
 }
 
 /// What an import and an auto-label run may need over the large-download gate
-/// ([`TrainingTemplate::import_large`], [`TrainingTemplate::autolabel_large`]): None for both
+/// ([`ImportTab::import_large`], [`ImportTab::autolabel_large`]): None for both
 /// without an accelerator or when large downloads are allowed.
 fn large_downloads(
     cap: &Capability,
@@ -1467,45 +1600,48 @@ fn run_rows(all: &[RunRecord]) -> Vec<RunRow> {
     all.iter()
         .rev()
         .filter(|r| r.state != RunState::Done)
-        .map(|r| RunRow {
-            warnings: warnings_of(r),
-            can_retry: retry::retry_checkpoint(r).is_ok(),
-            retry_note: if retry::retry_checkpoint(r).is_ok() {
-                retry::partial_note(r)
-            } else {
-                String::new()
-            },
-            files: RunFiles::of(r),
-            id: r.id.clone(),
-            name: r.name.clone(),
-            model: r.request.recipe.label(),
-            state: r.state.as_str(),
-            busy: r.state.is_busy(),
-            can_finish: can_finish(r),
-            extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
-            extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
-            extend_no: extension(r).map_or(0, |n| n.extension),
-            percent: r.percent,
-            describe: r.describe(),
-            dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
-                let mut t = format!(
-                    "{} train / {} val / {} held out",
-                    d.train_images, d.valid_images, d.heldout_images
-                );
-                if let Some(b) = &d.balance_summary {
-                    t.push_str(&format!(" \u{b7} balanced: {b}"));
-                }
-                t
-            }),
-            log_tail: r
-                .log
-                .iter()
-                .rev()
-                .take(6)
-                .rev()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n"),
+        .map(|r| {
+            let can_retry = retry::retry_checkpoint(r).is_ok();
+            RunRow {
+                warnings: warnings_of(r),
+                can_retry,
+                retry_note: if can_retry {
+                    retry::partial_note(r)
+                } else {
+                    String::new()
+                },
+                files: RunFiles::of(r),
+                id: r.id.clone(),
+                name: r.name.clone(),
+                model: r.request.recipe.label(),
+                state: r.state.as_str(),
+                busy: r.state.is_busy(),
+                can_finish: can_finish(r),
+                extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
+                extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
+                extend_no: extension(r).map_or(0, |n| n.extension),
+                percent: r.percent,
+                describe: r.describe(),
+                dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
+                    let mut t = format!(
+                        "{} train / {} val / {} held out",
+                        d.train_images, d.valid_images, d.heldout_images
+                    );
+                    if let Some(b) = &d.balance_summary {
+                        t.push_str(&format!(" \u{b7} balanced: {b}"));
+                    }
+                    t
+                }),
+                log_tail: r
+                    .log
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .rev()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            }
         })
         .collect()
 }
@@ -1519,6 +1655,7 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
         .filter_map(|r| {
             let o = r.output.as_ref()?;
             let keys = compare::best_keys(r.benchmark.as_ref());
+            let files = RunFiles::of(r);
             Some(GroupItem {
                 key: heldout_key(r),
                 benchmarked: r.benchmark.is_some(),
@@ -1552,8 +1689,8 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
                         .unwrap_or_default(),
                     in_config: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name)),
                     warnings: warnings_of(r),
-                    confirm: RunFiles::of(r).confirm(r),
-                    files: RunFiles::of(r),
+                    confirm: files.confirm(r),
+                    files,
                 },
             })
         })
@@ -1973,5 +2110,140 @@ mod tests {
         let scenes = scene_choices();
         assert_eq!(scenes.len(), SCENE_CHOICES.len());
         assert_eq!(scenes[0].value, "all");
+    }
+
+    /// A finished run `id` of comparison group `group` that installed a model.
+    fn installed(id: &str, group: Option<&str>) -> RunRecord {
+        let mut r = crate::server::training::tests::record(
+            id,
+            SceneFilter::DAY,
+            group,
+            RunState::Done,
+            Some((0.5, 0.4, 0.3)),
+        );
+        r.output = Some(crate::training::job::TrainOutput {
+            name: format!("model-{id}"),
+            onnx: format!("model-{id}.onnx").into(),
+            yaml: format!("model-{id}.yaml").into(),
+            provenance: format!("model-{id}.provenance.json").into(),
+            family: crate::model::ModelFamilyKind::Yolo26,
+            classes: vec!["person".into()],
+            license: "AGPL-3.0".into(),
+            heldout: None,
+            device: "mps".into(),
+            train_seconds: 1.0,
+        });
+        r
+    }
+
+    /// The page of `tab` over `all` on a test state (`TempDir` kept alive by the caller), and
+    /// whether the capability was asked for.
+    fn page_of(root: &std::path::Path, tab: &'static str, all: Vec<RunRecord>) -> (String, bool) {
+        let dir = root.to_path_buf();
+        let state = crate::server::test_util::test_state_with(move |c| c.download_dir = Some(dir));
+        let probed = std::cell::Cell::new(false);
+        let page = tab_view(&state, tab, Some("done".into()), None, all, |_| {
+            probed.set(true);
+            mac()
+        })
+        .unwrap();
+        (page, probed.get())
+    }
+
+    /// Each tab renders its own cards on the shared page (its tab marked, the message, the Jobs
+    /// card, its own script) and no other tab's, and only Import, Auto-label and Train ask for the
+    /// capability. A job action of the Refine tab gets the Jobs card alone, with the Models script.
+    #[test]
+    fn each_tab_renders_only_its_own_cards() {
+        use crate::server::train_area::REFINE;
+        let root = crate::test_dirs::TempDir::new("train-view-tabs");
+        // A comparison group of two installed models: the Models tab's results and Comparison.
+        let all = || vec![installed("a", Some("g")), installed("b", Some("g"))];
+        let cards: [(&str, &[&str], &str); 5] = [
+            (
+                IMPORT,
+                &["id=\"import\"", "id=\"import-form\""],
+                "train-import.js",
+            ),
+            (
+                AUTOLABEL,
+                &["id=\"autolabel\"", "id=\"autolabel-form\""],
+                "train-autolabel.js",
+            ),
+            (
+                TRAIN,
+                &[
+                    "id=\"machine\"",
+                    "id=\"train\"",
+                    "id=\"datasets\"",
+                    "id=\"options\"",
+                ],
+                "train-train.js",
+            ),
+            (MODELS, &["id=\"use\"", "id=\"compare\""], "train-models.js"),
+            (REFINE, &[], "train-models.js"),
+        ];
+        for (tab, own, script) in cards {
+            let (page, probed) = page_of(&root, tab, all());
+            assert_eq!(probed, [IMPORT, AUTOLABEL, TRAIN].contains(&tab), "{tab}");
+            assert!(
+                page.contains(&format!("<a href=\"/train/{tab}\" class=\"active\"")),
+                "{tab}"
+            );
+            assert!(page.contains("<p class=\"notice\">done</p>"), "{tab}");
+            assert_eq!(
+                page.matches("<div class=\"card\" id=\"jobs\">").count(),
+                1,
+                "{tab}"
+            );
+            assert!(page.contains(&format!("/static/{script}?v=")), "{tab}");
+            for id in own {
+                assert!(page.contains(id), "{tab} lacks {id}");
+            }
+            for (_, other, other_script) in cards {
+                for id in other.iter().filter(|id| !own.contains(id)) {
+                    assert!(!page.contains(id), "{tab} shows {id}");
+                }
+                if other_script != script {
+                    assert!(!page.contains(other_script), "{tab} loads {other_script}");
+                }
+            }
+        }
+    }
+
+    /// The training charts' scripts load when a run is on the queue (its Jobs row, every tab) or
+    /// installed a model (the Models tab's results), and not without runs or for a finished run
+    /// without a model.
+    #[test]
+    fn chart_scripts_load_only_with_a_run_to_chart() {
+        use crate::server::train_area::REFINE;
+        let root = crate::test_dirs::TempDir::new("train-view-charts");
+        let charts = |tab, all| {
+            page_of(&root, tab, all)
+                .0
+                .contains("/static/bench-core.js?v=")
+        };
+        let busy = || {
+            vec![crate::server::training::tests::record(
+                "q",
+                SceneFilter::DAY,
+                None,
+                RunState::Running,
+                None,
+            )]
+        };
+        let no_model = crate::server::training::tests::record(
+            "n",
+            SceneFilter::DAY,
+            None,
+            RunState::Done,
+            None,
+        );
+        assert!(charts(MODELS, vec![installed("a", None)]));
+        assert!(!charts(MODELS, vec![no_model]));
+        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE] {
+            assert!(charts(tab, busy()), "{tab}");
+            assert!(!charts(tab, Vec::new()), "{tab}");
+        }
     }
 }

@@ -122,10 +122,15 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 
 - **HTTP** (`src/server.rs` + `src/server/`): axum on a 2-thread tokio runtime (`runner.rs`); fs-heavy handlers run in
   `server::blocking`. The listener is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable
-  current `AppState`, so it survives generation restarts. Shared route helpers: `server/answer.rs` (`json_fail`
-  `{success,message}` for page routes, `json_error` `{success,message,error}` for core refusals, `Refused`/`Answer`,
-  `json_body`), `server/form.rs` (`parse`, `value`, `field`, `all`, `num`, `truthy`, `checked`), `server/walk_cache.rs`
-  (the refine walks' `WalkCache`); config entries by name through `Config::model*` / `ModelConfig::key` (pass raw names:
+  current `AppState`, so it survives generation restarts. Shared route helpers (one way each; never a local copy): `server/answer.rs`
+  (`json_fail` `{success,message}` for page routes, `json_error` `{success,message,error}` for core refusals,
+  `Refused`/`Answer` (`into_parts` / `status` for an HTML or `json_error` answer), `json_body`, `body_bytes`),
+  `server/form.rs` (`parse`, `value`, `field`, `all`, `num`, `truthy`, `checked`; `field_in` / `checked_in` for maps;
+  `rejected` / `missing`: the one 400 wording for an unreadable form or query and for a missing field; values are
+  trimmed), `server::wants_html` / `wants_json` (every Accept header, any case, parameters ignored, wildcards match
+  nothing; without Accept a `wants_html` route answers JSON and a `wants_json` route the page), `server/walk_cache.rs`
+  (the refine walks' `WalkCache`, one `static CACHE` per card), `review::folder_unavailable` (the one 503
+  `folder_missing` answer); config entries by name through `Config::model*` / `ModelConfig::key` (pass raw names:
   `normalize_name` is not idempotent).
   - Blue Iris calls `POST /v1/vision/detection` (default model), `POST /v1/vision/custom/{model}`,
     `POST /v1/vision/custom/list`. Responses use `api.rs` structs (camelCase; `Prediction` snake_case), byte-compatible
@@ -446,7 +451,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   `/training` redirect (307). `GET /v1/train/summary` + `train_area::next_step` fill the strip (`queue::tally` on its own
   thread, a stale answer served while it walks; the check steps' counts come from `server::refine::open_cached`, never
   waited for). Jobs tab: `server/train_jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
-  Train / Models load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
+  Train / Models have one template struct each over the shared `TrainPage` (`server/training/view.rs::tab_view`;
+  each builds only what its tab shows) and load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
   (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
 
 - **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by

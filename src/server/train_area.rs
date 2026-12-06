@@ -975,7 +975,10 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
             super::refine::open_cached(
                 &review_dir,
                 &config.collect.classes,
-                &config.collect.hidden_classes,
+                &super::review::in_list_spelling(
+                    &config.collect.hidden_classes,
+                    &config.collect.classes,
+                ),
                 &super::refine::queue_stamp(&tasks),
             ),
             super::refine::check_covered(&review_dir),

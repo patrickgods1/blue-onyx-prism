@@ -55,8 +55,7 @@ use crate::benchmark::search::file_stamp;
 use crate::benchmark::{BenchmarkResults, configured_device, results_path};
 use crate::config::Config;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -461,42 +460,6 @@ pub(super) async fn status(
     super::blocking(move || poll::answer(&state, query.as_deref(), if_none_match.as_deref())).await
 }
 
-/// An API error answered as `{"success": false, "message": ...}` with its status
-/// ([`json_fail`]); small, unlike a [`Response`], so helpers can return it in a `Result`.
-#[derive(Debug)]
-pub(super) struct ApiError {
-    status: StatusCode,
-    message: String,
-}
-
-impl ApiError {
-    pub(super) fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        json_fail(self.status, self.message)
-    }
-}
-
-/// The value of the first `key` field of a form (untrimmed).
-pub(super) fn form_field<'f>(form: &'f [(String, String)], key: &str) -> Option<&'f str> {
-    form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-}
-
-/// The non-empty `model` fields of a form, trimmed ([`crate::server::form::all`]).
-pub(super) fn form_models(form: &[(String, String)]) -> Vec<String> {
-    crate::server::form::all(form, "model")
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::router;
@@ -506,29 +469,8 @@ mod tests {
     use crate::registry::{ModelRegistry, RuntimeInfo};
     use crate::worker::WorkerHandle;
     use axum::body::Body;
-    use axum::http::{Request, header};
+    use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
-
-    #[test]
-    fn form_helpers_and_api_errors() {
-        let form: Vec<(String, String)> = [
-            ("model", " a "),
-            ("all", "1"),
-            ("model", ""),
-            ("model", "b"),
-            ("all", "0"),
-        ]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-        assert_eq!(form_models(&form), ["a", "b"]);
-        assert_eq!(form_field(&form, "all"), Some("1"));
-        assert_eq!(form_field(&form, "device"), None);
-        // Small enough to return in a `Result` without boxing.
-        assert!(std::mem::size_of::<ApiError>() <= 32);
-        let r = ApiError::new(StatusCode::NOT_FOUND, "nope").into_response();
-        assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    }
 
     /// QA-095: a model moving to another device or running threshold, with no file or config
     /// revision change, changes the Home / Stats ranks' cache key (they stayed stale before).
