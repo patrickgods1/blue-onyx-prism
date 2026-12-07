@@ -167,7 +167,7 @@ nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md
      width.
    A page for nobody signed in has no `.shell`: the top bar alone, with the brand. */
 .shell { --rail-w: 14rem; padding-left: var(--rail-w); }
-.shell[data-page="review"] { --rail-w: 4.75rem; }
+.shell[data-page="review"] { --rail-w: 5.5rem; }
 .rail-slot { position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: var(--rail-w); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; background: var(--card); border-right: 1px solid var(--border); }
 .rail-slot::-webkit-scrollbar { width: var(--sp-2); }
 .rail-slot::-webkit-scrollbar-thumb { background: var(--border); border-radius: var(--r-pill); }
@@ -188,7 +188,8 @@ nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md
 .shell[data-page="review"] .rail-slot .rail-group { height: 1px; margin: var(--sp-1) var(--sp-2); padding: 0; overflow: hidden; background: var(--border); color: transparent; }
 .shell[data-page="review"] .rail-slot nav a { position: relative; flex-direction: column; gap: 2px; padding: 2px 0; font-size: var(--fs-xs); line-height: 1.2; text-align: center; }
 .shell[data-page="review"] .rail-slot .rail-icon { width: 1.125rem; height: 1.125rem; }
-.shell[data-page="review"] .rail-slot .rail-badge { position: absolute; top: 0; right: 0; min-width: 0; margin: 0; padding: 0 var(--sp-1); }
+/* The badge over the icon's top-right corner, inside its own item (the label below stays clear). */
+.shell[data-page="review"] .rail-slot .rail-badge { position: absolute; top: 0; left: calc(50% + var(--sp-1)); min-width: 0; margin: 0; padding: 0 var(--sp-1); line-height: 1.2; }
 .shell[data-page="review"] .rail-slot .rail-foot { padding: var(--sp-2) 0 0; font-size: var(--fs-xs); line-height: 1.2; }
 .shell[data-page="review"] .rail-slot .theme-switch .seg { flex-direction: column; }
 .shell[data-page="review"] .rail-slot .signed-in { display: none; }
