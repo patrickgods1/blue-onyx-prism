@@ -212,7 +212,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Every auth file (accounts, sessions, devices, setup code, API token) is under `Auth::data_root()`, the start's data
     root, never `running()` (a generation restart that changes `download_dir` only warns).
   - TLS (`tls.rs`): self-signed ECDSA P-256 in `<data root>/auth/tls/` (`private_dir.rs`: 0700/0600, protected DACL;
-    an `auth` or `auth/tls` that is a symlink or junction is refused, `refuse_link`),
+    an `auth` or `auth/tls` that is any reparse point (cloud-file placeholders too) is refused, `refuse_link`),
     stable, renewed under 30 days left, reloaded on file change; own `tls_cert_path`/`tls_key_path` are config-file only
     and never written. `tls::pinned_client` (reqwest pinned to the cert's SHA-256) serves the CLI's `diagnostics`, the
     load test and `tests/common`'s `admin_client`. No page shows the fingerprint (it would prove nothing).
@@ -599,12 +599,31 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     any change when a folder or file sits at the data folder's place or the old service exe is outside that program
     folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit` waits
     up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService (never by path; not on
-    uninstall); one still running stops setup. `REMOVEDATA=1` still trusts LocalService not to swap a folder during
-    `rd` (to be replaced by a delete by handle). The MSI keeps only
+    uninstall); one still running stops setup. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
+    --remove-data-folder <folder>` (std `remove_dir_all`: every entry opened by handle relative to its parent, a link
+    deleted as the link, never `rd`), run by `data_folder.ps1` after its trust check (`tests/it/remove_data_folder.rs`;
+    smoke round 5 races it with `junction-racer.ps1 -RacerFlip` and requires `rd /s` to be caught, the cargo test only
+    reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path from the data root down
+    for links right before each write (`Assert-BopNoLink`, `Test-BopLink`; by path, not by handle). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
-    apply to an error exit) and runs the service as LocalService with
+    apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
+    action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
+    a test compares them) with
     `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`; a service config outside the exe dir
     seeds `download_dir` / `cache_dir` / `log_path` beside it. `port_holder` names what holds a port.
+  - The data root, `auth` and `tools\hf` are granted to that SID, never LocalService: Modify inherit-only plus the
+    folder itself without DELETE, and `OWNER RIGHTS` read-permissions only (`Get-BopModifyAces`; the service process
+    is still LocalService to `GetOwnerSid`, so what it creates is owned by LocalService). The SID is defence in depth:
+    the service shares LocalService's logon session. A root with LocalService's (S1b) layout passes the trust check and
+    is rewritten after `Reset-BopLocalServiceBelow` (explicit LS entries removed, a protected DACL naming LS inherits
+    again; a walk that never enters a reparse point). A folder the service makes under the root inherits the root's
+    private DACL (`private_dir::private_already`, debug log). `acl::protect` lets the token's groups decide first,
+    grants LocalService only when `sc qsidtype` says NONE, and changes nothing when it cannot tell.
+  - `install_service.ps1`: a `models_dir` / `cache_dir` / `save_image_path` / `log_path` outside the install dir and
+    data root must pass the data root's owner rule and is never a drive root or anything in the Windows folder, Program
+    Files (x86), ProgramData or `C:\Users`, never a path through `AppData` / `Start Menu`, with an 8.3 name or a
+    trailing dot or space (`Get-BopNamedFolderProblem`; one inside the install dir or data root follows their rule);
+    a separate `download_dir` gets the MSI's split grant.
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps
