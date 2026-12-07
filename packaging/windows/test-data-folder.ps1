@@ -436,10 +436,20 @@ foreach ($c in @((Join-Path ${env:ProgramFiles} 'PowerShell\7\pwsh.exe'), (Get-C
         if ($v -and [version]$v -ge [version]'7.2') { $pwsh = $c; break }
     }
 }
+# Under pwsh 7 the script runs through -Command with NormalView and NO_COLOR: its default
+# ConciseView colours an error and wraps it across '|' gutter lines, which would split the
+# message the cases match. A throw ends the command with exit code 1 before its `exit 0`, as
+# -File does.
 function Invoke-Check([string]$Dir, [string]$Shell = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = if ($Shell) { $Shell } else { Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe' }
-    $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$service`" -CheckOnly -InstallDir `"$Dir`""
+    if ($Shell) {
+        $psi.EnvironmentVariables['NO_COLOR'] = '1'
+        $run = "`$ErrorView = 'NormalView'; & '$($service -replace "'", "''")' -CheckOnly -InstallDir '$($Dir -replace "'", "''")'; exit 0"
+        $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$run`""
+    } else {
+        $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$service`" -CheckOnly -InstallDir `"$Dir`""
+    }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -447,7 +457,8 @@ function Invoke-Check([string]$Dir, [string]$Shell = '') {
     $err = $proc.StandardError.ReadToEndAsync()
     $text = $proc.StandardOutput.ReadToEnd()
     $proc.WaitForExit()
-    return [pscustomobject]@{ Code = $proc.ExitCode; Text = (Get-BopOneLine ($text + ' ' + $err.Result)) }
+    $all = ($text + ' ' + $err.Result) -replace '\x1b\[[0-9;?]*[A-Za-z]', ''
+    return [pscustomobject]@{ Code = $proc.ExitCode; Text = (Get-BopOneLine $all) }
 }
 # A release folder: the service exe and, with -Config, a config naming paths.
 function New-InstallDir([string]$Name, [hashtable]$Config = $null) {

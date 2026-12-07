@@ -728,13 +728,21 @@ mod tests {
             panic!("{read:?}")
         };
         assert!(!owner.is_empty());
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(entries[0].sid, OWNER_RIGHTS_SID);
-        assert_eq!(entries[0].flags & 0x03, 0x03, "(OI)(CI)");
+        // `/inheritance:r` keeps explicit entries the temp folder's own DACL had (CI's has
+        // SYSTEM, Administrators and the runner's account), so only the OWNER RIGHTS entry and
+        // the count's change are checked.
+        let ow = entries.iter().find(|e| e.sid == OWNER_RIGHTS_SID);
+        assert_eq!(
+            ow.map(|e| e.flags & 0x03),
+            Some(0x03),
+            "(OI)(CI): {entries:?}"
+        );
+        let before = entries.len();
         icacls(&["/grant", "*S-1-15-2-1:(OI)(CI)(IO)(RX)", "/Q"]);
         let Dacl::Entries { entries, .. } = read_dacl(&dir).unwrap() else {
             panic!("acls")
         };
+        assert_eq!(entries.len(), before + 1, "{entries:?}");
         let aap = entries.iter().find(|e| e.sid == "S-1-15-2-1").unwrap();
         assert_eq!(aap.ace_type, 0);
         assert_ne!(aap.flags & INHERIT_ONLY_ACE, 0);
