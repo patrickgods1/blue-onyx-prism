@@ -100,7 +100,7 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-grac
 # `Service::call` on the router per connection; already a dependency of axum.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # CIDR parsing of `allowed_networks` (`server::network`); already in the tree through reqwest.
-ipnet = "=2.12.2"
+ipnet = "=2.12.3"
 # This machine's interfaces (address + prefix) and default gateways for the network rule
 # (`server::network::lan`): one crate for both on every OS. No default features, `gateway` only:
 # that drops the Android JNI extras and the extra SystemConfiguration API features. On macOS the
@@ -111,7 +111,7 @@ netdev = { version = "=0.48.1", default-features = false, features = ["gateway"]
 rpassword = "7.5.4"
 # The HTTPS listener (`tls`, `server::serve_on`): rustls with aws-lc-rs, the provider reqwest
 # already builds, installed explicitly. Both are already in the tree through reqwest.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The self-signed certificate of the HTTPS listener (`tls`): ECDSA P-256 through aws-lc-rs.
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
