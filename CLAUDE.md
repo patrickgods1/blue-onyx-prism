@@ -450,10 +450,15 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     node-tested).
 
 - **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
-  nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`; a tab's form posts are under it
-  (`/train/<tab>/<action>`). `GET /v1/train/summary` + `train::next_step` fill the strip (`queue::tally` on its own
-  thread, a stale answer served while it walks; the check steps' counts come from `server::refine::open_cached`, never
-  waited for). Jobs tab: `server/train/jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
+  nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`, each a side-rail item; a tab's
+  form posts are under it (`/train/<tab>/<action>`). Every tab includes `templates/train/head.html` (sr-only h1, the
+  strip, train-area.js). The strip shows counts and one "Suggested next" line, hidden on the page it links to, on Jobs
+  for a job, and on Review (`TrainArea.nextShown`). `GET /v1/train/summary` + `train::next_step` fill the strip and
+  the rail's badges and never wait for a walk (`queue::tally` on its own thread, a stale answer served while it walks;
+  the rail's `?rail=1` ask off the Train tabs starts a walk at most every `RAIL_GAP` (5 min), also past `keep_for` or a
+  rescan; `job.state` running|paused|queued, `jobs` counted from the Jobs tab's own list (`jobs::view`, memory only);
+  the check steps' counts come from `server::refine::open_cached`, never waited for). The Jobs list is polled on the
+  Jobs tab only. Jobs tab: `server/train/jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
   Train / Models have one template struct each over the shared `TrainPage` (`server/train/runs/view.rs::tab_view`;
   each builds only what its tab shows) and load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
   (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
@@ -544,6 +549,27 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (`embedded!` in `server/pages.rs`; a debug binary moved off its tree answers 500 on `/static/*`); release embeds them.
   Every `/static/` URL a page names carries `?v=` from `pages::asset_tag()` (release: a hash of the embedded assets;
   debug: the start time).
+  - `assets/style.css` is on tokens: six type sizes `--fs-xs..--fs-2xl`, spacing `--sp-1..6`, radii
+    `--r-sm/md/lg/pill`, tones `--{ok,warn,err,info,neutral,likely}-{bg,fg}` (plus `--drawn-fg`, `--refine-fg`); no raw
+    colours outside the token blocks. Review box colours are `--rv-*`, equal to review.js `COLORS` (a test checks) and
+    the same in both themes. One dark block, `:root[data-theme="dark"]`, set before the first paint by `assets/theme.js`
+    (blocking in `<head>`; Auto/Light/Dark in localStorage `prism.theme`, which logout's `Clear-Site-Data: "cache"`
+    keeps; `js_theme.rs`). One chip: `.chip` plus a tone (`ok warn bad info likely drawn refine`; none or `same` =
+    neutral), painted from `--chip-bg/fg/bd` (also on `button.term.chip`).
+  - Shell: `server/page.rs` `Page` (every template struct's `page`; `Page::SIGNED_OUT` for sign-in, setup and refusals,
+    which get no rail; `Page::new` asserts its key is in `page::RAIL`, the one side rail; `page::assert_rail` checks
+    every page has exactly one `aria-current`). base.html holds the rail (theme switch and Sign out at its foot), a top
+    bar (`#live-status`, `#pending-restart`) and a `<dialog>` drawer under the NARROW query (style.css and shell.js
+    share the string; a test checks); Review gets a narrow icon rail with visible labels via `body[data-page="review"]`.
+    `assets/shell.js` (`PrismShell`, `js_shell.rs`): rail badges from `GET /v1/train/summary?rail=1` (its own 60 s poll
+    off the Train tabs, sooner while not yet counted; on a Train tab train-area.js calls `PrismShell.show`; never two
+    polls), the drawer, `details.row-menu`.
+  - Shared components: `.action-bar` (sticky bottom; Config Save rows, Review phone dock; live.js lifts the banner
+    above it) and `details.row-menu` (destructive row actions, each opening its form's confirm).
+  - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
+    `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
+    `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
+    `<label>`.
   - `assets/live.js`: `PrismPoll` (chained, never two in flight, nothing while hidden; `PrismPoll.latest` aborts a
     superseded request; `tests/it/js_poll.rs`; polls send
     `X-Prism-Poll: 1`, reloads they make go through `PrismPoll.navigate`), the in-page sign-in dialog on a 401 that
