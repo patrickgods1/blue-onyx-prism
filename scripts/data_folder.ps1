@@ -407,48 +407,43 @@ function Initialize-BopSubfolder([string]$Root, [string]$Path, [string]$Dacl, [s
 # only the inherited entries there. A folder the S1b service gave a protected DACL of its own
 # (training: LocalService full control) and a file with explicit copies of its folder's entries
 # (the config, written anew on every save: LocalService modify) would keep LocalService's access,
-# which every service running as LocalService shares. So, below an accepted $Root whose DACL still
-# names LocalService, every file and folder (never auth and tools\hf themselves: setup gives them
-# exact DACLs next; what is in them is walked): explicit LocalService entries are removed, and a
-# protected DACL that names LocalService, or belongs to an entry LocalService owns, is made to
-# inherit again (its other explicit entries stay). Links (junctions, symbolic links, other reparse
-# points) are never entered or changed, only counted; before each write the entry and every folder
-# up to $Root are checked again (Assert-BopNoLink). Run before the root's DACL is replaced: a
-# setup stopped on the way finds LocalService on the root and walks again.
+# which every service running as LocalService shares. And under S1b every LocalService process
+# could rewrite the DACL of what the service made (WRITE_DAC as its owner, LocalService), so any
+# explicit entry below the root may be one it planted (Everyone full control, its own service
+# SID), and a NULL DACL too. So, below an accepted $Root whose DACL still names LocalService,
+# every file and folder with an explicit entry, a protected DACL or a NULL DACL is reset as
+# `icacls /reset` would: no explicit entry, inheriting again. Never auth and tools\hf themselves
+# (setup gives them exact DACLs next); what is in them is walked. Links (junctions, symbolic
+# links, other reparse points) are never entered or changed, only counted; before each write the
+# entry and every folder up to $Root are checked again (Assert-BopNoLink). Run before the root's
+# DACL is replaced, so a setup that stops before that point walks again next time.
 #
 # What stays open, on a pre-release S1b install only: the check before each write is by path, so
 # a LocalService process that swaps a folder for a link in the moment between the check and the
 # write could have the write follow it (handle-based writes are follow-up S1d); and until the root
 # DACL's propagation reaches each entry after the walk, entries that inherit the old LocalService
-# entry keep it. Neither applies to a data folder made by this version, which never names
-# LocalService. An entry that cannot be read or changed is named and left (setup goes on).
+# entry keep it. An entry the walk cannot read or change is left and named in a WARNING line of
+# the MSI log (setup goes on: one unreadable file must not block the upgrade); the root is then
+# rewritten without LocalService, so no later setup walks again and the line says how to reset it
+# by hand. None of this applies to a data folder made by this version, which never names
+# LocalService.
 function Reset-BopLocalServiceEntry([string]$Root, [string]$Path, [bool]$IsDir) {
     $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
     if ($IsDir) { $item = New-Object System.IO.DirectoryInfo($Path) } else { $item = New-Object System.IO.FileInfo($Path) }
     if ($BopAclExtensions) { $sec = $BopAclExtensions::GetAccessControl($item, $sections) } else { $sec = $item.GetAccessControl($sections) }
     $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($sec.GetSecurityDescriptorSddlForm($sections))
+    $present = ($sd.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent) -ne 0
     $protected = ($sd.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -ne 0
-    $ownedByLS = ($null -ne $sd.Owner) -and $sd.Owner.Value -eq $BopLS
-    $keep = New-Object System.Collections.Generic.List[System.Security.AccessControl.GenericAce]
-    $explicitLS = 0
-    $namesLS = $false
-    if ($null -ne $sd.DiscretionaryAcl) {
+    $reset = $protected -or -not $present -or ($null -eq $sd.DiscretionaryAcl)
+    if (-not $reset) {
         foreach ($ace in $sd.DiscretionaryAcl) {
-            $isLS = ($ace -is [System.Security.AccessControl.KnownAce]) -and $ace.SecurityIdentifier.Value -eq $BopLS
-            if ($isLS) { $namesLS = $true }
-            if ($ace.IsInherited) { continue }
-            if ($isLS) { $explicitLS++ } else { $keep.Add($ace) }
+            if (-not $ace.IsInherited) { $reset = $true; break }
         }
     }
-    $unprotect = $protected -and ($namesLS -or $ownedByLS)
-    if ($explicitLS -eq 0 -and -not $unprotect) { return $false }
-    $acl = New-Object System.Security.AccessControl.RawAcl([System.Security.AccessControl.RawAcl]::AclRevision, $keep.Count)
-    for ($i = 0; $i -lt $keep.Count; $i++) { $acl.InsertAce($i, $keep[$i]) }
-    $flags = [System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent -bor [System.Security.AccessControl.ControlFlags]::SelfRelative
-    if ($protected -and -not $unprotect) { $flags = $flags -bor [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected }
-    $dacl = (New-Object System.Security.AccessControl.RawSecurityDescriptor($flags, $null, $null, $null, $acl)).GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if (-not $reset) { return $false }
+    # No explicit entry and not protected: Windows fills in what the folder above passes on.
     if ($IsDir) { $new = New-Object System.Security.AccessControl.DirectorySecurity } else { $new = New-Object System.Security.AccessControl.FileSecurity }
-    $new.SetSecurityDescriptorSddlForm($dacl, [System.Security.AccessControl.AccessControlSections]::Access)
+    $new.SetSecurityDescriptorSddlForm('D:AI', [System.Security.AccessControl.AccessControlSections]::Access)
     # Right before the write: the entry is still no link, nor is any folder up to $Root.
     if ($IsDir) {
         Assert-BopNoLink $Root $Path
@@ -492,11 +487,13 @@ function Reset-BopLocalServiceBelow([string]$Root) {
             }
         }
     }
-    if ($changed -gt 0) { Write-BopLine "Blue Onyx Prism data folder: removed LocalService's own entries from $changed files and folders in $top (they now inherit the service's)." }
+    if ($changed -gt 0) { Write-BopLine "Blue Onyx Prism data folder: reset the permissions of $changed files and folders in $top (explicit entries an earlier version's service could have set removed; they now inherit the data folder's)." }
     if ($links -gt 0) { Write-BopLine "Blue Onyx Prism data folder: left $links links in $top as they are (never followed)." }
     if ($failed.Count -gt 0) {
-        $shown = @($failed | Select-Object -First 5) -join '; '
-        Write-BopLine "Blue Onyx Prism data folder: could not check or change the permissions of $($failed.Count) entries in $top, which may still let LocalService in: $shown. Give them the folder's permissions (icacls <path> /reset /T as administrator)."
+        # One WARNING line per entry, so the MSI log names every one (smoke-test.ps1 fails on any).
+        foreach ($f in $failed) {
+            Write-BopLine "Blue Onyx Prism data folder WARNING: could not reset the permissions of $f; it may still let LocalService or another account in. Reset it as administrator: icacls `"<path>`" /reset"
+        }
     }
 }
 
@@ -514,9 +511,40 @@ function Get-BopServiceSid([string]$Name) {
     return 'S-1-5-80-' + ($parts -join '-')
 }
 
+# Why $Path is not a plain drive path, $null when it is (audit S1c S4). Every rule here compares
+# names after GetFullPath, so only the form those comparisons understand passes: a drive letter,
+# ':\', then names without another ':'. Refused: \\?\ and \\.\ (device paths: no normalization,
+# so a name rule cannot see what they name), \??\ (the NT object namespace), UNC paths, and a ':'
+# after the drive (an NTFS stream such as C:\ProgramData::$INDEX_ALLOCATION\Vendor opens the
+# folder C:\ProgramData\Vendor, while its text is not "in" ProgramData; PowerShell 7's
+# GetFullPath accepts it). A path GetFullPath cannot read is refused too.
+function Get-BopPathProblem([string]$Path) {
+    if (-not $Path) { return 'is empty' }
+    foreach ($prefix in @('\\?\', '\\.\', '\??\', '//?/', '//./')) {
+        if ($Path.StartsWith($prefix)) { return "is a device or object path ($prefix...); name the folder as a plain drive path such as D:\BlueOnyxPrism" }
+    }
+    # C:name is relative to the drive's current folder, which differs between processes.
+    if ($Path -match '^[A-Za-z]:(?![\\/])') { return "is relative to a drive's current folder; name the full path, such as D:\BlueOnyxPrism" }
+    # Checked on the text as given: Windows PowerShell's GetFullPath throws on it, PowerShell 7's keeps it.
+    $afterDrive = if ($Path -match '^[A-Za-z]:') { $Path.Substring(2) } else { $Path }
+    if ($afterDrive.Contains(':')) { return "has a ':' after the drive letter (an NTFS stream name such as ::`$INDEX_ALLOCATION names another folder than its text shows)" }
+    try {
+        $full = [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        return "is not a path Windows can read as a folder ($(Get-BopOneLine $_.Exception.Message))"
+    }
+    if ($full.StartsWith('\\')) { return "is a network path; use a folder on a local NTFS drive" }
+    if ($full -notmatch '^[A-Za-z]:\\') { return "is not a plain drive path (a letter, ':\', then folder names)" }
+    if ($full.Substring(2).Contains(':')) { return "has a ':' after the drive letter (an NTFS stream name such as ::`$INDEX_ALLOCATION names another folder than its text shows)" }
+    return $null
+}
+
 # Why the folder $Path cannot hold a data folder because of its volume, $null when it can: a
 # local NTFS or ReFS volume only (no network path; exFAT and FAT keep no permissions at all).
+# A path that is not a plain drive path is refused first (Get-BopPathProblem).
 function Get-BopVolumeProblem([string]$Path) {
+    $why = Get-BopPathProblem $Path
+    if ($why) { return "$Path $why" }
     $full = [System.IO.Path]::GetFullPath($Path)
     if ($full.StartsWith('\\')) { return "$full is a network path; use a folder on a local NTFS drive" }
     $root = [System.IO.Path]::GetPathRoot($full)
@@ -609,6 +637,13 @@ function Invoke-BopMsiInstall {
         }
         if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
         if (-not $ProgramFolder) { $ProgramFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Blue Onyx Prism' }
+        foreach ($f in @($Root, $ProgramFolder)) {
+            $why = Get-BopPathProblem $f
+            if ($why) {
+                Write-BopLine "Blue Onyx Prism setup stopped: $f $why. Setup changed nothing."
+                return 1
+            }
+        }
         $trusted = @($BopBA, $BopSY, $BopTI) + $Owners + $Trusted
         # The program folder: the service exe and the preshutdown custom action run from it.
         if ($null -ne (Get-BopAttributes $ProgramFolder)) {
@@ -695,6 +730,11 @@ function Invoke-BopMsiRemove {
             }
         }
         if (-not $Root) { $Root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism' }
+        $why = Get-BopPathProblem $Root
+        if ($why) {
+            Write-BopLine "Blue Onyx Prism uninstall left the data folder in place: $Root $why."
+            return 0
+        }
         if ($null -eq (Get-BopAttributes $Root)) {
             Write-BopLine "Blue Onyx Prism data folder: $Root does not exist; nothing to delete."
             return 0

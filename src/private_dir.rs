@@ -81,18 +81,47 @@ fn first_check_protected(dir: &Path) -> Result<bool> {
 }
 
 /// Whether `dir` is private already: its DACL is protected
-/// ([`crate::backend::acl::dacl_protected`]), or it inherits one that gives no broad group and
-/// not LocalService any access ([`crate::backend::acl::folder_others`]). The second is a folder
-/// the service made under an installer's data root (audit S1c N2): the root's entries reach it
-/// (Administrators, SYSTEM, the service's SID; the root's Users read entry is for the files
-/// directly in it only), and the service, which has no WRITE_DAC there, could never give it its
-/// own DACL, so there is nothing to repair or warn about. Always `Ok(true)` off Windows.
+/// ([`crate::backend::acl::dacl_protected`]), or it inherits one that lets only trusted accounts
+/// in ([`crate::backend::acl::only_trusted`], an allowlist: Administrators, SYSTEM, the service's
+/// SID, this account unless it is LocalService or NetworkService, OWNER RIGHTS, inherit-only
+/// CREATOR OWNER; the owner too unless OWNER RIGHTS limits it). The second is a folder the
+/// service made under an installer's data root (audit S1c N2): the root's entries reach it
+/// (Administrators, SYSTEM, the service's SID, OWNER RIGHTS; the root's Users read entry is for
+/// the files directly in it only), and the service, which has no WRITE_DAC there, could never give
+/// it its own DACL, so there is nothing to repair or warn about. Any other account in an
+/// inherited entry (another user, Domain Users, ALL APPLICATION PACKAGES, another service's SID)
+/// makes it not private, so it is repaired as before (audit S1c review S1). Always `Ok(true)` off
+/// Windows.
 fn private_already(dir: &Path) -> Result<bool> {
-    use crate::backend::acl::{FolderWriters, dacl_protected, folder_others};
-    if dacl_protected(dir)? {
+    if crate::backend::acl::dacl_protected(dir)? {
         return Ok(true);
     }
-    Ok(matches!(folder_others(dir)?, FolderWriters::Broad(v) if v.is_empty()))
+    #[cfg(windows)]
+    {
+        use crate::backend::acl::{current_user_sid, only_trusted, read_dacl};
+        // Not protected: private only when the allowlist can be checked and passes. A DACL or
+        // token that cannot be read is "not private", so the folder is repaired (and the repair
+        // warned about when it fails), never left alone on an error.
+        match read_dacl(dir).and_then(|d| Ok((d, current_user_sid()?))) {
+            Ok((dacl, me)) => Ok(only_trusted(
+                &dacl,
+                &me,
+                acl::SERVICE_SID.trim_start_matches('*'),
+            )),
+            Err(e) => {
+                tracing::debug!(
+                    "treating {} as not private: its inherited permissions could not be \
+                     checked: {e:#}",
+                    dir.display()
+                );
+                Ok(false)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
+    }
 }
 
 /// [`ensure`] with `protect` as the Windows protection of a folder (`Err`: why not) and
@@ -697,9 +726,7 @@ mod tests {
             &root.0,
             &["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"],
         );
-        if crate::backend::acl::folder_others(&root.0).unwrap()
-            == crate::backend::acl::FolderWriters::NoAcls
-        {
+        if crate::backend::acl::read_dacl(&root.0).unwrap() == crate::backend::acl::Dacl::NoAcls {
             return;
         }
         let child = root.0.join("child");
@@ -710,6 +737,20 @@ mod tests {
         assert!(!private_already(&child).unwrap(), "LocalService reaches it");
         icacls(&root.0, &["/remove:g", "*S-1-5-19", "/Q"]);
         assert!(private_already(&child).unwrap());
+        // Audit S1c review S1: an allowlist, not a list of broad groups. Any other account that
+        // the folder above passes on read access to makes it not private: ALL APPLICATION
+        // PACKAGES, NETWORK SERVICE, another service's SID (TrustedInstaller's), Guests.
+        for other in [
+            "S-1-15-2-1",
+            "S-1-5-20",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            "S-1-5-32-546",
+        ] {
+            icacls(&root.0, &["/grant", &format!("*{other}:(OI)(CI)(R)"), "/Q"]);
+            assert!(!private_already(&child).unwrap(), "{other} reads it");
+            icacls(&root.0, &["/remove:g", &format!("*{other}"), "/Q"]);
+            assert!(private_already(&child).unwrap(), "{other} removed");
+        }
         icacls(&root.0, &["/grant", "*S-1-5-32-545:(OI)(CI)(R)", "/Q"]);
         assert!(!private_already(&child).unwrap(), "Users read it");
     }

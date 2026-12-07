@@ -185,6 +185,26 @@ New-BopProtectedFolder $outside ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;S
 Set-Content -LiteralPath (Join-Path $outside 'theirs.txt') -Value 'x'
 Set-FileSddl (Join-Path $outside 'theirs.txt') "D:PAI(A;;FA;;;$me)(A;;FA;;;SY)(A;;0x1200a9;;;LS)"
 $outsideBefore = FileSddl (Join-Path $outside 'theirs.txt')
+# What another LocalService process could have done under S1b (it had WRITE_DAC as the owner): an
+# explicit Everyone full control entry with no LocalService entry, and a NULL DACL (protected, so
+# nothing is inherited onto it: every account full control).
+Set-Content -LiteralPath (Join-Path $s1b 'logs\planted.txt') -Value 'x'
+Set-FileSddl (Join-Path $s1b 'logs\planted.txt') 'D:AI(A;;FA;;;WD)'
+Set-Content -LiteralPath (Join-Path $s1b 'null.bin') -Value 'x'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class BopTestNullDacl {
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint SetNamedSecurityInfoW(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+}
+'@
+# SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, no DACL.
+$rc = [BopTestNullDacl]::SetNamedSecurityInfoW((Join-Path $s1b 'null.bin'), 1, [uint32]2147483652, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+Check ($rc -eq 0) "a NULL DACL was set for the test (error $rc)"
+$s = FileSddl (Join-Path $s1b 'null.bin')
+Check ($null -eq (New-Object System.Security.AccessControl.RawSecurityDescriptor($s)).DiscretionaryAcl) "the file has a NULL DACL ($s)"
+Check ((FileSddl (Join-Path $s1b 'logs\planted.txt')) -match '\(A;;FA;;;WD\)') 'a file in the S1b root has an explicit Everyone entry'
 & cmd.exe /d /c mklink /J "$(Join-Path $s1b 'training\elsewhere')" "$outside" | Out-Null
 Check (Test-BopLink (Get-BopAttributes (Join-Path $s1b 'training\elsewhere'))) 'a junction in the S1b training folder was made for the test'
 Check ((FileSddl (Join-Path $s1b 'auth\tls\key.pem')) -match '\(A;ID;0x1301bf;;;LS\)') 'the S1b key inherits LocalService modify'
@@ -193,17 +213,20 @@ $s = Sddl (Join-Path $s1b 'training')
 Check ($s -match 'D:P' -and $s -match ';LS\)') "the S1b training folder is protected with LocalService in it ($s)"
 $r = Install $s1b
 Check ($r.Code -eq 0 -and $r.Text -match "set the permissions of $([regex]::Escape($s1b))\.") "an S1b root is kept and moved to the service SID ($($r.Text))"
-Check ($r.Text -match "removed LocalService's own entries from 2 files and folders" -and $r.Text -match 'left 1 links' -and $r.Text -notmatch 'could not check') "what the S1b service made for LocalService is reset, the junction left ($($r.Text))"
+Check ($r.Text -match "reset the permissions of 4 files and folders" -and $r.Text -match 'left 1 links' -and $r.Text -notmatch 'WARNING') "every entry with explicit entries or a NULL DACL is reset, the junction left ($($r.Text))"
 Check (Test-BopSddlExact -Sddl (Sddl $s1b) -Dacl $rootDacl) 'the root is exact now'
 Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $s1b 'auth')) -Dacl (Get-BopAuthDacl $BopSvc -Admin $me)) 'so is auth'
 Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $s1b 'tools\hf')) -Dacl (Get-BopTokenDacl $BopSvc -Admin $me)) 'and tools\hf'
-foreach ($rel in @('auth\tls', 'auth\tls\key.pem', 'logs', 'training', 'training\runs', 'training\runs\runs.json')) {
+foreach ($rel in @('auth\tls', 'auth\tls\key.pem', 'logs', 'logs\planted.txt', 'null.bin', 'training', 'training\runs', 'training\runs\runs.json')) {
     $s = FileSddl (Join-Path $s1b $rel)
-    Check ($s -notmatch ';LS\)' -and $s -match "\(A;(OICI)?ID;0x1301bf;;;$BopSvc\)" -and $s -match '\(A;(OICI)?ID;(RC|0x20000);;;OW\)') "$rel inherits the service SID and OWNER RIGHTS, no LocalService ($s)"
+    Check ($s -notmatch ';LS\)' -and $s -notmatch ';WD\)' -and $s -notmatch 'NO_ACCESS_CONTROL' -and $s -match "\(A;(OICI)?ID;0x1301bf;;;$BopSvc\)" -and $s -match '\(A;(OICI)?ID;(RC|0x20000);;;OW\)') "$rel inherits the service SID and OWNER RIGHTS, no LocalService, no Everyone ($s)"
+    # Every entry inherited: no explicit one is left (icacls /reset semantics).
+    $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($s)
+    Check ($null -ne $sd.DiscretionaryAcl -and @($sd.DiscretionaryAcl | Where-Object { -not $_.IsInherited }).Count -eq 0) "$rel has no explicit entry left ($s)"
 }
 Check ((Sddl (Join-Path $s1b 'training')) -notmatch 'D:P') 'the training folder inherits again (its DACL is not protected)'
 $s = FileSddl (Join-Path $s1b 'config.json')
-Check ($s -notmatch ';LS\)' -and $s -match "\(A;ID;0x1301bf;;;$BopSvc\)" -and $s -match '\(A;ID;0x1200a9;;;BU\)') "the root file lost its LocalService entry and inherits the root's ($s)"
+Check ($s -notmatch ';LS\)' -and $s -match "\(A;ID;0x1301bf;;;$BopSvc\)" -and $s -match '\(A;ID;0x1200a9;;;BU\)' -and $s -notmatch '\(A;;') "the root file lost its explicit entries and inherits the root's ($s)"
 Check (Test-BopLink (Get-BopAttributes (Join-Path $s1b 'training\elsewhere'))) 'the junction is still there'
 Check ((FileSddl (Join-Path $outside 'theirs.txt')) -ceq $outsideBefore) "the junction's target is untouched (never followed)"
 $r = Install $s1b
@@ -386,15 +409,36 @@ Check ((Get-BopServiceSid 'trustedinstaller') -eq $BopTI) 'whatever the case of 
 Check ((Get-BopServiceSid 'BlueOnyxPrismService') -eq $BopSvc) "the service's SID in data_folder.ps1 is its name's ($BopSvc)"
 Check ((Get-BopAuthDacl $BopSY) -eq 'D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;SY)') 'a service running as SYSTEM gets no second SYSTEM entry'
 Check ((Get-BopVolumeProblem '\\server\share\data') -match 'network path') 'a network path is refused'
+# S1c S4: only a plain drive path passes, before any name is compared.
+foreach ($bad in @("C:\ProgramData::`$INDEX_ALLOCATION\Vendor\Plugins", "$Base\x::`$INDEX_ALLOCATION", '\\?\C:\ProgramData\Vendor', '\\.\C:\ProgramData\Vendor', '\??\C:\ProgramData\Vendor', '//?/C:/ProgramData/Vendor', '\\server\share\data', 'C:x', '')) {
+    Check ($null -ne (Get-BopPathProblem $bad)) "the path $bad is refused ($(Get-BopPathProblem $bad))"
+    Check ($null -ne (Get-BopVolumeProblem $bad)) "and its volume too"
+}
+Check ($null -eq (Get-BopPathProblem 'C:\ProgramData\BlueOnyxPrism')) 'a plain drive path passes'
+foreach ($bad in @("\\?\$Base\as-device", "$Base\as-stream::`$INDEX_ALLOCATION")) {
+    $out = @(Invoke-BopMsiInstall -Root $bad -ProgramFolder $prog -Owner $me -Owners $mine -Admin $me 6>&1)
+    Check ($out[-1] -eq 1 -and (($out | Select-Object -SkipLast 1) -join ' ') -match "setup stopped: .*(device or object path|':' after the drive)") "the MSI step refuses the data folder $bad ($($out -join ' '))"
+    $out = @(Invoke-BopMsiRemove -Root $bad -Owners $mine -Admin $me -ServiceExe $ServiceExe 6>&1)
+    Check ($out[-1] -eq 0 -and (($out | Select-Object -SkipLast 1) -join ' ') -match 'left the data folder in place') "and its uninstall leaves it ($($out -join ' '))"
+}
 Check ($null -eq (Get-BopVolumeProblem $Base)) "this test's NTFS folder is accepted"
 
 # install_service.ps1 -CheckOnly (changes nothing, needs no administrator rights): which install
 # dirs and data roots it accepts. The runner stands in for an administrator, so this part needs an
 # account in Administrators (CI has one); on a machine where it is not, it is skipped.
 $service = Join-Path (Split-Path -Parent $script) 'install_service.ps1'
-function Invoke-Check([string]$Dir) {
+# PowerShell 7.2 or later when installed (CI has it), for the cases whose outcome depends on
+# .NET's GetFullPath.
+$pwsh = $null
+foreach ($c in @((Join-Path ${env:ProgramFiles} 'PowerShell\7\pwsh.exe'), (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source))) {
+    if ($c -and (Test-Path -LiteralPath $c)) {
+        $v = & $c -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>$null
+        if ($v -and [version]$v -ge [version]'7.2') { $pwsh = $c; break }
+    }
+}
+function Invoke-Check([string]$Dir, [string]$Shell = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+    $psi.FileName = if ($Shell) { $Shell } else { Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe' }
     $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$service`" -CheckOnly -InstallDir `"$Dir`""
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -504,6 +548,73 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     $dir = New-InstallDir 'svc-log-in-data' @{ download_dir = $inData; log_path = (Join-Path $inData 'AppData') }
     $r = Invoke-Check $dir
     Check ($r.Code -eq 0) "a log_path inside the data root follows the data root's rule, not the name rule ($($r.Text))"
+
+    # S1c review B1: a folder inside the install dir or the data root is checked for links all the
+    # way down from that root, not only at its end (a junction partway down, made by the service,
+    # which may create folders there, could lead the grant into the all-users StartUp folder).
+    $jTarget = Join-Path $NamedBase 'jtarget'
+    New-Item -ItemType Directory -Path (Join-Path $jTarget 'logs') | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $jTarget 'models') | Out-Null
+    $dir = New-InstallDir 'svc-log-junction'
+    & cmd.exe /d /c mklink /J "$(Join-Path $dir 'j')" "$jTarget" | Out-Null
+    Set-Content -LiteralPath (Join-Path $dir 'blue_onyx_prism_config_service.json') -Value (@{ log_path = 'j\logs' } | ConvertTo-Json)
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .*j\\logs.* link') "a log_path below a junction in the install dir is refused ($($r.Text))"
+    Set-Content -LiteralPath (Join-Path $dir 'blue_onyx_prism_config_service.json') -Value (@{ log_path = 'j\new\logs' } | ConvertTo-Json)
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .* link') "a missing log_path below a junction in the install dir is refused ($($r.Text))"
+    $jData = Join-Path $NamedBase 'svc-data-j'
+    New-BopProtectedFolder $jData ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    & cmd.exe /d /c mklink /J "$(Join-Path $jData 'j')" "$jTarget" | Out-Null
+    $dir = New-InstallDir 'svc-models-junction' @{ download_dir = $jData; models_dir = 'j\models' }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'models_dir .* link') "a models_dir below a junction in the data root is refused ($($r.Text))"
+    $dir = New-InstallDir 'svc-models-in-data' @{ download_dir = $jData; models_dir = 'models' }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0) "a models_dir with no link on its way passes ($($r.Text))"
+
+    # S1c review S3: an existing folder the config names must be protected as the data root is, or
+    # empty (the script protects it then); an administrator's folder that inherits and holds files
+    # (C:\inetpub\wwwroot, say) is refused.
+    $inherit = Join-Path $NamedBase 'svc-inherit'
+    New-Item -ItemType Directory -Path $inherit | Out-Null
+    Set-Content -LiteralPath (Join-Path $inherit 'index.html') -Value 'x'
+    $dir = New-InstallDir 'svc-log-inherit' @{ save_image_path = $inherit }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'save_image_path .* not protected' -and $r.Text -match 'new folder') "an existing save_image_path that inherits and holds files is refused ($($r.Text))"
+    $empty = Join-Path $NamedBase 'svc-empty'
+    New-Item -ItemType Directory -Path $empty | Out-Null
+    $emptyBefore = Sddl $empty
+    $dir = New-InstallDir 'svc-log-empty' @{ save_image_path = $empty }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0 -and $r.Text -match 'to be protected') "an existing empty save_image_path passes, to be protected ($($r.Text))"
+    Check ((Sddl $empty) -ceq $emptyBefore) '-CheckOnly leaves its permissions'
+    $prot = Join-Path $NamedBase 'svc-protected'
+    New-BopProtectedFolder $prot ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    Set-Content -LiteralPath (Join-Path $prot 'old.log') -Value 'x'
+    $dir = New-InstallDir 'svc-log-protected' @{ log_path = $prot }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0) "an existing protected log_path with files passes ($($r.Text))"
+
+    # S1c review S4: only plain drive paths, in powershell.exe and, when installed, pwsh 7.
+    $shells = @('') + @($pwsh | Where-Object { $_ })
+    if (-not $pwsh) { Write-Output 'skipped: the -CheckOnly path cases under PowerShell 7 (not installed)' }
+    foreach ($sh in $shells) {
+        $tag = if ($sh) { 'pwsh' } else { 'powershell' }
+        foreach ($case in @(
+                @('log_path', "$env:ProgramData::`$INDEX_ALLOCATION\bop-vendor\plugins", "':' after the drive"),
+                @('save_image_path', '\\?\C:\bop-device\images', 'device or object path'),
+                @('cache_dir', '\\.\C:\bop-device\cache', 'device or object path'),
+                @('models_dir', '\??\C:\bop-device\models', 'device or object path'),
+                @('download_dir', '\\?\C:\bop-device\data', 'device or object path'))) {
+            $key, $value, $why = $case
+            $dir = New-InstallDir "svc-path-$tag-$key" @{ $key = $value }
+            $r = Invoke-Check $dir $sh
+            Check ($r.Code -ne 0 -and $r.Text -match "$key .*$([regex]::Escape($why))") "$tag refuses $key $value ($($r.Text))"
+        }
+        $r = Invoke-Check "$Base\svc[1] ok::`$INDEX_ALLOCATION" $sh
+        Check ($r.Code -ne 0 -and $r.Text -match "':' after the drive") "$tag refuses an install dir with a stream name ($($r.Text))"
+    }
 
     $dir = New-InstallDir 'svc-data-new-dir' @{ download_dir = $data }
     $r = Invoke-Check $dir

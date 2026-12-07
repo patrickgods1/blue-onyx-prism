@@ -28,9 +28,14 @@
       or Start Menu, or carries a short (8.3) name or a trailing dot or space. It has no folder
       above it that another account could rename, and, when it exists, it is a real folder owned
       by Administrators, SYSTEM or an administrator that nobody else can write to (a missing one
-      is made with a protected DACL: Administrators, SYSTEM, the service account). None may be the
-      install dir or the data root, or a folder above them; one inside either follows that
-      folder's rule instead.
+      is made with a protected DACL: Administrators, SYSTEM, the service account). An existing one
+      must have a protected DACL, as the data root, or be empty (it then gets that DACL); one that
+      inherits and holds files is refused. None may be the install dir or the data root, or a
+      folder above them; one inside either follows that folder's rule instead, and no folder from
+      there down to it may be a junction or link (checked again right before each folder is made
+      and each grant).
+    - Every path (the install dir, download_dir and the folders above) must be a plain drive path:
+      a letter, ':\', then names with no further ':' (no \\?\, \\.\, \??\ or network path).
     Then it changes, in this order. A failure from here on is not undone (the old service may
     already be deleted): fix its cause and run the script again, which starts over.
     - Creates the Application event log source "BlueOnyxPrism"
@@ -155,6 +160,9 @@ if ($HttpsPort -eq $Port) {
     Stop-Install "-Port and -HttpsPort are both $Port; the service needs two ports (plain HTTP for Blue Iris, HTTPS for the web UI). Pass two different values."
 }
 
+# Only a plain drive path (Get-BopPathProblem, audit S1c S4): every rule below compares names.
+$why = Get-BopPathProblem $InstallDir
+if ($why) { Stop-Install "the install dir $InstallDir $why." }
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $exe = Join-Path $InstallDir "blue-onyx-prism-service.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
@@ -204,13 +212,19 @@ if (Test-Path -LiteralPath $cfgFile) {
         Stop-Install "$cfgFile cannot be read as JSON ($($_.Exception.Message)). Fix it (or move it away to start from defaults) and run this script again."
     }
 }
-# A config path as a full path ($Base for a relative one), $null when the config omits it.
+# A config path as a full path ($Base for a relative one), $null when the config omits it. Only a
+# plain drive path passes (Get-BopPathProblem, audit S1c S4).
 function Get-ConfigPath([string]$Name, [string]$Base) {
     if ($null -eq $cfg) { return $null }
     $m = $cfg.PSObject.Properties[$Name]
     if (-not $m -or -not $m.Value) { return $null }
     $v = [string]$m.Value
-    if (-not [System.IO.Path]::IsPathRooted($v)) { $v = Join-Path $Base $v }
+    $why = Get-BopPathProblem $v
+    if (-not $why -and -not [System.IO.Path]::IsPathRooted($v)) {
+        $v = Join-Path $Base $v
+        $why = Get-BopPathProblem $v
+    }
+    if ($why) { Stop-Install "$Name $v $why." }
     return [System.IO.Path]::GetFullPath($v).TrimEnd('\')
 }
 $dataRoot = Get-ConfigPath "download_dir" $InstallDir
@@ -266,11 +280,46 @@ function Test-BopWithin([string]$Path, [string]$Folder) {
 # short (8.3) name or with a trailing dot or space, which could name one of those folders without
 # matching its name here. Any other must have no folder above it that someone else could rename
 # and, when it exists, be a real folder owned by Administrators, SYSTEM or an administrator that
-# nobody else can write to; a missing one is made with a protected DACL (Administrators, SYSTEM,
-# the service). The install dir and the data root themselves, or a folder above them, are
-# refused: Modify there would let the service write beside its own exe and the CLI. One inside
-# either (the data root may be under ProgramData: the MSI's is) follows that folder's rule.
+# nobody else can write to, with a protected DACL or empty (audit S1c review S3: an empty one gets
+# the protected DACL; one that inherits and holds files is refused); a missing one is made with a
+# protected DACL (Administrators, SYSTEM, the service). The install dir and the data root
+# themselves, or a folder above them, are refused: Modify there would let the service write beside
+# its own exe and the CLI. One inside either (the data root may be under ProgramData: the MSI's
+# is) follows that folder's rule, and no folder from there down to it may be a link
+# (Assert-BopNoLinkSoFar, audit S1c review B1).
 $systemTrees = @($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') } | Select-Object -Unique
+# The install dir or the data root $Path is in (the outer one when it is in both), $null when it is
+# in neither.
+function Get-BopOwnRoot([string]$Path) {
+    return @(@($InstallDir, $dataRoot) | Where-Object { Test-BopWithin $Path $_ } | Sort-Object Length) | Select-Object -First 1
+}
+# Throws when a folder from $Root down to $Path is a link or a file (Assert-BopNoLink), checking
+# only the part that exists: a missing folder cannot be a link, a link above it can (audit S1c
+# review B1: the service may create folders in the install dir and the data root, so it could put
+# a junction partway down a folder the config names, and the grant would follow it to, say, the
+# all-users StartUp folder).
+function Assert-BopNoLinkSoFar([string]$Root, [string]$Path) {
+    $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $p = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    while ($p.Length -gt $top.Length -and $null -eq (Get-BopAttributes $p)) { $p = [System.IO.Path]::GetDirectoryName($p) }
+    # A data root still to be made: nothing in it exists yet.
+    if ($null -eq (Get-BopAttributes $p)) { return }
+    Assert-BopNoLink $top $p
+}
+# Whether the DACL of the folder $Path is protected (inherits nothing from the folder above).
+function Test-BopProtected([string]$Path) {
+    try {
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor((Get-BopSddl $Path))
+    } catch {
+        return $false
+    }
+    return ($sd.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -ne 0
+}
+# Whether the folder $Path holds nothing.
+function Test-BopEmpty([string]$Path) {
+    $e = [System.IO.Directory]::EnumerateFileSystemEntries($Path).GetEnumerator()
+    try { return -not $e.MoveNext() } finally { $e.Dispose() }
+}
 # Why the folder $Path is refused by name (see above), $null when it is not.
 function Get-BopNamedFolderProblem([string]$Path) {
     $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -285,6 +334,7 @@ function Get-BopNamedFolderProblem([string]$Path) {
     return $null
 }
 $makeDirs = [System.Collections.Generic.List[string]]::new()
+$protectDirs = [System.Collections.Generic.List[string]]::new()
 foreach ($named in @(
         @("models_dir", (Get-ConfigPath "models_dir" $dataRoot)),
         @("cache_dir", (Get-ConfigPath "cache_dir" $InstallDir)),
@@ -296,7 +346,16 @@ foreach ($named in @(
         Stop-Install "$key $d is the install dir or the data root, or a folder above one of them: the service would get Modify on the folder of its own exe. Name a folder of its own in the config (for example logs) and run this script again."
     }
     $dataDirs.Add($d)
-    if ((Test-BopWithin $d $InstallDir) -or (Test-BopWithin $d $dataRoot)) { continue }
+    $own = Get-BopOwnRoot $d
+    if ($own) {
+        # Inside the install dir or the data root: that folder's rule, and no link on the way down.
+        try {
+            Assert-BopNoLinkSoFar $own $d
+        } catch {
+            Stop-Install "$key $d cannot be used safely: $($_.Exception.Message) The service would get Modify wherever the link leads; rmdir removes a link and leaves its target alone."
+        }
+        continue
+    }
     $named = Get-BopNamedFolderProblem $d
     if ($named) {
         Stop-Install "$key $d $named, so it is refused: the service would get Modify on it. A drive root, anything in the Windows folder, Program Files, ProgramData or the profiles folder, and a path through AppData or Start Menu are refused. Name a folder of its own (for example D:\BlueOnyxPrism\logs, or one inside the data root) in the config and run this script again."
@@ -316,12 +375,32 @@ foreach ($named in @(
         if ($p.Count -gt 0) {
             Stop-Install "$key $d cannot be used safely: it $($p -join '; it '). The service would get Modify on it. Name a folder only administrators can change (or a new one, which this script makes) and run this script again."
         }
+        # The data root's rule (audit S1c review S3): its DACL protected, or empty, which this
+        # script then protects. A folder that inherits and holds files (C:\inetpub\wwwroot, say)
+        # is someone else's: its files would become the service's to change.
+        if (-not (Test-BopProtected $d)) {
+            if (Test-BopEmpty $d) {
+                $protectDirs.Add($d)
+                Write-Host "$key $d is empty and takes its permissions from the folder above: it is to be protected (Administrators, SYSTEM and the service account only)."
+            } else {
+                Stop-Install "$key $d is not protected (it takes its permissions from the folder above) and holds files, so it is another program's or user's folder: the service would get Modify on all of it. Name a new folder in the config (this script makes it with permissions of its own) and run this script again."
+            }
+        }
     }
 }
 $dataDirs = @($dataDirs | Where-Object { $_ -ine $dataRoot } | Select-Object -Unique)
 $authDir = Join-Path $dataRoot "auth"
 $tokenDir = Join-Path $dataRoot "tools\hf"
 foreach ($d in @($dataDirs) + @($authDir, $tokenDir)) {
+    $own = Get-BopOwnRoot $d
+    if ($own) {
+        # The folders above it (its own entry is checked below, with its own message).
+        try {
+            Assert-BopNoLinkSoFar $own ([System.IO.Path]::GetDirectoryName($d))
+        } catch {
+            Stop-Install "$($_.Exception.Message) The service would get Modify wherever the link leads; rmdir removes a link and leaves its target alone."
+        }
+    }
     $a = Get-BopAttributes $d
     if ($null -eq $a) { continue }
     if (Test-BopLink $a) { Stop-Install "$d is a junction or symbolic link. Remove the link (rmdir removes a link and leaves its target alone) and run this script again." }
@@ -448,23 +527,38 @@ if (-not $useSystem) {
 
     # Data dirs (made when missing) and files: Modify, inherited by everything inside. A folder
     # the config names outside the install dir and the data root is made with its protected DACL
-    # in one step, and checked again before the grant.
+    # in one step, and checked again before the grant; an empty one that inherits gets that DACL
+    # now. One inside the install dir or the data root is checked for links from that folder down
+    # right before it is made and again right before the grant (Assert-BopNoLink; by path, as the
+    # other re-checks: a swap in the moment between check and write is not caught).
     foreach ($d in $dataDirs) {
+        $own = Get-BopOwnRoot $d
         if ($null -eq (Get-BopAttributes $d)) {
             if ($makeDirs -contains $d) {
+                Assert-BopNoLink ([System.IO.Path]::GetDirectoryName($d)) ([System.IO.Path]::GetDirectoryName($d))
                 New-BopProtectedFolder $d ("O:$BopBA" + (Get-BopRootDacl $svcSid))
                 $p = @(Get-BopFolderProblems -Path $d -Owners @($BopBA) -Writers @($BopBA, $BopSY, $svcSid) -Protected)
                 if ($p.Count -gt 0) { throw "$d was made by another account at the moment this script made it: it $($p -join '; it '). Delete it and run this script again." }
             } else {
+                if ($own) { Assert-BopNoLinkSoFar $own $d }
                 [void][System.IO.Directory]::CreateDirectory($d)
             }
+        } elseif ($protectDirs -contains $d) {
+            Assert-BopNoLink $d $d
+            if (-not (Test-BopEmpty $d)) { throw "$d is no longer empty; it was not protected. Name a new folder in the config and run this script again." }
+            Set-BopDacl $d (Get-BopRootDacl $svcSid)
+            Write-Host "Protected $d (Administrators, SYSTEM and the service account only)."
         }
+        if ($own) { Assert-BopNoLink $own $d }
         if (Test-BopLink (Get-BopAttributes $d)) { throw "$d became a junction or symbolic link while this script ran. Remove the link and run this script again." }
         Invoke-Icacls $d /grant "${Svc}:(OI)(CI)M" /C /Q
     }
     foreach ($f in @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")) {
         $p = Join-Path $InstallDir $f
-        if (Test-Path -LiteralPath $p) { Invoke-Icacls $p /grant "${Svc}:M" /Q }
+        $a = Get-BopAttributes $p
+        if ($null -eq $a) { continue }
+        if (Test-BopLink $a) { throw "$p is a link (a symbolic link or other reparse point); remove it and run this script again." }
+        Invoke-Icacls $p /grant "${Svc}:M" /Q
     }
     Write-Host "Granted $runAs Modify on: $((@($dataDirs) + $(if ($separateRoot) { @($dataRoot) } else { @() })) -join ', ') and the config file."
     Write-Host "A save_image_path or log_path added later needs: icacls <dir> /grant `"${runAs}:(OI)(CI)M`""

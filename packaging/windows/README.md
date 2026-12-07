@@ -71,8 +71,11 @@ cargo build --release --locked --bins
     `hf-login`) too, the service's SID read. A folder of an earlier install (LocalService modify) is rewritten to this,
     and what is inside follows through inheritance. What that install's service made for LocalService itself, which
     inheritance does not reach (a folder it gave a protected DACL, such as `training`, and explicit entries on files
-    such as the config), is reset first: explicit LocalService entries are removed and such a protected DACL inherits
-    again, by a walk that never enters or changes a link (`Reset-BopLocalServiceBelow`). The service's SID is defence
+    such as the config), and anything another LocalService process could have re-permissioned there, is reset first:
+    every file and folder with an explicit entry, a protected DACL or a NULL DACL inherits again with no explicit entry
+    (`icacls /reset`), by a walk that never enters or changes a link (`Reset-BopLocalServiceBelow`). An entry it cannot
+    reset is named in a `Blue Onyx Prism data folder WARNING:` line of the MSI log (the smoke test fails on one) and
+    left; no later setup walks again. The service's SID is defence
     in depth: the service still runs in LocalService's logon session, so another process running as LocalService can
     reach the service's process (running it as its virtual account is a later change). Commands that write here, such as `hf-login` or a `fetch` by hand,
     need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that

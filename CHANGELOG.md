@@ -36,9 +36,12 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   RIGHTS entry). This is defence in depth, not isolation: the service still runs in LocalService's
   logon session, so another process running as LocalService can reach the service's process.
   Running the service as its virtual account is a later change. An upgrade moves the earlier
-  permissions over, including what a pre-release build's service made for LocalService itself (a
-  `training` folder with its own DACL, explicit entries on the config), never following a link;
-  `scripts\install_service.ps1` gives a separate `download_dir` the same split.
+  permissions over. On a data folder of a pre-release build that granted LocalService, every file
+  and folder with explicit permissions, a protected DACL or a NULL DACL (a `training` folder with
+  its own DACL, the config, anything another LocalService process could have re-permissioned) is
+  reset to inherit the data folder's, never following a link; one it cannot reset is named in a
+  WARNING line of the MSI log. `scripts\install_service.ps1` gives a separate `download_dir` the
+  same split.
 - Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
   folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
   PowerShell steps load only Windows PowerShell's own modules.
@@ -56,8 +59,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   anything in the Windows folder, Program Files, Program Files (x86), ProgramData or the profiles
   folder (such as the all-users StartUp folder), never a path through `AppData` or `Start Menu`,
   never the install dir or the data root, and an existing one owned by Administrators, SYSTEM or an
-  administrator with nobody else
-  able to write to it (a new one is made with those permissions). It no
+  administrator with nobody else able to write to it, with a protected DACL or empty (a new or empty
+  one gets those permissions). One inside the install dir or the data root may have no junction or
+  link on its way down, and every path must be a plain drive path (no `\\?\`, `\\.\`, `\??\`,
+  network path or `:` after the drive letter). It no
   longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
   `-CheckOnly` runs just the checks.
 - Windows: an `auth` (or `auth\tls`) folder that is any reparse point is refused, not only a junction

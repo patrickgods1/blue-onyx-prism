@@ -1717,8 +1717,14 @@ for example the all-users StartUp folder, which every logon runs, or a vendor's 
 folder), never a path through a folder named `AppData` or `Start Menu`, nor one written with a
 short (8.3) name or a trailing dot or space; no folder above it another
 account could rename; and, when it exists, owned by Administrators, SYSTEM or an administrator with
-nobody else able to write to it (a missing one is made with Administrators, SYSTEM and the service
-only). None of them may be the install dir or the data root, or a folder above them.
+nobody else able to write to it and either with permissions of its own (a protected DACL, as the
+data root) or empty, which the script then protects (a folder that takes its permissions from the
+folder above and holds files, such as `C:\inetpub\wwwroot`, is refused: name a new folder; a
+missing one is made with Administrators, SYSTEM and the service only). None of them may be the
+install dir or the data root, or a folder above them. One inside the install dir or the data root
+follows that folder's rule, and no folder from there down to it may be a junction or link. Every
+path must be a plain drive path (`D:\...`): no `\\?\`, `\\.\` or `\??\` prefix, no network path and
+no `:` after the drive letter.
 A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be
 removed: fix the cause and run the script again.
 

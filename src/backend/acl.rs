@@ -10,10 +10,11 @@
 //! ([`BROAD_SIDS`]: Everyone, Users, Authenticated Users, INTERACTIVE) an allow entry gives write
 //! access to, or that the volume keeps no permissions at all (FAT, exFAT). The training folder a
 //! user picks is checked with it ([`crate::private_dir::open_to_others`]). The decision on each
-//! entry ([`ace_grants_write`]) is pure and tested on every OS. [`folder_others`] reads the same
-//! entries for any access by those groups or LocalService ([`ace_grants_others`]): a folder of
-//! secrets that inherits only such a DACL from an installer-made data root is private already
-//! ([`crate::private_dir`], audit S1c N2).
+//! entry ([`ace_grants_write`]) is pure and tested on every OS. [`read_dacl`] reads a folder's
+//! owner and every entry, and [`only_trusted`] (pure) decides from them whether a folder of
+//! secrets that inherits its DACL from an installer-made data root is private already: an
+//! allowlist of Administrators, SYSTEM, the service's SID, this account, OWNER RIGHTS and
+//! inherit-only CREATOR OWNER ([`crate::private_dir`], audit S1c N2 and its review's S1).
 
 use anyhow::Result;
 use std::path::Path;
@@ -159,32 +160,256 @@ pub fn folder_writers(dir: &Path) -> Result<FolderWriters> {
     }
 }
 
-/// LocalService (`S-1-5-19`): every service running as it holds this SID, so an entry for it is
-/// an entry for all of them.
-pub const LOCAL_SERVICE_SID: &str = "S-1-5-19";
-
-/// Whether one DACL entry gives one of the [`BROAD_SIDS`] or LocalService any access at all
-/// (read included; an inherit-only entry counts too). Deny, object and callback entries are not
-/// read.
-pub fn ace_grants_others(ace_type: u8, mask: u32, sid: &str) -> bool {
-    ace_type == ACCESS_ALLOWED_ACE_TYPE
-        && mask != 0
-        && (BROAD_SIDS.contains(&sid) || sid == LOCAL_SERVICE_SID)
+/// One entry of a DACL as [`read_dacl`] reads it: type, flags, access mask and trustee SID as
+/// `S-1-...` (empty for an entry type whose SID is not read here: object and callback entries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaclEntry {
+    pub ace_type: u8,
+    pub flags: u8,
+    pub mask: u32,
+    pub sid: String,
 }
 
-/// The broad groups and LocalService that `dir`'s DACL gives any access ([`ace_grants_others`]):
-/// whether a folder of secrets that inherits its permissions inherits private ones (an empty
-/// list). Windows only; elsewhere always `Broad(vec![])`.
-pub fn folder_others(dir: &Path) -> Result<FolderWriters> {
+/// A folder's owner and DACL ([`read_dacl`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dacl {
+    /// The volume keeps no permissions (FAT, exFAT).
+    NoAcls,
+    /// A NULL DACL: every account has full control.
+    Null { owner: String },
+    /// The entries in order, inherited ones included.
+    Entries {
+        owner: String,
+        entries: Vec<DaclEntry>,
+    },
+}
+
+/// `ACCESS_DENIED_ACE_TYPE`.
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+/// `INHERIT_ONLY_ACE`: the entry reaches only what is created inside, not the folder itself.
+const INHERIT_ONLY_ACE: u8 = 0x08;
+/// `READ_CONTROL | SYNCHRONIZE`: what an OWNER RIGHTS entry may give and still leave the owner
+/// unable to change the DACL.
+const READ_PERMISSIONS: u32 = 0x0002_0000 | 0x0010_0000;
+/// Administrators, SYSTEM, OWNER RIGHTS, CREATOR OWNER.
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+const SYSTEM_SID: &str = "S-1-5-18";
+const OWNER_RIGHTS_SID: &str = "S-1-3-4";
+const CREATOR_OWNER_SID: &str = "S-1-3-0";
+/// LocalService and NetworkService: every service running as one holds its SID, so it is never
+/// "this account" for [`only_trusted`].
+const SHARED_ACCOUNTS: &[&str] = &["S-1-5-19", "S-1-5-20"];
+
+/// Whether `dacl` lets only trusted accounts in (audit S1c review S1): an allowlist, so an
+/// inheriting folder of secrets is private only when every allow entry with any access names
+/// Administrators, SYSTEM, `service` (the service's own SID), `me` (this process's account,
+/// unless it is LocalService or NetworkService), OWNER RIGHTS, or CREATOR OWNER inherit-only;
+/// and the owner is one of those accounts too, unless a (not inherit-only) OWNER RIGHTS entry
+/// leaves it no more than reading the permissions. Deny entries are ignored (they only take
+/// away); any other entry type, a NULL DACL or a volume without permissions is not private.
+pub fn only_trusted(dacl: &Dacl, me: &str, service: &str) -> bool {
+    let Dacl::Entries { owner, entries } = dacl else {
+        return false;
+    };
+    let trusted = |sid: &str| {
+        !sid.is_empty()
+            && (sid == ADMINISTRATORS_SID
+                || sid == SYSTEM_SID
+                || sid == service
+                || (sid == me && !SHARED_ACCOUNTS.contains(&me)))
+    };
+    let mut owner_limited = false;
+    let mut owner_widened = false;
+    for e in entries {
+        match e.ace_type {
+            ACCESS_DENIED_ACE_TYPE => continue,
+            ACCESS_ALLOWED_ACE_TYPE => {}
+            _ => return false,
+        }
+        if e.mask == 0 {
+            continue;
+        }
+        let inherit_only = e.flags & INHERIT_ONLY_ACE != 0;
+        if e.sid == OWNER_RIGHTS_SID {
+            if !inherit_only {
+                owner_limited = true;
+            }
+            if e.mask & !READ_PERMISSIONS != 0 {
+                owner_widened = true;
+            }
+            continue;
+        }
+        if e.sid == CREATOR_OWNER_SID && inherit_only {
+            continue;
+        }
+        if !trusted(&e.sid) {
+            return false;
+        }
+    }
+    (owner_limited && !owner_widened) || trusted(owner)
+}
+
+/// `dir`'s owner and DACL entry by entry ([`Dacl`]). Windows only (`GetNamedSecurityInfoW`, then
+/// `GetAce`); elsewhere always an empty list owned by nobody.
+pub fn read_dacl(dir: &Path) -> Result<Dacl> {
     #[cfg(windows)]
     {
-        windows_folder_entries(dir, ace_grants_others)
+        windows_read_dacl(dir)
     }
     #[cfg(not(windows))]
     {
         let _ = dir;
-        Ok(FolderWriters::Broad(Vec::new()))
+        Ok(Dacl::Entries {
+            owner: String::new(),
+            entries: Vec::new(),
+        })
     }
+}
+
+/// The SID (`S-1-...`) of this process's account (`GetTokenInformation(TokenUser)`). Windows
+/// only; elsewhere empty.
+pub fn current_user_sid() -> Result<String> {
+    #[cfg(windows)]
+    {
+        windows_current_user_sid()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(String::new())
+    }
+}
+
+#[cfg(windows)]
+fn windows_current_user_sid() -> Result<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; `token` is a live,
+    // writable out value, closed below once opened.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .map_err(|e| anyhow::anyhow!("opening this process's token failed: {e}"))?;
+    let read = || -> Result<String> {
+        let mut len = 0u32;
+        // SAFETY: a size query: no buffer, `len` is a live out value. It fails with
+        // ERROR_INSUFFICIENT_BUFFER and sets `len`, which is all that is wanted here.
+        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut len) };
+        if len == 0 {
+            anyhow::bail!("reading this process's account failed (no size)");
+        }
+        // u64 elements: TOKEN_USER holds pointers, so the buffer is 8-byte aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` is writable for at least `len` bytes and outlives the call.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr().cast()),
+                len,
+                &mut len,
+            )
+        }
+        .map_err(|e| anyhow::anyhow!("reading this process's account failed: {e}"))?;
+        // SAFETY: GetTokenInformation(TokenUser) filled `buf` with a TOKEN_USER whose SID points
+        // inside `buf`, which stays alive while the SID is read.
+        let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        sid_text(sid).ok_or_else(|| anyhow::anyhow!("this process's account has no SID text"))
+    };
+    let out = read();
+    // SAFETY: `token` was opened above and is closed exactly once.
+    let _ = unsafe { CloseHandle(token) };
+    out
+}
+
+#[cfg(windows)]
+fn windows_read_dacl(dir: &Path) -> Result<Dacl> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    };
+    if !volume_keeps_acls(dir)? {
+        return Ok(Dacl::NoAcls);
+    }
+    let name = wide(dir.as_os_str());
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let mut owner = PSID::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `owner`, `dacl` and
+    // `sd` are live, writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed
+    // by `Descriptor`'s drop), and `owner` and `dacl` point into it (`dacl` null: a NULL DACL).
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            windows::core::PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        anyhow::bail!(
+            "reading the permissions of {} failed (Windows error {}); check that the folder \
+             exists and that this account may read its permissions",
+            dir.display(),
+            rc.0
+        );
+    }
+    let _sd = Descriptor(sd);
+    let owner = if owner.is_invalid() {
+        String::new()
+    } else {
+        sid_text(owner).unwrap_or_default()
+    };
+    if dacl.is_null() {
+        return Ok(Dacl::Null { owner });
+    }
+    // SAFETY: `dacl` is non-null and points to the ACL header inside the descriptor `_sd` keeps
+    // alive until the end of this function.
+    let count = unsafe { (*dacl).AceCount };
+    let mut entries = Vec::with_capacity(usize::from(count));
+    for i in 0..u32::from(count) {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `dacl` is a valid ACL (above) and `i` is below its entry count; `ace` is a
+        // live, writable out pointer, set to an entry inside the ACL.
+        if unsafe { GetAce(dacl, i, &mut ace) }.is_err() || ace.is_null() {
+            anyhow::bail!(
+                "reading entry {i} of the permissions of {} failed",
+                dir.display()
+            );
+        }
+        // SAFETY: every entry starts with an ACE_HEADER; `ace` points to one inside the ACL.
+        let header = unsafe { *ace.cast::<ACE_HEADER>() };
+        let (mask, sid) = if header.AceType == ACCESS_ALLOWED_ACE_TYPE
+            || header.AceType == ACCESS_DENIED_ACE_TYPE
+        {
+            // SAFETY: allow and deny entries share the ACCESS_ALLOWED_ACE layout: the header,
+            // the mask, then the SID starting at `SidStart`, all inside the ACL.
+            let (mask, sid) = unsafe {
+                let a = ace.cast::<ACCESS_ALLOWED_ACE>();
+                (
+                    (*a).Mask,
+                    PSID(std::ptr::addr_of_mut!((*a).SidStart).cast()),
+                )
+            };
+            (mask, sid_text(sid).unwrap_or_default())
+        } else {
+            // SAFETY: every entry type has the mask right after the header.
+            let mask = unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask };
+            (mask, String::new())
+        };
+        entries.push(DaclEntry {
+            ace_type: header.AceType,
+            flags: header.AceFlags,
+            mask,
+            sid,
+        });
+    }
+    Ok(Dacl::Entries { owner, entries })
 }
 
 /// `p` as a NUL-terminated UTF-16 string.
@@ -354,27 +579,173 @@ mod tests {
         }
     }
 
-    /// Any access counts for the "others" rule, read included, and LocalService is one of them;
-    /// the folder's own accounts never are.
+    /// The allowlist (audit S1c review S1): only Administrators, SYSTEM, the service's SID, this
+    /// account (never LocalService or NetworkService), OWNER RIGHTS and inherit-only CREATOR
+    /// OWNER; the owner too unless OWNER RIGHTS limits it to reading the permissions.
     #[test]
-    fn others_are_the_broad_groups_and_localservice_with_any_access() {
-        const READ_EXECUTE: u32 = 0x0012_00a9;
-        for sid in BROAD_SIDS.iter().chain([&LOCAL_SERVICE_SID]) {
-            assert!(ace_grants_others(0, READ_EXECUTE, sid), "{sid}");
-            assert!(ace_grants_others(0, 0x0002_0000, sid), "READ_CONTROL {sid}");
-            assert!(!ace_grants_others(0, 0, sid), "{sid}");
-            assert!(!ace_grants_others(1, READ_EXECUTE, sid), "deny {sid}");
+    fn only_trusted_is_an_allowlist() {
+        const SVC: &str = "S-1-5-80-1-2-3-4-5";
+        const ME: &str = "S-1-5-21-1-2-3-1001";
+        const FULL: u32 = 0x001f_01ff;
+        let allow = |sid: &str, flags: u8, mask: u32| DaclEntry {
+            ace_type: 0,
+            flags,
+            mask,
+            sid: sid.to_string(),
+        };
+        let base = || {
+            vec![
+                allow("S-1-5-32-544", 0x03, FULL),
+                allow("S-1-5-18", 0x03, FULL),
+                allow(SVC, 0x0b, 0x0013_01bf),
+                allow(OWNER_RIGHTS_SID, 0x03, 0x0002_0000),
+            ]
+        };
+        let with = |owner: &str, extra: Vec<DaclEntry>| Dacl::Entries {
+            owner: owner.to_string(),
+            entries: base().into_iter().chain(extra).collect(),
+        };
+        // The installer's layout, owned by LocalService (what the service creates): private.
+        assert!(only_trusted(&with("S-1-5-19", vec![]), ME, SVC));
+        assert!(only_trusted(
+            &with(ME, vec![allow(ME, 0x03, FULL)]),
+            ME,
+            SVC
+        ));
+        assert!(only_trusted(
+            &with(ME, vec![allow(CREATOR_OWNER_SID, 0x0b, FULL)]),
+            ME,
+            SVC
+        ));
+        // A deny entry only takes away.
+        let mut deny = allow("S-1-1-0", 0, FULL);
+        deny.ace_type = 1;
+        assert!(only_trusted(&with(ME, vec![deny]), ME, SVC));
+        // Anyone else with any access, read or inherit-only included.
+        for other in [
+            "S-1-1-0",
+            "S-1-5-32-545",
+            "S-1-5-11",
+            "S-1-5-19",
+            "S-1-5-20",
+            "S-1-15-2-1",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            "S-1-5-21-1-2-3-513",
+            "S-1-5-21-1-2-3-1002",
+        ] {
+            assert!(
+                !only_trusted(&with(ME, vec![allow(other, 0, 0x0012_00a9)]), ME, SVC),
+                "{other}"
+            );
+            assert!(
+                !only_trusted(&with(ME, vec![allow(other, 0x0b, 0x0002_0000)]), ME, SVC),
+                "{other} inherit-only"
+            );
         }
-        for sid in ["S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-544", "S-1-3-4"] {
-            assert!(!ace_grants_others(0, 0x001f_01ff, sid), "{sid}");
+        // CREATOR OWNER on the folder itself, an object entry, a NULL DACL, no permissions.
+        assert!(!only_trusted(
+            &with(ME, vec![allow(CREATOR_OWNER_SID, 0x03, FULL)]),
+            ME,
+            SVC
+        ));
+        let mut object = allow(ME, 0, FULL);
+        object.ace_type = 5;
+        assert!(!only_trusted(&with(ME, vec![object]), ME, SVC));
+        assert!(!only_trusted(
+            &Dacl::Null {
+                owner: ME.to_string()
+            },
+            ME,
+            SVC
+        ));
+        assert!(!only_trusted(&Dacl::NoAcls, ME, SVC));
+        // This account is trusted, unless it is a shared service account.
+        for shared in SHARED_ACCOUNTS {
+            assert!(!only_trusted(
+                &with(ME, vec![allow(shared, 0x03, FULL)]),
+                shared,
+                SVC
+            ));
         }
+        // The owner: an untrusted owner is fine only while OWNER RIGHTS limits it.
+        let no_ow = |owner: &str| Dacl::Entries {
+            owner: owner.to_string(),
+            entries: base()
+                .into_iter()
+                .filter(|e| e.sid != OWNER_RIGHTS_SID)
+                .collect(),
+        };
+        assert!(only_trusted(&no_ow(ME), ME, SVC));
+        assert!(only_trusted(&no_ow("S-1-5-32-544"), ME, SVC));
+        assert!(!only_trusted(&no_ow("S-1-5-19"), ME, SVC));
+        assert!(!only_trusted(&no_ow("S-1-5-21-1-2-3-1002"), ME, SVC));
+        let ow_full = with("S-1-5-19", vec![allow(OWNER_RIGHTS_SID, 0x03, FULL)]);
+        assert!(
+            !only_trusted(&ow_full, ME, SVC),
+            "OWNER RIGHTS full control"
+        );
+        let ow_inherit_only = Dacl::Entries {
+            owner: "S-1-5-19".to_string(),
+            entries: base()
+                .into_iter()
+                .map(|mut e| {
+                    if e.sid == OWNER_RIGHTS_SID {
+                        e.flags = 0x0b;
+                    }
+                    e
+                })
+                .collect(),
+        };
+        assert!(
+            !only_trusted(&ow_inherit_only, ME, SVC),
+            "an inherit-only OWNER RIGHTS entry does not limit the folder's owner"
+        );
     }
 
-    /// A real DACL: an owner-only folder has no others; a read entry for Users, then one for
-    /// LocalService, are listed.
+    /// The real DACL and this process's account.
     #[cfg(windows)]
     #[test]
-    fn folder_others_reads_the_real_dacl() {
+    fn read_dacl_reads_the_owner_and_every_entry() {
+        let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let me = current_user_sid().unwrap();
+        assert!(me.starts_with("S-1-5-"), "{me}");
+        let icacls = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"]);
+        let read = read_dacl(&dir).unwrap();
+        if read == Dacl::NoAcls {
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        let Dacl::Entries { owner, entries } = read else {
+            panic!("{read:?}")
+        };
+        assert!(!owner.is_empty());
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].sid, OWNER_RIGHTS_SID);
+        assert_eq!(entries[0].flags & 0x03, 0x03, "(OI)(CI)");
+        icacls(&["/grant", "*S-1-15-2-1:(OI)(CI)(IO)(RX)", "/Q"]);
+        let Dacl::Entries { entries, .. } = read_dacl(&dir).unwrap() else {
+            panic!("acls")
+        };
+        let aap = entries.iter().find(|e| e.sid == "S-1-15-2-1").unwrap();
+        assert_eq!(aap.ace_type, 0);
+        assert_ne!(aap.flags & INHERIT_ONLY_ACE, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A real DACL: an owner-only folder has no broad writer; a read entry for Users is no
+    /// writer either.
+    #[cfg(windows)]
+    #[test]
+    fn folder_writers_reads_the_real_dacl() {
         let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let icacls = |args: &[&str]| {
@@ -387,22 +758,18 @@ mod tests {
         };
         // OWNER RIGHTS full control keeps this account (the owner) able to remove the folder.
         icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"]);
-        if folder_others(&dir).unwrap() == FolderWriters::NoAcls {
+        if folder_writers(&dir).unwrap() == FolderWriters::NoAcls {
             std::fs::remove_dir_all(&dir).ok();
             return;
         }
-        assert_eq!(folder_others(&dir).unwrap(), FolderWriters::Broad(vec![]));
+        assert_eq!(folder_writers(&dir).unwrap(), FolderWriters::Broad(vec![]));
         icacls(&["/grant", "*S-1-5-32-545:(R)", "/Q"]);
+        assert_eq!(folder_writers(&dir).unwrap(), FolderWriters::Broad(vec![]));
+        icacls(&["/grant", "*S-1-5-32-545:(M)", "/Q"]);
         assert_eq!(
-            folder_others(&dir).unwrap(),
+            folder_writers(&dir).unwrap(),
             FolderWriters::Broad(vec!["S-1-5-32-545".to_string()])
         );
-        assert_eq!(folder_writers(&dir).unwrap(), FolderWriters::Broad(vec![]));
-        icacls(&["/grant", "*S-1-5-19:(OI)(CI)(IO)(RX)", "/Q"]);
-        let FolderWriters::Broad(others) = folder_others(&dir).unwrap() else {
-            panic!("acls")
-        };
-        assert!(others.contains(&"S-1-5-19".to_string()), "{others:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

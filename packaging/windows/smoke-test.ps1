@@ -619,6 +619,9 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
     if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
         Fail "the log has no line from scripts\data_folder.ps1 (did the BopDataFolder action run?)" @($Log)
     }
+    # An entry data_folder.ps1 could not reset (Reset-BopLocalServiceBelow) is a WARNING line.
+    $warned = @(Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder WARNING:")
+    if ($warned.Count -gt 0) { Fail "data_folder.ps1 warned: $($warned[0].Line.Trim())" @($Log) }
 
     $svc = Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30
     if (-not $svc) { Fail "service $Service does not exist after install" @($Log) }
