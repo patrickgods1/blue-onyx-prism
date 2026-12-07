@@ -42,6 +42,11 @@ const pageGlobals = {
   ReviewDraft: 'readonly', // review-draft.js
   ReviewNeed: 'readonly', // review-need.js
   ReviewPace: 'readonly', // review-pace.js
+  ReviewView: 'readonly', // review-view.js
+  ReviewSpots: 'readonly', // review-spots.js
+  ReviewPanelWidth: 'readonly', // review-panel-width.js
+  ReviewFilters: 'readonly', // review-filters.js
+  ReviewRescan: 'readonly', // review-rescan.js
 };
 
 module.exports = [

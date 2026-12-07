@@ -13,8 +13,11 @@
 // and Contrast (`[` `]`, `{` `}`) and the image mode (`b`) change the view only (viewSource).
 // Parts in files of their own, loaded before this one (each gets what it needs from here): a job
 // followed above the frame and the Bulk tools (review-bulk.js), the session pace (review-pace.js),
-// the key table and the `?` overlay (review-keys.js), the drafts' decisions (review-draft.js); the
-// pure rules (review-rules.js, review-touch.js, review-need.js); the shared DOM and fetch helpers
+// the key table and the `?` overlay (review-keys.js), the drafts' decisions (review-draft.js), the
+// view-only image setting (review-view.js), the camera's repeats and spots (review-spots.js), the
+// side panel's width (review-panel-width.js), the filters (review-filters.js) and Rescan folder
+// (review-rescan.js); the pure rules (review-rules.js, review-touch.js, review-need.js); the
+// shared DOM and fetch helpers
 // (assets/dom.js). The overlap check's stored suggestions show on the frame, and `y` accepts the
 // one on screen. The dataset check's suggestions (`labels.refine`,
 // `refine_live`; Auto filter "dataset check suggestions", `auto=refine[&refine_kind=]`) come after
@@ -196,17 +199,6 @@
   var quarterFollow = false;           // view.follow before the look (restored after it)
   var frameStart = 0;                  // when the frame was loaded (session pace)
   var servedBoxes = [];                // the frame's boxes as served (session box count)
-  // View-only image setting (ReviewTouch.viewSettings / viewLut): `mode` auto (bright + equalised
-  // on night / IR frames, else off), off, bright (levels stretched, lifted), eq (histogram
-  // equalised); `brightness` and `contrast` (-100 .. 100; View's sliders, [ ] and { }) on top.
-  // Kept per viewer, the same from frame to frame.
-  var imgView = window.ReviewTouch.viewSettings(null);
-  try { imgView = window.ReviewTouch.viewSettings(prefJson('view')); } catch (e) { /* the defaults */ }
-  // The adjusted frame (viewSource), only while the setting is not neutral: {img, w, h, canvas,
-  // c (its context), orig (the frame's pixels, read once per frame), out (one ImageData, written
-  // through the table at each change), hist, n, mode, b, k (the setting it shows; k the contrast),
-  // bad (the frame cannot be read back)}. `viewGen` counts its repaints (the overview's cache key).
-  var viewCache = null, viewGen = 0;
   // The box tags, as draw() sized them: font size `dev`, padding `pad` and height `h` in the
   // buffer's pixels, that height in frame px (`th`, for tagTop) and the font.
   var tg = { dev: 12, pad: 4, h: 16, th: 16, font: '12px system-ui, sans-serif' };
@@ -215,7 +207,6 @@
     var v = prefText('tag-size');
     return v == null ? NaN : parseFloat(v);
   }()));
-  var viewTable = new Uint8ClampedArray(256), viewHist = new Float64Array(256);
   var dups = { groups: [], of: {}, overlaps: [], near: {} };   // dupGroups, as of the last render
   var suggestions = [];                // liveSuggestions, as of the last render
   var refineCur = null;                // R.refineCurrent ({l, k, n}), as of the last render
@@ -327,47 +318,10 @@
     if (ev.target && ev.target.closest && ev.target.closest('button') && msgSeq === msgSeqAtClick) closeMsg();
   });
 
-  function filterParams() {
-    var p = new URLSearchParams();
-    var auto = filtersForm.elements.auto ? filtersForm.elements.auto.value : '';
-    // `refine_kind` only with `auto=refine` (R.sendsFilter).
-    Array.prototype.forEach.call(filtersForm.elements, function (el) {
-      if (el.name === 'order') {
-        var o = orderParam(el.value);
-        if (o) p.set(o[0], o[1]);
-        return;
-      }
-      // A disabled time (its day is empty) keeps what was typed but is never sent.
-      if (el.name && !el.disabled && R.sendsFilter(el.name, el.value, auto)) p.set(el.name, el.value);
-    });
-    return p;
-  }
-
-  // The Order select as a query parameter: '' (Recommended, the server's default) sends none,
-  // 'uncertain' `order=uncertain`, 'balance:<dims>' `balance=<dims>`.
-  function orderParam(v) {
-    if (!v) return null;
-    if (v.indexOf('balance:') === 0) return ['balance', v.slice(8)];
-    return ['order', v];
-  }
-
-  // The Order select's value for a link's `order` and `balance` (unknown values: Recommended).
-  function orderOf(q) {
-    var b = q.get('balance');
-    if (b) return 'balance:' + b;
-    var o = q.get('order');
-    return o === 'uncertain' || o === 'newest' || o === 'oldest' ? o : '';
-  }
-
-  // The dimensions the queue's order balances by: a `balance:` choice's, every one under
-  // Recommended (no Auto filter: that filter's own order then), else none.
-  function balanceBy() {
-    var f = filtersForm.elements, v = (f.order && f.order.value) || '';
-    if (v.indexOf('balance:') === 0) return v.slice(8);
-    return v === '' && !(f.auto && f.auto.value) ? 'class,scene,camera' : '';
-  }
-
   // ---- state helpers ------------------------------------------------------------------------
+
+  // The labels answer on screen, for the parts in files of their own (it changes from frame to frame).
+  function current() { return cur; }
 
   function boxes() { return cur ? cur.labels.boxes : []; }
 
@@ -852,85 +806,15 @@
 
   // ---- view-only image adjustment -------------------------------------------------------------
 
-  function darkScene() {
-    var s = cur && cur.record && cur.record.scene;
-    return s === 'night' || s === 'ir';
-  }
-
-  // The mode in effect on this frame: `auto` is bright + equalised on night / IR frames.
-  function imgMode() {
-    return imgView.mode === 'auto' ? (darkScene() ? 'eq' : 'off') : imgView.mode;
-  }
-
-  var IMG_NAMES = { off: 'off', bright: 'bright', eq: 'bright+eq' };
-
-  // A slider's level as shown: +20, −20, 0.
-  function signedLevel(v) { return v > 0 ? '+' + v : (v < 0 ? '−' + (-v) : '0'); }
-
-  // "Image auto: off · B+20 C+10" (the brightness and contrast only when set).
-  function imgLabel() {
-    var adj = (imgView.brightness ? 'B' + signedLevel(imgView.brightness) : '') +
-      (imgView.brightness && imgView.contrast ? ' ' : '') + (imgView.contrast ? 'C' + signedLevel(imgView.contrast) : '');
-    return 'Image ' + (imgView.mode === 'auto' ? 'auto: ' + IMG_NAMES[imgMode()] : IMG_NAMES[imgView.mode]) +
-      (adj ? ' · ' + adj : '');
-  }
-
-  function saveImgView() {
-    setPrefJson('view', imgView);
-  }
-
-  // View's Brightness and Contrast sliders, each with its value; they follow the keys.
-  var brightIn = $('rv-bright'), contrastIn = $('rv-contrast');
-  var brightOut = $('rv-bright-val'), contrastOut = $('rv-contrast-val');
-  function syncSliders() {
-    if (brightIn && Number(brightIn.value) !== imgView.brightness) brightIn.value = String(imgView.brightness);
-    if (contrastIn && Number(contrastIn.value) !== imgView.contrast) contrastIn.value = String(imgView.contrast);
-    setText(brightOut, signedLevel(imgView.brightness));
-    setText(contrastOut, signedLevel(imgView.contrast));
-  }
-
-  // A new setting from a key or a View button: kept, said once, drawn.
-  function setImgView(mode, brightness, contrast) {
-    imgView.mode = mode;
-    imgView.brightness = window.ReviewTouch.viewLevel(brightness);
-    imgView.contrast = window.ReviewTouch.viewLevel(contrast);
-    saveImgView();
-    syncSliders();
-    say(imgLabel() + ' (view only: the frame is not changed).');
-    draw();
-  }
-
-  // `b`: auto -> off -> bright -> bright + equalised -> auto.
-  function cycleImg() {
-    var order = ['auto', 'off', 'bright', 'eq'];
-    setImgView(order[(order.indexOf(imgView.mode) + 1) % order.length], imgView.brightness, imgView.contrast);
-  }
-
-  // `[` / `]`: brightness -10 / +10; `{` / `}`: contrast. On the sliders' steps of 5 (a brightness
-  // converted from an older page's gamma may be between them).
-  function onStep(v, d) { return Math.round((v + 10 * d) / 5) * 5; }
-  function stepBrightness(d) { setImgView(imgView.mode, onStep(imgView.brightness, d), imgView.contrast); }
-  function stepContrast(d) { setImgView(imgView.mode, imgView.brightness, onStep(imgView.contrast, d)); }
-
-  // A slider moved: the setting follows at once and the frame is drawn at most once per animation
-  // frame (queueDraw), with no message and nothing stored; once let go (`change`) it is kept and
-  // said once. Wired once, here.
-  function wireSlider(input, out, key) {
-    if (!input) return;
-    input.addEventListener('input', function () {
-      var v = window.ReviewTouch.viewLevel(Number(input.value));
-      if (imgView[key] === v) return;
-      imgView[key] = v;
-      setText(out, signedLevel(v));
-      queueDraw();
-    });
-    input.addEventListener('change', function () {
-      saveImgView();
-      say(imgLabel() + ' (view only: the frame is not changed).');
-    });
-  }
-  wireSlider(brightIn, brightOut, 'brightness');
-  wireSlider(contrastIn, contrastOut, 'contrast');
+  // The image mode, Brightness and Contrast, the adjusted frame (review-view.js).
+  var imageView = window.ReviewView.init({
+    $: $, say: say, draw: draw, queueDraw: queueDraw, setText: setText, prefJson: prefJson,
+    setPrefJson: setPrefJson, current: current, image: function () { return img; }
+  });
+  var brightIn = imageView.brightIn, contrastIn = imageView.contrastIn, syncSliders = imageView.syncSliders;
+  var imgLabel = imageView.imgLabel, cycleImg = imageView.cycleImg, setImgView = imageView.setImgView;
+  var stepBrightness = imageView.stepBrightness, stepContrast = imageView.stepContrast;
+  var viewSource = imageView.viewSource;
 
   // Label size (View): the box tags' font size, like the image sliders: drawn at most once per
   // animation frame while it moves, kept and said once let go. Reset image leaves it.
@@ -951,69 +835,6 @@
     });
   }
   syncSliders();
-
-  // Lets the adjusted frame go (its canvas's pixels at once, the buffers with the object).
-  function dropViewCache() {
-    if (viewCache && viewCache.canvas) viewCache.canvas.width = 0;
-    viewCache = null;
-  }
-
-  // What the frame and the overview draw: the frame itself while the setting is neutral (mode off,
-  // brightness and contrast 0; an adjusted copy of another frame is let go then), else a copy of
-  // it through the tone table (ReviewTouch.viewLut). Per frame its pixels are read once (`orig`),
-  // its luma histogram counted once, and one output ImageData is reused; a new setting makes the
-  // 256-entry table again (into `viewTable`), runs one pass orig -> out and puts it on the
-  // canvas: nothing is allocated per slider step. A next frame of the same size reuses the canvas
-  // and the output (the read is the browser's new ImageData, the old one let go). The saved frame
-  // never changes.
-  function viewSource() {
-    if (!img || !img.complete || !img.naturalWidth) return null;
-    var mode = imgMode(), b = imgView.brightness, k = imgView.contrast;
-    if (mode === 'off' && !b && !k) {
-      if (viewCache && viewCache.img !== img) dropViewCache();
-      return img;
-    }
-    var vc = viewCache;
-    if (vc && vc.img === img) {
-      if (vc.bad) return img;
-      if (vc.mode === mode && vc.b === b && vc.k === k) return vc.canvas;
-    }
-    try {
-      var w = img.naturalWidth, h = img.naturalHeight, i;
-      if (!vc || vc.img !== img) {
-        if (!vc || vc.bad || vc.w !== w || vc.h !== h) {
-          // Another size (or the first frame): a canvas and an output of this one.
-          var oc = (vc && vc.canvas) || document.createElement('canvas');
-          oc.width = w; oc.height = h;
-          var octx = oc.getContext('2d');
-          vc = viewCache = { img: null, w: w, h: h, canvas: oc, c: octx, orig: null, out: octx.createImageData(w, h), hist: viewHist, n: 1, mode: '', b: 0, k: 0, bad: false };
-        }
-        vc.img = img; vc.mode = ''; vc.orig = null;
-        vc.c.clearRect(0, 0, w, h);
-        vc.c.drawImage(img, 0, 0);
-        var orig = vc.orig = vc.c.getImageData(0, 0, w, h).data;
-        // Alpha (and everything) once per frame; a setting change writes RGB only.
-        vc.out.data.set(orig);
-        // The histogram from about 250k pixels.
-        var hist = vc.hist, n = 0, step = Math.max(1, Math.floor(orig.length / 4 / 250000)) * 4;
-        hist.fill(0);
-        for (i = 0; i < orig.length; i += step) { hist[(orig[i] * 77 + orig[i + 1] * 150 + orig[i + 2] * 29) >> 8]++; n++; }
-        vc.n = n || 1;
-      }
-      var lut = window.ReviewTouch.viewLut(vc.hist, vc.n, mode, b, k, viewTable);
-      var s = vc.orig, d = vc.out.data, len = s.length;
-      for (i = 0; i < len; i += 4) { d[i] = lut[s[i]]; d[i + 1] = lut[s[i + 1]]; d[i + 2] = lut[s[i + 2]]; }
-      vc.c.putImageData(vc.out, 0, 0);
-      vc.mode = mode; vc.b = b; vc.k = k;
-      viewGen++;
-      return vc.canvas;
-    } catch (e) {
-      // A frame the page cannot read back: shown as it is (and not tried again on every draw).
-      if (viewCache) { viewCache.img = img; viewCache.bad = true; viewCache.orig = null; }
-      else viewCache = { img: img, bad: true };
-      return img;
-    }
-  }
 
   // ---- view (zoom / pan) --------------------------------------------------------------------
 
@@ -1661,7 +1482,7 @@
     if (src) {
       // Scaled down once per frame, setting and size (a pinch redraws this on every move): the
       // adjusted frame's canvas stays the same object, so its repaint count tells a new setting.
-      var vkey = src === img ? 0 : viewGen;
+      var vkey = src === img ? 0 : imageView.viewGen();
       var oc0 = overviewCache;
       if (!oc0 || oc0.img !== img || oc0.src !== src || oc0.key !== vkey || oc0.w !== pw || oc0.h !== ph) {
         var oc = (overviewCache && overviewCache.canvas) || document.createElement('canvas');
@@ -2878,102 +2699,18 @@
     rejectWith(selected, 'duplicate');
   }
 
-  // ---- repeats: the reviewer's earlier decisions at the same spot of this camera -------------
-
-  // A spot counts as decided when at least REPEAT_MIN earlier decisions there (IoU >= REPEAT_IOU,
-  // the same object class) agree REPEAT_SHARE of the time. Only a suggestion: nothing is decided
-  // on load.
-  var REPEAT_IOU = 0.6, REPEAT_MIN = 2, REPEAT_SHARE = 0.8;
-  var ACCEPT_SPOT_IOU = 0.8;           // "accept this spot everywhere" (server: ACCEPT_SPOT_IOU)
-  var histories = {};                  // camera -> {decisions} (GET /v1/review/history)
-
-  function camOf(frame) { return String(frame || '').split('/')[1] || ''; }
-
-  // The camera's history, once per camera and folder (kept up to date by noteHistory).
-  function loadHistory(cam) {
-    if (!cam || histories[cam]) return;
-    histories[cam] = { decisions: [] };
-    api('/v1/review/history?camera=' + encodeURIComponent(cam)).then(function (j) {
-      histories[cam] = { decisions: j.decisions || [] };
-      if (cur && camOf(cur.frame) === cam) refresh();
-    }).catch(function () { /* no hint: the review works without it */ });
-  }
-
-  // A decision of the reviewer's own (the server's rule, repeats.rs `counts`). A duplicate is no
-  // verdict on the spot: another box stays on the object there. Too small neither: a real object,
-  // only too small to label.
-  function lookedAt(b) {
-    return b.source !== 'human' && (b.state === 'accepted' || b.state === 'rejected') &&
-      b.reject_reason !== 'duplicate' && b.reject_reason !== 'too_small' &&
-      !isDismissal(b.reason) &&
-      ['low_score', 'other_class', 'repeat_spot', 'parked_spot'].indexOf(b.reason) < 0;
-  }
-
-  // After a reviewed save: the frame's decisions replace its earlier ones in the history.
-  function noteHistory(frame, body, w, h) {
-    var hist = histories[camOf(frame)];
-    if (!hist) return;
-    hist.decisions = hist.decisions.filter(function (d) { return d.frame !== frame; });
-    body.boxes.filter(lookedAt).forEach(function (b) {
-      hist.decisions.unshift({ frame: frame, label: b.label, bbox: b.bbox, state: b.state,
-        reject_reason: b.reject_reason, width: w, height: h });
-    });
-  }
-
-  // What the reviewer decided at box b's spot on the camera's other frames: null (fewer than
-  // REPEAT_MIN decisions), else {verdict: 'accepted' | 'rejected' | null (mixed), n (of the
-  // verdict), acc, rej, total, reason (the commonest reject reason)}.
-  function repeatOf(b) {
-    if (!cur || !b || b.source === 'human') return null;
-    var hist = histories[camOf(cur.frame)];
-    if (!hist) return null;
-    var acc = 0, rej = 0, why = {};
-    hist.decisions.forEach(function (d) {
-      if (d.frame === cur.frame || d.width !== cur.width || d.height !== cur.height ||
-        !sameObject(d.label, b.label) || iou(d.bbox, b.bbox) < REPEAT_IOU) return;
-      if (d.state === 'accepted') acc++;
-      else { rej++; if (d.reject_reason) why[d.reject_reason] = (why[d.reject_reason] || 0) + 1; }
-    });
-    var total = acc + rej;
-    var top = Object.keys(why).sort(function (x, y) { return why[y] - why[x]; })[0] || null;
-    if (total < REPEAT_MIN) return null;
-    var r = { verdict: null, n: 0, acc: acc, rej: rej, total: total, reason: top };
-    if (rej >= REPEAT_MIN && rej / total >= REPEAT_SHARE) { r.verdict = 'rejected'; r.n = rej; }
-    else if (acc >= REPEAT_MIN && acc / total >= REPEAT_SHARE) { r.verdict = 'accepted'; r.n = acc; r.reason = null; }
-    return r;
-  }
-
-  // ---- spots: what labelers runs remember of this camera (collect/labels/spots.rs) -----------
-
-  var spots = {};                      // camera -> GET /v1/review/spots
-
-  // The camera's spots, once per camera and folder.
-  function loadSpots(cam) {
-    if (!cam || spots[cam]) return;
-    spots[cam] = { parked: {} };
-    api('/v1/review/spots?camera=' + encodeURIComponent(cam)).then(function (j) {
-      spots[cam] = j;
-      if (cur && camOf(cur.frame) === cam) refresh();
-    }).catch(function () { /* no line on the card: the review works without it */ });
-  }
-
-  function reloadSpots(cam) { delete spots[cam]; loadSpots(cam); }
-
-  // The live parked spot that takes box b: the exact label at the accept IoU (spots::parked_at).
-  function parkedSpot(b) {
-    var s = cur && spots[camOf(cur.frame)];
-    var list = s && s.parked ? s.parked[cur.width + 'x' + cur.height] || [] : [];
-    return list.filter(function (p) {
-      return !p.retired && p.label === b.label && iou(p.bbox, b.bbox) >= ACCEPT_SPOT_IOU;
-    })[0] || null;
-  }
-
-  // The date of the parked spot behind box b: the run's mark, else a live spot it sits on.
-  function parkedSince(b) {
-    if (b.parked && b.parked.since) return b.parked.since;
-    var p = parkedSpot(b);
-    return p ? p.from : null;
-  }
+  // ---- repeats and spots: what this camera's earlier decisions and runs remember -------------
+  // review-spots.js: the repeats history and the spots of each camera.
+  var spotMemory = window.ReviewSpots.init({
+    api: api, postJson: postJson, say: say, refresh: refresh, current: current
+  });
+  var REPEAT_IOU = spotMemory.REPEAT_IOU, REPEAT_MIN = spotMemory.REPEAT_MIN;
+  var ACCEPT_SPOT_IOU = spotMemory.ACCEPT_SPOT_IOU;
+  var camOf = spotMemory.camOf, loadHistory = spotMemory.loadHistory, noteHistory = spotMemory.noteHistory;
+  var repeatOf = spotMemory.repeatOf, forgetHistories = spotMemory.forgetHistories;
+  var loadSpots = spotMemory.loadSpots, reloadSpots = spotMemory.reloadSpots, parkedSpot = spotMemory.parkedSpot;
+  var parkedSince = spotMemory.parkedSince, forgetSpot = spotMemory.forgetSpot;
+  var cameraMoved = spotMemory.cameraMoved;
 
   // `t`: a real object that stays put: accept it (unsaved, like `a`) and remember the spot (at once,
   // so z undoes the accept only; the card's Forget this spot undoes the spot).
@@ -2989,28 +2726,6 @@
       if (j.new) { msgLine().appendChild(button('Forget this spot', function () { forgetSpot(j.spot); }, 'small secondary')); fitMsg(); }
     }).catch(function (e) { say('Accepted, but the spot was not saved: ' + e.message, true); });
     setState(i, 'accepted');
-  }
-
-  function forgetSpot(p) {
-    if (!cur) return;
-    var cam = camOf(cur.frame);
-    postJson('/v1/review/spots/retire', { camera: cam, width: cur.width, height: cur.height, label: p.label, bbox: p.bbox }).then(function () {
-      reloadSpots(cam);
-      say('Spot forgotten: auto-label runs no longer accept boxes there.');
-    }).catch(function (e) { say(e.message, true); });
-  }
-
-  // Panel options: the view changed, so what was learned about its places is wrong. Counts first.
-  function cameraMoved() {
-    var cam = cur ? camOf(cur.frame) : '';
-    if (!cam) { say('Open a frame of the camera first.', true); return; }
-    api('/v1/review/spots?camera=' + encodeURIComponent(cam)).then(function (j) {
-      if (!window.confirm('Camera ' + cam + ' moved? This forgets ' + (j.live || 0) + ' spot(s): parked spots retire, and your rejections from before now stop hiding boxes. Reviewed frames stay as they are.')) return null;
-      return postJson('/v1/review/spots/moved', { camera: cam }).then(function () {
-        reloadSpots(cam);
-        say('Spots of ' + cam + ' forgotten (' + (j.live || 0) + ').');
-      });
-    }).catch(function (e) { say(e.message, true); });
   }
 
   // The pending boxes of this frame the history says to reject.
@@ -3852,108 +3567,10 @@
   // The frame box's size before the first frame comes (one column): nothing moves when it does.
   sizeStage();
 
-  // ---- the side panel's width (two columns) ----
-  // Set by dragging the handle on the panel's left edge (or its arrow keys), kept per viewer in
-  // `side-w` (CSS px; an older page's "Wider panel" starts at 480). style.css holds it in
-  // [SIDE_MIN, 60% of the grid] (`--rv-side-w`), so a smaller window never squeezes the editor and
-  // no resize listener is needed; the ResizeObserver below draws the frame and the overview again.
-  // The drag's listeners are the handle's own (pointer capture): nothing is added per drag.
-  var SIDE_W = 400, SIDE_MIN = 280, SIDE_MAX_SHARE = 0.6, SIDE_STEP = 16, SIDE_STEP_BIG = 64, SIDE_WAS_WIDE = 480;
-  var sideHandle = $('rv-side-resize');
-  var sidePanel = sideHandle ? sideHandle.parentNode : null;
-  var sideDrag = null;   // {id (pointer), x, w (at the start), max, want, raf}
-  var sideW = (function () {
-    var kept = prefText('side-w');
-    if (kept != null) return window.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
-    if (prefText('wide') === '1') {
-      setPrefText('side-w', String(SIDE_WAS_WIDE));
-      // The old switch goes only once the width is kept (a full storage keeps both as they were).
-      if (prefText('side-w') === String(SIDE_WAS_WIDE)) {
-        try { window.localStorage.removeItem('bop.review.wide'); } catch (e) { /* asked again next time */ }
-      }
-      return SIDE_WAS_WIDE;
-    }
-    return SIDE_W;
-  }());
-  // The widest the panel gets (style.css's 60% of the grid).
-  function sideMax() { return grid ? Math.floor(grid.clientWidth * SIDE_MAX_SHARE) : SIDE_W; }
-  function setSideW(w, max) {
-    sideW = window.ReviewTouch.sideWidth(w, SIDE_MIN, max, SIDE_W);
-    var v = sideW + 'px';
-    if (grid && grid.style.getPropertyValue('--rv-side-w') !== v) grid.style.setProperty('--rv-side-w', v);
-  }
-  // The handle's value for assistive tech: the width as shown (the one kept, held to the widest
-  // it can be now) and that widest.
-  function sideAria() {
-    if (!sideHandle) return;
-    var max = Math.max(SIDE_MIN, sideMax());
-    setAttr(sideHandle, 'aria-valuenow', String(Math.min(sideW, max)));
-    setAttr(sideHandle, 'aria-valuemax', String(max));
-  }
-  function saveSideW() {
-    sideAria();
-    setPrefText('side-w', String(sideW));
-  }
-  // The width as shown (the stylesheet may hold it narrower than the one kept).
-  function shownSideW() { return sidePanel ? Math.round(sidePanel.getBoundingClientRect().width) : sideW; }
-  function sideFrame() {
-    if (!sideDrag) return;
-    sideDrag.raf = 0;
-    setSideW(sideDrag.want, sideDrag.max);
-  }
-  // pointerup, pointercancel and a lost capture all end the drag here (once).
-  function endSideDrag(ev) {
-    var d = sideDrag;
-    if (!d || (ev && ev.pointerId !== d.id)) return;
-    sideDrag = null;
-    if (d.raf) window.cancelAnimationFrame(d.raf);
-    if (d.want != null) setSideW(d.want, d.max);
-    if (grid) grid.classList.remove('rv-resizing');
-    try { if (sideHandle.hasPointerCapture(d.id)) sideHandle.releasePointerCapture(d.id); } catch (e) { /* gone already */ }
-    saveSideW();
-  }
-  if (sideHandle && grid) {
-    setSideW(sideW, Infinity);
-    sideAria();
-    sideHandle.addEventListener('pointerdown', function (ev) {
-      if (ev.button !== 0 || sideDrag || oneColumn.matches) return;
-      ev.preventDefault();
-      sideDrag = { id: ev.pointerId, x: ev.clientX, w: shownSideW(), max: sideMax(), want: null, raf: 0 };
-      try { sideHandle.setPointerCapture(ev.pointerId); } catch (e) { /* the drag still works over the handle */ }
-      grid.classList.add('rv-resizing');
-    });
-    sideHandle.addEventListener('pointermove', function (ev) {
-      var d = sideDrag;
-      if (!d || ev.pointerId !== d.id) return;
-      // The handle is on the panel's left edge: moving it left widens the panel.
-      d.want = d.w + (d.x - ev.clientX);
-      if (!d.raf) d.raf = window.requestAnimationFrame(sideFrame);
-    });
-    sideHandle.addEventListener('pointerup', endSideDrag);
-    sideHandle.addEventListener('pointercancel', endSideDrag);
-    sideHandle.addEventListener('lostpointercapture', endSideDrag);
-    // Keys: left / right move the edge by SIDE_STEP px (Shift: SIDE_STEP_BIG), Home the narrowest,
-    // End the widest; up / down do nothing. Theirs alone: an arrow here never nudges a box.
-    sideHandle.addEventListener('keydown', function (ev) {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      var step = ev.shiftKey ? SIDE_STEP_BIG : SIDE_STEP, max = sideMax(), w;
-      if (ev.key === 'ArrowLeft') w = shownSideW() + step;
-      else if (ev.key === 'ArrowRight') w = shownSideW() - step;
-      else if (ev.key === 'Home') w = SIDE_MIN;
-      else if (ev.key === 'End') w = max;
-      else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); ev.stopPropagation(); return; }
-      else return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      setSideW(w, max);
-      saveSideW();
-    });
-    // Double-click: the default width.
-    sideHandle.addEventListener('dblclick', function () {
-      setSideW(SIDE_W, sideMax());
-      saveSideW();
-    });
-  }
+  // ---- the side panel's width (two columns; review-panel-width.js) ----
+  window.ReviewPanelWidth.init({
+    $: $, grid: grid, prefText: prefText, setPrefText: setPrefText, setAttr: setAttr, oneColumn: oneColumn
+  });
 
   // ---- where the overview goes (two columns) ----
   // The DOM is the phone layout's (style.css orders it there), so two columns move the overview and
@@ -4784,159 +4401,13 @@
     missingBox.addEventListener('change', function () { askMissing = missingBox.checked; setPref('askMissing', askMissing); });
   }
   emptyBox.addEventListener('change', function () { confirmEmpty(emptyBox.checked); });
-  // The filters in the page's URL (defaults left out), in the summary line and in the link to the
-  // Auto-label tab.
-  var DEFAULT_FILTERS = { status: 'unreviewed', source: 'queue' };
-  function filtersShown() {
-    var p = filterParams(), q = new URLSearchParams();
-    p.forEach(function (v, k) { if (DEFAULT_FILTERS[k] !== v) q.set(k, v); });
-    var text = q.toString();
-    try { history.replaceState(null, '', location.pathname + (text ? '?' + text : '') + location.hash); } catch (e) { /* not kept */ }
-    var link = $('rv-autolabel-link');
-    if (link) link.href = '/train/autolabel?' + p.toString();
-    var summary = $('rv-filter-summary');
-    if (!summary) return;
-    var f = filtersForm.elements;
-    var name = function (k) { var e = f[k]; return e && e.options ? e.options[e.selectedIndex].text : ''; };
-    var parts = [name('status'), name('source')];
-    if (f.scene.value) parts.push(f.scene.value);
-    if (f.camera.value) parts.push('camera ' + f.camera.value);
-    if (f.label.value) parts.push(f.label.value.split(',').join(', '));
-    if (f.bucket.value) parts.push('bucket ' + f.bucket.value);
-    if (f.date_from && (f.date_from.value || f.date_to.value)) {
-      var a = (f.date_from.value + ' ' + liveTime('time_from')).trim();
-      var b = (f.date_to.value + ' ' + liveTime('time_to')).trim();
-      parts.push(a && b ? (a === b ? a : a + ' – ' + b) : a ? 'from ' + a : 'to ' + b);
-    }
-    if (f.auto.value) parts.push(name('auto'));
-    if (f.refine_kind && R.sendsFilter('refine_kind', f.refine_kind.value, f.auto.value)) parts.push(name('refine_kind'));
-    // The order, unless an Auto filter's own order replaces Recommended.
-    if (f.order && (f.order.value || !f.auto.value)) parts.push(name('order').toLowerCase());
-    summary.textContent = parts.join(', ');
-  }
-  // The kind of dataset check suggestion: offered with that Auto filter only.
-  function showRefineKind() {
-    var f = filtersForm.elements, wrap = $('rv-refine-kind');
-    if (wrap) wrap.hidden = !(f.auto && f.auto.value === 'refine');
-  }
-  // A link's filters: unknown values are left at the default. `auto=overlaps` alone opens what the
-  // Auto filter's choice opens.
-  function filtersFromUrl() {
-    var q = new URLSearchParams(location.search), f = filtersForm.elements;
-    if (f.order) {
-      f.order.value = orderOf(q);
-      if (f.order.value !== orderOf(q)) f.order.value = '';
-    }
-    ['bucket', 'scene', 'camera', 'label', 'auto', 'refine_kind', 'status', 'source', 'date_from', 'date_to', 'time_from', 'time_to'].forEach(function (k) {
-      var v = q.get(k), e = f[k];
-      if (!v || !e) return;
-      if (k === 'camera' && !Array.prototype.some.call(e.options, function (o) { return o.value === v; })) {
-        var o = el('option', null, v);
-        o.value = v;
-        e.appendChild(o);
-      }
-      var was = e.value;
-      e.value = v;
-      if (e.options && e.value !== v) e.value = was;
-    });
-    if (q.get('auto') === 'overlaps' && !q.has('status') && !q.has('source')) showOverlaps();
-    if (q.get('auto') === 'refine' && !q.has('status') && !q.has('source')) showRefine();
-    showRefineKind();
-    syncDatePreset();
-  }
-  // The Date select follows the two day inputs: the preset they match, else Custom.
-  function today() { return PrismTime.date(new Date()); }
-  function syncDatePreset() {
-    var f = filtersForm.elements, sel = $('rv-date-preset');
-    if (!sel || !f.date_from || !f.date_to) return;
-    // A time needs its day: without one the time is disabled, never sent alone. It keeps its
-    // value, so a date read empty mid-edit (a segment backspaced) does not lose the typed time.
-    [['time_from', 'date_from'], ['time_to', 'date_to']].forEach(function (k) {
-      var t = f[k[0]];
-      if (t) t.disabled = !f[k[1]].value;
-    });
-    sel.value = R.datePreset(f.date_from.value, f.date_to.value, today(),
-      liveTime('time_from'), liveTime('time_to'));
-  }
-  // The time of input `name` when it counts (its day is set, so it is enabled), else ''.
-  function liveTime(name) {
-    var t = filtersForm.elements[name];
-    return t && !t.disabled ? t.value : '';
-  }
-  // The days the folder holds, as the pickers' hint (`dates` of an answer; null = no frames). Not
-  // min/max: a preset reaches past them (Last 7 days with 2 days of frames) and the browser would
-  // mark the inputs invalid and block Enter.
-  function limitDates(d) {
-    var f = filtersForm.elements;
-    if (!f.date_from || !f.date_to) return;
-    var hint = d && d.first && d.last ? 'Frames from ' + d.first + ' to ' + d.last : 'No frames yet';
-    f.date_from.title = f.date_to.title = hint;
-    if (f.time_from) f.time_from.title = f.time_to.title = 'Frame times are in the configured time zone';
-  }
-  // A filter change with unsaved edits asks first; kept, the frame stays and the counts follow.
-  function filterReload() {
-    filtersShown();
-    if (leaveOk()) { loadNext(); return; }
-    loadNext(null, null, true, cur && cur.frame);
-    say('Kept this frame with its unsaved changes; the new filters apply from the next frame.');
-  }
-  var filterTimer = null;
-  function filterChanged(ms) {
-    if (filterTimer) clearTimeout(filterTimer);
-    filterTimer = setTimeout(function () { filterTimer = null; filterReload(); }, ms || 200);
-  }
-  // Overlaps sit on reviewed frames too, and a reviewed frame need not be in the review queue: the
-  // Auto filter's "overlapping boxes" opens every status and every collected frame (both stay
-  // choosable afterwards).
-  function showOverlaps() {
-    var f = filtersForm.elements;
-    f.auto.value = 'overlaps';
-    f.status.value = 'any';
-    f.source.value = 'all';
-  }
-  // The dataset check judges reviewed frames: "dataset check suggestions" opens every status and
-  // every collected frame, as overlapping boxes does.
-  function showRefine() {
-    var f = filtersForm.elements;
-    f.auto.value = 'refine';
-    f.status.value = 'any';
-    f.source.value = 'all';
-  }
-  filtersForm.addEventListener('change', function (ev) {
-    // The class picker reports through its own onChange (one reload per change).
-    if (ev.target && ev.target.closest && ev.target.closest('.cp')) return;
-    if (ev.target && ev.target.name === 'auto' && ev.target.value === 'overlaps') {
-      showOverlaps();
-      say('Overlapping boxes: Status set to any and Frames to all collected, so reviewed frames show too.');
-    }
-    if (ev.target && ev.target.name === 'auto' && ev.target.value === 'refine') {
-      showRefine();
-      say('Dataset check suggestions: Status set to any and Frames to all collected, so reviewed frames show too.');
-    }
-    showRefineKind();
-    if (ev.target && ev.target.id === 'rv-date-preset') {
-      var r = R.dateRange(ev.target.value, today()), g = filtersForm.elements;
-      g.date_from.value = r.from;
-      g.date_to.value = r.to;
-      if (g.time_from) g.time_from.value = '';
-      if (g.time_to) g.time_to.value = '';
-      syncDatePreset();
-    } else if (ev.target && ['date_from', 'date_to', 'time_from', 'time_to'].indexOf(ev.target.name) >= 0) {
-      // A typed date fires change per segment (year digits included): wait for the typing, and
-      // send no From past To (a half-typed year) to be refused.
-      syncDatePreset();
-      var g2 = filtersForm.elements;
-      if (R.rangeOrder(g2.date_from.value, liveTime('time_from'), g2.date_to.value, liveTime('time_to')) > 0) {
-        if (filterTimer) { clearTimeout(filterTimer); filterTimer = null; }
-        say('From is after To: pick a From moment on or before the To moment.');
-        return;
-      }
-      filterChanged(700);
-      return;
-    }
-    filterReload();
+  // The filters: the query, the page's URL, the summary line and the Date presets (review-filters.js).
+  var filters = window.ReviewFilters.init({
+    $: $, el: el, filtersForm: filtersForm, leaveOk: leaveOk, loadNext: loadNext, current: current, say: say
   });
-  filtersForm.addEventListener('submit', function (ev) { ev.preventDefault(); filterReload(); });
+  var filterParams = filters.filterParams, balanceBy = filters.balanceBy, filtersShown = filters.filtersShown;
+  var filtersFromUrl = filters.filtersFromUrl, limitDates = filters.limitDates, filterReload = filters.filterReload;
+  var filterChanged = filters.filterChanged, showOverlaps = filters.showOverlaps;
   // Closing or reloading the tab with unsaved edits asks (the browser's own prompt).
   window.addEventListener('beforeunload', function (ev) {
     if (cur && dirty) { ev.preventDefault(); ev.returnValue = ''; }
@@ -5070,7 +4541,7 @@
   window.ReviewBulk.init({
     $: $, el: el, report: report, postJson: postJson, button: button, msg: msg, filtersForm: filtersForm,
     reloadQueue: reloadQueue, showOverlaps: showOverlaps, filterReload: filterReload,
-    forgetHistories: function () { histories = {}; }
+    forgetHistories: forgetHistories
   });
 
   // ---- folder under review -------------------------------------------------------------------
@@ -5094,114 +4565,11 @@
     $('rv-folder-reset').addEventListener('click', function () { setFolder(''); });
   }
 
-  // Rescan: the server reads the folder again (new frames, label files changed outside the app);
-  // then the page refreshes without dropping unsaved edits.
-  function rescanMessage(box, j, repair) {
-    box.textContent = '';
-    box.className = 'form-msg ok-text';
-    var dir = j.dir || '';
-    var first = document.createElement('div');
-    first.textContent = j.indexed
-      ? 'Rescanned ' + dir + ': reading it again, the counts update as it goes.'
-      : 'Rescanned ' + dir + '.';
-    box.appendChild(first);
-    var rp = j.repaired;
-    if (rp) {
-      var done = document.createElement('div');
-      done.textContent = 'Added ' + rp.added + (rp.added === 1 ? ' index line' : ' index lines') +
-        ' in ' + rp.days + (rp.days === 1 ? ' day folder.' : ' day folders.');
-      box.appendChild(done);
-      if (rp.skipped > 0) {
-        var sk = document.createElement('div');
-        sk.className = 'error-text';
-        sk.textContent = rp.skipped + (rp.skipped === 1 ? ' frame was' : ' frames were') +
-          ' left out, its sidecar is unusable' + (rp.skipped_sample && rp.skipped_sample[0] ? ': ' + rp.skipped_sample[0] : '') + '.';
-        box.appendChild(sk);
-      }
-      if (rp.failed_days > 0) {
-        var fl = document.createElement('div');
-        fl.className = 'error-text';
-        fl.textContent = rp.failed_days + (rp.failed_days === 1 ? ' day folder' : ' day folders') +
-          ' could not be done' + (rp.failed_sample && rp.failed_sample[0] ? ' (' + rp.failed_sample[0] + ')' : '') +
-          '. Rescan with the button again to retry.';
-        box.appendChild(fl);
-      }
-    }
-    var st = j.strays || {};
-    if (st.unlisted > 0) {
-      var ul = document.createElement('div');
-      var ex = st.unlisted_sample && st.unlisted_sample[0] ? ', e.g. ' + st.unlisted_sample[0] : '';
-      ul.appendChild(document.createTextNode(st.unlisted + (st.unlisted === 1 ? ' frame has' : ' frames have') +
-        ' its image and sidecar but no index line' + ex + ' (a copy of the folder that missed index.jsonl leaves them so). '));
-      if (repair) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn';
-        btn.textContent = 'Add the index lines';
-        btn.addEventListener('click', function () { repair(btn); });
-        ul.appendChild(btn);
-      }
-      box.appendChild(ul);
-    }
-    if (st.count > 0) {
-      var line = document.createElement('div');
-      var e = st.sample && st.sample[0] ? ', e.g. ' + st.sample[0] : '';
-      line.appendChild(document.createTextNode(st.count + (st.count === 1 ? ' image here is' : ' images here are') +
-        ' not in the dataset layout (no sidecar, or not in a day folder)' + e + '. Add them with '));
-      var a = document.createElement('a');
-      a.href = '/train/import';
-      a.textContent = 'Import';
-      line.appendChild(a);
-      line.appendChild(document.createTextNode('.'));
-      box.appendChild(line);
-    }
-    if (st.unreadable > 0) {
-      var u = document.createElement('div');
-      u.textContent = st.unreadable + (st.unreadable === 1 ? ' folder' : ' folders') + ' could not be read.';
-      box.appendChild(u);
-    }
-  }
-  // After a rescan: counts and lists again, the frame on screen and its edits kept.
-  function refreshAfterRescan() {
-    var frame = cur ? cur.frame : null;   // `cur` changes while this runs
-    if (!frame) return loadNext();
-    if (dirty) return loadNext(null, null, true, frame);
-    // A frame gone from disk: the queue's next, unless edits began meanwhile (they stay).
-    return loadFrame(frame, 'reopen').then(function () {
-      return loadNext(null, null, true, frame);
-    }, function () { return dirty ? loadNext(null, null, true, frame) : loadNext(); });
-  }
-  var rescanBtn = $('rv-rescan');
-  if (rescanBtn) {
-    rescanBtn.addEventListener('click', function () {
-      if (rescanBtn.disabled) return;
-      var label = rescanBtn.textContent;
-      var box = $('rv-folder-msg');
-      var restore = function () {
-        rescanBtn.disabled = false;
-        rescanBtn.removeAttribute('aria-busy');
-        rescanBtn.textContent = label;
-      };
-      rescanBtn.disabled = true;
-      rescanBtn.setAttribute('aria-busy', 'true');
-      rescanBtn.textContent = 'Rescanning\u2026';
-      box.textContent = 'Rescanning\u2026';
-      box.className = 'form-msg';
-      var run = function (body, btn) {
-        if (btn) { btn.disabled = true; rescanBtn.disabled = true; rescanBtn.setAttribute('aria-busy', 'true'); }
-        box.textContent = body.repair_index ? 'Adding index lines…' : 'Rescanning…';
-        box.className = 'form-msg';
-        return postJson('/v1/review/rescan', body).then(function (j) {
-          rescanMessage(box, j, function (b) { run({ repair_index: true }, b).then(restore); });
-          return refreshAfterRescan();
-        }).catch(function (e) {
-          box.textContent = e.message;
-          box.className = 'form-msg error-text';
-        });
-      };
-      run({}, null).then(restore);
-    });
-  }
+  // Rescan folder (review-rescan.js).
+  window.ReviewRescan.init({
+    $: $, postJson: postJson, loadNext: loadNext, loadFrame: loadFrame, current: current,
+    edited: function () { return dirty; }
+  });
 
   // ---- class pickers ------------------------------------------------------------------------
 

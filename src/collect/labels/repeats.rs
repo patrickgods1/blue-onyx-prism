@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_page_shares_the_spot_constants() {
-        let js = page_script("review.js");
+        let js = page_script("review-spots.js");
         assert!(js.contains(&format!("REPEAT_MIN = {REPEAT_MIN}")));
         assert!(js.contains(&format!("REPEAT_IOU = {REJECT_SPOT_IOU},")));
         assert!(js.contains(&format!("ACCEPT_SPOT_IOU = {ACCEPT_SPOT_IOU};")));
