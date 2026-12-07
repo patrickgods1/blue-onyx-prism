@@ -240,11 +240,13 @@ function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
     $keyOwner = Get-OwnerSid $key
     Write-Host "$key is owned by ${keyOwner}: $((Get-Acl -LiteralPath $key).Sddl)"
 
-    # Controls, so a refusal on the key means something: readable.txt (LocalService may read it)
-    # must read, and owned.txt (made by a LocalService process, its DACL then naming nobody but
-    # Administrators) must take a DACL write through owner rights alone. What keeps the probe off
-    # the key is then the key's DACL and its OWNER RIGHTS entry. (CI, S1c: a FileStream opened for
-    # ChangePermissions was refused on owned.txt too, it asks for more than WRITE_DAC.)
+    # Controls, so each answer on the key means something: readable.txt (LocalService may modify
+    # it, Administrators own it) must read and must refuse a DACL write; owned.txt (made by a
+    # LocalService process, its DACL then naming nobody but Administrators) must refuse a read and
+    # take a DACL write through owner rights alone. What keeps the probe off the key is then the
+    # key's DACL and its OWNER RIGHTS entry. (CI, S1c: a FileStream opened for ChangePermissions
+    # was refused on owned.txt too, it asks for more than WRITE_DAC; and a DACL written back
+    # unchanged is never written, so readable.txt passed.)
     $probe = Join-Path $env:SystemDrive "bop-ls-probe-$Rand-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
     New-Item -ItemType Directory -Path $probe | Out-Null
     Invoke-Icacls-Checked $probe @("/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", "/Q") $Log
@@ -258,7 +260,8 @@ function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
 
     # Each check: 'yes', 'denied' (access denied only), or 'error:<type>': a missing file or a
     # sharing violation must not pass for a refusal. read: ReadAllBytes. write_dac: the file's own
-    # DACL read and written back (SetNamedSecurityInfo, WRITE_DAC; changes nothing when allowed).
+    # DACL read and written back, marked changed through its SDDL so .NET really writes it
+    # (SetNamedSecurityInfo, WRITE_DAC; the same entries when allowed).
     $check = @'
 function Try-It([scriptblock]$Do) {
     try {
@@ -274,7 +277,9 @@ function Try-It([scriptblock]$Do) {
 function Try-Read([string]$Path) { Try-It { [System.IO.File]::ReadAllBytes($Path) } }
 function Try-WriteDac([string]$Path) {
     Try-It {
-        $sec = [System.IO.File]::GetAccessControl($Path, [System.Security.AccessControl.AccessControlSections]::Access)
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $sec = [System.IO.File]::GetAccessControl($Path, $access)
+        $sec.SetSecurityDescriptorSddlForm($sec.GetSecurityDescriptorSddlForm($access), $access)
         [System.IO.File]::SetAccessControl($Path, $sec)
     }
 }
@@ -284,7 +289,7 @@ function Try-WriteDac([string]$Path) {
     }
     $said = Invoke-AsLocalService $probe ("`$out = @()`n" + $check + "`n`$out -join ';'") $Log
     Write-Host "LocalService probe: $said"
-    if ($said -notmatch [regex]::Escape("$readable read=yes")) { Fail "the control failed: a LocalService process could not read $readable ($said); the probe shows nothing" @($Log) }
+    if ($said -notmatch [regex]::Escape("$readable read=yes write_dac=denied")) { Fail "the control failed: a LocalService process could not read $readable, or could rewrite its DACL without the right ($said); the probe shows nothing" @($Log) }
     if ($said -notmatch [regex]::Escape("$control read=denied write_dac=yes")) { Fail "the control failed: a LocalService process could not rewrite the DACL of a file it owns ($said); the probe shows nothing" @($Log) }
     if ($said -notmatch [regex]::Escape("$key read=denied write_dac=denied")) { Fail "another LocalService process can read $key or rewrite its DACL ($said)" @($Log) }
     Remove-Item -LiteralPath $probe -Recurse -Force
