@@ -23,7 +23,8 @@
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
 //! run it follows, its downloads); `view` the page (one template per tab over the shared
 //! `TrainPage`, built from pure stages); `fields` the queue form's readers; `routes` the
-//! `/train/*`, `/training/*` and `/v1/train*` handlers; `poll` the page tick's light answer.
+//! `/train/*` handlers (the tabs and the `/train/{train,jobs,models}/*` actions) and the
+//! `/v1/train*` ones; `poll` the page tick's light answer.
 //!
 //! [`Hooks`]: crate::training::job::Hooks
 //! [`save_config`]: crate::server::save_config

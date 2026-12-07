@@ -1,6 +1,6 @@
 //! The handlers of the Import, Auto-label, Train and Models tabs (`GET /train/...`), the run
-//! queue's actions (`POST /training/*`: queue, cancel, finish, pause, resume, retry export,
-//! remove, use as, datasets, training folder, remove environment) and the page's JSON
+//! queue's actions (`POST /train/{train,jobs,models}/*`: queue, cancel, finish, pause, resume,
+//! retry export, remove, use as, datasets, training folder, remove environment) and the page's JSON
 //! (`GET /v1/train`, the class list, the balance preview, the comparison, the metric
 //! columns). Forms are read with [`crate::server::form`] and [`super::fields`]; pages are
 //! [`view`].

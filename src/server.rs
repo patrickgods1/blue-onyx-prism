@@ -1735,7 +1735,9 @@ mod tests {
 
     /// README's "HTTP API" section names every route: by its path in backticks, followed by
     /// its query or the closing backtick (the `/static/...` routes as `/static/*`; the
-    /// `/__test/*` routes exist only in tests).
+    /// `/__test/*` routes exist only in tests). The other way round, every path in the table's
+    /// Path column (its query and `[...]` part cut) is a routed path, so a renamed route cannot
+    /// leave a stale row.
     #[test]
     fn readme_api_table_names_every_route() {
         let readme = include_str!("../README.md");
@@ -1745,11 +1747,15 @@ mod tests {
             .expect("README has an HTTP API section");
         let section = section.split("\n## ").next().unwrap_or(section);
         assert!(section.contains("`/static/*`"));
-        let missing: Vec<&str> = open_routes()
+        let routes: Vec<&str> = open_routes()
             .iter()
             .chain(login_routes().iter())
             .chain(admin_routes().iter())
             .map(|(path, _)| *path)
+            .collect();
+        let missing: Vec<&str> = routes
+            .iter()
+            .copied()
             .filter(|path| !path.starts_with("/static/"))
             .filter(|path| {
                 !["`", "?", "["]
@@ -1760,6 +1766,31 @@ mod tests {
         assert!(
             missing.is_empty(),
             "README's HTTP API section does not name {missing:?}"
+        );
+        let mut rows = 0;
+        let mut stale = Vec::new();
+        for line in section.lines().filter(|l| l.starts_with("| ")) {
+            let Some(paths) = line.split(" | ").nth(1) else {
+                continue;
+            };
+            for named in paths.split('`').skip(1).step_by(2) {
+                if !named.starts_with('/') {
+                    continue;
+                }
+                rows += 1;
+                let path = named.split(['?', '[']).next().unwrap_or(named);
+                if !routes.contains(&path) {
+                    stale.push(named);
+                }
+            }
+        }
+        assert!(
+            rows > 100,
+            "the table's Path column was not found ({rows} paths)"
+        );
+        assert!(
+            stale.is_empty(),
+            "README's HTTP API table names paths the router does not have: {stale:?}"
         );
     }
 

@@ -438,10 +438,22 @@ mod tests {
         let e = sf.run(|_| Ok(())).unwrap_err();
         assert!(e.downcast_ref::<Busy>().is_some());
         assert!(t.elapsed() >= PREVIEW_TIME, "{:?}", t.elapsed());
-        // Superseded while waiting: busy at once.
+        // Superseded while waiting: busy at once. The bump must come after the waiter's own
+        // `fetch_add` (a bump before it would make the waiter the newest request, which then
+        // waits out the whole budget), so wait until `latest` shows it.
+        let before = sf.latest.load(Ordering::SeqCst);
         std::thread::scope(|s| {
             let waiter = s.spawn(|| sf.run(|_| Ok::<(), anyhow::Error>(())));
-            std::thread::sleep(Duration::from_millis(50));
+            let t = Instant::now();
+            while sf.latest.load(Ordering::SeqCst) == before {
+                assert!(
+                    t.elapsed() < Duration::from_secs(10),
+                    "the waiter never asked"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // Now waiting on the held walk (or about to): a newer request supersedes it.
+            std::thread::sleep(Duration::from_millis(20));
             sf.latest.fetch_add(1, Ordering::SeqCst);
             let t = Instant::now();
             assert!(
