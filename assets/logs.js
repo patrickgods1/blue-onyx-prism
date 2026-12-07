@@ -52,7 +52,7 @@
     if (stick && follow.checked) toBottom();
   }
   function poll() {
-    return PrismFetch.send("/logs.json?after=" + cursor, {cache: "no-store"}).then(function (a) {
+    return PrismFetch.send("/v1/logs?after=" + cursor, {cache: "no-store"}).then(function (a) {
       if (!a.ok) throw new Error("HTTP " + a.status);
       return a.body;
     }).then(function (j) {
@@ -111,7 +111,7 @@
     e.preventDefault();
     var msg = document.getElementById("level-msg");
     var body = new URLSearchParams({level: document.getElementById("server-level").value});
-    PrismFetch.send("/config/loglevel", {method: "POST", body: body})
+    PrismFetch.send("/v1/logs/level", {method: "POST", body: body})
       .then(function (a) { if (!a.body) throw new Error("HTTP " + a.status); return a.body; })
       .then(function (j) { PrismDom.say(msg, j.success ? "muted" : "error", j.message); })
       .catch(function (ex) { msg.textContent = "failed: " + ex; });

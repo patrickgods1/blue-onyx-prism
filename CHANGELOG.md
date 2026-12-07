@@ -93,7 +93,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   single Blue Iris keeps them all (one client: every loopback address together, an IPv6 address
   by its /64). Signed-in answers are `no-store` by default, Sign out clears the
   browser's cache of the site, and every answer carries `Cross-Origin-Resource-Policy`.
-- **Breaking: `/stats.json`, `/prometheus`, `/v1/devices` and `/` need a sign-in or the API token**
+- **Breaking: `/v1/stats`, `/prometheus`, `/v1/devices` and `/` need a sign-in or the API token**
   (`Authorization: Bearer`, HTTPS only; `blue-onyx-prism admin-token` prints it). Point Prometheus
   at `https://<server>:32169/prometheus` with `authorization` and the server's certificate (README,
   *Signing in*).
@@ -144,6 +144,29 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   Blue Iris `timestampUTC`. Existing UTC day folders are kept: on the day of the switch, a UTC
   folder and a local one can share a date (docs/DATASET.md, "Time zone"). Blue Iris clip names
   are now read as local time in that zone (they were read as UTC).
+- **Breaking: web UI URLs follow one rule, with no aliases.** API routes (anything that is not
+  a page: JSON, an image, a zip) are under `/v1/`; a page's form posts are under that page
+  (`<page>/<action>`). The old URLs answer 404. Blue Iris and the detection API, `/v1/status`, `/v1/status/updateavailable`,
+  `/v1/config`, `/prometheus`, `/v1/diagnostics`, `/login`, `/logout` and `/setup` do not move.
+  A script that changes the log level must post to `POST /v1/logs/level` (was
+  `POST /config/loglevel`). Pages left open across the upgrade need a reload. Moved:
+  - `GET /stats.json` -> `/v1/stats`; `GET /logs.json` -> `/v1/logs`;
+    `POST /config/loglevel` -> `/v1/logs/level`
+  - `POST /config/models/remove` -> `/v1/models/remove`; `POST /config/admin-token/rotate` ->
+    `/v1/admin-token/rotate`; `POST /config/accounts/{add,remove,unlock,password,sign-out-everywhere}`
+    -> `/v1/accounts/...`
+  - `GET /dataset/image`, `/dataset/sidecar` -> `/v1/dataset/image`, `/v1/dataset/sidecar`;
+    `POST /dataset/{settings,review,resume}` -> `/train/collect/...`
+  - `GET /v1/training` -> `/v1/train`;
+    `/v1/training/{metric-columns,dataset-classes,balance-preview,compare,switch-preview}` ->
+    `/v1/train/...`; `GET /v1/training/import/preview` -> `/v1/import/preview`;
+    `POST /training/autolabel/preview` -> `/v1/autolabel/preview`
+  - `POST /training/import` -> `/train/import/start`; `POST /training/autolabel` ->
+    `/train/autolabel/start`; `POST /training/{queue,datasets,dir,remove-env}` -> `/train/train/...`;
+    `POST /training/{use,revert}` -> `/train/models/...`;
+    `POST /training/{cancel,finish,pause,resume,remove,retry-export}` -> `/train/jobs/...`
+  - The redirects from the old pages `/dataset`, `/review` and `/training` to the Train area are
+    gone (404); bookmarks need `/train/collect`, `/train/review` and `/train/train`.
 
 ### Added
 
@@ -233,7 +256,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - ONNX Runtime CUDA: `kSameAsRequested` arena, optional `ort_gpu_mem_limit_mb`, one extra session only for the default model. SigLIP runs on the CPU in auto-label when other models use the GPU.
 
 ### Polling
-- Pages poll through one helper: chained, nothing while the tab is hidden, backoff on errors. `/v1/training` with nothing new is 2.9 KB instead of 62 KB (and 19 KB instead of 1.2 MB with many runs); the benchmark page's run poll is about 0.7 KB instead of 441 KB.
+- Pages poll through one helper: chained, nothing while the tab is hidden, backoff on errors. `/v1/train` with nothing new is 2.9 KB instead of 62 KB (and 19 KB instead of 1.2 MB with many runs); the benchmark page's run poll is about 0.7 KB instead of 441 KB.
 - Config readers never wait for a save's fsync.
 
 ### Structure

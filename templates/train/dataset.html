@@ -78,7 +78,7 @@
   <div id="rv-classes-msg" class="form-msg" role="status"></div>
 </div>
 </div>
-<script src="/static/class-picker.js?v={{ version }}"></script>
-<script src="/static/train-dataset.js?v={{ version }}"></script>
+<script src="/static/class-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/train-dataset.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% include "train/browse_dialog.html" %}
 {% endblock %}

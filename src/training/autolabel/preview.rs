@@ -1,4 +1,4 @@
-//! What an auto-label run would do, before it runs (`POST /training/autolabel/preview`,
+//! What an auto-label run would do, before it runs (`POST /v1/autolabel/preview`,
 //! `train autolabel --dry-run`): how many frames match, how many it takes after `limit`, how many
 //! the labelers' marker or a model's training leaves out, the split by review status, a rough time
 //! and what to know first. The frames come from [`super::AutolabelJob::preview`], the walk of the
@@ -169,7 +169,7 @@ pub struct Counts {
     pub taken_unreviewed: usize,
 }
 
-/// `POST /training/autolabel/preview`, `train autolabel --dry-run`.
+/// `POST /v1/autolabel/preview`, `train autolabel --dry-run`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AutolabelPreview {
     /// The folder under review.

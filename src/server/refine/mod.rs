@@ -27,19 +27,23 @@
 //!
 //! The check writes suggestions and the report only; nothing here changes a box. The Static
 //! objects card's routes (`GET /v1/refine/spots`, `POST /v1/refine/accept-spot`,
-//! `POST /v1/refine/static-cap`) are in [`super::refine_spots`], the one place of this tab that
+//! `POST /v1/refine/static-cap`) are in [`crate::server::refine::spots`], the one place of this tab that
 //! writes boxes (through [`suggestions::accept`]) or the config.
+
+pub(super) mod coverage;
+pub(super) mod floor;
+pub(super) mod spots;
 
 use super::answer::{json_body, json_fail};
 use super::review::{folder_unavailable, review_ctx};
-use super::train_area::{REFINE, tab_title};
 use super::walk_cache::{WalkCache, wanted_key};
-use super::{AppState, Shared, blocking, render, training};
+use super::{AppState, Shared, blocking, render, train::runs};
 use crate::collect::labels::LabelFile;
 use crate::collect::labels::bulk::Wanted;
 use crate::collect::labels::queue::{self, Filters};
 use crate::collect::labels::refine::{self as suggestions, Kind};
 use crate::config::Config;
+use crate::server::train::{REFINE, tab_title};
 use crate::sync::LockExt;
 use crate::training::capability::Capability;
 use crate::training::eta::JobTiming;
@@ -51,10 +55,12 @@ use crate::training::task::{Task, TaskKind, TaskRecord};
 use askama::Template;
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodRouter, get, post};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -64,7 +70,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Largest request body of `POST /v1/refine/check` (its scene and camera lists).
 pub(super) const BODY_LIMIT: usize = 16 * 1024;
-/// Largest request body of the cards' POST routes (`refine_floor`, `refine_spots`): a few small
+/// Largest request body of the cards' POST routes (`refine::floor`, `refine::spots`): a few small
 /// fields each.
 pub(super) const CARD_BODY_LIMIT: usize = 4 * 1024;
 /// How long a walk's counts answer the Refine tab.
@@ -107,7 +113,6 @@ struct RefineTemplate {
     nav: &'static str,
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
     scenes: [&'static str; 3],
     gpu_choices: Vec<GpuOption>,
     folds_min: usize,
@@ -130,7 +135,6 @@ pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
             nav: "train",
             tab: REFINE,
             tab_title: tab_title(REFINE),
-            version: crate::VERSION,
             scenes: crate::collect::layout::SCENES,
             gpu_choices: gpu_options(&crate::training::capability_now()),
             folds_min: *check::FOLDS.start(),
@@ -357,9 +361,9 @@ pub(super) fn forget_counts() {
 /// left the others stale (QA-091).
 pub(super) fn label_files_changed() {
     OPEN.forget();
-    super::refine_spots::CACHE.forget();
-    super::refine_floor::CACHE.forget();
-    super::refine_coverage::CACHE.forget();
+    crate::server::refine::spots::CACHE.forget();
+    crate::server::refine::floor::CACHE.forget();
+    crate::server::refine::coverage::CACHE.forget();
 }
 
 /// Count the open suggestions of `dir` now and keep the answer, as the Refine tab does; whether
@@ -490,7 +494,12 @@ pub(super) fn job_of(
     let rec = tasks
         .iter()
         .find(|t| t.kind == TaskKind::Refine && t.state.is_busy())?;
-    let jobs = super::train_jobs::view(runs, tasks, timing, &super::train_jobs::Beside::default());
+    let jobs = crate::server::train::jobs::view(
+        runs,
+        tasks,
+        timing,
+        &crate::server::train::jobs::Beside::default(),
+    );
     let line = jobs
         .active
         .iter()
@@ -616,8 +625,8 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
     let revision = state.config.revision();
     let ctx = review_ctx(state);
     let (config, dir) = (&ctx.config, &ctx.dir);
-    let runs = training::records(state);
-    let tasks = training::tasks(state);
+    let runs = runs::records(state);
+    let tasks = runs::tasks(state);
     let mut v = serde_json::json!({
         "success": true,
         "review_folder": dir.display().to_string(),
@@ -625,7 +634,7 @@ fn status_of(state: &AppState, cap: &Capability) -> serde_json::Value {
         "report": null,
         "quick_report": null,
         "open": null,
-        "job": job_of(&runs, &tasks, &training::job_timing),
+        "job": job_of(&runs, &tasks, &runs::job_timing),
         "last": last_of(&tasks),
         "capability": capability_bits(
             cap,
@@ -1030,7 +1039,7 @@ fn start_check(
 /// `POST /v1/refine/check` with `{folds?, epochs?, scenes?, cameras?, gpu?, allow_large?,
 /// replace_open?, ignore_memory_check?}` (the last: start even when the memory commit check would
 /// refuse): queue the dataset check; 200 `{success: true, id, message}` (the task id, in
-/// `GET /v1/train/jobs` and `GET /v1/training` `tasks[]`), or a refusal `{success: false, message,
+/// `GET /v1/train/jobs` and `GET /v1/train` `tasks[]`), or a refusal `{success: false, message,
 /// folder_missing}`: 400 for a bad field, too few frames or a plan that cannot run, 409 for a check
 /// already in the queue, 503 for an unplugged review folder. A check that would replace open
 /// suggestions on the frames it checks (with the closer look, open `tighten` too: `open_tightens`,
@@ -1066,8 +1075,8 @@ pub(super) async fn start(
         let state = shared.current();
         let config = state.config_read().clone();
         let cap = crate::training::capability_now();
-        let tasks = training::tasks(&state);
-        let queue = training::service(&shared);
+        let tasks = runs::tasks(&state);
+        let queue = runs::service(&shared);
         // Resolved at each prediction: a queued check pins no retired generation's runtimes.
         let runtimes: Option<crate::training::autolabel::relabel::RuntimesResolver> = Some({
             let s = shared.clone();
@@ -1097,6 +1106,42 @@ pub(super) async fn start(
     .await
 }
 
+/// The Refine tab's routes (admin, [`crate::server::admin_routes`]), with their body limits.
+pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
+    vec![
+        ("/train/refine", get(page)),
+        ("/v1/refine", get(status)),
+        ("/v1/refine/preview", get(preview)),
+        (
+            "/v1/refine/check",
+            post(start).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        ),
+        ("/v1/refine/spots", get(spots::spots)),
+        ("/v1/refine/coverage", get(coverage::coverage)),
+        (
+            "/v1/refine/accept-spot",
+            post(spots::accept_spot_route).layer(DefaultBodyLimit::max(CARD_BODY_LIMIT)),
+        ),
+        (
+            "/v1/refine/static-cap",
+            post(spots::static_cap).layer(DefaultBodyLimit::max(CARD_BODY_LIMIT)),
+        ),
+        ("/v1/refine/floor", get(floor::floor)),
+        (
+            "/v1/refine/size-floor",
+            post(floor::size_floor).layer(DefaultBodyLimit::max(CARD_BODY_LIMIT)),
+        ),
+        (
+            "/v1/refine/ignore-mode",
+            post(floor::ignore_mode).layer(DefaultBodyLimit::max(CARD_BODY_LIMIT)),
+        ),
+        (
+            "/v1/refine/resolve-small",
+            post(floor::resolve_small).layer(DefaultBodyLimit::max(CARD_BODY_LIMIT)),
+        ),
+    ]
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -1118,9 +1163,9 @@ mod tests {
         let counts = || {
             (
                 OPEN.forgotten(),
-                super::super::refine_spots::CACHE.forgotten(),
-                super::super::refine_floor::CACHE.forgotten(),
-                super::super::refine_coverage::CACHE.forgotten(),
+                crate::server::refine::spots::CACHE.forgotten(),
+                crate::server::refine::floor::CACHE.forgotten(),
+                crate::server::refine::coverage::CACHE.forgotten(),
             )
         };
         let before = counts();
@@ -1773,7 +1818,7 @@ mod tests {
     }
 
     /// A hand-edited `PERSON` in `hidden_classes`: the Train area's strip
-    /// ([`super::super::train_area::summary_of`]) asks for the count under the same key as the
+    /// ([`crate::server::train::summary_of`]) asks for the count under the same key as the
     /// Refine tab, which keeps it in the class list's spelling ([`review_ctx`]), so the strip
     /// answers the tab's count with no walk of its own.
     #[tokio::test]
@@ -1803,7 +1848,7 @@ mod tests {
                 (StatusCode::OK, Some(1)),
                 "{v}"
             );
-            let (strip, _) = super::super::train_area::summary_of(&state, Duration::ZERO);
+            let (strip, _) = crate::server::train::summary_of(&state, Duration::ZERO);
             if let Some(open) = strip.open_relabel_add {
                 assert_eq!(open, (0, 1));
                 return;
@@ -2620,7 +2665,7 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
         assert!(v.get("needs_confirm").is_none(), "{v}");
         assert!(
-            !training::tasks(&state)
+            !runs::tasks(&state)
                 .iter()
                 .any(|t| t.kind == TaskKind::Refine),
             "nothing queued"
@@ -2864,7 +2909,7 @@ mod tests {
     /// included).
     #[test]
     fn nothing_here_writes_the_config() {
-        let src = include_str!("refine.rs");
+        let src = include_str!("mod.rs");
         let code = src.split("\nmod tests {").next().unwrap();
         for word in ["save_config", "ConfigStore", "config_store"] {
             assert!(!code.contains(word), "{word}");
@@ -2874,6 +2919,6 @@ mod tests {
     /// The Jobs tab links a check to its own tab.
     #[test]
     fn a_check_belongs_to_this_tab() {
-        assert_eq!(super::super::train_area::task_tab(TaskKind::Refine), REFINE);
+        assert_eq!(crate::server::train::task_tab(TaskKind::Refine), REFINE);
     }
 }

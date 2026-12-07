@@ -136,7 +136,7 @@ fn post(uri: &str, pairs: &[(&str, &str)], html: bool) -> Request<Body> {
 fn every_route() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     vec![
         (
-            "/config/accounts/add",
+            "/v1/accounts/add",
             vec![
                 ("name", "carol"),
                 ("password", NEW_PASSWORD),
@@ -145,15 +145,15 @@ fn every_route() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             vec![("name", BOB), ("current", TEST_PASSWORD)],
         ),
         (
-            "/config/accounts/unlock",
+            "/v1/accounts/unlock",
             vec![("name", BOB), ("current", TEST_PASSWORD)],
         ),
         (
-            "/config/accounts/password",
+            "/v1/accounts/password",
             vec![
                 ("current", TEST_PASSWORD),
                 ("password", NEW_PASSWORD),
@@ -161,7 +161,7 @@ fn every_route() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
             ],
         ),
         (
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             vec![("current", TEST_PASSWORD)],
         ),
     ]
@@ -224,7 +224,7 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
             "exists already",
         ),
     ] {
-        let (s, _, b) = call(&state, post("/config/accounts/add", &pairs, false)).await;
+        let (s, _, b) = call(&state, post("/v1/accounts/add", &pairs, false)).await;
         assert_eq!(s, status, "{pairs:?}: {}", text(&b));
         let j = json(&b);
         assert_eq!(j["success"], false);
@@ -240,7 +240,7 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
     let (s, h, b) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &add(BOB, BOB_PASSWORD, BOB_PASSWORD, WRONG),
             true,
         ),
@@ -258,7 +258,7 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &add(BOB, BOB_PASSWORD, BOB_PASSWORD, WRONG),
             false,
         ),
@@ -271,7 +271,7 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
     let (s, _, _) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &add(BOB, BOB_PASSWORD, BOB_PASSWORD, ""),
             false,
         ),
@@ -284,7 +284,7 @@ async fn adding_an_account_needs_the_current_password_and_the_policy() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &add("Bob", BOB_PASSWORD, BOB_PASSWORD, TEST_PASSWORD),
             true,
         ),
@@ -312,17 +312,17 @@ async fn wrong_current_passwords_meet_the_address_limit() {
     let state = two_accounts();
     let pairs = vec![("name", BOB), ("current", WRONG)];
     for _ in 0..crate::server::auth::MAX_FAILURES {
-        let (s, _, _) = call(&state, post("/config/accounts/unlock", &pairs, false)).await;
+        let (s, _, _) = call(&state, post("/v1/accounts/unlock", &pairs, false)).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
     }
     let before = hashed(&state);
-    let (s, h, b) = call(&state, post("/config/accounts/unlock", &pairs, false)).await;
+    let (s, h, b) = call(&state, post("/v1/accounts/unlock", &pairs, false)).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{}", text(&b));
     assert!(h.contains_key(header::RETRY_AFTER));
     assert_eq!(hashed(&state), before, "no hash once limited");
     // Even the right password waits now.
     let ok = vec![("name", BOB), ("current", TEST_PASSWORD)];
-    let (s, _, _) = call(&state, post("/config/accounts/unlock", &ok, false)).await;
+    let (s, _, _) = call(&state, post("/v1/accounts/unlock", &ok, false)).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -350,7 +350,7 @@ fn set_lockout(state: &AppState, failures: u32, last_failure: Option<u64>) {
 async fn the_current_password_follows_the_account_lockout() {
     let state = two_accounts();
     let now = crate::accounts::now();
-    let route = "/config/accounts/sign-out-everywhere";
+    let route = "/v1/accounts/sign-out-everywhere";
     let right = [("current", TEST_PASSWORD)];
     let waits = crate::accounts::lockout::DELAY_AFTER + 2;
     set_lockout(&state, waits, Some(now));
@@ -432,7 +432,7 @@ async fn removing_an_account_ends_its_sessions_and_devices() {
     let (s, _, _) = call(
         &state,
         post(
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             &[("name", BOB), ("current", WRONG)],
             false,
         ),
@@ -446,7 +446,7 @@ async fn removing_an_account_ends_its_sessions_and_devices() {
     let (s, _, _) = call(
         &state,
         post(
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             &[("name", "nobody"), ("current", TEST_PASSWORD)],
             false,
         ),
@@ -457,7 +457,7 @@ async fn removing_an_account_ends_its_sessions_and_devices() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             &[("name", BOB), ("current", TEST_PASSWORD)],
             false,
         ),
@@ -584,7 +584,7 @@ async fn the_last_account_cannot_be_removed() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             &[("name", TEST_USER), ("current", TEST_PASSWORD)],
             false,
         ),
@@ -607,7 +607,7 @@ async fn removing_your_own_account_signs_you_out() {
     let (s, h, _) = call(
         &state,
         post(
-            "/config/accounts/remove",
+            "/v1/accounts/remove",
             &[("name", TEST_USER), ("current", TEST_PASSWORD)],
             true,
         ),
@@ -645,7 +645,7 @@ async fn unlocking_clears_failures_and_the_wait() {
     let (s, _, _) = call(
         &state,
         post(
-            "/config/accounts/unlock",
+            "/v1/accounts/unlock",
             &[("name", BOB), ("current", WRONG)],
             false,
         ),
@@ -656,7 +656,7 @@ async fn unlocking_clears_failures_and_the_wait() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/unlock",
+            "/v1/accounts/unlock",
             &[("name", BOB), ("current", TEST_PASSWORD)],
             true,
         ),
@@ -713,7 +713,7 @@ async fn changing_my_password_keeps_this_browser_with_a_new_session_id() {
         ),
     ] {
         let r = browser(post(
-            "/config/accounts/password",
+            "/v1/accounts/password",
             &[
                 ("current", TEST_PASSWORD),
                 ("password", pw),
@@ -732,7 +732,7 @@ async fn changing_my_password_keeps_this_browser_with_a_new_session_id() {
     assert_eq!(hashed(&state), before);
     // Wrong current: 403, counted, the password stays.
     let r = browser(post(
-        "/config/accounts/password",
+        "/v1/accounts/password",
         &[
             ("current", WRONG),
             ("password", NEW_PASSWORD),
@@ -748,7 +748,7 @@ async fn changing_my_password_keeps_this_browser_with_a_new_session_id() {
 
     // The right one.
     let r = browser(post(
-        "/config/accounts/password",
+        "/v1/accounts/password",
         &[
             ("current", TEST_PASSWORD),
             ("password", NEW_PASSWORD),
@@ -820,7 +820,7 @@ async fn signing_out_everywhere_ends_this_session_too() {
     let (s, _, _) = call(
         &state,
         post(
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             &[("current", WRONG)],
             false,
         ),
@@ -832,7 +832,7 @@ async fn signing_out_everywhere_ends_this_session_too() {
     let (s, h, _) = call(
         &state,
         post(
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             &[("current", TEST_PASSWORD)],
             true,
         ),
@@ -852,7 +852,7 @@ async fn signing_out_everywhere_ends_this_session_too() {
     let mine = session_of(&state, TEST_USER);
     let r = with_session(
         post(
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             &[("current", TEST_PASSWORD)],
             false,
         ),
@@ -931,7 +931,7 @@ async fn changes_go_to_the_start_data_root() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &[
                 ("name", BOB),
                 ("password", BOB_PASSWORD),
@@ -947,7 +947,7 @@ async fn changes_go_to_the_start_data_root() {
     let (s, _, b) = call(
         &state,
         post(
-            "/config/accounts/add",
+            "/v1/accounts/add",
             &[
                 ("name", BOB),
                 ("password", BOB_PASSWORD),
@@ -989,11 +989,11 @@ async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     );
     assert!(card.contains(&format!("<span class=\"acct-name\">{BOB}</span></td>")));
     for want in [
-        "action=\"/config/accounts/add#accounts\"",
-        "formaction=\"/config/accounts/remove#accounts\"",
-        "action=\"/config/accounts/unlock#accounts\"",
-        "action=\"/config/accounts/password#accounts\"",
-        "action=\"/config/accounts/sign-out-everywhere#accounts\"",
+        "action=\"/v1/accounts/add#accounts\"",
+        "formaction=\"/v1/accounts/remove#accounts\"",
+        "action=\"/v1/accounts/unlock#accounts\"",
+        "action=\"/v1/accounts/password#accounts\"",
+        "action=\"/v1/accounts/sign-out-everywhere#accounts\"",
         "autocomplete=\"current-password\"",
         "autocomplete=\"new-password\"",
         "data-label=\"Created\"",
@@ -1022,7 +1022,7 @@ async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     .await;
     let html = text(&b);
     assert!(html.contains("<span class=\"acct-name\">bob</span>"));
-    assert!(!html.contains("action=\"/config/accounts/add#accounts\""));
+    assert!(!html.contains("action=\"/v1/accounts/add#accounts\""));
     assert!(!html.contains(">you</span>"));
     // Whatever a name holds, the template escapes it.
     let page = super::super::config_page::page_with_accounts(&state, |a| {
@@ -1053,16 +1053,16 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
     .unwrap();
     let wrong = vec![("name", BOB), ("current", WRONG)];
     for _ in 0..crate::server::auth::MAX_FAILURES {
-        let (s, _, _) = call(&state, post("/config/accounts/unlock", &wrong, false)).await;
+        let (s, _, _) = call(&state, post("/v1/accounts/unlock", &wrong, false)).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
     }
     let buf = crate::logbuf::LogBuffer::new(1000);
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(buf.clone()));
     tracing::callsite::rebuild_interest_cache();
     for _ in 0..20 {
-        let (s, _, _) = call(&state, post("/config/accounts/unlock", &wrong, false)).await;
+        let (s, _, _) = call(&state, post("/v1/accounts/unlock", &wrong, false)).await;
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-        let r = bearer(post("/config/accounts/unlock", &wrong, false), &token);
+        let r = bearer(post("/v1/accounts/unlock", &wrong, false), &token);
         let (s, _, _) = call(&state, r).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
     }

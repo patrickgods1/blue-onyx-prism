@@ -486,7 +486,6 @@ pub(super) fn refused(
     if wants_html(headers) {
         let page = MessageTemplate {
             nav: "",
-            version: crate::VERSION,
             heading: heading.into(),
             message: msg,
             refresh_secs: 0,

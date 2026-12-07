@@ -23,14 +23,14 @@
       <td class="num" data-label="AP50-95">{{ r.ap }}</td>
       <td class="rc-action">
         {% if r.is_default %}<span class="tag now">Default now</span>{% endif %}
-        <form method="post" action="/training/use" class="inline" data-switch="{{ r.id }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="role" value="default"><input type="hidden" name="copy" value="1"><button type="submit" class="small">{% if r.is_default %}Threshold&hellip;{% else %}Use as default&hellip;{% endif %}</button></form>
-        <form method="post" action="/training/use" class="inline" data-use-as="{{ r.name }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="replace_verifier" value="">
+        <form method="post" action="/train/models/use" class="inline" data-switch="{{ r.id }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="role" value="default"><input type="hidden" name="copy" value="1"><button type="submit" class="small">{% if r.is_default %}Threshold&hellip;{% else %}Use as default&hellip;{% endif %}</button></form>
+        <form method="post" action="/train/models/use" class="inline" data-use-as="{{ r.name }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="replace_verifier" value="">
           <select name="role" aria-label="role"><option value="night">night model of</option><option value="verify">verifier of</option></select>
           <select name="target" aria-label="target">{% for m in models %}{% if m != &r.name %}<option value="{{ m }}"{% if m == &default_model %} selected{% endif %}>{{ m }}</option>{% endif %}{% endfor %}</select>
           <button type="submit" class="small">Apply</button>
         </form>
-        <form method="post" action="/training/remove" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove from list</button></form>
-        {% if !r.files.size.is_empty() %}<form method="post" action="/training/remove" class="inline" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
+        <form method="post" action="/train/jobs/remove" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove from list</button></form>
+        {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" class="inline" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
       </td>
     </tr>
     <tr class="tr-switch-row" data-sort-follow hidden><td colspan="9"><div class="tr-switch" data-run="{{ r.id }}"></div></td></tr>
@@ -45,7 +45,7 @@
 {% if !comparisons.is_empty() %}
 <div class="card" id="compare">
   <h2>Comparison</h2>
-  <p class="muted small">Runs queued together with several scenes or seeds, benchmarked on the same held-out frames. AP50-95 per scene of the held-out frames (AP50 beneath); <strong>bold</strong> = the best of the column. Person R / Vehicle R / False alerts / Person FA: what alerting sees at the model's confidence threshold, over every held-out frame (highest recall, lowest false-alert rate are best; Person FA counts frames without a person, so a parked car does not hide a false person alert). Random picks: AP50-95 on the held-out frames the Review queue picked at random, the least biased score, shown once every run has at least 50 of them. The routed row pairs the day run's day AP with the night run's night / IR AP, as a model with a night model would score (no combined AP is made up). JSON: <code>/v1/training/compare?group=&lt;group&gt;</code>.</p>
+  <p class="muted small">Runs queued together with several scenes or seeds, benchmarked on the same held-out frames. AP50-95 per scene of the held-out frames (AP50 beneath); <strong>bold</strong> = the best of the column. Person R / Vehicle R / False alerts / Person FA: what alerting sees at the model's confidence threshold, over every held-out frame (highest recall, lowest false-alert rate are best; Person FA counts frames without a person, so a parked car does not hide a false person alert). Random picks: AP50-95 on the held-out frames the Review queue picked at random, the least biased score, shown once every run has at least 50 of them. The routed row pairs the day run's day AP with the night run's night / IR AP, as a model with a night model would score (no combined AP is made up). JSON: <code>/v1/train/compare?group=&lt;group&gt;</code>.</p>
   {% for g in comparisons %}
   <details class="tr-compare"{% if g.open %} open{% endif %}>
     <summary>{{ g.group }} <span class="muted small">({{ g.rows.len() }} rows)</span>{% if !g.comparable %} <span class="chip chip-nc">not comparable</span>{% endif %}</summary>

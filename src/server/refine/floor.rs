@@ -29,17 +29,17 @@
 //!   pending. A dry run counts what an apply on the unchanged folder does; at most `limit` frames
 //!   (500) are written per call.
 
-use super::answer::{json_body, json_fail};
-use super::refine::{label_files_changed, recall_report};
-use super::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
-use super::walk_cache::{WalkCache, wanted_key};
-use super::{AppState, blocking, save_config, training};
 use crate::collect::labels::SizeFloor;
 use crate::collect::labels::bulk;
 use crate::collect::labels::export::{self, FloorCounts};
 use crate::collect::labels::queue::{Filters, QueueSource};
 use crate::collect::labels::{MAX_FLOOR_INPUT, MAX_FLOOR_PX, MIN_FLOOR_INPUT, MIN_FLOOR_PX};
 use crate::config::Config;
+use crate::server::answer::{json_body, json_fail};
+use crate::server::refine::{label_files_changed, recall_report};
+use crate::server::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
+use crate::server::walk_cache::{WalkCache, wanted_key};
+use crate::server::{AppState, blocking, save_config, train::runs};
 #[cfg(test)]
 use crate::sync::LockExt;
 use crate::training::dataset::IgnoreMode;
@@ -57,7 +57,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Frames the rule writes at most per call (also its default).
-pub(super) const RESOLVE_LIMIT: usize = 500;
+pub(in crate::server) const RESOLVE_LIMIT: usize = 500;
 /// How long a walk's answer is kept.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 /// Most answers kept at once (folders x class lists x floors).
@@ -85,7 +85,7 @@ fn floor_opt(f: Option<SizeFloor>) -> serde_json::Value {
 // The walk and its cache
 
 /// What one walk knows about a floor.
-pub(super) struct Computed {
+pub(in crate::server) struct Computed {
     /// None with no floor shown.
     counts: Option<FloorCounts>,
     /// Pending proposals the rule would dismiss under the shown floor, and the unreviewed frames
@@ -142,8 +142,9 @@ fn key_of(f: Option<SizeFloor>) -> String {
 /// The walks' answers of the process per folder, class list and floor; a test makes its own, so
 /// other tests clearing the process's cannot touch it. No stamp: nothing outside the files and the
 /// key changes a floor's answer. Dropped by a floor save and by
-/// [`super::refine::label_files_changed`].
-pub(super) static CACHE: WalkCache<Arc<Computed>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+/// [`crate::server::refine::label_files_changed`].
+pub(in crate::server) static CACHE: WalkCache<Arc<Computed>> =
+    WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
 /// [`compute`], kept in `cache` [`KEEP_FOR`].
 fn computed(
@@ -178,7 +179,7 @@ fn suggested_input(state: &AppState, dir: &Path) -> (u32, &'static str) {
     {
         return (r.recipe.imgsz, "last_check");
     }
-    let run = training::records(state)
+    let run = runs::records(state)
         .into_iter()
         .filter(|r| r.state == RunState::Done && ok(r.request.recipe.imgsz))
         .max_by(|a, b| a.created.cmp(&b.created));
@@ -285,7 +286,7 @@ fn floor_of(state: &AppState, asked: Option<SizeFloor>) -> serde_json::Value {
 }
 
 /// `GET /v1/refine/floor`: see the module docs. 400 for a floor out of bounds.
-pub(super) async fn floor(
+pub(in crate::server) async fn floor(
     State(state): State<Arc<AppState>>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Response {
@@ -303,7 +304,7 @@ pub(super) async fn floor(
 /// [`save_config`] with `edit` (which also validates), off the async workers: 200 `{success: true,
 /// message, <key>: <value>}` with the key and value `saved` gives (run only once the save went
 /// through), or 400 `{success: false, message: "Not saved: <why>"}`.
-pub(super) async fn save_setting(
+pub(in crate::server) async fn save_setting(
     state: Arc<AppState>,
     edit: impl FnOnce(&mut Config) -> anyhow::Result<()> + Send + 'static,
     saved: impl FnOnce() -> (&'static str, serde_json::Value) + Send + 'static,
@@ -337,7 +338,7 @@ struct FloorBody {
 /// `POST /v1/refine/size-floor` with `{px, input}` or `{off: true}`: see the module docs. 200
 /// `{success, message, size_floor}` (`size_floor` null when off), 400 for a floor out of bounds or
 /// a body that names both or neither.
-pub(super) async fn size_floor(
+pub(in crate::server) async fn size_floor(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -386,7 +387,7 @@ struct ModeBody {
 
 /// `POST /v1/refine/ignore-mode` with `{mode}`: saves `training.ignore`. 200 `{success, message,
 /// mode}`, 400 for another word.
-pub(super) async fn ignore_mode(
+pub(in crate::server) async fn ignore_mode(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -427,7 +428,7 @@ struct ResolveBody {
 /// `{success, dry_run, restore, boxes, frames, eligible, failed, failed_count, message}` (`boxes` and
 /// `frames`: what a dry run would change over every eligible frame, what an apply changed), 400 for
 /// no saved floor (not with `restore`) or a bad field, 503 for an unplugged review folder.
-pub(super) async fn resolve_small(
+pub(in crate::server) async fn resolve_small(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -537,10 +538,10 @@ pub(super) async fn resolve_small(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::test_util::{call, test_state_with};
     use super::*;
     use crate::collect::labels::bulk::test_support::{auto_box, put_frame_at};
     use crate::collect::labels::{self, BoxState, Frame, LabelBox, Source, Status, Triage};
+    use crate::server::test_util::{call, test_state_with};
     use axum::body::Body;
     use axum::http::{Request, header};
     use std::path::PathBuf;
@@ -674,7 +675,7 @@ mod tests {
                     post_json(uri, body)
                 }
             };
-            let (s, _) = json(&state, super::super::test_util::anonymous(mk())).await;
+            let (s, _) = json(&state, crate::server::test_util::anonymous(mk())).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri}");
             if method == "POST" {
                 let cross = Request::post(uri)
@@ -685,7 +686,7 @@ mod tests {
                     .unwrap();
                 let (s, _) = json(&state, cross).await;
                 assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
-                let form = super::super::test_util::post_form(uri, "px=10", false);
+                let form = crate::server::test_util::post_form(uri, "px=10", false);
                 let (s, _) = json(&state, form).await;
                 assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
             }

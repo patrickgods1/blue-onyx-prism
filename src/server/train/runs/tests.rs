@@ -9,7 +9,7 @@ use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::train_area::{MODELS, TRAIN};
+use crate::server::train::{MODELS, TRAIN};
 use crate::training::capability::Capability;
 use crate::training::compare;
 use crate::training::dataset::{Balance, BalanceAxis, Excluded, SceneFilter};
@@ -29,13 +29,13 @@ use std::sync::atomic::AtomicBool;
 /// one, and the next run gets a fresh queue on its own state.
 #[test]
 fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
-    let control = super::super::test_util::test_state();
+    let control = crate::server::test_util::test_state();
     let control_weak = Arc::downgrade(&control);
     drop(control);
     assert!(control_weak.upgrade().is_none(), "a test state alone frees");
 
     let slot = QueueSlot::new();
-    let state = super::super::test_util::test_state();
+    let state = crate::server::test_util::test_state();
     let weak = Arc::downgrade(&state);
     let shared = Shared::from(state.clone());
     let svc = slot.get_or_start(&shared);
@@ -59,7 +59,7 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
     drop(svc);
 
     // The next run of the process.
-    let next = super::super::test_util::test_state();
+    let next = crate::server::test_util::test_state();
     let next_shared = Shared::from(next.clone());
     let fresh = slot.get_or_start(&next_shared);
     assert!(!fresh.stopped());
@@ -71,7 +71,7 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
 #[test]
 fn a_stopping_run_gets_a_closed_queue() {
     let slot = QueueSlot::new();
-    let state = super::super::test_util::test_state();
+    let state = crate::server::test_util::test_state();
     state.shutdown.cancel();
     let svc = slot.get_or_start(&Shared::from(state.clone()));
     assert!(svc.stopped());
@@ -86,11 +86,11 @@ fn a_stopping_run_gets_a_closed_queue() {
 /// message, never act on a dead run, once detached.
 #[test]
 fn the_target_follows_the_run_until_it_is_detached() {
-    let first = super::super::test_util::test_state();
+    let first = crate::server::test_util::test_state();
     let shared = Shared::from(first.clone());
     let target = Target::new(&shared);
     assert!(target.state().is_some_and(|s| Arc::ptr_eq(&s, &first)));
-    let second = super::super::test_util::test_state();
+    let second = crate::server::test_util::test_state();
     shared.swap(second.clone());
     assert!(target.state().is_some_and(|s| Arc::ptr_eq(&s, &second)));
     target.detach();
@@ -153,7 +153,7 @@ fn the_preview_counts_unreviewed_frames_from_the_strips_walk_and_never_walks_its
     };
     labels::write(&Frame::resolve(&dir, &done).unwrap().labels, &reviewed).unwrap();
     // The first answer may take the walk's own time on a busy machine; it is the same number.
-    let walked = super::super::train_area::tally_of(&dir, std::time::Duration::from_secs(60));
+    let walked = crate::server::train::tally_of(&dir, std::time::Duration::from_secs(60));
     assert_eq!(walked.unwrap().to_review, 1);
     assert_eq!(
         unreviewed_now(&config),
@@ -946,13 +946,13 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
     for page in ["/", "/train/models"] {
         let (_, html) = get_text(&state, page).await;
         assert!(html.contains("Revert to ipcam-general"), "{page}");
-        assert!(html.contains("action=\"/training/revert\""), "{page}");
+        assert!(html.contains("action=\"/train/models/revert\""), "{page}");
         assert!(
             !html.contains("switched from <code>ipcam-general</code> to <code><b>"),
             "{page}"
         );
     }
-    let (_, _, b) = call(&state, post_form("/training/revert", "", true)).await;
+    let (_, _, b) = call(&state, post_form("/train/models/revert", "", true)).await;
     let html = String::from_utf8(b).unwrap();
     assert!(html.contains("Back to ipcam-general"), "{html}");
     assert_eq!(
@@ -965,16 +965,16 @@ async fn the_home_and_training_pages_offer_revert_and_revert_applies() {
         "the undo of the undo"
     );
     // A record that cannot be used can be dropped.
-    let (_, _, _) = call(&state, post_form("/training/revert", "forget=1", true)).await;
+    let (_, _, _) = call(&state, post_form("/train/models/revert", "forget=1", true)).await;
     assert_eq!(state.config_read().previous_default, None);
-    let (_, _, b) = call(&state, post_form("/training/revert", "", true)).await;
+    let (_, _, b) = call(&state, post_form("/train/models/revert", "", true)).await;
     assert!(
         String::from_utf8(b)
             .unwrap()
             .contains("Not reverted: no default switch")
     );
     // The preview of an unknown run says what to do.
-    let (s, text) = get_text(&state, "/v1/training/switch-preview?id=nope").await;
+    let (s, text) = get_text(&state, "/v1/train/switch-preview?id=nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(text.contains("no run nope"), "{text}");
     let _ = std::fs::remove_dir_all(&root);
@@ -996,15 +996,15 @@ async fn the_poll_answer_is_the_light_one_only_when_asked_and_jobs_carry_tasks()
             serde_json::from_str::<serde_json::Value>(&text).unwrap()
         }
     };
-    let full = get("/v1/training").await;
+    let full = get("/v1/train").await;
     assert!(full.get("capability").is_some() && full.get("metrics").is_some());
-    let first = get("/v1/training?poll=1").await;
+    let first = get("/v1/train?poll=1").await;
     assert!(first.get("capability").is_none(), "{first}");
     assert!(first.get("metrics").is_some() && first.get("runs").is_some());
-    let next = get("/v1/training?poll=1&have=").await;
+    let next = get("/v1/train?poll=1&have=").await;
     assert!(next.get("metrics").is_none() && next.get("tasks").is_some());
     // poll=0 is the full answer.
-    assert!(get("/v1/training?poll=0").await.get("capability").is_some());
+    assert!(get("/v1/train?poll=0").await.get("capability").is_some());
     let jobs = get("/v1/train/jobs").await;
     assert!(jobs.get("task").is_none() && jobs["jobs"].get("active").is_some());
     let jobs = get("/v1/train/jobs?task=nope&tasks=busy").await;
@@ -1028,7 +1028,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     );
     assert!(page.contains("This machine"));
     assert!(page.contains("/static/train-train.js"));
-    let (s, json) = get_text(&state, "/v1/training").await;
+    let (s, json) = get_text(&state, "/v1/train").await;
     assert_eq!(s, StatusCode::OK);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert!(
@@ -1037,7 +1037,11 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     );
     assert!(v["runs"].as_array().unwrap().is_empty());
     // No model ticked: refused before anything is queued.
-    let (_, _, b) = call(&state, post_form("/training/queue", "dataset=%2Fx", true)).await;
+    let (_, _, b) = call(
+        &state,
+        post_form("/train/train/queue", "dataset=%2Fx", true),
+    )
+    .await;
     let html = String::from_utf8(b).unwrap();
     assert!(
         html.contains("Not queued") || html.contains("not available"),
@@ -1045,13 +1049,13 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     );
     let (_, _, b) = call(
         &state,
-        post_form("/training/use", "id=nope&role=night", true),
+        post_form("/train/models/use", "id=nope&role=night", true),
     )
     .await;
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
     let (_, _, b) = call(
         &state,
-        post_form("/training/datasets", "add=%2Fno%2Fsuch%2Fdir", true),
+        post_form("/train/train/datasets", "add=%2Fno%2Fsuch%2Fdir", true),
     )
     .await;
     assert!(String::from_utf8(b).unwrap().contains("Not saved"));
@@ -1059,7 +1063,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let (_, _, b) = call(
         &state,
         post_form(
-            "/training/datasets",
+            "/train/train/datasets",
             "dataset_path=%2Fno%2Fsuch%2Fdir&model=yolo26n&epochs=50&save=1",
             true,
         ),
@@ -1071,11 +1075,11 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let export = root.join("exports/review-1");
     std::fs::create_dir_all(&export).unwrap();
     std::fs::write(export.join("classes.txt"), "person\n").unwrap();
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let (_, _, b) = call(
         &state,
         post_form(
-            "/training/datasets",
+            "/train/train/datasets",
             &format!("dataset_path={enc}&model=yolo26n"),
             true,
         ),
@@ -1085,18 +1089,20 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     assert!(!html.contains("Not saved"), "{html}");
     assert_eq!(
         state.config_read().training.datasets,
-        [super::super::browse::plain(&export.canonicalize().unwrap())]
+        [crate::server::browse::plain(
+            &export.canonicalize().unwrap()
+        )]
     );
-    let enc = super::super::encode_uri_component(
-        &super::super::browse::plain(&export.canonicalize().unwrap())
+    let enc = crate::server::encode_uri_component(
+        &crate::server::browse::plain(&export.canonicalize().unwrap())
             .display()
             .to_string(),
     );
-    assert!(html.contains("formaction=\"/training/datasets\" formnovalidate name=\"remove\""));
+    assert!(html.contains("formaction=\"/train/train/datasets\" formnovalidate name=\"remove\""));
     let (_, _, _) = call(
         &state,
         post_form(
-            "/training/datasets",
+            "/train/train/datasets",
             &format!("dataset={enc}&dataset_path=&remove={enc}"),
             true,
         ),
@@ -1108,7 +1114,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let (_, _, b) = call(
         &state,
         post_form(
-            "/training/queue",
+            "/train/train/queue",
             "model=yolo26n&dataset=%2Fno%2Fsuch%2Fexport",
             true,
         ),
@@ -1124,7 +1130,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let (_, _, b) = call(
         &state,
         post_form(
-            "/training/queue",
+            "/train/train/queue",
             &format!("model=yolo26n&dataset={enc}&install_dir=%2Fno%2Fsuch%2Fdir"),
             true,
         ),
@@ -1137,7 +1143,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     );
     // The training folder: shown, set to a folder under the data root, back to the default
     // (once the process's queue is idle: another test's job may still run).
-    assert!(page.contains("action=\"/training/dir\""));
+    assert!(page.contains("action=\"/train/train/dir\""));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while started_queue().is_some_and(|s| s.busy()) {
         assert!(std::time::Instant::now() < deadline, "the queue stays busy");
@@ -1147,18 +1153,18 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     std::fs::create_dir_all(&runs).unwrap();
     let (s, _, b) = call(
         &state,
-        post_form("/training/dir", "training_dir=my-runs", true),
+        post_form("/train/train/dir", "training_dir=my-runs", true),
     )
     .await;
     let html = String::from_utf8(b).unwrap();
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("stay there (not moved)"), "{html}");
-    let runs = super::super::browse::plain(&runs.canonicalize().unwrap());
+    let runs = crate::server::browse::plain(&runs.canonicalize().unwrap());
     assert_eq!(state.config_read().training.dir, Some(runs.clone()));
     assert_eq!(crate::training::training_dir(&state.config_read()), runs);
     let (_, _, b) = call(
         &state,
-        post_form("/training/dir", "training_dir=%2Fno%2Fsuch%2Fdir", true),
+        post_form("/train/train/dir", "training_dir=%2Fno%2Fsuch%2Fdir", true),
     )
     .await;
     assert!(
@@ -1167,7 +1173,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
             .contains("Not saved: training folder: ")
     );
     assert!(state.config_read().training.dir.is_some());
-    let (_, _, _) = call(&state, post_form("/training/dir", "training_dir=", true)).await;
+    let (_, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(state.config_read().training.dir, None);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1184,13 +1190,13 @@ async fn metric_columns_are_listed_saved_and_checked() {
     let r2 = root.clone();
     let state = test_state_with(move |c| c.download_dir = Some(r2));
     let post = |body: &str| {
-        Request::post("/v1/training/metric-columns")
+        Request::post("/v1/train/metric-columns")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
     };
     let json = |b: Vec<u8>| -> serde_json::Value { serde_json::from_slice(&b).unwrap() };
-    let (s, text) = get_text(&state, "/v1/training").await;
+    let (s, text) = get_text(&state, "/v1/train").await;
     assert_eq!(s, StatusCode::OK);
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
@@ -1231,7 +1237,7 @@ async fn metric_columns_are_listed_saved_and_checked() {
         state.config_read().training.metric_columns,
         ["f2", "map", "val/AP/raccoon"]
     );
-    let (_, text) = get_text(&state, "/v1/training").await;
+    let (_, text) = get_text(&state, "/v1/train").await;
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v["metric_columns"],
@@ -1259,7 +1265,7 @@ async fn metric_columns_are_listed_saved_and_checked() {
         ["f2", "map", "val/AP/raccoon"]
     );
     // Not JSON: 415.
-    let form = Request::post("/v1/training/metric-columns")
+    let form = Request::post("/v1/train/metric-columns")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from("columns=map"))
         .unwrap();
@@ -1333,10 +1339,11 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
         page[i..j].to_string()
     };
     let (r, p) = (row(run), row(paused));
-    let shown =
-        |form: &str| format!("action=\"/training/{form}\" class=\"inline\" data-field=\"{form}\">");
+    let shown = |form: &str| {
+        format!("action=\"/train/jobs/{form}\" class=\"inline\" data-field=\"{form}\">")
+    };
     let hidden = |form: &str| {
-        format!("action=\"/training/{form}\" class=\"inline\" data-field=\"{form}\" hidden>")
+        format!("action=\"/train/jobs/{form}\" class=\"inline\" data-field=\"{form}\" hidden>")
     };
     assert!(
         r.contains(&shown("pause")) && r.contains(&hidden("resume")),
@@ -1346,10 +1353,10 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
         p.contains(&hidden("pause")) && p.contains(&shown("resume")),
         "{p}"
     );
-    assert!(r.contains("/training/cancel") && p.contains("/training/cancel"));
+    assert!(r.contains("/train/jobs/cancel") && p.contains("/train/jobs/cancel"));
     assert!(p.contains("paused (labelling 2/3): 5 of 9 frames"), "{p}");
     assert!(r.contains("GPU memory stays in use"), "the tooltip");
-    let (_, json) = get_text(&state, "/v1/training").await;
+    let (_, json) = get_text(&state, "/v1/train").await;
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let st = v["tasks"]
         .as_array()
@@ -1361,14 +1368,14 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
     // Not the job on the queue's thread: nothing to pause or resume.
     let (s, _, b) = call(
         &state,
-        post_form("/training/pause", &format!("id={run}"), true),
+        post_form("/train/jobs/pause", &format!("id={run}"), true),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
     assert!(String::from_utf8(b).unwrap().contains("No running job"));
     let (_, _, b) = call(
         &state,
-        post_form("/training/resume", &format!("id={paused}"), true),
+        post_form("/train/jobs/resume", &format!("id={paused}"), true),
     )
     .await;
     assert!(String::from_utf8(b).unwrap().contains("No paused job"));
@@ -1376,7 +1383,7 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
     for id in [run, "no-such-run"] {
         let (s, _, b) = call(
             &state,
-            post_form("/training/finish", &format!("id={id}"), true),
+            post_form("/train/jobs/finish", &format!("id={id}"), true),
         )
         .await;
         assert_eq!(s, StatusCode::OK);
@@ -1652,7 +1659,7 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let total = |v: &serde_json::Value, name: &str| -> Option<u64> {
         v["runs"][0]["preflight"]["classes"]
             .as_array()
@@ -1670,11 +1677,7 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
         let state = &state;
         let body = format!("dataset={enc}&scene=all{extra}");
         async move {
-            let (s, _, b) = call(
-                state,
-                post_form("/v1/training/balance-preview", &body, false),
-            )
-            .await;
+            let (s, _, b) = call(state, post_form("/v1/train/balance-preview", &body, false)).await;
             assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
             serde_json::from_slice::<serde_json::Value>(&b).unwrap()
         }
@@ -1692,7 +1695,7 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     // The class picker's answer: car summed, truck out of the order, kept as a source.
     let (s, text) = get_text(
         &state,
-        &format!("/v1/training/dataset-classes?dataset={enc}&rename=truck%3Dcar"),
+        &format!("/v1/train/dataset-classes?dataset={enc}&rename=truck%3Dcar"),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{text}");
@@ -1723,14 +1726,14 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     // A dropped class leaves the order too; a bad merge is a 400 naming it.
     let (_, text) = get_text(
         &state,
-        &format!("/v1/training/dataset-classes?dataset={enc}&rename=truck%3D"),
+        &format!("/v1/train/dataset-classes?dataset={enc}&rename=truck%3D"),
     )
     .await;
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["order"], serde_json::json!(["person", "car"]));
     let (s, text) = get_text(
         &state,
-        &format!("/v1/training/dataset-classes?dataset={enc}&rename=%3Dcar"),
+        &format!("/v1/train/dataset-classes?dataset={enc}&rename=%3Dcar"),
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{text}");
@@ -1779,10 +1782,10 @@ async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
     let (s, text) = get_text(
         &state,
-        &format!("/v1/training/dataset-classes?dataset={enc}&dataset=%2Fno%2Fsuch%2Fexport"),
+        &format!("/v1/train/dataset-classes?dataset={enc}&dataset=%2Fno%2Fsuch%2Fexport"),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{text}");
@@ -1812,11 +1815,11 @@ async fn dataset_classes_lists_counts_per_scene_and_refuses_other_folders() {
     assert_eq!(errors[0]["dataset"], "/no/such/export");
     assert!(errors[0]["message"].as_str().is_some_and(|m| !m.is_empty()));
     // Nothing ticked: nothing listed.
-    let (_, text) = get_text(&state, "/v1/training/dataset-classes").await;
+    let (_, text) = get_text(&state, "/v1/train/dataset-classes").await;
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(v["classes"].as_array().unwrap().is_empty());
     // Admin only.
-    let req = axum::http::Request::get("/v1/training/dataset-classes")
+    let req = axum::http::Request::get("/v1/train/dataset-classes")
         .body(axum::body::Body::empty())
         .unwrap();
     let (s, _, _) = call(
@@ -1979,7 +1982,7 @@ fn the_switch_preview_compares_the_default_with_the_trained_model() {
         ..Baseline::default()
     });
     // The model is not in the config yet: the preview does not add it.
-    let p = super::super::training_switch::preview_of(&state, &rec).unwrap();
+    let p = crate::server::train::switch::preview_of(&state, &rec).unwrap();
     assert!(
         !state
             .config_read()
@@ -2288,7 +2291,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
         "{row}"
     );
     assert!(!row.contains("data-field=\"warnings\" hidden"), "{row}");
-    assert!(row.contains("action=\"/training/retry-export\""), "{row}");
+    assert!(row.contains("action=\"/train/jobs/retry-export\""), "{row}");
     assert!(
         row.contains("Run files: 3.0 kB on disk, 3.0 kB of it checkpoints")
             || row.contains("Run files: 3 kB on disk"),
@@ -2306,9 +2309,13 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     let page = view_with(&state, TRAIN, None, None, recs, cap).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
-    assert!(!row.contains("/training/retry-export"), "{row}");
+    assert!(!row.contains("/train/jobs/retry-export"), "{row}");
     // The route names what is wrong.
-    let (_, _, b) = call(&state, post_form("/training/retry-export", "id=nope", true)).await;
+    let (_, _, b) = call(
+        &state,
+        post_form("/train/jobs/retry-export", "id=nope", true),
+    )
+    .await;
     assert!(String::from_utf8(b).unwrap().contains("no run nope"));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2504,8 +2511,8 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         let j = i + page[i..].find("</tr>").unwrap();
         page[i..j].to_string()
     };
-    let shown = "action=\"/training/finish\" class=\"inline\" data-field=\"finish\">";
-    let hidden = "action=\"/training/finish\" class=\"inline\" data-field=\"finish\" hidden>";
+    let shown = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\">";
+    let hidden = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\" hidden>";
     let (running, queued) = (row("r9"), row("r8"));
     assert!(running.contains(shown), "{running}");
     assert!(running.contains("Stop after this epoch and keep the best checkpoint"));
@@ -2616,9 +2623,9 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     // The live page renders too, and the compare JSON answers 400 / 404.
     let (s, _) = get_text(&state, "/train/models").await;
     assert_eq!(s, StatusCode::OK);
-    let (s, text) = get_text(&state, "/v1/training/compare").await;
+    let (s, text) = get_text(&state, "/v1/train/compare").await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{text}");
-    let (s, text) = get_text(&state, "/v1/training/compare?group=cmp-nope").await;
+    let (s, text) = get_text(&state, "/v1/train/compare?group=cmp-nope").await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{text}");
     assert!(text.contains("cmp-nope"));
     let _ = std::fs::remove_dir_all(&root);
@@ -2886,8 +2893,8 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
         c.download_dir = Some(r2);
         c.training.datasets = vec![e2];
     });
-    let enc = super::super::encode_uri_component(&export.display().to_string());
-    let post = |body: String| post_form("/v1/training/balance-preview", &body, false);
+    let enc = crate::server::encode_uri_component(&export.display().to_string());
+    let post = |body: String| post_form("/v1/train/balance-preview", &body, false);
     let json = |b: &[u8]| -> serde_json::Value { serde_json::from_slice(b).unwrap() };
     // Class balance over two runs (all scenes, day): the raccoon frames repeat.
     let (s, _, b) = call(
@@ -2997,7 +3004,7 @@ async fn the_balance_preview_shows_before_and_after_per_run_and_checks_folders()
     // Over the route's cap: a JSON 413 (axum's plain-text one before).
     let big = format!(
         "dataset={enc}&pad={}",
-        "x".repeat(crate::server::BALANCE_PREVIEW_LIMIT)
+        "x".repeat(crate::server::train::runs::BALANCE_PREVIEW_LIMIT)
     );
     let (s, _, b) = call(&state, post(big)).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
@@ -3200,7 +3207,7 @@ fn remove_env_refuses_a_busy_queue() {
 }
 
 /// QA-243: the routes themselves, not only [`remove_env_in`]. While a job of this process's queue
-/// runs, `POST /training/remove-env` and `POST /training/dir` answer 409 and change nothing; while
+/// runs, `POST /train/train/remove-env` and `POST /train/train/dir` answer 409 and change nothing; while
 /// another process (here another handle) holds `tools/.train.lock`, remove-env answers 409 and
 /// removes nothing. Once both are gone, remove-env deletes the environment (200, the lock file
 /// stays) and the training folder saves.
@@ -3229,7 +3236,7 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     svc.enqueue_task(Box::new(EnvTask { id, hold: true }))
         .unwrap();
     busy_until(true).await;
-    let (s, _, b) = call(&state, post_form("/training/remove-env", "", true)).await;
+    let (s, _, b) = call(&state, post_form("/train/train/remove-env", "", true)).await;
     let page = html(b);
     assert_eq!(s, StatusCode::CONFLICT, "{page}");
     assert!(
@@ -3242,7 +3249,7 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     );
     let (s, _, b) = call(
         &state,
-        post_form("/training/dir", "training_dir=my-runs", true),
+        post_form("/train/train/dir", "training_dir=my-runs", true),
     )
     .await;
     let page = html(b);
@@ -3257,7 +3264,7 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
 
     // A training of another process holds the tool lock.
     let held = env::TrainLock::try_acquire(&paths.train_lock_file()).unwrap();
-    let (s, _, b) = call(&state, post_form("/training/remove-env", "", true)).await;
+    let (s, _, b) = call(&state, post_form("/train/train/remove-env", "", true)).await;
     let page = html(b);
     assert_eq!(s, StatusCode::CONFLICT, "{page}");
     assert!(page.contains("wait for it to finish"), "{page}");
@@ -3267,7 +3274,7 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     );
     drop(held);
 
-    let (s, _, b) = call(&state, post_form("/training/remove-env", "", true)).await;
+    let (s, _, b) = call(&state, post_form("/train/train/remove-env", "", true)).await;
     let page = html(b);
     assert_eq!(s, StatusCode::OK, "{page}");
     assert!(page.contains("Removed the training environment."), "{page}");
@@ -3275,14 +3282,14 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     assert!(paths.train_lock_file().is_file(), "the lock file stays");
     let (s, _, b) = call(
         &state,
-        post_form("/training/dir", "training_dir=my-runs", true),
+        post_form("/train/train/dir", "training_dir=my-runs", true),
     )
     .await;
     let page = html(b);
     assert_eq!(s, StatusCode::OK, "{page}");
     assert!(page.contains("stay there (not moved)"), "{page}");
     assert!(state.config_read().training.dir.is_some());
-    let (s, _, _) = call(&state, post_form("/training/dir", "training_dir=", true)).await;
+    let (s, _, _) = call(&state, post_form("/train/train/dir", "training_dir=", true)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(state.config_read().training.dir, None);
     let _ = std::fs::remove_dir_all(&root);

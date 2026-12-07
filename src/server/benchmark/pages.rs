@@ -104,7 +104,6 @@ pub(in crate::server) async fn index(
 #[template(path = "benchmark/compare.html")]
 struct ComparePage {
     nav: &'static str,
-    version: &'static str,
     shell: Shell,
 }
 
@@ -112,7 +111,6 @@ struct ComparePage {
 #[template(path = "benchmark/tune.html")]
 struct TunePage {
     nav: &'static str,
-    version: &'static str,
     shell: Shell,
     blue_iris_note: &'static str,
 }
@@ -121,7 +119,6 @@ struct TunePage {
 #[template(path = "benchmark/history.html")]
 struct HistoryPage {
     nav: &'static str,
-    version: &'static str,
     shell: Shell,
 }
 
@@ -129,7 +126,6 @@ struct HistoryPage {
 #[template(path = "benchmark/images.html")]
 struct ImagesPage {
     nav: &'static str,
-    version: &'static str,
     shell: Shell,
 }
 
@@ -139,7 +135,6 @@ pub(in crate::server) async fn compare_page(State(state): State<Arc<AppState>>) 
         let cfg = state.config_read().clone();
         render(&ComparePage {
             nav: "benchmark",
-            version: crate::VERSION,
             shell: Shell::of(&state, &cfg, "compare"),
         })
     })
@@ -152,7 +147,6 @@ pub(in crate::server) async fn tune_page(State(state): State<Arc<AppState>>) -> 
         let cfg = state.config_read().clone();
         render(&TunePage {
             nav: "benchmark",
-            version: crate::VERSION,
             shell: Shell::of(&state, &cfg, "tune"),
             blue_iris_note: super::BLUE_IRIS_THRESHOLD_NOTE,
         })
@@ -166,7 +160,6 @@ pub(in crate::server) async fn history_page(State(state): State<Arc<AppState>>) 
         let cfg = state.config_read().clone();
         render(&HistoryPage {
             nav: "benchmark",
-            version: crate::VERSION,
             shell: Shell::of(&state, &cfg, "history"),
         })
     })
@@ -179,7 +172,6 @@ pub(in crate::server) async fn images_page(State(state): State<Arc<AppState>>) -
         let cfg = state.config_read().clone();
         render(&ImagesPage {
             nav: "benchmark",
-            version: crate::VERSION,
             shell: Shell::of(&state, &cfg, "images"),
         })
     })
@@ -239,7 +231,6 @@ pub(super) struct DatasetRow {
 #[template(path = "benchmark/run.html")]
 struct RunPage {
     nav: &'static str,
-    version: &'static str,
     shell: Shell,
     models: Vec<ModelOption>,
     devices: Vec<DeviceOptionRow>,
@@ -520,7 +511,6 @@ pub(in crate::server) async fn run_page(State(state): State<Arc<AppState>>) -> R
         let timing = timings(&state);
         render(&RunPage {
             nav: "benchmark",
-            version: crate::VERSION,
             shell: Shell::of(&state, &cfg, "run"),
             models: model_options(&cfg, &timing),
             devices: device_rows(&snap, &cfg, &devices_in_use(&state, &snap, &cfg)),

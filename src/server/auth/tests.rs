@@ -403,9 +403,9 @@ async fn anonymous_requests_go_to_login_or_get_401() {
         for (method, uri) in [
             ("GET", "/config"),
             ("POST", "/config"),
-            ("GET", "/logs.json"),
+            ("GET", "/v1/logs"),
             ("POST", "/config/restart"),
-            ("GET", "/dataset/image?path=x.jpg"),
+            ("GET", "/v1/dataset/image?path=x.jpg"),
         ] {
             let (s, h, b) = call(&state, anon(peer, method, uri, false)).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri}: {}", text(&b));
@@ -438,7 +438,7 @@ async fn with_no_accounts_everyone_is_sent_to_setup() {
     let (s, h, _) = call(&state, req(REMOTE, "GET", "/config", true)).await;
     assert_eq!(s, StatusCode::SEE_OTHER, "the old session is no account");
     assert_eq!(location(&h), "/setup");
-    let (s, h, b) = call(&state, anon(LOCAL, "GET", "/v1/training", false)).await;
+    let (s, h, b) = call(&state, anon(LOCAL, "GET", "/v1/train", false)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(h[header::WWW_AUTHENTICATE], "Bearer");
     assert!(text(&b).contains("setup-code"), "{}", text(&b));
@@ -586,7 +586,7 @@ async fn polls_do_not_extend_the_idle_clock() {
     let at = now - 1000;
     state.auth.sessions.insert_known(&id, TEST_USER, 1, at);
     let sid = crate::accounts::sessions::SessionId::from_presented(id.as_bytes()).unwrap();
-    for uri in ["/v1/train/summary", "/v1/config", "/logs.json"] {
+    for uri in ["/v1/train/summary", "/v1/config", "/v1/logs"] {
         let r = with_header(
             with_session(req(REMOTE, "GET", uri, false), &id),
             "x-prism-poll",
@@ -610,7 +610,7 @@ async fn polls_do_not_extend_the_idle_clock() {
     assert!(serde_json::from_slice::<serde_json::Value>(&b).unwrap()["config"].is_object());
     let (s, _, _) = call(
         &state,
-        with_session(req(REMOTE, "GET", "/logs.json", false), &id),
+        with_session(req(REMOTE, "GET", "/v1/logs", false), &id),
     )
     .await;
     assert!(s.is_success());
@@ -626,7 +626,7 @@ async fn the_api_token_opens_the_admin_routes_over_https() {
     let state = token_state();
     for (method, uri) in [
         ("GET", "/config"),
-        ("GET", "/logs.json"),
+        ("GET", "/v1/logs"),
         ("GET", "/prometheus"),
         ("POST", "/v1/benchmark/cancel"),
     ] {
@@ -646,7 +646,7 @@ async fn the_api_token_opens_the_admin_routes_over_https() {
     assert_eq!(call(&state, r).await.0, StatusCode::OK);
     // Valid traffic never fills the failure list, however much of it there is.
     for _ in 0..(MAX_FAILURES * 3) {
-        let r = bearer(req(REMOTE, "GET", "/logs.json", false), &token_a());
+        let r = bearer(req(REMOTE, "GET", "/v1/logs", false), &token_a());
         assert_eq!(call(&state, r).await.0, StatusCode::OK);
     }
     // A wrong token is refused, never repeated; other schemes and non-text are no token.
@@ -781,12 +781,12 @@ async fn the_metrics_token_opens_prometheus_only() {
     // Other routes: refused like a wrong token.
     for (method, uri) in [
         ("GET", "/config"),
-        ("GET", "/stats.json"),
+        ("GET", "/v1/stats"),
         ("GET", "/v1/devices"),
-        ("GET", "/logs.json"),
+        ("GET", "/v1/logs"),
         ("GET", "/"),
         ("POST", "/v1/benchmark/cancel"),
-        ("POST", "/config/admin-token/rotate"),
+        ("POST", "/v1/admin-token/rotate"),
     ] {
         let peer = "10.0.9.1:1";
         let (s, h, b) = call(&state, bearer(req(peer, method, uri, false), &token_c())).await;
@@ -811,7 +811,7 @@ async fn the_metrics_token_opens_prometheus_only() {
     }
     // Other spellings of the path: never the metrics, never another admin route; the API token
     // shows they are routed nowhere (the same 404 with either token). These pass by routing
-    // alone; the admin routes above (`/config`, `/stats.json`, ...) are the scope's coverage.
+    // alone; the admin routes above (`/config`, `/v1/stats`, ...) are the scope's coverage.
     for uri in [
         "/prometheus/",
         "//prometheus",
@@ -880,7 +880,7 @@ async fn the_metrics_token_elsewhere_counts_as_a_wrong_token() {
     assert_eq!(metrics.0, wrong.0);
     assert_eq!(metrics.2, wrong.2);
     for _ in 1..MAX_FAILURES {
-        let r = bearer(req(REMOTE, "GET", "/stats.json", false), &token_c());
+        let r = bearer(req(REMOTE, "GET", "/v1/stats", false), &token_c());
         assert_eq!(call(&state, r).await.0, StatusCode::UNAUTHORIZED);
     }
     let r = bearer(req(REMOTE, "GET", "/config", false), &token_a());
@@ -1592,7 +1592,7 @@ fn next_is_a_local_path_or_nothing() {
 #[test]
 fn the_way_back_of_a_refused_post_is_its_page_on_this_host() {
     let post = Method::POST;
-    let uri: Uri = "/config/accounts/add".parse().unwrap();
+    let uri: Uri = "/v1/accounts/add".parse().unwrap();
     let headers = |pairs: &[(header::HeaderName, &str)]| {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
@@ -2087,7 +2087,7 @@ async fn concurrent_setups_create_one_account() {
 
 #[tokio::test]
 async fn the_rotate_button_is_for_this_machine_and_never_shows_the_token() {
-    const ROTATE: &str = "/config/admin-token/rotate";
+    const ROTATE: &str = "/v1/admin-token/rotate";
     let state = token_state();
     let on_disk = |s: &AppState| {
         std::fs::read_to_string(token_path(s))
@@ -2149,7 +2149,7 @@ async fn the_config_page_shows_the_api_token_card_and_the_signed_in_user() {
         assert!(html.contains("API token"), "{peer}");
         assert!(html.contains(&path), "{peer}: the file's path");
         assert_eq!(
-            html.contains("action=\"/config/admin-token/rotate#admin-token\""),
+            html.contains("action=\"/v1/admin-token/rotate#admin-token\""),
             rotate,
             "{peer}"
         );

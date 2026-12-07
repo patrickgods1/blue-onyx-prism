@@ -3,7 +3,7 @@
   <h2>Auto-label</h2>
   <p class="muted">Proposes boxes for dataset frames, for you to confirm on the <a href="/train/review">Review</a> tab. Nothing becomes a label without you. The likeliest boxes are listed first; the weakest are hidden, not deleted, and <kbd>i</kbd> shows them.</p>
   <p class="notice" id="al-prefill" hidden><span id="al-prefill-text"></span> <a href="/train/autolabel">Clear</a></p>
-  <form method="post" action="/training/autolabel" class="tr-form" id="autolabel-form">
+  <form method="post" action="/train/autolabel/start" class="tr-form" id="autolabel-form">
     <fieldset class="tr-classes" data-mode="labelers model" id="al-classes">
       <legend>Classes to look for</legend>
       <div id="al-picker"><p class="muted small">Without scripts the labelers use the class list and <code>training.synonyms</code>.</p></div>

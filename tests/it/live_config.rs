@@ -3,7 +3,7 @@
 //! - a global threshold saved with `POST /config` is used by the next detection;
 //! - disabling a model on the Models card drops it from `/v1/vision/custom/list` at once and
 //!   enabling it again loads and serves it;
-//! - a per-model device change reloads only that model (`/stats.json` shows the reload, the
+//! - a per-model device change reloads only that model (`/v1/stats` shows the reload, the
 //!   generation in `/v1/config` stays the same).
 //!
 //! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}` and `openvino/` under
@@ -53,9 +53,9 @@ fn ipcam(name: &str, path: &Path) -> ModelConfig {
     }
 }
 
-/// The `/stats.json` entry of `model`.
+/// The `/v1/stats` entry of `model`.
 async fn stats_of(client: &reqwest::Client, base: &str, model: &str) -> Option<serde_json::Value> {
-    let v = get_json(client, &format!("{base}/stats.json")).await?;
+    let v = get_json(client, &format!("{base}/v1/stats")).await?;
     v["models"]
         .as_array()?
         .iter()
@@ -337,7 +337,7 @@ async fn reload_model_n_times_does_not_leak() {
     };
 
     // Each sample waits for the replaced copy to be freed, then runs now the trim its stop helper
-    // asks for (`trim_soon`, which runs seconds later). `/stats.json` shows the reload while the
+    // asks for (`trim_soon`, which runs seconds later). `/v1/stats` shows the reload while the
     // old worker still holds its compiled model, so a sample taken at once is one model high or
     // not by timing: on Linux CI (2026-12) the RSS swung between ~255 and ~420 MB from one reload
     // to the next, a failure read 400732 -> 557508 KiB (one extra copy), and samples taken after

@@ -91,8 +91,8 @@
 </section>
 </div>
 {% include "file_browser.html" %}
-<script src="/static/bench-core.js?v={{ version }}"></script>
-<script src="/static/bench-shell.js?v={{ version }}"></script>
-<script src="/static/bench-run.js?v={{ version }}"></script>
-<script src="/static/browse.js?v={{ version }}"></script>
+<script src="/static/bench-core.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-shell.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/bench-run.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/browse.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

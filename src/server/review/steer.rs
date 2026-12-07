@@ -16,7 +16,7 @@
 //! one cached entry keyed on `runs.json`'s (path, modification time, length): a request costs one
 //! `stat` while nothing changed, and the table is rebuilt only after the training queue saved a run
 //! (it rewrites the whole file). Records come from the started queue, else from the file through
-//! the pure [`crate::training::task::read_records`] ([`super::super::training::records_read_only`]):
+//! the pure [`crate::training::task::read_records`] ([`crate::server::train::runs::records_read_only`]):
 //! a damaged `runs.json` is no measured run here, and is never renamed, moved aside or written (the
 //! queue deals with it when it starts). A missing file, or one without measured runs, is None,
 //! logged once per change of the key; never an error to the request.
@@ -458,7 +458,7 @@ static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
 pub fn recall(state: &AppState) -> Option<Arc<Measured>> {
     let path = crate::training::runs_file(&state.config_read());
     cached(&CACHE, &path, || {
-        super::super::training::records_read_only(state)
+        crate::server::train::runs::records_read_only(state)
     })
 }
 

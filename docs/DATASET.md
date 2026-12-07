@@ -1207,7 +1207,7 @@ files of the folder under review those filters select, reviewed frames too. `dry
 Windows, `{refusal, override_label}` when a start now would be refused for memory commit, null when it
 fits or there is no crop; the page then shows *Start anyway*, which sends `ignore_memory_check: true`;
 docs/TRAINING.md "Memory commit check before a job"); otherwise `{success, message, id}`, the
-task's id in `GET /v1/training`. `GET /v1/review/labels` carries `overlap_live`, the indices of the
+task's id in `GET /v1/train`. `GET /v1/review/labels` carries `overlap_live`, the indices of the
 frame's `overlap_suggestions` a reviewer can act on.
 
 `POST /v1/review/reject-unwanted-reviewed` (JSON `{dry_run, limit?}`, `limit` 1..20000, default 20000)

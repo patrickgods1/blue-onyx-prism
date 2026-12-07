@@ -6,7 +6,7 @@
   var busy = Array.prototype.some.call(rows, function (r) { return r.className === "st-loading" || r.className === "st-wait"; });
   if (!busy) return;
   var poller = PrismPoll.create({period: 2000, run: function () {
-    return PrismFetch.send("/stats.json", {cache: "no-store"}).then(function (a) {
+    return PrismFetch.send("/v1/stats", {cache: "no-store"}).then(function (a) {
       if (!a.ok) throw new Error("HTTP " + a.status);
       return a.body;
     }).then(function (j) {

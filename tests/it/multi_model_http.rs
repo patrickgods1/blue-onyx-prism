@@ -33,10 +33,10 @@ async fn post_image(client: &reqwest::Client, url: &str, bytes: &[u8]) -> Vision
 
 async fn get_stats(client: &reqwest::Client, base: &str) -> serde_json::Value {
     client
-        .get(format!("{base}/stats.json"))
+        .get(format!("{base}/v1/stats"))
         .send()
         .await
-        .expect("GET /stats.json")
+        .expect("GET /v1/stats")
         .json()
         .await
         .expect("stats JSON")
@@ -53,14 +53,14 @@ async fn get_prometheus(client: &reqwest::Client, base: &str) -> String {
         .expect("prometheus text")
 }
 
-/// `/stats.json` row for `name`.
+/// `/v1/stats` row for `name`.
 fn stats_model<'a>(stats: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     stats["models"]
         .as_array()
         .expect("models array")
         .iter()
         .find(|m| m["name"] == name)
-        .unwrap_or_else(|| panic!("no /stats.json row for {name}: {stats}"))
+        .unwrap_or_else(|| panic!("no /v1/stats row for {name}: {stats}"))
 }
 
 /// Value of the sample `blue_onyx_prism_<metric>{model="<model>"}`.
@@ -164,14 +164,14 @@ async fn multiple_models_served_concurrently() {
     let server = Server::start_in_process(config).await;
     let base = server.base.clone();
     let client = reqwest::Client::new();
-    // The admin routes (`/stats.json`, `/prometheus`): HTTPS with the API token.
+    // The admin routes (`/v1/stats`, `/prometheus`): HTTPS with the API token.
     let https = server.https_base.clone();
     let admin = server.admin_client().await;
 
     // Wait for the eager models; the lazy one must stay unloaded meanwhile.
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
-        if let Ok(r) = admin.get(format!("{https}/stats.json")).send().await
+        if let Ok(r) = admin.get(format!("{https}/v1/stats")).send().await
             && let Ok(stats) = r.json::<serde_json::Value>().await
         {
             for m in stats["models"].as_array().unwrap() {

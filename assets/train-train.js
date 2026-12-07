@@ -1,7 +1,7 @@
 // The Train tab of the Train area: the runs line (one run per ticked scene per model, named
 // before queuing), the Learning rate field's placeholder that follows the ticked family, the night
 // augmentation fields, the class picker of the ticked folders (counts per scene, warnings, class
-// merges; GET /v1/training/dataset-classes, the latest answer wins), the balance preview (what the
+// merges; GET /v1/train/dataset-classes, the latest answer wins), the balance preview (what the
 // Balance fieldset does to each run's training frames) and the pre-flight report above Queue
 // training. A link to /train/train?dataset=<folder> ticks that export. The Jobs card (Finish now
 // while training, the Stop now / Continue notice of an early-stop point passed while validation
@@ -142,7 +142,7 @@
   }
 
   // Train classes: the class picker (class-picker.js) over the classes of the ticked dataset
-  // folders (GET /v1/training/dataset-classes), each with its boxes per scene and warning chips
+  // folders (GET /v1/train/dataset-classes), each with its boxes per scene and warning chips
   // (few boxes; none in a ticked scene). Starts with the last choice (localStorage), else what
   // the enabled models detect (the auto-label default), else every class with boxes. The picked
   // classes post as repeated `classes` fields, in the folders' class-list order.
@@ -454,7 +454,7 @@
       var cat = catalog ? Promise.resolve(catalog) : CP.fetchCatalog().catch(function () { return {}; });
       Promise.all([
         cat,
-        PrismFetch.send("/v1/training/dataset-classes?" + q, t.init)
+        PrismFetch.send("/v1/train/dataset-classes?" + q, t.init)
           .then(TA.asJson)
       ]).then(function (r) {
         if (!t.current()) return;
@@ -483,7 +483,7 @@
     });
     form.addEventListener("submit", function (ev) {
       form.querySelectorAll("input.tr-cls-field").forEach(function (i) { i.remove(); });
-      // Save folder / Remove post to /training/datasets: no class check.
+      // Save folder / Remove post to /train/train/datasets: no class check.
       var by = ev.submitter;
       if (by && by.getAttribute("formaction")) return;
       if (mergeBox && rowsEl) {
@@ -510,7 +510,7 @@
   })();
 
   // Train balance: the fieldset's state in its summary and the preview of what balancing does
-  // to each run's training frames (POST /v1/training/balance-preview with the form's dataset,
+  // to each run's training frames (POST /v1/train/balance-preview with the form's dataset,
   // scene, class, excluded, public and balance fields; debounced, a stale answer is aborted or
   // dropped), shown only while an axis is ticked: images per epoch before -> after, then boxes
   // per class, frames per scene, the top cameras (and camera-days with that axis) with bars,
@@ -834,7 +834,7 @@
         panel.classList.add("tr-bal-busy");
         if (!panel.firstChild) say("Previewing the balance…");
       }
-      PrismFetch.send("/v1/training/balance-preview", Object.assign({
+      PrismFetch.send("/v1/train/balance-preview", Object.assign({
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: b

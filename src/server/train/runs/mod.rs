@@ -1,7 +1,7 @@
 //! The Import, Auto-label, Train and Models tabs (`/train/...`, admin only, docs/TRAINING.md): what this machine can train
 //! (capability, environment state), the dataset picker (review export folders), the family /
 //! size picker with estimates and hardware fit, the run queue with live progress
-//! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/training`), finished runs with their benchmark and the
+//! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/train`), finished runs with their benchmark and the
 //! "Use as default / night model / verify model" actions (written with [`save_config`]).
 //!
 //! The queue ([`TrainingService`]) is one per process at a time, started on first use. It acts on
@@ -23,12 +23,13 @@
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
 //! run it follows, its downloads); `view` the page (one template per tab over the shared
 //! `TrainPage`, built from pure stages); `fields` the queue form's readers; `routes` the
-//! `/train/*`, `/training/*` and `/v1/training*` handlers; `poll` the page tick's light answer.
+//! `/train/*` handlers (the tabs and the `/train/{train,jobs,models}/*` actions) and the
+//! `/v1/train*` ones; `poll` the page tick's light answer.
 //!
 //! [`Hooks`]: crate::training::job::Hooks
-//! [`save_config`]: super::save_config
+//! [`save_config`]: crate::server::save_config
 
-use super::{AppState, Shared};
+use crate::server::{AppState, Shared};
 use crate::sync::LockExt;
 use crate::training::service::{RunRecord, TrainingService};
 use hooks::{RunFetcher, ServerHooks, Target};
@@ -39,15 +40,20 @@ mod hooks;
 mod poll;
 mod routes;
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::server) mod tests;
 mod view;
 
-pub(super) use routes::{
+pub(in crate::server) use routes::{
     autolabel_tab, balance_preview, cancel, compare_json, dataset_classes, datasets, finish,
     import_tab, json, metric_columns, models_tab, pause, queue, remove, remove_env, resume,
     retry_export, set_dir, train_tab, use_model,
 };
-pub(super) use view::flash;
+pub(in crate::server) use view::flash;
+
+/// The largest `POST /v1/train/balance-preview` body: the Train queue form's fields (every
+/// ticked model, folder and setting), urlencoded, with ample room; a larger one is a 413 JSON
+/// answer.
+pub(in crate::server) const BALANCE_PREVIEW_LIMIT: usize = 256 * 1024;
 
 /// Built-in benchmark sets offered besides the held-out frames.
 const EXTRA_SETS: [&str; 3] = ["nir-night", "exdark-ir", "exdark-night"];
@@ -57,13 +63,16 @@ static QUEUE: QueueSlot = QueueSlot::new();
 
 /// Serializes the tests that queue jobs or move the process's queue ([`QUEUE`]).
 #[cfg(test)]
-pub(super) static QUEUE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(in crate::server) static QUEUE_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
 /// [`QUEUE_TEST_LOCK`] with the queue idle, then moved to `state`'s training folder, for a test
 /// that asserts what the queue holds: [`QUEUE`] is one for the process, so it holds what the
 /// last job left whatever folder the test configured, and only [`service`] moves it.
 #[cfg(test)]
-pub(super) async fn own_queue(state: &Arc<AppState>) -> tokio::sync::MutexGuard<'static, ()> {
+pub(in crate::server) async fn own_queue(
+    state: &Arc<AppState>,
+) -> tokio::sync::MutexGuard<'static, ()> {
     let queue = QUEUE_TEST_LOCK.lock().await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while QUEUE.get().is_some_and(|s| s.busy()) {
@@ -90,7 +99,7 @@ pub(crate) fn stop_for_exit(deadline: std::time::Instant) {
 /// The process's training queue, started on first use. A run that is stopping gets a closed
 /// queue ([`TrainingService::closed`]) that refuses every job: a late request never starts a
 /// queue that would outlive its run.
-pub(super) fn service(shared: &Shared) -> Arc<TrainingService> {
+pub(in crate::server) fn service(shared: &Shared) -> Arc<TrainingService> {
     let svc = QUEUE.get_or_start(shared);
     let want = crate::training::runs_file(&shared.current().config_read());
     sync_store(&svc, &want);
@@ -98,7 +107,7 @@ pub(super) fn service(shared: &Shared) -> Arc<TrainingService> {
 }
 
 /// The started queue, if any (readers: they show the files otherwise).
-pub(super) fn started_queue() -> Option<Arc<TrainingService>> {
+pub(in crate::server) fn started_queue() -> Option<Arc<TrainingService>> {
     QUEUE.get()
 }
 
@@ -117,12 +126,12 @@ struct Slot {
 }
 
 /// The resettable home of the process's queue ([`QUEUE`]; tests make their own).
-pub(super) struct QueueSlot {
+pub(in crate::server) struct QueueSlot {
     slot: std::sync::Mutex<Slot>,
 }
 
 impl QueueSlot {
-    pub(super) const fn new() -> Self {
+    pub(in crate::server) const fn new() -> Self {
         Self {
             slot: std::sync::Mutex::new(Slot {
                 queue: None,
@@ -131,7 +140,7 @@ impl QueueSlot {
         }
     }
 
-    pub(super) fn get(&self) -> Option<Arc<TrainingService>> {
+    pub(in crate::server) fn get(&self) -> Option<Arc<TrainingService>> {
         self.slot
             .lock_recover()
             .queue
@@ -141,7 +150,7 @@ impl QueueSlot {
 
     /// The queue, started on `shared`'s run when there is none (a closed one while that run
     /// stops).
-    pub(super) fn get_or_start(&self, shared: &Shared) -> Arc<TrainingService> {
+    pub(in crate::server) fn get_or_start(&self, shared: &Shared) -> Arc<TrainingService> {
         let mut slot = self.slot.lock_recover();
         if let Some(q) = &slot.queue {
             return q.svc.clone();
@@ -178,7 +187,7 @@ impl QueueSlot {
     }
 
     /// [`stop_for_exit`] on this slot.
-    pub(super) fn stop_for_exit(&self, deadline: std::time::Instant) {
+    pub(in crate::server) fn stop_for_exit(&self, deadline: std::time::Instant) {
         let q = {
             let mut slot = self.slot.lock_recover();
             let q = slot.queue.take();
@@ -199,7 +208,7 @@ impl QueueSlot {
 /// or edited on disk: then at the next queue, import, auto-label or remove): it moves when idle
 /// ([`TrainingService::set_store`]); while a job is queued or running, or while another process
 /// owns the new folder, it stays and moves on a later call. A guest on the right folder tries to
-/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/training`) never move it.
+/// own it again ([`TrainingService::refresh`]). Reads (the page, `GET /v1/train`) never move it.
 fn sync_store(svc: &TrainingService, want: &std::path::Path) {
     if svc.store().as_deref() != Some(want) {
         if let Err(e) = svc.set_store(want) {
@@ -221,7 +230,7 @@ fn started_fresh() -> Option<Arc<TrainingService>> {
 
 /// The import and auto-label jobs (the queue's, else `tasks.json` read as a reader:
 /// [`crate::training::task::load_records`] never writes it).
-pub(super) fn tasks(state: &AppState) -> Vec<crate::training::task::TaskRecord> {
+pub(in crate::server) fn tasks(state: &AppState) -> Vec<crate::training::task::TaskRecord> {
     match started_fresh() {
         Some(s) => s.tasks(),
         None => crate::training::task::load_records(&crate::training::task::tasks_file(
@@ -238,7 +247,7 @@ pub(crate) fn queue_busy() -> bool {
 }
 
 /// The clock of job `id` ([`TrainingService::timing`]).
-pub(super) fn job_timing(id: &str) -> Option<crate::training::eta::JobTiming> {
+pub(in crate::server) fn job_timing(id: &str) -> Option<crate::training::eta::JobTiming> {
     started_queue()?.timing(id)
 }
 
@@ -246,7 +255,7 @@ pub(super) fn job_timing(id: &str) -> Option<crate::training::eta::JobTiming> {
 /// card): no history file is read and no history cloned. Before the queue starts, `runs.json` as a
 /// reader sees it ([`crate::training::service::load_bare_records`]: never written, a run another
 /// process trains keeps its state).
-pub(super) fn records(state: &AppState) -> Vec<RunRecord> {
+pub(in crate::server) fn records(state: &AppState) -> Vec<RunRecord> {
     match started_fresh() {
         Some(s) => s.records(),
         None => crate::training::service::load_bare_records(&crate::training::runs_file(
@@ -258,7 +267,7 @@ pub(super) fn records(state: &AppState) -> Vec<RunRecord> {
 /// [`records`] for a reader that must never touch the files: the started queue's runs, else the
 /// records of `runs.json` that parse ([`crate::training::task::read_records`]), the file left as it
 /// is, damaged or not (the queue moves a damaged one aside when it starts).
-pub(super) fn records_read_only(state: &AppState) -> Vec<RunRecord> {
+pub(in crate::server) fn records_read_only(state: &AppState) -> Vec<RunRecord> {
     match started_queue() {
         Some(s) => s.records(),
         None => {
@@ -269,7 +278,7 @@ pub(super) fn records_read_only(state: &AppState) -> Vec<RunRecord> {
 
 /// The queue if it was started (the page shows `runs.json` otherwise, as a reader:
 /// [`crate::training::service::load_records`]).
-pub(super) fn runs(state: &AppState) -> Vec<RunRecord> {
+pub(in crate::server) fn runs(state: &AppState) -> Vec<RunRecord> {
     match started_fresh() {
         Some(s) => s.runs(),
         None => crate::training::service::load_records(&crate::training::runs_file(
@@ -281,7 +290,7 @@ pub(super) fn runs(state: &AppState) -> Vec<RunRecord> {
 /// [`runs`] with each run's epochs shared, not copied
 /// ([`crate::training::service::TrainingService::shown`]): for the page's poll, which only
 /// serializes them.
-pub(super) fn shown(state: &AppState) -> Vec<crate::training::service::Shown> {
+pub(in crate::server) fn shown(state: &AppState) -> Vec<crate::training::service::Shown> {
     match started_fresh() {
         Some(s) => s.shown(),
         None => {

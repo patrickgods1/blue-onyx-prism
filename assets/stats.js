@@ -1,5 +1,5 @@
 // Blue Onyx Prism: Stats page (served from /static/; no inline scripts under the CSP).
-// Update the table in place from /stats.json (keeps scroll position, no flicker). Rows are
+// Update the table in place from /v1/stats (keeps scroll position, no flicker). Rows are
 // matched by `data-model` (the table may be sorted, sort.js): the same models are patched where
 // they are and the user's sort is applied again; only another set of models replaces the rows.
 // `best` (the benchmark rank, from the server) is each row's `data-best`: the default order.
@@ -25,7 +25,7 @@
     return c;
   }
   function update() {
-    return fetch("/stats.json", {cache: "no-store"}).then(function (r) {
+    return fetch("/v1/stats", {cache: "no-store"}).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (j) {

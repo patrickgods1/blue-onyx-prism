@@ -208,14 +208,14 @@
 
 </div>
 <dialog id="rv-keys-dialog" class="rv-keys-dialog" aria-label="Keyboard"></dialog>
-<script src="/static/class-picker.js?v={{ version }}"></script>
-<script src="/static/review-rules.js?v={{ version }}"></script>
-<script src="/static/review-touch.js?v={{ version }}"></script>
-<script src="/static/review-need.js?v={{ version }}"></script>
-<script src="/static/review-draft.js?v={{ version }}"></script>
-<script src="/static/review-pace.js?v={{ version }}"></script>
-<script src="/static/review-keys.js?v={{ version }}"></script>
-<script src="/static/review-bulk.js?v={{ version }}"></script>
-<script src="/static/review.js?v={{ version }}"></script>
+<script src="/static/class-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-rules.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-touch.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-need.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-draft.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-pace.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-keys.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-bulk.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% include "train/browse_dialog.html" %}
 {% endblock %}

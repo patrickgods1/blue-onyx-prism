@@ -5,7 +5,7 @@
 //! - `GET /v1/refine/spots`: the review folder's spots ([`statics::overview`] over its reviewed
 //!   frames, off the async workers, kept 60 s per folder and class list and dropped when a check
 //!   starts or ends or a bulk accept writes) with, per spot, its newest labelled frame (`sample`,
-//!   `sample_size`, served by `/dataset/image`) and a padded `crop` of it around the box, so the page
+//!   `sample_size`, served by `/v1/dataset/image`) and a padded `crop` of it around the box, so the page
 //!   can show the place. `open_frames` is left out (the accept route finds the frames itself).
 //! - `POST /v1/refine/accept-spot`: every live `add` suggestion lying at one spot (by geometry,
 //!   [`statics::Table::spot_of_add`]: the spot id a check stored names a spot of that check's own
@@ -21,17 +21,17 @@
 //!   training run keeps of those showing nothing else (0 = off), saved through the one config
 //!   writer like the other settings routes.
 
-use super::answer::{json_body, json_fail};
-use super::refine::{label_files_changed, queue_stamp};
-use super::refine_floor::save_setting;
-use super::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
-use super::walk_cache::{WalkCache, wanted_key};
-use super::{AppState, blocking, training};
 use crate::collect::labels::bulk::{LISTED, Wanted};
 use crate::collect::labels::export::{self, ClassFilter, ExportFrame, SplitConfig};
 use crate::collect::labels::refine as suggestions;
 use crate::collect::labels::statics::{self, SPOT_IOU, SpotSummary};
 use crate::collect::labels::{self, Frame, LabelFile, Status};
+use crate::server::answer::{json_body, json_fail};
+use crate::server::refine::floor::save_setting;
+use crate::server::refine::{label_files_changed, queue_stamp};
+use crate::server::review::{folder_unavailable, push_failed, push_past_limit, review_ctx};
+use crate::server::walk_cache::{WalkCache, wanted_key};
+use crate::server::{AppState, blocking, train::runs};
 use crate::training::config::{DEFAULT_STATIC_CAP, MAX_STATIC_CAP};
 use axum::Json;
 use axum::body::Bytes;
@@ -52,7 +52,7 @@ const KEEP: usize = 4;
 /// Most spots the listing answers (the busiest first); `totals` always counts all of them.
 const MAX_SPOTS: usize = 200;
 /// Frames a bulk accept writes at most per call (also its default).
-pub(super) const ACCEPT_LIMIT: usize = 500;
+pub(in crate::server) const ACCEPT_LIMIT: usize = 500;
 /// Frames the answer names to look at afterwards.
 const SAMPLE: usize = 10;
 /// The suggestion score from which a bulk accept takes an `add` by default.
@@ -74,7 +74,7 @@ struct Sample {
 }
 
 /// What one walk of the folder knows.
-pub(super) struct Computed {
+pub(in crate::server) struct Computed {
     /// The spots of the reviewed frames (what `spots` summarises).
     table: statics::Table,
     spots: Vec<SpotSummary>,
@@ -150,8 +150,9 @@ fn compute(dir: &Path, classes: &[String], hidden: &[String]) -> Computed {
 }
 
 /// The walks' answers of the process per folder and class list; a test makes its own, so other
-/// tests clearing the process's cannot touch it. Dropped by [`super::refine::label_files_changed`].
-pub(super) static CACHE: WalkCache<Arc<Computed>> = WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
+/// tests clearing the process's cannot touch it. Dropped by [`crate::server::refine::label_files_changed`].
+pub(in crate::server) static CACHE: WalkCache<Arc<Computed>> =
+    WalkCache::new(KEEP, KEEP_FOR, KEEP_FOR);
 
 /// [`compute`], kept in `cache` [`KEEP_FOR`]; `stamp` names the checks on the queue: when one
 /// starts, ends or is cancelled the kept answer is dropped.
@@ -231,7 +232,7 @@ fn spots_of(state: &AppState) -> serde_json::Value {
         o.insert("message".into(), why.into());
         return v;
     }
-    let stamp = queue_stamp(&training::tasks(state));
+    let stamp = queue_stamp(&runs::tasks(state));
     let all = computed(&CACHE, &ctx.dir, &ctx.classes, &ctx.hidden, &stamp);
     let mut order: Vec<&SpotSummary> = all.spots.iter().collect();
     // Where boxes are missing first, then the biggest places.
@@ -263,7 +264,7 @@ fn spots_of(state: &AppState) -> serde_json::Value {
 }
 
 /// `GET /v1/refine/spots`: see the module docs.
-pub(super) async fn spots(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn spots(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || Json(spots_of(&state)).into_response()).await
 }
 
@@ -484,7 +485,7 @@ fn score_text(min: f32) -> String {
 /// stale, failed, failed_count, sample, message}`; 400 for a bad field, 404 for a spot the reviewed frames
 /// do not have (it may have moved with a label change: the card reloads), 503 for an unplugged
 /// review folder.
-pub(super) async fn accept_spot_route(
+pub(in crate::server) async fn accept_spot_route(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -613,7 +614,7 @@ struct CapBody {
 /// `POST /v1/refine/static-cap` with `{cap}` (0 = off, at most [`MAX_STATIC_CAP`]): saves
 /// `training.static_cap` through [`save_setting`]; the next training run reads it. 200 `{success,
 /// message, cap}`, 400 for a number out of bounds.
-pub(super) async fn static_cap(
+pub(in crate::server) async fn static_cap(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -645,11 +646,11 @@ pub(super) async fn static_cap(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::test_util::{call, test_state_with};
     use super::*;
     use crate::collect::labels::bulk::test_support::put_frame_at;
     use crate::collect::labels::refine::{Answer, Kind, Suggestion};
     use crate::collect::labels::{BoxState, LabelBox, Source};
+    use crate::server::test_util::{call, test_state_with};
     use axum::body::Body;
     use axum::http::{Request, header};
     use std::path::PathBuf;
@@ -846,7 +847,7 @@ mod tests {
                     post_json(uri, body)
                 }
             };
-            let (s, _) = json(&state, super::super::test_util::anonymous(mk())).await;
+            let (s, _) = json(&state, crate::server::test_util::anonymous(mk())).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri}");
             if method == "POST" {
                 let cross = Request::post(uri)
@@ -857,7 +858,7 @@ mod tests {
                     .unwrap();
                 let (s, _) = json(&state, cross).await;
                 assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
-                let form = super::super::test_util::post_form(uri, "cap=5", false);
+                let form = crate::server::test_util::post_form(uri, "cap=5", false);
                 let (s, _) = json(&state, form).await;
                 assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
             }
@@ -978,7 +979,7 @@ mod tests {
         let (s, h, _) = call(
             &state,
             get(&format!(
-                "/dataset/image?path={}",
+                "/v1/dataset/image?path={}",
                 sp["sample"].as_str().unwrap()
             )),
         )
