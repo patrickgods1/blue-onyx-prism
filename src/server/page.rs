@@ -190,8 +190,8 @@ impl Page {
 }
 
 /// Test check: `html` (a page named `what`) draws the whole rail with `key`'s item alone current,
-/// each titled group's list named by its title, the body marked with `key`, and the shell's parts
-/// (the drawer, the Menu button, the restart and live status slots).
+/// each titled group's list named by its title, the body marked with `key`, the shell's parts
+/// (the drawer, the Menu button, the restart and live status slots) and one visible `<h1>`.
 #[cfg(test)]
 pub(crate) fn assert_rail(html: &str, key: &str, what: &str) {
     let start = html.find("<nav aria-label=\"Main\">").expect(what);
@@ -220,6 +220,11 @@ pub(crate) fn assert_rail(html: &str, key: &str, what: &str) {
     for id in ["rail-drawer", "rail-menu", "pending-restart", "live-status"] {
         assert!(html.contains(&format!("id=\"{id}\"")), "{what}: {id}");
     }
+    assert_eq!(html.matches("<h1").count(), 1, "{what}: one h1");
+    assert!(
+        !html.contains("<h1 class=\"sr-only\""),
+        "{what}: the h1 shows"
+    );
 }
 
 #[cfg(test)]

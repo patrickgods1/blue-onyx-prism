@@ -1,5 +1,5 @@
-{# The head of every Train tab: its title for screen readers (the rail names the tab), the status strip (counts and the "Suggested next" line, filled by train-area.js), and train-area.js itself, loaded here, above the tab's content, so every tab's scripts (Review's too) find TrainArea. #}
-<h1 class="sr-only">Train: {{ tab_title }}</h1>
+{# The head of every Train tab: its title (the page's one h1; small on Review, style.css), the status strip (counts and the "Suggested next" line, filled by train-area.js), and train-area.js itself, loaded here, above the tab's content, so every tab's scripts (Review's too) find TrainArea. #}
+<h1 class="train-title">{{ tab_title }}</h1>
 <div id="train-strip" data-tab="{{ tab }}" class="train-strip" aria-label="Where things stand" hidden>
   <ul class="train-counts" id="train-counts"></ul>
   <p class="train-next" role="status"><span class="train-next-k">Suggested next:</span> <span id="train-next-text"></span> <a id="train-next-link" href="/train" hidden></a></p>
