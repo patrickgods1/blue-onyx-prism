@@ -163,8 +163,12 @@ impl Page {
     /// A page for nobody signed in: no rail and nothing else that needs a session.
     pub(crate) const SIGNED_OUT: Page = Page { key: "" };
 
-    /// The page of the rail item `key` (an [`Item::key`]).
-    pub(crate) const fn new(key: &'static str) -> Self {
+    /// The page of the rail item `key` (an [`Item::key`]; debug builds check it is one).
+    pub(crate) fn new(key: &'static str) -> Self {
+        debug_assert!(
+            RAIL.iter().flat_map(|g| g.items).any(|i| i.key == key),
+            "{key:?} is no rail item"
+        );
         Page { key }
     }
 
@@ -182,6 +186,39 @@ impl Page {
     /// The rail ([`RAIL`]), for the template.
     pub(crate) fn rail(&self) -> &'static [Group] {
         RAIL
+    }
+}
+
+/// Test check: `html` (a page named `what`) draws the whole rail with `key`'s item alone current,
+/// each titled group's list named by its title, the body marked with `key`, and the shell's parts
+/// (the drawer, the Menu button, the restart and live status slots).
+#[cfg(test)]
+pub(crate) fn assert_rail(html: &str, key: &str, what: &str) {
+    let start = html.find("<nav aria-label=\"Main\">").expect(what);
+    let nav = &html[start..start + html[start..].find("</nav>").unwrap()];
+    let items: Vec<&Item> = RAIL.iter().flat_map(|g| g.items).collect();
+    assert_eq!(nav.matches("<li><a href=").count(), items.len(), "{what}");
+    assert_eq!(nav.matches("aria-current=").count(), 1, "{what}: {nav}");
+    let href = items.iter().find(|i| i.key == key).expect(key).href;
+    assert!(
+        nav.contains(&format!("<a href=\"{href}\" aria-current=\"page\">")),
+        "{what}: {nav}"
+    );
+    for (n, g) in RAIL.iter().enumerate().filter(|(_, g)| !g.title.is_empty()) {
+        let id = format!("rail-g{}", n + 1);
+        assert!(
+            nav.contains(&format!("id=\"{id}\">{}</p>", g.title))
+                && nav.contains(&format!("<ul aria-labelledby=\"{id}\">")),
+            "{what}: {}",
+            g.title
+        );
+    }
+    assert!(
+        html.contains(&format!("<body class=\"shell\" data-page=\"{key}\">")),
+        "{what}"
+    );
+    for id in ["rail-drawer", "rail-menu", "pending-restart", "live-status"] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{what}: {id}");
     }
 }
 

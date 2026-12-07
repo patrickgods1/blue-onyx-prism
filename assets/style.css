@@ -62,6 +62,9 @@
   --neutral-fg: #4a5262;
   --likely-bg: #d9f7ef;
   --likely-fg: #0b5e50;
+  /* Chip text in a Review box's colour (a drawn box, a dataset check suggestion): 4.5:1 on --card. */
+  --drawn-fg: #1f6fe0;
+  --refine-fg: #8d4ee8;
   --code-bg: #eef1f6;
   /* Destructive actions: 4.5:1 or more on --card, and --danger-fg on a --danger fill. */
   --danger: #b42318;
@@ -115,6 +118,8 @@
   --neutral-fg: #c3cad6;
   --likely-bg: #113a32;
   --likely-fg: #7fe9d2;
+  --drawn-fg: #6ea8ff;
+  --refine-fg: #b99aff;
   --code-bg: #232a36;
   --danger: #ff8a80;
   --danger-fg: #1b2029;
@@ -196,6 +201,7 @@ nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md
 /* The drawer: the rail in a modal dialog at the left edge, full height. */
 dialog.rail-drawer { inset: 0 auto 0 0; width: min(18rem, 85vw); max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; border-right: 1px solid var(--border); background: var(--card); color: var(--fg); overscroll-behavior: contain; }
 dialog.rail-drawer::backdrop { background: rgba(0, 0, 0, 0.5); }
+html:has(dialog.rail-drawer[open]) { overflow: hidden; }
 dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top)); }
 .rail-close { position: absolute; top: max(var(--sp-3), env(safe-area-inset-top)); right: var(--sp-3); margin: 0; }
 .rail-close button { margin: 0; }
@@ -207,6 +213,7 @@ dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top
   .shell .topbar .brand { display: inline; }
   .rail-menu { display: inline-flex; align-items: center; min-height: 44px; margin: 0; background: none; color: var(--head-fg); border-color: rgba(255, 255, 255, 0.35); }
   .rail nav a { min-height: 44px; }
+  .theme-switch label { display: flex; align-items: center; justify-content: center; min-height: 44px; }
 }
 /* `--main-px`: the page's side padding, at least the notch's inset (edge-to-edge parts such as
    the Review frame on a phone undo exactly this much). */
@@ -701,19 +708,20 @@ button.term.small { font-size: var(--fs-sm); }
 
 /* Chips: one short label in a tone, everywhere (Benchmark rows, Review boxes and HUD, class
    pickers, the Models list): `chip` plus ok | warn | bad | info | likely | drawn | refine; none
-   (or `same`) is neutral. A `button.term.chip` opens its reason (PrismTip). After `.warn`, whose
-   padding and radius it overrides. */
+   (or `same`) is neutral. A tone sets only --chip-bg / --chip-fg / --chip-bd, so a
+   `button.term.chip` (opens its reason, PrismTip) keeps them over `button.term`'s reset. After
+   `.warn`, whose padding and radius it overrides. */
 .chips { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); vertical-align: middle; }
-.chip, button.term.chip { display: inline-block; font-size: var(--fs-xs); font-weight: 600; line-height: 1.4; padding: 0 var(--sp-2); border: 1px solid; border-radius: var(--r-md); white-space: nowrap; text-decoration: none; }
-.chip { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--border); }
-.chip.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-fg); }
-.chip.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-fg); }
-.chip.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-fg); }
-.chip.info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-fg); }
-.chip.likely { background: var(--likely-bg); color: var(--likely-fg); border-color: var(--likely-fg); }
+.chip { --chip-bg: var(--neutral-bg); --chip-fg: var(--neutral-fg); --chip-bd: var(--border); }
+.chip, button.term.chip { display: inline-block; font-size: var(--fs-xs); font-weight: 600; line-height: 1.4; padding: 0 var(--sp-2); background: var(--chip-bg); color: var(--chip-fg); border: 1px solid var(--chip-bd); border-radius: var(--r-md); white-space: nowrap; text-decoration: none; }
+.chip.ok { --chip-bg: var(--ok-bg); --chip-fg: var(--ok-fg); --chip-bd: var(--ok-fg); }
+.chip.warn { --chip-bg: var(--warn-bg); --chip-fg: var(--warn-fg); --chip-bd: var(--warn-fg); }
+.chip.bad { --chip-bg: var(--err-bg); --chip-fg: var(--err-fg); --chip-bd: var(--err-fg); }
+.chip.info { --chip-bg: var(--info-bg); --chip-fg: var(--info-fg); --chip-bd: var(--info-fg); }
+.chip.likely { --chip-bg: var(--likely-bg); --chip-fg: var(--likely-fg); --chip-bd: var(--likely-fg); }
 /* The colours of their boxes on the Review frame (a drawn box, a dataset check suggestion). */
-.chip.drawn { background: var(--card); color: var(--rv-added); border-color: var(--rv-added); }
-.chip.refine { background: var(--card); color: #8d4ee8; border-color: var(--rv-ghost); }
+.chip.drawn { --chip-bg: var(--card); --chip-fg: var(--drawn-fg); --chip-bd: var(--rv-added); }
+.chip.refine { --chip-bg: var(--card); --chip-fg: var(--refine-fg); --chip-bd: var(--rv-ghost); }
 
 button.term.chip[aria-expanded="true"] { outline: 1px solid currentColor; }
 @media (hover: hover) { button.term.chip:hover { outline: 1px solid currentColor; } }
@@ -1200,6 +1208,9 @@ pre.tr-log { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.4rem 0 0;
 .tr-form label.check input { margin-top: 0.3rem; flex: none; }
 .tr-form .tr-field { margin: 0.6rem 0; min-width: 0; }
 .tr-form .tr-field > label:not(.check) { display: block; margin: 0 0 0.2rem; color: var(--muted); font-size: var(--fs-sm); }
+/* A field label with a glossary "?" after it, outside the <label> (the control's name stays the label's text). */
+.tr-form .tr-field > .tr-label { margin: 0 0 0.2rem; }
+.tr-form .tr-field > .tr-label > label { display: inline; margin: 0; }
 .tr-form .tr-field > p.small { margin: 0.2rem 0 0; }
 .tr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 0 1.5rem; }
 .tr-grid > .tr-span { grid-column: 1 / -1; }

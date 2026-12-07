@@ -1688,48 +1688,44 @@ mod tests {
     /// current, and names itself on <body> (Review's narrow rail and full width key on it).
     #[tokio::test]
     async fn every_page_draws_the_rail_with_its_own_item_current() {
+        use crate::server::page::{Page, RAIL, assert_rail};
         let state = test_state();
-        let mut pages: Vec<(String, &str)> = ["/", "/stats", "/test", "/config", "/logs"]
-            .map(|u| (u.to_string(), u))
-            .into();
+        let mut pages: Vec<(String, &str)> = [
+            ("/", "home"),
+            ("/stats", "stats"),
+            ("/test", "test"),
+            ("/config", "config"),
+            ("/logs", "logs"),
+        ]
+        .map(|(u, k)| (u.to_string(), k))
+        .into();
         for b in ["run", "compare", "tune", "history", "images"] {
-            pages.push((format!("/benchmark/{b}"), "/benchmark"));
+            pages.push((format!("/benchmark/{b}"), "benchmark"));
         }
-        for g in crate::server::page::RAIL {
+        for g in RAIL {
             for i in g.items.iter().filter(|i| i.href.starts_with("/train/")) {
-                pages.push((i.href.to_string(), i.href));
+                pages.push((i.href.to_string(), i.key));
             }
         }
         assert_eq!(pages.len(), 19);
-        let items: usize = crate::server::page::RAIL
-            .iter()
-            .map(|g| g.items.len())
-            .sum();
-        for (uri, current) in pages {
+        for (uri, key) in pages {
             let (s, html) = get_text(&state, &uri).await;
             assert_eq!(s, StatusCode::OK, "{uri}");
-            let start = html.find("<nav aria-label=\"Main\">").expect(&uri);
-            let nav = &html[start..start + html[start..].find("</nav>").unwrap()];
-            assert_eq!(nav.matches("<li><a href=").count(), items, "{uri}");
-            assert_eq!(nav.matches("aria-current=").count(), 1, "{uri}: {nav}");
-            assert!(
-                nav.contains(&format!("<a href=\"{current}\" aria-current=\"page\">")),
-                "{uri}: {nav}"
-            );
-            let key = crate::server::page::RAIL
-                .iter()
-                .flat_map(|g| g.items)
-                .find(|i| i.href == current)
-                .unwrap()
-                .key;
-            assert!(
-                html.contains(&format!("<body class=\"shell\" data-page=\"{key}\">")),
-                "{uri}"
-            );
-            for id in ["rail-drawer", "rail-menu", "pending-restart", "live-status"] {
-                assert!(html.contains(&format!("id=\"{id}\"")), "{uri}: {id}");
-            }
+            assert_rail(&html, key, &uri);
         }
+        // The Config page's restart answer (a POST that would restart this state's server); a
+        // job action's answer of the Refine tab: `runs::view`'s `each_tab_renders_only_its_own_cards`.
+        let restart = crate::server::config_page::MessageTemplate {
+            page: Page::new("config"),
+            heading: "Restarting".into(),
+            message: "m".into(),
+            refresh_secs: 5,
+            refresh_url: "/config".into(),
+            restarting: true,
+            generation: 1,
+            epoch: 1,
+        };
+        assert_rail(&restart.render().unwrap(), "config", "restart");
     }
 
     /// The phone drawer: style.css hides the rail and shows the Menu button under one media query,
@@ -2413,6 +2409,60 @@ console.log('ok');
             let text = std::fs::read_to_string(f).unwrap();
             for name in REMOVED {
                 assert!(!text.contains(name), "{} names .{name}", f.display());
+            }
+        }
+    }
+
+    /// `button.term` resets colour, fill and border (0,1,1 beats `.chip`), so a chip that is also
+    /// a term (Compare's `same`, Tune's reasons) lost its look: a tone sets only `--chip-*`
+    /// tokens and the one rule that paints them also names `button.term.chip`, after the
+    /// `button.term` rules it must win against at equal specificity.
+    #[test]
+    fn a_term_chip_keeps_its_tone() {
+        let css = static_file("style.css").unwrap();
+        let rule = |selector: &str| -> (usize, &str) {
+            let at = css
+                .find(&format!("\n{selector} {{"))
+                .unwrap_or_else(|| panic!("{selector}"));
+            let body = &css[at..];
+            (
+                at,
+                &body[body.find('{').unwrap() + 1..body.find('}').unwrap()],
+            )
+        };
+        let (paint_at, paint) = rule(".chip, button.term.chip");
+        for d in [
+            "background: var(--chip-bg)",
+            "color: var(--chip-fg)",
+            "border: 1px solid var(--chip-bd)",
+        ] {
+            assert!(paint.contains(d), "{d}");
+        }
+        for before in ["button.term", "button.term[aria-expanded=\"true\"]"] {
+            assert!(rule(before).0 < paint_at, "{before} comes first");
+        }
+        for tone in [
+            ".chip",
+            ".chip.ok",
+            ".chip.warn",
+            ".chip.bad",
+            ".chip.info",
+            ".chip.likely",
+            ".chip.drawn",
+            ".chip.refine",
+        ] {
+            let decls: Vec<_> = rule(tone)
+                .1
+                .split(';')
+                .filter_map(|d| d.split_once(':'))
+                .collect();
+            assert_eq!(decls.len(), 3, "{tone}");
+            for (prop, value) in decls {
+                assert!(prop.trim().starts_with("--chip-"), "{tone} sets {prop}");
+                assert!(
+                    value.trim().starts_with("var(--"),
+                    "{tone}: {value} is a token"
+                );
             }
         }
     }

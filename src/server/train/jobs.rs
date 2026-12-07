@@ -238,7 +238,7 @@ impl Default for Beside {
 }
 
 /// What works beside the queue now: memory only, one short lock each.
-fn beside(state: &AppState) -> Beside {
+pub(in crate::server) fn beside(state: &AppState) -> Beside {
     let now = Instant::now();
     let exports = state
         .resources

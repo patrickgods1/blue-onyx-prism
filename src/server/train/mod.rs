@@ -96,6 +96,26 @@ pub(crate) const ENOUGH_NIGHT_TO_AUTOLABEL: u64 = 200;
 /// counts as arrived then. The labelers' marker alone counts ([`AutoGap`]).
 pub(crate) const ENOUGH_NEW_TO_AUTOLABEL: u64 = 200;
 
+/// Where a job is: working, paused or waiting for its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum JobState {
+    Running,
+    Paused,
+    Queued,
+}
+
+impl JobState {
+    /// "running", "paused", "queued".
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Queued => "queued",
+        }
+    }
+}
+
 /// A job on the queue, as the strip words it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Job {
@@ -103,7 +123,16 @@ pub(crate) struct Job {
     pub(crate) what: String,
     /// The tab with its progress.
     pub(crate) tab: &'static str,
-    pub(crate) paused: bool,
+    pub(crate) state: JobState,
+}
+
+/// The jobs the Jobs tab lists (the queue's and those beside it: dataset exports, X-AnyLabeling
+/// imports, a benchmark run, model exports), by where they are; the rail's Jobs badge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct JobCounts {
+    pub(crate) running: u64,
+    pub(crate) paused: u64,
+    pub(crate) queued: u64,
 }
 
 /// What the strip shows and [`next_step`] decides from.
@@ -133,8 +162,10 @@ pub(crate) struct Summary {
     pub(crate) unused_model: Option<String>,
     /// The newest run ended in failure.
     pub(crate) last_run_failed: bool,
-    /// The running job, else the first queued one.
+    /// The queue's running job, else its paused one, else its first queued one.
     pub(crate) job: Option<Job>,
+    /// Every job the Jobs tab lists.
+    pub(crate) jobs: JobCounts,
     /// This machine can train.
     pub(crate) can_train: bool,
     /// This machine can run the open-vocabulary labelers.
@@ -209,7 +240,7 @@ const CHECK_COVER_DEN: u64 = 4;
 /// since the last one, an export not trained on, a failed run, and otherwise nothing to do.
 pub(crate) fn next_step(s: &Summary) -> NextStep {
     if let Some(j) = &s.job {
-        let verb = if j.paused { "paused" } else { "running" };
+        let verb = j.state.word();
         return step(
             "job",
             j.tab,
@@ -721,8 +752,14 @@ pub(super) fn tally_of(dir: &Path, wait: Duration) -> Option<Arc<Tally>> {
 
 /// [`tally_of`] with the [`AutoGap`] of the same walk.
 pub(super) fn walked_of(dir: &Path, wait: Duration) -> Option<Walked> {
-    walked_with(dir, wait, spawn_walk)
+    walked_with(dir, wait, Duration::ZERO, spawn_walk)
 }
+
+/// The least time between two walks a rail ask starts (`GET /v1/train/summary?rail=1`, every
+/// signed-in page off the Train tabs, `assets/shell.js`): an open Home or Stats tab on the
+/// machine that runs Blue Iris walks the review folder at most this often. A Train tab asks
+/// without it and gets [`keep_for`]'s spacing.
+const RAIL_GAP: Duration = Duration::from_secs(5 * 60);
 
 /// Starts a walk's thread (the seam [`walked_with`] takes, so a test can make it fail).
 type SpawnWalk = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
@@ -741,7 +778,9 @@ static SPAWN_WARNS: crate::logthrottle::Throttle =
 
 /// [`walked_of`] with the thread start passed in. A walk whose thread does not start leaves the
 /// folder not walking (QA-092: it stayed "counting" until a restart), so the next ask tries again.
-fn walked_with(dir: &Path, wait: Duration, spawn: SpawnWalk) -> Option<Walked> {
+/// An answer younger than `gap` is fresh whatever [`keep_for`] or a rescan says ([`RAIL_GAP`]);
+/// such an ask leaves the rescan's mark for the next ask without one.
+fn walked_with(dir: &Path, wait: Duration, gap: Duration, spawn: SpawnWalk) -> Option<Walked> {
     let mut kept = KEPT.lock_recover();
     if !kept.contains_key(dir) {
         kept.insert(dir.to_path_buf(), Kept::default());
@@ -750,10 +789,10 @@ fn walked_with(dir: &Path, wait: Duration, spawn: SpawnWalk) -> Option<Walked> {
         prune_kept(&mut kept, dir, Instant::now(), KEPT_MAX);
     }
     let k = kept.get_mut(dir)?;
-    let fresh = !k.redo
-        && k.done
-            .as_ref()
-            .is_some_and(|(at, took, _)| at.elapsed() < keep_for(*took));
+    let fresh = k.done.as_ref().is_some_and(|(at, took, _)| {
+        let age = at.elapsed();
+        age < gap || (!k.redo && age < keep_for(*took))
+    });
     if !fresh && !k.walking {
         k.walking = true;
         // Under the lock and before the walk reads a file: a drop after this redoes it again.
@@ -909,25 +948,40 @@ fn with_article(noun: &str) -> String {
     format!("{article} {noun}")
 }
 
-/// The job the strip names: a running one, else the first queued; training runs before the rest.
+/// The job the strip names: a running one, else a paused one, else the first queued; training
+/// before the rest.
 fn current_job(runs: &[RunRecord], tasks: &[crate::training::task::TaskRecord]) -> Option<Job> {
-    let run = |s: RunState| {
+    let run = |s: RunState, state: JobState| {
         runs.iter().any(|r| r.state == s).then(|| Job {
             what: "Training".to_string(),
             tab: TRAIN,
-            paused: s == RunState::Paused,
+            state,
         })
     };
-    let task = |s: RunState| {
+    let task = |s: RunState, state: JobState| {
         tasks.iter().find(|t| t.state == s).map(|t| Job {
             what: with_article(t.kind.noun()),
             tab: task_tab(t.kind),
-            paused: s == RunState::Paused,
+            state,
         })
     };
-    [RunState::Running, RunState::Paused, RunState::Queued]
-        .into_iter()
-        .find_map(|s| run(s).or_else(|| task(s)))
+    [
+        (RunState::Running, JobState::Running),
+        (RunState::Paused, JobState::Paused),
+        (RunState::Queued, JobState::Queued),
+    ]
+    .into_iter()
+    .find_map(|(s, state)| run(s, state).or_else(|| task(s, state)))
+}
+
+/// [`JobCounts`] of the Jobs tab's list ([`jobs::view`]; memory only, as that tab's poll).
+fn job_counts(list: &jobs::Jobs) -> JobCounts {
+    let paused = list.active.iter().filter(|l| l.paused).count();
+    JobCounts {
+        running: (list.active.len() - paused) as u64,
+        paused: paused as u64,
+        queued: list.queued.len() as u64,
+    }
 }
 
 /// The newest model when nothing uses it: not the default, no night model or verifier.
@@ -959,12 +1013,16 @@ fn last_autolabel(tasks: &[crate::training::task::TaskRecord]) -> Option<i64> {
         .max()
 }
 
-/// The strip's counts now. `wait`: see [`tally_of`].
-pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<Arc<Tally>>) {
+/// The strip's counts now. `wait`: see [`tally_of`]; `gap`: see [`walked_with`].
+pub(super) fn summary_of(
+    state: &AppState,
+    wait: Duration,
+    gap: Duration,
+) -> (Summary, Option<Arc<Tally>>) {
     let config = state.config_read().clone();
     let review_dir = config.collect.resolved_review_dir(&config.data_root());
     let dataset_dir = CollectSettings::for_config(&config).dir;
-    let walked = walked_of(&review_dir, wait);
+    let walked = walked_with(&review_dir, wait, gap, spawn_walk);
     let tally = walked.as_ref().map(|w| w.0.clone());
     let gap = walked.map(|w| w.1);
     let brief = crate::collect::global().brief_of(&dataset_dir);
@@ -1031,6 +1089,7 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
             unused_model: unused_model(&config, &runs),
             last_run_failed: runs.last().is_some_and(|r| r.state == RunState::Failed),
             job: current_job(&runs, &tasks),
+            jobs: job_counts(&jobs::view(&runs, &tasks, &|_| None, &jobs::beside(state))),
             can_train: cap.available,
             can_autolabel: cap.accelerator.is_some(),
         },
@@ -1040,11 +1099,20 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
 
 /// `GET /v1/train/summary`: the strip's counts, the rail's badges (every signed-in page asks,
 /// `assets/shell.js`) and [`next_step`]. It never waits for a walk: the last answer, however old,
-/// while a new one runs ([`keep_for`] spaces the walks), and `counted: false` until the first walk
-/// of a folder ends; ask again.
-pub(super) async fn summary(State(state): State<Arc<AppState>>) -> Response {
+/// while a new one runs ([`keep_for`] spaces the walks; `?rail=1`, the rail's ask off the Train
+/// tabs, [`RAIL_GAP`]), and `counted: false` until the first walk of a folder ends; ask again.
+pub(super) async fn summary(
+    State(state): State<Arc<AppState>>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let fields = super::form::parse(query.unwrap_or_default().as_bytes());
+    let gap = if super::form::checked(&fields, "rail") {
+        RAIL_GAP
+    } else {
+        Duration::ZERO
+    };
     blocking(move || {
-        let (s, _) = summary_of(&state, Duration::ZERO);
+        let (s, _) = summary_of(&state, Duration::ZERO, gap);
         let next = next_step(&s);
         Json(serde_json::json!({ "success": true, "summary": s, "next": next })).into_response()
     })
@@ -1055,7 +1123,7 @@ pub(super) async fn summary(State(state): State<Arc<AppState>>) -> Response {
 /// counted opens Review, which counts for itself.
 pub(super) async fn entry(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
-        let (s, _) = summary_of(&state, Duration::from_millis(400));
+        let (s, _) = summary_of(&state, Duration::from_millis(400), Duration::ZERO);
         let link = next_step(&s).link;
         // The server's redirect drops the fragment on some clients; the tab is what matters.
         let at = link.split('#').next().unwrap_or(&link).to_string();
@@ -1307,7 +1375,7 @@ mod tests {
             job: Some(Job {
                 tab: IMPORT,
                 what: "An import".to_string(),
-                paused: false,
+                state: JobState::Running,
             }),
             ..s
         };
@@ -1808,13 +1876,50 @@ mod tests {
             job: Some(Job {
                 what: "An import".to_string(),
                 tab: IMPORT,
-                paused: true,
+                state: JobState::Paused,
             }),
             ..counted()
         };
         let n = next_step(&s);
         assert_eq!((n.key, n.link.as_str()), ("job", "/train/import#jobs"));
         assert!(n.text.contains("An import is paused"), "{}", n.text);
+    }
+
+    /// A queued job is said queued (it read "running"), and the rail's counts cover every job.
+    #[test]
+    fn a_queued_job_is_said_queued() {
+        let rec = |id: &str, s: RunState| {
+            runs::tests::record(
+                id,
+                crate::training::dataset::SceneFilter::default(),
+                None,
+                s,
+                None,
+            )
+        };
+        let job = current_job(&[rec("q", RunState::Queued)], &[]).unwrap();
+        assert_eq!(job.state, JobState::Queued);
+        let n = next_step(&Summary {
+            job: Some(job),
+            ..counted()
+        });
+        assert!(n.text.starts_with("Training is queued."), "{}", n.text);
+        let all = [
+            rec("d", RunState::Done),
+            rec("q", RunState::Queued),
+            rec("p", RunState::Paused),
+            rec("r", RunState::Running),
+        ];
+        assert_eq!(current_job(&all, &[]).unwrap().state, JobState::Running);
+        let list = jobs::view(&all, &[], &|_| None, &jobs::Beside::default());
+        assert_eq!(
+            job_counts(&list),
+            JobCounts {
+                running: 1,
+                paused: 1,
+                queued: 1
+            }
+        );
     }
 
     #[test]
@@ -1917,7 +2022,7 @@ mod tests {
             job: Some(Job {
                 what: "A dataset check".to_string(),
                 tab: task_tab(TaskKind::Refine),
-                paused: false,
+                state: JobState::Running,
             }),
             ..counted()
         };
@@ -2352,10 +2457,56 @@ mod tests {
     fn a_walk_whose_thread_fails_to_start_is_tried_again() {
         let dir = scratch();
         let refused: SpawnWalk = |_| Err(std::io::Error::other("no threads left"));
-        assert!(walked_with(&dir, Duration::from_secs(1), refused).is_none());
+        assert!(walked_with(&dir, Duration::from_secs(1), Duration::ZERO, refused).is_none());
         assert!(!KEPT.lock_recover().get(&dir).unwrap().walking);
-        let w = walked_with(&dir, Duration::from_secs(60), spawn_walk).expect("walked");
+        let w =
+            walked_with(&dir, Duration::from_secs(60), Duration::ZERO, spawn_walk).expect("walked");
         assert_eq!(w.0.frames, 0);
+    }
+
+    /// The rail's asks off the Train tabs ([`RAIL_GAP`]): an answer younger than the gap serves
+    /// without a walk, past [`keep_for`] and after a rescan too (whose mark stays for a Train
+    /// tab's ask); an older one starts a walk.
+    #[test]
+    fn a_rail_ask_walks_at_most_once_per_gap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        // Counts the walk without running it (it would wait for the lock `walked_with` holds).
+        let counting: SpawnWalk = |_| {
+            STARTS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let dir = scratch();
+        let first = tally_of(&dir, Duration::from_secs(60)).expect("walked");
+        // The kept answer made `secs` ago, no walk running.
+        let made_ago = |secs: u64| {
+            let mut kept = KEPT.lock_recover();
+            let k = kept.get_mut(&dir).unwrap();
+            k.walking = false;
+            k.done.as_mut().unwrap().0 = Instant::now()
+                .checked_sub(Duration::from_secs(secs))
+                .unwrap();
+        };
+        let walks = |gap: Duration| {
+            let before = STARTS.load(Ordering::SeqCst);
+            let w = walked_with(&dir, Duration::ZERO, gap, counting).expect("kept");
+            assert!(Arc::ptr_eq(&w.0, &first), "the kept answer serves");
+            STARTS.load(Ordering::SeqCst) - before
+        };
+        made_ago(60); // past keep_for of a quick walk (10 s)
+        assert_eq!(walks(RAIL_GAP), 0, "a rail ask inside the gap");
+        assert_eq!(walks(Duration::ZERO), 1, "a Train tab's ask");
+        made_ago(60);
+        forget_tally(&dir);
+        assert_eq!(walks(RAIL_GAP), 0, "a rescan waits for the gap");
+        assert!(
+            KEPT.lock_recover().get(&dir).unwrap().redo,
+            "its mark stays"
+        );
+        assert_eq!(walks(Duration::ZERO), 1, "for a Train tab's ask");
+        made_ago(RAIL_GAP.as_secs() + 1);
+        assert_eq!(walks(RAIL_GAP), 1, "past the gap");
+        KEPT.lock_recover().get_mut(&dir).unwrap().walking = false;
     }
 
     /// A rescan: the kept answer still serves at once, a new walk starts; one running at the

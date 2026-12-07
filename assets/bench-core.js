@@ -577,11 +577,11 @@
     return e;
   };
   // A `button.term` with a tooltip (PrismTip): the glossary's entry `keyOrText`
-  // (PrismGlossary, glossary.js), else `keyOrText` itself.
+  // (PrismGlossary, glossary.js, when loaded), else `keyOrText` itself.
   PB.term = function (label, keyOrText) {
     var b = document.createElement("button"); b.type = "button"; b.className = "term";
     b.textContent = label;
-    if (PrismGlossary.text(keyOrText)) b.setAttribute("data-term", keyOrText); else b.setAttribute("data-tip", keyOrText);
+    if (typeof PrismGlossary !== "undefined" && PrismGlossary.text(keyOrText)) b.setAttribute("data-term", keyOrText); else b.setAttribute("data-tip", keyOrText);
     b.setAttribute("aria-expanded", "false");
     return b;
   };

@@ -2,7 +2,8 @@
 //! which theme it shows (the pure part), then the script as a page's <head> runs it, over a stub
 //! document: the theme is on `<html>` before anything paints, both theme-color metas and the
 //! color-scheme meta follow it, Auto follows the system while the page is open, a choice is kept
-//! in localStorage, and a page without storage still works.
+//! in localStorage, once the page is up the rail's switch shows with the choice checked and its
+//! radios choose, and a page without storage still works (Auto).
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI).
 
@@ -38,6 +39,14 @@ function page(stored, systemDark, storageThrows) {
   const metas = [{media: '(prefers-color-scheme: light)', content: '#light'},
                  {media: '(prefers-color-scheme: dark)', content: '#dark'}];
   const scheme = {content: 'light dark'};
+  // The rail's switch: hidden until the page is up (no script, no switch).
+  const box = {hidden: true};
+  const radios = ['auto', 'light', 'dark'].map(value => {
+    const r = {value, checked: false, on: {}, closest: sel => (sel === '[data-theme-switch]' ? box : null),
+      addEventListener(t, f) { this.on[t] = f; }};
+    r.pick = () => { radios.forEach(x => { x.checked = x === r; }); r.on.change(); };
+    return r;
+  });
   const mq = {matches: systemDark, addEventListener: (t, f) => mqListeners.push(f)};
   const localStorage = {
     getItem: k => { if (storageThrows) throw new Error('denied'); return k in store ? store[k] : null; },
@@ -46,7 +55,7 @@ function page(stored, systemDark, storageThrows) {
   const document = {
     documentElement: {setAttribute: (k, v) => { attrs[k] = v; }},
     querySelector: s => s === 'meta[name="color-scheme"]' ? scheme : null,
-    querySelectorAll: s => s === 'meta[name="theme-color"]' ? metas : [],
+    querySelectorAll: s => s === 'meta[name="theme-color"]' ? metas : s === 'input[name="theme"]' ? radios : [],
     addEventListener: (t, f) => { docListeners[t] = f; }
   };
   const win = {document, localStorage, matchMedia: () => mq,
@@ -54,7 +63,8 @@ function page(stored, systemDark, storageThrows) {
   win.globalThis = win;
   const ctx = vm.createContext(win);
   vm.runInContext(src, ctx);
-  return {attrs, store, metas, scheme, mq, mqListeners, winListeners, T: vm.runInContext('PrismTheme', ctx)};
+  return {attrs, store, metas, scheme, mq, mqListeners, winListeners, docListeners, box, radios,
+    checked: () => radios.filter(r => r.checked).map(r => r.value), T: vm.runInContext('PrismTheme', ctx)};
 }
 const shows = (p, t) => {
   assert.strictEqual(p.attrs['data-theme'], t);
@@ -84,11 +94,26 @@ shows(p, 'light');
 p.store['prism.theme'] = 'dark';
 p.winListeners.storage({key: 'prism.theme'});
 shows(p, 'dark');
-// No storage (a locked-down browser): Auto, and a choice lasts the page.
-p = page('dark', true, true);
-shows(p, 'dark');
-p.T.set('light');
+// The page is up: the switch shows with the stored choice checked; a radio chooses.
+p = page('dark', false);
+assert.ok(p.box.hidden, 'hidden before the page is up');
+p.docListeners.DOMContentLoaded();
+assert.ok(!p.box.hidden, 'shown');
+assert.deepStrictEqual(p.checked(), ['dark']);
+p.radios[1].pick();
 shows(p, 'light');
+assert.strictEqual(p.store['prism.theme'], 'light');
+p.radios[0].pick();
+assert.strictEqual(p.store['prism.theme'], 'auto');
+shows(p, 'light');
+// No storage (a locked-down browser): whatever was stored, Auto (here a light system); a choice
+// lasts the page.
+p = page('dark', false, true);
+shows(p, 'light');
+p.docListeners.DOMContentLoaded();
+assert.deepStrictEqual(p.checked(), ['auto']);
+p.T.set('dark');
+shows(p, 'dark');
 console.log('ok');
 "#;
 

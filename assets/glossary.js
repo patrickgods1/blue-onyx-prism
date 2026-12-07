@@ -32,8 +32,9 @@
     epoch: "One pass of training over every training frame.",
     heldout: "Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw.",
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",
-    gdino: "Grounding DINO (G-DINO), the open-vocabulary checker: a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
+    gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",
+    // No page names these two yet: the Review page will (web UI refactor P4 / P5).
     dup: "A second box on the same object; rejecting it as a duplicate keeps the other box.",
     seen: "How often you accepted (✓) or rejected (✗) a box at this spot on this camera before."
   };

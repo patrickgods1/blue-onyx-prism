@@ -1849,7 +1849,8 @@ mod tests {
                 (StatusCode::OK, Some(1)),
                 "{v}"
             );
-            let (strip, _) = crate::server::train::summary_of(&state, Duration::ZERO);
+            let (strip, _) =
+                crate::server::train::summary_of(&state, Duration::ZERO, Duration::ZERO);
             if let Some(open) = strip.open_relabel_add {
                 assert_eq!(open, (0, 1));
                 return;

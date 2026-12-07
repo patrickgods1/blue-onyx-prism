@@ -1,14 +1,17 @@
 // Blue Onyx Prism: the page shell of every signed-in page (base.html; served from /static/, ES5, no
 // build step, no inline scripts under the CSP): the rail's badges, the phone drawer, row menus.
-// - Badges: Review (frames to review), Refine (dataset check suggestions to answer) and Jobs (a job
-//   running or paused), from GET /v1/train/summary. One poll: off the Train area this script's own
-//   PrismPoll, every 60 s (backing off to 5 min on errors; nothing while the page is hidden; the
-//   poll header leaves the idle clock alone); on a Train tab (`#train-strip`) train-area.js's
-//   summary poll, which calls PrismShell.show. A count still being made shows no badge.
+// - Badges: Review (frames to review), Refine (dataset check suggestions to answer) and Jobs (any
+//   job the Jobs tab lists: running, else paused, else queued), from GET /v1/train/summary. One
+//   poll: off the Train area this script's own PrismPoll, every 60 s (backing off to 5 min on
+//   errors; nothing while the page is hidden; the poll header leaves the idle clock alone), asking
+//   `?rail=1` (the server walks the review folder for it at most every 5 min); on a Train tab
+//   (`#train-strip`) train-area.js's summary poll, which calls PrismShell.show. A count still being
+//   made shows no badge, and this poll asks again sooner (RECOUNT).
 // - The drawer (NARROW, the query style.css shows the Menu button under; a test keeps the two
 //   equal): the button moves the rail into a modal <dialog> (showModal: a focus trap, Esc, the
-//   rest of the page inert) and back when it closes; Close, a tap on the backdrop or a window
-//   that is no longer NARROW closes it.
+//   rest of the page inert, style.css stops the page scrolling) and back when it closes; Close, a
+//   tap on the backdrop, a window that is no longer NARROW or leaving the page (so Back from the
+//   page cache does not show it open) closes it.
 // - Row menus: `details.row-menu` (a row's "…" with its destructive actions, each opening the
 //   form's own confirm) closes on a click outside it, on Esc (the focus back on its summary) and
 //   when another opens.
@@ -33,9 +36,13 @@
     }
     var open = s.open_relabel_add ? s.open_relabel_add[0] + s.open_relabel_add[1] : 0;
     if (open > 0) out.refine = {text: short(open), label: plural(open, "suggestion", "suggestions") + " to answer"};
-    if (s.job) {
-      var verb = s.job.paused ? "paused" : "running";
-      out.jobs = {text: verb, label: s.job.what + " is " + verb};
+    var j = s.jobs || {};
+    var parts = [["running", j.running], ["paused", j.paused], ["queued", j.queued]].filter(function (p) { return p[1] > 0; });
+    if (parts.length) {
+      out.jobs = {
+        text: parts[0][0],
+        label: parts.map(function (p, i) { return (i ? p[1] : plural(p[1], "job", "jobs")) + " " + p[0]; }).join(", ")
+      };
     }
     return out;
   }
@@ -56,12 +63,17 @@
       slot.appendChild(PrismDom.el("span", "sr-only", ", " + b[key].label));
     });
   };
+  // Asks 5 s apart while the review folder's first count runs (`counted: false`), at most this
+  // many in a row, then the 60 s period.
+  var RECOUNT = 6, recount = RECOUNT;
   var poll = PrismPoll.create({
     period: 60000, max: 300000,
     run: function () {
-      return PrismFetch.send("/v1/train/summary", {cache: "no-store"}).then(function (a) {
+      return PrismFetch.send("/v1/train/summary?rail=1", {cache: "no-store"}).then(function (a) {
         if (!a.ok || !a.body || !a.body.summary) throw new Error("HTTP " + a.status);
         S.show(a.body.summary);
+        if (a.body.summary.counted) recount = RECOUNT;
+        else if (recount > 0) { recount--; setTimeout(poll.kick, 5000); }
       });
     }
   });
@@ -83,6 +95,7 @@
     });
     // The backdrop is the dialog itself (its content fills only the drawer's part).
     dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
+    window.addEventListener("pagehide", function () { if (dlg.open) dlg.close(); });
     var narrow = window.matchMedia ? window.matchMedia(NARROW) : null;
     var onChange = function () { if (!narrow.matches && dlg.open) dlg.close(); };
     if (narrow && narrow.addEventListener) narrow.addEventListener("change", onChange);

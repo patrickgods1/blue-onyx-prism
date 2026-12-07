@@ -2185,10 +2185,7 @@ mod tests {
         for (tab, own, script) in cards {
             let (page, probed) = page_of(&root, tab, all());
             assert_eq!(probed, [IMPORT, AUTOLABEL, TRAIN].contains(&tab), "{tab}");
-            assert!(
-                page.contains(&format!("<a href=\"/train/{tab}\" aria-current=\"page\">")),
-                "{tab}"
-            );
+            crate::server::page::assert_rail(&page, tab, tab);
             assert!(page.contains("<p class=\"notice\">done</p>"), "{tab}");
             assert_eq!(
                 page.matches("<div class=\"card\" id=\"jobs\">").count(),

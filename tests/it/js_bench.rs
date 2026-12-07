@@ -982,6 +982,39 @@ fn compare_latest_set_wins_and_a_failed_load_says_so() {
     );
 }
 
+/// Compare's column heads name glossary keys (`PB.term`, which shows any other text as itself):
+/// with every optional column on, each head's term is a glossary entry, so a misspelt key cannot
+/// pass as its own one-word tooltip.
+#[test]
+fn every_compare_head_term_is_in_the_glossary() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const view = {goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'v', notes: [], missing: [],
+    sets: [{id: 'a', title: 'A', frames: 10}], set: {id: 'a', scenes: []},
+    rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', rank: 1, position: 1, metric: {value: 0.8, low: 0.7, high: 0.9}, speed: {p95Ms: 100}, flags: {}}]};
+  const W = benchPage({path: '/benchmark/compare', step: 'compare', route: () => ({json: {success: true, compare: view}})}, []);
+  const all = W.ctx.BenchCore.COLUMNS.map(c => c.key);
+  W.ctx.localStorage = {getItem: k => (k === 'prism.bench.columns' ? JSON.stringify(all) : null), setItem() {}};
+  W.load('bench-compare.js');
+  await flush();
+  const heads = W.$('c-table').all().filter(e => e.tagName === 'TH');
+  assert.ok(heads.length >= 7 + all.length, 'every column shows: ' + heads.length);
+  const terms = heads.map(h => h.children.find(c => c.tagName === 'BUTTON')).filter(Boolean);
+  assert.ok(terms.length >= 16, 'the heads have terms (all but Model, Device, p50, p99): ' + terms.length);
+  for (const b of terms) {
+    const key = b.getAttribute('data-term');
+    assert.ok(key && W.ctx.PrismGlossary.text(key), b.textContent + ': data-term ' + key + ', data-tip ' + b.getAttribute('data-tip'));
+  }
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// F5, F7 on Tune & save: a slower Compare answer of the set before never replaces the table, so
 /// Save all posts the shown set's values; Save all waits while a set's table loads; a tune answer
 /// of the set before does not pull the page back; a failed load leaves no skeleton.
