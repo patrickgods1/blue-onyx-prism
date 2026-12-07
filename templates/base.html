@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Prism">
 <meta name="theme-color" content="#0f2747" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
+<script src="/static/theme.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <link rel="stylesheet" href="/static/style.css?v={{ crate::server::pages::asset_tag() }}">
 </head>
 <body>
@@ -29,6 +30,9 @@
   </nav>{% endif %}
   <span id="live-status" class="live-status" role="status" hidden></span>
   {% if nav != "" %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#models"></a> <button type="button" class="small danger" data-restart>Restart</button></span>
+  <fieldset class="theme-switch" data-theme-switch hidden><legend>Theme</legend>
+    <div class="seg"><label><input type="radio" name="theme" value="auto"> Auto</label><label><input type="radio" name="theme" value="light"> Light</label><label><input type="radio" name="theme" value="dark"> Dark</label></div>
+  </fieldset>
   <form method="post" action="/logout" class="signout" data-no-auth-check><span class="signed-in"><!--bop:user--></span> <button type="submit" class="small secondary">Sign out</button></form>{% endif %}
 </header>
 <script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>

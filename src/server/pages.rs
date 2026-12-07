@@ -56,6 +56,7 @@ macro_rules! asset {
 /// `data-*` attributes.
 pub(super) static STATIC_FILES: &[(&str, &str, &str)] = &[
     asset!("style.css", CSS),
+    asset!("theme.js", JS),
     asset!("live.js", JS),
     asset!("dom.js", JS),
     asset!("time.js", JS),
@@ -1300,7 +1301,7 @@ mod tests {
         assert!(
             String::from_utf8(b)
                 .unwrap()
-                .contains("prefers-color-scheme")
+                .contains(":root[data-theme=\"dark\"] {")
         );
         let (s, _) = get_text(&state, "/nope").await;
         assert_eq!(s, StatusCode::NOT_FOUND);
@@ -1327,6 +1328,7 @@ mod tests {
             }
         }
         for name in [
+            "theme.js",
             "live.js",
             "sort.js",
             "bench-core.js",
@@ -1461,13 +1463,22 @@ mod tests {
         ] {
             assert!(home.contains(want), "{want}");
         }
-        // The theme colours are the header's (`--head`), light then dark.
+        // The theme colours are the header's (`--head`), light then dark: theme.js sets both
+        // metas to the page's theme, so the browser's bar matches the page.
         let css = static_file("style.css").unwrap();
-        let (light, dark) = css
-            .split_once("@media (prefers-color-scheme: dark)")
-            .unwrap();
+        let (light, dark) = css.split_once(":root[data-theme=\"dark\"] {").unwrap();
+        let dark = &dark[..dark.find('}').unwrap()];
         assert!(light.contains("--head: #0f2747;"));
         assert!(dark.contains("--head: #0a0d12;"));
+        // One dark block, the only theme switch in the sheet; the Review box colours are drawn
+        // over a photo and stay the same in both themes.
+        assert!(!css.contains("prefers-color-scheme") && !css.contains("light-dark("));
+        assert_eq!(css.matches("[data-theme").count(), 1);
+        assert!(!dark.contains("--rv-"), "{dark}");
+        // theme.js runs blocking before the stylesheet: the first paint is in the theme.
+        let theme = home.find("<script src=\"/static/theme.js?v=").unwrap();
+        assert!(theme < home.find("<link rel=\"stylesheet\"").unwrap());
+        assert!(home.contains("data-theme-switch hidden"));
         // A Home Screen app has no address bar to come back from raw JSON.
         assert!(css.contains(
             "@media (display-mode: standalone) {\n  footer .endpoints { display: none; }\n}"
