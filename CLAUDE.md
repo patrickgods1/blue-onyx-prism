@@ -121,7 +121,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   `collect/labels/`, `backend/onnx_rewrite/`, `worker/`, ...).
 
 - **HTTP** (`src/server.rs` + `src/server/`): axum on a 2-thread tokio runtime (`runner.rs`); fs-heavy handlers run in
-  `server::blocking`. The listener is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable
+  `server::blocking`. Routes are listed per area (`routes()` in `server/train/`, `review.rs`, `refine/`,
+  `benchmark/`; the core lists in `server.rs`). URL rule: a route that is not a page (JSON, an image, a zip) is under
+  `/v1/`; a page's form posts are under the page (`<page>/<action>`); no aliases (moved URLs answer 404, `MOVED` /
+  `DROPPED` in `server.rs` tests). The listener is bound once per process (`bind` + `serve_on`) and serves `Shared`, the swappable
   current `AppState`, so it survives generation restarts. Shared route helpers (one way each; never a local copy): `server/answer.rs`
   (`json_fail` `{success,message}` for page routes, `json_error` `{success,message,error}` for core refusals,
   `Refused`/`Answer` (`into_parts` / `status` for an HTML or `json_error` answer), `json_body`, `body_bytes`),
@@ -322,7 +325,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     on (`LiveSettings::threshold_for`, so `auto` and fallbacks follow). A config with no models is seeded with
     IPcam-general.
   - Removing models: Resources Remove also drops the model's disabled config entries (an enabled one blocks it); the
-    Models card's Remove (`POST /config/models/remove`) drops a disabled entry, then deletes its files only inside
+    Models card's Remove (`POST /v1/models/remove`) drops a disabled entry, then deletes its files only inside
     `models_dir`, never a catalog model or one other entries use: only `.onnx`, `.xml` + `.bin` and `.yaml` / `.yml`
     classes, never inside `config::PROTECTED_DATA_DIRS`. Web folder edits pass `config::check_folder_edit`.
 
@@ -442,16 +445,16 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     / `dismissRefine` in `assets/review-rules.js`, and `refine::live_json` key for key, are parity-tested in
     `tests/it/js_rules.rs`.
   - Reports: `<review folder>/refine/report.json` (full) and `refine/report-quick.json` (quick); neither replaces the
-    other; a newer format is "newer", never "damaged". Server: `server/refine.rs`, `refine_spots.rs`,
-    `refine_floor.rs`, `refine_coverage.rs`; pure page sentences in `globalThis.RefineFloor` (`assets/train-refine.js`,
+    other; a newer format is "newer", never "damaged". Server: `server/refine/` (`mod.rs`, `spots.rs`,
+    `floor.rs`, `coverage.rs`); pure page sentences in `globalThis.RefineFloor` (`assets/train-refine.js`,
     node-tested).
 
-- **Train area** (`server/train_area.rs`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
-  nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`; old `/dataset`, `/review`,
-  `/training` redirect (307). `GET /v1/train/summary` + `train_area::next_step` fill the strip (`queue::tally` on its own
+- **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
+  nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`; a tab's form posts are under it
+  (`/train/<tab>/<action>`). `GET /v1/train/summary` + `train::next_step` fill the strip (`queue::tally` on its own
   thread, a stale answer served while it walks; the check steps' counts come from `server::refine::open_cached`, never
-  waited for). Jobs tab: `server/train_jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
-  Train / Models have one template struct each over the shared `TrainPage` (`server/training/view.rs::tab_view`;
+  waited for). Jobs tab: `server/train/jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
+  Train / Models have one template struct each over the shared `TrainPage` (`server/train/runs/view.rs::tab_view`;
   each builds only what its tab shows) and load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
   (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
 
@@ -498,7 +501,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     on. Undo: `bulk::bulk_restore_reopened`.
   - SAM 3 (opt-in, gated, `catalog/autolabel.rs`) takes gdino's seat; nothing here claims it is better (its full
     evaluation has not run). **SAM 3 boxes never triage `accept`** (`ACCEPT_SCORE` was tuned for gdino + RF-DETR and a
-    bulk accept reaches exports), are never dismissed by tier or spot. Access UI: `server/sam3_access.rs`.
+    bulk accept reaches exports), are never dismissed by tier or spot. Access UI: `server/train/sam3_access.rs`.
   - Tiers (`triage::tier`, constants in `triage.rs`): dismissed boxes are `state: rejected` with a dismissal reason;
     `labels::needs_decision` refuses a save that would turn a flagged box into a label.
 
@@ -539,12 +542,14 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 
 - **Web UI assets** (`assets/`, `templates/`, askama): debug builds read `assets/` from the source tree per request
   (`embedded!` in `server/pages.rs`; a debug binary moved off its tree answers 500 on `/static/*`); release embeds them.
+  Every `/static/` URL a page names carries `?v=` from `pages::asset_tag()` (release: a hash of the embedded assets;
+  debug: the start time).
   - `assets/live.js`: `PrismPoll` (chained, never two in flight, nothing while hidden; `PrismPoll.latest` aborts a
     superseded request; `tests/it/js_poll.rs`; polls send
     `X-Prism-Poll: 1`, reloads they make go through `PrismPoll.navigate`), the in-page sign-in dialog on a 401 that
     replays waiting requests once (native POST forms check the session first unless `data-no-auth-check`),
     `PrismDraft` (sessionStorage drafts restored only at the same revision), `PrismViewport`, `PrismPointer`,
-    `PrismTip` (information only in a `title` needs a tap-to-pin `button.term`, touch has no hover). Incremental polls: `server/training/poll.rs`
+    `PrismTip` (information only in a `title` needs a tap-to-pin `button.term`, touch has no hover). Incremental polls: `server/train/runs/poll.rs`
     (`TrainMetrics.poll`, node parity test), `server/benchmark/poll.rs`.
   - `assets/dom.js` (loaded right after live.js), the one copy pages use (`tests/it/js_dom.rs`):
     - `PrismFetch.send(url, opts)` is the one request: resolves `{status, ok, statusText, body}` whatever the status
@@ -627,7 +632,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   predictions[{x_min,y_min,x_max,y_max,confidence,label}], count, command, moduleId, executionProvider, canUseGPU,
   inferenceMs, processMs, analysisRoundTripMs`.
 - A new config key needs a `| `key` |` row in README.md's config tables: tests in `src/config.rs`,
-  `src/training/config.rs` and `src/collect/config.rs` fail on a missing one.
+  `src/training/config.rs` and `src/collect/config.rs` fail on a missing one. A new route needs a row in README's
+  "HTTP API" table (`server::tests::readme_api_table_names_every_route`).
 - Twins must stay equal: rules that decide what reaches exports live in `assets/review-rules.js` (pure, no DOM,
   `globalThis.ReviewRules`) with Rust twins, checked through `node` by `tests/it/js_rules.rs`; Python twins
   (`Convergence`, COCO tables) have parity tests.
