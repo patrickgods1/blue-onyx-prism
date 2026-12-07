@@ -40,8 +40,6 @@
 //   out (twin: `training::dataset::is_cell_tag`).
 // - globalThis.BenchPoll: runUri(modelsTag), step(last, answer): what a run poll's answer means
 //   (GET /v1/benchmark?only=run; src/server/benchmark/poll.rs checks it in node).
-// - TERMS / globalThis.PrismBench.tipText(key): the glossary behind `button.term[data-term]`
-//   (PrismTip, live.js).
 (function (root) {
   "use strict";
   function has(v) { return v !== null && v !== undefined && !(typeof v === "number" && isNaN(v)); }
@@ -543,27 +541,6 @@
     return k === "in-sample" ? "in-sample (too little data)" : folds + " folds" + (k === "partly" ? ", partly in-sample" : "");
   }
 
-  // ---- glossary --------------------------------------------------------------------------------
-  var TERMS = {
-    oof: "Cross-validated: the confidence is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
-    ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in.",
-    rank: "Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero.",
-    fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
-    confidence: "The suggested confidence for this model on this device: the pick on every frame for your goal. 0.34 = 34% in Blue Iris.",
-    p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
-    recall: "Share of the labelled objects found at the confidence shown.",
-    precision: "Share of the detections that were a labelled object at the confidence shown.",
-    f1: "Precision and recall with equal weight.", f2: "Recall counts more than precision: fewer missed objects.", f05: "Precision counts more than recall: fewer false alerts.",
-    ap50: "Average precision over every confidence, a box counting at IoU 0.5.", ap50_95: "Average precision over IoU 0.5 to 0.95: rewards tight boxes too.",
-    roc_auc: "How well a frame's top confidence separates frames with an object from empty ones (0.5 = chance).",
-    first_load: "Compile (or cache load) plus warm-up of this model on this device when it starts.",
-    cpu: "Detections compared image by image with the CPU device's, at this device's served confidence: catches a broken device path.",
-    burst: "p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included.",
-    last_answer: "Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers.",
-    low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide."
-  };
-  function tipText(k) { return TERMS[k] || ""; }
-
   var store = {
     get: function (k, dflt) { try { var v = root.localStorage.getItem("prism.bench." + k); return v === null ? dflt : JSON.parse(v); } catch (e) { return dflt; } },
     set: function (k, v) { try { root.localStorage.setItem("prism.bench." + k, JSON.stringify(v)); } catch (e) { /* no storage: the choice lasts for this page */ } }
@@ -575,12 +552,12 @@
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
     sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, burstSeconds: burstSeconds, burstFacts: burstFacts, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, TERMS: TERMS, store: store
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};
   var PB = root.PrismBench = root.PrismBench || {};
-  PB.tipText = tipText; PB.has = has;
+  PB.has = has;
 
   // ---- document helpers (called in a browser only) -----------------------------------------------
   // el(tag, cls, text) or el(tag, {attr: value, text, class}, children).
@@ -599,11 +576,12 @@
     }
     return e;
   };
-  // A `button.term` with a tooltip (PrismTip): `key` from TERMS, else `text` itself.
+  // A `button.term` with a tooltip (PrismTip): the glossary's entry `keyOrText`
+  // (PrismGlossary, glossary.js), else `keyOrText` itself.
   PB.term = function (label, keyOrText) {
     var b = document.createElement("button"); b.type = "button"; b.className = "term";
     b.textContent = label;
-    if (TERMS[keyOrText]) b.setAttribute("data-term", keyOrText); else b.setAttribute("data-tip", keyOrText);
+    if (PrismGlossary.text(keyOrText)) b.setAttribute("data-term", keyOrText); else b.setAttribute("data-tip", keyOrText);
     b.setAttribute("aria-expanded", "false");
     return b;
   };

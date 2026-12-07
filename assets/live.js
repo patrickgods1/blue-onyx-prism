@@ -49,7 +49,7 @@
 // (PrismLive.view.busy defers a re-render of a section holding one). Not `:hover`, which a tap
 // leaves set on iOS until the next tap elsewhere, so a tapped chart froze its section.
 // PrismTip: the one tooltip bubble of every page for `button.term` (text in `data-tip`, or a
-// Benchmark glossary key in `data-term`, bench-core.js): shown while a mouse is over it or it has keyboard
+// glossary key in `data-term`, glossary.js): shown while a mouse is over it or it has keyboard
 // focus, kept open by a click / tap until a tap elsewhere or Esc.
 (function (root) {
   "use strict";
@@ -1149,7 +1149,7 @@
   // iOS turns the first tap on an element whose mouseover changes the page into a hover only, so
   // the tap never pinned the bubble. The listeners are delegated on the document in the capture
   // phase, so a term inside a sortable header never reaches the header's click / Enter / Space
-  // handlers. Text: `data-tip`, else the Benchmark glossary entry `data-term` (bench-core.js TERMS).
+  // handlers. Text: `data-tip`, else the glossary's entry `data-term` (PrismGlossary, glossary.js).
   var tipBubble = null, tipAnchor = null, tipAnchorId = null, tipPinned = false, tipQuiet = null;
   function ensureBubble() {
     if (tipBubble) return tipBubble;
@@ -1159,8 +1159,7 @@
   }
   function tipTextOf(b) {
     if (b.dataset.tip) return b.dataset.tip;
-    var PB = window.PrismBench;
-    return b.dataset.term && PB && PB.tipText ? PB.tipText(b.dataset.term) : "";
+    return b.dataset.term && window.PrismGlossary ? window.PrismGlossary.text(b.dataset.term) : "";
   }
   function tipPlace() {
     if (!tipAnchor || !tipBubble) return;

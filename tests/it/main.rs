@@ -22,6 +22,7 @@ mod integration_http;
 mod js_bench;
 mod js_charts;
 mod js_dom;
+mod js_glossary;
 mod js_harness;
 mod js_pickers;
 mod js_poll;

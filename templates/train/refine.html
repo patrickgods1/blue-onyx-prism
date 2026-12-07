@@ -1,11 +1,12 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/head.html" %}
 <div class="tr" id="refine-tab">
 <div class="card" id="refine-check">
   <h2>Check the dataset</h2>
-  <p class="muted">Short throwaway models each learn from most of your reviewed camera days, then look at the days they never saw and say where they disagree with your labels: a box nobody drew, a label no model found, an object that looks like another class. The check changes no box. It only leaves suggestions on the frames for you to confirm on the <a href="/train/review">Review</a> tab. With 4 folds of 8 epochs it takes about an hour on a mid-range GPU, and the GPU is busy meanwhile: other jobs wait their turn.</p>
+  <p class="muted">Short throwaway models each learn from most of your reviewed camera days, then look at the days they never saw and say where they disagree with your labels: a box nobody drew, a label no model found, an object that looks like another class. The check changes no box. It only leaves suggestions on the frames for you to confirm on the <a href="/train/review">Review</a> tab. With 4 folds {% call ui::term("fold") %}{% endcall %} of 8 epochs {% call ui::term("epoch") %}{% endcall %} it takes about an hour on a mid-range GPU, and the GPU is busy meanwhile: other jobs wait their turn.</p>
   <form id="refine-form" class="tr-form">
     <fieldset id="refine-mode">
       <legend>How to check</legend>

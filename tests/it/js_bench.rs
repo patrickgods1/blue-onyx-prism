@@ -785,6 +785,7 @@ function page(o) {
   W.load = name => vm.runInContext(fs.readFileSync(path.join(ASSETS, name), 'utf8'), ctx, {filename: name});
   W.load('live.js'); // before `document`: PrismPoll only
   W.load('dom.js');  // PrismDom, PrismFetch, PrismFmt (base.html loads it next)
+  W.load('glossary.js');  // PrismGlossary (then, as base.html does)
   const p = o.path || '/benchmark/compare';
   Object.assign(ctx, {
     window: ctx, document: doc, history: {replaceState() {}},

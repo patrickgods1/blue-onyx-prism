@@ -1,0 +1,3 @@
+{# Markup the pages share, as askama macros: `{% import "ui_macros.html" as ui %}` at a template's top, then `{% call ui::term(key) %}{% endcall %} with the key quoted`. Its name is unique in templates/ on purpose: askama looks a name up beside the importing template first, so a file of the same name in a subfolder (train/) would be taken instead.
+   term(key): the tap-to-pin "?" after a word the glossary explains; PrismTip (live.js) opens its one sentence from PrismGlossary (assets/glossary.js), which must hold `key` (tests/it/js_glossary.rs). #}
+{% macro term(key) %}<button type="button" class="term" data-term="{{ key }}">?</button>{% endmacro %}

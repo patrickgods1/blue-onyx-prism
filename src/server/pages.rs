@@ -60,6 +60,7 @@ pub(super) static STATIC_FILES: &[(&str, &str, &str)] = &[
     asset!("theme.js", JS),
     asset!("live.js", JS),
     asset!("dom.js", JS),
+    asset!("glossary.js", JS),
     asset!("shell.js", JS),
     asset!("time.js", JS),
     asset!("sort.js", JS),
@@ -1332,6 +1333,7 @@ mod tests {
         for name in [
             "theme.js",
             "shell.js",
+            "glossary.js",
             "live.js",
             "sort.js",
             "bench-core.js",
