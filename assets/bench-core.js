@@ -152,18 +152,18 @@
     var f = (row && row.flags) || {}, out = [];
     if (row && row.isDefault) out.push({cls: "tag", text: "default", tip: "The model Blue Iris's default detection route uses."});
     if (f.trainedHere && f.unknownSeen) {
-      out.push({cls: "bn-chip warn", text: "training unknown", tip: "Which of these frames it trained on cannot be told (" + f.unknownSeen + "), so it is never ranked among the fair rows. Its training run's lists must be readable (Train area) for it to be judged on the frames it never saw."});
+      out.push({cls: "chip warn", text: "training unknown", tip: "Which of these frames it trained on cannot be told (" + f.unknownSeen + "), so it is never ranked among the fair rows. Its training run's lists must be readable (Train area) for it to be judged on the frames it never saw."});
     } else if (f.trainedHere) {
       var share = has(f.trainedOnShare) ? Math.round(f.trainedOnShare * 100) + "% of" : "some of";
-      out.push({cls: "bn-chip warn", text: "trained here", tip: "It trained or validated on " + share + " these frames: its scores here say little about new frames, so it is never ranked among the fair rows."});
+      out.push({cls: "chip warn", text: "trained here", tip: "It trained or validated on " + share + " these frames: its scores here say little about new frames, so it is never ranked among the fair rows."});
     }
-    if (f.tooSlow) out.push({cls: "bn-chip bad", text: "too slow", tip: "Its p95 is over the goal's speed budget."});
-    if (f.unmet) out.push({cls: "bn-chip bad", text: "target not met", tip: "The goal's target does not hold on the 95% bound of its cross-validated counts."});
-    if (f.served) out.push({cls: "bn-chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
-    if (f.staleRules) out.push({cls: "bn-chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
-    if (f.lowConfidence) out.push({cls: "bn-chip warn", text: "low confidence", tip: f.lowConfidence});
-    if (f.relative) out.push({cls: "bn-chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its confidence cannot be saved."});
-    if (f.flat) out.push({cls: "bn-chip same", text: "flat curve", tip: "Every confidence scores about the same here: the pick says nothing about the confidence to use."});
+    if (f.tooSlow) out.push({cls: "chip bad", text: "too slow", tip: "Its p95 is over the goal's speed budget."});
+    if (f.unmet) out.push({cls: "chip bad", text: "target not met", tip: "The goal's target does not hold on the 95% bound of its cross-validated counts."});
+    if (f.served) out.push({cls: "chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
+    if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
+    if (f.lowConfidence) out.push({cls: "chip warn", text: "low confidence", tip: f.lowConfidence});
+    if (f.relative) out.push({cls: "chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its confidence cannot be saved."});
+    if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every confidence scores about the same here: the pick says nothing about the confidence to use."});
     return out;
   }
 

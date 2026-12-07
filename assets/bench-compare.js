@@ -267,7 +267,7 @@
       var counted = (v.set && v.set.classes) || [], named = (goal.classes || []).length > 0;
       var crow = ((r && r.classes) || []).map(function (c) {
         var low = c.objects < 50;
-        var tag = named ? el("span", {class: "bn-chip " + (counted.indexOf(c["class"]) >= 0 ? "ok" : "same"), text: counted.indexOf(c["class"]) >= 0 ? "counts" : "detail only"}) : null;
+        var tag = named ? el("span", {class: "chip " + (counted.indexOf(c["class"]) >= 0 ? "ok" : "same"), text: counted.indexOf(c["class"]) >= 0 ? "counts" : "detail only"}) : null;
         return el("tr", {}, [el("td", {class: "bn-lead rc-title", "data-label": "Class"}, [c["class"], tag ? " " : null, tag]),
           el("td", {class: "num", "data-label": "Objects", text: fmt.int(c.objects)}),
           cellLow("Recall", fmt.n2(c.recall), low, c.objects), cellLow("Precision", fmt.n2(c.precision), low, c.objects),

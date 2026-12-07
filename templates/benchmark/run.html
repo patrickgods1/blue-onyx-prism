@@ -19,7 +19,7 @@
       <div class="bn-ds">
         <label class="check{% if !d.selectable %} unavailable{% endif %}"><input type="checkbox" name="dataset" value="{{ d.value }}" data-images="{{ d.images }}"{% if d.checked && d.selectable %} checked{% endif %}{% if !d.selectable %} disabled{% endif %}>
           <span class="bn-main"><strong>{{ d.title }}</strong>{% if !d.tests.is_empty() %}<span class="bn-sub">{{ d.tests }}</span>{% endif %}{% if !d.size.is_empty() %}<span class="bn-sub">{{ d.size }}</span>{% endif %}</span></label>
-        <span class="bn-side">{% if !d.state_text.is_empty() %}<span class="bn-chip {{ d.chip }}">{{ d.state_text }}</span>{% endif %}
+        <span class="bn-side">{% if !d.state_text.is_empty() %}<span class="chip {{ d.chip }}">{{ d.state_text }}</span>{% endif %}
           {% if let Some(id) = d.download_id %}<button type="button" class="small secondary" data-download="{{ id }}" aria-label="Download {{ d.title }}">Download</button>{% endif %}
           {% if d.folder %}<button type="button" class="small danger" data-remove-folder="{{ d.value }}" aria-label="Remove the folder {{ d.title }}">Remove</button>{% endif %}</span>
       </div>

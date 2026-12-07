@@ -2259,6 +2259,80 @@ console.log('ok');
         assert!(plain_vh("calc(100vh - 1rem)") && !plain_vh("90dvh") && !plain_vh("80svh"));
     }
 
+    /// The Review legend's swatches and chips use `--rv-*`, the canvas draws with review.js
+    /// `COLORS`: each `--rv-<name>` token is the colour of the same name there (`sug-drop` =
+    /// `sugDrop`), so the legend shows what the frame shows.
+    #[test]
+    fn the_review_box_tokens_are_the_canvas_colours() {
+        let css = static_file("style.css").unwrap();
+        let js = static_file("review.js").unwrap();
+        let colors = &js[js.find("var COLORS = {").unwrap()..];
+        let colors = &colors[..colors.find("};").unwrap()];
+        let mut seen = 0;
+        for line in css.lines() {
+            let Some((name, value)) = line
+                .trim()
+                .strip_prefix("--rv-")
+                .and_then(|l| l.strip_suffix(';'))
+                .and_then(|l| l.split_once(": "))
+            else {
+                continue;
+            };
+            if !value.starts_with('#') {
+                continue;
+            }
+            let key = match name.split_once('-') {
+                Some((a, b)) => format!("{a}{}{}", b[..1].to_uppercase(), &b[1..]),
+                None => name.to_string(),
+            };
+            assert!(
+                colors.contains(&format!("{key}: '{value}'")),
+                "--rv-{name}: {value} is not COLORS.{key}"
+            );
+            seen += 1;
+        }
+        assert!(seen >= 10, "the tokens are found: {seen}");
+    }
+
+    /// One chip class (`.chip` + a tone) replaced the per-page ones, which style.css no longer
+    /// styles: no template, script or Rust string names them (scripts build class names too).
+    #[test]
+    fn no_page_names_a_removed_chip_class() {
+        const REMOVED: [&str; 6] = [
+            "rv-chip",
+            "bn-chip",
+            "cp-badge",
+            "rv-hud-chip",
+            "chip-nc",
+            "chip-same",
+        ];
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x == "html" || x == "js" || x == "css" || x == "rs")
+                {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for dir in ["templates", "assets", "src"] {
+            walk(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 100, "{}", files.len());
+        for f in files.iter().filter(|f| !f.ends_with("server/pages.rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            for name in REMOVED {
+                assert!(!text.contains(name), "{} names .{name}", f.display());
+            }
+        }
+    }
+
     /// Phones: `vh` is the tallest viewport (toolbars hidden), so a panel or dialog sized by it
     /// runs under the browser's toolbars. Each such height is followed by a `dvh` / `svh` one in
     /// the same rule (the `vh` stays first as the fallback). iOS inflates text in landscape

@@ -213,14 +213,14 @@ fn row_chips_columns_and_texts() {
         v["chips"],
         json!([
             ["tag", "default"],
-            ["bn-chip warn", "trained here"],
-            ["bn-chip bad", "too slow"],
-            ["bn-chip bad", "target not met"],
-            ["bn-chip same", "served"],
-            ["bn-chip warn", "stale rules"],
-            ["bn-chip warn", "low confidence"],
-            ["bn-chip same", "relative"],
-            ["bn-chip same", "flat curve"]
+            ["chip warn", "trained here"],
+            ["chip bad", "too slow"],
+            ["chip bad", "target not met"],
+            ["chip same", "served"],
+            ["chip warn", "stale rules"],
+            ["chip warn", "low confidence"],
+            ["chip same", "relative"],
+            ["chip same", "flat curve"]
         ])
     );
     assert!(v["tip"].as_str().unwrap().contains("25% of these frames"));

@@ -48,7 +48,7 @@
   <p class="muted small">Runs queued together with several scenes or seeds, benchmarked on the same held-out frames. AP50-95 per scene of the held-out frames (AP50 beneath); <strong>bold</strong> = the best of the column. Person R / Vehicle R / False alerts / Person FA: what alerting sees at the model's confidence threshold, over every held-out frame (highest recall, lowest false-alert rate are best; Person FA counts frames without a person, so a parked car does not hide a false person alert). Random picks: AP50-95 on the held-out frames the Review queue picked at random, the least biased score, shown once every run has at least 50 of them. The routed row pairs the day run's day AP with the night run's night / IR AP, as a model with a night model would score (no combined AP is made up). JSON: <code>/v1/train/compare?group=&lt;group&gt;</code>.</p>
   {% for g in comparisons %}
   <details class="tr-compare"{% if g.open %} open{% endif %}>
-    <summary>{{ g.group }} <span class="muted small">({{ g.rows.len() }} rows)</span>{% if !g.comparable %} <span class="chip chip-nc">not comparable</span>{% endif %}</summary>
+    <summary>{{ g.group }} <span class="muted small">({{ g.rows.len() }} rows)</span>{% if !g.comparable %} <span class="chip warn">not comparable</span>{% endif %}</summary>
     {% if !g.comparable %}<p class="warn small">Not comparable: the held-out frames differ.</p>{% endif %}
     {% if !g.warnings.is_empty() %}<ul class="warn-list small">{% for w in g.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
     <div class="scroll">

@@ -97,7 +97,7 @@ now += 26 * 60000;
 pace.show();
 assert.deepStrictEqual(words(), ['Session 2 frames · 4 boxes, 0.4 a minute · 67% accepted · 46 min', 'Take a break? ']);
 const brk = line.children[1];
-assert.strictEqual(brk.cls, 'rv-chip warn');
+assert.strictEqual(brk.cls, 'chip warn');
 assert.strictEqual(brk.children[0].button, 'Later');
 assert.strictEqual(brk.children[0].cls, 'secondary');
 brk.children[0].fn();
@@ -114,7 +114,7 @@ for (let i = 0; i < 4; i++) { now += 2000; fast.noteSaved({ accepted: 1, rejecte
 assert.strictEqual(words().length, 1, '14 frames: too few to say');
 for (let i = 0; i < 6; i++) { now += 2000; fast.noteSaved({ accepted: 1, rejected: 0, decided: 1, drawn: 0 }, now - 2000); }
 assert.deepStrictEqual(words(), ['Session 20 frames · 30 boxes, 8.2 a minute · 67% accepted · 3 min', 'Going fast: check the small boxes']);
-assert.strictEqual(line.children[1].cls, 'rv-chip warn');
+assert.strictEqual(line.children[1].cls, 'chip warn');
 assert.ok(now - start < 45 * 60000);
 
 // No line on the page: nothing drawn, nothing set.
