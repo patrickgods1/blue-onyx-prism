@@ -603,8 +603,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     --remove-data-folder <folder>` (std `remove_dir_all`: every entry opened by handle relative to its parent, a link
     deleted as the link, never `rd`), run by `data_folder.ps1` after its trust check (`tests/it/remove_data_folder.rs`;
     smoke round 5 races it with `junction-racer.ps1 -RacerFlip` and requires `rd /s` to be caught, the cargo test only
-    reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path from the data root down
-    for links right before each write (`Assert-BopNoLink`, `Test-BopLink`; by path, not by handle). The MSI keeps only
+    reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path for links from the data
+    root (in `install_service.ps1` also the install dir) down, right before each write (`Assert-BopNoLink`,
+    `Test-BopLink`; by path, not by handle). Both take plain drive paths only (`Get-BopPathProblem`: `X:\...`; no
+    `\?\`, `\.\`, `\??\`, UNC, drive-relative or `:` stream name). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
     action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
@@ -615,15 +617,21 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     folder itself without DELETE, and `OWNER RIGHTS` read-permissions only (`Get-BopModifyAces`; the service process
     is still LocalService to `GetOwnerSid`, so what it creates is owned by LocalService). The SID is defence in depth:
     the service shares LocalService's logon session. A root with LocalService's (S1b) layout passes the trust check and
-    is rewritten after `Reset-BopLocalServiceBelow` (explicit LS entries removed, a protected DACL naming LS inherits
-    again; a walk that never enters a reparse point). A folder the service makes under the root inherits the root's
-    private DACL (`private_dir::private_already`, debug log). `acl::protect` lets the token's groups decide first,
+    is rewritten after `Reset-BopLocalServiceBelow` (below the root every explicit entry, protected DACL and NULL DACL
+    is reset to inherit, as icacls `/reset` does; `auth` / `tools\hf` get exact DACLs next; a walk that never enters a
+    reparse point; an entry it cannot reset is a `data folder WARNING:` line in the MSI log, which `smoke-test.ps1`
+    fails on, and is never retried). A folder the service makes under the root inherits the root's private DACL
+    (`private_dir::private_already`, an allowlist, `acl::only_trusted`: Administrators, SYSTEM, the service SID, this
+    account unless LocalService / NetworkService, owner-limiting OWNER RIGHTS, inherit-only CREATOR OWNER; anything
+    else, a NULL DACL or an unreadable DACL is repaired; debug log when private). `acl::protect` lets the token's groups decide first,
     grants LocalService only when `sc qsidtype` says NONE, and changes nothing when it cannot tell.
   - `install_service.ps1`: a `models_dir` / `cache_dir` / `save_image_path` / `log_path` outside the install dir and
-    data root must pass the data root's owner rule and is never a drive root or anything in the Windows folder, Program
-    Files (x86), ProgramData or `C:\Users`, never a path through `AppData` / `Start Menu`, with an 8.3 name or a
-    trailing dot or space (`Get-BopNamedFolderProblem`; one inside the install dir or data root follows their rule);
-    a separate `download_dir` gets the MSI's split grant.
+    data root is never a drive root or anything in the Windows folder, Program Files, Program Files (x86), ProgramData
+    or `C:\Users`, never a path through `AppData` / `Start Menu`, with an 8.3 name or a trailing dot or space
+    (`Get-BopNamedFolderProblem`). An existing one must pass the data root's rule (owner, writers, protected DACL) or be
+    empty, which the script then protects; a missing one is made protected. One inside the install dir or data root
+    follows that folder's rule, with no link from that root down to it (`Assert-BopNoLinkSoFar` at check time, again
+    before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant.
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps
