@@ -81,6 +81,7 @@ case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
     NEW="$(one "$DIST/*.msi")"
     OLD_VERSION="${TAG#v}"
+    THIS=()
     if ! newer "$VERSION" "$OLD_VERSION"; then
       # Main between releases has the released version, and an MSI of the same version is no
       # upgrade (the old product would stay beside it). The same binaries as a patch release
@@ -88,6 +89,9 @@ case "$(uname -s)" in
       IFS=. read -r major minor patch <<< "${OLD_VERSION%%-*}"
       STAND_IN="$major.$minor.$((patch + 1))"
       echo "This build ($VERSION) is not newer than $OLD_VERSION: building the same binaries as MSI $STAND_IN for the upgrade."
+      # This build's own MSI too: upgrade-test.ps1 checks that an install of it upgrades to the
+      # stand-in (its DataFolderRule marker; its version alone would read as the old release).
+      THIS=(-ThisMsi "$(winpath "$NEW")")
       NEW="$DIST/upgrade/blue-onyx-prism-$STAND_IN-windows-x86_64.msi"
       pwsh -NoProfile -File packaging/windows/build-msi.ps1 -Version "$STAND_IN" -BinDir "$(winpath "$BIN")" \
         -OutFile "$(winpath "$NEW")"
@@ -95,7 +99,7 @@ case "$(uname -s)" in
     # -NonInteractive and stdin from /dev/null: nothing waits on a prompt or the runner's stdin.
     pwsh -NoProfile -NonInteractive -File packaging/windows/upgrade-test.ps1 -OldMsi "$(winpath "$OLD")" \
       -NewMsi "$(winpath "$NEW")" -NewServiceExe "$(winpath "$BIN/blue-onyx-prism-service.exe")" \
-      -LogDir "$(winpath "$DIST")" </dev/null
+      -LogDir "$(winpath "$DIST")" "${THIS[@]}" </dev/null
     ;;
   Linux)
     packaging/upgrade-test-unix.sh "$OLD" "$(one "$DIST/*.deb")" "$BIN/blue-onyx-prism"

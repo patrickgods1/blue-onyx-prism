@@ -8,13 +8,15 @@
 //!   ([`crate::fsx::Options::private`]). Run as root (a `sudo` CLI command), what is
 //!   made is handed to the owner of the folder above it, so the service account can still read
 //!   and replace it.
-//! - **Windows:** the data root's DACL lets every local user read (the tray reads the config
-//!   there), so `auth` gets a protected DACL of its own when this creates it: Administrators and
-//!   SYSTEM full control, the account creating it full control, the installed service's account
-//!   modify, nothing inherited, no Users. The MSI creates the folder with the same DACL first
-//!   (`ProtectAuthFolder` in `packaging/windows/main.wxs`), and `scripts/install_service.ps1`
-//!   for archive installs. A folder that exists is protected again only when its DACL is not
-//!   protected ([`crate::backend::acl::dacl_protected`], checked once per folder and process):
+//! - **Windows:** the data root's DACL may let every local user read (the installers give Users
+//!   read on the root and the files directly in it: the tray reads the config there; a data
+//!   root made by hand may give more), so `auth` gets a protected DACL of its own when this
+//!   creates it: Administrators and SYSTEM full control, the account creating it full control,
+//!   the installed service's account modify, nothing inherited, no Users. The installers create
+//!   the folder with the same DACL first (`scripts/data_folder.ps1`, run by the MSI and
+//!   dot-sourced by `scripts/install_service.ps1`). A folder that exists is protected again
+//!   only when its DACL is not protected ([`crate::backend::acl::dacl_protected`], checked once
+//!   per folder and process):
 //!   a start that crashed or failed between creating it and restricting it left it with the data
 //!   root's permissions, so the next start repairs it and warns that the secrets written while
 //!   it was open (the HTTPS key, the admin token) should be replaced. A protected folder (the

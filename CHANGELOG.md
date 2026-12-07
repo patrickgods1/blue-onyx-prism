@@ -10,6 +10,37 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **Breaking (Windows MSI): a data folder of 0.2.0 or earlier stops the upgrade.** Those versions
+  left `C:\ProgramData\BlueOnyxPrism` writable by every account on the PC, and the service loads
+  DLLs and models from it. Setup now makes the folder so that only administrators, SYSTEM and the
+  service can change it (every user can still read the folder and the config in it, for the tray),
+  and when an existing one fails that check it stops, changes nothing and leaves the installed
+  version running; with 0.2.0 or earlier installed (or a development build from before this
+  rule, also numbered 0.2.0) and a folder or file at that place, setup stops before it starts. The
+  one manual step, in an elevated PowerShell, before running the installer again: `Stop-Service
+  BlueOnyxPrismService; Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old`. OpenVINO,
+  ONNX Runtime, the models, the tools and the cache download, export or build again. Do not copy
+  the old config back: set your settings and models again, and copy back only your dataset, with
+  `robocopy ... /E /XJ /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
+  leaves junctions and permissions behind). An old version installed into a folder other than
+  `C:\Program Files\Blue Onyx Prism` stops setup too: uninstall it first, after setting its data
+  folder aside (its uninstall deletes it). `REMOVEDATA=1` deletes the folder only when it passes the same check, and
+  removes a junction it finds in it without following it (it still trusts LocalService, the
+  service's account, as 0.2.0 did: a follow-up deletes by handle).
+- Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
+  folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
+  PowerShell steps load only Windows PowerShell's own modules.
+- **Breaking (Windows MSI): the program folder is always `C:\Program Files\Blue Onyx Prism`.** Setup
+  runs programs from it with full rights, so it must be a folder only administrators can change:
+  the install-folder page is gone and `INSTALLFOLDER=` is refused. An install in a folder you chose
+  moves there on upgrade (what the MSI did not install stays in the old folder).
+- **Breaking (Windows archive): `scripts\install_service.ps1` checks before it changes anything.**
+  It refuses an install dir other accounts can write (extract the archive as administrator into,
+  for example, `C:\Program Files\BlueOnyxPrism`), a folder above it or the data root that another
+  account could rename, a `download_dir` on a drive without permissions (exFAT, FAT, a network
+  path) or one that exists without a protected DACL, and junctions where the service writes. It no
+  longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
+  `-CheckOnly` runs just the checks.
 - **Breaking: the web UI moves to HTTPS with a login.** It is served at `https://<server>:32169/`
   (`https_port`, a self-signed certificate: compare its fingerprint with `blue-onyx-prism
   tls-fingerprint` once) and every page needs a sign-in with a username and password, from every
@@ -74,8 +105,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and
   `Fastly-Client-IP` join the forwarding headers that can only refuse a request.
 - Upgrading from 0.2.0 keeps every file: config, label files, sidecars, the review queue, training
-  runs and tasks, benchmark results (checked by frozen 0.2.0 fixtures and an install-then-upgrade
-  test). Training history moves out of `runs.json` into each run's `history.jsonl` at first start.
+  runs and tasks, benchmark results (checked by frozen 0.2.0 fixtures and the Linux and macOS
+  install-then-upgrade tests). The Windows MSI is the exception: its manual step (see *Upgrading*
+  above) leaves the old folder aside and brings back only the dataset. Training history moves out
+  of `runs.json` into each run's `history.jsonl` at first start.
 - Going back to 0.2.0 is not supported: 0.2.0 reads `runs.json` and `tasks.json` all or nothing, so
   one record of a kind it does not know (an overlaps task, say) makes it see an empty list, and its
   next save writes over the file. Copy the training folder (`<data root>/training`) first if you
@@ -166,6 +199,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
   declares 14.0 as its minimum (was 12.0).
+- The Windows MSI waits for the service to stop, and then for its process to end, before it
+  replaces the program's files (up to 30 s for the stop and 60 s for the process; either one
+  still going fails setup and leaves the installed version running). Only processes running as
+  the service's account count, so another account's program of the same name cannot hold setup
+  up. Without the wait, a repair
+  with the service running replaced the files while the service was still exiting and took the CI
+  machine down.
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).
 - A model on a fallback device retries its better device (5 min to 1 h) and swaps only on success.
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.
