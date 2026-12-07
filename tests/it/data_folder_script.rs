@@ -56,6 +56,17 @@ fn the_data_folder_rule_passes_its_checks() {
         Some("all ok"),
         "test-data-folder.ps1 did not end with `all ok`:\n{stdout}\n{stderr}"
     );
+    // The path cases under PowerShell 7 are the ones that matter (its GetFullPath accepts an NTFS
+    // stream name that Windows PowerShell's refuses, audit S1c review S4); the script skips them
+    // when pwsh 7.2+ is missing, and a passing test's output is never shown, so CI (which has
+    // pwsh 7) must prove they ran.
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        assert!(
+            !stdout.contains("skipped: the -CheckOnly path cases under PowerShell 7")
+                && stdout.contains("ok: pwsh refuses"),
+            "the -CheckOnly path cases under PowerShell 7 did not run in CI:\n{stdout}"
+        );
+    }
 }
 
 /// `-NamedBase`, removed when the test ends (std's `remove_dir_all` removes a junction in it
