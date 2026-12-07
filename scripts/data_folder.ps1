@@ -522,20 +522,21 @@ function Invoke-BopMsiInstall {
 # MSI, uninstall with REMOVEDATA=1 (deferred, as SYSTEM): delete the data folder, but only one
 # that passes the rule; any other is left where it is, with a line in the log (never a failure:
 # an uninstall does not stop over the data folder). -MsiStep, -ScriptFolder, -ProgramFolder,
-# -AnyFolders: as for Invoke-BopMsiInstall.
+# -AnyFolders: as for Invoke-BopMsiInstall. -ServiceExe (the tests) is the exe that deletes it,
+# by default <ProgramFolder>\blue-onyx-prism-service.exe.
 #
-# rd /s removes a junction or symbolic link it finds below the folder without following it, and
-# no account outside the rule can change the folder. The rule's writers include LocalService,
-# though, the service's account, which may rename and create anything in the folder: a process
-# running as LocalService (a shared account: any service using it, not only this one, which is
-# stopped by now) could swap a subfolder for a junction after rd listed it, and rd, which works
-# by path, would then delete the junction's target as SYSTEM. REMOVEDATA=1 trusts LocalService
-# that far, as 0.2.0 and earlier did. The follow-up to PR #261 (S1c) replaces rd with a delete
-# that opens each entry by handle and never follows a link (Rust's std::fs::remove_dir_all, in
-# the service exe) and gives the service its own SID instead of LocalService.
+# The rule's writers include the service's account, which may rename and create anything in the
+# folder: while the folder is deleted, a process of that account could swap a subfolder for a
+# junction, a symbolic link or a mount point. A delete that works by path (rd /s, which the MSI
+# used before) would enter it and delete the link's target as SYSTEM. So the delete is
+# blue-onyx-prism-service.exe --remove-data-folder, which opens every entry by handle relative to
+# its parent and deletes a link as the link, never entering it (Rust's std::fs::remove_dir_all;
+# tests/it/remove_data_folder.rs races it, and smoke-test.ps1 with an account of fewer rights).
+# Never rd as a fallback: without the exe the folder stays.
 function Invoke-BopMsiRemove {
     param([string]$Root = '', [string[]]$Owners = @($BopBA, $BopSY), [string]$Admin = $BopBA,
-        [string]$ProgramFolder = '', [switch]$MsiStep, [string]$ScriptFolder = '', [switch]$AnyFolders)
+        [string]$ProgramFolder = '', [switch]$MsiStep, [string]$ScriptFolder = '', [switch]$AnyFolders,
+        [string]$ServiceExe = '')
     try {
         Assert-BopFullLanguage
         if ($MsiStep) {
@@ -555,12 +556,21 @@ function Invoke-BopMsiRemove {
             Write-BopLine "Blue Onyx Prism uninstall left $Root in place: it $($p -join '; it '). Delete it by hand if it is yours."
             return 0
         }
-        $cmd = Join-Path ([Environment]::GetFolderPath('System')) 'cmd.exe'
-        $proc = Start-Process -FilePath $cmd -ArgumentList "/d /c rd /s /q `"$Root`"" -NoNewWindow -Wait -PassThru
+        if (-not $ServiceExe -and $ProgramFolder) { $ServiceExe = Join-Path $ProgramFolder 'blue-onyx-prism-service.exe' }
+        if (-not $ServiceExe -or -not (Test-Path -LiteralPath $ServiceExe -PathType Leaf)) {
+            Write-BopLine "Blue Onyx Prism uninstall left $Root in place: the program's blue-onyx-prism-service.exe ($ServiceExe), which deletes it, is missing. Delete it by hand if it is yours."
+            return 0
+        }
+        # Without a trailing \ (Windows PowerShell would quote "X:\a b\" so the exe read a ").
+        $arg = $Root
+        if ($arg.Length -gt 3) { $arg = $arg.TrimEnd('\') }
+        # stdout only: under ErrorActionPreference Stop, Windows PowerShell turns a native
+        # program's stderr line into a terminating error.
+        $lines = @(& $ServiceExe '--remove-data-folder' $arg)
+        $code = $LASTEXITCODE
+        foreach ($line in $lines) { if ("$line".Trim()) { Write-BopLine "$line".Trim() } }
         if ($null -ne (Get-BopAttributes $Root)) {
-            Write-BopLine "Blue Onyx Prism uninstall could not delete all of $Root (exit $($proc.ExitCode); a file in use?). Delete the rest by hand."
-        } else {
-            Write-BopLine "Blue Onyx Prism data folder: deleted $Root."
+            Write-BopLine "Blue Onyx Prism uninstall could not delete all of $Root (blue-onyx-prism-service.exe --remove-data-folder exit $code). Delete the rest by hand."
         }
         return 0
     } catch {

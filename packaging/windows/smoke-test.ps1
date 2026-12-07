@@ -190,6 +190,123 @@ function Test-ReparsePoint([string]$Path) {
     return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
+# S1c M2 probe (measurements only, no check yet): the service's SID type, the account
+# Win32_Process.GetOwnerSid names for its process, and the owner of the files it created. A file
+# owned by LocalService gives every LocalService process READ_CONTROL and WRITE_DAC on it (owner
+# rights), whatever the DACL grants the service's own SID.
+function Write-ServiceSidProbe([int]$ProcessId) {
+    $sid = (& sc.exe qsidtype $Service | Out-String) -replace '\s+', ' '
+    Write-Host "::notice::probe sc qsidtype: $sid"
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -OperationTimeoutSec 30
+    $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid).Sid } else { "(no process)" }
+    Write-Host "::notice::probe GetOwnerSid of the service process $ProcessId`: $owner"
+    $files = @($Config) + @(Get-ChildItem -LiteralPath $AuthDir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.FullName })
+    $files += @(Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "auth" } | Select-Object -First 8 | ForEach-Object { $_.FullName })
+    foreach ($f in $files) {
+        try {
+            $sddl = (Get-Acl -LiteralPath $f).Sddl
+            Write-Host "::notice::probe $f`: $sddl"
+        } catch {
+            Write-Host "probe $f`: $($_.Exception.Message)"
+        }
+    }
+}
+
+# The junction racer (junction-racer.ps1), started by rounds 1 and 5.
+# Waits until the racer started ($Racer.Ready says admin=False), else fails.
+function Wait-RacerReady($Racer) {
+    $deadline = (Get-Date).AddSeconds(90)
+    while (-not (Test-Path -LiteralPath $Racer.Ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path -LiteralPath $Racer.Ready)) { Fail "the junction racer (pid $($Racer.Id)) did not start within 90 s" }
+    $ready = (Get-Content -LiteralPath $Racer.Ready -Raw).Trim()
+    if ($ready -ne "admin=False") {
+        $log = if (Test-Path -LiteralPath $Racer.Log) { Get-Content -LiteralPath $Racer.Log -Raw } else { "" }
+        Fail "the junction racer is not a non-admin or failed to start ('$ready' $log)"
+    }
+}
+
+# Stops the racer (if still running) and returns its result line.
+function Stop-Racer($Racer) {
+    Set-Content -LiteralPath $Racer.Stop -Value "stop"
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $Racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path -LiteralPath $Racer.Log)) { Fail "the junction racer (pid $($Racer.Id)) wrote no result within 60 s of being stopped" }
+    Start-Sleep -Milliseconds 500
+    if (-not $Racer.Process.WaitForExit(30000)) { Fail "the junction racer (pid $($Racer.Id)) still runs 30 s after writing its result" }
+    [void]$Racers.Remove($Racer.Process)
+    return (Get-Content -LiteralPath $Racer.Log -Raw).Trim()
+}
+
+# ---- The REMOVEDATA=1 delete raced by an account with fewer rights (round 5) ------------------
+# The MSI deletes the data folder as SYSTEM with blue-onyx-prism-service.exe --remove-data-folder,
+# and the service's account may change anything in that folder. Here a test folder gives the
+# racer (junction-racer.ps1 -Flip: Administrators deny-only, the stand-in for that account)
+# Modify, a canary beside it only Administrators and SYSTEM may change, and this elevated test
+# runs the delete. The racer turns 50 empty folders in it into mount points to the canary and
+# back, over and over. rd /s /q, the MSI's delete before, must be caught at least once (the
+# canary's files deleted through a mount point, which the racer itself could never do), or the
+# race proves nothing; the installed exe must never be, on 5 runs with the racer turning folders.
+function Assert-DeleteRace([string]$Log) {
+    $exe = Join-Path $ProgDir "blue-onyx-prism-service.exe"
+    $base = Join-Path $env:SystemDrive "bop-delete-race-$Rand"
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) "bop-delete-racer-$Rand"
+    $canary = Join-Path $base "canary"
+    New-Item -ItemType Directory -Force -Path (Join-Path $canary "sub") | Out-Null
+    & icacls.exe $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "icacls could not protect $base" @($Log) }
+    $keep = @((Join-Path $canary "keep.txt"), (Join-Path $canary "sub\keep.txt"))
+    function Reset-Canary { foreach ($f in $keep) { Set-Content -LiteralPath $f -Value "keep" } }
+    function Test-CanaryWhole { return -not @($keep | Where-Object { -not (Test-Path -LiteralPath $_) }) }
+    $script:DeleteRaceRuns = 0
+    # One race: a fresh root the racer may change (a\ with 500 files, v000..v049 empty), the
+    # racer, the delete; the racer's result and the delete's output.
+    function Invoke-Race([scriptblock]$Delete) {
+        $script:DeleteRaceRuns++
+        $root = Join-Path $base "run-$script:DeleteRaceRuns"
+        $a = Join-Path $root "a"
+        New-Item -ItemType Directory -Path $a | Out-Null
+        & icacls.exe $root /grant "*S-1-5-32-545:(OI)(CI)M" /Q | Out-Null
+        for ($i = 0; $i -lt 500; $i++) { [System.IO.File]::WriteAllText((Join-Path $a ('{0:D5}.txt' -f $i)), "data") }
+        for ($i = 0; $i -lt 50; $i++) { New-Item -ItemType Directory -Path (Join-Path $root ('v{0:D3}' -f $i)) | Out-Null }
+        $racer = Start-JunctionRacer -Path $root -Target $canary -Work (Join-Path $work "run-$script:DeleteRaceRuns") -Seconds 120 -Flip
+        $Racers.Add($racer.Process)
+        Wait-RacerReady $racer
+        $out = (& $Delete $root) -join " "
+        $result = Stop-Racer $racer
+        if ($result -notmatch '^flipped (\d+) of 50 admin=False$' -or [int64]$Matches[1] -lt 1) { Fail "the junction racer's result is '$result', expected folders turned by a non-admin" @($Log) }
+        return [pscustomobject]@{ Root = $root; Racer = $result; Out = $out }
+    }
+
+    Reset-Canary
+    $caught = $false
+    for ($try = 1; $try -le 10 -and -not $caught; $try++) {
+        $r = Invoke-Race { param($root) & cmd.exe /d /c rd /s /q "$root" 2>&1 }
+        $caught = -not (Test-CanaryWhole)
+        Write-Host "rd /s /q raced ($try): racer $($r.Racer), canary whole $(-not $caught)"
+    }
+    if (-not $caught) { Fail "rd /s /q was never caught following a mount point the racer made: the race proves nothing about the MSI's delete" @($Log) }
+    Reset-Canary
+
+    for ($try = 1; $try -le 5; $try++) {
+        $r = Invoke-Race { param($root) & $exe --remove-data-folder "$root"; "exit $LASTEXITCODE" }
+        Write-Host "blue-onyx-prism-service.exe --remove-data-folder raced ($try): racer $($r.Racer), canary whole $(Test-CanaryWhole); $($r.Out)"
+        if (-not (Test-CanaryWhole)) { Fail "blue-onyx-prism-service.exe --remove-data-folder followed a mount point the racer made and deleted the canary's files ($($r.Out))" @($Log) }
+        if ($r.Out -notmatch "never followed\. exit 0$" -or (Test-Path -LiteralPath $r.Root)) { Fail "blue-onyx-prism-service.exe --remove-data-folder left $($r.Root) ($($r.Out))" @($Log) }
+    }
+    # What rd's runs left (their folders went, but nothing below needs rd now).
+    & $exe --remove-data-folder "$base" | Out-Null
+    & $exe --remove-data-folder "$work" | Out-Null
+    Write-Host "The REMOVEDATA=1 delete never followed a mount point a non-admin made during it (5 runs); rd /s /q did."
+}
+
+# The REMOVEDATA=1 uninstall's log holds the exe's line: the data folder went through
+# blue-onyx-prism-service.exe --remove-data-folder, not some other delete.
+function Assert-RemoveLine([string]$Log) {
+    $line = Select-String -LiteralPath $Log -Pattern "Blue Onyx Prism data folder: deleted .*, links in it deleted as links, never followed" | Select-Object -First 1
+    if (-not $line) { Fail "the uninstall log has no 'deleted ..., links in it deleted as links, never followed' line from blue-onyx-prism-service.exe --remove-data-folder" @($Log) }
+    Write-Host "::notice::round 5 $($line.Line.Trim())"
+}
+
 # Checked here with icacls and Get-Acl, not with scripts\data_folder.ps1: a mistake in that
 # script's own reading of a descriptor must not pass both.
 function Assert-Hardening([string]$Log) {
@@ -439,6 +556,7 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
 
     if (-not (Test-Path $Config)) { Fail "$Config was not created" @($Log) }
     Write-Host "Config present: $Config"
+    Write-ServiceSidProbe $pidNow
 
     foreach ($name in $FirewallRules) {
         if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
@@ -607,29 +725,6 @@ function Invoke-Round1 {
 
     $RacerWork = Join-Path ([System.IO.Path]::GetTempPath()) "bop-racer-$Rand"
 
-    # Waits until the racer started ($Racer.Ready says admin=False), else fails.
-    function Wait-RacerReady($Racer) {
-        $deadline = (Get-Date).AddSeconds(90)
-        while (-not (Test-Path -LiteralPath $Racer.Ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-        if (-not (Test-Path -LiteralPath $Racer.Ready)) { Fail "the junction racer (pid $($Racer.Id)) did not start within 90 s" }
-        $ready = (Get-Content -LiteralPath $Racer.Ready -Raw).Trim()
-        if ($ready -ne "admin=False") {
-            $log = if (Test-Path -LiteralPath $Racer.Log) { Get-Content -LiteralPath $Racer.Log -Raw } else { "" }
-            Fail "the junction racer is not a non-admin or failed to start ('$ready' $log)"
-        }
-    }
-
-    # Stops the racer (if still running) and returns its result line.
-    function Stop-Racer($Racer) {
-        Set-Content -LiteralPath $Racer.Stop -Value "stop"
-        $deadline = (Get-Date).AddSeconds(60)
-        while (-not (Test-Path -LiteralPath $Racer.Log) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-        if (-not (Test-Path -LiteralPath $Racer.Log)) { Fail "the junction racer (pid $($Racer.Id)) wrote no result within 60 s of being stopped" }
-        Start-Sleep -Milliseconds 500
-        if (-not $Racer.Process.WaitForExit(30000)) { Fail "the junction racer (pid $($Racer.Id)) still runs 30 s after writing its result" }
-        [void]$Racers.Remove($Racer.Process)
-        return (Get-Content -LiteralPath $Racer.Log -Raw).Trim()
-    }
 
     # Control: the racer converts a folder that inherits ProgramData's permissions (as main's MSI made
     # the data folder before setting its ACL), when it appears after the racer started.
@@ -820,8 +915,11 @@ function Invoke-Round5 {
     $Log4 = Join-Path (Get-Location) "msi-install-5.log"
     Install-AndCheck $Log4
     Assert-TokenFolderProtected $Log4
+    Write-Phase "round 5: the data folder delete raced by a non-admin"
+    Assert-DeleteRace $Log4
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-removedata.log") @("REMOVEDATA=1")
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 5 passed: the token folder is protected; REMOVEDATA=1 leaves nothing behind."
+    Assert-RemoveLine (Join-Path (Get-Location) "msi-uninstall-removedata.log")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 5 passed: the token folder is protected; the delete never follows a link swapped in during it; REMOVEDATA=1 leaves nothing behind."
 }
 
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })

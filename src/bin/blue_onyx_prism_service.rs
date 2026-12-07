@@ -51,8 +51,8 @@
 #![deny(unsafe_code)]
 
 /// `--version` / `-V`: version, git sha and build date. The other arguments are
-/// `--config <path>` / `--config=<path>` ([`blue_onyx_prism::cli::service_config_arg`]) and
-/// [`SET_PRESHUTDOWN`].
+/// `--config <path>` / `--config=<path>` ([`blue_onyx_prism::cli::service_config_arg`]),
+/// [`SET_PRESHUTDOWN`] and [`REMOVE_DATA_FOLDER`].
 fn version_requested() -> bool {
     std::env::args()
         .skip(1)
@@ -67,6 +67,234 @@ const SET_PRESHUTDOWN: &str = "--set-preshutdown-timeout";
 #[cfg(windows)]
 fn set_preshutdown_requested() -> bool {
     std::env::args().skip(1).any(|a| a == SET_PRESHUTDOWN)
+}
+
+/// Uninstall-time argument (`REMOVEDATA=1`, run as SYSTEM by `scripts\data_folder.ps1` after its
+/// trust check passed): `--remove-data-folder <folder>` deletes the data folder and exits
+/// ([`remove_data`]).
+#[cfg(windows)]
+const REMOVE_DATA_FOLDER: &str = "--remove-data-folder";
+
+/// The uninstall's data folder delete (audit S1c H1). The data folder lets the service's account
+/// rename and create anything in it, so while it is deleted that account could swap a subfolder
+/// for a junction (or a directory symbolic link, or a mount point). `rd /s`, which works by
+/// path, would then delete the link's target as SYSTEM. `std::fs::remove_dir_all` never follows
+/// a link (CVE-2022-21658, fixed in Rust 1.58.1): it opens the folder itself with
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, every entry below it relative to its parent's handle with
+/// `OBJ_DONT_REPARSE` / `FILE_OPEN_REPARSE_POINT`, and deletes a link it meets as the link (a
+/// junction or mount point is opened as itself, which lists nothing). A link swapped in after a
+/// listing is therefore deleted, never entered; `tests/it/remove_data_folder.rs` races that.
+///
+/// Before the delete: the folder must be an absolute `C:\...` path below a drive root (never a
+/// drive root, never `..`), and the folder itself must be a real folder, no reparse point of any
+/// kind (the script checked that too; a link there is reported, not deleted). Files the stopping
+/// service still holds open (an uninstall does not wait for its process to end) fail the delete:
+/// it is tried again for up to [`remove_data::RETRY_FOR`]. One line on stdout says what happened
+/// (the MSI log keeps it). Exit codes: 0 deleted or nothing there, 1 some of it could not be
+/// deleted, 2 refused (bad argument, a link, not a folder).
+#[cfg(windows)]
+mod remove_data {
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Component, Path, PathBuf, Prefix};
+    use std::process::ExitCode;
+    use std::time::{Duration, Instant};
+
+    /// How long a delete that failed (a file still open) is tried again.
+    pub const RETRY_FOR: Duration = Duration::from_secs(10);
+    const RETRY_EVERY: Duration = Duration::from_millis(250);
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    /// The folder named after [`super::REMOVE_DATA_FOLDER`], `None` when the argument is absent,
+    /// `Some(Err)` when it is there without exactly one folder after it.
+    pub fn requested(args: &[std::ffi::OsString]) -> Option<Result<PathBuf, String>> {
+        let at = args.iter().position(|a| a == super::REMOVE_DATA_FOLDER)?;
+        Some(match (args.get(at + 1), args.len()) {
+            (Some(path), n) if n == at + 2 && !path.is_empty() => Ok(PathBuf::from(path)),
+            _ => Err(format!(
+                "{} takes exactly one folder and nothing after it",
+                super::REMOVE_DATA_FOLDER
+            )),
+        })
+    }
+
+    /// Why `path` is no folder this command deletes, from its text alone: it must be `X:\` plus
+    /// at least one folder name, without `.` or `..`.
+    pub fn path_problem(path: &Path) -> Option<String> {
+        let mut parts = path.components();
+        let disk = matches!(
+            parts.next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
+        );
+        if !disk || parts.next() != Some(Component::RootDir) {
+            return Some(format!(
+                "{} is not a full path on a drive (X:\\...)",
+                path.display()
+            ));
+        }
+        let mut names = 0usize;
+        for part in parts {
+            match part {
+                Component::Normal(_) => names += 1,
+                _ => {
+                    return Some(format!(
+                        "{} names . or .. (give the folder's full path)",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if names == 0 {
+            return Some(format!("{} is a drive root", path.display()));
+        }
+        None
+    }
+
+    /// Why a folder with these attributes is not deleted: a reparse point of any kind (junction,
+    /// symbolic link, mount point, cloud file, ...) or not a folder.
+    pub fn attributes_problem(path: &Path, attributes: u32) -> Option<String> {
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Some(format!(
+                "{} is a junction, symbolic link or other reparse point, not a real folder",
+                path.display()
+            ));
+        }
+        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Some(format!("{} is not a folder", path.display()));
+        }
+        None
+    }
+
+    /// The success line; smoke-test.ps1 looks for it in the uninstall's log.
+    fn deleted(path: &Path) -> String {
+        format!(
+            "Blue Onyx Prism data folder: deleted {}, links in it deleted as links, never followed.",
+            path.display()
+        )
+    }
+
+    pub fn run(path: &Path) -> ExitCode {
+        if let Some(why) = path_problem(path) {
+            println!("Blue Onyx Prism data folder delete refused: {why}.");
+            return ExitCode::from(2);
+        }
+        let started = Instant::now();
+        let mut tried = false;
+        loop {
+            // symlink_metadata never follows the folder if it is a link.
+            let attributes = match std::fs::symlink_metadata(path) {
+                Ok(m) => m.file_attributes(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && tried => {
+                    println!("{}", deleted(path));
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    println!(
+                        "Blue Onyx Prism data folder: {} does not exist; nothing to delete.",
+                        path.display()
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) => {
+                    println!(
+                        "Blue Onyx Prism data folder delete: could not read {}: {e}. Delete it by hand.",
+                        path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Some(why) = attributes_problem(path, attributes) {
+                println!(
+                    "Blue Onyx Prism data folder delete refused: {why}. Nothing was deleted from it."
+                );
+                return ExitCode::from(2);
+            }
+            tried = true;
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => {
+                    println!("{}", deleted(path));
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) if started.elapsed() >= RETRY_FOR => {
+                    println!(
+                        "Blue Onyx Prism data folder delete: could not delete all of {} ({e}; a \
+                         file still in use?). Delete the rest by hand.",
+                        path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                Err(_) => std::thread::sleep(RETRY_EVERY),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::ffi::OsString;
+
+        fn args(list: &[&str]) -> Vec<OsString> {
+            list.iter().map(OsString::from).collect()
+        }
+
+        #[test]
+        fn argument_takes_exactly_one_folder() {
+            assert!(requested(&args(&["--config", "x"])).is_none());
+            assert_eq!(
+                requested(&args(&["--remove-data-folder", r"C:\a"])),
+                Some(Ok(PathBuf::from(r"C:\a")))
+            );
+            assert!(matches!(
+                requested(&args(&["--remove-data-folder"])),
+                Some(Err(_))
+            ));
+            assert!(matches!(
+                requested(&args(&["--remove-data-folder", ""])),
+                Some(Err(_))
+            ));
+            assert!(matches!(
+                requested(&args(&["--remove-data-folder", r"C:\a", r"C:\b"])),
+                Some(Err(_))
+            ));
+        }
+
+        #[test]
+        fn only_full_paths_below_a_drive_root() {
+            for ok in [
+                r"C:\ProgramData\BlueOnyxPrism",
+                r"C:\ProgramData\BlueOnyxPrism\",
+                r"D:\x",
+            ] {
+                assert_eq!(path_problem(Path::new(ok)), None, "{ok}");
+            }
+            for bad in [
+                r"C:\",
+                r"C:",
+                r"C:x",
+                r"\x",
+                r"x\y",
+                r"C:\x\..\y",
+                r"C:\x\..",
+                r"\\server\share\x",
+                r"\\?\C:\x",
+                r"\\.\C:\x",
+                "",
+            ] {
+                assert!(path_problem(Path::new(bad)).is_some(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn a_reparse_point_or_file_is_refused() {
+            let p = Path::new(r"C:\x");
+            assert_eq!(attributes_problem(p, 0x10), None);
+            assert_eq!(attributes_problem(p, 0x10 | 0x20), None);
+            // Junction / directory symbolic link, a cloud placeholder folder, a file.
+            assert!(attributes_problem(p, 0x10 | 0x400).is_some());
+            assert!(attributes_problem(p, 0x10 | 0x400 | 0x0040_0000).is_some());
+            assert!(attributes_problem(p, 0x20).is_some());
+        }
+    }
 }
 
 /// What of the service's log reaches the Application event log (audit RA-118). Each line costs
@@ -198,6 +426,15 @@ fn main() -> std::process::ExitCode {
     }
     if set_preshutdown_requested() {
         return service::set_preshutdown_timeout();
+    }
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match remove_data::requested(&args) {
+        Some(Ok(folder)) => return remove_data::run(&folder),
+        Some(Err(why)) => {
+            println!("Blue Onyx Prism data folder delete refused: {why}.");
+            return std::process::ExitCode::from(2);
+        }
+        None => {}
     }
     service::main()
 }

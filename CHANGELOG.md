@@ -25,8 +25,9 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   leaves junctions and permissions behind). An old version installed into a folder other than
   `C:\Program Files\Blue Onyx Prism` stops setup too: uninstall it first, after setting its data
   folder aside (its uninstall deletes it). `REMOVEDATA=1` deletes the folder only when it passes the same check, and
-  removes a junction it finds in it without following it (it still trusts LocalService, the
-  service's account, as 0.2.0 did: a follow-up deletes by handle).
+  deletes it by handle (`blue-onyx-prism-service.exe --remove-data-folder`, run as SYSTEM): a
+  junction, symbolic link or mount point in it is deleted as the link and never followed, even
+  one the service's account swaps in during the delete (`rd /s` would have followed it).
 - Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
   folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
   PowerShell steps load only Windows PowerShell's own modules.

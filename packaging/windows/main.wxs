@@ -142,6 +142,12 @@
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; privs BlueOnyxPrismService SeChangeNotifyPrivilege"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- The service's own SID (NT SERVICE\BlueOnyxPrismService, unrestricted: a group in its
+         token besides LocalService), so the data folder can be granted to this service alone. -->
+    <CustomAction Id="SetServiceSidType"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]sc.exe&quot; sidtype BlueOnyxPrismService unrestricted"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <!-- Stop budget at an OS shutdown: the service accepts PRESHUTDOWN, and the SCM then waits up to
          the service's preshutdown timeout (Windows' default is 10 s, less than the service's own
          bounded stop). The service exe sets it to runner::SERVICE_MANAGER_STOP, as
@@ -207,15 +213,16 @@
                   ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[INSTALLFOLDER]&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- REMOVEDATA=1: scripts\data_folder.ps1 deletes the data folder only when it passes the
-         same rule (anything else stays, with a line in the log): rd /s, which removes a junction
-         or symbolic link it finds below it without following it. Not safe against LocalService,
-         which the rule lets change the folder: a process of that shared account could swap a
-         subfolder for a junction after rd listed it, and rd would then delete the junction's
-         target as SYSTEM (the script's Invoke-BopMsiRemove has the details; 0.2.0 and earlier did
-         the same; the follow-up to PR #261 deletes by handle instead). Before RemoveFiles, which
-         deletes the script; after StopServices. An uninstall skips BopWaitServiceExit (below), so
-         the service's process may still be ending and hold a file open: rd then leaves that file
-         and the script logs that it could not delete everything (Return="ignore": the uninstall
+         same rule (anything else stays, with a line in the log), through
+         blue-onyx-prism-service.exe (its remove-data-folder argument): it opens every entry by handle
+         relative to its parent and deletes a junction, symbolic link or mount point as the link,
+         never entering it, so the service's account, which the rule lets change the folder,
+         cannot steer the delete (run as SYSTEM) to another folder by swapping a subfolder for a
+         link during it (rd /s, used before, works by path and would follow it; the script's
+         Invoke-BopMsiRemove has the details). Before RemoveFiles, which deletes the script and
+         the exe; after StopServices. An uninstall skips BopWaitServiceExit (below), so the
+         service's process may still be ending and hold a file open: the exe tries again for 10 s,
+         then the script logs that it could not delete everything (Return="ignore": the uninstall
          goes on). -->
     <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
@@ -258,7 +265,8 @@
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServicePrivileges" After="SetServiceFailureFlag" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SetServicePreshutdownTimeout" After="SetServicePrivileges" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetServiceSidType" After="SetServicePrivileges" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetServicePreshutdownTimeout" After="SetServiceSidType" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="RemoveProgramFolder" After="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER" />
       <Custom Action="BopDataFolderRemove" Before="RemoveFiles"

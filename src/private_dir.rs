@@ -145,23 +145,40 @@ fn make_dir(dir: &Path) -> Result<bool> {
 }
 
 /// An error when `dir` is a link rather than a folder of its own, read from the entry itself
-/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows a junction (std
-/// reports both name-surrogate reparse points as symlinks), never another reparse point such as a
-/// OneDrive / cloud-files placeholder folder. Someone who could create `auth` before the service
-/// (an older install let every local account write in the data folder) could point it at a folder
-/// of theirs and receive every secret written there; this refuses such a link.
+/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows any reparse point
+/// ([`is_link`]). Someone who could create `auth` before the service (an older install let every
+/// local account write in the data folder) could point it at a folder of theirs and receive every
+/// secret written there; this refuses such a link.
 fn refuse_link(dir: &Path) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if meta.file_type().is_symlink() {
+    #[cfg(windows)]
+    let attributes = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+    #[cfg(not(windows))]
+    let attributes = 0;
+    if is_link(meta.file_type().is_symlink(), attributes) {
         anyhow::bail!(
-            "{} is a link (a symlink or junction), not a folder of its own, so the service's \
-             secrets are not written there; move the link away (its target is left as it is) \
-             and start the service again",
+            "{} is a link (a symlink, junction, mount point or other reparse point, such as a \
+             OneDrive / cloud-files folder), not a plain folder of its own, so the service's \
+             secrets are not written there; move it away (a link's target is left as it is; keep \
+             the data folder out of a synced folder) and start the service again",
             dir.display()
         );
     }
     Ok(())
+}
+
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+const REPARSE_POINT: u32 = 0x400;
+
+/// Whether an entry is no folder of its own: a symlink (std's `is_symlink`: on Windows only the
+/// name-surrogate reparse points, symbolic links, junctions and mount points), or on Windows,
+/// from its `FILE_ATTRIBUTE_*` bits (0 elsewhere), any reparse point at all. A reparse point std
+/// does not call a symlink (a cloud-files / OneDrive placeholder, a filter driver's tag) hands
+/// the folder's contents to the program behind that tag, so it is refused too (audit S1c L7):
+/// nothing here expects one.
+fn is_link(is_symlink: bool, attributes: u32) -> bool {
+    is_symlink || attributes & REPARSE_POINT != 0
 }
 
 /// The warning of a Windows folder that kept its parent's permissions.
@@ -442,6 +459,31 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
         }
+    }
+
+    /// S1c L7: any reparse point is refused, not only the ones std calls symlinks: cloud-files
+    /// placeholders (tags 0x9000xx1A with FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS or _OPEN) and
+    /// other tags carry only FILE_ATTRIBUTE_REPARSE_POINT.
+    #[test]
+    fn any_reparse_point_is_a_link() {
+        const DIRECTORY: u32 = 0x10;
+        const RECALL_ON_OPEN: u32 = 0x4_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        const PINNED: u32 = 0x8_0000;
+        assert!(!is_link(false, 0));
+        assert!(!is_link(false, DIRECTORY));
+        assert!(!is_link(false, DIRECTORY | PINNED));
+        assert!(is_link(true, 0), "a Unix symlink");
+        assert!(is_link(true, DIRECTORY | REPARSE_POINT), "a junction");
+        assert!(
+            is_link(false, DIRECTORY | REPARSE_POINT),
+            "a tag std does not call a symlink"
+        );
+        assert!(is_link(false, DIRECTORY | REPARSE_POINT | RECALL_ON_OPEN));
+        assert!(is_link(
+            false,
+            DIRECTORY | REPARSE_POINT | RECALL_ON_DATA_ACCESS | PINNED
+        ));
     }
 
     /// S1 review: an `auth` or `auth/tls` that is a link (a junction on Windows, which std's

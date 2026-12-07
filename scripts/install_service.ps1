@@ -21,6 +21,14 @@
     - The folders the service writes (models, cache, tools, openvino, onnxruntime, .downloads,
       auth, tools\hf and the models_dir / cache_dir / save_image_path / log_path the config
       names) are not junctions or links.
+    - Each models_dir / cache_dir / save_image_path / log_path the config names gets Modify, so
+      one outside the install dir and the data root passes the data root's rule: never a folder
+      of Windows or of all programs (a drive root, the Windows folder and anything below it,
+      Program Files, ProgramData, the profiles folder), no folder above it that another account
+      could rename, and, when it exists, a real folder owned by Administrators, SYSTEM or an
+      administrator that nobody else can write to (a missing one is made with a protected DACL:
+      Administrators, SYSTEM, the service account). None may be the install dir or the data root,
+      or a folder above them.
     Then it changes, in this order. A failure from here on is not undone (the old service may
     already be deleted): fix its cause and run the script again, which starts over.
     - Creates the Application event log source "BlueOnyxPrism"
@@ -238,14 +246,55 @@ $dataDirs = [System.Collections.Generic.List[string]]::new()
 foreach ($d in @("models", "cache", "tools", "openvino", "onnxruntime", ".downloads")) {
     $dataDirs.Add((Join-Path $InstallDir $d))
 }
+# $Path is $Folder or below it.
+function Test-BopWithin([string]$Path, [string]$Folder) {
+    $p = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $f = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\')
+    return ($p -ieq $f) -or $p.StartsWith($f + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
 # Paths the service config names (relative ones resolve against the install dir; models_dir
-# against download_dir).
-foreach ($d in @(
-        (Get-ConfigPath "models_dir" $dataRoot),
-        (Get-ConfigPath "cache_dir" $InstallDir),
-        (Get-ConfigPath "save_image_path" $InstallDir),
-        (Get-ConfigPath "log_path" $InstallDir))) {
-    if ($d) { $dataDirs.Add($d) }
+# against download_dir). Each gets Modify, so one outside the install dir and the data root must
+# pass the data root's rule first (audit S1c L6): a folder Windows or another program owns
+# (C:\Windows, Program Files, ProgramData, a drive root, the profiles folder) is refused by name,
+# and any other must have no folder above it that someone else could rename and, when it exists,
+# be a real folder owned by Administrators, SYSTEM or an administrator that nobody else can write
+# to; a missing one is made with a protected DACL (Administrators, SYSTEM, the service). The
+# install dir and the data root themselves, or a folder above them, are refused: Modify there
+# would let the service write beside its own exe and the CLI.
+$systemFolders = @($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | Select-Object -Unique
+$makeDirs = [System.Collections.Generic.List[string]]::new()
+foreach ($named in @(
+        @("models_dir", (Get-ConfigPath "models_dir" $dataRoot)),
+        @("cache_dir", (Get-ConfigPath "cache_dir" $InstallDir)),
+        @("save_image_path", (Get-ConfigPath "save_image_path" $InstallDir)),
+        @("log_path", (Get-ConfigPath "log_path" $InstallDir)))) {
+    $key, $d = $named
+    if (-not $d) { continue }
+    if ((Test-BopWithin $InstallDir $d) -or (Test-BopWithin $dataRoot $d)) {
+        Stop-Install "$key $d is the install dir or the data root, or a folder above one of them: the service would get Modify on the folder of its own exe. Name a folder of its own in the config (for example logs) and run this script again."
+    }
+    $dataDirs.Add($d)
+    if ((Test-BopWithin $d $InstallDir) -or (Test-BopWithin $d $dataRoot)) { continue }
+    $isDriveRoot = -not [System.IO.Path]::GetDirectoryName($d)
+    if ($isDriveRoot -or @($systemFolders | Where-Object { (Test-BopWithin $d $_) -and ((Test-BopWithin $_ $d) -or $_ -ieq $env:SystemRoot) }).Count -gt 0) {
+        Stop-Install "$key $d is a folder of Windows or of all programs (a drive root, the Windows folder, Program Files, ProgramData or the profiles folder): the service would get Modify on it. Name a folder of its own in the config and run this script again."
+    }
+    $v = Get-BopVolumeProblem $d
+    if ($v) { Stop-Install "$key`: $v." }
+    $missing = $null -eq (Get-BopAttributes $d)
+    if ($missing -and $null -eq (Get-BopAttributes ([System.IO.Path]::GetDirectoryName($d)))) {
+        Stop-Install "the folder above $key $d does not exist. Create it, as administrator, somewhere only administrators can change, and run this script again (it makes $d itself)."
+    }
+    $p = @(Get-BopAncestorProblems -Path $d -Trusted $trusted)
+    if ($p.Count -gt 0) { Stop-Install "$key $d could be replaced by another account: $($p -join '; '). Name a folder in a place only administrators can change." }
+    if ($missing) {
+        $makeDirs.Add($d)
+    } else {
+        $p = @(Get-BopFolderProblems -Path $d -Owners $trusted -Writers (@($BopBA, $BopSY, $svcSid) + $admins))
+        if ($p.Count -gt 0) {
+            Stop-Install "$key $d cannot be used safely: it $($p -join '; it '). The service would get Modify on it. Name a folder only administrators can change (or a new one, which this script makes) and run this script again."
+        }
+    }
 }
 $dataDirs = @($dataDirs | Where-Object { $_ -ine $dataRoot } | Select-Object -Unique)
 $authDir = Join-Path $dataRoot "auth"
@@ -370,9 +419,20 @@ if (-not $useSystem) {
     # exe and the shipped files remain read-only.
     Invoke-Icacls $InstallDir /grant "${Svc}:(OI)(CI)RX" "${Svc}:(WD,AD)" "${CreatorOwner}:(OI)(CI)(IO)M" /Q
 
-    # Data dirs (made when missing) and files: Modify, inherited by everything inside.
+    # Data dirs (made when missing) and files: Modify, inherited by everything inside. A folder
+    # the config names outside the install dir and the data root is made with its protected DACL
+    # in one step, and checked again before the grant.
     foreach ($d in $dataDirs) {
-        if ($null -eq (Get-BopAttributes $d)) { [void][System.IO.Directory]::CreateDirectory($d) }
+        if ($null -eq (Get-BopAttributes $d)) {
+            if ($makeDirs -contains $d) {
+                New-BopProtectedFolder $d ("O:$BopBA" + (Get-BopRootDacl $svcSid))
+                $p = @(Get-BopFolderProblems -Path $d -Owners @($BopBA) -Writers @($BopBA, $BopSY, $svcSid) -Protected)
+                if ($p.Count -gt 0) { throw "$d was made by another account at the moment this script made it: it $($p -join '; it '). Delete it and run this script again." }
+            } else {
+                [void][System.IO.Directory]::CreateDirectory($d)
+            }
+        }
+        if (Test-BopLink (Get-BopAttributes $d)) { throw "$d became a junction or symbolic link while this script ran. Remove the link and run this script again." }
         Invoke-Icacls $d /grant "${Svc}:(OI)(CI)M" /C /Q
     }
     foreach ($f in @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")) {

@@ -7,8 +7,10 @@
     (owners that are not the runner, ProgramData itself, the MSI) are in smoke-test.ps1.
 .PARAMETER Base
     An empty temporary folder to work in (the caller deletes it).
+.PARAMETER ServiceExe
+    blue-onyx-prism-service.exe, which deletes an accepted data folder (--remove-data-folder).
 #>
-param([Parameter(Mandatory)][string]$Base)
+param([Parameter(Mandatory)][string]$Base, [Parameter(Mandatory)][string]$ServiceExe)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -98,7 +100,7 @@ function Install([string]$Root) {
     return [pscustomobject]@{ Code = $out[-1]; Text = (($out | Select-Object -SkipLast 1) -join "`n") }
 }
 function Remove([string]$Root) {
-    $out = @(Invoke-BopMsiRemove -Root $Root -Owners $mine -Admin $me 6>&1)
+    $out = @(Invoke-BopMsiRemove -Root $Root -Owners $mine -Admin $me -ServiceExe $ServiceExe 6>&1)
     return [pscustomobject]@{ Code = $out[-1]; Text = (($out | Select-Object -SkipLast 1) -join "`n") }
 }
 function Sddl([string]$Path) { return Get-BopSddl $Path }
@@ -200,8 +202,12 @@ Check (-not (Test-Path -LiteralPath (Join-Path $Base 'unused'))) 'before the dat
 # Remove: an accepted root goes, a junction below it is removed without following it.
 & cmd.exe /d /c mklink /J "$(Join-Path $fresh 'link-to-target')" "$target" | Out-Null
 $r = Remove $fresh
-Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $fresh)) "an accepted root is deleted ($($r.Text))"
+Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $fresh) -and $r.Text -match '^Blue Onyx Prism data folder: deleted .*, links in it deleted as links, never followed\.$') "an accepted root is deleted by the service exe ($($r.Text))"
 Check (Test-Path -LiteralPath (Join-Path $target 'keep.txt')) 'a junction in it was not followed'
+$gone = Join-Path $Base 'no-exe'
+$r = Install $gone
+$out = @(Invoke-BopMsiRemove -Root $gone -Owners $mine -Admin $me -ServiceExe (Join-Path $Base 'missing.exe') 6>&1)
+Check ($out[-1] -eq 0 -and ($out -join ' ') -match 'is missing' -and (Test-Path -LiteralPath $gone)) "without the service exe the root stays, never rd ($($out -join ' '))"
 
 # Constrained Language: setup stops with a message instead of failing half way.
 $clm = "`$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; . '$script'; Invoke-BopMsiInstall -Root '$(Join-Path $Base 'clm')' -ProgramFolder '$prog'"
@@ -230,6 +236,8 @@ $asProg = Join-Path $Base 'as-msi-program'
 New-Item -ItemType Directory -Path (Join-Path $asProg 'scripts') | Out-Null
 $asScript = Join-Path $asProg 'scripts\data_folder.ps1'
 Copy-Item -LiteralPath $script -Destination $asScript
+# -BopMode Remove runs <program folder>\blue-onyx-prism-service.exe, as the MSI does.
+Copy-Item -LiteralPath $ServiceExe -Destination (Join-Path $asProg 'blue-onyx-prism-service.exe')
 function Invoke-AsMsi([string]$Arguments, [string]$From = $asScript, [string]$ModulePath = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
@@ -344,9 +352,39 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     Check ($r.Code -eq 0) "a models_dir that is a real folder passes ($($r.Text))"
     $dir = New-InstallDir 'svc-models-link2' @{ models_dir = $link }
     $r = Invoke-Check $dir
-    Check ($r.Code -ne 0 -and $r.Text -match 'is a junction') "a models_dir that is a junction is refused ($($r.Text))"
+    Check ($r.Code -ne 0 -and $r.Text -match 'models_dir .* is a link') "a models_dir that is a junction is refused ($($r.Text))"
 
     $data = Join-Path $Base 'svc-data-new'
+    # S1c L6: the folders the config names get Modify, so they pass the data root's rule first.
+    $dir = New-InstallDir 'svc-log-windows' @{ log_path = $env:SystemRoot }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .* is a folder of Windows or of all programs') "a log_path in the Windows folder is refused ($($r.Text))"
+    $dir = New-InstallDir 'svc-log-system32' @{ save_image_path = (Join-Path $env:SystemRoot 'System32\bop') }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'save_image_path .* is a folder of Windows') "a save_image_path below the Windows folder is refused ($($r.Text))"
+    $dir = New-InstallDir 'svc-log-programdata' @{ cache_dir = $env:ProgramData }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'cache_dir .* is a folder of Windows or of all programs') "a cache_dir that is ProgramData is refused ($($r.Text))"
+    $dir = New-InstallDir 'svc-log-self' @{ log_path = '.'; download_dir = (Join-Path $Base 'svc-log-self-data') }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .* is the install dir or the data root') "a log_path that is the install dir is refused ($($r.Text))"
+    $open = Join-Path $Base 'svc-log-open'
+    New-Item -ItemType Directory -Path $open | Out-Null
+    & icacls.exe $open /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
+    $dir = New-InstallDir 'svc-log-open-dir' @{ log_path = $open }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .* cannot be used safely') "a log_path every user can write is refused ($($r.Text))"
+    $new = Join-Path $Base 'svc-log-new'
+    $dir = New-InstallDir 'svc-log-new-dir' @{ log_path = $new }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $new)) "a new log_path passes and is not made by -CheckOnly ($($r.Text))"
+    $dir = New-InstallDir 'svc-log-noparent' @{ log_path = (Join-Path $Base 'missing\logs') }
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'the folder above log_path') "a log_path whose parent is missing is refused ($($r.Text))"
+    $dir = New-InstallDir 'svc-log-inside' @{ log_path = 'logs' }
+    $r = Invoke-Check $dir
+    Check ($r.Code -eq 0) "a log_path inside the install dir passes ($($r.Text))"
+
     $dir = New-InstallDir 'svc-data-new-dir' @{ download_dir = $data }
     $r = Invoke-Check $dir
     Check ($r.Code -eq 0 -and $r.Text -match 'to be made' -and -not (Test-Path -LiteralPath $data)) "a download_dir that does not exist yet passes and is not made by -CheckOnly ($($r.Text))"

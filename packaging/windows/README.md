@@ -103,11 +103,13 @@ allow their TCP port from the local subnet only, on the Domain and Private netwo
 config if you change them. They must differ (the install refuses otherwise). Example:
 `msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder cannot be changed: `INSTALLFOLDER=` is refused before anything is installed (`RefuseInstallFolder`), and an upgrade of an install in a folder an older version let you pick goes to `C:\Program Files\Blue Onyx Prism`. `MsiLogging` is on (`voicewarmup`), so even an install without `/l*v` leaves a log (`%TEMP%\MSI*.LOG`) that the error dialog names.
 
-`REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check (then with
-`rd /s`, which removes a junction it finds inside without following it); a folder that fails stays, with a line in the
-log. That check trusts LocalService, which may change the folder: a process of that shared account could swap a
-subfolder for a junction after `rd` listed it, and `rd` would delete the target as SYSTEM (as 0.2.0 and earlier did;
-the follow-up to PR #261 deletes by handle and gives the service its own SID). Only
+`REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check; a folder that
+fails stays, with a line in the log. The delete is `blue-onyx-prism-service.exe --remove-data-folder <folder>`, run as
+SYSTEM from the program folder before its files go: it opens every entry by handle relative to its parent and deletes
+a junction, symbolic link or mount point as the link, never entering it (Rust's `std::fs::remove_dir_all`), so the
+service's account, which may change the folder, cannot steer it elsewhere by swapping a subfolder for a link during
+the delete, as it could with `rd /s` (which lists a folder, then works by path). A file the stopping service still
+holds is tried again for 10 s, then left with a line in the log. Without the exe the folder stays (never `rd`). Only
 the value `1` does. `KEEPDATA=1` asked for keeping
 that folder before it became the default: it is still accepted, so old scripts work, and wins over `REMOVEDATA=1`.
 
@@ -162,7 +164,10 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   0.2.0 ACL and a token is refused and unchanged; the README's manual step (rename to `BlueOnyxPrism.old`, install,
   copy the dataset back with `robocopy /E /XJ /COPY:DAT`, which leaves a junction planted in it behind, never the
   config) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
-  folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
+  folder gets its protected DACL. The delete `REMOVEDATA=1` runs is raced first: an account with Administrators
+  removed from its token turns 50 empty subfolders into mount points to an administrators-only canary and back, over
+  and over, while the delete runs; `rd /s /q` must be caught at least once (or the race proves nothing), the installed
+  exe never, in 5 runs. Then `REMOVEDATA=1` removes everything, and the log holds the exe's line.
 
 These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
 step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with

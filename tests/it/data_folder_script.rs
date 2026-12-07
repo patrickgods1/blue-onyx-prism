@@ -30,6 +30,8 @@ fn the_data_folder_rule_passes_its_checks() {
         .arg(&script)
         .arg("-Base")
         .arg(&*base)
+        .arg("-ServiceExe")
+        .arg(env!("CARGO_BIN_EXE_blue-onyx-prism-service"))
         .output()
         .expect("run powershell.exe");
     let stdout = String::from_utf8_lossy(&out.stdout);
