@@ -12,6 +12,7 @@ use crate::collect::layout::{self, REVIEW_QUEUE_FILE, SCENES};
 use crate::collect::{Bucket, CollectConfig, CollectSettings, Status};
 use crate::server::answer::json_fail;
 use crate::server::form::{self, field, parse, value};
+use crate::server::page::Page;
 use crate::server::{AppState, blocking, encode_uri_component, render, save_config};
 use askama::Template;
 use axum::Json;
@@ -175,7 +176,7 @@ struct ThumbGroup {
 #[derive(Template)]
 #[template(path = "train/collect.html")]
 struct DatasetTemplate {
-    nav: &'static str,
+    page: Page,
     tab: &'static str,
     tab_title: &'static str,
     message: Option<String>,
@@ -313,7 +314,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         })
         .collect();
     DatasetTemplate {
-        nav: "train",
+        page: Page::new("collect"),
         tab: crate::server::train::COLLECT,
         tab_title: crate::server::train::tab_title(crate::server::train::COLLECT),
         message,
@@ -789,7 +790,7 @@ mod tests {
         let (s, page) = get_text(&state, "/train/collect").await;
         assert_eq!(s, StatusCode::OK);
         assert!(
-            page.contains("class=\"active\" aria-current=\"page\">Collect</a>"),
+            page.contains("<a href=\"/train/collect\" aria-current=\"page\">"),
             "nav"
         );
         assert!(

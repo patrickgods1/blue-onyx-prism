@@ -34,6 +34,7 @@ mod js_review_pace;
 mod js_review_refine;
 mod js_review_touch;
 mod js_rules;
+mod js_shell;
 mod js_sort;
 mod js_theme;
 mod js_time;

@@ -150,25 +150,64 @@ body {
   color: var(--fg);
   font: var(--fs-md)/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1rem 2rem;
-  padding: 0.75rem 1.5rem;
-  /* viewport-fit=cover (base.html): clear a phone's notch and rounded corners on its side. */
-  padding-left: max(1.5rem, env(safe-area-inset-left));
-  padding-right: max(1.5rem, env(safe-area-inset-right));
-  background: var(--head);
-  color: var(--head-fg);
-}
-header .brand { color: var(--head-fg); font-weight: 600; text-decoration: none; font-size: var(--fs-lg); }
 nav { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md); }
-/* The dimmed look is for the dark header only: tab strips on cards keep their full contrast. */
-header nav a { color: var(--head-fg); opacity: 0.8; }
-header nav a.active { opacity: 1; background: rgba(255, 255, 255, 0.12); }
-@media (hover: hover) { header nav a:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); } }
+/* The shell of a signed-in page (base.html, `body.shell`): the rail, the drawer, the top bar.
+   - Wide windows: the rail (`.rail-slot`) is fixed on the left, `--rail-w` wide; the top bar holds
+     only the live status and the pending restart, and takes no room while both are hidden.
+   - Phones and tablets upright, phones on their side (the drawer query below; shell.js uses the
+     same string): the top bar is the brand row with the Menu button, which opens the rail in a
+     modal <dialog> (shell.js).
+   - Review (`data-page="review"`): a narrow rail, icons over short labels, so the frame keeps the
+     width.
+   A page for nobody signed in has no `.shell`: the top bar alone, with the brand. */
+.shell { --rail-w: 14rem; padding-left: var(--rail-w); }
+.shell[data-page="review"] { --rail-w: 4.75rem; }
+.rail-slot { position: fixed; top: 0; bottom: 0; left: 0; z-index: 30; width: var(--rail-w); overflow-y: auto; overscroll-behavior: contain; background: var(--card); border-right: 1px solid var(--border); }
+.rail { display: flex; flex-direction: column; gap: var(--sp-3); min-height: 100%; padding: var(--sp-4) var(--sp-3) calc(var(--sp-4) + env(safe-area-inset-bottom)) max(var(--sp-3), env(safe-area-inset-left)); }
+.rail .brand { padding: 0 var(--sp-2); color: var(--fg); font-size: var(--fs-lg); font-weight: 700; text-decoration: none; }
+.rail nav { display: block; }
+.rail ul { list-style: none; margin: 0; padding: 0; }
+.rail-group { margin: var(--sp-4) 0 var(--sp-1); padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.rail nav a { display: flex; align-items: center; gap: var(--sp-3); min-height: 2.5rem; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-md); color: var(--fg); text-decoration: none; }
+.rail nav a[aria-current="page"] { background: var(--info-bg); color: var(--info-fg); font-weight: 600; }
+@media (hover: hover) { .rail nav a:not([aria-current="page"]):hover { background: var(--neutral-bg); } }
+.rail-icon { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.rail-badge { margin-left: auto; min-width: 1.6em; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--accent); color: var(--accent-fg); font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; text-align: center; font-variant-numeric: tabular-nums; }
+.rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3) var(--sp-2) 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+/* Review: icons over short labels (visible on every pointer: no text only in a title). */
+.shell[data-page="review"] .rail-slot .rail { padding-left: max(var(--sp-1), env(safe-area-inset-left)); padding-right: var(--sp-1); }
+.shell[data-page="review"] .rail-slot .brand { padding: 0; font-size: var(--fs-xs); text-align: center; }
+.shell[data-page="review"] .rail-slot .rail-group { height: 1px; margin: var(--sp-2) var(--sp-2); padding: 0; overflow: hidden; background: var(--border); color: transparent; }
+.shell[data-page="review"] .rail-slot nav a { position: relative; flex-direction: column; gap: 2px; padding: var(--sp-1) 0; font-size: var(--fs-xs); text-align: center; }
+.shell[data-page="review"] .rail-slot .rail-badge { position: absolute; top: 0; right: 0; min-width: 0; margin: 0; padding: 0 var(--sp-1); }
+.shell[data-page="review"] .rail-slot .rail-foot { padding: var(--sp-3) 0 0; font-size: var(--fs-xs); }
+.shell[data-page="review"] .rail-slot .theme-switch .seg { flex-direction: column; }
+.shell[data-page="review"] .rail-slot .signed-in { display: none; }
+.shell[data-page="review"] .rail-slot .rail-foot button.small { width: 100%; padding: var(--sp-1) 0; font-size: var(--fs-xs); }
+.shell[data-page="review"] main { max-width: none; }
+/* The top bar: the brand row of a page for nobody signed in and of phones; on a wide window it
+   only holds the live status and the pending restart, right-aligned. */
+.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) max(var(--sp-6), env(safe-area-inset-right)) var(--sp-3) max(var(--sp-6), env(safe-area-inset-left)); background: var(--head); color: var(--head-fg); }
+.topbar .brand { color: var(--head-fg); font-size: var(--fs-lg); font-weight: 600; text-decoration: none; }
+.shell .topbar { justify-content: flex-end; padding-top: 0; padding-bottom: 0; background: none; color: var(--fg); }
+.shell .topbar > :not([hidden]) { margin-top: var(--sp-3); }
+.shell .topbar .brand, .rail-menu { display: none; }
+/* The drawer: the rail in a modal dialog at the left edge, full height. */
+dialog.rail-drawer { inset: 0 auto 0 0; width: min(18rem, 85vw); max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; border-right: 1px solid var(--border); background: var(--card); color: var(--fg); overscroll-behavior: contain; }
+dialog.rail-drawer::backdrop { background: rgba(0, 0, 0, 0.5); }
+dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top)); }
+.rail-close { position: absolute; top: max(var(--sp-3), env(safe-area-inset-top)); right: var(--sp-3); margin: 0; }
+.rail-close button { margin: 0; }
+@media (max-width: 900px), (max-height: 500px) and (orientation: landscape) {
+  .shell, .shell[data-page="review"] { --rail-w: 0px; }
+  .rail-slot { display: none; }
+  .shell .topbar { justify-content: flex-start; padding: 0 max(var(--sp-3), env(safe-area-inset-right)) 0 max(var(--sp-3), env(safe-area-inset-left)); background: var(--head); color: var(--head-fg); }
+  .shell .topbar > :not([hidden]) { margin-top: 0; }
+  .shell .topbar .brand { display: inline; }
+  .rail-menu { display: inline-flex; align-items: center; min-height: 44px; margin: 0; background: none; color: var(--head-fg); border-color: rgba(255, 255, 255, 0.35); }
+  .rail nav a { min-height: 44px; }
+}
 /* `--main-px`: the page's side padding, at least the notch's inset (edge-to-edge parts such as
    the Review frame on a phone undo exactly this much). */
 main { --main-px: max(var(--sp-6), env(safe-area-inset-left), env(safe-area-inset-right)); max-width: 1200px; margin: 0 auto; padding: var(--sp-6) var(--main-px); }
@@ -433,7 +472,7 @@ svg.thr-chart:not(.pb-scatter), .thr-chart .thr-hit { touch-action: pan-y pinch-
 .res-log pre { font-size: var(--fs-xs); max-height: 10rem; margin: 0.3rem 0 0; white-space: pre-wrap; }
 form.export label.check { font-size: var(--fs-sm); }
 
-/* Live config: header indicator, change banner, edited / changed-elsewhere fields */
+/* Live config: top bar indicator, change banner, edited / changed-elsewhere fields */
 .pending-restart { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; font-size: var(--fs-sm); }
 .pending-restart[hidden] { display: none; }
 .pending-restart a { color: var(--warn-fg); background: var(--warn-bg); padding: 0.15rem 0.6rem; border-radius: var(--r-md); text-decoration: none; border: 1px solid var(--warn-fg); }
@@ -516,11 +555,7 @@ details.help > summary { color: var(--muted); font-size: var(--fs-sm); margin: 0
 details.help > :not(summary) { color: var(--muted); margin: 0.4rem 0 0; }
 details.help[open] > summary { color: var(--fg); }
 
-/* Train area: sub-tabs at their own URLs, the status strip under them. */
-nav.train-tabs { display: flex; gap: 0; margin: 0 0 0.5rem; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-nav.train-tabs a { flex: none; padding: 0.55rem 0.85rem; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); text-decoration: none; white-space: nowrap; }
-@media (hover: hover) { nav.train-tabs a:hover { color: var(--fg); } }
-nav.train-tabs a.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+/* Train area: the status strip at the top of each tab (the rail names the tab). */
 .train-strip { margin: 0 0 0.8rem; font-size: var(--fs-sm); }
 .train-strip[hidden] { display: none; }
 ul.train-counts { display: flex; flex-wrap: wrap; gap: 0.1rem 1rem; list-style: none; margin: 0 0 0.2rem; padding: 0; }
@@ -530,12 +565,8 @@ ul.train-counts strong { font-variant-numeric: tabular-nums; }
 .train-next { margin: 0; }
 .train-next-k { color: var(--muted); }
 .train-next a { white-space: nowrap; margin-left: 0.3rem; }
-nav.train-tabs .tab-count { display: inline-block; margin-left: 0.2em; min-width: 1.3em; padding: 0 0.3em; border-radius: var(--r-pill); background: var(--accent); color: var(--accent-fg); font-size: var(--fs-xs); font-weight: 600; line-height: 1.4; text-align: center; }
-nav.train-tabs .tab-count[hidden] { display: none; }
-/* Jobs tab: one row each, the whole row links to the job on its tab. */
 .train-next[hidden] { display: none; }
-/* Review: the counts stay, the next step (usually "review frames") would only repeat the page. */
-.train-strip[data-tab="review"] .train-next { display: none; }
+/* Jobs tab: one row each, the whole row links to the job on its tab. */
 .train-jobs { margin: 0.5rem 0 0; }
 .train-jobs[hidden] { display: none; }
 a.tj { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.25rem 0.7rem; align-items: center; padding: 0.6rem 0.8rem; margin-bottom: 0.5rem; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md); color: var(--fg); text-decoration: none; }
@@ -590,12 +621,26 @@ table.model-card .sub { display: block; font-size: var(--fs-xs); color: var(--mu
 table.model-card .sub button.small { padding: 0 0.4rem; font-size: var(--fs-xs); margin: 0 0 0 0.2rem; }
 table.model-card select { max-width: 16rem; }
 .card > .actions + p.muted { margin-bottom: 0; }
-/* Config: the Save rows of the Models card and the Server form stay at the bottom of the window
-   while the form scrolls (card background, edge to edge of the card); "Unsaved changes" shows
-   while a field differs from what the server holds (config.js). */
-form#models > .actions, form#server > .actions { position: sticky; bottom: 0; z-index: 5; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-4) calc(-1 * var(--card-px)) 0; padding: var(--sp-2) var(--card-px) calc(var(--sp-2) + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); }
-form#models > .actions:last-child, form#server > .actions:last-child { margin-bottom: calc(-1 * var(--card-py)); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+/* The action bar (`.action-bar`): a one-line summary and the main button, stuck to the bottom of
+   the window while its form or panel scrolls (live.js lifts the restart banner above it; with
+   an on-screen keyboard open it scrolls with the page, below). On a card it runs edge to edge
+   (Config's Models card and Server form, where "Unsaved changes" shows while a field differs
+   from what the server holds, config.js); Review's dock on phones is one too (`.rv-actions-main`,
+   `.rv-decide-bar`), laying its buttons out itself. */
+.action-bar { position: sticky; bottom: 0; z-index: 10; background: var(--card); border-top: 1px solid var(--border); }
+.card > .action-bar { align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-4) calc(-1 * var(--card-px)) 0; padding: var(--sp-2) var(--card-px) calc(var(--sp-2) + env(safe-area-inset-bottom)); }
+.card > .action-bar:last-child { margin-bottom: calc(-1 * var(--card-py)); border-radius: 0 0 var(--r-lg) var(--r-lg); }
 .unsaved-note { font-size: var(--fs-sm); font-weight: 600; color: var(--warn-fg); }
+/* A row's "…" menu for its destructive actions (Remove, Delete files): `<details class="row-menu">
+   <summary aria-label="More for <row>">…</summary><div class="row-menu-items">` + one form per
+   action, whose button opens the form's own confirm. shell.js closes it on a click or tap outside
+   it and on Esc (the focus back on its summary). */
+details.row-menu { position: relative; display: inline-block; }
+details.row-menu > summary { display: inline-flex; align-items: center; justify-content: center; min-width: 2.75rem; min-height: 2.75rem; padding: 0 var(--sp-2); list-style: none; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); color: var(--fg); cursor: pointer; }
+details.row-menu > summary::-webkit-details-marker { display: none; }
+.row-menu-items { position: absolute; top: calc(100% + var(--sp-1)); right: 0; z-index: 20; display: flex; flex-direction: column; gap: var(--sp-1); min-width: 12rem; padding: var(--sp-2); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); }
+.row-menu-items form { margin: 0; }
+.row-menu-items button { width: 100%; margin: 0; text-align: left; }
 
 .empty { color: var(--muted); padding: 1rem 0; }
 
@@ -604,18 +649,16 @@ form#models > .actions:last-child, form#server > .actions:last-child { margin-bo
 
 /* The `hidden` attribute wins over any display rule (the pages toggle it instead of inline styles). */
 [hidden] { display: none !important; }
-/* Header note while /v1/config does not answer (live.js backs off meanwhile). */
+/* Top bar note while /v1/config does not answer (live.js backs off meanwhile). */
 .live-status { margin-left: auto; font-size: var(--fs-sm); color: var(--warn-fg); background: var(--warn-bg); padding: 0.15rem 0.6rem; border-radius: var(--r-md); }
 .live-status:not([hidden]) + .pending-restart { margin-left: 0.75rem; }
-/* Signed-in name and Sign out, at the header's end. */
-header form.signout { margin: 0 0 0 auto; display: flex; align-items: center; gap: 0.5rem; font-size: var(--fs-sm); }
-.live-status:not([hidden]) ~ form.signout, .pending-restart:not([hidden]) ~ form.signout { margin-left: 0.75rem; }
-header form.signout .signed-in { color: var(--head-fg); opacity: 0.85; }
-header form.signout button.small { margin: 0; }
+/* Signed-in name and Sign out, at the rail's foot. */
+.rail-foot form.signout { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.rail-foot .signed-in { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.rail-foot button.small { margin: 0; }
 /* Auto / Light / Dark (theme.js shows it once it can work): one row of three, the chosen one
    marked; each radio is invisible over its label, which takes the tap. */
 .theme-switch { min-width: 0; margin: 0; padding: 0; border: 0; }
-.theme-switch[hidden] { display: none; }
 .theme-switch legend { padding: 0 0 var(--sp-1); color: inherit; font-size: var(--fs-xs); font-weight: 600; }
 .theme-switch .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--r-md); }
 .theme-switch label { position: relative; flex: 1; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); text-align: center; cursor: pointer; }
@@ -729,10 +772,8 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 .review-filters label { margin: 0.3rem 0; }
 /* The day pickers: as wide as a date needs, never wider than the row (WebKit widens date inputs). */
 .review-filters input[type="date"], .review-filters input[type="time"] { width: auto; min-width: 0; max-width: 100%; box-sizing: border-box; }
-/* The review workspace takes the window's width: the frame is as large as the window allows beside
-   the side panel. The prose around it keeps a readable measure. The Review tab's link matches from
-   the first paint (the page streams: #review comes later, and main would widen under the reader). */
-main:has(#review), main:has(> nav.train-tabs > a.active[href="/train/review"]) { max-width: none; }
+/* The review workspace takes the window's width (`.shell[data-page="review"] main`, with the
+   shell): the frame is as large as the window allows beside the side panel. */
 /* The workspace shows once review.js has sized it and its first frame is in (review.js ready): it
    never paints at one size and jumps to another while the page loads. */
 #review:not(.rv-ready) > .review-grid { visibility: hidden; }
@@ -1344,7 +1385,7 @@ dialog#class-dialog .actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; p
 /* Training page metrics view (assets/train-metrics.js). Colours from the page variables and
    the shared --series-N via the bench chart classes; no style attributes (CSP). */
 /* Sticky and capped to the visible part of the runs table's scroll box (page gutter + card and cell padding). */
-.tr-metrics { margin: 0.4rem 0; position: sticky; left: 0; max-width: calc(100vw - 6.5rem); }
+.tr-metrics { margin: 0.4rem 0; position: sticky; left: 0; max-width: calc(100vw - var(--rail-w, 0px) - 6.5rem); }
 .tr-metrics svg { max-width: 100%; height: auto; }
 .tr-metrics-row > td { padding-top: 0; }
 .tr-logbox { margin: 0.3rem 0 0; }
@@ -1509,35 +1550,22 @@ td.tr-bal-bars { vertical-align: middle; }
 /* The small viewport height in px for review.js sizeStage (it cannot read `svh` otherwise). */
 .rv-svh-probe { position: fixed; top: 0; left: 0; width: 0; height: 100vh; height: 100svh; visibility: hidden; pointer-events: none; }
 
-/* Header: one row, the links scroll (live.js keeps the current page in view); also on a phone
-   on its side, where every row of header is a row less of page. */
+/* Phones, also on their side, where every row of top bar is a row less of page. */
 @media (max-width: 700px), (max-height: 500px) and (orientation: landscape) {
-  header { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; padding: 0 max(0.75rem, env(safe-area-inset-right)) 0 max(0.75rem, env(safe-area-inset-left)); }
   /* The short name; the full one stays in the link for screen readers. */
-  header .brand { font-size: 0; }
-  header .brand::after { content: "Prism"; font-size: var(--fs-lg); }
-  header nav { flex-wrap: nowrap; gap: 0; overflow-x: auto; scrollbar-width: none; }
-  header nav::-webkit-scrollbar, nav.train-tabs::-webkit-scrollbar { display: none; }
-  header nav a { flex: none; display: flex; align-items: center; min-height: 44px; padding: 0 0.6rem; border-radius: 0; }
-  header nav a.active { box-shadow: inset 0 -2px 0 var(--head-fg); background: none; }
-  .live-status, .pending-restart { grid-column: 1 / -1; margin: 0 0 0.3rem; justify-self: start; }
+  .topbar .brand { font-size: 0; }
+  .topbar .brand::after { content: "Prism"; font-size: var(--fs-lg); }
   .pending-restart { flex-wrap: wrap; }
-  header form.signout { grid-column: 1 / -1; margin: 0 0 0.3rem; justify-self: end; }
   main { --main-px: max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)); padding: 0.75rem var(--main-px) 1rem; }
-  /* At the bottom, clear of the header's rows (above the sticky bars stuck there: live.js). */
+  /* At the bottom, clear of the top bar (above the sticky bars stuck there: live.js). */
   .restart-banner { top: auto; bottom: calc(0.75rem + env(safe-area-inset-bottom) + var(--banner-lift, 0px)); }
-}
-/* A phone on its side has the width for Sign out on the links' row: one row of header. */
-@media (max-height: 500px) and (orientation: landscape) {
-  header { grid-template-columns: auto minmax(0, 1fr) auto; }
-  header form.signout { grid-column: 3; grid-row: 1; margin: 0; }
 }
 @media (max-width: 700px) {
   h1 { font-size: var(--fs-xl); margin-bottom: 0.6rem; }
   .card { --card-px: var(--sp-4); --card-py: var(--sp-4); }
   footer { padding: 1.2rem max(1rem, env(safe-area-inset-right)) 1.2rem max(1rem, env(safe-area-inset-left)); }
-  form#models > .actions button, form#server > .actions button { margin: 0; }
-  form#models > .actions .form-msg, form#server > .actions .form-msg { font-size: var(--fs-sm); }
+  .card > .action-bar button { margin: 0; }
+  .card > .action-bar .form-msg { font-size: var(--fs-sm); }
 }
 
 /* Finger-sized controls. */
@@ -1555,7 +1583,7 @@ td.tr-bal-bars { vertical-align: middle; }
   fieldset label.check { align-items: center; }
   details > summary { min-height: 44px; padding: 0.6rem 0; margin: 0; box-sizing: border-box; }
   details.thr-profiles > summary, details.rv-panel-opts > summary, details.tr-more > summary, details.tr-scene-other > summary { display: list-item; }
-  nav.train-tabs a, .tabs [role="tab"] { display: flex; align-items: center; min-height: 44px; }
+  .tabs [role="tab"] { display: flex; align-items: center; min-height: 44px; }
 
   td a.small, a.small { display: inline-block; padding: 0.55rem 0; }
   .cp-chip { min-height: 44px; padding: 0.15rem 0.7rem 0.15rem 0.5rem; }
@@ -1591,8 +1619,6 @@ td.tr-bal-bars { vertical-align: middle; }
 }
 @media (min-width: 701px) and (max-width: 900px) {
   table.rcards th, table.rcards td { padding-left: 0.45rem; padding-right: 0.45rem; }
-  header nav a { display: flex; align-items: center; min-height: 44px; }
-  header { padding-top: 0; padding-bottom: 0; }
 }
 
 /* Cards under 700 px. */
@@ -1659,9 +1685,8 @@ td.tr-bal-bars { vertical-align: middle; }
   pre.example { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 
-/* Train: the tabs scroll, the sizes of a family wrap instead of scrolling. */
+/* Train: the sizes of a family wrap instead of scrolling. */
 @media (max-width: 900px) {
-  nav.train-tabs { flex-wrap: nowrap; }
   .tr-rec { white-space: normal; }
   .scroll:has(> table.tr-models) { overflow-x: visible; }
   table.tr-models, table.tr-models tbody { display: block; width: 100%; }
@@ -1743,7 +1768,7 @@ td.tr-bal-bars { vertical-align: middle; }
   /* The dock, Save mode: the Save row, stuck to the bottom of the screen while the panel is in view,
      with a head line like the answers' (the same height as the answers' dock, so switching moves
      nothing). */
-  .rv-actions-main { order: 20; display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.2rem 0.35rem; position: sticky; bottom: 0; z-index: 10; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); }
+  .rv-actions-main { order: 20; display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.2rem 0.35rem; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   .rv-actions-main > button { flex: 1 1 0; min-width: 0; margin: 0; padding-left: 0.3rem; padding-right: 0.3rem; font-size: var(--fs-sm); line-height: 1.2; }
   .rv-actions-main > .rv-dock-head { display: flex; flex: 1 1 100%; }
   .rv-actions-main > button, .rv-decide-bar button.small { height: 52px; overflow: hidden; }
@@ -1754,7 +1779,7 @@ td.tr-bal-bars { vertical-align: middle; }
   /* While a box needs a decision (review.js `rv-deciding`): its main answers are the dock, Save & next
      and its row sit right under the card (whose height is fixed then: one line of question, one row
      of the other answers, one row for Accept likely, the reason chips or the why text). */
-  .review-grid > .rv-decide-bar { flex-direction: column; gap: 0.2rem; position: sticky; bottom: 0; z-index: 10; margin: 0.3rem 0 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); }
+  .review-grid > .rv-decide-bar { flex-direction: column; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   #review.rv-deciding .review-grid > .rv-decide-bar { display: flex; }
   /* Pinned with the answers: the box they are about, how many are left, the frame's progress as
      a line along the bar's top edge (review.js renderBarHead). One line, never taller. */
@@ -1824,8 +1849,7 @@ td.tr-bal-bars { vertical-align: middle; }
 
 /* An on-screen keyboard is open (live.js `kb-open`): the sticky bars scroll with the page, so they
    neither hide behind the keyboard nor cover the field being typed in. */
-html.kb-open .rv-actions-main, html.kb-open form#models > .actions, html.kb-open form#server > .actions { position: static; }
-html.kb-open .rv-decide-bar { position: static; }
+html.kb-open .action-bar { position: static; }
 
 /* ---- Benchmark pages (/benchmark/run, compare, tune, history, images; bench-*.js) ------------ */
 /* One shell on every step (templates/benchmark/shell.html): the title with the goal chip, the

@@ -8,6 +8,7 @@ use super::{AppState, blocking, default_name, form, render, state_view};
 use crate::config::LogLevel;
 use crate::metrics::{DropReason, Histogram};
 use crate::registry::ModelRegistry;
+use crate::server::page::Page;
 use crate::startup::ModelState;
 use crate::sync::RwLockExt;
 use crate::worker::WorkerHandle;
@@ -59,6 +60,7 @@ pub(super) static STATIC_FILES: &[(&str, &str, &str)] = &[
     asset!("theme.js", JS),
     asset!("live.js", JS),
     asset!("dom.js", JS),
+    asset!("shell.js", JS),
     asset!("time.js", JS),
     asset!("sort.js", JS),
     asset!("bench-core.js", JS),
@@ -276,7 +278,7 @@ fn providers_in_use(reg: &ModelRegistry) -> Vec<String> {
 #[derive(Template)]
 #[template(path = "welcome.html")]
 struct WelcomeTemplate {
-    nav: &'static str,
+    page: Page,
     version: &'static str,
     openvino_version: String,
     onnxruntime: String,
@@ -347,7 +349,7 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         };
         let dataset = crate::collect::global().brief_of(&dataset_dir);
         render(&WelcomeTemplate {
-            nav: "home",
+            page: Page::new("home"),
             version: crate::VERSION,
             openvino_version: if reg.runtime_info.openvino_version.is_empty() {
                 "not available (run setup-openvino)".to_string()
@@ -454,7 +456,7 @@ struct StatsRow {
 #[derive(Template)]
 #[template(path = "stats.html")]
 struct StatsTemplate {
-    nav: &'static str,
+    page: Page,
     uptime: String,
     models: Vec<StatsRow>,
 }
@@ -540,7 +542,7 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
         })
         .collect();
     render(&StatsTemplate {
-        nav: "stats",
+        page: Page::new("stats"),
         uptime: format_uptime(state.started.elapsed()),
         models,
     })
@@ -694,7 +696,7 @@ const LOWER_HINT: &str = "Lower Min confidence to see weaker detections.";
 #[derive(Template)]
 #[template(path = "test.html")]
 struct TestTemplate {
-    nav: &'static str,
+    page: Page,
     models: Vec<ModelChoice>,
     /// `{"<model>": {"t": <threshold now>, "night": <night_threshold>|null}}`: what test.js
     /// names when a detection finds nothing (the select's `data-thresholds`).
@@ -742,7 +744,7 @@ fn test_template(
         })
         .collect();
     TestTemplate {
-        nav: "test",
+        page: Page::new("test"),
         models,
         thresholds: serde_json::Value::Object(thresholds).to_string(),
         min_confidence,
@@ -858,7 +860,7 @@ pub(super) async fn test_submit(State(state): State<Arc<AppState>>, upload: Uplo
 #[derive(Template)]
 #[template(path = "logs.html")]
 struct LogsTemplate {
-    nav: &'static str,
+    page: Page,
     log_levels: Vec<LevelChoice>,
     /// Log capture is available (this process initialized logging).
     available: bool,
@@ -886,7 +888,7 @@ pub(super) fn level_choices(current: &str) -> Vec<LevelChoice> {
 pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     let level = state.config_read().log_level.as_str().to_string();
     render(&LogsTemplate {
-        nav: "logs",
+        page: Page::new("logs"),
         log_levels: level_choices(&level),
         available: state.log_buffer().is_some(),
         capacity: crate::logbuf::DEFAULT_CAPACITY,
@@ -1139,8 +1141,8 @@ mod tests {
         assert!(home.contains("Running on") && home.contains("nothing loaded yet"));
         assert!(home.contains("OpenVINO devices"));
         assert!(!home.contains("Force CPU is on"));
-        // Prometheus moved to the footer, Logs is in the nav.
-        assert!(home.contains("<a href=\"/logs\">Logs</a>"));
+        // Prometheus moved to the footer, Logs is in the rail.
+        assert!(home.contains("<a href=\"/logs\"><svg"));
         assert!(home.contains("<a href=\"/prometheus\">Prometheus metrics</a>"));
         assert!(!home.contains("<b>evil</b>") && home.contains("&#60;b&#62;evil"));
         let tag = asset_tag();
@@ -1329,6 +1331,7 @@ mod tests {
         }
         for name in [
             "theme.js",
+            "shell.js",
             "live.js",
             "sort.js",
             "bench-core.js",
@@ -1659,7 +1662,7 @@ mod tests {
 
         // The restart page passes its values as data attributes, HTML-escaped (SV-16).
         let html = super::super::config_page::MessageTemplate {
-            nav: "config",
+            page: Page::new("config"),
             heading: "Restarting".into(),
             message: "m".into(),
             refresh_secs: 5,
@@ -1677,6 +1680,74 @@ mod tests {
             html.contains("data-target=\"/config&#34;&#62;&#60;/p&#62;&#60;script&#62;alert(1)&#60;/script&#62;\""),
             "{html}"
         );
+    }
+
+    /// Every signed-in page draws the one rail (`page::RAIL`) with exactly its own item marked
+    /// current, and names itself on <body> (Review's narrow rail and full width key on it).
+    #[tokio::test]
+    async fn every_page_draws_the_rail_with_its_own_item_current() {
+        let state = test_state();
+        let mut pages: Vec<(String, &str)> = ["/", "/stats", "/test", "/config", "/logs"]
+            .map(|u| (u.to_string(), u))
+            .into();
+        for b in ["run", "compare", "tune", "history", "images"] {
+            pages.push((format!("/benchmark/{b}"), "/benchmark"));
+        }
+        for g in crate::server::page::RAIL {
+            for i in g.items.iter().filter(|i| i.href.starts_with("/train/")) {
+                pages.push((i.href.to_string(), i.href));
+            }
+        }
+        assert_eq!(pages.len(), 19);
+        let items: usize = crate::server::page::RAIL
+            .iter()
+            .map(|g| g.items.len())
+            .sum();
+        for (uri, current) in pages {
+            let (s, html) = get_text(&state, &uri).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            let start = html.find("<nav aria-label=\"Main\">").expect(&uri);
+            let nav = &html[start..start + html[start..].find("</nav>").unwrap()];
+            assert_eq!(nav.matches("<li><a href=").count(), items, "{uri}");
+            assert_eq!(nav.matches("aria-current=").count(), 1, "{uri}: {nav}");
+            assert!(
+                nav.contains(&format!("<a href=\"{current}\" aria-current=\"page\">")),
+                "{uri}: {nav}"
+            );
+            let key = crate::server::page::RAIL
+                .iter()
+                .flat_map(|g| g.items)
+                .find(|i| i.href == current)
+                .unwrap()
+                .key;
+            assert!(
+                html.contains(&format!("<body class=\"shell\" data-page=\"{key}\">")),
+                "{uri}"
+            );
+            for id in ["rail-drawer", "rail-menu", "pending-restart", "live-status"] {
+                assert!(html.contains(&format!("id=\"{id}\"")), "{uri}: {id}");
+            }
+        }
+    }
+
+    /// The phone drawer: style.css hides the rail and shows the Menu button under one media query,
+    /// and shell.js closes an open drawer when the window leaves it; both name the same query.
+    #[test]
+    fn the_drawer_and_the_rail_switch_at_one_query() {
+        let js = static_file("shell.js").unwrap();
+        let q = js.split("var NARROW = \"").nth(1).unwrap();
+        let q = &q[..q.find('"').unwrap()];
+        let css = static_file("style.css").unwrap();
+        let at = format!("@media {q}");
+        let rules = css_selectors(css);
+        for sel in [".rail-slot", ".rail-menu"] {
+            assert!(
+                rules
+                    .iter()
+                    .any(|(within, s)| s == sel && within == std::slice::from_ref(&at)),
+                "{sel} under {at}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1894,7 +1965,7 @@ console.log('ok');
         // No log file in tests, so never capped; the notice shows only when it is.
         assert!(!page.contains("reached its size cap"), "{page}");
         let capped = render(&LogsTemplate {
-            nav: "logs",
+            page: Page::new("logs"),
             log_levels: level_choices("info"),
             available: true,
             capacity: 10,
@@ -1905,7 +1976,7 @@ console.log('ok');
             .unwrap();
         assert!(String::from_utf8_lossy(&capped).contains("reached its size cap"));
         assert!(page.contains("<option value=\"info\" selected>info</option>"));
-        assert!(page.contains("class=\"active\" aria-current=\"page\">Logs</a>"));
+        assert!(page.contains("<a href=\"/logs\" aria-current=\"page\">"));
 
         let (s, body) = get_text(&state, "/v1/logs").await;
         assert_eq!(s, StatusCode::OK);
@@ -1953,7 +2024,7 @@ console.log('ok');
     }
 
     /// review-bulk.js reads its followed task through `TrainArea.jobs`: the Review tab must load
-    /// train-area.js (the tabs strip's include) before it.
+    /// train-area.js (`train/head.html`, every tab's head) before it.
     #[tokio::test]
     async fn the_review_tab_loads_the_train_area_before_its_bulk_script() {
         let state = test_state();
@@ -2229,7 +2300,7 @@ console.log('ok');
             "the parser finds the hover rules"
         );
         for twin in [
-            "header nav a.active",
+            ".rail nav a[aria-current=\"page\"]",
             "button.browse-item:focus-visible",
             "button.term[aria-expanded=\"true\"]",
             "button.term.chip[aria-expanded=\"true\"]",
@@ -2391,7 +2462,7 @@ console.log('ok');
                 .any(|(p, v)| p == "text-size-adjust" && v == "100%")
         );
         // The on-screen keyboard lets the sticky bars scroll away (live.js sets the class).
-        assert!(css.contains("html.kb-open .rv-actions-main, html.kb-open form#models > .actions, html.kb-open form#server > .actions { position: static; }"));
+        assert!(css.contains("html.kb-open .action-bar { position: static; }"));
         assert!(
             static_file("live.js").is_some_and(|js| js.contains("PrismViewport")
                 && js.contains("\"kb-open\"")

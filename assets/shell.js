@@ -1,0 +1,111 @@
+// Blue Onyx Prism: the page shell of every signed-in page (base.html; served from /static/, ES5, no
+// build step, no inline scripts under the CSP): the rail's badges, the phone drawer, row menus.
+// - Badges: Review (frames to review), Refine (dataset check suggestions to answer) and Jobs (a job
+//   running or paused), from GET /v1/train/summary. One poll: off the Train area this script's own
+//   PrismPoll, every 60 s (backing off to 5 min on errors; nothing while the page is hidden; the
+//   poll header leaves the idle clock alone); on a Train tab (`#train-strip`) train-area.js's
+//   summary poll, which calls PrismShell.show. A count still being made shows no badge.
+// - The drawer (NARROW, the query style.css shows the Menu button under; a test keeps the two
+//   equal): the button moves the rail into a modal <dialog> (showModal: a focus trap, Esc, the
+//   rest of the page inert) and back when it closes; Close, a tap on the backdrop or a window
+//   that is no longer NARROW closes it.
+// - Row menus: `details.row-menu` (a row's "…" with its destructive actions, each opening the
+//   form's own confirm) closes on a click outside it, on Esc (the focus back on its summary) and
+//   when another opens.
+// Pure part (globalThis.PrismShell, node-tested in tests/it/js_shell.rs): badges(summary) -> the
+// text and spoken label of each badge, or null for none; short(n) the count a badge shows.
+(function (root) {
+  "use strict";
+
+  // "940", "9.5k", "16k": a badge stays narrow; its spoken label has the exact count.
+  function short(n) {
+    if (n < 1000) return String(n);
+    if (n < 10000) return (Math.floor(n / 100) / 10).toFixed(1).replace(/\.0$/, "") + "k";
+    return Math.floor(n / 1000) + "k";
+  }
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+  function badges(s) {
+    var out = {review: null, refine: null, jobs: null};
+    if (!s) return out;
+    if (s.counted && s.frames_to_review > 0) {
+      out.review = {text: short(s.frames_to_review), label: plural(s.frames_to_review, "frame", "frames") + " to review"};
+    }
+    var open = s.open_relabel_add ? s.open_relabel_add[0] + s.open_relabel_add[1] : 0;
+    if (open > 0) out.refine = {text: short(open), label: plural(open, "suggestion", "suggestions") + " to answer"};
+    if (s.job) {
+      var verb = s.job.paused ? "paused" : "running";
+      out.jobs = {text: verb, label: s.job.what + " is " + verb};
+    }
+    return out;
+  }
+
+  var S = root.PrismShell = {badges: badges, short: short};
+  if (typeof document === "undefined") return; // a node test: the pure part only
+
+  // ---- badges ------------------------------------------------------------------------------------
+  S.show = function (summary) {
+    var b = badges(summary);
+    Object.keys(b).forEach(function (key) {
+      var slot = document.querySelector('[data-badge="' + key + '"]');
+      if (!slot) return;
+      PrismDom.clear(slot);
+      slot.hidden = !b[key];
+      if (!b[key]) return;
+      slot.appendChild(PrismDom.el("span", null, b[key].text)).setAttribute("aria-hidden", "true");
+      slot.appendChild(PrismDom.el("span", "sr-only", ", " + b[key].label));
+    });
+  };
+  var poll = PrismPoll.create({
+    period: 60000, max: 300000,
+    run: function () {
+      return PrismFetch.send("/v1/train/summary", {cache: "no-store"}).then(function (a) {
+        if (!a.ok || !a.body || !a.body.summary) throw new Error("HTTP " + a.status);
+        S.show(a.body.summary);
+      });
+    }
+  });
+
+  // ---- the drawer ----------------------------------------------------------------------------------
+  var NARROW = "(max-width: 900px), (max-height: 500px) and (orientation: landscape)";
+  function drawer() {
+    var dlg = document.getElementById("rail-drawer"), menu = document.getElementById("rail-menu");
+    var rail = document.getElementById("rail"), slot = document.getElementById("rail-slot");
+    if (!dlg || !menu || !rail || !slot || typeof dlg.showModal !== "function") return;
+    menu.addEventListener("click", function () {
+      dlg.appendChild(rail);
+      dlg.showModal();
+      menu.setAttribute("aria-expanded", "true");
+    });
+    dlg.addEventListener("close", function () {
+      slot.appendChild(rail);
+      menu.setAttribute("aria-expanded", "false");
+    });
+    // The backdrop is the dialog itself (its content fills only the drawer's part).
+    dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
+    var narrow = window.matchMedia ? window.matchMedia(NARROW) : null;
+    var onChange = function () { if (!narrow.matches && dlg.open) dlg.close(); };
+    if (narrow && narrow.addEventListener) narrow.addEventListener("change", onChange);
+    else if (narrow && narrow.addListener) narrow.addListener(onChange);
+  }
+
+  // ---- row menus -----------------------------------------------------------------------------------
+  function closeMenus(except) {
+    document.querySelectorAll("details.row-menu[open]").forEach(function (d) { if (d !== except) d.open = false; });
+  }
+  document.addEventListener("click", function (e) {
+    closeMenus(e.target.closest ? e.target.closest("details.row-menu") : null);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var open = document.querySelector("details.row-menu[open]");
+    if (!open) return;
+    open.open = false;
+    open.querySelector("summary").focus();
+  });
+
+  document.addEventListener("DOMContentLoaded", function () {
+    drawer();
+    if (!document.getElementById("train-strip")) poll.start();
+  });
+})(typeof globalThis !== "undefined" ? globalThis : window);

@@ -12,6 +12,7 @@ use super::{EXTRA_SETS, runs, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::AppState;
+use crate::server::page::Page;
 use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
@@ -613,7 +614,7 @@ impl DatasetRow {
 #[derive(Template)]
 #[template(path = "train/training.html")]
 pub(in crate::server) struct TrainPage {
-    nav: &'static str,
+    page: Page,
     /// The tab of the Train area this renders ([`crate::server::train::TABS`]).
     tab: &'static str,
     tab_title: &'static str,
@@ -636,7 +637,7 @@ pub(in crate::server) struct TrainPage {
 #[derive(Template)]
 #[template(path = "train/import.html")]
 pub(in crate::server) struct ImportTab {
-    page: TrainPage,
+    shared: TrainPage,
     /// What an import may need over the large-download gate (`None` = the confirmation is not
     /// shown: nothing large is missing, large downloads are allowed or there is no GPU).
     import_large: Option<String>,
@@ -655,7 +656,7 @@ pub(in crate::server) struct ImportTab {
 #[derive(Template)]
 #[template(path = "train/autolabel.html")]
 pub(in crate::server) struct AutolabelTab {
-    page: TrainPage,
+    shared: TrainPage,
     /// Where the open-vocabulary labelers run (PyTorch on Metal or CUDA), or why they cannot.
     labeler_device: String,
     /// The GPUs the labelers may run on ([`TrainTab::gpu_choices`]).
@@ -668,7 +669,7 @@ pub(in crate::server) struct AutolabelTab {
 #[derive(Template)]
 #[template(path = "train/train.html")]
 pub(in crate::server) struct TrainTab {
-    page: TrainPage,
+    shared: TrainPage,
     available: bool,
     summary: String,
     reasons: Vec<String>,
@@ -733,7 +734,7 @@ pub(in crate::server) struct TrainTab {
 #[derive(Template)]
 #[template(path = "train/models.html")]
 pub(in crate::server) struct ModelsTab {
-    page: TrainPage,
+    shared: TrainPage,
     /// Finished runs in groups whose held-out scores compare ([`result_groups`]).
     results: Vec<ResultGroup>,
     /// Day / night / mixed comparisons of runs queued together, the latest first.
@@ -753,7 +754,7 @@ macro_rules! shows_page {
         impl std::ops::Deref for $tab {
             type Target = TrainPage;
             fn deref(&self) -> &TrainPage {
-                &self.page
+                &self.shared
             }
         }
     )*};
@@ -1185,7 +1186,7 @@ fn shared_page(
     let tasks = crate::server::train::tasks::task_rows(&tasks(state));
     let tasks_busy = tasks.iter().any(|t| t.busy);
     TrainPage {
-        nav: "train",
+        page: Page::new(tab),
         tab,
         tab_title: tab_title(tab),
         message,
@@ -1208,7 +1209,7 @@ fn import_tab(page: TrainPage, config: &crate::config::Config, cap: &Capability)
         large_downloads(cap, config.allow_large_downloads, &env, &paths);
     let imports_dir = config.collect.resolved_review_dir(&config.data_root());
     ImportTab {
-        page,
+        shared: page,
         import_large,
         autolabel_large,
         footage: crate::server::train::tasks::footage(),
@@ -1230,7 +1231,7 @@ fn autolabel_tab(
     let env = env_view(cap, &paths, Platform::current());
     let (_, autolabel_large) = large_downloads(cap, config.allow_large_downloads, &env, &paths);
     AutolabelTab {
-        page,
+        shared: page,
         labeler_device: cap.accelerator.as_ref().map_or_else(
             || "not available: needs an NVIDIA GPU or Apple silicon".to_string(),
             |a| format!("PyTorch on {}", a.torch_backend()),
@@ -1253,7 +1254,7 @@ fn train_tab(
     let (families, size_cols) = family_rows(cap);
     let (select_metrics, select_hint) = select_choices(&config.training);
     TrainTab {
-        page,
+        shared: page,
         available: cap.available,
         summary: cap.summary(),
         reasons: cap.reasons.clone(),
@@ -1306,7 +1307,7 @@ fn models_tab(page: TrainPage, config: &crate::config::Config, all: &[RunRecord]
     let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
     let current = crate::training::switch::current_default(config).unwrap_or_default();
     ModelsTab {
-        page,
+        shared: page,
         results: result_groups(result_items(all, &names, &current)),
         comparisons: compare_cards(all),
         default_model: config
@@ -2185,7 +2186,7 @@ mod tests {
             let (page, probed) = page_of(&root, tab, all());
             assert_eq!(probed, [IMPORT, AUTOLABEL, TRAIN].contains(&tab), "{tab}");
             assert!(
-                page.contains(&format!("<a href=\"/train/{tab}\" class=\"active\"")),
+                page.contains(&format!("<a href=\"/train/{tab}\" aria-current=\"page\">")),
                 "{tab}"
             );
             assert!(page.contains("<p class=\"notice\">done</p>"), "{tab}");

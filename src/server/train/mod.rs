@@ -1,13 +1,15 @@
-//! The Train area: one top-nav entry with nine tabs at their own URLs (Collect, Import,
-//! Auto-label, Review, Refine, Dataset, Train, Models, Jobs). This file holds what the tabs share: the tab list,
+//! The Train area: nine tabs at their own URLs, each an item of the app's side rail
+//! ([`crate::server::page::RAIL`]: Collect, Import, Auto-label, Review, Refine, Dataset, Train, Models,
+//! Jobs). This file holds what the tabs share: the tab list,
 //! `GET /train` (the most useful tab), `GET /v1/train/summary` (the counts of the status strip and the one suggested
 //! next action) with the pure rule [`next_step`], and the Dataset tab. The other tabs render in
 //! [`crate::server::train::collect`], [`super::review`], [`super::refine`] and [`crate::server::train::runs`].
 //!
 //! Nothing here walks the frames on the request path: the walk ([`queue::tally`], then [`auto_gap`]
 //! for the frames no auto-label run has seen) runs on its own thread and its answer is kept
-//! ([`tally_of`], [`walked_of`]), so a large dataset delays neither the pages (the strip is filled by
-//! `assets/train-area.js` after the page is up) nor this route.
+//! ([`tally_of`], [`walked_of`]), so a large dataset delays neither the pages (the strip and the
+//! rail's badges are filled by `assets/train-area.js` / `assets/shell.js` after the page is up) nor
+//! this route.
 
 pub(super) mod collect;
 pub(super) mod jobs;
@@ -21,6 +23,7 @@ use crate::collect::CollectSettings;
 use crate::collect::labels::queue::{self, Tally};
 use crate::collect::layout::SCENES;
 use crate::server::Shared;
+use crate::server::page::Page;
 use crate::sync::LockExt;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::TaskKind;
@@ -1035,11 +1038,13 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
     )
 }
 
-/// `GET /v1/train/summary`: the strip's counts and [`next_step`]. `counted: false` while the first
-/// walk of a large folder runs; ask again.
+/// `GET /v1/train/summary`: the strip's counts, the rail's badges (every signed-in page asks,
+/// `assets/shell.js`) and [`next_step`]. It never waits for a walk: the last answer, however old,
+/// while a new one runs ([`keep_for`] spaces the walks), and `counted: false` until the first walk
+/// of a folder ends; ask again.
 pub(super) async fn summary(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
-        let (s, _) = summary_of(&state, Duration::from_millis(1500));
+        let (s, _) = summary_of(&state, Duration::ZERO);
         let next = next_step(&s);
         Json(serde_json::json!({ "success": true, "summary": s, "next": next })).into_response()
     })
@@ -1121,7 +1126,7 @@ fn coverage(t: &Tally) -> (Vec<CoverageRow>, Vec<String>, bool) {
 #[derive(Template)]
 #[template(path = "train/dataset.html")]
 struct DatasetTabTemplate {
-    nav: &'static str,
+    page: Page,
     tab: &'static str,
     tab_title: &'static str,
     classes_json: String,
@@ -1172,7 +1177,7 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
             .as_deref()
             .map_or_else(|| (Vec::new(), Vec::new(), false), coverage);
         render(&DatasetTabTemplate {
-            nav: "train",
+            page: Page::new("dataset"),
             tab: DATASET,
             tab_title: tab_title(DATASET),
             classes_json: serde_json::to_string(&classes).unwrap_or_else(|_| "[]".into()),
@@ -2020,8 +2025,9 @@ mod tests {
         })
     }
 
-    /// Finishes the first walk of `state`'s review folder: the routes wait 400 ms or 1.5 s for it,
-    /// a busy machine can take longer, and what is kept is answered at once however old.
+    /// Finishes the first walk of `state`'s review folder: `GET /train` waits 400 ms for it and
+    /// the summary not at all, a busy machine can take longer, and what is kept is answered at
+    /// once however old.
     fn walk_finished(state: &AppState) {
         let config = state.config_read().clone();
         let dir = config.collect.resolved_review_dir(&config.data_root());
@@ -2179,7 +2185,8 @@ mod tests {
         for (url, _) in PAGES {
             let (_, page) = get_text(&state, url).await;
             assert!(page.contains(r#"<a href="/train/jobs""#), "{url}");
-            assert!(page.contains(r#"id="train-jobs-count""#), "{url}");
+            // A running or paused job shows on the rail's Jobs item (shell.js).
+            assert!(page.contains(r#"data-badge="jobs""#), "{url}");
         }
     }
 
@@ -2190,18 +2197,12 @@ mod tests {
         for (url, tab) in PAGES {
             let (s, html) = get_text(&state, url).await;
             assert_eq!(s, StatusCode::OK, "{url}");
-            assert!(html.contains("href=\"/train/collect\""), "{url}: nav");
+            assert!(html.contains("href=\"/train/collect\""), "{url}: rail");
             assert!(
-                html.contains(&format!(
-                    "<a href=\"{url}\" class=\"active\" aria-current=\"page\">"
-                )),
-                "{url}: sub-tab"
+                html.contains(&format!("<a href=\"{url}\" aria-current=\"page\">")),
+                "{url}: its rail item"
             );
             assert!(html.contains(&format!("id=\"train-strip\" data-tab=\"{tab}\"")));
-            assert!(
-                html.contains("href=\"/train\" class=\"active\" aria-current=\"page\">Train<"),
-                "{url}: top nav"
-            );
             let mut rest = html.as_str();
             let mut seen = 0;
             while let Some(i) = rest.find("/static/") {

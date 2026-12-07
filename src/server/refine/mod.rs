@@ -43,6 +43,7 @@ use crate::collect::labels::bulk::Wanted;
 use crate::collect::labels::queue::{self, Filters};
 use crate::collect::labels::refine::{self as suggestions, Kind};
 use crate::config::Config;
+use crate::server::page::Page;
 use crate::server::train::{REFINE, tab_title};
 use crate::sync::LockExt;
 use crate::training::capability::Capability;
@@ -110,7 +111,7 @@ fn gpu_options(cap: &Capability) -> Vec<GpuOption> {
 #[derive(Template)]
 #[template(path = "train/refine.html")]
 struct RefineTemplate {
-    nav: &'static str,
+    page: Page,
     tab: &'static str,
     tab_title: &'static str,
     scenes: [&'static str; 3],
@@ -132,7 +133,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let config = state.config_read().clone();
         render(&RefineTemplate {
-            nav: "train",
+            page: Page::new("refine"),
             tab: REFINE,
             tab_title: tab_title(REFINE),
             scenes: crate::collect::layout::SCENES,

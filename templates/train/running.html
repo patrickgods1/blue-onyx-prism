@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
-{% include "train/tabs.html" %}
+{% include "train/head.html" %}
 <div class="card">
   <h2>Running and queued jobs</h2>
   <p class="muted" id="train-jobs-empty">Nothing running or queued. Imports, auto-label runs, overlap checks, dataset checks and training runs show here while they work, and so do dataset exports, X-AnyLabeling imports, benchmark runs and model exports.</p>

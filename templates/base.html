@@ -15,36 +15,47 @@
 <script src="/static/theme.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <link rel="stylesheet" href="/static/style.css?v={{ crate::server::pages::asset_tag() }}">
 </head>
-<body>
+<body{% if page.signed_in() %} class="shell" data-page="{{ page.key() }}"{% endif %}>
 <a class="skip-link" href="#main">Skip to content</a>
-<header>
+{% if page.signed_in() %}<aside id="rail-slot" class="rail-slot">
+<div id="rail" class="rail">
   <a class="brand" href="/">Blue Onyx Prism</a>
-  {% if nav != "" %}<nav aria-label="Main" data-scroll-cue>
-    <a href="/"{% if nav == "home" %} class="active" aria-current="page"{% endif %}>Home</a>
-    <a href="/stats"{% if nav == "stats" %} class="active" aria-current="page"{% endif %}>Stats</a>
-    <a href="/test"{% if nav == "test" %} class="active" aria-current="page"{% endif %}>Test</a>
-    <a href="/benchmark"{% if nav == "benchmark" %} class="active" aria-current="page"{% endif %}>Benchmark</a>
-    <a href="/train"{% if nav == "train" %} class="active" aria-current="page"{% endif %}>Train</a>
-    <a href="/config"{% if nav == "config" %} class="active" aria-current="page"{% endif %}>Config</a>
-    <a href="/logs"{% if nav == "logs" %} class="active" aria-current="page"{% endif %}>Logs</a>
-  </nav>{% endif %}
+  <nav aria-label="Main">
+  {%- for g in page.rail() %}
+    {% if !g.title.is_empty() %}<p class="rail-group">{{ g.title }}</p>{% endif %}
+    <ul>
+    {%- for i in g.items %}
+      <li><a href="{{ i.href }}"{% if i.key == page.key() %} aria-current="page"{% endif %}><svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ i.icon }}"/></svg><span>{{ i.label }}</span>{% if !i.badge.is_empty() %}<span class="rail-badge" data-badge="{{ i.badge }}" hidden></span>{% endif %}</a></li>
+    {%- endfor %}
+    </ul>
+  {%- endfor %}
+  </nav>
+  <div class="rail-foot">
+    <fieldset class="theme-switch" data-theme-switch hidden><legend>Theme</legend>
+      <div class="seg"><label><input type="radio" name="theme" value="auto"> Auto</label><label><input type="radio" name="theme" value="light"> Light</label><label><input type="radio" name="theme" value="dark"> Dark</label></div>
+    </fieldset>
+    <form method="post" action="/logout" class="signout" data-no-auth-check><span class="signed-in"><!--bop:user--></span> <button type="submit" class="small secondary">Sign out</button></form>
+  </div>
+</div>
+</aside>
+<dialog id="rail-drawer" class="rail-drawer" aria-label="Menu"><form method="dialog" class="rail-close"><button type="submit" class="small secondary">Close</button></form></dialog>{% endif %}
+<header class="topbar">
+  {% if page.signed_in() %}<button type="button" id="rail-menu" class="rail-menu" aria-controls="rail-drawer" aria-expanded="false">Menu</button>{% endif %}
+  <a class="brand" href="/">Blue Onyx Prism</a>
   <span id="live-status" class="live-status" role="status" hidden></span>
-  {% if nav != "" %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#models"></a> <button type="button" class="small danger" data-restart>Restart</button></span>
-  <fieldset class="theme-switch" data-theme-switch hidden><legend>Theme</legend>
-    <div class="seg"><label><input type="radio" name="theme" value="auto"> Auto</label><label><input type="radio" name="theme" value="light"> Light</label><label><input type="radio" name="theme" value="dark"> Dark</label></div>
-  </fieldset>
-  <form method="post" action="/logout" class="signout" data-no-auth-check><span class="signed-in"><!--bop:user--></span> <button type="submit" class="small secondary">Sign out</button></form>{% endif %}
+  {% if page.signed_in() %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#models"></a> <button type="button" class="small danger" data-restart>Restart</button></span>{% endif %}
 </header>
 <script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/live.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/dom.js?v={{ crate::server::pages::asset_tag() }}"></script>
+{% if page.signed_in() %}<script src="/static/shell.js?v={{ crate::server::pages::asset_tag() }}"></script>{% endif %}
 <script src="/static/sort.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <main id="main" tabindex="-1">
 {% block content %}{% endblock %}
 </main>
 <footer>
   <div>Blue Onyx Prism {{ crate::long_version() }} &middot; CodeProject.AI compatible API</div>
-  {% if nav != "" %}<div class="endpoints">JSON:
+  {% if page.signed_in() %}<div class="endpoints">JSON:
     <a href="/v1/stats">stats</a> &middot;
     <a href="/v1/config">config</a> &middot;
     <a href="/v1/devices">devices</a> &middot;

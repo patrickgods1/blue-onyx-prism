@@ -1,0 +1,7 @@
+{# The head of every Train tab: its title for screen readers (the rail names the tab), the status strip (counts and the "Suggested next" line, filled by train-area.js), and train-area.js itself, loaded here, above the tab's content, so every tab's scripts (Review's too) find TrainArea. #}
+<h1 class="sr-only">Train: {{ tab_title }}</h1>
+<div id="train-strip" data-tab="{{ tab }}" class="train-strip" aria-label="Where things stand" hidden>
+  <ul class="train-counts" id="train-counts"></ul>
+  <p class="train-next" role="status"><span class="train-next-k">Suggested next:</span> <span id="train-next-text"></span> <a id="train-next-link" href="/train" hidden></a></p>
+</div>
+<script src="/static/train-area.js?v={{ crate::server::pages::asset_tag() }}"></script>

@@ -1,9 +1,10 @@
-// Train area, every tab: the status strip under the tabs (counts per tab and the one suggested next
-// action, GET /v1/train/summary, filled after the page is up so a large dataset never holds it back),
-// the Jobs tab's list of every job still working (GET /v1/train/jobs, every 3 s on that tab: step,
-// percent, time left, a link to where it lives): the training queue's jobs, and beside it the
-// Dataset tab's exports and X-AnyLabeling imports, a benchmark run and model exports; the count
-// on that tab's label, and the URL. A form's answer is the tab itself, rendered at the form's POST address: the address
+// Train area, every tab: the status strip at the top (counts per tab and the one suggested next
+// action, GET /v1/train/summary, filled after the page is up so a large dataset never holds it back;
+// the same answer fills the rail's badges, PrismShell.show, so a Train tab runs no second summary
+// poll), the Jobs tab's list of every job still working (GET /v1/train/jobs, every 3 s on that tab:
+// step, percent, time left, a link to where it lives): the training queue's jobs, and beside it the
+// Dataset tab's exports and X-AnyLabeling imports, a benchmark run and model exports; and the URL.
+// A form's answer is the tab itself, rendered at the form's POST address: the address
 // bar goes to the tab's own URL, so a reload shows it again instead of asking to resubmit. A
 // #fragment inside a closed section opens it.
 //
@@ -27,6 +28,8 @@
 //   rejects on an answer that is not ok, not JSON or holds no job list, so a PrismPoll chain built
 //   on it backs off. The Jobs tab's list, the Dataset tab's export lines, the Refine tab's check
 //   and the Review tab's followed task follow it.
+// - nextShown(next, tab, here): whether the strip's "Suggested next" line shows on `tab` (`here`:
+//   the page's query and fragment), see below.
 // - latest(delay): "latest request wins" (PrismPoll.latest: begin, stop, busy) plus `later(fn)`,
 //   which runs `fn` once `delay` ms after the last call (a field's typing settles first): the
 //   Import, Auto-label and Train tabs' previews.
@@ -486,6 +489,16 @@
     PrismPoll.create({ run: tick, period: 3000, more: function (go) { return go !== false; } }).start();
   }
 
+  // The "Suggested next" line, only where it leads somewhere: not on the page it links to (a
+  // link that asks for a list or a card the page is not on, Review's `?auto=refine` or Refine's
+  // `#quick-check`, still leads somewhere), not on Jobs for a job (the tab shows the job), and
+  // never on Review (the frame keeps the room).
+  function nextShown(n, tab, here) {
+    if (tab === "review" || (n.key === "job" && tab === "jobs")) return false;
+    var at = n.link.search(/[?#]/), more = at < 0 ? "" : n.link.slice(at);
+    return !(n.tab === tab && (!more || more === here));
+  }
+
   // "Latest request wins" with a debounce (see the head of this file).
   function latest(delay) {
     var loads = PrismPoll.latest(), timer = null;
@@ -501,7 +514,7 @@
   root.TrainArea = {
     asJson: asJson, checked: checked, toggle: toggle, restoreForm: restoreForm, openInvalid: openInvalid,
     alEntries: alEntries, alSelection: alSelection, keepAlOptions: keepAlOptions, alOptions: alOptions,
-    jobs: jobs, latest: latest, follow: follow
+    jobs: jobs, latest: latest, follow: follow, nextShown: nextShown
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 
@@ -530,17 +543,12 @@
   document.addEventListener("DOMContentLoaded", openTarget);
   window.addEventListener("hashchange", openTarget);
 
-  // On a phone the tabs scroll sideways: the current one in view.
-  var nav = document.querySelector("nav.train-tabs"), active = nav && nav.querySelector("a.active");
-  if (active) nav.scrollLeft = active.offsetLeft - nav.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
-
   var list = document.getElementById("train-counts");
   var nextText = document.getElementById("train-next-text");
   var nextLink = document.getElementById("train-next-link");
   var nextLine = nextText.closest(".train-next");
   // This script runs above the tab's content: the Jobs card's list is looked up once it exists.
   var jobsBox = null, jobsEmpty = null;
-  var jobsCount = document.getElementById("train-jobs-count");
 
   function item(tabId, number, label, note) {
     var li = document.createElement("li");
@@ -574,13 +582,10 @@
     nextText.textContent = n.text;
     nextLink.textContent = n.label;
     nextLink.href = n.link;
-    // On its own tab the link is hidden, unless it asks for a list or a card the page is not on
-    // (Review's `?auto=refine`, Refine's `#quick-check`).
-    var at = n.link.search(/[?#]/), more = at < 0 ? "" : n.link.slice(at);
-    nextLink.hidden = n.tab === tab && (!more || more === location.search + location.hash);
-    // The Jobs tab shows the job itself.
-    nextLine.hidden = n.key === "job" && tab === "jobs";
+    nextLink.hidden = false;
+    nextLine.hidden = !TrainArea.nextShown(n, tab, location.search + location.hash);
     strip.hidden = false;
+    if (window.PrismShell) window.PrismShell.show(s);
   }
 
   // The rows stay in place between polls, so a hover or keyboard focus survives.
@@ -657,22 +662,17 @@
         jobsOutage("");
         var all = j.all;
         var key = all.map(function (x) { return x.id; }).join();
-        jobsCount.textContent = all.length;
-        jobsCount.hidden = !all.length;
-        if (jobsBox) drawJobs(all);
+        drawJobs(all);
         // A job ended or started: the counts and the next step moved too.
         if (onQueue !== null && key !== onQueue) summaryPoller.kick();
         onQueue = key;
-        return !!jobsBox;
+        return true;
       });
   }
-  // Only the Jobs tab keeps following the list; the other tabs read it when asked (the count on its label).
+  // The Jobs tab follows the list (started once its card is there); the other tabs do not read it.
   var jobsPoller = PrismPoll.create({
-    run: loadJobs, period: 3000, more: function (again) { return again; },
-    onError: function () {
-      if (!jobsBox) { jobsPoller.stop(); return; }
-      jobsOutage("The server is not answering; this list may be out of date. Trying again shortly.");
-    }
+    run: loadJobs, period: 3000,
+    onError: function () { jobsOutage("The server is not answering; this list may be out of date. Trying again shortly."); }
   });
 
   function load() {
@@ -687,11 +687,12 @@
       .catch(function () { /* the strip stays as it was */ return false; });
   }
   var summaryPoller = PrismPoll.create({ run: load, period: 2000, more: function (again) { return again; } });
-  function loadAll() { summaryPoller.kick(); jobsPoller.kick(); }
+  var polls = [summaryPoller];
+  function loadAll() { polls.forEach(function (p) { p.kick(); }); }
   document.addEventListener("DOMContentLoaded", function () {
     jobsBox = document.getElementById("train-jobs");
     jobsEmpty = document.getElementById("train-jobs-empty");
-    if (jobsBox) jobsPoller.kick();
+    if (jobsBox) { polls.push(jobsPoller); jobsPoller.kick(); }
   });
   loadAll();
   // Pages that change the counts say so.
@@ -699,7 +700,7 @@
   // A chain that is running resumes itself when the tab shows; a parked one is asked here.
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return;
-    [summaryPoller, jobsPoller].forEach(function (p) { if (p.state().parked) p.kick(); });
+    polls.forEach(function (p) { if (p.state().parked) p.kick(); });
   });
   setInterval(function () { if (!document.hidden) loadAll(); }, 30000);
 })();

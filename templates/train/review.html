@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
-{% include "train/tabs.html" %}
+{% include "train/head.html" %}
 <div id="review" data-classes="{{ classes_json }}">
 <div class="rv-bar">
   <div id="rv-counts" class="review-counts" role="status">Loading...</div>
@@ -121,7 +121,7 @@
     <div class="rv-side-foot">
     <p id="rv-msg" class="form-msg" role="status"></p>
     <div class="rv-actions">
-      <div class="rv-actions-main">
+      <div class="rv-actions-main action-bar">
       <div class="rv-dock-head" aria-hidden="true"><span class="rv-bar-meter"><i></i></span><span class="rv-bar-q"></span><span class="rv-bar-count"></span></div>
       <button type="button" id="rv-save">Save &amp; next</button>
       <button type="button" id="rv-accept-likely" class="small secondary" title="Accept every likely box (&#9733;) on this frame; the other boxes stay pending" hidden>Accept likely</button>
@@ -140,7 +140,7 @@
     </div>
   </aside>
   <!-- One column: the selected box's answers, pinned to the screen's foot over the whole grid (review.js renderDecision). -->
-  <div id="rv-decide-bar" class="rv-decide-bar" hidden><div class="rv-bar-head"></div><div class="rv-bar-btns"></div></div>
+  <div id="rv-decide-bar" class="rv-decide-bar action-bar" hidden><div class="rv-bar-head"></div><div class="rv-bar-btns"></div></div>
 </div>
 
 

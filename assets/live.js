@@ -519,13 +519,9 @@
   "use strict";
   if (typeof document === "undefined") return; // loaded by the node test for PrismPoll only
   var PERIOD = 2000, MAX_PERIOD = 30000, RESTART_GIVE_UP_MS = 120000;
-  // On a phone the header's links are one row that scrolls: the current page in view.
-  var navRow = document.querySelector("header nav"), navHere = navRow && navRow.querySelector("a.active");
-  if (navHere) navRow.scrollLeft = navHere.offsetLeft - navRow.offsetLeft - (navRow.clientWidth - navHere.offsetWidth) / 2;
-
   // ---- scroll cues ------------------------------------------------------------------------------
-  // `[data-scroll-cue]`: a row that scrolls sideways (the phone header, the Train tabs, Review's
-  // reason chips) fades the edge where more is hidden (`more-left` / `more-right` in style.css).
+  // `[data-scroll-cue]`: a row that scrolls sideways (Review's reason chips) fades the edge where
+  // more is hidden (`more-left` / `more-right` in style.css).
   function cueOne(el) {
     if (!el || !el.classList) return;
     var max = (el.scrollWidth || 0) - (el.clientWidth || 0), x = Math.abs(el.scrollLeft || 0);
@@ -659,9 +655,9 @@
   // ---- restart ----------------------------------------------------------------------------------
   // A banner pinned to the top of the window while the server restarts (it does not move the
   // page).
-  // On a phone (and a phone on its side) it sits at the bottom instead (style.css), above the sticky
-  // Save / decision bars when they are stuck there (`--banner-lift`, kept while the page scrolls).
-  var STICKY_BARS = ".rv-actions-main, .rv-decide-bar, form#models > .actions, form#server > .actions";
+  // On a phone (and a phone on its side) it sits at the bottom instead (style.css), above the action
+  // bars when they are stuck there (`--banner-lift`, kept while the page scrolls).
+  var STICKY_BARS = ".action-bar";
   function liftBanner(b) {
     var rects = [];
     document.querySelectorAll(STICKY_BARS).forEach(function (bar) {

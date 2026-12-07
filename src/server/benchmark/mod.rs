@@ -737,9 +737,7 @@ mod tests {
                     crate::server::test_util::get_text(&st, &format!("/benchmark/{step}")).await;
                 assert_eq!(s, StatusCode::OK, "{step}");
                 assert!(
-                    html.contains(
-                        "<a href=\"/benchmark\" class=\"active\" aria-current=\"page\">Benchmark</a>"
-                    ),
+                    html.contains("<a href=\"/benchmark\" aria-current=\"page\">"),
                     "{step}"
                 );
                 assert!(html.contains("<h1>Benchmark</h1>"), "{step}");

@@ -1023,7 +1023,7 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
     let (s, page) = get_text(&state, "/train/train").await;
     assert_eq!(s, StatusCode::OK);
     assert!(
-        page.contains("href=\"/train\" class=\"active\" aria-current=\"page\">Train</a>"),
+        page.contains("<a href=\"/train/train\" aria-current=\"page\">"),
         "nav"
     );
     assert!(page.contains("This machine"));
