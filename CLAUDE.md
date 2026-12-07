@@ -557,8 +557,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     keeps; `js_theme.rs`). One chip: `.chip` plus a tone (`ok warn bad info likely drawn refine`; none or `same` =
     neutral), painted from `--chip-bg/fg/bd` (also on `button.term.chip`).
   - Shell: `server/page.rs` `Page` (every template struct's `page`; `Page::SIGNED_OUT` for sign-in, setup and refusals,
-    which get no rail; `Page::new` asserts its key is in `page::RAIL`, the one side rail; `page::assert_rail` checks
-    every page has exactly one `aria-current`). base.html holds the rail (theme switch and Sign out at its foot), a top
+    which get no rail; `Page::UNLISTED` for the browsers' 404, `templates/not_found.html`, the rail only for a valid
+    session, never an API token tried; `Page::new` asserts its key is in `page::RAIL`, the one side rail;
+    `page::assert_rail` checks every page has exactly one `aria-current` and one visible h1). base.html holds the rail (theme switch and Sign out at its foot), a top
     bar (`#live-status`, `#pending-restart`) and a `<dialog>` drawer under the NARROW query (style.css and shell.js
     share the string; a test checks); Review gets a narrow icon rail with visible labels via `body[data-page="review"]`.
     `assets/shell.js` (`PrismShell`, `js_shell.rs`): rail badges from `GET /v1/train/summary?rail=1` (its own 60 s poll
