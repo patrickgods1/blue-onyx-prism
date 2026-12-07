@@ -102,10 +102,10 @@
       sessionLine.appendChild(el('span', 'rv-session-stats', text.line));
       if (detailsPace) detailsPace.textContent = text.line;
       if (goingFast(fs)) {
-        sessionLine.appendChild(el('span', 'rv-chip warn', 'Going fast: check the small boxes'));
+        sessionLine.appendChild(el('span', 'chip warn', 'Going fast: check the small boxes'));
       }
       if (Date.now() >= session.breakAt) {
-        var note = el('span', 'rv-chip warn', 'Take a break? ');
+        var note = el('span', 'chip warn', 'Take a break? ');
         note.appendChild(button('Later', function () { session.breakAt = Date.now() + 45 * 60000; showSession(); }, 'secondary'));
         sessionLine.appendChild(note);
       }

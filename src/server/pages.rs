@@ -8,6 +8,7 @@ use super::{AppState, blocking, default_name, form, render, state_view};
 use crate::config::LogLevel;
 use crate::metrics::{DropReason, Histogram};
 use crate::registry::ModelRegistry;
+use crate::server::page::Page;
 use crate::startup::ModelState;
 use crate::sync::RwLockExt;
 use crate::worker::WorkerHandle;
@@ -56,8 +57,11 @@ macro_rules! asset {
 /// `data-*` attributes.
 pub(super) static STATIC_FILES: &[(&str, &str, &str)] = &[
     asset!("style.css", CSS),
+    asset!("theme.js", JS),
     asset!("live.js", JS),
     asset!("dom.js", JS),
+    asset!("glossary.js", JS),
+    asset!("shell.js", JS),
     asset!("time.js", JS),
     asset!("sort.js", JS),
     asset!("bench-core.js", JS),
@@ -275,7 +279,7 @@ fn providers_in_use(reg: &ModelRegistry) -> Vec<String> {
 #[derive(Template)]
 #[template(path = "welcome.html")]
 struct WelcomeTemplate {
-    nav: &'static str,
+    page: Page,
     version: &'static str,
     openvino_version: String,
     onnxruntime: String,
@@ -346,7 +350,7 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         };
         let dataset = crate::collect::global().brief_of(&dataset_dir);
         render(&WelcomeTemplate {
-            nav: "home",
+            page: Page::new("home"),
             version: crate::VERSION,
             openvino_version: if reg.runtime_info.openvino_version.is_empty() {
                 "not available (run setup-openvino)".to_string()
@@ -453,7 +457,7 @@ struct StatsRow {
 #[derive(Template)]
 #[template(path = "stats.html")]
 struct StatsTemplate {
-    nav: &'static str,
+    page: Page,
     uptime: String,
     models: Vec<StatsRow>,
 }
@@ -539,7 +543,7 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
         })
         .collect();
     render(&StatsTemplate {
-        nav: "stats",
+        page: Page::new("stats"),
         uptime: format_uptime(state.started.elapsed()),
         models,
     })
@@ -693,7 +697,7 @@ const LOWER_HINT: &str = "Lower Min confidence to see weaker detections.";
 #[derive(Template)]
 #[template(path = "test.html")]
 struct TestTemplate {
-    nav: &'static str,
+    page: Page,
     models: Vec<ModelChoice>,
     /// `{"<model>": {"t": <threshold now>, "night": <night_threshold>|null}}`: what test.js
     /// names when a detection finds nothing (the select's `data-thresholds`).
@@ -741,7 +745,7 @@ fn test_template(
         })
         .collect();
     TestTemplate {
-        nav: "test",
+        page: Page::new("test"),
         models,
         thresholds: serde_json::Value::Object(thresholds).to_string(),
         min_confidence,
@@ -857,7 +861,7 @@ pub(super) async fn test_submit(State(state): State<Arc<AppState>>, upload: Uplo
 #[derive(Template)]
 #[template(path = "logs.html")]
 struct LogsTemplate {
-    nav: &'static str,
+    page: Page,
     log_levels: Vec<LevelChoice>,
     /// Log capture is available (this process initialized logging).
     available: bool,
@@ -885,7 +889,7 @@ pub(super) fn level_choices(current: &str) -> Vec<LevelChoice> {
 pub(super) async fn logs_page(State(state): State<Arc<AppState>>) -> Response {
     let level = state.config_read().log_level.as_str().to_string();
     render(&LogsTemplate {
-        nav: "logs",
+        page: Page::new("logs"),
         log_levels: level_choices(&level),
         available: state.log_buffer().is_some(),
         capacity: crate::logbuf::DEFAULT_CAPACITY,
@@ -1138,8 +1142,8 @@ mod tests {
         assert!(home.contains("Running on") && home.contains("nothing loaded yet"));
         assert!(home.contains("OpenVINO devices"));
         assert!(!home.contains("Force CPU is on"));
-        // Prometheus moved to the footer, Logs is in the nav.
-        assert!(home.contains("<a href=\"/logs\">Logs</a>"));
+        // Prometheus moved to the footer, Logs is in the rail.
+        assert!(home.contains("<a href=\"/logs\"><svg"));
         assert!(home.contains("<a href=\"/prometheus\">Prometheus metrics</a>"));
         assert!(!home.contains("<b>evil</b>") && home.contains("&#60;b&#62;evil"));
         let tag = asset_tag();
@@ -1300,7 +1304,7 @@ mod tests {
         assert!(
             String::from_utf8(b)
                 .unwrap()
-                .contains("prefers-color-scheme")
+                .contains(":root[data-theme=\"dark\"] {")
         );
         let (s, _) = get_text(&state, "/nope").await;
         assert_eq!(s, StatusCode::NOT_FOUND);
@@ -1327,6 +1331,9 @@ mod tests {
             }
         }
         for name in [
+            "theme.js",
+            "shell.js",
+            "glossary.js",
             "live.js",
             "sort.js",
             "bench-core.js",
@@ -1461,13 +1468,22 @@ mod tests {
         ] {
             assert!(home.contains(want), "{want}");
         }
-        // The theme colours are the header's (`--head`), light then dark.
+        // The theme colours are the header's (`--head`), light then dark: theme.js sets both
+        // metas to the page's theme, so the browser's bar matches the page.
         let css = static_file("style.css").unwrap();
-        let (light, dark) = css
-            .split_once("@media (prefers-color-scheme: dark)")
-            .unwrap();
+        let (light, dark) = css.split_once(":root[data-theme=\"dark\"] {").unwrap();
+        let dark = &dark[..dark.find('}').unwrap()];
         assert!(light.contains("--head: #0f2747;"));
         assert!(dark.contains("--head: #0a0d12;"));
+        // One dark block, the only theme switch in the sheet; the Review box colours are drawn
+        // over a photo and stay the same in both themes.
+        assert!(!css.contains("prefers-color-scheme") && !css.contains("light-dark("));
+        assert_eq!(css.matches("[data-theme").count(), 1);
+        assert!(!dark.contains("--rv-"), "{dark}");
+        // theme.js runs blocking before the stylesheet: the first paint is in the theme.
+        let theme = home.find("<script src=\"/static/theme.js?v=").unwrap();
+        assert!(theme < home.find("<link rel=\"stylesheet\"").unwrap());
+        assert!(home.contains("data-theme-switch hidden"));
         // A Home Screen app has no address bar to come back from raw JSON.
         assert!(css.contains(
             "@media (display-mode: standalone) {\n  footer .endpoints { display: none; }\n}"
@@ -1648,7 +1664,7 @@ mod tests {
 
         // The restart page passes its values as data attributes, HTML-escaped (SV-16).
         let html = super::super::config_page::MessageTemplate {
-            nav: "config",
+            page: Page::new("config"),
             heading: "Restarting".into(),
             message: "m".into(),
             refresh_secs: 5,
@@ -1666,6 +1682,70 @@ mod tests {
             html.contains("data-target=\"/config&#34;&#62;&#60;/p&#62;&#60;script&#62;alert(1)&#60;/script&#62;\""),
             "{html}"
         );
+    }
+
+    /// Every signed-in page draws the one rail (`page::RAIL`) with exactly its own item marked
+    /// current, and names itself on <body> (Review's narrow rail and full width key on it).
+    #[tokio::test]
+    async fn every_page_draws_the_rail_with_its_own_item_current() {
+        use crate::server::page::{Page, RAIL, assert_rail};
+        let state = test_state();
+        let mut pages: Vec<(String, &str)> = [
+            ("/", "home"),
+            ("/stats", "stats"),
+            ("/test", "test"),
+            ("/config", "config"),
+            ("/logs", "logs"),
+        ]
+        .map(|(u, k)| (u.to_string(), k))
+        .into();
+        for b in ["run", "compare", "tune", "history", "images"] {
+            pages.push((format!("/benchmark/{b}"), "benchmark"));
+        }
+        for g in RAIL {
+            for i in g.items.iter().filter(|i| i.href.starts_with("/train/")) {
+                pages.push((i.href.to_string(), i.key));
+            }
+        }
+        assert_eq!(pages.len(), 19);
+        for (uri, key) in pages {
+            let (s, html) = get_text(&state, &uri).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            assert_rail(&html, key, &uri);
+        }
+        // The Config page's restart answer (a POST that would restart this state's server); a
+        // job action's answer of the Refine tab: `runs::view`'s `each_tab_renders_only_its_own_cards`.
+        let restart = crate::server::config_page::MessageTemplate {
+            page: Page::new("config"),
+            heading: "Restarting".into(),
+            message: "m".into(),
+            refresh_secs: 5,
+            refresh_url: "/config".into(),
+            restarting: true,
+            generation: 1,
+            epoch: 1,
+        };
+        assert_rail(&restart.render().unwrap(), "config", "restart");
+    }
+
+    /// The phone drawer: style.css hides the rail and shows the Menu button under one media query,
+    /// and shell.js closes an open drawer when the window leaves it; both name the same query.
+    #[test]
+    fn the_drawer_and_the_rail_switch_at_one_query() {
+        let js = static_file("shell.js").unwrap();
+        let q = js.split("var NARROW = \"").nth(1).unwrap();
+        let q = &q[..q.find('"').unwrap()];
+        let css = static_file("style.css").unwrap();
+        let at = format!("@media {q}");
+        let rules = css_selectors(css);
+        for sel in [".rail-slot", ".rail-menu"] {
+            assert!(
+                rules
+                    .iter()
+                    .any(|(within, s)| s == sel && within == std::slice::from_ref(&at)),
+                "{sel} under {at}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1883,7 +1963,7 @@ console.log('ok');
         // No log file in tests, so never capped; the notice shows only when it is.
         assert!(!page.contains("reached its size cap"), "{page}");
         let capped = render(&LogsTemplate {
-            nav: "logs",
+            page: Page::new("logs"),
             log_levels: level_choices("info"),
             available: true,
             capacity: 10,
@@ -1894,7 +1974,7 @@ console.log('ok');
             .unwrap();
         assert!(String::from_utf8_lossy(&capped).contains("reached its size cap"));
         assert!(page.contains("<option value=\"info\" selected>info</option>"));
-        assert!(page.contains("class=\"active\" aria-current=\"page\">Logs</a>"));
+        assert!(page.contains("<a href=\"/logs\" aria-current=\"page\">"));
 
         let (s, body) = get_text(&state, "/v1/logs").await;
         assert_eq!(s, StatusCode::OK);
@@ -1942,7 +2022,7 @@ console.log('ok');
     }
 
     /// review-bulk.js reads its followed task through `TrainArea.jobs`: the Review tab must load
-    /// train-area.js (the tabs strip's include) before it.
+    /// train-area.js (`train/head.html`, every tab's head) before it.
     #[tokio::test]
     async fn the_review_tab_loads_the_train_area_before_its_bulk_script() {
         let state = test_state();
@@ -2218,7 +2298,7 @@ console.log('ok');
             "the parser finds the hover rules"
         );
         for twin in [
-            "header nav a.active",
+            ".rail nav a[aria-current=\"page\"]",
             "button.browse-item:focus-visible",
             "button.term[aria-expanded=\"true\"]",
             "button.term.chip[aria-expanded=\"true\"]",
@@ -2257,6 +2337,134 @@ console.log('ok');
         );
         assert_eq!(rules[1].len(), 2);
         assert!(plain_vh("calc(100vh - 1rem)") && !plain_vh("90dvh") && !plain_vh("80svh"));
+    }
+
+    /// The Review legend's swatches and chips use `--rv-*`, the canvas draws with review.js
+    /// `COLORS`: each `--rv-<name>` token is the colour of the same name there (`sug-drop` =
+    /// `sugDrop`), so the legend shows what the frame shows.
+    #[test]
+    fn the_review_box_tokens_are_the_canvas_colours() {
+        let css = static_file("style.css").unwrap();
+        let js = static_file("review.js").unwrap();
+        let colors = &js[js.find("var COLORS = {").unwrap()..];
+        let colors = &colors[..colors.find("};").unwrap()];
+        let mut seen = 0;
+        for line in css.lines() {
+            let Some((name, value)) = line
+                .trim()
+                .strip_prefix("--rv-")
+                .and_then(|l| l.strip_suffix(';'))
+                .and_then(|l| l.split_once(": "))
+            else {
+                continue;
+            };
+            if !value.starts_with('#') {
+                continue;
+            }
+            let key = match name.split_once('-') {
+                Some((a, b)) => format!("{a}{}{}", b[..1].to_uppercase(), &b[1..]),
+                None => name.to_string(),
+            };
+            assert!(
+                colors.contains(&format!("{key}: '{value}'")),
+                "--rv-{name}: {value} is not COLORS.{key}"
+            );
+            seen += 1;
+        }
+        assert!(seen >= 10, "the tokens are found: {seen}");
+    }
+
+    /// One chip class (`.chip` + a tone) replaced the per-page ones, which style.css no longer
+    /// styles: no template, script or Rust string names them (scripts build class names too).
+    #[test]
+    fn no_page_names_a_removed_chip_class() {
+        const REMOVED: [&str; 6] = [
+            "rv-chip",
+            "bn-chip",
+            "cp-badge",
+            "rv-hud-chip",
+            "chip-nc",
+            "chip-same",
+        ];
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x == "html" || x == "js" || x == "css" || x == "rs")
+                {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for dir in ["templates", "assets", "src"] {
+            walk(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 100, "{}", files.len());
+        for f in files.iter().filter(|f| !f.ends_with("server/pages.rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            for name in REMOVED {
+                assert!(!text.contains(name), "{} names .{name}", f.display());
+            }
+        }
+    }
+
+    /// `button.term` resets colour, fill and border (0,1,1 beats `.chip`), so a chip that is also
+    /// a term (Compare's `same`, Tune's reasons) lost its look: a tone sets only `--chip-*`
+    /// tokens and the one rule that paints them also names `button.term.chip`, after the
+    /// `button.term` rules it must win against at equal specificity.
+    #[test]
+    fn a_term_chip_keeps_its_tone() {
+        let css = static_file("style.css").unwrap();
+        let rule = |selector: &str| -> (usize, &str) {
+            let at = css
+                .find(&format!("\n{selector} {{"))
+                .unwrap_or_else(|| panic!("{selector}"));
+            let body = &css[at..];
+            (
+                at,
+                &body[body.find('{').unwrap() + 1..body.find('}').unwrap()],
+            )
+        };
+        let (paint_at, paint) = rule(".chip, button.term.chip");
+        for d in [
+            "background: var(--chip-bg)",
+            "color: var(--chip-fg)",
+            "border: 1px solid var(--chip-bd)",
+        ] {
+            assert!(paint.contains(d), "{d}");
+        }
+        for before in ["button.term", "button.term[aria-expanded=\"true\"]"] {
+            assert!(rule(before).0 < paint_at, "{before} comes first");
+        }
+        for tone in [
+            ".chip",
+            ".chip.ok",
+            ".chip.warn",
+            ".chip.bad",
+            ".chip.info",
+            ".chip.likely",
+            ".chip.drawn",
+            ".chip.refine",
+        ] {
+            let decls: Vec<_> = rule(tone)
+                .1
+                .split(';')
+                .filter_map(|d| d.split_once(':'))
+                .collect();
+            assert_eq!(decls.len(), 3, "{tone}");
+            for (prop, value) in decls {
+                assert!(prop.trim().starts_with("--chip-"), "{tone} sets {prop}");
+                assert!(
+                    value.trim().starts_with("var(--"),
+                    "{tone}: {value} is a token"
+                );
+            }
+        }
     }
 
     /// Phones: `vh` is the tallest viewport (toolbars hidden), so a panel or dialog sized by it
@@ -2306,7 +2514,7 @@ console.log('ok');
                 .any(|(p, v)| p == "text-size-adjust" && v == "100%")
         );
         // The on-screen keyboard lets the sticky bars scroll away (live.js sets the class).
-        assert!(css.contains("html.kb-open .rv-actions-main, html.kb-open form#models > .actions, html.kb-open form#server > .actions { position: static; }"));
+        assert!(css.contains("html.kb-open .action-bar { position: static; }"));
         assert!(
             static_file("live.js").is_some_and(|js| js.contains("PrismViewport")
                 && js.contains("\"kb-open\"")

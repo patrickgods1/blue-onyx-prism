@@ -2,7 +2,7 @@
 {# The page of the Import, Auto-label, Train and Models tabs: each tab's template extends this and fills `card`. Rendered alone (`TrainPage`), it answers a job action of another tab with only the Jobs card. #}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
-{% include "train/tabs.html" %}
+{% include "train/head.html" %}
 <div class="tr">
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}

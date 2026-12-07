@@ -58,6 +58,7 @@ use crate::collect::labels::queue::{Filters, Order};
 use crate::collect::labels::{self, Frame, LabelFile, bulk};
 use crate::collect::{Bucket, layout};
 use crate::server::Shared;
+use crate::server::page::Page;
 use askama::Template;
 use axum::Json;
 use axum::body::Bytes;
@@ -271,7 +272,7 @@ fn now() -> String {
 #[derive(Template)]
 #[template(path = "train/review.html")]
 struct ReviewTemplate {
-    nav: &'static str,
+    page: Page,
     tab: &'static str,
     tab_title: &'static str,
     dir: String,
@@ -298,7 +299,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
         } = review_ctx(&state);
         let dataset = CollectSettings::for_config(&config).dir;
         render(&ReviewTemplate {
-            nav: "train",
+            page: Page::new("review"),
             tab: crate::server::train::REVIEW,
             tab_title: crate::server::train::tab_title(crate::server::train::REVIEW),
             dir: dir.display().to_string(),
@@ -1269,7 +1270,7 @@ mod tests {
         let (s, page) = get_text(&d.state, "/train/review").await;
         assert_eq!(s, StatusCode::OK);
         assert!(
-            page.contains("class=\"active\" aria-current=\"page\">Review</a>"),
+            page.contains("<a href=\"/train/review\" aria-current=\"page\">"),
             "nav"
         );
         assert!(page.contains("/static/review.js"));

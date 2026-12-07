@@ -225,10 +225,10 @@
   function badgeFor(entry) {
     var b;
     if (entry.coco) {
-      b = el('span', 'cp-badge cp-both', 'RF-DETR + G-DINO');
+      b = el('span', 'chip ok cp-both', 'RF-DETR + G-DINO');
       b.title = 'Both labelers can propose this class.';
     } else {
-      b = el('span', 'cp-badge cp-gdino', 'G-DINO only');
+      b = el('span', 'chip warn cp-gdino', 'G-DINO only');
       b.title = 'G-DINO-only classes are always triaged review: RF-DETR cannot confirm them, so you decide every box.';
     }
     return b;
@@ -370,7 +370,7 @@
           label.appendChild(m);
         }
         if (entry.in_list === false && !inMore) {
-          var n = el('span', 'cp-badge cp-notlist', 'not in list');
+          var n = el('span', 'chip info', 'not in list');
           n.title = 'Not in the class list (collect.classes) yet: using it asks to append it.';
           label.appendChild(n);
         }

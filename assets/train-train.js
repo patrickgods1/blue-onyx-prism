@@ -360,7 +360,7 @@
       var s = c.by_scene || {};
       var inc = absorbed(c.name);
       if (inc.length) {
-        var incl = mk("span", "cp-badge tr-cls-merged", "includes " + inc.join(", "));
+        var incl = mk("span", "chip", "includes " + inc.join(", "));
         incl.title = "Boxes merged into " + c.name + " (Merge classes).";
         label.appendChild(incl);
       }
@@ -369,13 +369,13 @@
         (s.ir || 0) + " IR" + (s.unknown ? ", " + s.unknown + " without a scene tag" : "");
       label.appendChild(count);
       if (c.boxes < FEW) {
-        var few = mk("span", "cp-badge tr-cls-warn", "few boxes: under " + FEW);
+        var few = mk("span", "chip warn", "few boxes: under " + FEW);
         few.title = "Under " + FEW + " boxes is thin for fine-tuning; label more frames of it, or leave it out.";
         label.appendChild(few);
       }
       scenes().forEach(function (v) {
         if (v === "all" || boxesIn(c, v) > 0) return;
-        var none = mk("span", "cp-badge tr-cls-warn tr-scene-warn", "no " + sceneText(v) + " boxes");
+        var none = mk("span", "chip warn tr-scene-warn", "no " + sceneText(v) + " boxes");
         none.title = "The " + sceneText(v) + " run has no box of " + c.name + " to learn from.";
         label.appendChild(none);
       });
@@ -775,10 +775,10 @@
       if (tab >= runs.length) tab = 0;
       var panes = runs.map(runPane);
       if (runs.length > 1) {
-        var bar = mk("div", "tr-bal-tabs");
+        var bar = mk("div", "tabs tr-bal-tabs");
         bar.setAttribute("role", "tablist");
         var buttons = runs.map(function (r, i) {
-          var b = mk("button", "small" + (i === tab ? "" : " secondary"), r.title || r.scene);
+          var b = mk("button", null, r.title || r.scene);
           b.type = "button";
           b.setAttribute("role", "tab");
           b.setAttribute("aria-selected", i === tab ? "true" : "false");
@@ -786,7 +786,6 @@
             tab = i;
             buttons.forEach(function (x, k) {
               x.setAttribute("aria-selected", k === i ? "true" : "false");
-              x.className = "small" + (k === i ? "" : " secondary");
             });
             panes.forEach(function (p, k) { p.hidden = k !== i; });
           });

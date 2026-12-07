@@ -172,7 +172,7 @@ function el(extra) {
 }
 const strip = el({dataset: {tab: 'jobs'}});
 const box = el();
-const els = {'train-strip': strip, 'train-jobs': box, 'train-jobs-empty': el(), 'train-jobs-count': el(),
+const els = {'train-strip': strip, 'train-jobs': box, 'train-jobs-empty': el(),
   'train-counts': el(), 'train-next-text': el({closest: () => el()}), 'train-next-link': el()};
 const document = {
   hidden: false,
@@ -223,8 +223,12 @@ const jobsTimers = () => W.timers.filter(t => t.ms === 3000).length;
 const count = (u) => W.log.filter(x => x === u).length;
 
 (async () => {
+  // shell.js first, as base.html loads it: on a Train tab its badges ride on train-area.js's
+  // summary poll and it starts none of its own (its own would ask every 60 s).
+  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'shell.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);  // train-area.js
   await fire('d:DOMContentLoaded');
+  assert.strictEqual(inflight('/v1/train/summary'), 1, 'one summary request, from train-area.js');
   // A slow server: refreshes arrive while the jobs answer is still out.
   await fire('w:train-area:refresh'); await fire('w:train-area:refresh');
   assert.ok(inflight('/v1/train/jobs') <= 1, 'one jobs request in flight, got ' + inflight('/v1/train/jobs'));
@@ -232,6 +236,7 @@ const count = (u) => W.log.filter(x => x === u).length;
   for (let i = 0; i < 4; i++) await answerAll();
   assert.strictEqual(W.reqs.length, 0);
   assert.strictEqual(jobsTimers(), 1, 'exactly one 3 s chain, got ' + jobsTimers());
+  assert.strictEqual(W.timers.filter(t => t.ms === 60000).length, 0, 'no second summary poll');
 
   // The 30 s timer lands while a jobs answer is out.
   const before = count('/v1/train/jobs');

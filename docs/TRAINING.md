@@ -3235,7 +3235,7 @@ no `labeler_ms`.
 
 ### Next step
 
-The strip under the Train area's tabs (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
+The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
 finished model nobody decided about, nothing collected yet, then:
 
@@ -3279,15 +3279,18 @@ finished model nobody decided about, nothing collected yet, then:
    else *Run the check* (`/train/refine#refine-check`).
 5. Any reviewed frames not exported, a failed run, an export not trained on, and otherwise *All caught up*.
 
-The link is hidden on its own tab unless it asks for a list or card the page is not on (Review's
-`?auto=refine`, Refine's `#quick-check`).
+The *Suggested next* line shows only where it leads somewhere (`TrainArea.nextShown`): not on the tab it
+links to unless it asks for a list or card the page is not on (Review's `?auto=refine`, Refine's
+`#quick-check`), not on the Jobs tab for a job (the tab shows it) and never on Review (the frame keeps the
+room).
 
 ### Jobs tab
 
 The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
-started that is still working, with its step, percent, time left and a link to where it lives; the
-count on the tab's label on every Train tab comes from the same answer. Everything is read from memory
-(the page asks every 3 s):
+started that is still working, with its step, percent, time left and a link to where it lives. The
+side rail's Jobs badge, on every signed-in page, says whether any of them runs, is paused or waits
+(`jobs` of `GET /v1/train/summary`, counted from the same list). Everything is read from memory (the
+page asks every 3 s):
 
 | Kind | Source | Link |
 |---|---|---|

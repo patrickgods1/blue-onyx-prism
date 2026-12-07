@@ -166,7 +166,7 @@ function el(extra) {
 const inserted = [];
 const box = el({parentNode: {insertBefore(n) { inserted.push(n); }}});
 const els = {'train-strip': el({dataset: {tab: 'jobs'}}), 'train-jobs': box, 'train-jobs-empty': el(),
-  'train-jobs-count': el(), 'train-counts': el(), 'train-next-text': el(), 'train-next-link': el()};
+  'train-counts': el(), 'train-next-text': el(), 'train-next-link': el()};
 const document = {hidden: false, getElementById: id => els[id] || null, querySelector: () => null, querySelectorAll: () => [],
   createElement: () => el(), createTextNode: () => el(), createDocumentFragment: () => el(),
   addEventListener(t, f) { (W.listeners['d:' + t] = W.listeners['d:' + t] || []).push(f); }};
@@ -201,8 +201,9 @@ const advance = async (ms) => {
   vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);  // train-area.js
   await fire('d:DOMContentLoaded');
   // The summary chain is out too; only the Jobs list is looked at here.
+  // The list is first asked once its card is there (one request, not one at load and another then).
   await answer('/v1/train/jobs', 200, {jobs: {active: [], queued: []}});
-  await answer('/v1/train/jobs', 200, {jobs: {active: [], queued: []}});   // the refresh that came meanwhile
+  assert.strictEqual(W.reqs.filter(x => x.url === '/v1/train/jobs').length, 0);
   assert.strictEqual(jobsTimer().ms, 3000, 'a good answer: every 3 s');
   // A proxy's HTML 502, and a 500 with JSON that is not the list: the loop backs off and says so.
   await advance(3000);

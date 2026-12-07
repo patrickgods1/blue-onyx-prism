@@ -76,9 +76,9 @@
     var rows = st.entries.map(function (e, i) {
       var d = devOf(e), c = comparable(e), g = d && d.goal;
       var chips = [];
-      if (e.run_id === newest) chips.push(el("span", {class: "bn-chip same", text: "newest"}));
-      if (e.pinned) chips.push(el("span", {class: "bn-chip ok", text: "pinned baseline"}));
-      if (!c.comparable) { var b = el("button", {type: "button", class: "term bn-chip warn", "data-tip": "Not comparable with the newest run: " + (c.reasons || []).join("; "), "aria-expanded": "false"}); b.textContent = "other images"; chips.push(b); }
+      if (e.run_id === newest) chips.push(el("span", {class: "chip same", text: "newest"}));
+      if (e.pinned) chips.push(el("span", {class: "chip ok", text: "pinned baseline"}));
+      if (!c.comparable) { var b = el("button", {type: "button", class: "term chip warn", "data-tip": "Not comparable with the newest run: " + (c.reasons || []).join("; "), "aria-expanded": "false"}); b.textContent = "other images"; chips.push(b); }
       var lead = el("td", {class: "bn-lead rc-title", "data-label": "When", "data-v": e.timestamp}, [el("time", {datetime: e.timestamp, text: when(e.timestamp)})]);
       chips.forEach(function (x) { lead.appendChild(document.createTextNode(" ")); lead.appendChild(x); });
       var pin = el("button", {type: "button", class: "small secondary", text: e.pinned ? "Unpin" : "Pin", "aria-label": (e.pinned ? "Unpin" : "Pin") + " the run of " + when(e.timestamp)});
@@ -150,7 +150,7 @@
         var dtext = d === null ? "-" : /_ms$/.test(m.metric) ? (d > 0 ? "+" : d < 0 ? "−" : "±") + fmt.ms(Math.abs(d)) : fmt.signed(d);
         return el("tr", {}, [el("td", {class: "bn-lead rc-title", "data-label": "What", text: NAMES[m.metric] || m.metric}), el("td", {"data-label": "Device"}, [m.device ? el("code", {text: m.device}) : "model"]),
           el("td", {class: "num", "data-label": "A", text: valueText(m.metric, av)}), el("td", {class: "num", "data-label": "B", text: valueText(m.metric, bv)}),
-          el("td", {class: "num", "data-label": "Change"}, [dtext + " ", el("span", {class: "bn-chip " + v[0], text: v[1]})]), el("td", {class: "small", "data-label": "Why", text: m.why || "-"})]);
+          el("td", {class: "num", "data-label": "Change"}, [dtext + " ", el("span", {class: "chip " + v[0], text: v[1]})]), el("td", {class: "small", "data-label": "Why", text: m.why || "-"})]);
       });
       t.replaceChildren(el("thead", {}, [head]), el("tbody", {}, rows));
     });

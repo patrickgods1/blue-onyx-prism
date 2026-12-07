@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
-{% include "train/tabs.html" %}
+{% include "train/head.html" %}
 <div id="review" data-classes="{{ classes_json }}">
 <div class="rv-bar">
   <div id="rv-counts" class="review-counts" role="status">Loading...</div>
@@ -48,11 +48,11 @@
       <div class="rv-hud" role="group" aria-label="This frame">
         <span class="rv-slot rv-hud-pos" data-slot="pos" title="The frame's place in the queue"><span id="rv-hud-pos" class="rv-empty">&mdash;</span></span>
         <span class="rv-slot rv-hud-progress" data-slot="progress" title="Boxes done on this frame"><span class="rv-hud-meter" aria-hidden="true"><i id="rv-hud-meter"></i></span><span id="rv-hud-done" class="rv-empty">&mdash;</span></span>
-        <span class="rv-slot rv-hud-todo" data-slot="todo"><span id="rv-hud-todo" class="rv-hud-chip rv-empty">&mdash;</span></span>
+        <span class="rv-slot rv-hud-todo" data-slot="todo"><span id="rv-hud-todo" class="chip rv-empty">&mdash;</span></span>
         <span class="rv-slot rv-hud-camera" data-slot="camera" title="Camera"><span id="rv-hud-camera" class="rv-empty">&mdash;</span></span>
         <span class="rv-slot rv-hud-scene" data-slot="scene" title="Scene"><span id="rv-hud-scene" class="rv-empty">&mdash;</span></span>
         <span class="rv-slot rv-hud-time" data-slot="time" title="When the frame was taken"><span id="rv-hud-time" class="rv-empty">&mdash;</span></span>
-        <span class="rv-slot rv-hud-pick" data-slot="pick"><button type="button" id="rv-pick" class="term rv-chip rv-pick rv-off" data-tip="1 frame in 5 is picked at random, whatever it shows, so results can be checked on frames nobody chose. Review it like any other.">random pick</button></span>
+        <span class="rv-slot rv-hud-pick" data-slot="pick"><button type="button" id="rv-pick" class="term chip likely rv-pick rv-off" data-tip="1 frame in 5 is picked at random, whatever it shows, so results can be checked on frames nobody chose. Review it like any other.">random pick</button></span>
         <span class="rv-slot rv-hud-pace" data-slot="pace" title="This session: boxes decided and boxes a minute"><span id="rv-hud-pace" class="rv-empty">&mdash;</span></span>
         <span class="rv-slot rv-hud-details" data-slot="details"><button type="button" id="rv-info-toggle" class="small secondary" aria-expanded="false" aria-controls="rv-details">Details</button></span>
       </div>
@@ -121,7 +121,7 @@
     <div class="rv-side-foot">
     <p id="rv-msg" class="form-msg" role="status"></p>
     <div class="rv-actions">
-      <div class="rv-actions-main">
+      <div class="rv-actions-main action-bar">
       <div class="rv-dock-head" aria-hidden="true"><span class="rv-bar-meter"><i></i></span><span class="rv-bar-q"></span><span class="rv-bar-count"></span></div>
       <button type="button" id="rv-save">Save &amp; next</button>
       <button type="button" id="rv-accept-likely" class="small secondary" title="Accept every likely box (&#9733;) on this frame; the other boxes stay pending" hidden>Accept likely</button>
@@ -140,7 +140,7 @@
     </div>
   </aside>
   <!-- One column: the selected box's answers, pinned to the screen's foot over the whole grid (review.js renderDecision). -->
-  <div id="rv-decide-bar" class="rv-decide-bar" hidden><div class="rv-bar-head"></div><div class="rv-bar-btns"></div></div>
+  <div id="rv-decide-bar" class="rv-decide-bar action-bar" hidden><div class="rv-bar-head"></div><div class="rv-bar-btns"></div></div>
 </div>
 
 

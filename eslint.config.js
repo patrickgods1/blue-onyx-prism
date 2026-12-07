@@ -20,6 +20,7 @@ const pageGlobals = {
   PrismFetch: 'readonly', // dom.js
   PrismFmt: 'readonly', // dom.js
   PrismSort: 'readonly', // sort.js
+  PrismGlossary: 'readonly', // glossary.js
   PrismBench: 'readonly', // bench-core.js (charts added by bench-charts.js)
   BenchCore: 'readonly', // bench-core.js
   BenchTags: 'readonly', // bench-core.js

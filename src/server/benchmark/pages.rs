@@ -16,6 +16,7 @@ use crate::benchmark::images::{self, ImageSet};
 use crate::benchmark::service::default_models;
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::Config;
+use crate::server::page::Page;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -103,14 +104,14 @@ pub(in crate::server) async fn index(
 #[derive(Template)]
 #[template(path = "benchmark/compare.html")]
 struct ComparePage {
-    nav: &'static str,
+    page: Page,
     shell: Shell,
 }
 
 #[derive(Template)]
 #[template(path = "benchmark/tune.html")]
 struct TunePage {
-    nav: &'static str,
+    page: Page,
     shell: Shell,
     blue_iris_note: &'static str,
 }
@@ -118,14 +119,14 @@ struct TunePage {
 #[derive(Template)]
 #[template(path = "benchmark/history.html")]
 struct HistoryPage {
-    nav: &'static str,
+    page: Page,
     shell: Shell,
 }
 
 #[derive(Template)]
 #[template(path = "benchmark/images.html")]
 struct ImagesPage {
-    nav: &'static str,
+    page: Page,
     shell: Shell,
 }
 
@@ -134,7 +135,7 @@ pub(in crate::server) async fn compare_page(State(state): State<Arc<AppState>>) 
     super::super::blocking(move || {
         let cfg = state.config_read().clone();
         render(&ComparePage {
-            nav: "benchmark",
+            page: Page::new("benchmark"),
             shell: Shell::of(&state, &cfg, "compare"),
         })
     })
@@ -146,7 +147,7 @@ pub(in crate::server) async fn tune_page(State(state): State<Arc<AppState>>) -> 
     super::super::blocking(move || {
         let cfg = state.config_read().clone();
         render(&TunePage {
-            nav: "benchmark",
+            page: Page::new("benchmark"),
             shell: Shell::of(&state, &cfg, "tune"),
             blue_iris_note: super::BLUE_IRIS_THRESHOLD_NOTE,
         })
@@ -159,7 +160,7 @@ pub(in crate::server) async fn history_page(State(state): State<Arc<AppState>>) 
     super::super::blocking(move || {
         let cfg = state.config_read().clone();
         render(&HistoryPage {
-            nav: "benchmark",
+            page: Page::new("benchmark"),
             shell: Shell::of(&state, &cfg, "history"),
         })
     })
@@ -171,7 +172,7 @@ pub(in crate::server) async fn images_page(State(state): State<Arc<AppState>>) -
     super::super::blocking(move || {
         let cfg = state.config_read().clone();
         render(&ImagesPage {
-            nav: "benchmark",
+            page: Page::new("benchmark"),
             shell: Shell::of(&state, &cfg, "images"),
         })
     })
@@ -230,7 +231,7 @@ pub(super) struct DatasetRow {
 #[derive(Template)]
 #[template(path = "benchmark/run.html")]
 struct RunPage {
-    nav: &'static str,
+    page: Page,
     shell: Shell,
     models: Vec<ModelOption>,
     devices: Vec<DeviceOptionRow>,
@@ -510,7 +511,7 @@ pub(in crate::server) async fn run_page(State(state): State<Arc<AppState>>) -> R
         let b = &cfg.benchmark;
         let timing = timings(&state);
         render(&RunPage {
-            nav: "benchmark",
+            page: Page::new("benchmark"),
             shell: Shell::of(&state, &cfg, "run"),
             models: model_options(&cfg, &timing),
             devices: device_rows(&snap, &cfg, &devices_in_use(&state, &snap, &cfg)),

@@ -370,3 +370,27 @@ fn the_form_helpers_toggle_and_keep_the_auto_label_settings() {
 })().catch(e => { console.error(e); process.exit(1); });
 "##);
 }
+
+/// The strip's "Suggested next" line (`TrainArea.nextShown`) shows only where it leads somewhere:
+/// not on the tab it links to (unless it asks for a list or a card the page is not on), not on
+/// Jobs for a job, never on Review.
+#[test]
+fn the_suggested_next_line_shows_only_where_it_leads_somewhere() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+const W = page({path: '/train/collect', body: h('body', {}, []), scripts: ['train-area.js']});
+const shown = W.ctx.TrainArea.nextShown;
+const n = (tab, link, key) => ({tab, link, key: key || 'review', text: 't', label: 'l'});
+assert.strictEqual(shown(n('review', '/train/review'), 'collect', ''), true, 'another tab');
+assert.strictEqual(shown(n('collect', '/train/collect'), 'collect', ''), false, 'its own tab');
+assert.strictEqual(shown(n('refine', '/train/refine#quick-check'), 'refine', ''), true, 'a card the page is not on');
+assert.strictEqual(shown(n('refine', '/train/refine#quick-check'), 'refine', '#quick-check'), false, 'the card it is on');
+assert.strictEqual(shown(n('train', '/train/train', 'job'), 'jobs', ''), false, 'Jobs shows the job');
+assert.strictEqual(shown(n('train', '/train/train', 'job'), 'models', ''), true);
+assert.strictEqual(shown(n('autolabel', '/train/autolabel'), 'review', ''), false, 'never on Review');
+assert.strictEqual(shown(n('review', '/train/review?auto=refine'), 'review', ''), false);
+console.log('ok');
+"##);
+}

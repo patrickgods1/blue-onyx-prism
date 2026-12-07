@@ -22,6 +22,7 @@
 
 use crate::benchmark::service::Running as BenchRunning;
 use crate::resources::export::{ExportState, ExportStatus};
+use crate::server::page::Page;
 use crate::server::side_jobs::SideView;
 use crate::server::train::{JOBS, TRAIN, tab_title, task_tab};
 use crate::server::{AppState, blocking, render, train::runs};
@@ -49,7 +50,7 @@ const WAITING: &str = "waiting for its turn";
 #[derive(Template)]
 #[template(path = "train/running.html")]
 struct JobsTabTemplate {
-    nav: &'static str,
+    page: Page,
     tab: &'static str,
     tab_title: &'static str,
 }
@@ -57,7 +58,7 @@ struct JobsTabTemplate {
 /// `GET /train/jobs`.
 pub(in crate::server) async fn page() -> Response {
     render(&JobsTabTemplate {
-        nav: "train",
+        page: Page::new("jobs"),
         tab: JOBS,
         tab_title: tab_title(JOBS),
     })
@@ -237,7 +238,7 @@ impl Default for Beside {
 }
 
 /// What works beside the queue now: memory only, one short lock each.
-fn beside(state: &AppState) -> Beside {
+pub(in crate::server) fn beside(state: &AppState) -> Beside {
     let now = Instant::now();
     let exports = state
         .resources

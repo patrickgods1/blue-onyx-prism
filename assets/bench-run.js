@@ -203,7 +203,7 @@
     items.forEach(function (it) {
       list.appendChild(el("li", {class: it.now ? "now" : null}, [
         el("span", {}, [el("strong", {text: it.model}), " on ", el("code", {text: it.device || "its device"})]),
-        el("span", {class: "bn-chip " + (CHIP[it.state] || "warn"), text: it.text})
+        el("span", {class: "chip " + (CHIP[it.state] || "warn"), text: it.text})
       ]));
     });
   });

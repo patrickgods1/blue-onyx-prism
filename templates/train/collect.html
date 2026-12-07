@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
-{% include "train/tabs.html" %}
+{% include "train/head.html" %}
 <p class="warn">The collector saves frames Blue Iris sends to this machine, with what the model saw, for review and training. They contain whatever your cameras see. They stay on this machine in the folder below and are never uploaded anywhere. Format: <code>docs/DATASET.md</code>.</p>
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}

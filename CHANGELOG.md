@@ -179,6 +179,12 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - The Config page shows the licence of each catalog model's weights (IPcam-general: AGPL-3.0).
 - `blue-onyx-prism diagnostics` and `GET /v1/diagnostics`: a zip to attach to a bug report.
 - `test-blue-onyx-prism --rate --duration`: an open-loop load test.
+- A refreshed web UI shell: one side menu on every page (grouped Data / Label / Model / System, with
+  live counts on Review, Refine and Jobs), a Menu drawer on phones and tablets, an Auto / Light / Dark
+  theme switch at the foot of the menu (remembered in the browser, applied before the page paints),
+  one set of type sizes, spacing and colours, and tap-to-pin `?` help from one glossary. The Train
+  tabs are menu items now; the Jobs item shows running / paused / queued for any job (training,
+  imports, checks, benchmarks, exports). A browser's "page not found" uses the same look.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

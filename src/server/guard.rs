@@ -77,6 +77,7 @@
 use super::answer::json_error;
 use super::{MessageTemplate, network, render, wants_html};
 use crate::logthrottle::Throttle;
+use crate::server::page::Page;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -485,7 +486,7 @@ pub(super) fn refused(
 ) -> Response {
     if wants_html(headers) {
         let page = MessageTemplate {
-            nav: "",
+            page: Page::SIGNED_OUT,
             heading: heading.into(),
             message: msg,
             refresh_secs: 0,

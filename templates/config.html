@@ -61,7 +61,7 @@
   </tbody>
   </table>
   </div>
-  <div class="actions">
+  <div class="actions action-bar">
     <button type="submit" name="action" value="save">Save</button>
     <button type="submit" name="action" value="restart" class="danger">Save and restart</button>
     <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if pending.is_empty() %} hidden{% endif %}>Restart now</button>
@@ -301,7 +301,7 @@
     <p class="muted">Recent log lines: <a href="/logs">Logs</a>.</p>
   </fieldset>
 
-  <div class="actions"><button type="submit">Save</button> <span class="unsaved-note" hidden>Unsaved changes</span> <span class="form-msg" aria-live="polite"></span></div>
+  <div class="actions action-bar"><button type="submit">Save</button> <span class="unsaved-note" hidden>Unsaved changes</span> <span class="form-msg" aria-live="polite"></span></div>
 </form>
 <section class="card" id="accounts">
   <h2>Accounts</h2>

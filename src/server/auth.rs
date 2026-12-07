@@ -47,6 +47,7 @@ use crate::accounts::sessions::{Activity, SessionId};
 use crate::accounts::{self, Snapshot, cookies, lockout, password};
 use crate::admin_token::{self, AdminToken};
 use crate::logthrottle::Throttle;
+use crate::server::page::Page;
 use crate::sync::LockExt;
 use askama::Template;
 use axum::Json;
@@ -998,7 +999,7 @@ pub(super) async fn fill_zone(resp: Response) -> Response {
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTemplate {
-    nav: &'static str,
+    page: Page,
     /// Where to go after signing in: checked by [`safe_next`], escaped by the template.
     next: String,
     /// The name typed last time, when it has the shape of one.
@@ -1008,7 +1009,7 @@ struct LoginTemplate {
 
 fn login_form(status: StatusCode, next: &str, username: &str, error: Option<String>) -> Response {
     let page = LoginTemplate {
-        nav: "",
+        page: Page::SIGNED_OUT,
         next: next.to_string(),
         username: username.to_string(),
         error,
@@ -1403,7 +1404,7 @@ pub(super) async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMa
 #[derive(Template)]
 #[template(path = "setup.html")]
 struct SetupTemplate {
-    nav: &'static str,
+    page: Page,
     /// The command that prints the code on the server.
     command: String,
     /// The command that prints the certificate's fingerprint on the server. The page never shows
@@ -1421,7 +1422,7 @@ fn setup_form(
     error: Option<String>,
 ) -> Response {
     let page = SetupTemplate {
-        nav: "",
+        page: Page::SIGNED_OUT,
         command: crate::resources::hf_token::cli_command_for(&state.config_path, "setup-code"),
         fingerprint_command: crate::resources::hf_token::cli_command_for(
             &state.config_path,

@@ -610,9 +610,9 @@
     // The whole suggestion when its line cuts it (a phone shows no title).
     box.appendChild(el('div', 'rv-q-sug-full', box.firstChild.title));
     if (s.why) box.appendChild(el('div', 'muted', s.why + '.'));
-    if (s.low_confidence) box.appendChild(el('div', 'rv-chip warn', 'Lower confidence: the closer look gave no answer, only the detectors count.'));
+    if (s.low_confidence) box.appendChild(el('div', 'chip warn', 'Lower confidence: the closer look gave no answer, only the detectors count.'));
     if (s.weak) {
-      box.appendChild(el('div', 'rv-chip bad', 'Look closely: something (' + fmtScore(s.other_score) +
+      box.appendChild(el('div', 'chip bad', 'Look closely: something (' + fmtScore(s.other_score) +
         ') was seen on the box to drop. 6 of 17 such drops removed a real object.'));
     }
     return box;
@@ -1833,17 +1833,17 @@
   function stateChip(b) {
     if (b.state === 'pending') {
       var r = resolved(b);
-      if (mustDecide(b)) return el('span', 'rv-chip warn', 'needs a decision');
-      return el('span', 'rv-chip ' + (r === 'rejected' ? 'bad' : 'pend'), 'pending → ' + r + ' on save');
+      if (mustDecide(b)) return el('span', 'chip warn', 'needs a decision');
+      return el('span', 'chip' + (r === 'rejected' ? ' bad' : ''), 'pending → ' + r + ' on save');
     }
-    if (b.state === 'added') return el('span', 'rv-chip drawn', 'drawn');
-    return el('span', 'rv-chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
+    if (b.state === 'added') return el('span', 'chip drawn', 'drawn');
+    return el('span', 'chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
   }
 
   function triageChip(b) {
-    if (b.triage === 'accept') return el('span', 'rv-chip ok', 'auto: accept');
+    if (b.triage === 'accept') return el('span', 'chip ok', 'auto: accept');
     if (b.triage === 'review') {
-      var c = el('span', 'rv-chip warn', 'auto: review' + (b.why && b.why.length ? ': ' + b.why.join('; ') : ''));
+      var c = el('span', 'chip warn', 'auto: review' + (b.why && b.why.length ? ': ' + b.why.join('; ') : ''));
       return c;
     }
     return null;
@@ -1904,17 +1904,17 @@
   function shortState(b) {
     if (b.state === 'pending') {
       var r = resolved(b);
-      if (mustDecide(b)) return el('span', 'rv-chip warn', 'decide');
-      return el('span', 'rv-chip ' + (r === 'rejected' ? 'bad' : 'pend'), '→ ' + (r === 'rejected' ? 'reject' : 'accept'));
+      if (mustDecide(b)) return el('span', 'chip warn', 'decide');
+      return el('span', 'chip' + (r === 'rejected' ? ' bad' : ''), '→ ' + (r === 'rejected' ? 'reject' : 'accept'));
     }
-    if (b.state === 'added') return el('span', 'rv-chip drawn', 'drawn');
-    return el('span', 'rv-chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
+    if (b.state === 'added') return el('span', 'chip drawn', 'drawn');
+    return el('span', 'chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
   }
 
   // "Seen here": the reviewer's earlier verdict at the box's spot (repeatOf).
   function repeatChip(r) {
     var text = r.verdict ? 'seen ' + (r.verdict === 'rejected' ? '✗' : '✓') + r.n : 'seen ✓' + r.acc + ' ✗' + r.rej;
-    var c = el('span', 'rv-chip' + (r.verdict === 'rejected' ? ' bad' : (r.verdict ? ' ok' : '')), text);
+    var c = el('span', 'chip' + (r.verdict === 'rejected' ? ' bad' : (r.verdict ? ' ok' : '')), text);
     c.title = 'At this spot on this camera before: accepted ' + r.acc + ', rejected ' + r.rej + ' time(s)' +
       (r.verdict ? '' : ' (mixed: no suggestion)');
     return c;
@@ -1922,7 +1922,7 @@
 
   // The chip of the box the current dataset check suggestion is about.
   function refineChip(i) {
-    var c = el('span', 'rv-chip refine', refineTag(refineRole(i)).trim());
+    var c = el('span', 'chip refine', refineTag(refineRole(i)).trim());
     c.title = 'Dataset check: ' + (refineCur.l.why || 'a suggestion about this box') + ' (the card above answers it)';
     return c;
   }
@@ -1934,21 +1934,21 @@
     li.appendChild(el('span', 'bx-num', markOf(b) + String(i + 1)));
     li.appendChild(el('span', 'bx-name', b.label + (b.auto_label && b.auto_label !== b.label ? ' (' + b.auto_label + '?)' : '')));
     li.appendChild(shortState(b));
-    if (isLikely(b)) li.appendChild(el('span', 'rv-chip likely', 'likely'));
+    if (isLikely(b)) li.appendChild(el('span', 'chip likely', 'likely'));
     if (isDismissed(b)) {
-      var hc = el('span', 'rv-chip', 'hidden');
+      var hc = el('span', 'chip', 'hidden');
       hc.title = hiddenWhy(b);
       li.appendChild(hc);
     }
-    if (b.state !== 'pending' && !b._checked) li.appendChild(el('span', 'rv-chip warn', 'to check'));
-    if (dups.of[i] && dups.of[i].keeper !== i) li.appendChild(el('span', 'rv-chip warn', 'dup'));
-    else if (dups.near[i] != null) li.appendChild(el('span', 'rv-chip warn', 'overlap'));
+    if (b.state !== 'pending' && !b._checked) li.appendChild(el('span', 'chip warn', 'to check'));
+    if (dups.of[i] && dups.of[i].keeper !== i) li.appendChild(el('span', 'chip warn', 'dup'));
+    else if (dups.near[i] != null) li.appendChild(el('span', 'chip warn', 'overlap'));
     var role = suggestionRole(i);
-    if (role) li.appendChild(el('span', 'rv-chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
+    if (role) li.appendChild(el('span', 'chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
     else if (refineRole(i)) li.appendChild(refineChip(i));
-    if (b.difficult) li.appendChild(el('span', 'rv-chip warn', 'unsure'));
+    if (b.difficult) li.appendChild(el('span', 'chip warn', 'unsure'));
     var small = floorOf(b);
-    if (small) li.appendChild(el('span', 'rv-chip warn', small.chip));
+    if (small) li.appendChild(el('span', 'chip warn', small.chip));
     var rp = b.state === 'pending' ? repeatOf(b) : null;
     if (rp) li.appendChild(repeatChip(rp));
     li.appendChild(el('span', 'bx-score muted', fmtScore(b.score)));
@@ -1966,22 +1966,22 @@
     li.appendChild(classSelect(b, i));
     var chips = el('span', 'bx-chips');
     chips.appendChild(stateChip(b));
-    if (isLikely(b)) chips.appendChild(el('span', 'rv-chip likely', 'likely'));
-    if (isDismissed(b)) chips.appendChild(el('span', 'rv-chip', 'hidden'));
-    if (b.state !== 'pending') chips.appendChild(el('span', 'rv-chip' + (b._checked ? ' ok' : ' warn'), b._checked ? 'checked' : 'to check'));
+    if (isLikely(b)) chips.appendChild(el('span', 'chip likely', 'likely'));
+    if (isDismissed(b)) chips.appendChild(el('span', 'chip', 'hidden'));
+    if (b.state !== 'pending') chips.appendChild(el('span', 'chip' + (b._checked ? ' ok' : ' warn'), b._checked ? 'checked' : 'to check'));
     // The reason of an `auto: review` is in the decision bar above: the chip alone here.
-    var t = b.triage === 'review' ? el('span', 'rv-chip warn', 'auto: review') : triageChip(b);
+    var t = b.triage === 'review' ? el('span', 'chip warn', 'auto: review') : triageChip(b);
     if (t && b.why && b.why.length) t.title = b.why.join('; ');
     if (t) chips.appendChild(t);
-    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(el('span', 'rv-chip warn', 'dup'));
-    else if (dups.near[i] != null) chips.appendChild(el('span', 'rv-chip warn', 'overlap'));
+    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(el('span', 'chip warn', 'dup'));
+    else if (dups.near[i] != null) chips.appendChild(el('span', 'chip warn', 'overlap'));
     var role = suggestionRole(i);
-    if (role) chips.appendChild(el('span', 'rv-chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
+    if (role) chips.appendChild(el('span', 'chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
     else if (refineRole(i)) chips.appendChild(refineChip(i));
-    if (b.difficult) chips.appendChild(el('span', 'rv-chip warn', 'unsure'));
+    if (b.difficult) chips.appendChild(el('span', 'chip warn', 'unsure'));
     var small = floorOf(b);
-    if (small) chips.appendChild(el('span', 'rv-chip warn', small.chip));
-    if (b.state === 'rejected' && b.reject_reason) chips.appendChild(el('span', 'rv-chip bad', reasonText(b.reject_reason)));
+    if (small) chips.appendChild(el('span', 'chip warn', small.chip));
+    if (b.state === 'rejected' && b.reject_reason) chips.appendChild(el('span', 'chip bad', reasonText(b.reject_reason)));
     li.appendChild(chips);
     var ev = evidence(b);
     if (ev) li.appendChild(el('span', 'bx-note', ev));
@@ -2168,7 +2168,7 @@
     var c = b.difficult ? ['unsure', 'warn'] : (b.source === 'human' ? ['drawn', 'drawn']
       : (isDismissed(b) ? ['hidden', ''] : (b.state === 'rejected' ? ['rejected', 'bad'] : (b.state === 'accepted' ? ['accepted', 'ok']
         : (isLikely(b) ? ['likely ★', 'likely'] : (isReview(b) ? ['flagged ?', 'warn'] : (small ? ['small', ''] : null)))))));
-    return c ? el('span', 'rv-chip' + (c[1] ? ' ' + c[1] : ''), c[0]) : null;
+    return c ? el('span', 'chip' + (c[1] ? ' ' + c[1] : ''), c[0]) : null;
   }
 
   // One column: the dock just changed (answers <-> Save row) or a new frame came: taps on it wait
@@ -2187,12 +2187,12 @@
     var has = !!cur;
     hudSet(hudEl.done, has ? p.done + ' / ' + p.total : '', has ? [el('span', 'rv-hud-unit', ' done')] : null);
     if (hudEl.meter) hudEl.meter.style.width = (has && p.total ? Math.round(100 * p.done / p.total) : 0) + '%';
-    var todo = !has ? ['', ''] : (p.undecided ? [p.undecided + ' to decide', 'todo']
-      : (p.unchecked ? [p.unchecked + ' to check', 'todo'] : (p.total ? ['all done', 'done'] : ['no boxes', ''])));
+    var todo = !has ? ['', ''] : (p.undecided ? [p.undecided + ' to decide', 'warn']
+      : (p.unchecked ? [p.unchecked + ' to check', 'warn'] : (p.total ? ['all done', 'ok'] : ['no boxes', ''])));
     hudSet(hudEl.todo, todo[0]);
     if (hudEl.todo) {
-      hudEl.todo.classList.toggle('todo', todo[1] === 'todo');
-      hudEl.todo.classList.toggle('done', todo[1] === 'done');
+      hudEl.todo.classList.toggle('warn', todo[1] === 'warn');
+      hudEl.todo.classList.toggle('ok', todo[1] === 'ok');
     }
   }
 

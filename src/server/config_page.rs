@@ -9,6 +9,7 @@ use super::{AppState, blocking, form, live, render, wants_html, wants_json};
 use crate::backend::spec::{self, DeviceSpec};
 use crate::config::{Config, LogLevel};
 use crate::config_form::FORM_FIELDS;
+use crate::server::page::Page;
 use crate::sync::LockExt;
 use askama::Template;
 use axum::Json;
@@ -723,7 +724,7 @@ pub(super) fn token_result(
 #[derive(Template)]
 #[template(path = "config.html")]
 pub(super) struct ConfigTemplate {
-    nav: &'static str,
+    page: Page,
     config_path: String,
     c: ConfigView,
     models: Vec<ModelSelectRow>,
@@ -1041,7 +1042,7 @@ pub(super) fn config_template(
         export_notice: export_notice(),
         force_cpu_note,
         resources_enabled: state.resources.is_some(),
-        nav: "config",
+        page: Page::new("config"),
         config_path: state.config_path.display().to_string(),
         c,
         models,
@@ -1384,7 +1385,7 @@ fn apply_log_level(state: &AppState, level: LogLevel) -> anyhow::Result<()> {
 #[derive(Template)]
 #[template(path = "message.html")]
 pub(super) struct MessageTemplate {
-    pub(super) nav: &'static str,
+    pub(super) page: Page,
     pub(super) heading: String,
     pub(super) message: String,
     pub(super) refresh_secs: u32,
@@ -1448,7 +1449,7 @@ pub(super) fn schedule_restart(state: &AppState) {
 fn restart_response_to(state: &AppState, message: String, url: String) -> Response {
     schedule_restart(state);
     render(&MessageTemplate {
-        nav: "config",
+        page: Page::new("config"),
         heading: "Restarting\u{2026}".into(),
         message,
         refresh_secs: 5,
