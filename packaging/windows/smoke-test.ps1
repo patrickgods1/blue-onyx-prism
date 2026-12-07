@@ -240,9 +240,11 @@ function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
     $keyOwner = Get-OwnerSid $key
     Write-Host "$key is owned by ${keyOwner}: $((Get-Acl -LiteralPath $key).Sddl)"
 
-    # Control: a file a LocalService process made and owns, whose DACL then names nobody but
-    # Administrators: owner rights still let it open the file for WRITE_DAC. So the probe can see
-    # owner rights, and what keeps it off the key is the key's OWNER RIGHTS entry.
+    # Controls, so a refusal on the key means something: readable.txt (LocalService may read it)
+    # must read, and owned.txt (made by a LocalService process, its DACL then naming nobody but
+    # Administrators) must take a DACL write through owner rights alone. What keeps the probe off
+    # the key is then the key's DACL and its OWNER RIGHTS entry. (CI, S1c: a FileStream opened for
+    # ChangePermissions was refused on owned.txt too, it asks for more than WRITE_DAC.)
     $probe = Join-Path $env:SystemDrive "bop-ls-probe-$Rand-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
     New-Item -ItemType Directory -Path $probe | Out-Null
     Invoke-Icacls-Checked $probe @("/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", "/Q") $Log
@@ -251,14 +253,16 @@ function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
     if (-not (Test-Path -LiteralPath $control)) { Fail "the LocalService probe could not make $control ($made)" @($Log) }
     if ((Get-OwnerSid $control) -ne "S-1-5-19") { Fail "$control is owned by $(Get-OwnerSid $control), not LocalService: the control tests nothing" @($Log) }
     Invoke-Icacls-Checked $control @("/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "/Q") $Log
+    $readable = Join-Path $probe "readable.txt"
+    Set-Content -LiteralPath $readable -Value "r"
 
-    # 'yes', 'denied' (access denied only), or 'error:<type>': a missing file or a sharing
-    # violation must not pass for a refusal.
+    # Each check: 'yes', 'denied' (access denied only), or 'error:<type>': a missing file or a
+    # sharing violation must not pass for a refusal. read: ReadAllBytes. write_dac: the file's own
+    # DACL read and written back (SetNamedSecurityInfo, WRITE_DAC; changes nothing when allowed).
     $check = @'
-function Try-Open([string]$Path, [System.Security.AccessControl.FileSystemRights]$Rights) {
+function Try-It([scriptblock]$Do) {
     try {
-        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, $Rights, [System.IO.FileShare]::ReadWrite, 4096, [System.IO.FileOptions]::None)
-        $fs.Dispose()
+        & $Do | Out-Null
         return 'yes'
     } catch {
         $e = $_.Exception
@@ -267,13 +271,21 @@ function Try-Open([string]$Path, [System.Security.AccessControl.FileSystemRights
         return "error:$($e.GetType().Name)"
     }
 }
+function Try-Read([string]$Path) { Try-It { [System.IO.File]::ReadAllBytes($Path) } }
+function Try-WriteDac([string]$Path) {
+    Try-It {
+        $sec = [System.IO.File]::GetAccessControl($Path, [System.Security.AccessControl.AccessControlSections]::Access)
+        [System.IO.File]::SetAccessControl($Path, $sec)
+    }
+}
 '@
-    foreach ($p in @($control, $key)) {
-        $check += "`n`$out += '$p read=' + (Try-Open '$p' 'ReadData') + ' write_dac=' + (Try-Open '$p' 'ChangePermissions')"
+    foreach ($p in @($readable, $control, $key)) {
+        $check += "`n`$out += '$p read=' + (Try-Read '$p') + ' write_dac=' + (Try-WriteDac '$p')"
     }
     $said = Invoke-AsLocalService $probe ("`$out = @()`n" + $check + "`n`$out -join ';'") $Log
     Write-Host "LocalService probe: $said"
-    if ($said -notmatch [regex]::Escape("$control read=denied write_dac=yes")) { Fail "the control failed: a LocalService process could not open a file it owns for WRITE_DAC ($said); the probe shows nothing" @($Log) }
+    if ($said -notmatch [regex]::Escape("$readable read=yes")) { Fail "the control failed: a LocalService process could not read $readable ($said); the probe shows nothing" @($Log) }
+    if ($said -notmatch [regex]::Escape("$control read=denied write_dac=yes")) { Fail "the control failed: a LocalService process could not rewrite the DACL of a file it owns ($said); the probe shows nothing" @($Log) }
     if ($said -notmatch [regex]::Escape("$key read=denied write_dac=denied")) { Fail "another LocalService process can read $key or rewrite its DACL ($said)" @($Log) }
     Remove-Item -LiteralPath $probe -Recurse -Force
     Write-Host "Another LocalService process can neither read the HTTPS key nor change its permissions."
