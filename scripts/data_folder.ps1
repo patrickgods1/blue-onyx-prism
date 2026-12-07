@@ -339,22 +339,46 @@ function Set-BopDacl([string]$Path, [string]$Dacl) {
     if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($dir, $sec) } else { $dir.SetAccessControl($sec) }
 }
 
-# A folder below an accepted data folder: made with $Dacl when missing and -Create, else given
-# exactly $Dacl unless it has it already. Only Administrators, SYSTEM and the service could have
-# made it, so its owner is not checked; a link is refused (exception).
-function Initialize-BopSubfolder([string]$Path, [string]$Dacl, [string]$Owner, [switch]$Create) {
+# Throws when $Path, or a folder between $Root and it, is a link (a junction, symbolic link or
+# other reparse point) or not a folder: run right before each permission write (audit S1c L4),
+# so a folder the service's account swapped for a link after the checks above is refused instead
+# of having the write follow it. Path-based, so a swap in the moment between this check and the
+# write is not caught; only that account could make it (see Set-BopDacl).
+function Assert-BopNoLink([string]$Root, [string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $steps = @($full)
+    $d = $full
+    while ($d.Length -gt $top.Length -and $d.StartsWith($top + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $d = [System.IO.Path]::GetDirectoryName($d)
+        $steps += $d
+    }
+    foreach ($s in $steps) {
+        $a = Get-BopAttributes $s
+        if ($null -eq $a) { throw "$s is gone; run setup again." }
+        if (Test-BopLink $a) { throw "$s is a link (a junction or symbolic link); remove the link and run setup again." }
+        if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { throw "$s is a file, not a folder; remove it and run setup again." }
+    }
+}
+
+# A folder below an accepted data folder $Root: made with $Dacl when missing and -Create, else
+# given exactly $Dacl unless it has it already. Only Administrators, SYSTEM and the service could
+# have made it, so its owner is not checked; a link there or above it (up to $Root) is refused
+# (exception), also right before the write.
+function Initialize-BopSubfolder([string]$Root, [string]$Path, [string]$Dacl, [string]$Owner, [switch]$Create) {
     $a = Get-BopAttributes $Path
     if ($null -eq $a) {
         if (-not $Create) { return }
+        Assert-BopNoLink $Root ([System.IO.Path]::GetDirectoryName($Path))
         New-BopProtectedFolder $Path "O:$Owner$Dacl"
-        $a = Get-BopAttributes $Path
     }
-    if (Test-BopLink $a) { throw "$Path is a link (a junction or symbolic link); remove the link and run setup again." }
-    if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { throw "$Path is a file, not a folder; remove it and run setup again." }
+    Assert-BopNoLink $Root $Path
     if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) {
+        Assert-BopNoLink $Root $Path
         Set-BopDacl $Path $Dacl
         Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Path."
     }
+    Assert-BopNoLink $Root $Path
     if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) { throw "$Path does not have the permissions setup gave it." }
 }
 
@@ -498,11 +522,12 @@ function Invoke-BopMsiInstall {
         }
         $rootDacl = Get-BopRootDacl $BopLS -UsersReadFiles -Admin $Admin
         if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
+            Assert-BopNoLink $Root $Root
             Set-BopDacl $Root $rootDacl
             Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Root."
         }
-        Initialize-BopSubfolder (Join-Path $Root 'auth') (Get-BopAuthDacl $BopLS -Admin $Admin) $Owner -Create
-        Initialize-BopSubfolder (Join-Path $Root 'tools\hf') (Get-BopTokenDacl $BopLS -Admin $Admin) $Owner
+        Initialize-BopSubfolder $Root (Join-Path $Root 'auth') (Get-BopAuthDacl $BopLS -Admin $Admin) $Owner -Create
+        Initialize-BopSubfolder $Root (Join-Path $Root 'tools\hf') (Get-BopTokenDacl $BopLS -Admin $Admin) $Owner
         # Again, now that auth is in it: a folder with something in it cannot become a junction,
         # and nobody but Administrators, SYSTEM and LocalService can change it from here on.
         $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers $writers -Protected)

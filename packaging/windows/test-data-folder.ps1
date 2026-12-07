@@ -191,6 +191,20 @@ $r = Install $withLink
 Check ($r.Code -eq 1 -and $r.Text -match 'auth is a link') "an auth that is a junction is refused ($($r.Text))"
 Check ((Sddl $target) -ceq $targetBefore) "the junction's target is untouched"
 
+# tools as a junction to a folder with an hf in it (S1c L4): refused before the permission write,
+# which would otherwise land on the hf behind the junction.
+$withTools = Join-Path $Base 'tools-link'
+$r = Install $withTools
+Check ($r.Code -eq 0) 'a root for the tools junction case'
+$hfTarget = Join-Path $Base 'hf-target'
+New-Item -ItemType Directory -Path (Join-Path $hfTarget 'hf') | Out-Null
+$hfBefore = Sddl (Join-Path $hfTarget 'hf')
+& cmd.exe /d /c mklink /J "$(Join-Path $withTools 'tools')" "$hfTarget" | Out-Null
+$r = Install $withTools
+Check ($r.Code -eq 1 -and $r.Text -match 'tools is a link') "a tools that is a junction is refused before tools\hf gets its permissions ($($r.Text))"
+Check ((Sddl (Join-Path $hfTarget 'hf')) -ceq $hfBefore) "the hf behind the junction keeps its permissions"
+& cmd.exe /d /c rmdir "$(Join-Path $withTools 'tools')" | Out-Null
+
 # A program folder others can write: refused.
 $badProg = Join-Path $Base 'program'
 New-Item -ItemType Directory -Path $badProg | Out-Null

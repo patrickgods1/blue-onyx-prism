@@ -447,8 +447,8 @@ if (-not $useSystem) {
 # install dir lets Users read, so this folder has a protected DACL of its own: Administrators and
 # SYSTEM full control, the service account Modify (it writes its certificate there), no Users.
 # <data root>\tools\hf (hf-login's token): the same, the service account read only.
-Initialize-BopSubfolder $authDir (Get-BopAuthDacl $svcSid) $BopBA -Create
-Initialize-BopSubfolder $tokenDir (Get-BopTokenDacl $svcSid) $BopBA
+Initialize-BopSubfolder $dataRoot $authDir (Get-BopAuthDacl $svcSid) $BopBA -Create
+Initialize-BopSubfolder $dataRoot $tokenDir (Get-BopTokenDacl $svcSid) $BopBA
 Write-Host "Protected $authDir (Administrators, SYSTEM and the service account only)."
 
 # Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
