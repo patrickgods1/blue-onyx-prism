@@ -153,8 +153,8 @@ fn start_blocking(state: &AppState, form: &[(String, String)]) -> Response {
     }
     let job = running_job(
         // Run states only: no epoch history read or copied.
-        &crate::server::training::records(state),
-        &crate::server::training::tasks(state),
+        &crate::server::train::runs::records(state),
+        &crate::server::train::runs::tasks(state),
     );
     if let Some(job) = job {
         return json_fail(
@@ -1028,7 +1028,7 @@ mod tests {
 
     #[tokio::test]
     async fn start_status_busy_and_cancel() {
-        let _queue = crate::server::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         let st = state();
         let (s, v) = call(&st, get("/v1/benchmark")).await;
         assert_eq!(s, StatusCode::OK);
@@ -1108,7 +1108,7 @@ mod tests {
     /// of each runtime on the same card counts too. The refused run never starts.
     #[tokio::test]
     async fn several_gpus_need_a_confirmation() {
-        let _queue = crate::server::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         assert_eq!(
             gpu_devices(&[
                 "openvino:cpu".into(),
@@ -1158,7 +1158,7 @@ mod tests {
         use crate::training::dataset::SceneFilter;
         use crate::training::service::RunState;
         let run = |state| {
-            let mut r = crate::server::training::tests::record(
+            let mut r = crate::server::train::runs::tests::record(
                 "r",
                 SceneFilter::default(),
                 None,
@@ -1248,11 +1248,11 @@ mod tests {
                 Err(crate::resources::export::Cancelled.into())
             }
         }
-        let _queue = crate::server::training::QUEUE_TEST_LOCK.lock().await;
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
         // Its own data root: the queue keeps its records in the config's training folder.
         let st = crate::server::test_util::test_state();
         let shared: crate::server::Shared = st.clone().into();
-        let svc = crate::server::training::service(&shared);
+        let svc = crate::server::train::runs::service(&shared);
         let started = Arc::new(AtomicBool::new(false));
         let id = uuid::Uuid::new_v4().simple().to_string();
         svc.enqueue_task(Box::new(Waits(started.clone(), id.clone())))

@@ -45,7 +45,7 @@ pinned environment is a large download. Docker images do not hold these scripts.
 
 Sizes whose estimated memory does not fit the GPU even at batch 1 are shown but cannot be ticked.
 
-**Several NVIDIA GPUs.** Every qualifying GPU is an option (`cuda_options` in `GET /v1/training`
+**Several NVIDIA GPUs.** Every qualifying GPU is an option (`cuda_options` in `GET /v1/train`
 and `train capability --json`, the one with the most VRAM first); that first one is the automatic
 pick. With more than one, the Auto-label tab shows a **GPU** select under Advanced (labelers
 mode) and the Train tab shows one under Advanced, and the CLI takes `--gpu cuda:N` (`train run`,
@@ -122,7 +122,7 @@ head init still had AP50 0.000 on the held-out frames: its fresh head scored eve
 
 So on Apple silicon YOLO, RF-DETR and RT-DETRv2 are offered and D-FINE is CUDA-only.
 
-Through the service (Train tab form, `POST /training/queue`): a 1-epoch yolo26n run took 14 s
+Through the service (Train tab form, `POST /train/train/queue`): a 1-epoch yolo26n run took 14 s
 end to end with the environment and weights in place, was added to the config (applied live) and
 benchmarked by the service's benchmark runner (held-out AP50 0.572, 92 ms p50 on OpenVINO CPU);
 **night model of** IPcam-general then set `night_model`, loaded the model, and
@@ -235,7 +235,7 @@ A missing label file means "no objects" (the Ultralytics convention). `ignore.js
 lists [ignore regions](#ignore-regions); no file means none.
 
 Before the Export button, the Dataset tab's Export card can show two lines (`assets/train-dataset.js`,
-`train_area::size_floor_line`):
+`server::train::size_floor_line`):
 
 - **Open suggestions.** When the dataset check left open suggestions, one line: *The dataset check has N open
   suggestions (A missing boxes, V labels to verify, R other class, T better boxes) on M frames. An export uses
@@ -444,7 +444,7 @@ Try it with `--dry-run` first, and compare against an unbalanced run on the same
 ### Pre-flight report
 
 Above **Queue training** the page shows what the ticked data would give, for each run (the answer of
-`POST /v1/training/balance-preview`; `train prepare --dry-run` prints the same, `src/training/preflight.rs`):
+`POST /v1/train/balance-preview`; `train prepare --dry-run` prints the same, `src/training/preflight.rs`):
 boxes per class (train, validation, held out, and by scene), training frames per scene, the splits,
 frames confirmed empty or with a rejected box, frames left out (ignore regions, parked-spot cap, static
 cap with its largest spots, frames repeated across exports, the scene filter), the share accepted in bulk, frames of the folder under review
@@ -613,7 +613,7 @@ compare (the Comparison card says so: their held-out fingerprints differ).
 the classes of the datasets after the renames: boxes, frames holding one, and boxes per scene (day,
 night, ir, unknown scene). With `--scene` an **in scope** column adds the boxes of those scenes
 (unknown-scene boxes count only for `all`). The Train tab's class picker shows the same counts
-(`GET /v1/training/dataset-classes`) and warns about a class with fewer than 50 boxes (a fine-tuning
+(`GET /v1/train/dataset-classes`) and warns about a class with fewer than 50 boxes (a fine-tuning
 floor, far below Ultralytics' best-case 10,000 instances) and about a class with no box in the
 scenes the run trains on (`person` with no night boxes in a night run). The picker follows the Merge
 classes rows: a merged class shows the summed counts (and a note, "includes 61 truck"), the class
@@ -732,7 +732,7 @@ head, at `lr`; the backbone and decoder groups are scaled), transformers' `lr_sc
 Ultralytics' epoch event also has that rate as an explicit `lr`, which wins over `lr/pg0` (a raw key
 that is a canonical id itself wins over the trainer's aliases of it, `progress::TrainProgress::merge`).
 
-**Progress fields** (`runs[].progress` of `GET /v1/training`, all absent / null on older records):
+**Progress fields** (`runs[].progress` of `GET /v1/train`, all absent / null on older records):
 `lr` (the latest batch event's rate, else the latest epoch's `lr`), `stop_epoch` (the epoch the
 convergence rule stops after when nothing improves from now on; null while early stopping is off and
 after a stop), `batch_size` and `imgsz` (the start event's, the job's halved batch before it after an
@@ -1203,7 +1203,7 @@ offered it (`training.datasets` or an export under `<training dir>/exports`); an
 
 **The results list** (Models tab, *Use a trained model*) groups the finished runs by what makes their
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
-their class merges (`server::training::view::result_groups`). Each group starts with a header row ("Held-out
+their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("Held-out
 set 3f2a1c…, 4 runs — scores compare only inside a group"; a held-out set two groups share names their
 classes and merges); a run without a benchmark is its own group ("Not benchmarked"), and so is a run
 of an older version without a fingerprint. Groups come newest first (by their newest run); inside a
@@ -1215,13 +1215,13 @@ sentence (a dash without a benchmark); a click on a header sorts the runs inside
 Comparison card's runs start in the same best-first order, its routed and seed rows at the bottom.
 
 **Use as** (Trained models card): *Use as default* first shows what changes (`GET
-/v1/training/switch-preview`, `training/switch.rs`): thresholds, classes (a class reported today and
+/v1/train/switch-preview`, `training/switch.rs`): thresholds, classes (a class reported today and
 not after the switch is called out, since Blue Iris may filter on labels), night model, filters,
 verifier, static suppression, device. *Copy settings from <current>* (default on) copies the per-model
 behaviour settings onto the new model, narrowed to its classes; classes, device and device profiles
 stay. The held-out benchmark's threshold is offered in words (`suggest`, `ThresholdAdvice`, saved as the
 device's confidence profile) and is part of the switch. The switch records `previous_default`, and
-**Revert** (this card and Home, `POST /training/revert`) restores `default_model` and the fields the
+**Revert** (this card and Home, `POST /train/models/revert`) restores `default_model` and the fields the
 switch changed; it writes the opposite record, so a second Revert redoes the switch. Revert is refused
 with the config unchanged when the old model is gone (the page offers to forget the record), disabled, or
 the default was changed by hand since. *night model of* sets the chosen model's `night_model` (IR and
@@ -1312,11 +1312,11 @@ The service maps the keys to stable ids (`src/training/progress.rs` `canonical`)
 `map75`, `mar`, `iou`, `precision`, `recall`, `f1`, `f1_thr`, `f2`, `f2_thr`, `f2_precision`, `f2_recall`,
 `f0_5`, `f0_5_thr`, `loss`, `val_loss`, `lr`, `mem_gb`, `img_s`, `gpu_util`, `data_wait`, the `_sup` twins (`map_sup`, `f2_sup`,
 `f2_sup_thr`, ..., labelled "F2 (≥20)"), and `ema_map` ... for rfdetr's `val/ema_*`; unknown keys keep
-their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library renames one. Each run's `progress` in `GET /v1/training` has
+their raw name (`class/raccoon/ap50`, `train/loss_ce`), so nothing is lost when a library renames one. Each run's `progress` in `GET /v1/train` has
 `history` (kept in `<run dir>/history.jsonl`, one line per new or changed epoch, so `runs.json` holds only `best` and the latest values; an older `runs.json` that still holds history is moved into the files at start; one point per epoch: `epoch`, `elapsed_s`, `metrics`; an `eval` event fills its epoch's
 point; at most 1000 points), `support` (the `support` event) and `best` (`{metric, epoch, value}` on the
 selected key, `TrainProgress::rule_key`: by default `map_sup` once some class has 20 validation boxes,
-else `map`, else `map50`, else the lowest `val_loss`), which the stage text shows as "best mAP50-95 0.711 @ epoch 3". `GET /v1/training`
+else `map`, else `map50`, else the lowest `val_loss`), which the stage text shows as "best mAP50-95 0.711 @ epoch 3". `GET /v1/train`
 also has `metrics` (label, short label, `higher_better`, `format` of every id) and `metric_columns`.
 Records written before this keep loading (no `history`: the page shows no metrics block).
 
@@ -1327,7 +1327,7 @@ a per-epoch table, newest first (led by the selected key when it is a `_sup` ave
 shows), and the per-class values of the best epoch (validation boxes, AP50, AP50-95, recall; classes
 under 20 boxes marked "too few to judge"; a card per class on a phone). **Columns** picks the table's columns from every metric in the
 run's history (known ids by label, raw keys by name) and their order; the choice is saved as
-`training.metric_columns` (`POST /v1/training/metric-columns` with `{"columns": [...]}`: at most 20
+`training.metric_columns` (`POST /v1/train/metric-columns` with `{"columns": [...]}`: at most 20
 distinct names of 1-64 characters, known ids or raw names; answers the saved list, 400 otherwise) and
 applies at once. Empty (the default) = `map, map50, iou, f1, f2, precision, recall, loss`. The raw trainer
 log is under a closed *Log* disclosure.
@@ -1435,12 +1435,12 @@ sizes not measured on CUDA keep the shared table there.
 **RF-DETR multi-scale** (`multi_scale` in the recipe: page form field `multi_scale`, `train run
 --multi-scale auto|on|off`, script `--multi-scale on|off`): `auto` (default) keeps rfdetr's
 multi-scale training when the estimate fits batch 4 or more with it, else trains at the input size
-only (`multi_scale=False`), which halves the memory; `GET /v1/training` shows the choice per size
+only (`multi_scale=False`), which halves the memory; `GET /v1/train` shows the choice per size
 (`multi_scale` of each RF-DETR size). Multi-scale is an augmentation: off may cost some accuracy.
 
 **Measured batches.** Once a run reported `mem_gb`, the suggested batch of that family, size and
 default input size (and RF-DETR multi-scale setting) on the same GPU comes from the measured peak
-(`measured: true` in `GET /v1/training`): linear in the batch above the table's fixed part (at most
+(`measured: true` in `GET /v1/train`): linear in the batch above the table's fixed part (at most
 half the peak), 90% of the VRAM on CUDA, the whole MPS share on a Mac (the driver's allocation
 includes the allocator's cache, the share is already 60% of the RAM against PyTorch's own 74%).
 
@@ -1481,7 +1481,7 @@ everything comes from `runs.json`.
 - *Where it shows*: the train log, after the limit's line: `# data loader workers: 2 (learned on this
   machine: 4 was no faster than 2; limits allow 4)` (`nothing learned on this machine yet` without
   history); the Train tab's pre-flight shows the same sentence for each ticked model at the batch and
-  input size typed (memory read now, so the run's own line may differ); `GET /v1/training` lists
+  input size typed (memory read now, so the run's own line may differ); `GET /v1/train` lists
   `workers_learned`, one entry per recipe measured on this machine (`family`, `size`, `imgsz`,
   `batch`, `workers` (what a run would get, the forced count included), `learned`, `limit`, `why`,
   `text`). The dataset check's fold runs learn from the recorded runs too (they record nothing
@@ -1580,7 +1580,7 @@ So 200 clips of four cameras plus 5 000 alert snapshots read 80 frames per clip 
 where before the first clips by name took everything and the snapshots none. The final cut to
 20 000 stays as a guard only.
 
-`GET /v1/training/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]` (admin, the same path
+`GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]` (admin, the same path
 check as the import, so natively picked folders work) answers what an import would read: the video
 and image counts, videos per camera, the total size, the `.bvr` and other files skipped, whether
 the listing was cut at 20 000 files, the largest and smallest per-video share, skipped videos, images
@@ -1633,7 +1633,7 @@ therefore not used: on Apple silicon `auto` decodes in software, the faster impo
 The analysis (decode, dHash, scene of every candidate) runs on all physical cores but one
 (work-stealing by index, results by index, so the order and the result are the same as on one
 thread). Measured on an M1 (4 performance + 4 efficiency cores, release build, 2 000 synthetic
-1280x720 JPEGs, `--select dhash`, 200 frames, stage times from `GET /v1/training`): analysis and
+1280x720 JPEGs, `--select dhash`, 200 frames, stage times from `GET /v1/train`): analysis and
 selection 2.95-3.34 s on one thread, 0.65-0.66 s on seven; the whole job 5.0-5.4 s, then 2.7 s, of
 which writing the 200 frames (an fsync per file) is 2.0 s either way (3 runs each).
 
@@ -2225,7 +2225,7 @@ folder under review is unavailable) and renames them `proposals.jsonl.applied`, 
 
 ### Label with any model
 
-`train autolabel --with-model <id>` (the Auto-label tab's *Label with a model*, under Advanced; `POST /training/autolabel`
+`train autolabel --with-model <id>` (the Auto-label tab's *Label with a model*, under Advanced; `POST /train/autolabel/start`
 `with_model`) labels the frames with a detection model through the service's own pipeline (the
 benchmark's decode, preprocess, infer, postprocess; no Python, no training GPU needed), default
 threshold 0.3, by default over the **unreviewed** frames (first-pass labelling). Its boxes are pending
@@ -2300,7 +2300,7 @@ Train, re-label, review the disagreements, train again: 2-3 rounds, IR frames an
 ### Find missing labels
 
 `train autolabel --with-model <id> --missing-only` (the *Find missing labels* box on the Training and
-Review tabs; `POST /training/autolabel` `missing_only`) looks for real objects with no box on frames
+Review tabs; `POST /train/autolabel/start` `missing_only`) looks for real objects with no box on frames
 you already reviewed, and nothing else. An unlabelled object teaches a model that the object is
 background and counts as a false alarm in validation. Existing boxes get no evidence and no vote. Run it
 once per model, one task each, then review the proposals. The self-training loop above does not fit this job: it also reopens frames for missed
@@ -3047,10 +3047,10 @@ web UI and shows its results; the check itself is the one above and changes no b
   *the tighter box* when the proposal lies (95% or more of it) inside the label, else *the better-fitting box*
   (larger or shifted; `ReviewRules.tightenWord`); the answers stay accept / *Keep my box*. Without a report the card
   says no check has run; a damaged or newer-format report is shown as a problem, never as an error page.
-- **Static objects** (between Findings and Coverage; `server/refine_spots.rs`): the [static spots](#static-spots)
+- **Static objects** (between Findings and Coverage; `server/refine/spots.rs`): the [static spots](#static-spots)
   of the reviewed frames of the folder under review (`statics::overview`; kept 60 s, dropped when a check starts
   or ends and after a bulk accept), the busiest 200 first (most missing boxes, then most frames). Per spot: the
-  camera, what (the label), the place (the newest frame labelled there, `/dataset/image`, cropped around the box
+  camera, what (the label), the place (the newest frame labelled there, `/v1/dataset/image`, cropped around the box
   with the box drawn over it by the page), frames labelled there, days, and *Missing here* = the dataset check's
   live `add` suggestions that lie at the spot now (`statics::Table::spot_of_add`: the suggestion's box and
   class against the card's spots, as `statics::spot_at` places a label). The `spot` id a check stored on a
@@ -3083,7 +3083,7 @@ web UI and shows its results; the check itself is the one above and changes no b
     (`POST /v1/refine/static-cap` `{cap}`, through the config's one writer like the other settings routes).
     Applies to the next training run; the pre-flight on the Train tab shows what it leaves out (its "Left out of
     training" list carries the static-cap line, once).
-- **Too small** (between Static objects and Coverage; `server/refine_floor.rs`): the size floor
+- **Too small** (between Static objects and Coverage; `server/refine/floor.rs`): the size floor
   (`collect.size_floor` `{px, input}`: a box whose short side at the model input is under `px` pixels is too
   small; default off) and the ignore mode (`training.ignore`). Objects below about one patch of the model's
   input cannot be learned, so with a floor an export writes them as ignore regions (out of the YOLO
@@ -3170,7 +3170,7 @@ web UI and shows its results; the check itself is the one above and changes no b
     after the floor (a parked car with a tiny accepted person beside it is parked only there).
 - **Coverage**: the recall per camera, scene and class of the full check's report, else of the quick check's,
   each with its 95% interval (the per-size table is on the Too small card).
-  A second table on the card, **Where the data is thin** (`server/refine_coverage.rs`, `GET /v1/refine/coverage`),
+  A second table on the card, **Where the data is thin** (`server/refine/coverage.rs`, `GET /v1/refine/coverage`),
   has one row per camera x scene of the review folder (sorted by camera, then day, night, ir): reviewed frames,
   person boxes, vehicle boxes (car, truck, bus, van, motorcycle, bicycle), empty frames (reviewed, no training box and
   no ignore region, ticked "empty" or not: the training plan's negatives; an unsure or too-small object is no negative; the
@@ -3235,7 +3235,7 @@ no `labeler_ms`.
 
 ### Next step
 
-The strip under the Train area's tabs (`GET /v1/train/summary`, `train_area::next_step`) shows the counts and
+The strip under the Train area's tabs (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
 finished model nobody decided about, nothing collected yet, then:
 
@@ -3263,7 +3263,7 @@ finished model nobody decided about, nothing collected yet, then:
    evidence as labelled, so the links leave it out and let the run's own marker check skip the frames the
    labelers looked at. It comes before the export rules: only a labeler's box
    brings a frame the camera's model missed up in the Review queue. The counts come from the same
-   background walk as the strip's other counts (`train_area::auto_gap`, after `queue::tally`, kept with it),
+   background walk as the strip's other counts (`server::train::auto_gap`, after `queue::tally`, kept with it),
    never from the request. The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review. The review step counts
    effort in boxes: *M boxes on N frames to review.* when every frame to review has a label file, else *N
@@ -3284,7 +3284,7 @@ The link is hidden on its own tab unless it asks for a list or card the page is 
 
 ### Jobs tab
 
-The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train_jobs.rs`) lists every job a person
+The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
 started that is still working, with its step, percent, time left and a link to where it lives; the
 count on the tab's label on every Train tab comes from the same answer. Everything is read from memory
 (the page asks every 3 s):

@@ -2,17 +2,17 @@
 //! the collection and per-bucket toggles and limits (saved with [`save_config`], applied
 //! live), counts by scene x bucket, by detected class and per camera, disk use, the newest frames per bucket and
 //! "Send to review" (appends to `<dir>/review-queue.jsonl`). Frames and sidecars are served
-//! by `/dataset/image` and `/dataset/sidecar` only for paths that pass
+//! by `/v1/dataset/image` and `/v1/dataset/sidecar` only for paths that pass
 //! [`crate::collect::layout::resolve`] (no traversal, no symlinks). `GET /v1/dataset` is the
 //! same summary as JSON. Plain HTML forms: the page needs no script (`browse.js` only adds the
 //! folder field's Browse... button).
 
-use super::answer::json_fail;
-use super::form::{self, field, parse, value};
-use super::{AppState, blocking, encode_uri_component, render, save_config};
 use crate::collect::health::{Counts, DropCount, Health};
 use crate::collect::layout::{self, REVIEW_QUEUE_FILE, SCENES};
 use crate::collect::{Bucket, CollectConfig, CollectSettings, Status};
+use crate::server::answer::json_fail;
+use crate::server::form::{self, field, parse, value};
+use crate::server::{AppState, blocking, encode_uri_component, render, save_config};
 use askama::Template;
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -27,7 +27,10 @@ const MB: f64 = 1024.0 * 1024.0;
 /// Apply the page's settings form to `c`: checkboxes are on when present; a number field that
 /// is missing or empty keeps its value ([`field`]); the night interval and the folder read
 /// present-and-empty as unset ([`value`]). Errors name the field.
-pub(super) fn apply_form(c: &mut CollectConfig, fields: &[(String, String)]) -> anyhow::Result<()> {
+pub(in crate::server) fn apply_form(
+    c: &mut CollectConfig,
+    fields: &[(String, String)],
+) -> anyhow::Result<()> {
     use anyhow::Context;
     c.enabled = value(fields, "enabled").is_some();
     for b in Bucket::ALL {
@@ -175,7 +178,6 @@ struct DatasetTemplate {
     nav: &'static str,
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
     message: Option<String>,
     error: Option<String>,
     enabled: bool,
@@ -292,8 +294,8 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
                     };
                     Thumb {
                         rel: f.rel.clone(),
-                        image_url: format!("/dataset/image?path={q}"),
-                        sidecar_url: format!("/dataset/sidecar?path={q}"),
+                        image_url: format!("/v1/dataset/image?path={q}"),
+                        sidecar_url: format!("/v1/dataset/sidecar?path={q}"),
                         caption: format!(
                             "{} \u{b7} {} \u{b7} {} \u{b7} {labels}",
                             zone.display_stored(&f.timestamp),
@@ -312,9 +314,8 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         .collect();
     DatasetTemplate {
         nav: "train",
-        tab: super::train_area::COLLECT,
-        tab_title: super::train_area::tab_title(super::train_area::COLLECT),
-        version: crate::VERSION,
+        tab: crate::server::train::COLLECT,
+        tab_title: crate::server::train::tab_title(crate::server::train::COLLECT),
         message,
         error,
         enabled: c.enabled,
@@ -357,12 +358,12 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
 }
 
 /// `GET /train/collect`.
-pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn page(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || render(&view(&state, None, None))).await
 }
 
-/// `POST /dataset/settings`: the toggles and limits.
-pub(super) async fn settings(
+/// `POST /train/collect/settings`: the toggles and limits.
+pub(in crate::server) async fn settings(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -411,8 +412,8 @@ fn check_changed_dir(state: &AppState, fields: &[(String, String)]) -> Result<()
     crate::config::check_folder_edit(KEY, &p, &root).map_err(|e| format!("{e:#}"))
 }
 
-/// `POST /dataset/review`: queue the checked frames (`frame=<rel>`, repeated) for review.
-pub(super) async fn review(
+/// `POST /train/collect/review`: queue the checked frames (`frame=<rel>`, repeated) for review.
+pub(in crate::server) async fn review(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -446,8 +447,8 @@ pub(super) async fn review(
     .await
 }
 
-/// `POST /dataset/resume`: re-arm the collector after a disk stop.
-pub(super) async fn resume(State(state): State<Arc<AppState>>) -> Response {
+/// `POST /train/collect/resume`: re-arm the collector after a disk stop.
+pub(in crate::server) async fn resume(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         if crate::collect::global().resume() {
             render(&view(
@@ -522,16 +523,16 @@ async fn serve(
     .await
 }
 
-/// `GET /dataset/image?path=...`.
-pub(super) async fn image(
+/// `GET /v1/dataset/image?path=...`.
+pub(in crate::server) async fn image(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
     serve(state, query.ok().map(|Query(q)| q), "jpg").await
 }
 
-/// `GET /dataset/sidecar?path=...` (the frame's `.jpg` path; answers its `.json`).
-pub(super) async fn sidecar(
+/// `GET /v1/dataset/sidecar?path=...` (the frame's `.jpg` path; answers its `.json`).
+pub(in crate::server) async fn sidecar(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
 ) -> Response {
@@ -540,7 +541,7 @@ pub(super) async fn sidecar(
 
 /// `GET /v1/dataset`: the settings, the summary, the disk stop reason, how much is protected
 /// (`usage`) and whether collection works (`collection`, [`Health`]).
-pub(super) async fn json(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server) async fn json(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let (c, settings) = {
             let cfg = state.config_read();
@@ -568,8 +569,8 @@ pub(super) async fn json(State(state): State<Arc<AppState>>) -> Response {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::super::test_util::{call, get_text, test_state_with};
     use super::*;
+    use crate::server::test_util::{call, get_text, test_state_with};
     use axum::body::Body;
     use axum::http::Request;
 
@@ -799,15 +800,13 @@ mod tests {
             page.contains(&format!("value=\"{rel}\"")),
             "thumbnail checkbox"
         );
-        assert!(
-            page.contains(
-                "/dataset/image?path=ir%2Fcam%2F2026-10-22%2F20261022T010203004Z_abcd.jpg"
-            )
-        );
+        assert!(page.contains(
+            "/v1/dataset/image?path=ir%2Fcam%2F2026-10-22%2F20261022T010203004Z_abcd.jpg"
+        ));
         let (s, _, body) = call(
             &state,
             Request::get(format!(
-                "/dataset/image?path={}",
+                "/v1/dataset/image?path={}",
                 encode_uri_component(&rel)
             ))
             .body(Body::empty())
@@ -819,7 +818,7 @@ mod tests {
         let (s, _, body) = call(
             &state,
             Request::get(format!(
-                "/dataset/sidecar?path={}",
+                "/v1/dataset/sidecar?path={}",
                 encode_uri_component(&rel)
             ))
             .body(Body::empty())
@@ -838,7 +837,7 @@ mod tests {
         ] {
             let (s, _, _) = call(
                 &state,
-                Request::get(format!("/dataset/image?path={bad}"))
+                Request::get(format!("/v1/dataset/image?path={bad}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -847,9 +846,9 @@ mod tests {
         }
         // No path, or a blank one (a 404 before): the request lacks it.
         for uri in [
-            "/dataset/image",
-            "/dataset/image?path=",
-            "/dataset/sidecar?path=+",
+            "/v1/dataset/image",
+            "/v1/dataset/image?path=",
+            "/v1/dataset/sidecar?path=+",
         ] {
             let (s, _, b) = call(&state, Request::get(uri).body(Body::empty()).unwrap()).await;
             let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
@@ -943,10 +942,10 @@ mod tests {
         let (state, dir) = dataset_state();
         let rel = put_frame(&dir, "ir/cam/2026-10-22", "20261022T010203004Z_abcd");
         let body = format!("frame={}", encode_uri_component(&rel));
-        let (s, _, page) = call(&state, post("/dataset/review", &body)).await;
+        let (s, _, page) = call(&state, post("/train/collect/review", &body)).await;
         assert_eq!(s, StatusCode::OK);
         assert!(String::from_utf8_lossy(&page).contains("Queued 1 frame(s)"));
-        let (_, _, page) = call(&state, post("/dataset/review", &body)).await;
+        let (_, _, page) = call(&state, post("/train/collect/review", &body)).await;
         assert!(
             String::from_utf8_lossy(&page)
                 .contains("Queued 0 frame(s) for review (1 already queued)")
@@ -955,7 +954,11 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].frame, rel);
         assert_eq!(q[0].buckets, vec![Bucket::Suppressed]);
-        let (_, _, page) = call(&state, post("/dataset/review", "frame=..%2F..%2Fcfg.json")).await;
+        let (_, _, page) = call(
+            &state,
+            post("/train/collect/review", "frame=..%2F..%2Fcfg.json"),
+        )
+        .await;
         assert!(String::from_utf8_lossy(&page).contains("Nothing queued"));
         assert_eq!(layout::read_review(&dir.join(REVIEW_QUEUE_FILE)).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -967,7 +970,7 @@ mod tests {
         let (s, _, page) = call(
             &state,
             post(
-                "/dataset/settings",
+                "/train/collect/settings",
                 "enabled=on&positive.enabled=on&empty.enabled=on&empty.interval=120&max_gb=1",
             ),
         )
@@ -986,7 +989,7 @@ mod tests {
         // Set, then cleared, through the real save path.
         let save = |extra: &str| {
             post(
-                "/dataset/settings",
+                "/train/collect/settings",
                 &format!("enabled=on&positive.enabled=on&empty.enabled=on&max_gb=1{extra}"),
             )
         };
@@ -1011,7 +1014,11 @@ mod tests {
             page.contains("placeholder=\"120\""),
             "effective value shown"
         );
-        let (_, _, page) = call(&state, post("/dataset/settings", "enabled=on&max_gb=0")).await;
+        let (_, _, page) = call(
+            &state,
+            post("/train/collect/settings", "enabled=on&max_gb=0"),
+        )
+        .await;
         assert!(String::from_utf8_lossy(&page).contains("collect.max_gb"));
         assert_eq!(
             state.config_read().collect.max_gb,
@@ -1035,20 +1042,20 @@ mod tests {
             )
         };
         for bad in [root.clone(), root.join("auth")] {
-            let (s, _, page) = call(&state, post("/dataset/settings", &form(&bad))).await;
+            let (s, _, page) = call(&state, post("/train/collect/settings", &form(&bad))).await;
             assert_eq!(s, StatusCode::OK);
             let page = String::from_utf8_lossy(&page);
             assert!(page.contains("Not saved: dataset folder: "), "{page}");
             assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*dir));
         }
         let new = root.join("frames-new");
-        let (_, _, page) = call(&state, post("/dataset/settings", &form(&new))).await;
+        let (_, _, page) = call(&state, post("/train/collect/settings", &form(&new))).await;
         assert!(String::from_utf8_lossy(&page).contains("Saved to"));
         assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*new));
         // S1 review: a folder outside the browsable roots is fine too (a headless Linux server
         // moving the dataset to `/srv/x`): only the folder rules apply, not the browser's roots.
         let outside = std::env::temp_dir().join(format!("bop-ds-out-{}", uuid::Uuid::new_v4()));
-        let (_, _, page) = call(&state, post("/dataset/settings", &form(&outside))).await;
+        let (_, _, page) = call(&state, post("/train/collect/settings", &form(&outside))).await;
         let page = String::from_utf8_lossy(&page);
         assert!(page.contains("Saved to"), "{page}");
         assert_eq!(state.config_read().collect.dir.as_deref(), Some(&*outside));

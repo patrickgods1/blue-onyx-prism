@@ -41,7 +41,6 @@ mod browse;
 #[cfg(test)]
 mod browser_tests;
 mod config_page;
-mod dataset;
 mod deadline;
 mod detect;
 mod devices;
@@ -56,22 +55,14 @@ mod network;
 mod pages;
 mod pick;
 mod refine;
-mod refine_coverage;
-mod refine_floor;
-mod refine_spots;
 mod resources;
 mod review;
-mod sam3_access;
 pub(crate) mod side_jobs;
 mod status;
 mod storage;
 #[cfg(test)]
 mod test_util;
-mod train_area;
-mod train_jobs;
-mod training;
-mod training_switch;
-mod training_tasks;
+mod train;
 mod walk_cache;
 
 pub(crate) use apply::{apply_config, reload_models, sync_config};
@@ -97,7 +88,7 @@ use resources::{
     models_add, resources_add_to_config, resources_download, resources_export,
     resources_export_cancel, resources_json, resources_remove,
 };
-pub(crate) use training::stop_for_exit as stop_training_for_exit;
+pub(crate) use train::runs::stop_for_exit as stop_training_for_exit;
 
 pub struct AppState {
     pub(crate) registry: Arc<ModelRegistry>,
@@ -305,11 +296,6 @@ fn open_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
     ]
 }
 
-/// The largest `POST /v1/training/balance-preview` body: the Train queue form's fields (every
-/// ticked model, folder and setting), urlencoded, with ample room; a larger one is a 413 JSON
-/// answer.
-const BALANCE_PREVIEW_LIMIT: usize = 256 * 1024;
-
 /// `m` with the review routes' small body limit ([`review::SMALL_BODY_LIMIT`]): the bulk and
 /// settings posts of the Review tab, whose bodies are a few fields. Without a layer a route
 /// falls back to the router's [`BODY_LIMIT`] (an upload's).
@@ -344,9 +330,9 @@ fn login_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
 /// ([`admin_only`]), under an IP address, `localhost` or an `allowed_hosts` name, and no
 /// cross-site state changes ([`guard::csrf`]).
 fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
-    vec![
+    let mut core = vec![
         ("/", get(welcome)),
-        ("/stats.json", get(stats_json)),
+        ("/v1/stats", get(stats_json)),
         (auth::METRICS_PATH, get(prometheus)),
         ("/v1/devices", get(devices_json)),
         ("/v1/resources", get(resources_json)),
@@ -367,221 +353,29 @@ fn admin_routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/v1/test/detect", post(network::clients::test_detect)),
         ("/config", get(config_page).post(config_submit)),
         ("/config/models", post(config_models)),
-        ("/config/models/remove", post(config_models_remove)),
+        ("/v1/models/remove", post(config_models_remove)),
         ("/config/restart", post(config_restart)),
-        ("/config/loglevel", post(config_loglevel)),
-        ("/config/admin-token/rotate", post(auth::rotate)),
-        ("/config/accounts/add", login_sized(post(accounts::add))),
+        ("/v1/logs/level", post(config_loglevel)),
+        ("/v1/admin-token/rotate", post(auth::rotate)),
+        ("/v1/accounts/add", login_sized(post(accounts::add))),
+        ("/v1/accounts/remove", login_sized(post(accounts::remove))),
+        ("/v1/accounts/unlock", login_sized(post(accounts::unlock))),
         (
-            "/config/accounts/remove",
-            login_sized(post(accounts::remove)),
-        ),
-        (
-            "/config/accounts/unlock",
-            login_sized(post(accounts::unlock)),
-        ),
-        (
-            "/config/accounts/password",
+            "/v1/accounts/password",
             login_sized(post(accounts::change_password)),
         ),
         (
-            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
             login_sized(post(accounts::sign_out_everywhere)),
         ),
-        ("/train", get(train_area::entry)),
-        ("/train/collect", get(dataset::page)),
-        ("/train/import", get(training::import_tab)),
-        ("/train/autolabel", get(training::autolabel_tab)),
-        ("/train/review", get(review::page)),
-        ("/train/refine", get(refine::page)),
-        ("/v1/refine", get(refine::status)),
-        ("/v1/refine/preview", get(refine::preview)),
-        (
-            "/v1/refine/check",
-            post(refine::start).layer(DefaultBodyLimit::max(refine::BODY_LIMIT)),
-        ),
-        ("/v1/refine/spots", get(refine_spots::spots)),
-        ("/v1/refine/coverage", get(refine_coverage::coverage)),
-        (
-            "/v1/refine/accept-spot",
-            post(refine_spots::accept_spot_route)
-                .layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/static-cap",
-            post(refine_spots::static_cap).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        ("/v1/refine/floor", get(refine_floor::floor)),
-        (
-            "/v1/refine/size-floor",
-            post(refine_floor::size_floor).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/ignore-mode",
-            post(refine_floor::ignore_mode).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        (
-            "/v1/refine/resolve-small",
-            post(refine_floor::resolve_small).layer(DefaultBodyLimit::max(refine::CARD_BODY_LIMIT)),
-        ),
-        ("/train/dataset", get(train_area::dataset_page)),
-        ("/train/train", get(training::train_tab)),
-        ("/train/models", get(training::models_tab)),
-        ("/train/jobs", get(train_jobs::page)),
-        ("/v1/train/summary", get(train_area::summary)),
-        ("/v1/train/jobs", get(train_jobs::jobs)),
-        ("/dataset", get(train_area::old_dataset)),
-        ("/dataset/settings", post(dataset::settings)),
-        ("/dataset/review", post(dataset::review)),
-        ("/dataset/resume", post(dataset::resume)),
-        ("/dataset/image", get(dataset::image)),
-        ("/dataset/sidecar", get(dataset::sidecar)),
-        ("/v1/dataset", get(dataset::json)),
-        ("/review", get(train_area::old_review)),
-        ("/v1/review/next", get(review::next)),
-        (
-            "/v1/review/labels",
-            get(review::labels_get)
-                .post(review::labels_post)
-                .layer(DefaultBodyLimit::max(review::LABELS_BODY_LIMIT)),
-        ),
-        ("/v1/review/accept-auto", small(post(review::accept_auto))),
-        ("/v1/review/reject-low", small(post(review::reject_low))),
-        (
-            "/v1/review/reject-other-class",
-            small(post(review::reject_other_class)),
-        ),
-        (
-            "/v1/review/reject-unwanted-reviewed",
-            small(post(review::reject_unwanted_reviewed)),
-        ),
-        (
-            "/v1/review/reject-stacked",
-            small(post(review::reject_stacked)),
-        ),
-        (
-            "/v1/review/restore-reopened",
-            small(post(review::restore_reopened)),
-        ),
-        (
-            "/v1/review/suggest-overlaps",
-            small(post(review::suggest_overlaps)),
-        ),
-        ("/v1/review/export", small(post(review::export))),
-        ("/v1/review/import", small(post(review::import))),
-        ("/v1/review/classes", small(post(review::classes))),
-        ("/v1/review/class-catalog", get(review::class_catalog)),
-        ("/v1/review/history", get(review::history)),
-        ("/v1/review/reject-spot", small(post(review::reject_spot))),
-        ("/v1/review/accept-spot", small(post(review::accept_spot))),
-        (
-            "/v1/review/accept-repeats",
-            small(post(review::accept_repeats)),
-        ),
-        ("/v1/review/spots", get(review::spots)),
-        ("/v1/review/spots/parked", small(post(review::spots_parked))),
-        ("/v1/review/spots/retire", small(post(review::spots_retire))),
-        ("/v1/review/spots/moved", small(post(review::spots_moved))),
-        ("/v1/review/folder", small(post(review::folder))),
-        ("/v1/review/rescan", small(post(review::rescan))),
-        ("/training", get(train_area::old_training)),
-        ("/v1/training", get(training::json)),
-        (
-            "/v1/training/metric-columns",
-            small(post(training::metric_columns)),
-        ),
-        (
-            "/v1/training/dataset-classes",
-            get(training::dataset_classes),
-        ),
-        (
-            "/v1/training/balance-preview",
-            post(training::balance_preview).layer(DefaultBodyLimit::max(BALANCE_PREVIEW_LIMIT)),
-        ),
-        ("/v1/training/compare", get(training::compare_json)),
-        ("/training/queue", post(training::queue)),
-        ("/training/cancel", post(training::cancel)),
-        ("/training/finish", post(training::finish)),
-        ("/training/pause", post(training::pause)),
-        ("/training/resume", post(training::resume)),
-        ("/training/remove", post(training::remove)),
-        ("/training/retry-export", post(training::retry_export)),
-        ("/training/use", post(training::use_model)),
-        ("/training/revert", post(training_switch::revert)),
-        ("/v1/training/switch-preview", get(training_switch::preview)),
-        ("/training/datasets", post(training::datasets)),
-        ("/training/dir", post(training::set_dir)),
-        ("/training/remove-env", post(training::remove_env)),
-        ("/training/import", post(training_tasks::import)),
-        (
-            "/v1/training/import/preview",
-            get(training_tasks::import_preview),
-        ),
-        ("/training/autolabel", post(training_tasks::autolabel)),
-        (
-            "/training/autolabel/preview",
-            post(training_tasks::autolabel_preview),
-        ),
-        (
-            "/v1/autolabel/models",
-            get(training_tasks::autolabel_models),
-        ),
-        ("/v1/autolabel/sam3", get(sam3_access::status)),
-        ("/v1/autolabel/sam3/download", post(sam3_access::download)),
-        ("/v1/autolabel/sam3/remove", post(sam3_access::remove)),
         ("/logs", get(logs_page)),
-        ("/logs.json", get(logs_json)),
-        ("/benchmark", get(benchmark::index)),
-        ("/benchmark/run", get(benchmark::run_page)),
-        ("/benchmark/compare", get(benchmark::compare_page)),
-        ("/benchmark/tune", get(benchmark::tune_page)),
-        ("/benchmark/history", get(benchmark::history_page)),
-        ("/benchmark/images", get(benchmark::images_page)),
-        (
-            "/v1/benchmark",
-            get(benchmark::status).post(benchmark::start),
-        ),
-        ("/v1/benchmark/cancel", post(benchmark::cancel)),
-        ("/v1/benchmark/apply", post(benchmark::apply)),
-        (
-            "/v1/benchmark/apply-threshold",
-            post(benchmark::apply_threshold),
-        ),
-        (
-            "/v1/benchmark/apply-profiles",
-            post(benchmark::apply_profiles),
-        ),
-        (
-            "/v1/benchmark/threshold-search",
-            get(benchmark::search_options).post(benchmark::threshold_search),
-        ),
-        ("/v1/benchmark/settings", post(benchmark::settings)),
-        (
-            "/v1/benchmark/datasets/remove",
-            post(benchmark::remove_dataset),
-        ),
-        ("/v1/benchmark/report", post(benchmark::save_report)),
-        ("/v1/benchmark/rescore", post(benchmark::rescore)),
-        ("/v1/benchmark/compare", get(benchmark::compare_route)),
-        ("/v1/benchmark/tune", get(benchmark::tune_route)),
-        (
-            "/v1/benchmark/tune/images",
-            get(benchmark::tune_images_route),
-        ),
-        ("/v1/benchmark/goal", post(benchmark::goal_route)),
-        ("/v1/benchmark/images", get(benchmark::images_detail)),
-        ("/v1/benchmark/image", get(benchmark::image_file)),
-        ("/v1/benchmark/history", get(benchmark::history_get)),
-        (
-            "/v1/benchmark/history/compare",
-            get(benchmark::history_compare),
-        ),
-        ("/v1/benchmark/history/pin", post(benchmark::history_pin)),
-        (
-            "/v1/benchmark/history/delete",
-            post(benchmark::history_delete),
-        ),
-    ]
+        ("/v1/logs", get(logs_json)),
+    ];
+    core.extend(train::routes());
+    core.extend(review::routes());
+    core.extend(refine::routes());
+    core.extend(benchmark::routes());
+    core
 }
 
 /// How a connection reached the server, a request extension the accept loop adds next to
@@ -598,6 +392,8 @@ pub(crate) enum Transport {
 /// (see [`Shared`]); a plain `Arc<AppState>` works for tests and makes a fixed one.
 pub(crate) fn router(state: impl Into<Shared>) -> Router {
     let shared: Shared = state.into();
+    // The pages' `?v=` tag, fixed from the start ([`pages::asset_tag`]).
+    pages::asset_tag();
     let mut open = Router::new();
     for (path, method) in open_routes() {
         // The detection API answers `detection_clients` only ([`network::clients`]).
@@ -997,9 +793,9 @@ pub(super) async fn plain_gate(
     )
 }
 
-/// See [`training::queue_busy`]: for the supervisor, which holds back GPU retries meanwhile.
+/// See [`train::runs::queue_busy`]: for the supervisor, which holds back GPU retries meanwhile.
 pub(crate) fn training_queue_busy() -> bool {
-    training::queue_busy()
+    train::runs::queue_busy()
 }
 
 /// The process-wide router state: the generation (`AppState`) that is current. A generation
@@ -1626,10 +1422,383 @@ mod tests {
         }
     }
 
+    /// One path the URL unification moved (`old` -> `new`; the README's HTTP API table lists
+    /// the routes): the one method it serves and the body limit its POST keeps (`None`: a GET, a
+    /// POST whose handler reads no body, or one that answers 400 for any unreadable form, a body
+    /// over the limit included: `/v1/models/remove`, `/v1/logs/level`). Every one is an admin
+    /// route; no aliases: the old path is no route at all (404).
+    struct Moved {
+        method: &'static str,
+        old: &'static str,
+        new: &'static str,
+        limit: Option<usize>,
+    }
+
+    const fn moved(
+        method: &'static str,
+        old: &'static str,
+        new: &'static str,
+        limit: Option<usize>,
+    ) -> Moved {
+        Moved {
+            method,
+            old,
+            new,
+            limit,
+        }
+    }
+
+    /// `BODY_LIMIT` on a form post is the router's default (no layer of its own). The router's
+    /// own `BODY_LIMIT` layer caps every route, so one byte over it is 413 on these rows whatever
+    /// their own layer: it shows the POST is served and reads a body; only [`JUNK_IS_HARMLESS`]
+    /// rows also show the limit is not smaller.
+    const MOVED: &[Moved] = &[
+        moved("GET", "/stats.json", "/v1/stats", None),
+        moved("GET", "/logs.json", "/v1/logs", None),
+        moved("GET", "/dataset/image", "/v1/dataset/image", None),
+        moved("GET", "/dataset/sidecar", "/v1/dataset/sidecar", None),
+        moved(
+            "POST",
+            "/dataset/settings",
+            "/train/collect/settings",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/dataset/review",
+            "/train/collect/review",
+            Some(BODY_LIMIT),
+        ),
+        moved("POST", "/dataset/resume", "/train/collect/resume", None),
+        moved("GET", "/v1/training", "/v1/train", None),
+        moved(
+            "POST",
+            "/v1/training/metric-columns",
+            "/v1/train/metric-columns",
+            Some(review::SMALL_BODY_LIMIT),
+        ),
+        moved(
+            "GET",
+            "/v1/training/dataset-classes",
+            "/v1/train/dataset-classes",
+            None,
+        ),
+        moved(
+            "POST",
+            "/v1/training/balance-preview",
+            "/v1/train/balance-preview",
+            Some(train::runs::BALANCE_PREVIEW_LIMIT),
+        ),
+        moved("GET", "/v1/training/compare", "/v1/train/compare", None),
+        moved(
+            "GET",
+            "/v1/training/switch-preview",
+            "/v1/train/switch-preview",
+            None,
+        ),
+        moved(
+            "GET",
+            "/v1/training/import/preview",
+            "/v1/import/preview",
+            None,
+        ),
+        moved(
+            "POST",
+            "/training/autolabel/preview",
+            "/v1/autolabel/preview",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/queue",
+            "/train/train/queue",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/datasets",
+            "/train/train/datasets",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/dir",
+            "/train/train/dir",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/remove-env",
+            "/train/train/remove-env",
+            None,
+        ),
+        moved(
+            "POST",
+            "/training/import",
+            "/train/import/start",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/autolabel",
+            "/train/autolabel/start",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/use",
+            "/train/models/use",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/revert",
+            "/train/models/revert",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/cancel",
+            "/train/jobs/cancel",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/finish",
+            "/train/jobs/finish",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/pause",
+            "/train/jobs/pause",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/resume",
+            "/train/jobs/resume",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/remove",
+            "/train/jobs/remove",
+            Some(BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/training/retry-export",
+            "/train/jobs/retry-export",
+            Some(BODY_LIMIT),
+        ),
+        moved("POST", "/config/models/remove", "/v1/models/remove", None),
+        moved("POST", "/config/loglevel", "/v1/logs/level", None),
+        moved(
+            "POST",
+            "/config/admin-token/rotate",
+            "/v1/admin-token/rotate",
+            None,
+        ),
+        moved(
+            "POST",
+            "/config/accounts/add",
+            "/v1/accounts/add",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/remove",
+            "/v1/accounts/remove",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/unlock",
+            "/v1/accounts/unlock",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/password",
+            "/v1/accounts/password",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+        moved(
+            "POST",
+            "/config/accounts/sign-out-everywhere",
+            "/v1/accounts/sign-out-everywhere",
+            Some(auth::LOGIN_BODY_LIMIT),
+        ),
+    ];
+
+    /// The old pages' redirects (`GET /dataset`, `/review`, `/training`), dropped without a
+    /// successor.
+    const DROPPED: &[&str] = &["/dataset", "/review", "/training"];
+
+    /// The `MOVED` POSTs (by new path) whose handler is inert on a junk body of exactly their
+    /// limit: invalid JSON (400, nothing saved), previews that write nothing, queue actions on a
+    /// run id nobody has, and account forms that cannot be read (nothing changed). Every other
+    /// POST would act on a body that fits, so it gets only the over-the-limit probe.
+    const JUNK_IS_HARMLESS: &[&str] = &[
+        "/v1/train/metric-columns",
+        "/v1/train/balance-preview",
+        "/v1/autolabel/preview",
+        "/train/jobs/cancel",
+        "/train/jobs/finish",
+        "/train/jobs/pause",
+        "/train/jobs/resume",
+        "/v1/accounts/add",
+        "/v1/accounts/remove",
+        "/v1/accounts/unlock",
+        "/v1/accounts/password",
+        "/v1/accounts/sign-out-everywhere",
+    ];
+
+    /// No aliases, same methods, same body limits: a moved path answers 404 at its old address
+    /// (signed in or not, browser or script) and is an admin route at the new one, serving only
+    /// its method, and a body one byte over its limit is refused there (413) before the handler
+    /// runs, so nothing is queued or saved. Where a body of exactly the limit is harmless
+    /// ([`JUNK_IS_HARMLESS`]) it is sent too, so the limit is not smaller either. The dropped
+    /// redirects answer 404 the same way.
+    #[tokio::test]
+    async fn moved_urls_have_no_alias_and_keep_their_body_limits() {
+        let routes = |list: Vec<(&'static str, MethodRouter<Shared>)>| -> Vec<&'static str> {
+            list.into_iter().map(|(p, _)| p).collect()
+        };
+        let admin = routes(admin_routes());
+        let mut routed = admin.clone();
+        routed.extend(routes(open_routes()));
+        routed.extend(routes(login_routes()));
+        let mut seen = std::collections::HashSet::new();
+        for m in MOVED {
+            assert!(seen.insert(m.old) && seen.insert(m.new), "{} twice", m.old);
+        }
+        for p in JUNK_IS_HARMLESS {
+            assert!(
+                MOVED.iter().any(|m| m.new == *p && m.limit.is_some()),
+                "{p}"
+            );
+        }
+        let gone = MOVED
+            .iter()
+            .map(|m| (m.method, m.old))
+            .chain(DROPPED.iter().map(|p| ("GET", *p)));
+        let state = test_state();
+        for (method, old) in gone {
+            assert!(!routed.contains(&old), "{old} must be no route (no alias)");
+            for html in [false, true] {
+                for signed_in in [true, false] {
+                    let mut req = from(REMOTE, method, old, html);
+                    if !signed_in {
+                        req = anonymous(req);
+                    }
+                    let (s, _, _) = call(&state, req).await;
+                    assert_eq!(s, StatusCode::NOT_FOUND, "{method} {old}");
+                }
+            }
+        }
+        // One buffer over the largest limit, sliced per route (allocated once).
+        let over = axum::body::Bytes::from(vec![b'x'; BODY_LIMIT + 1]);
+        for m in MOVED {
+            let new = m.new;
+            assert!(admin.contains(&new), "{new} should be an admin route");
+            // Its own method only: the other one is not served.
+            let other = if m.method == "GET" { "POST" } else { "GET" };
+            let (s, _, _) = call(&state, from(REMOTE, other, new, false)).await;
+            assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{other} {new}");
+            let Some(limit) = m.limit else { continue };
+            let post = |body: axum::body::Bytes| {
+                let kind = if new.ends_with("/metric-columns") {
+                    "application/json"
+                } else {
+                    "application/x-www-form-urlencoded"
+                };
+                Request::post(new)
+                    .header(header::CONTENT_TYPE, kind)
+                    .body(Body::from(body))
+                    .unwrap()
+            };
+            let (s, _, b) = call(&state, post(over.slice(..=limit))).await;
+            assert_eq!(
+                s,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{new}: {}",
+                String::from_utf8_lossy(&b)
+            );
+            if JUNK_IS_HARMLESS.contains(&new) {
+                let (s, _, _) = call(&state, post(over.slice(..limit))).await;
+                assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{new}");
+            }
+        }
+    }
+
+    /// README's "HTTP API" section names every route: by its path in backticks, followed by
+    /// its query or the closing backtick (the `/static/...` routes as `/static/*`; the
+    /// `/__test/*` routes exist only in tests). The other way round, every path in the table's
+    /// Path column (its query and `[...]` part cut) is a routed path, so a renamed route cannot
+    /// leave a stale row.
+    #[test]
+    fn readme_api_table_names_every_route() {
+        let readme = include_str!("../README.md");
+        let section = readme
+            .split("\n## HTTP API\n")
+            .nth(1)
+            .expect("README has an HTTP API section");
+        let section = section.split("\n## ").next().unwrap_or(section);
+        assert!(section.contains("`/static/*`"));
+        let routes: Vec<&str> = open_routes()
+            .iter()
+            .chain(login_routes().iter())
+            .chain(admin_routes().iter())
+            .map(|(path, _)| *path)
+            .collect();
+        let missing: Vec<&str> = routes
+            .iter()
+            .copied()
+            .filter(|path| !path.starts_with("/static/"))
+            .filter(|path| {
+                !["`", "?", "["]
+                    .iter()
+                    .any(|end| section.contains(&format!("`{path}{end}")))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "README's HTTP API section does not name {missing:?}"
+        );
+        let mut rows = 0;
+        let mut stale = Vec::new();
+        for line in section.lines().filter(|l| l.starts_with("| ")) {
+            let Some(paths) = line.split(" | ").nth(1) else {
+                continue;
+            };
+            for named in paths.split('`').skip(1).step_by(2) {
+                if !named.starts_with('/') {
+                    continue;
+                }
+                rows += 1;
+                let path = named.split(['?', '[']).next().unwrap_or(named);
+                if !routes.contains(&path) {
+                    stale.push(named);
+                }
+            }
+        }
+        assert!(
+            rows > 100,
+            "the table's Path column was not found ({rows} paths)"
+        );
+        assert!(
+            stale.is_empty(),
+            "README's HTTP API table names paths the router does not have: {stale:?}"
+        );
+    }
+
     /// Every route of the router, classified. A new route must be added here: the test fails
     /// when the router has a path this list does not (and the other way round), and probes each
     /// path: anonymous on HTTPS, admin routes want a sign-in (401), login routes take none, open
-    /// routes never answer 401 or 403; on the plain port only the open routes are served.
+    /// routes never answer 401 or 403; on the plain port only the open routes are served. The
+    /// new paths of [`MOVED`] are admin routes.
     #[tokio::test]
     async fn router_classification() {
         const OPEN: &[&str] = &[
@@ -1644,9 +1813,9 @@ mod tests {
             "/apple-touch-icon-precomposed.png",
         ];
         const LOGIN: &[&str] = &["/login", "/logout", "/setup"];
-        const ADMIN: &[&str] = &[
+        // Admin routes that stay where they are (the moved ones come from `MOVED`).
+        const ADMIN_KEPT: &[&str] = &[
             "/",
-            "/stats.json",
             "/prometheus",
             "/v1/devices",
             "/v1/resources",
@@ -1667,15 +1836,7 @@ mod tests {
             "/v1/test/detect",
             "/config",
             "/config/models",
-            "/config/models/remove",
             "/config/restart",
-            "/config/loglevel",
-            "/config/admin-token/rotate",
-            "/config/accounts/add",
-            "/config/accounts/remove",
-            "/config/accounts/unlock",
-            "/config/accounts/password",
-            "/config/accounts/sign-out-everywhere",
             "/train",
             "/train/collect",
             "/train/import",
@@ -1699,14 +1860,7 @@ mod tests {
             "/train/jobs",
             "/v1/train/summary",
             "/v1/train/jobs",
-            "/dataset",
-            "/dataset/settings",
-            "/dataset/review",
-            "/dataset/resume",
-            "/dataset/image",
-            "/dataset/sidecar",
             "/v1/dataset",
-            "/review",
             "/v1/review/next",
             "/v1/review/labels",
             "/v1/review/accept-auto",
@@ -1730,35 +1884,11 @@ mod tests {
             "/v1/review/spots/moved",
             "/v1/review/folder",
             "/v1/review/rescan",
-            "/training",
-            "/v1/training",
-            "/v1/training/metric-columns",
-            "/v1/training/dataset-classes",
-            "/v1/training/balance-preview",
-            "/v1/training/compare",
-            "/training/queue",
-            "/training/cancel",
-            "/training/finish",
-            "/training/pause",
-            "/training/resume",
-            "/training/remove",
-            "/training/retry-export",
-            "/training/use",
-            "/training/revert",
-            "/v1/training/switch-preview",
-            "/training/datasets",
-            "/training/dir",
-            "/training/remove-env",
-            "/training/import",
-            "/v1/training/import/preview",
-            "/training/autolabel",
-            "/training/autolabel/preview",
             "/v1/autolabel/models",
             "/v1/autolabel/sam3",
             "/v1/autolabel/sam3/download",
             "/v1/autolabel/sam3/remove",
             "/logs",
-            "/logs.json",
             "/benchmark",
             "/benchmark/run",
             "/benchmark/compare",
@@ -1786,13 +1916,18 @@ mod tests {
             "/v1/benchmark/history/pin",
             "/v1/benchmark/history/delete",
         ];
+        let expected_admin: Vec<&str> = ADMIN_KEPT
+            .iter()
+            .copied()
+            .chain(MOVED.iter().map(|m| m.new))
+            .collect();
         // Static files are open as a group (`/static/*`).
         let is_open = |p: &str| OPEN.contains(&p) || p.starts_with("/static/");
         let open: Vec<&str> = open_routes().into_iter().map(|(p, _)| p).collect();
         let admin: Vec<&str> = admin_routes().into_iter().map(|(p, _)| p).collect();
         for p in &open {
             assert!(is_open(p), "open route {p} is not in the expected open set");
-            assert!(!ADMIN.contains(p), "{p} is both open and admin");
+            assert!(!expected_admin.contains(p), "{p} is both open and admin");
         }
         for p in OPEN {
             assert!(open.contains(p), "expected open route {p} is not routed");
@@ -1801,11 +1936,11 @@ mod tests {
         assert_eq!(login, LOGIN, "login routes");
         for p in &admin {
             assert!(
-                ADMIN.contains(p),
+                expected_admin.contains(p),
                 "admin route {p} is not in the expected admin set"
             );
         }
-        for p in ADMIN {
+        for p in &expected_admin {
             assert!(admin.contains(p), "expected admin route {p} is not routed");
         }
         let mut all: Vec<&str> = open
@@ -1908,7 +2043,7 @@ mod tests {
             ("GET", "/config"),
             ("POST", "/config"),
             ("GET", "/logs"),
-            ("GET", "/dataset/image?path=x.jpg"),
+            ("GET", "/v1/dataset/image?path=x.jpg"),
             ("POST", "/config/restart"),
             ("GET", "/v1/fs/browse"),
         ] {
@@ -2274,7 +2409,7 @@ mod tests {
         assert_eq!(h["x-frame-options"], "DENY");
         assert_eq!(h["content-security-policy"], guard::CSP);
         assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
-        let (s, h, _) = call(&state, from(REMOTE, "GET", "/stats.json", false)).await;
+        let (s, h, _) = call(&state, from(REMOTE, "GET", "/v1/stats", false)).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert_eq!(h[header::CACHE_CONTROL], "no-store");
@@ -2331,7 +2466,7 @@ mod tests {
         for (method, uri) in [
             ("DELETE", "/v1/devices"),
             ("PUT", "/"),
-            ("PATCH", "/stats.json"),
+            ("PATCH", "/v1/stats"),
         ] {
             let (s, _, _) = call(&state, from(REMOTE, method, uri, false)).await;
             assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
@@ -2352,7 +2487,7 @@ mod tests {
             ("GET", "/v1/fs/browse"),
             ("POST", "/v1/resources/export"),
             ("GET", "/"),
-            ("GET", "/stats.json"),
+            ("GET", "/v1/stats"),
             ("GET", "/prometheus"),
             ("GET", "/v1/devices"),
             // Last: signed in, it really restarts (the token is cancelled `RESTART_DELAY` later).

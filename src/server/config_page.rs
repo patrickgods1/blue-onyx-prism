@@ -724,7 +724,6 @@ pub(super) fn token_result(
 #[template(path = "config.html")]
 pub(super) struct ConfigTemplate {
     nav: &'static str,
-    version: &'static str,
     config_path: String,
     c: ConfigView,
     models: Vec<ModelSelectRow>,
@@ -1043,7 +1042,6 @@ pub(super) fn config_template(
         force_cpu_note,
         resources_enabled: state.resources.is_some(),
         nav: "config",
-        version: crate::VERSION,
         config_path: state.config_path.display().to_string(),
         c,
         models,
@@ -1297,7 +1295,7 @@ pub(super) async fn config_models(
     .await
 }
 
-/// `POST /config/models/remove` (`name`): the Models card's Remove. Drops the config entry of a
+/// `POST /v1/models/remove` (`name`): the Models card's Remove. Drops the config entry of a
 /// disabled model, saves like the other writers, then deletes its files when they are ours
 /// (inside the models folder, not a catalog model, not used by another entry).
 /// 404 for an unknown name, 409 for an enabled model. JSON unless the client asks for HTML
@@ -1387,7 +1385,6 @@ fn apply_log_level(state: &AppState, level: LogLevel) -> anyhow::Result<()> {
 #[template(path = "message.html")]
 pub(super) struct MessageTemplate {
     pub(super) nav: &'static str,
-    pub(super) version: &'static str,
     pub(super) heading: String,
     pub(super) message: String,
     pub(super) refresh_secs: u32,
@@ -1452,7 +1449,6 @@ fn restart_response_to(state: &AppState, message: String, url: String) -> Respon
     schedule_restart(state);
     render(&MessageTemplate {
         nav: "config",
-        version: crate::VERSION,
         heading: "Restarting\u{2026}".into(),
         message,
         refresh_secs: 5,
@@ -1909,7 +1905,7 @@ mod tests {
         assert_eq!(*state.config_read(), saved);
     }
 
-    /// `POST /config/models/remove`: a disabled entry goes, an enabled one and an
+    /// `POST /v1/models/remove`: a disabled entry goes, an enabled one and an
     /// unknown name are refused, and only loopback peers (same-site) may call it.
     #[tokio::test]
     async fn config_models_remove_entry() {
@@ -1925,7 +1921,7 @@ mod tests {
         let path = state.config_path.clone();
         let (_, html) = get_text(&state, "/config").await;
         assert!(
-            html.contains("action=\"/config/models/remove#at-models\" id=\"model-remove\""),
+            html.contains("action=\"/v1/models/remove#at-models\" id=\"model-remove\""),
             "{html}"
         );
         // Enabled rows: a disabled button with the reason; the disabled row can be removed.
@@ -1953,12 +1949,12 @@ mod tests {
 
         // A request that is not signed in and a cross-site page are refused; nothing changes.
         let remote = anonymous(from_peer(
-            post_form("/config/models/remove", "name=dfine-m", false),
+            post_form("/v1/models/remove", "name=dfine-m", false),
             REMOTE,
         ));
         let (s, _, _) = call(&state, remote).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
-        let mut cross = post_form("/config/models/remove", "name=dfine-m", false);
+        let mut cross = post_form("/v1/models/remove", "name=dfine-m", false);
         cross
             .headers_mut()
             .insert("sec-fetch-site", "cross-site".parse().unwrap());
@@ -1969,7 +1965,7 @@ mod tests {
         let post = |body: &'static str| {
             let state = state.clone();
             async move {
-                let (s, _, b) = call(&state, post_form("/config/models/remove", body, false)).await;
+                let (s, _, b) = call(&state, post_form("/v1/models/remove", body, false)).await;
                 (s, serde_json::from_slice::<serde_json::Value>(&b).unwrap())
             }
         };
@@ -2008,11 +2004,7 @@ mod tests {
         assert_eq!(last.source, "config page (remove model entry)");
 
         // Browsers get the page at the Models card.
-        let (s, _, b) = call(
-            &state,
-            post_form("/config/models/remove", "name=dfine-m", true),
-        )
-        .await;
+        let (s, _, b) = call(&state, post_form("/v1/models/remove", "name=dfine-m", true)).await;
         assert_eq!(s, StatusCode::OK);
         let page = String::from_utf8(b).unwrap();
         assert!(
@@ -2121,7 +2113,7 @@ mod tests {
         st.log_reload = Some(handle.clone());
         let state = Arc::new(st);
         std::fs::write(&state.config_path, "{\"format\": 999}").unwrap();
-        let (s, _, b) = call(&state, post_form("/config/loglevel", "level=debug", false)).await;
+        let (s, _, b) = call(&state, post_form("/v1/logs/level", "level=debug", false)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(String::from_utf8(b).unwrap().contains("not changed"));
         assert_eq!(handle.level(), crate::config::LogLevel::Info);
@@ -2132,12 +2124,12 @@ mod tests {
     async fn loglevel_and_restart() {
         let state = test_state();
         // No reload handle in tests: the change is refused and nothing is persisted.
-        let (s, _, b) = call(&state, post_form("/config/loglevel", "level=debug", false)).await;
+        let (s, _, b) = call(&state, post_form("/v1/logs/level", "level=debug", false)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(String::from_utf8(b).unwrap().contains("not available"));
-        let (s, _, _) = call(&state, post_form("/config/loglevel", "level=loud", false)).await;
+        let (s, _, _) = call(&state, post_form("/v1/logs/level", "level=loud", false)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        let (s, _, b) = call(&state, post_form("/config/loglevel", "", true)).await;
+        let (s, _, b) = call(&state, post_form("/v1/logs/level", "", true)).await;
         assert_eq!(s, StatusCode::OK);
         let page = String::from_utf8(b).unwrap();
         assert!(
@@ -2147,7 +2139,7 @@ mod tests {
             "{page}"
         );
         // A blank level is a missing one (it was parsed as the level '' before).
-        let (s, _, b) = call(&state, post_form("/config/loglevel", "level=+", false)).await;
+        let (s, _, b) = call(&state, post_form("/v1/logs/level", "level=+", false)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert!(v["message"].as_str().unwrap().contains("no `level`"), "{v}");

@@ -27,7 +27,7 @@ async fn signed_in_answers_are_no_store_unless_they_say_otherwise() {
         ("/config", true),
         ("/", true),
         ("/prometheus", false),
-        ("/stats.json", false),
+        ("/v1/stats", false),
     ] {
         let (s, h, _) = call(&state, from_peer(get(uri, html), REMOTE)).await;
         assert_eq!(s, StatusCode::OK, "{uri}");
@@ -68,7 +68,7 @@ async fn cross_origin_headers_on_every_answer() {
         ("/v1/status", false),
         ("/v1/vision/custom/list", false),
         ("/config", true),
-        ("/stats.json", false),
+        ("/v1/stats", false),
         ("/no/such", false),
     ] {
         let (_, h, _) = call(&state, from_peer(get(uri, html), REMOTE)).await;

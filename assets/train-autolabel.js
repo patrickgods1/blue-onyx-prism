@@ -8,7 +8,7 @@
 // "Which frames" select under Advanced writes Status and Auto (the fields the form posts; the
 // select itself has no name, so the import chain's `al.*` copy and the form's restore are the
 // fields as before); Custom shows them. Preview frames posts the form to
-// POST /training/autolabel/preview on a click (it reads every sidecar; the latest answer wins) and
+// POST /v1/autolabel/preview on a click (it reads every sidecar; the latest answer wins) and
 // draws the answer. Each run's settings are kept (TrainArea.keepAlOptions) for the run an import
 // chains on the Import tab. The Jobs card is TrainArea.follow (train-area.js).
 (function () {
@@ -79,7 +79,7 @@
   })();
   // Auto-label: Qwen3-VL sizes the labelers' GPU cannot hold are disabled with the reason. Each
   // option carries what it needs (data-need-mb, the server's rule in training/autolabel/memory.rs,
-  // which refuses such a request); the GPU's memory comes from the capability of /v1/training.
+  // which refuses such a request); the GPU's memory comes from the capability of /v1/train.
   (function () {
     var form = document.getElementById("autolabel-form");
     var note = document.getElementById("al-fit");
@@ -113,7 +113,7 @@
         : "";
     };
     if (gpu) gpu.addEventListener("change", update);
-    PrismFetch.send("/v1/training")
+    PrismFetch.send("/v1/train")
       .then(function (a) { return a.ok ? a.body : null; })
       .then(function (j) { cap = j && j.capability; update(); })
       .catch(function () {});
@@ -474,7 +474,7 @@
       box.hidden = false;
       line("small muted", "Counting the frames…");
       run.disabled = true;
-      PrismFetch.send("/training/autolabel/preview", Object.assign({
+      PrismFetch.send("/v1/autolabel/preview", Object.assign({
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: body.toString()

@@ -1,4 +1,4 @@
-//! In-memory log ring for the web UI's Logs page (`GET /logs`, `GET /logs.json`).
+//! In-memory log ring for the web UI's Logs page (`GET /logs`, `GET /v1/logs`).
 //!
 //! [`LogBuffer`] is a `tracing` [`Layer`] that keeps the last [`DEFAULT_CAPACITY`] events
 //! (timestamp, level, target, message plus fields) in a bounded ring. Every event gets a
@@ -18,7 +18,7 @@ use tracing_subscriber::layer::Context;
 
 /// Events kept in memory.
 pub const DEFAULT_CAPACITY: usize = 2000;
-/// Most entries one `/logs.json` reply returns.
+/// Most entries one `/v1/logs` reply returns.
 pub const MAX_PAGE: usize = 2000;
 /// Longest message stored per entry; the rest is cut on a char boundary and replaced by a
 /// `… [truncated N bytes]` marker (a request-controlled string can be hundreds of KiB).
@@ -111,7 +111,7 @@ impl Default for LogBuffer {
     }
 }
 
-/// A page of entries for `/logs.json`.
+/// A page of entries for `/v1/logs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogPage {
     pub entries: Vec<LogEntry>,

@@ -1,6 +1,6 @@
 // The Import tab of the Train area (footage import): the form's source show / hide (without JS
 // every field shows and works), the preview of what the path holds (GET
-// /v1/training/import/preview, debounced, the latest answer wins), and the auto-label run an
+// /v1/import/preview, debounced, the latest answer wins), and the auto-label run an
 // import chains: a ticked "Auto-label after import" posts the settings of the last Auto-label run
 // (TrainArea.alOptions, else the form's defaults) as `al.<name>` hidden inputs, with the classes
 // picked here; the box and its follow-up options are remembered in localStorage. The Jobs card
@@ -18,7 +18,7 @@
   TA.openInvalid();
 
   // The import preview: what the path holds and the per-video budget, one line under the
-  // field (GET /v1/training/import/preview), debounced; Browse fills the field and fires
+  // field (GET /v1/import/preview), debounced; Browse fills the field and fires
   // `input`, so a picked path is previewed too.
   var importForm = document.getElementById("import-form");
   var preview = document.getElementById("import-preview");
@@ -40,7 +40,7 @@
       var cam = importForm.elements.camera;
       if (cam && cam.value.trim()) q += "&camera=" + encodeURIComponent(cam.value.trim());
       show("Checking…", false);
-      PrismFetch.send("/v1/training/import/preview?" + q, t.init)
+      PrismFetch.send("/v1/import/preview?" + q, t.init)
         .then(TA.asJson)
         .then(function (j) {
           if (!t.current()) return;

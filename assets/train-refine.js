@@ -477,11 +477,11 @@
     var detail = el('p', 'muted small', '');
     var time = el('p', 'muted small', '');
     var bar = el('div', 'inline-row');
-    var pause = button('Pause', 'small', function () { return post('/training/pause', j.id, 'Pause'); });
-    var resume = button('Resume', 'small', function () { return post('/training/resume', j.id, 'Resume'); });
+    var pause = button('Pause', 'small', function () { return post('/train/jobs/pause', j.id, 'Pause'); });
+    var resume = button('Resume', 'small', function () { return post('/train/jobs/resume', j.id, 'Resume'); });
     var cancel = button('Cancel', 'small danger', function () {
       if (!window.confirm('Cancel the check? Folds that finished keep their suggestions.')) return Promise.resolve();
-      return post('/training/cancel', j.id, 'Cancel');
+      return post('/train/jobs/cancel', j.id, 'Cancel');
     });
     [pause, resume, cancel].forEach(function (b) { bar.appendChild(b); });
     [head, progress, detail, time, bar].forEach(function (n) { row.appendChild(n); });
@@ -877,7 +877,7 @@
     var img = document.createElement('img');
     img.loading = 'lazy';
     img.alt = 'A ' + s.label + ' parked on camera ' + s.camera;
-    img.src = '/dataset/image?path=' + encodeURIComponent(s.sample);
+    img.src = '/v1/dataset/image?path=' + encodeURIComponent(s.sample);
     img.style.width = (100 / cw) + '%';
     img.style.height = (100 / ch) + '%';
     img.style.left = (-c[0] / cw * 100) + '%';

@@ -1,6 +1,6 @@
 //! Side jobs: work a person started that runs beside the one-at-a-time training queue and must
 //! not wait behind it (a dataset export, an X-AnyLabeling import), registered while it works so
-//! the Jobs tab of the Train area ([`super::train_jobs`]) lists it with its step, percent and time
+//! the Jobs tab of the Train area ([`crate::server::train::jobs`]) lists it with its step, percent and time
 //! like a queue job. The work itself still runs where it always did (inside its request, on
 //! [`super::blocking`]); a browser that leaves the page does not stop it, and the Jobs tab shows
 //! it until it ends.
@@ -17,8 +17,8 @@
 //! The mapping of an export's and an import's own progress ([`export_report`],
 //! [`import_report`]) is here too: steps, their share of the whole, the detail line.
 
-use super::train_area::DATASET;
 use crate::collect::labels::export::ExportStep;
+use crate::server::train::DATASET;
 use crate::sync::LockExt;
 use crate::training::eta::{JobClock, JobTiming};
 use std::collections::BTreeMap;

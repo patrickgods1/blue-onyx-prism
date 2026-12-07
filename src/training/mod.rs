@@ -29,7 +29,7 @@
 //! - [`bench`]: the benchmark at the end of a run, and the current default on the same frames.
 //! - [`switch`]: making a trained model the default safely: the diff, copied settings, the
 //!   suggested threshold, Revert.
-//! - [`cli`]: `blue-onyx-prism train ...`. The Train tab is `crate::server` (`/training`).
+//! - [`cli`]: `blue-onyx-prism train ...`. The Train tab is `crate::server::train` (`/train/train`).
 //!
 //! Like the export, training is user-triggered only (never by `auto_download`), runs downloaded
 //! code only from pinned, hashed sources, and keeps everything under `<data root>/tools` (the

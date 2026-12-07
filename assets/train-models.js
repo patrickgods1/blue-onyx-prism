@@ -1,5 +1,5 @@
 // The Models tab of the Train area, Use card: "Use as default" draws the default switch's preview
-// (what changes, the copied settings, the suggested threshold; GET /v1/training/switch-preview)
+// (what changes, the copied settings, the suggested threshold; GET /v1/train/switch-preview)
 // in the row under the model and asks before a low-confidence threshold is saved, and "Use as
 // verifier" asks before replacing the verifier it names. The Jobs card and the runs' metrics are
 // TrainArea.follow (train-area.js).
@@ -17,7 +17,7 @@
     return shown.join(", ") + (more > 0 ? " and " + more + " more" : "");
   };
 
-  // Models tab, Use card, "Use as default": GET /v1/training/switch-preview draws what would change in the
+  // Models tab, Use card, "Use as default": GET /v1/train/switch-preview draws what would change in the
   // row under the model, nothing is saved until Switch is pressed. Copy settings changes the
   // "After" column; the threshold box too. Without JS the form posts a switch with the settings
   // copied, which Revert undoes.
@@ -43,7 +43,7 @@
       if (j.compare) nodes.push(mk("p", null, j.compare));
       if (j.trained_on) nodes.push(mk("p", "warn", j.trained_on + ": its scores above look better than it will do on new frames."));
       var form = mk("form");
-      form.method = "post"; form.action = "/training/use";
+      form.method = "post"; form.action = "/train/models/use";
       form.appendChild(hidden("id", id));
       form.appendChild(hidden("role", "default"));
       form.appendChild(hidden("expect_current", j.current));
@@ -150,7 +150,7 @@
         if (!row.hidden) { close(); return; }
         row.hidden = false;
         host.replaceChildren(mk("p", "muted small", "Reading what would change..."));
-        PrismFetch.send("/v1/training/switch-preview?id=" + encodeURIComponent(id), { cache: "no-store" })
+        PrismFetch.send("/v1/train/switch-preview?id=" + encodeURIComponent(id), { cache: "no-store" })
           .then(function (a) {
             var j = a.body;
             if (!j) throw new Error("HTTP " + a.status);

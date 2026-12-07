@@ -3268,6 +3268,9 @@ Binary; noted only. The font is Apache-2.0 (src/image.rs:4).
 
 ### Route table (src/server.rs:132-192)
 
+The web UI URLs were renamed after this audit (CHANGELOG.md, [Unreleased], "web UI URLs follow one
+rule"); the table below is the snapshot the audit saw, kept as it was.
+
 Guard column: **open** = reachable by any client; **admin** = `admin_only` middleware (loopback peer,
 or anyone when `allow_remote_admin`). State = whether the handler changes server state. Blocking =
 whether heavy work runs inside `server::blocking` (B), on the async thread (A), or is trivial (-).

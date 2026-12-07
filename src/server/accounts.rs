@@ -2,7 +2,7 @@
 //! one, unlock one, change your own password, sign yourself out everywhere.
 //!
 //! - **Routes** (admin routes, so HTTPS, a session and the CSRF guard come first; bodies of at
-//!   most [`super::auth::LOGIN_BODY_LIMIT`]): `POST /config/accounts/add`, `.../remove`,
+//!   most [`super::auth::LOGIN_BODY_LIMIT`]): `POST /v1/accounts/add`, `.../remove`,
 //!   `.../unlock`, `.../password`, `.../sign-out-everywhere`.
 //! - **Your current password** confirms every one of them ([`reauth`]), checked by the same
 //!   machinery as `/login`: the per-address reservation before hashing, the account's attempt
@@ -519,7 +519,7 @@ fn users(state: &AppState) -> Option<accounts::Users> {
 // Routes
 // ---------------------------------------------------------------------------------------------
 
-/// The body of `POST /config/accounts/add`. No `Debug`: it holds passwords.
+/// The body of `POST /v1/accounts/add`. No `Debug`: it holds passwords.
 #[derive(serde::Deserialize)]
 pub(super) struct AddForm {
     #[serde(default)]
@@ -532,7 +532,7 @@ pub(super) struct AddForm {
     current: String,
 }
 
-/// `POST /config/accounts/add`: a new account `name` with `password` (twice), confirmed with
+/// `POST /v1/accounts/add`: a new account `name` with `password` (twice), confirmed with
 /// the signed-in account's `current` password. The name and the policy are checked before the
 /// current password, so a typo costs no attempt.
 pub(super) async fn add(
@@ -600,7 +600,7 @@ pub(super) async fn add(
     }
 }
 
-/// The body of `POST /config/accounts/remove` and `.../unlock`. No `Debug`.
+/// The body of `POST /v1/accounts/remove` and `.../unlock`. No `Debug`.
 #[derive(serde::Deserialize)]
 pub(super) struct TargetForm {
     #[serde(default)]
@@ -626,7 +626,7 @@ async fn target(ctx: &Ctx, typed: &str, what: &str) -> Result<String, Box<Respon
     }
 }
 
-/// `POST /config/accounts/remove`: remove the account `name` (never the last one), confirmed
+/// `POST /v1/accounts/remove`: remove the account `name` (never the last one), confirmed
 /// with the signed-in account's `current` password; its sessions and device cookies end at once.
 /// Removing your own account signs this browser out.
 pub(super) async fn remove(
@@ -683,7 +683,7 @@ pub(super) async fn remove(
     }
 }
 
-/// `POST /config/accounts/unlock`: clear the wrong-password count (and so the wait) of the
+/// `POST /v1/accounts/unlock`: clear the wrong-password count (and so the wait) of the
 /// account `name`, confirmed with the signed-in account's `current` password.
 pub(super) async fn unlock(
     State(state): State<Arc<AppState>>,
@@ -723,7 +723,7 @@ pub(super) async fn unlock(
     }
 }
 
-/// The body of `POST /config/accounts/password`. No `Debug`.
+/// The body of `POST /v1/accounts/password`. No `Debug`.
 #[derive(serde::Deserialize)]
 pub(super) struct PasswordForm {
     #[serde(default)]
@@ -734,7 +734,7 @@ pub(super) struct PasswordForm {
     password2: String,
 }
 
-/// `POST /config/accounts/password`: the signed-in account's new `password` (twice), confirmed
+/// `POST /v1/accounts/password`: the signed-in account's new `password` (twice), confirmed
 /// with its `current` one. Every other session of the account ends; this browser stays signed
 /// in under a new session id (its device cookie stays).
 pub(super) async fn change_password(
@@ -816,14 +816,14 @@ pub(super) async fn change_password(
     }
 }
 
-/// The body of `POST /config/accounts/sign-out-everywhere`. No `Debug`.
+/// The body of `POST /v1/accounts/sign-out-everywhere`. No `Debug`.
 #[derive(serde::Deserialize)]
 pub(super) struct CurrentForm {
     #[serde(default)]
     current: String,
 }
 
-/// `POST /config/accounts/sign-out-everywhere`: end every session of the signed-in account,
+/// `POST /v1/accounts/sign-out-everywhere`: end every session of the signed-in account,
 /// this one included (its generation goes up, so a session another process or a copy of the
 /// file holds ends too), confirmed with its `current` password.
 pub(super) async fn sign_out_everywhere(

@@ -48,7 +48,7 @@ pub(super) fn exports_dir(config: &crate::config::Config) -> std::path::PathBuf 
 /// The dataset folder and every folder a finished import wrote to (newest first), once each.
 pub(super) fn known_dirs(state: &AppState, dataset: &std::path::Path) -> Vec<String> {
     let mut v = vec![dataset.display().to_string()];
-    for t in crate::server::training::tasks(state).iter().rev() {
+    for t in crate::server::train::runs::tasks(state).iter().rev() {
         if let Some(d) = t
             .result
             .as_ref()
@@ -516,7 +516,7 @@ impl Drop for Rescanning {
 /// the next Next walks the files anyway), and the caches the Review and Train pages show beside
 /// it are dropped: the reviewer's history ([`labels::repeats::invalidate`]), the parked-spot table
 /// of the Recommended order ([`super::steer::forget_spots`]), the Train strip's counts
-/// ([`crate::server::train_area::forget_tally`]) and the Refine tab's (open suggestions, coverage,
+/// ([`crate::server::train::forget_tally`]) and the Refine tab's (open suggestions, coverage,
 /// size floor, static spots). Then the images in the folder that no frame of the layout names
 /// ([`labels::strays::find`]): `strays: {count, sample, unlisted, unlisted_sample, unreadable}`
 /// (`unlisted`: frames with their sidecar and no index line). Writes nothing to the folder, except
@@ -566,7 +566,7 @@ pub(in crate::server) async fn rescan(
         let indexed = labels::index::rescan(&dir);
         labels::repeats::invalidate(&dir);
         super::steer::forget_spots(&dir);
-        crate::server::train_area::forget_tally(&dir);
+        crate::server::train::forget_tally(&dir);
         crate::server::refine::label_files_changed();
         let strays = labels::strays::find(&dir);
         tracing::info!(

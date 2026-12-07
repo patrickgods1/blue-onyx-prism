@@ -1,26 +1,35 @@
 //! The Train area: one top-nav entry with nine tabs at their own URLs (Collect, Import,
 //! Auto-label, Review, Refine, Dataset, Train, Models, Jobs). This file holds what the tabs share: the tab list,
-//! `GET /train` (the most useful tab), the redirects of the old `/dataset`, `/review` and
-//! `/training` pages, `GET /v1/train/summary` (the counts of the status strip and the one suggested
+//! `GET /train` (the most useful tab), `GET /v1/train/summary` (the counts of the status strip and the one suggested
 //! next action) with the pure rule [`next_step`], and the Dataset tab. The other tabs render in
-//! [`super::dataset`], [`super::review`], [`super::refine`] and [`super::training`].
+//! [`crate::server::train::collect`], [`super::review`], [`super::refine`] and [`crate::server::train::runs`].
 //!
 //! Nothing here walks the frames on the request path: the walk ([`queue::tally`], then [`auto_gap`]
 //! for the frames no auto-label run has seen) runs on its own thread and its answer is kept
 //! ([`tally_of`], [`walked_of`]), so a large dataset delays neither the pages (the strip is filled by
 //! `assets/train-area.js` after the page is up) nor this route.
 
+pub(super) mod collect;
+pub(super) mod jobs;
+pub(super) mod runs;
+pub(super) mod sam3_access;
+pub(super) mod switch;
+pub(super) mod tasks;
+
 use super::{AppState, blocking, encode_uri_component, render};
 use crate::collect::CollectSettings;
 use crate::collect::labels::queue::{self, Tally};
 use crate::collect::layout::SCENES;
+use crate::server::Shared;
 use crate::sync::LockExt;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::TaskKind;
 use askama::Template;
 use axum::Json;
-use axum::extract::{RawQuery, State};
+use axum::extract::DefaultBodyLimit;
+use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{MethodRouter, get, post};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -956,8 +965,8 @@ pub(super) fn summary_of(state: &AppState, wait: Duration) -> (Summary, Option<A
     let tally = walked.as_ref().map(|w| w.0.clone());
     let gap = walked.map(|w| w.1);
     let brief = crate::collect::global().brief_of(&dataset_dir);
-    let runs = super::training::records(state);
-    let tasks = super::training::tasks(state);
+    let runs = crate::server::train::runs::records(state);
+    let tasks = crate::server::train::runs::tasks(state);
     let exports = crate::training::discover_exports(&config);
     let cap = crate::training::capability_now();
     let saved = config
@@ -1050,30 +1059,6 @@ pub(super) async fn entry(State(state): State<Arc<AppState>>) -> Response {
     .await
 }
 
-/// `target`, keeping the query string of the old URL.
-fn moved(target: &str, query: Option<&str>) -> Response {
-    match query.filter(|q| !q.is_empty()) {
-        Some(q) => Redirect::temporary(&format!("{target}?{q}")).into_response(),
-        None => Redirect::temporary(target).into_response(),
-    }
-}
-
-/// `GET /dataset`, kept for bookmarks.
-pub(super) async fn old_dataset(RawQuery(q): RawQuery) -> Response {
-    moved("/train/collect", q.as_deref())
-}
-
-/// `GET /review`, kept for bookmarks.
-pub(super) async fn old_review(RawQuery(q): RawQuery) -> Response {
-    moved("/train/review", q.as_deref())
-}
-
-/// `GET /training`, kept for bookmarks. A fragment stays with the browser; `train-area.js` sends
-/// `/train/train#import` and the like on to the card's new tab.
-pub(super) async fn old_training(RawQuery(q): RawQuery) -> Response {
-    moved("/train/train", q.as_deref())
-}
-
 // ---------------------------------------------------------------------------------------------
 // The Dataset tab
 
@@ -1139,7 +1124,6 @@ struct DatasetTabTemplate {
     nav: &'static str,
     tab: &'static str,
     tab_title: &'static str,
-    version: &'static str,
     classes_json: String,
     classes_text: String,
     exports_dir: String,
@@ -1191,7 +1175,6 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
             nav: "train",
             tab: DATASET,
             tab_title: tab_title(DATASET),
-            version: crate::VERSION,
             classes_json: serde_json::to_string(&classes).unwrap_or_else(|_| "[]".into()),
             classes_text: classes.join(", "),
             exports_dir: crate::training::training_dir(&state.config_read())
@@ -1212,11 +1195,66 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
     .await
 }
 
+/// The Train area's routes (admin, [`crate::server::admin_routes`]): the tabs, their forms and
+/// their JSON, with their body limits.
+pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
+    vec![
+        ("/train", get(entry)),
+        ("/train/collect", get(collect::page)),
+        ("/train/import", get(runs::import_tab)),
+        ("/train/autolabel", get(runs::autolabel_tab)),
+        ("/train/dataset", get(dataset_page)),
+        ("/train/train", get(runs::train_tab)),
+        ("/train/models", get(runs::models_tab)),
+        ("/train/jobs", get(jobs::page)),
+        ("/v1/train/summary", get(summary)),
+        ("/v1/train/jobs", get(jobs::jobs)),
+        ("/train/collect/settings", post(collect::settings)),
+        ("/train/collect/review", post(collect::review)),
+        ("/train/collect/resume", post(collect::resume)),
+        ("/v1/dataset/image", get(collect::image)),
+        ("/v1/dataset/sidecar", get(collect::sidecar)),
+        ("/v1/dataset", get(collect::json)),
+        ("/v1/train", get(runs::json)),
+        (
+            "/v1/train/metric-columns",
+            super::small(post(runs::metric_columns)),
+        ),
+        ("/v1/train/dataset-classes", get(runs::dataset_classes)),
+        (
+            "/v1/train/balance-preview",
+            post(runs::balance_preview).layer(DefaultBodyLimit::max(runs::BALANCE_PREVIEW_LIMIT)),
+        ),
+        ("/v1/train/compare", get(runs::compare_json)),
+        ("/train/train/queue", post(runs::queue)),
+        ("/train/jobs/cancel", post(runs::cancel)),
+        ("/train/jobs/finish", post(runs::finish)),
+        ("/train/jobs/pause", post(runs::pause)),
+        ("/train/jobs/resume", post(runs::resume)),
+        ("/train/jobs/remove", post(runs::remove)),
+        ("/train/jobs/retry-export", post(runs::retry_export)),
+        ("/train/models/use", post(runs::use_model)),
+        ("/train/models/revert", post(switch::revert)),
+        ("/v1/train/switch-preview", get(switch::preview)),
+        ("/train/train/datasets", post(runs::datasets)),
+        ("/train/train/dir", post(runs::set_dir)),
+        ("/train/train/remove-env", post(runs::remove_env)),
+        ("/train/import/start", post(tasks::import)),
+        ("/v1/import/preview", get(tasks::import_preview)),
+        ("/train/autolabel/start", post(tasks::autolabel)),
+        ("/v1/autolabel/preview", post(tasks::autolabel_preview)),
+        ("/v1/autolabel/models", get(tasks::autolabel_models)),
+        ("/v1/autolabel/sam3", get(sam3_access::status)),
+        ("/v1/autolabel/sam3/download", post(sam3_access::download)),
+        ("/v1/autolabel/sam3/remove", post(sam3_access::remove)),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_util::{call, get_text, post_form, test_state_with};
-    use super::super::training::{QUEUE_TEST_LOCK, own_queue};
     use super::*;
+    use crate::server::train::runs::{QUEUE_TEST_LOCK, own_queue};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
 
@@ -2092,28 +2130,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_old_pages_redirect_and_keep_their_query() {
-        let dir = scratch();
-        let state = state_in(&dir);
-        for (old, new) in [
-            ("/dataset", "/train/collect"),
-            ("/review", "/train/review"),
-            ("/training", "/train/train"),
-        ] {
-            let (s, at) = status_and_location(&state, old).await;
-            assert_eq!(
-                (s, at.as_str()),
-                (StatusCode::TEMPORARY_REDIRECT, new),
-                "{old}"
-            );
-            let (s, at) =
-                status_and_location(&state, &format!("{old}?auto=overlaps&camera=a%20b")).await;
-            assert_eq!(s, StatusCode::TEMPORARY_REDIRECT);
-            assert_eq!(at, format!("{new}?auto=overlaps&camera=a%20b"));
-        }
-    }
-
-    #[tokio::test]
     async fn train_goes_to_the_tab_of_the_next_step() {
         let dir = scratch();
         let state = state_in(&dir);
@@ -2193,7 +2209,11 @@ mod tests {
                 let end = rest.find('"').unwrap();
                 let (path, after) = rest.split_at(end);
                 rest = after;
-                assert!(path.contains("?v="), "{url}: {path} has no version");
+                let tag = crate::server::pages::asset_tag();
+                assert!(
+                    path.ends_with(&format!("?v={tag}")),
+                    "{url}: {path} has no tag"
+                );
                 let (s, _) = get_text(&state, path).await;
                 assert_eq!(s, StatusCode::OK, "{url}: {path}");
                 seen += 1;
@@ -2210,7 +2230,7 @@ mod tests {
         let cases: [(&str, &[&str], &[&str]); 8] = [
             (
                 "/train/collect",
-                &["action=\"/dataset/settings\"", "name=\"enabled\""],
+                &["action=\"/train/collect/settings\"", "name=\"enabled\""],
                 &["id=\"rv-export\"", "id=\"import-form\""],
             ),
             (
@@ -2290,17 +2310,17 @@ mod tests {
         let state = state_in(&dir);
         let on_tab = |html: &str, tab: &str| html.contains(&format!("data-tab=\"{tab}\""));
         for (url, form, tab) in [
-            ("/training/queue", "dataset=%2Fx", "train"),
-            ("/training/datasets", "add=%2Fno%2Fsuch", "train"),
-            ("/training/import", "source=path", "import"),
-            ("/training/autolabel", "mode=model", "autolabel"),
-            ("/training/use", "id=nope&role=night", "models"),
-            ("/training/revert", "forget=1", "models"),
-            ("/training/cancel", "id=nope", "train"),
-            ("/training/cancel", "id=nope&tab=import", "import"),
-            ("/training/pause", "id=nope&tab=autolabel", "autolabel"),
-            ("/training/remove", "id=nope&tab=models", "models"),
-            ("/dataset/settings", "enabled=on&max_gb=0", "collect"),
+            ("/train/train/queue", "dataset=%2Fx", "train"),
+            ("/train/train/datasets", "add=%2Fno%2Fsuch", "train"),
+            ("/train/import/start", "source=path", "import"),
+            ("/train/autolabel/start", "mode=model", "autolabel"),
+            ("/train/models/use", "id=nope&role=night", "models"),
+            ("/train/models/revert", "forget=1", "models"),
+            ("/train/jobs/cancel", "id=nope", "train"),
+            ("/train/jobs/cancel", "id=nope&tab=import", "import"),
+            ("/train/jobs/pause", "id=nope&tab=autolabel", "autolabel"),
+            ("/train/jobs/remove", "id=nope&tab=models", "models"),
+            ("/train/collect/settings", "enabled=on&max_gb=0", "collect"),
         ] {
             let (_, _, b) = call(&state, post_form(url, form, true)).await;
             let html = String::from_utf8(b).unwrap();

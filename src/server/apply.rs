@@ -517,7 +517,7 @@ mod tests {
         let mut st = Arc::try_unwrap(test_state()).ok().unwrap();
         st.log_reload = Some(LogReloadHandle::detached(LogLevel::Info));
         let state = Arc::new(st);
-        let (s, _, _) = call(&state, post_form("/config/loglevel", "level=debug", false)).await;
+        let (s, _, _) = call(&state, post_form("/v1/logs/level", "level=debug", false)).await;
         assert_eq!(s, StatusCode::OK);
         let last = state.config.changes(1).pop().unwrap();
         assert_eq!((last.source.as_str(), last.revision), ("log level", 2));

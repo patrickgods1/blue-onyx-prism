@@ -32,7 +32,7 @@ const WAIT: Duration = Duration::from_millis(1500);
 pub(super) async fn status(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let s = sweep::Settings::for_config(&state.config_read());
-        let runs = super::training::records(&state);
+        let runs = crate::server::train::runs::records(&state);
         let (report, computing) = usage::current(s, runs, WAIT);
         Json(serde_json::json!({
             "success": true,
@@ -108,7 +108,7 @@ pub(super) async fn remove_export(
     let name = required(posted, "name")?;
     Ok(blocking(move || {
         let config = state.config_read().clone();
-        let runs = super::training::records(&state);
+        let runs = crate::server::train::runs::records(&state);
         let training = crate::training::training_dir(&config);
         let configured: Vec<_> = config
             .training

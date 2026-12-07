@@ -7,12 +7,12 @@
 {% block head %}{% endblock %}
 <title>{% block title %}Blue Onyx Prism{% endblock %} - Blue Onyx Prism</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="manifest" href="/static/manifest.webmanifest?v={{ version }}">
+<link rel="manifest" href="/static/manifest.webmanifest?v={{ crate::server::pages::asset_tag() }}">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="Prism">
 <meta name="theme-color" content="#0f2747" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/static/style.css?v={{ version }}">
+<link rel="stylesheet" href="/static/style.css?v={{ crate::server::pages::asset_tag() }}">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -31,22 +31,22 @@
   {% if nav != "" %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#models"></a> <button type="button" class="small danger" data-restart>Restart</button></span>
   <form method="post" action="/logout" class="signout" data-no-auth-check><span class="signed-in"><!--bop:user--></span> <button type="submit" class="small secondary">Sign out</button></form>{% endif %}
 </header>
-<script src="/static/time.js?v={{ version }}"></script>
-<script src="/static/live.js?v={{ version }}"></script>
-<script src="/static/dom.js?v={{ version }}"></script>
-<script src="/static/sort.js?v={{ version }}"></script>
+<script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/live.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/dom.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/sort.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <main id="main" tabindex="-1">
 {% block content %}{% endblock %}
 </main>
 <footer>
   <div>Blue Onyx Prism {{ crate::long_version() }} &middot; CodeProject.AI compatible API</div>
   {% if nav != "" %}<div class="endpoints">JSON:
-    <a href="/stats.json">stats</a> &middot;
+    <a href="/v1/stats">stats</a> &middot;
     <a href="/v1/config">config</a> &middot;
     <a href="/v1/devices">devices</a> &middot;
     <a href="/v1/resources">resources</a> &middot;
     <a href="/v1/benchmark">benchmark</a> &middot;
-    <a href="/logs.json">logs</a> &middot;
+    <a href="/v1/logs">logs</a> &middot;
     <a href="/v1/status/updateavailable">update</a> &middot;
     <a href="/prometheus">Prometheus metrics</a>
   </div>{% endif %}

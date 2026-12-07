@@ -4359,7 +4359,7 @@
     if (!next || (cur && next === cur.frame)) return;
     if (prefetched && prefetched.frame === next && Date.now() - prefetched.at < PREFETCH_MAX_MS) return;
     prefetchImg = new Image();
-    prefetchImg.src = '/dataset/image?path=' + encodeURIComponent(next);
+    prefetchImg.src = '/v1/dataset/image?path=' + encodeURIComponent(next);
     if (prefetchImg.decode) prefetchImg.decode().catch(function () { /* loadFrame asks again */ });
     prefetched = {
       frame: next, at: Date.now(),

@@ -1,7 +1,7 @@
 //! The handlers of the Import, Auto-label, Train and Models tabs (`GET /train/...`), the run
-//! queue's actions (`POST /training/*`: queue, cancel, finish, pause, resume, retry export,
-//! remove, use as, datasets, training folder, remove environment) and the page's JSON
-//! (`GET /v1/training`, the class list, the balance preview, the comparison, the metric
+//! queue's actions (`POST /train/{train,jobs,models}/*`: queue, cancel, finish, pause, resume,
+//! retry export, remove, use as, datasets, training folder, remove environment) and the page's JSON
+//! (`GET /v1/train`, the class list, the balance preview, the comparison, the metric
 //! columns). Forms are read with [`crate::server::form`] and [`super::fields`]; pages are
 //! [`view`].
 
@@ -15,7 +15,7 @@ use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
-use crate::server::train_area::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
+use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
@@ -49,7 +49,7 @@ pub(in crate::server) async fn models_tab(State(state): State<Arc<AppState>>) ->
     blocking(move || view(&state, MODELS, None, None)).await
 }
 
-/// Query of `GET /v1/training`: `poll=1` asks for the light answer of the page's tick, `have`
+/// Query of `GET /v1/train`: `poll=1` asks for the light answer of the page's tick, `have`
 /// names the history it holds ([`poll`]).
 #[derive(Debug, Default, serde::Deserialize)]
 pub(in crate::server) struct TrainingQuery {
@@ -59,7 +59,7 @@ pub(in crate::server) struct TrainingQuery {
     have: Option<String>,
 }
 
-/// `GET /v1/training`: capability and runs as JSON. With `poll=1` the page's poller gets only
+/// `GET /v1/train`: capability and runs as JSON. With `poll=1` the page's poller gets only
 /// the epochs it does not hold, and none of what its tick never reads ([`poll`]).
 pub(in crate::server) async fn json(
     State(state): State<Arc<AppState>>,
@@ -176,7 +176,7 @@ pub(crate) fn dataset_inventory(
     })
 }
 
-/// `GET /v1/training/dataset-classes?dataset=<path>&dataset=...`: the class picker's classes
+/// `GET /v1/train/dataset-classes?dataset=<path>&dataset=...`: the class picker's classes
 /// with their box counts per scene ([`dataset_inventory`]). A folder that cannot be used is
 /// listed in `errors` (200: the page asks while folders are ticked or typed). A browser request
 /// marked `Sec-Fetch-Site: cross-site` is 403.
@@ -214,7 +214,7 @@ pub(in crate::server) async fn dataset_classes(
 const UNREVIEWED_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Frames of the folder under review not reviewed yet, for the pre-flight report: the Train strip's
-/// count ([`crate::server::train_area::tally_of`], kept, walked on its own thread, so the form never waits
+/// count ([`crate::server::train::tally_of`], kept, walked on its own thread, so the form never waits
 /// for a walk). Its `to_review` is [`crate::training::unreviewed_frames`] but for a frame whose
 /// sidecar does not read: that walk reads no sidecar, so such a frame counts here. None = not known:
 /// no such folder, or nothing counted yet.
@@ -223,7 +223,7 @@ pub(super) fn unreviewed_now(config: &crate::config::Config) -> Option<u64> {
     if !dir.is_dir() {
         return None;
     }
-    crate::server::train_area::tally_of(&dir, UNREVIEWED_WAIT).map(|t| t.to_review)
+    crate::server::train::tally_of(&dir, UNREVIEWED_WAIT).map(|t| t.to_review)
 }
 
 /// The models the form ticks, a small one when none is yet: the disk estimate needs one.
@@ -440,10 +440,10 @@ fn worker_lines(
         .collect()
 }
 
-/// `POST /v1/training/balance-preview` with the queue form's fields (urlencoded): what
+/// `POST /v1/train/balance-preview` with the queue form's fields (urlencoded): what
 /// balancing would do to each run's training frames ([`balance_preview_json`]). 400 with
 /// `{success: false, message}` for a bad field or folder, 413 over
-/// [`crate::server::BALANCE_PREVIEW_LIMIT`]; a
+/// [`crate::server::train::runs::BALANCE_PREVIEW_LIMIT`]; a
 /// browser request marked `Sec-Fetch-Site: cross-site` is 403.
 pub(in crate::server) async fn balance_preview(
     State(state): State<Arc<AppState>>,
@@ -473,7 +473,7 @@ pub(in crate::server) async fn balance_preview(
     .await
 }
 
-/// `GET /v1/training/compare?group=<id>`: the day / night / mixed comparison of the runs queued
+/// `GET /v1/train/compare?group=<id>`: the day / night / mixed comparison of the runs queued
 /// together as `group` ([`compare::compare`]): `runs` (id, name, state), `comparison` (rows,
 /// best per column, comparable, warnings) and `text` (the CLI's table). 400 without a group,
 /// 404 for an unknown one.
@@ -512,13 +512,13 @@ pub(in crate::server) async fn compare_json(
     .await
 }
 
-/// Body of `POST /v1/training/metric-columns`.
+/// Body of `POST /v1/train/metric-columns`.
 #[derive(serde::Deserialize)]
 struct MetricColumnsBody {
     columns: Vec<String>,
 }
 
-/// `POST /v1/training/metric-columns` with `{columns: ["map", "f2", ...]}`: saves the per-epoch
+/// `POST /v1/train/metric-columns` with `{columns: ["map", "f2", ...]}`: saves the per-epoch
 /// table's columns (`training.metric_columns`, [`crate::training::config::
 /// validate_metric_columns`]; the default list is stored as empty) and answers the effective
 /// list. 413 over [`crate::server::review::SMALL_BODY_LIMIT`], 415 without a JSON body, 400 on a
@@ -566,7 +566,7 @@ pub(in crate::server) async fn metric_columns(
     .await
 }
 
-/// `POST /training/queue`: queue one run per ticked model.
+/// `POST /train/train/queue`: queue one run per ticked model.
 pub(in crate::server) async fn queue(
     State(shared): State<Shared>,
     body: axum::body::Bytes,
@@ -686,7 +686,7 @@ pub(in crate::server) async fn queue(
     .await
 }
 
-/// `POST /training/cancel` (`id`).
+/// `POST /train/jobs/cancel` (`id`).
 pub(in crate::server) async fn cancel(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
@@ -710,7 +710,7 @@ pub(in crate::server) async fn cancel(
     .await
 }
 
-/// `POST /training/finish` (`id`): stop the running run after its current epoch and export its
+/// `POST /train/jobs/finish` (`id`): stop the running run after its current epoch and export its
 /// best epoch ([`TrainingService::finish`]).
 pub(in crate::server) async fn finish(
     State(state): State<Arc<AppState>>,
@@ -728,7 +728,7 @@ pub(in crate::server) async fn finish(
     .await
 }
 
-/// `POST /training/pause` (`id`): suspend the running run or job's helper processes where they
+/// `POST /train/jobs/pause` (`id`): suspend the running run or job's helper processes where they
 /// are (models stay loaded, GPU memory stays held); the queue keeps its place.
 pub(in crate::server) async fn pause(
     State(state): State<Arc<AppState>>,
@@ -737,7 +737,7 @@ pub(in crate::server) async fn pause(
     pause_or_resume(state, body, true).await
 }
 
-/// `POST /training/resume` (`id`): continue a paused run or job.
+/// `POST /train/jobs/resume` (`id`): continue a paused run or job.
 pub(in crate::server) async fn resume(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
@@ -769,7 +769,7 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
     .await
 }
 
-/// `POST /training/retry-export` (`id`): queue the export of a failed run's kept checkpoint
+/// `POST /train/jobs/retry-export` (`id`): queue the export of a failed run's kept checkpoint
 /// ([`retry::plan_retry`]).
 pub(in crate::server) async fn retry_export(
     State(shared): State<Shared>,
@@ -802,7 +802,7 @@ pub(in crate::server) async fn retry_export(
     .await
 }
 
-/// `POST /training/remove` (`id`, optional `delete_files`): forget a finished run; with
+/// `POST /train/jobs/remove` (`id`, optional `delete_files`): forget a finished run; with
 /// `delete_files` its folder goes too ([`retry::delete_run_files`]), else its files stay.
 pub(in crate::server) async fn remove(
     State(shared): State<Shared>,
@@ -837,11 +837,11 @@ pub(in crate::server) async fn remove(
     .await
 }
 
-/// `POST /training/use` (`id`, `role` = `default` | `night` | `verify`, `target`): use a
+/// `POST /train/models/use` (`id`, `role` = `default` | `night` | `verify`, `target`): use a
 /// trained model as the default model, or as the night model / verifier of `target`. Default:
 /// `copy` copies the settings of the current default, `use_threshold` takes the suggested
 /// threshold (the Tune view's cross-validated suggestion for the saved goal, recomputed here,
-/// [`crate::server::training_switch::suggestion_for`]; refused when it must not be saved, and a
+/// [`crate::server::train::switch::suggestion_for`]; refused when it must not be saved, and a
 /// low-confidence one only with `confirm=1`, as the Tune step asks), `expect_current` the
 /// default the page's preview compared with. Verifier: `replace_verifier` names the existing
 /// verifier it may replace.
@@ -868,7 +868,7 @@ pub(in crate::server) async fn use_model(
                 let m = crate::benchmark::find_model(&config, &out.name).ok_or_else(|| {
                     anyhow::anyhow!("{} is not in the config, so it has no benchmark", out.name)
                 })?;
-                let s = crate::server::training_switch::suggestion_for(&state, &config, m)
+                let s = crate::server::train::switch::suggestion_for(&state, &config, m)
                     .map_err(anyhow::Error::msg)?;
                 if s.confirm && !checked(&f, "confirm") {
                     anyhow::bail!(
@@ -1011,7 +1011,7 @@ pub(crate) fn apply_use(
     }
 }
 
-/// `POST /training/datasets` (see [`dataset_edit`]): the export folders offered.
+/// `POST /train/train/datasets` (see [`dataset_edit`]): the export folders offered.
 pub(in crate::server) async fn datasets(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
@@ -1051,7 +1051,7 @@ pub(in crate::server) async fn datasets(
     .await
 }
 
-/// `POST /training/dir` (`training_dir`; empty = the default `<data root>/training`): the
+/// `POST /train/train/dir` (`training_dir`; empty = the default `<data root>/training`): the
 /// training folder (`training.dir`), saved with [`save_config`]. The folder must exist and pass
 /// [`checked_training_dir`] (the folder rules, and no write for other accounts). Refused (409) while a run or task is queued or running; otherwise the
 /// save and the queue's move to the new folder ([`sync_store`]) run with every enqueue held off
@@ -1127,7 +1127,7 @@ pub(in crate::server) async fn set_dir(
     .await
 }
 
-/// `POST /training/remove-env`: delete the training environment ([`remove_env_in`]).
+/// `POST /train/train/remove-env`: delete the training environment ([`remove_env_in`]).
 pub(in crate::server) async fn remove_env(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let paths = TrainPaths::for_config(&state.config_read());

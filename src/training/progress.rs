@@ -172,7 +172,7 @@ pub enum MetricFormat {
     Rate,
 }
 
-/// One canonical metric id (`GET /v1/training` `metrics`).
+/// One canonical metric id (`GET /v1/train` `metrics`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct MetricInfo {
     pub id: &'static str,
@@ -908,7 +908,7 @@ pub struct ExtensionNotice {
 }
 
 /// The settings a run trains with, set by the job when the trainer starts (the page's run
-/// settings line; `GET /v1/training` `runs[].progress.settings`).
+/// settings line; `GET /v1/train` `runs[].progress.settings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSettings {
     /// Learning rate (`--lr`); None = the trainer's own (YOLO: the optimizer picks).
