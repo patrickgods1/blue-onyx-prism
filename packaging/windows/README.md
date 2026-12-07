@@ -69,7 +69,12 @@ cargo build --release --locked --bins
     the file itself would not last). Subfolders have no entry for Users. `auth` (the HTTPS key, the accounts; made the
     same way when missing) has its own protected DACL: the same without Users; `tools\hf` (the Hugging Face token of
     `hf-login`) too, the service's SID read. A folder of an earlier install (LocalService modify) is rewritten to this,
-    and what is inside follows through inheritance. Commands that write here, such as `hf-login` or a `fetch` by hand,
+    and what is inside follows through inheritance. What that install's service made for LocalService itself, which
+    inheritance does not reach (a folder it gave a protected DACL, such as `training`, and explicit entries on files
+    such as the config), is reset first: explicit LocalService entries are removed and such a protected DACL inherits
+    again, by a walk that never enters or changes a link (`Reset-BopLocalServiceBelow`). The service's SID is defence
+    in depth: the service still runs in LocalService's logon session, so another process running as LocalService can
+    reach the service's process (running it as its virtual account is a later change). Commands that write here, such as `hf-login` or a `fetch` by hand,
     need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that
     the service's process still belongs to LocalService (`BopWaitServiceExit`), and, from a scheduled task running as
     LocalService (no service SID), that `auth\tls\key.pem` can be neither read nor opened for WRITE_DAC, with a

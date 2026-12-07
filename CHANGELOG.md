@@ -31,10 +31,14 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - Windows MSI: the service gets its own SID (`NT SERVICE\BlueOnyxPrismService`, still running as
   LocalService), and the data folder, `auth` and `tools\hf` are granted to that SID instead of
   LocalService, which every service running as LocalService shares. The service can no longer
-  delete or rename the data folder or `auth` themselves, and no other LocalService process can
-  read or re-permission the files the service creates (an OWNER RIGHTS entry). An upgrade moves the
-  earlier permissions over; `scripts\install_service.ps1` gives a separate `download_dir` the same
-  split.
+  delete or rename the data folder or `auth` themselves, and the files it creates are no longer
+  granted to LocalService itself, nor can their owner (LocalService) re-permission them (an OWNER
+  RIGHTS entry). This is defence in depth, not isolation: the service still runs in LocalService's
+  logon session, so another process running as LocalService can reach the service's process.
+  Running the service as its virtual account is a later change. An upgrade moves the earlier
+  permissions over, including what a pre-release build's service made for LocalService itself (a
+  `training` folder with its own DACL, explicit entries on the config), never following a link;
+  `scripts\install_service.ps1` gives a separate `download_dir` the same split.
 - Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
   folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
   PowerShell steps load only Windows PowerShell's own modules.
@@ -48,9 +52,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   account could rename, a `download_dir` on a drive without permissions (exFAT, FAT, a network
   path) or one that exists without a protected DACL, and junctions where the service writes. A
   `models_dir`, `cache_dir`, `save_image_path` or `log_path` outside the install dir and the data root
-  must pass the data root's rule before it gets the service's Modify grant: never a drive root, a
-  Windows, Program Files or ProgramData folder or the profiles folder, never the install dir or the
-  data root, and an existing one owned by Administrators, SYSTEM or an administrator with nobody else
+  must pass the data root's rule before it gets the service's Modify grant: never a drive root or
+  anything in the Windows folder, Program Files, Program Files (x86), ProgramData or the profiles
+  folder (such as the all-users StartUp folder), never a path through `AppData` or `Start Menu`,
+  never the install dir or the data root, and an existing one owned by Administrators, SYSTEM or an
+  administrator with nobody else
   able to write to it (a new one is made with those permissions). It no
   longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
   `-CheckOnly` runs just the checks.

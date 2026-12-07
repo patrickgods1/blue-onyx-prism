@@ -6,16 +6,18 @@
 //!
 //! The service is named by its own SID, `NT SERVICE\BlueOnyxPrismService` ([`SERVICE_SID`]),
 //! when its token holds it: the archive install's virtual account, and the MSI's LocalService
-//! service once its SID type is unrestricted (`sc qsidtype`, audit S1c M2). LocalService is shared
-//! by every service running as it, so it is named only for a service without its own SID (an
-//! older MSI's). Modify for the service's SID is the installers' layout
+//! service once it has its own SID (`sc qsidtype`, audit S1c M2). LocalService is shared by every
+//! service running as it, so it is named only for a service `sc` says has no SID of its own (an
+//! older MSI's); when that cannot be told, nothing is changed (audit S1c N1, [`protect`]). The
+//! SID is defence in depth: the MSI's service still runs in LocalService's logon session, where
+//! another LocalService process can reach it. Modify for the service's SID is the installers' layout
 //! (`scripts/data_folder.ps1`, `Get-BopModifyAces`): modify on what is inside, inherit-only, the
 //! same without DELETE on the folder itself, and OWNER RIGHTS read-permissions only, so what the
 //! service creates (owned by LocalService) gives no other LocalService process the owner's
 //! implicit right to rewrite its DACL. That also means the service cannot give a folder it made
 //! itself this DACL (it has no WRITE_DAC there): such a folder keeps the data root's inherited
-//! permissions, which name the same accounts, and the start warns until an administrator runs a
-//! command that protects it (see [`crate::private_dir`]).
+//! permissions, which name the same accounts, and the start logs that at debug only (see
+//! [`crate::private_dir`], `private_already`).
 //!
 //! The data root's own ACL lets every local user read (the tray reads the config there), so a
 //! secret cannot rely on it. `icacls` does it, since `unsafe` stays in `src/backend/`: every
@@ -76,7 +78,7 @@ pub(crate) type Run<'a> = &'a dyn Fn(&str, &[OsString]) -> Result<String, String
 /// for LocalSystem (an empty name means it too), which [`grants`] always lists. The built-in
 /// accounts become SIDs: their names are translated, and only the SCM takes the English ones
 /// everywhere. `.\user` is the SCM's own spelling of a local account; `icacls` cannot look up
-/// the dot. LocalService with `own_sid` (the service's SID type is unrestricted, [`own_sid`]) and
+/// the dot. LocalService with `own_sid` (the service has its own SID, [`own_sid`]) and
 /// the service's virtual account are the service's own SID.
 fn service_principal(account: &str, own_sid: bool) -> Option<String> {
     let account = account.trim();
@@ -127,30 +129,38 @@ fn grants(
     out
 }
 
-/// Whether `sc qsidtype` says the service's SID type is unrestricted (its token holds its own
-/// SID). Anything else, an error included, is false: the grant then names LocalService, which
-/// any service running as it holds, so the service is never locked out.
-fn own_sid(run: Run<'_>) -> bool {
+/// Whether the installed service runs with its own SID, from `sc qsidtype` (its field names and
+/// values are not translated): `UNRESTRICTED` or `RESTRICTED` yes, `NONE` no (an older MSI's
+/// service, which only LocalService reaches). `Err` for anything else, a failed `sc` included:
+/// the caller then changes nothing rather than guess (audit S1c N1: a guess of "no" would grant
+/// LocalService, which every service running as it holds).
+fn own_sid(run: Run<'_>) -> Result<bool, String> {
     let args = [
         "qsidtype".into(),
         crate::service_ctl::WINDOWS_SERVICE_NAME.into(),
     ];
-    run("sc.exe", &args).is_ok_and(|out| {
-        out.lines().any(|l| {
-            let mut parts = l.splitn(2, ':');
-            parts.next().is_some_and(|k| k.trim() == "SERVICE_SID_TYPE")
-                && parts.next().is_some_and(|v| v.trim() == "UNRESTRICTED")
-        })
-    })
+    let out = run("sc.exe", &args)?;
+    for line in out.lines() {
+        let mut parts = line.splitn(2, ':');
+        if parts.next().map(str::trim) != Some("SERVICE_SID_TYPE") {
+            continue;
+        }
+        return match parts.next().map(str::trim) {
+            Some("UNRESTRICTED" | "RESTRICTED") => Ok(true),
+            Some("NONE") => Ok(false),
+            other => Err(format!("sc qsidtype said SERVICE_SID_TYPE {other:?}")),
+        };
+    }
+    Err("sc qsidtype named no SERVICE_SID_TYPE".to_string())
 }
 
-/// Whether this process's token holds the service's SID (`whoami /groups`): the service itself,
-/// not another LocalService process (a command started as LocalService by hand, which would lock
-/// itself out of the folder without its own entry). An error is false.
-fn holds_service_sid(run: Run<'_>) -> bool {
+/// Whether this process's token holds the service's SID (`whoami /groups`, matched by SID, so
+/// in any language): the service itself, not another LocalService process. `Err` when `whoami`
+/// fails.
+fn holds_service_sid(run: Run<'_>) -> Result<bool, String> {
     let args = ["/groups", "/fo", "csv", "/nh"].map(OsString::from);
     let sid = format!("\"{}\"", SERVICE_SID.trim_start_matches('*'));
-    run("whoami.exe", &args).is_ok_and(|out| out.lines().any(|l| l.contains(&sid)))
+    Ok(run("whoami.exe", &args)?.lines().any(|l| l.contains(&sid)))
 }
 
 /// The two `icacls` runs. `/reset` first: it drops every explicit entry (a grant of an earlier
@@ -182,7 +192,14 @@ fn parse_whoami(output: &str) -> Option<String> {
 
 /// Protect `dir`. `service`: the service's account, `None` with no service installed. When
 /// either account is unknown the ACL stays as it is: guessing could lock the service, or the
-/// user, out of the secret.
+/// user, out of the secret, or open it to every LocalService process.
+///
+/// Who the service is, for a LocalService service: this process's own token decides first
+/// (`whoami /groups` holds the service's SID: this is the service, which has its own SID); else
+/// `sc qsidtype`. LocalService is granted only when the service has no SID of its own (`NONE`),
+/// never on a guess: an `sc` that fails or answers something else changes nothing (`Err`, which
+/// the callers warn about), and so does a LocalService process that is not the service while the
+/// service has its own SID (its full control entry would reach every LocalService process).
 pub(crate) fn protect(
     dir: &Path,
     service: Result<Option<String>, String>,
@@ -194,15 +211,33 @@ pub(crate) fn protect(
     let answer = run("whoami.exe", &whoami)?;
     let me = parse_whoami(&answer)
         .ok_or_else(|| "whoami did not name the current account".to_string())?;
-    let own = service
-        .as_deref()
-        .is_some_and(|a| service_principal(a, false).as_deref() == Some(LOCAL_SERVICE))
-        && own_sid(run);
-    let principal = service.as_deref().and_then(|a| service_principal(a, own));
     // The service itself: its virtual account (an archive install) or LocalService holding the
     // service's SID (the MSI's).
-    let me_is_the_service = principal.as_deref() == Some(SERVICE_SID)
-        && (me == SERVICE_SID || (me == LOCAL_SERVICE && holds_service_sid(run)));
+    let me_holds = me == SERVICE_SID
+        || (me == LOCAL_SERVICE
+            && holds_service_sid(run)
+                .map_err(|e| format!("could not read this process's groups: {e}"))?);
+    let runs_as_local_service = service
+        .as_deref()
+        .is_some_and(|a| service_principal(a, false).as_deref() == Some(LOCAL_SERVICE));
+    let own = runs_as_local_service
+        && (me_holds
+            || own_sid(run).map_err(|e| {
+                format!(
+                    "could not tell whether the service runs with its own SID ({e}), so the \
+                     folder was left as it is rather than opened to every LocalService process"
+                )
+            })?);
+    if own && me == LOCAL_SERVICE && !me_holds {
+        return Err(
+            "this process runs as LocalService without the service's SID, so it is not \
+                    the service: an entry for it would reach every LocalService process. Run \
+                    the command as an administrator"
+                .to_string(),
+        );
+    }
+    let principal = service.as_deref().and_then(|a| service_principal(a, own));
+    let me_is_the_service = me_holds && principal.as_deref() == Some(SERVICE_SID);
     let grants = grants(principal.as_deref(), &me, me_is_the_service, access);
     for args in icacls_commands(dir, &grants) {
         run("icacls.exe", &args)?;
@@ -488,13 +523,15 @@ mod tests {
         }
     }
 
-    /// [`answering`] with an `sc` that fails (an older Windows, or no service yet).
-    fn recording(calls: &Calls) -> impl Fn(&str, &[OsString]) -> Result<String, String> + '_ {
-        answering(calls, None)
-    }
-
     /// `sc qsidtype`'s answer for a service with its own SID.
     const UNRESTRICTED: &str = "[SC] QueryServiceConfig2 SUCCESS\r\n\r\nSERVICE_NAME: BlueOnyxPrismService\r\nSERVICE_SID_TYPE:  UNRESTRICTED\r\n";
+    /// ... and for one without (an older MSI's).
+    const NO_SID: &str = "[SC] QueryServiceConfig2 SUCCESS\r\n\r\nSERVICE_NAME: BlueOnyxPrismService\r\nSERVICE_SID_TYPE:  NONE\r\n";
+
+    /// [`answering`] with an `sc` that says the service has no SID of its own.
+    fn recording(calls: &Calls) -> impl Fn(&str, &[OsString]) -> Result<String, String> + '_ {
+        answering(calls, Some(NO_SID))
+    }
 
     #[test]
     fn protect_runs_whoami_then_both_icacls_steps() {
@@ -508,7 +545,7 @@ mod tests {
         assert_eq!(calls[0].1, ["/user", "/fo", "csv", "/nh"]);
         assert_eq!(calls[1].1, ["qsidtype", "BlueOnyxPrismService"]);
         assert_eq!(calls[2].1, ["auth", "/reset", "/Q"]);
-        // `sc` failed: LocalService, which the service holds whatever its SID type.
+        // No SID of its own: LocalService is the only way the service reaches the folder.
         assert!(calls[3].1.contains(&"*S-1-5-19:(OI)(CI)M".to_string()));
         assert!(
             calls[3]
@@ -518,37 +555,50 @@ mod tests {
     }
 
     /// A LocalService service with its own SID is granted by that SID, never LocalService, which
-    /// every other service running as it holds too. Only an exact UNRESTRICTED counts.
+    /// every other service running as it holds too. `NONE` is the only answer that grants
+    /// LocalService; anything `sc` cannot tell changes nothing (audit S1c N1: fail closed).
     #[test]
     fn a_service_with_its_own_sid_is_granted_by_it() {
         let service = || Ok(Some("NT AUTHORITY\\LocalService".to_string()));
-        let calls = Calls::default();
-        let run = answering(&calls, Some(UNRESTRICTED));
-        protect(Path::new("auth"), service(), &run, ServiceAccess::Modify).unwrap();
-        let protect_args = calls.borrow()[3].1.clone();
-        assert!(protect_args.contains(&format!("{SERVICE_SID}:(OI)(CI)(IO)M")));
-        assert!(protect_args.contains(&"*S-1-3-4:(OI)(CI)(RC)".to_string()));
-        assert!(!protect_args.iter().any(|a| a.starts_with("*S-1-5-19")));
-
-        for said in [
-            "SERVICE_SID_TYPE:  NONE\r\n",
-            "SERVICE_SID_TYPE:  RESTRICTED\r\n",
-            "SERVICE_SID_TYPE_UNRESTRICTED\r\n",
-            "",
-        ] {
+        for said in [UNRESTRICTED, "SERVICE_SID_TYPE:  RESTRICTED\r\n"] {
             let calls = Calls::default();
             let run = answering(&calls, Some(said));
             protect(Path::new("auth"), service(), &run, ServiceAccess::Modify).unwrap();
             let protect_args = calls.borrow()[3].1.clone();
+            assert!(protect_args.contains(&format!("{SERVICE_SID}:(OI)(CI)(IO)M")));
+            assert!(protect_args.contains(&"*S-1-3-4:(OI)(CI)(RC)".to_string()));
+            assert!(!protect_args.iter().any(|a| a.starts_with("*S-1-5-19")));
+        }
+
+        let calls = Calls::default();
+        let run = answering(&calls, Some(NO_SID));
+        protect(Path::new("auth"), service(), &run, ServiceAccess::Modify).unwrap();
+        assert!(
+            calls.borrow()[3]
+                .1
+                .contains(&"*S-1-5-19:(OI)(CI)M".to_string())
+        );
+
+        for said in [
+            Some("SERVICE_SID_TYPE_UNRESTRICTED\r\n"),
+            Some("SERVICE_SID_TYPE:  SOMETHING\r\n"),
+            Some(""),
+            None,
+        ] {
+            let calls = Calls::default();
+            let run = answering(&calls, said);
+            let why =
+                protect(Path::new("auth"), service(), &run, ServiceAccess::Modify).unwrap_err();
+            assert!(why.contains("own SID"), "{said:?}: {why}");
             assert!(
-                protect_args.contains(&"*S-1-5-19:(OI)(CI)M".to_string()),
-                "{said}: {protect_args:?}"
+                calls.borrow().iter().all(|(tool, _)| tool != "icacls.exe"),
+                "{said:?}: nothing may change"
             );
         }
 
         // Only LocalService asks: the virtual account is the service's SID already.
         let calls = Calls::default();
-        let run = answering(&calls, Some(UNRESTRICTED));
+        let run = answering(&calls, None);
         let virtual_account = Ok(Some("NT SERVICE\\BlueOnyxPrismService".to_string()));
         protect(Path::new("hf"), virtual_account, &run, ServiceAccess::Read).unwrap();
         let calls = calls.borrow();
@@ -556,56 +606,85 @@ mod tests {
         assert!(calls[2].1.contains(&format!("{SERVICE_SID}:(OI)(CI)RX")));
     }
 
-    /// Run by the service itself (LocalService whose token holds the service's SID): no full
-    /// control entry for LocalService, which every other LocalService process would share. Run
-    /// as LocalService without that SID (a command started by hand): its own entry stays, so it
-    /// keeps the folder it protects.
+    /// Run as LocalService: the token's groups decide first. Holding the service's SID, this is
+    /// the service, which gets only the service's grant (no `sc` needed, so a failing `sc` does
+    /// not matter). Without it, while the service has its own SID, nothing changes: an entry for
+    /// this process would be an entry for every LocalService process. Without it and with a
+    /// service that has no SID of its own (an older MSI), LocalService full control, as before.
     #[test]
-    fn the_service_itself_gets_only_the_service_grant() {
+    fn as_localservice_the_token_decides_first() {
+        const HOLDS: &str = "\"NT SERVICE\\BlueOnyxPrismService\",\"Well-known group\",\"S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847\",\"Enabled\"\r\n";
+        const LACKS: &str = "\"Everyone\",\"Well-known group\",\"S-1-1-0\",\"Enabled\"\r\n";
         let service = || Ok(Some("NT AUTHORITY\\LocalService".to_string()));
-        for (groups, kept) in [
+        /// The groups `whoami` lists, what `sc` answers (`None`: it fails) and the tools run
+        /// (`None`: refused before any `icacls`).
+        type Case<'a> = (&'a str, Option<&'a str>, Option<&'a [&'a str]>);
+        let cases: [Case; 5] = [
             (
-                "\"NT SERVICE\\BlueOnyxPrismService\",\"Well-known group\",\"S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847\",\"Enabled\"\r\n",
-                false,
+                HOLDS,
+                None,
+                Some(&["whoami.exe", "whoami.exe", "icacls.exe", "icacls.exe"]),
             ),
             (
-                "\"Everyone\",\"Well-known group\",\"S-1-1-0\",\"Enabled\"\r\n",
-                true,
+                HOLDS,
+                Some(UNRESTRICTED),
+                Some(&["whoami.exe", "whoami.exe", "icacls.exe", "icacls.exe"]),
             ),
-        ] {
+            (LACKS, Some(UNRESTRICTED), None),
+            (LACKS, None, None),
+            (
+                LACKS,
+                Some(NO_SID),
+                Some(&[
+                    "whoami.exe",
+                    "whoami.exe",
+                    "sc.exe",
+                    "icacls.exe",
+                    "icacls.exe",
+                ]),
+            ),
+        ];
+        for (groups, sc, tools_want) in cases {
             let calls = Calls::default();
             let run = |tool: &str, args: &[OsString]| {
                 calls.borrow_mut().push((tool.to_string(), strings(args)));
-                Ok(match (tool, strings(args)[0].as_str()) {
+                match (tool, strings(args)[0].as_str()) {
                     ("whoami.exe", "/user") => {
-                        "\"NT AUTHORITY\\LOCAL SERVICE\",\"S-1-5-19\"\r\n".to_string()
+                        Ok("\"NT AUTHORITY\\LOCAL SERVICE\",\"S-1-5-19\"\r\n".to_string())
                     }
-                    ("whoami.exe", _) => groups.to_string(),
-                    ("sc.exe", _) => UNRESTRICTED.to_string(),
-                    _ => String::new(),
-                })
+                    ("whoami.exe", _) => Ok(groups.to_string()),
+                    ("sc.exe", _) => sc
+                        .map(str::to_string)
+                        .ok_or_else(|| "OpenService FAILED 5".to_string()),
+                    _ => Ok(String::new()),
+                }
             };
-            protect(Path::new("auth"), service(), &run, ServiceAccess::Modify).unwrap();
+            let done = protect(Path::new("auth"), service(), &run, ServiceAccess::Modify);
             let calls = calls.borrow();
             let tools: Vec<_> = calls.iter().map(|(tool, _)| tool.as_str()).collect();
-            assert_eq!(
-                tools,
-                [
-                    "whoami.exe",
-                    "sc.exe",
-                    "whoami.exe",
-                    "icacls.exe",
-                    "icacls.exe"
-                ]
-            );
-            assert_eq!(calls[2].1, ["/groups", "/fo", "csv", "/nh"]);
-            let protect_args = &calls[4].1;
-            assert_eq!(
-                protect_args.contains(&"*S-1-5-19:(OI)(CI)F".to_string()),
-                kept,
-                "{groups}: {protect_args:?}"
-            );
-            assert!(protect_args.contains(&format!("{SERVICE_SID}:(OI)(CI)(IO)M")));
+            let what = format!("{groups} / {sc:?}: {done:?} {calls:?}");
+            match tools_want {
+                None => {
+                    assert!(done.is_err(), "{what}");
+                    assert!(!tools.contains(&"icacls.exe"), "{what}");
+                }
+                Some(want) => {
+                    assert!(done.is_ok(), "{what}");
+                    assert_eq!(tools, want, "{what}");
+                    assert_eq!(calls[1].1, ["/groups", "/fo", "csv", "/nh"]);
+                    let protect_args = &calls[calls.len() - 1].1;
+                    if groups == HOLDS {
+                        assert!(
+                            !protect_args.iter().any(|a| a.starts_with("*S-1-5-19")),
+                            "{what}"
+                        );
+                        assert!(protect_args.contains(&format!("{SERVICE_SID}:(OI)(CI)(IO)M")));
+                    } else {
+                        assert!(protect_args.contains(&"*S-1-5-19:(OI)(CI)F".to_string()));
+                        assert!(!protect_args.iter().any(|a| a.starts_with(SERVICE_SID)));
+                    }
+                }
+            }
         }
     }
 

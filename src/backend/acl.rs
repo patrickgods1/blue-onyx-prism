@@ -10,7 +10,10 @@
 //! ([`BROAD_SIDS`]: Everyone, Users, Authenticated Users, INTERACTIVE) an allow entry gives write
 //! access to, or that the volume keeps no permissions at all (FAT, exFAT). The training folder a
 //! user picks is checked with it ([`crate::private_dir::open_to_others`]). The decision on each
-//! entry ([`ace_grants_write`]) is pure and tested on every OS.
+//! entry ([`ace_grants_write`]) is pure and tested on every OS. [`folder_others`] reads the same
+//! entries for any access by those groups or LocalService ([`ace_grants_others`]): a folder of
+//! secrets that inherits only such a DACL from an installer-made data root is private already
+//! ([`crate::private_dir`], audit S1c N2).
 
 use anyhow::Result;
 use std::path::Path;
@@ -147,7 +150,35 @@ pub enum FolderWriters {
 pub fn folder_writers(dir: &Path) -> Result<FolderWriters> {
     #[cfg(windows)]
     {
-        windows_folder_writers(dir)
+        windows_folder_entries(dir, ace_grants_write)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(FolderWriters::Broad(Vec::new()))
+    }
+}
+
+/// LocalService (`S-1-5-19`): every service running as it holds this SID, so an entry for it is
+/// an entry for all of them.
+pub const LOCAL_SERVICE_SID: &str = "S-1-5-19";
+
+/// Whether one DACL entry gives one of the [`BROAD_SIDS`] or LocalService any access at all
+/// (read included; an inherit-only entry counts too). Deny, object and callback entries are not
+/// read.
+pub fn ace_grants_others(ace_type: u8, mask: u32, sid: &str) -> bool {
+    ace_type == ACCESS_ALLOWED_ACE_TYPE
+        && mask != 0
+        && (BROAD_SIDS.contains(&sid) || sid == LOCAL_SERVICE_SID)
+}
+
+/// The broad groups and LocalService that `dir`'s DACL gives any access ([`ace_grants_others`]):
+/// whether a folder of secrets that inherits its permissions inherits private ones (an empty
+/// list). Windows only; elsewhere always `Broad(vec![])`.
+pub fn folder_others(dir: &Path) -> Result<FolderWriters> {
+    #[cfg(windows)]
+    {
+        windows_folder_entries(dir, ace_grants_others)
     }
     #[cfg(not(windows))]
     {
@@ -213,8 +244,10 @@ fn sid_text(sid: windows::Win32::Security::PSID) -> Option<String> {
     out
 }
 
+/// The SIDs of `dir`'s DACL entries that `keep` (type, mask, SID) picks, each once; a NULL DACL
+/// (everyone full control) lists Everyone.
 #[cfg(windows)]
-fn windows_folder_writers(dir: &Path) -> Result<FolderWriters> {
+fn windows_folder_entries(dir: &Path, keep: fn(u8, u32, &str) -> bool) -> Result<FolderWriters> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows::Win32::Security::{
@@ -280,7 +313,7 @@ fn windows_folder_writers(dir: &Path) -> Result<FolderWriters> {
             )
         };
         if let Some(text) = sid_text(sid)
-            && ace_grants_write(header.AceType, mask, &text)
+            && keep(header.AceType, mask, &text)
             && !broad.contains(&text)
         {
             broad.push(text);
@@ -319,6 +352,58 @@ mod tests {
         ] {
             assert!(!ace_grants_write(0, FULL, sid), "{sid}");
         }
+    }
+
+    /// Any access counts for the "others" rule, read included, and LocalService is one of them;
+    /// the folder's own accounts never are.
+    #[test]
+    fn others_are_the_broad_groups_and_localservice_with_any_access() {
+        const READ_EXECUTE: u32 = 0x0012_00a9;
+        for sid in BROAD_SIDS.iter().chain([&LOCAL_SERVICE_SID]) {
+            assert!(ace_grants_others(0, READ_EXECUTE, sid), "{sid}");
+            assert!(ace_grants_others(0, 0x0002_0000, sid), "READ_CONTROL {sid}");
+            assert!(!ace_grants_others(0, 0, sid), "{sid}");
+            assert!(!ace_grants_others(1, READ_EXECUTE, sid), "deny {sid}");
+        }
+        for sid in ["S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-544", "S-1-3-4"] {
+            assert!(!ace_grants_others(0, 0x001f_01ff, sid), "{sid}");
+        }
+    }
+
+    /// A real DACL: an owner-only folder has no others; a read entry for Users, then one for
+    /// LocalService, are listed.
+    #[cfg(windows)]
+    #[test]
+    fn folder_others_reads_the_real_dacl() {
+        let dir = std::env::temp_dir().join(format!("bop_acl_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icacls = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        // OWNER RIGHTS full control keeps this account (the owner) able to remove the folder.
+        icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"]);
+        if folder_others(&dir).unwrap() == FolderWriters::NoAcls {
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        assert_eq!(folder_others(&dir).unwrap(), FolderWriters::Broad(vec![]));
+        icacls(&["/grant", "*S-1-5-32-545:(R)", "/Q"]);
+        assert_eq!(
+            folder_others(&dir).unwrap(),
+            FolderWriters::Broad(vec!["S-1-5-32-545".to_string()])
+        );
+        assert_eq!(folder_writers(&dir).unwrap(), FolderWriters::Broad(vec![]));
+        icacls(&["/grant", "*S-1-5-19:(OI)(CI)(IO)(RX)", "/Q"]);
+        let FolderWriters::Broad(others) = folder_others(&dir).unwrap() else {
+            panic!("acls")
+        };
+        assert!(others.contains(&"S-1-5-19".to_string()), "{others:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(not(windows))]

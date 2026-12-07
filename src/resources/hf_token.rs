@@ -1111,12 +1111,15 @@ mod tests {
 
     type Calls = std::cell::RefCell<Vec<(String, Vec<String>)>>;
 
-    /// A fake of the tools: `whoami` answers, the rest succeed; the calls are kept.
+    /// A fake of the tools: `whoami` and `sc` answer, the rest succeed; the calls are kept.
     fn recording(calls: &Calls) -> impl Fn(&str, &[std::ffi::OsString]) -> Result<String, String> {
         move |tool, args| {
             calls.borrow_mut().push((tool.to_string(), strings(args)));
             Ok(if tool == "whoami.exe" {
                 "\"pc\\me\",\"S-1-5-21-9-1001\"\r\n".to_string()
+            } else if tool == "sc.exe" {
+                // A service without its own SID: the case that grants LocalService.
+                "SERVICE_SID_TYPE:  NONE\r\n".to_string()
             } else {
                 String::new()
             })

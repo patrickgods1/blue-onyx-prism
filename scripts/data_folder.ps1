@@ -402,6 +402,104 @@ function Initialize-BopSubfolder([string]$Root, [string]$Path, [string]$Dacl, [s
     if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Path) -Dacl $Dacl)) { throw "$Path does not have the permissions setup gave it." }
 }
 
+# What an S1b data folder's service made for LocalService itself (audit S1c S2), which the new
+# root DACL does not reach: Windows passes a DACL on only to entries that inherit, and replaces
+# only the inherited entries there. A folder the S1b service gave a protected DACL of its own
+# (training: LocalService full control) and a file with explicit copies of its folder's entries
+# (the config, written anew on every save: LocalService modify) would keep LocalService's access,
+# which every service running as LocalService shares. So, below an accepted $Root whose DACL still
+# names LocalService, every file and folder (never auth and tools\hf themselves: setup gives them
+# exact DACLs next; what is in them is walked): explicit LocalService entries are removed, and a
+# protected DACL that names LocalService, or belongs to an entry LocalService owns, is made to
+# inherit again (its other explicit entries stay). Links (junctions, symbolic links, other reparse
+# points) are never entered or changed, only counted; before each write the entry and every folder
+# up to $Root are checked again (Assert-BopNoLink). Run before the root's DACL is replaced: a
+# setup stopped on the way finds LocalService on the root and walks again.
+#
+# What stays open, on a pre-release S1b install only: the check before each write is by path, so
+# a LocalService process that swaps a folder for a link in the moment between the check and the
+# write could have the write follow it (handle-based writes are follow-up S1d); and until the root
+# DACL's propagation reaches each entry after the walk, entries that inherit the old LocalService
+# entry keep it. Neither applies to a data folder made by this version, which never names
+# LocalService. An entry that cannot be read or changed is named and left (setup goes on).
+function Reset-BopLocalServiceEntry([string]$Root, [string]$Path, [bool]$IsDir) {
+    $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    if ($IsDir) { $item = New-Object System.IO.DirectoryInfo($Path) } else { $item = New-Object System.IO.FileInfo($Path) }
+    if ($BopAclExtensions) { $sec = $BopAclExtensions::GetAccessControl($item, $sections) } else { $sec = $item.GetAccessControl($sections) }
+    $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($sec.GetSecurityDescriptorSddlForm($sections))
+    $protected = ($sd.ControlFlags -band [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -ne 0
+    $ownedByLS = ($null -ne $sd.Owner) -and $sd.Owner.Value -eq $BopLS
+    $keep = New-Object System.Collections.Generic.List[System.Security.AccessControl.GenericAce]
+    $explicitLS = 0
+    $namesLS = $false
+    if ($null -ne $sd.DiscretionaryAcl) {
+        foreach ($ace in $sd.DiscretionaryAcl) {
+            $isLS = ($ace -is [System.Security.AccessControl.KnownAce]) -and $ace.SecurityIdentifier.Value -eq $BopLS
+            if ($isLS) { $namesLS = $true }
+            if ($ace.IsInherited) { continue }
+            if ($isLS) { $explicitLS++ } else { $keep.Add($ace) }
+        }
+    }
+    $unprotect = $protected -and ($namesLS -or $ownedByLS)
+    if ($explicitLS -eq 0 -and -not $unprotect) { return $false }
+    $acl = New-Object System.Security.AccessControl.RawAcl([System.Security.AccessControl.RawAcl]::AclRevision, $keep.Count)
+    for ($i = 0; $i -lt $keep.Count; $i++) { $acl.InsertAce($i, $keep[$i]) }
+    $flags = [System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent -bor [System.Security.AccessControl.ControlFlags]::SelfRelative
+    if ($protected -and -not $unprotect) { $flags = $flags -bor [System.Security.AccessControl.ControlFlags]::DiscretionaryAclProtected }
+    $dacl = (New-Object System.Security.AccessControl.RawSecurityDescriptor($flags, $null, $null, $null, $acl)).GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($IsDir) { $new = New-Object System.Security.AccessControl.DirectorySecurity } else { $new = New-Object System.Security.AccessControl.FileSecurity }
+    $new.SetSecurityDescriptorSddlForm($dacl, [System.Security.AccessControl.AccessControlSections]::Access)
+    # Right before the write: the entry is still no link, nor is any folder up to $Root.
+    if ($IsDir) {
+        Assert-BopNoLink $Root $Path
+    } else {
+        Assert-BopNoLink $Root ([System.IO.Path]::GetDirectoryName($Path))
+        $a = Get-BopAttributes $Path
+        if ($null -eq $a -or (Test-BopLink $a) -or ($a -band [System.IO.FileAttributes]::Directory) -ne 0) { throw "$Path changed while setup read it" }
+    }
+    if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($item, $new) } else { $item.SetAccessControl($new) }
+    return $true
+}
+
+function Reset-BopLocalServiceBelow([string]$Root) {
+    $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $own = @((Join-Path $top 'auth'), (Join-Path $top 'tools\hf'))
+    $changed = 0
+    $links = 0
+    $failed = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($top)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        try {
+            Assert-BopNoLink $top $dir
+            $entries = @([System.IO.Directory]::EnumerateFileSystemEntries($dir))
+        } catch {
+            $failed.Add("$dir ($(Get-BopOneLine $_.Exception.Message))")
+            continue
+        }
+        foreach ($e in $entries) {
+            try {
+                $a = Get-BopAttributes $e
+                if ($null -eq $a) { continue }
+                if (Test-BopLink $a) { $links++; continue }
+                $isDir = ($a -band [System.IO.FileAttributes]::Directory) -ne 0
+                if ($isDir) { $stack.Push($e) }
+                if ($own -contains $e) { continue }
+                if (Reset-BopLocalServiceEntry $top $e $isDir) { $changed++ }
+            } catch {
+                $failed.Add("$e ($(Get-BopOneLine $_.Exception.Message))")
+            }
+        }
+    }
+    if ($changed -gt 0) { Write-BopLine "Blue Onyx Prism data folder: removed LocalService's own entries from $changed files and folders in $top (they now inherit the service's)." }
+    if ($links -gt 0) { Write-BopLine "Blue Onyx Prism data folder: left $links links in $top as they are (never followed)." }
+    if ($failed.Count -gt 0) {
+        $shown = @($failed | Select-Object -First 5) -join '; '
+        Write-BopLine "Blue Onyx Prism data folder: could not check or change the permissions of $($failed.Count) entries in $top, which may still let LocalService in: $shown. Give them the folder's permissions (icacls <path> /reset /T as administrator)."
+    }
+}
+
 # The SID of the virtual account NT SERVICE\<Name>: S-1-5-80- and the SHA-1 of the upper-case
 # name (UTF-16LE) as five little-endian 32-bit numbers. Known before the service exists, so a
 # check can name it before anything is changed. (TrustedInstaller gives $BopTI.)
@@ -544,7 +642,9 @@ function Invoke-BopMsiInstall {
             return 1
         }
         $rootDacl = Get-BopRootDacl $BopSvc -UsersReadFiles -Admin $Admin
-        if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
+        $rootSddl = Get-BopSddl $Root
+        if ($rootSddl -match ";(LS|$BopLS)\)") { Reset-BopLocalServiceBelow $Root }
+        if (-not (Test-BopSddlExact -Sddl $rootSddl -Dacl $rootDacl)) {
             Assert-BopNoLink $Root $Root
             Set-BopDacl $Root $rootDacl
             Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Root."

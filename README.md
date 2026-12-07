@@ -1711,8 +1711,11 @@ example to `<name>.old`), run the script again, which then makes the folder with
 permissions, and copy back what you trust. `models`, `cache`, `tools`, `openvino`, `onnxruntime`,
 `.downloads`, `auth`, `tools\hf` and the folders the config names must not be junctions or links.
 A `models_dir`, `cache_dir`, `save_image_path` or `log_path` outside the install dir and the data
-root gets Modify, so it passes the data root's rule too: never a drive root, the Windows folder or
-anything below it, Program Files, ProgramData or the profiles folder; no folder above it another
+root gets Modify, so it passes the data root's rule too: never a drive root or anything in the
+Windows folder, Program Files, Program Files (x86), ProgramData or the profiles folder (`C:\Users`;
+for example the all-users StartUp folder, which every logon runs, or a vendor's ProgramData plug-in
+folder), never a path through a folder named `AppData` or `Start Menu`, nor one written with a
+short (8.3) name or a trailing dot or space; no folder above it another
 account could rename; and, when it exists, owned by Administrators, SYSTEM or an administrator with
 nobody else able to write to it (a missing one is made with Administrators, SYSTEM and the service
 only). None of them may be the install dir or the data root, or a folder above them.

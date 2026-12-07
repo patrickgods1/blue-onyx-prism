@@ -22,13 +22,15 @@
       auth, tools\hf and the models_dir / cache_dir / save_image_path / log_path the config
       names) are not junctions or links.
     - Each models_dir / cache_dir / save_image_path / log_path the config names gets Modify, so
-      one outside the install dir and the data root passes the data root's rule: never a folder
-      of Windows or of all programs (a drive root, the Windows folder and anything below it,
-      Program Files, ProgramData, the profiles folder), no folder above it that another account
-      could rename, and, when it exists, a real folder owned by Administrators, SYSTEM or an
-      administrator that nobody else can write to (a missing one is made with a protected DACL:
-      Administrators, SYSTEM, the service account). None may be the install dir or the data root,
-      or a folder above them.
+      one outside the install dir and the data root passes the data root's rule. It is never a
+      drive root or anywhere in the Windows folder, Program Files, Program Files (x86),
+      ProgramData or the profiles folder (C:\Users), and no folder in its path is named AppData
+      or Start Menu, or carries a short (8.3) name or a trailing dot or space. It has no folder
+      above it that another account could rename, and, when it exists, it is a real folder owned
+      by Administrators, SYSTEM or an administrator that nobody else can write to (a missing one
+      is made with a protected DACL: Administrators, SYSTEM, the service account). None may be the
+      install dir or the data root, or a folder above them; one inside either follows that
+      folder's rule instead.
     Then it changes, in this order. A failure from here on is not undone (the old service may
     already be deleted): fix its cause and run the script again, which starts over.
     - Creates the Application event log source "BlueOnyxPrism"
@@ -254,14 +256,34 @@ function Test-BopWithin([string]$Path, [string]$Folder) {
 }
 # Paths the service config names (relative ones resolve against the install dir; models_dir
 # against download_dir). Each gets Modify, so one outside the install dir and the data root must
-# pass the data root's rule first (audit S1c L6): a folder Windows or another program owns
-# (C:\Windows, Program Files, ProgramData, a drive root, the profiles folder) is refused by name,
-# and any other must have no folder above it that someone else could rename and, when it exists,
-# be a real folder owned by Administrators, SYSTEM or an administrator that nobody else can write
-# to; a missing one is made with a protected DACL (Administrators, SYSTEM, the service). The
-# install dir and the data root themselves, or a folder above them, are refused: Modify there
-# would let the service write beside its own exe and the CLI.
-$systemFolders = @($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | Select-Object -Unique
+# pass the data root's rule first (audit S1c L6). Refused by name: a drive root; anything in the
+# Windows folder, Program Files, Program Files (x86), ProgramData or the profiles folder (their
+# owner and writers pass the rule below, yet Modify there reaches what Windows, other programs or
+# other users run: C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp is owned by
+# SYSTEM and only SYSTEM and Administrators write in it, and every user's logon runs what is in
+# it; a vendor's ProgramData plug-in folder is the same); a path with a folder named AppData or
+# Start Menu (per-user programs and settings, wherever the profile lives); and a folder named by a
+# short (8.3) name or with a trailing dot or space, which could name one of those folders without
+# matching its name here. Any other must have no folder above it that someone else could rename
+# and, when it exists, be a real folder owned by Administrators, SYSTEM or an administrator that
+# nobody else can write to; a missing one is made with a protected DACL (Administrators, SYSTEM,
+# the service). The install dir and the data root themselves, or a folder above them, are
+# refused: Modify there would let the service write beside its own exe and the CLI. One inside
+# either (the data root may be under ProgramData: the MSI's is) follows that folder's rule.
+$systemTrees = @($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') } | Select-Object -Unique
+# Why the folder $Path is refused by name (see above), $null when it is not.
+function Get-BopNamedFolderProblem([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if (-not [System.IO.Path]::GetDirectoryName($full)) { return 'is a drive root' }
+    $tree = @($systemTrees | Where-Object { Test-BopWithin $full $_ }) | Select-Object -First 1
+    if ($tree) { return "is in $tree, a folder of Windows, of all programs or of the users" }
+    $parts = @($full.Substring([System.IO.Path]::GetPathRoot($full).Length).Split('\') | Where-Object { $_ })
+    $user = @($parts | Where-Object { $_ -ieq 'AppData' -or $_ -ieq 'Start Menu' }) | Select-Object -First 1
+    if ($user) { return "has a folder named $user in its path, which holds a user's programs or settings" }
+    $odd = @($parts | Where-Object { $_ -match '~\d' -or $_ -match '[. ]$' }) | Select-Object -First 1
+    if ($odd) { return "has the folder name '$odd', a short (8.3) name or one with a trailing dot or space; name it by its full name" }
+    return $null
+}
 $makeDirs = [System.Collections.Generic.List[string]]::new()
 foreach ($named in @(
         @("models_dir", (Get-ConfigPath "models_dir" $dataRoot)),
@@ -275,9 +297,9 @@ foreach ($named in @(
     }
     $dataDirs.Add($d)
     if ((Test-BopWithin $d $InstallDir) -or (Test-BopWithin $d $dataRoot)) { continue }
-    $isDriveRoot = -not [System.IO.Path]::GetDirectoryName($d)
-    if ($isDriveRoot -or @($systemFolders | Where-Object { (Test-BopWithin $d $_) -and ((Test-BopWithin $_ $d) -or $_ -ieq $env:SystemRoot) }).Count -gt 0) {
-        Stop-Install "$key $d is a folder of Windows or of all programs (a drive root, the Windows folder, Program Files, ProgramData or the profiles folder): the service would get Modify on it. Name a folder of its own in the config and run this script again."
+    $named = Get-BopNamedFolderProblem $d
+    if ($named) {
+        Stop-Install "$key $d $named, so it is refused: the service would get Modify on it. A drive root, anything in the Windows folder, Program Files, ProgramData or the profiles folder, and a path through AppData or Start Menu are refused. Name a folder of its own (for example D:\BlueOnyxPrism\logs, or one inside the data root) in the config and run this script again."
     }
     $v = Get-BopVolumeProblem $d
     if ($v) { Stop-Install "$key`: $v." }

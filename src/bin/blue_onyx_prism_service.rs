@@ -54,7 +54,8 @@
 /// `--config <path>` / `--config=<path>` ([`blue_onyx_prism::cli::service_config_arg`]),
 /// [`SET_PRESHUTDOWN`] and [`REMOVE_DATA_FOLDER`].
 fn version_requested() -> bool {
-    std::env::args()
+    // args_os: a non-Unicode argument (a folder for --remove-data-folder) must not panic.
+    std::env::args_os()
         .skip(1)
         .any(|a| a == "--version" || a == "-V")
 }
@@ -66,7 +67,7 @@ const SET_PRESHUTDOWN: &str = "--set-preshutdown-timeout";
 
 #[cfg(windows)]
 fn set_preshutdown_requested() -> bool {
-    std::env::args().skip(1).any(|a| a == SET_PRESHUTDOWN)
+    std::env::args_os().skip(1).any(|a| a == SET_PRESHUTDOWN)
 }
 
 /// Uninstall-time argument (`REMOVEDATA=1`, run as SYSTEM by `scripts\data_folder.ps1` after its

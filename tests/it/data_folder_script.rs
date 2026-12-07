@@ -15,6 +15,14 @@ fn the_data_folder_rule_passes_its_checks() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = repo.join("packaging/windows/test-data-folder.ps1");
     let base = common::temp_dir("data_folder_script");
+    // The folders `install_service.ps1 -CheckOnly` accepts in a config may not be in a profile
+    // (the temp dir is), so they go to a new folder straight under the system drive, which the
+    // script makes (only when it runs those cases) and this guard removes.
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let named = NamedBase(std::path::PathBuf::from(format!(
+        "{drive}\\bop-test-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
     // A PSModulePath inherited from pwsh 7 (CI's default shell) makes Windows PowerShell load
     // PowerShell 7's modules, which fail; without it powershell.exe uses its own default.
     let out = Command::new("powershell.exe")
@@ -32,6 +40,8 @@ fn the_data_folder_rule_passes_its_checks() {
         .arg(&*base)
         .arg("-ServiceExe")
         .arg(env!("CARGO_BIN_EXE_blue-onyx-prism-service"))
+        .arg("-NamedBase")
+        .arg(&named.0)
         .output()
         .expect("run powershell.exe");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -46,6 +56,18 @@ fn the_data_folder_rule_passes_its_checks() {
         Some("all ok"),
         "test-data-folder.ps1 did not end with `all ok`:\n{stdout}\n{stderr}"
     );
+}
+
+/// `-NamedBase`, removed when the test ends (std's `remove_dir_all` removes a junction in it
+/// without following it). Kept with `BOP_KEEP_TEST_DIRS=1`, like `common::temp_dir`.
+struct NamedBase(std::path::PathBuf);
+
+impl Drop for NamedBase {
+    fn drop(&mut self) {
+        if std::env::var_os("BOP_KEEP_TEST_DIRS").is_none() && self.0.exists() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 /// The MSI runs the script from the program folder after InstallFiles and before the service
