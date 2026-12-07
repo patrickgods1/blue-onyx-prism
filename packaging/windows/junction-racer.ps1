@@ -22,6 +22,16 @@
     -RacerSeconds pass. Writes the outcome to -RacerLog: "converted" or not, how many tries met the folder
     empty, and the Win32 error of each kind (5 access denied, 145 not empty, ...). -RacerReady is made
     when the loop starts.
+
+    With -RacerFlip (the race against a delete of a folder this account may change,
+    tests/it/remove_data_folder.rs and smoke-test.ps1): every empty folder named v* below
+    -RacerPath (found once, before -RacerReady is made) is turned into a mount point to
+    -RacerTarget, all of them, then back into a plain folder (FSCTL_DELETE_REPARSE_POINT), each
+    state held for -RacerHoldMs, over and over until -RacerStop appears or -RacerSeconds pass. A
+    delete that checks an entry, then opens it by path (rd /s) meets a plain folder at the check
+    and the mount point at the open, and deletes the target's files; one that opens every entry
+    by handle without following links never does. Writes "flipped <conversions> of <folders>" to
+    -RacerLog. A -RacerTarget in \\?\Volume{...}\ form makes a mount point of a volume path.
 #>
 # Prefixed: a dot-sourced script's parameters land in the caller's scope.
 param(
@@ -30,6 +40,8 @@ param(
     [string]$RacerLog = '',
     [string]$RacerStop = '',
     [string]$RacerReady = '',
+    [switch]$RacerFlip,
+    [double]$RacerHoldMs = 1.0,
     [int]$RacerSeconds = 300
 )
 
@@ -54,9 +66,10 @@ public static class BopRacer {
     const uint FSCTL_SET_REPARSE_POINT = 0x000900A4;
     static readonly IntPtr Invalid = new IntPtr(-1);
 
-    // A mount point (junction) reparse buffer to target.
+    // A mount point (junction) reparse buffer to target (a drive path, or \\?\Volume{...}\...).
     static byte[] MountPoint(string target) {
-        byte[] sub = Encoding.Unicode.GetBytes(@"\??\" + target);
+        string nt = target.StartsWith(@"\\?\") ? @"\??\" + target.Substring(4) : @"\??\" + target;
+        byte[] sub = Encoding.Unicode.GetBytes(nt);
         byte[] print = Encoding.Unicode.GetBytes(target);
         int pathLen = sub.Length + 2 + print.Length + 2;
         var b = new byte[8 + 8 + pathLen];
@@ -84,6 +97,45 @@ public static class BopRacer {
             if (ok) return 0;
         }
         return err;
+    }
+
+    const uint FSCTL_DELETE_REPARSE_POINT = 0x000900AC;
+
+    // Sets (or with del, removes) the mount point of path; true when it worked.
+    static bool Reparse(string path, byte[] buffer, bool del) {
+        IntPtr h = CreateFileW(path, FILE_WRITE_ATTRIBUTES, SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT, IntPtr.Zero);
+        if (h == Invalid) return false;
+        int got;
+        bool ok = DeviceIoControl(h, del ? FSCTL_DELETE_REPARSE_POINT : FSCTL_SET_REPARSE_POINT, buffer, buffer.Length, IntPtr.Zero, 0, out got, IntPtr.Zero);
+        CloseHandle(h);
+        return ok;
+    }
+
+    static void Hold(double ms) {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.Elapsed.TotalMilliseconds < ms) { }
+    }
+
+    // The folders the flip mode turns: every folder named v* below root.
+    public static string[] Victims(string root) {
+        return Directory.GetDirectories(root, "v*", SearchOption.AllDirectories);
+    }
+
+    // Turns every folder of paths into a mount point to target and back, holdMs each, until
+    // stopFile appears or seconds pass.
+    public static string Flip(string[] paths, string target, string stopFile, double holdMs, int seconds) {
+        byte[] set = MountPoint(target);
+        byte[] del = new byte[8];
+        BitConverter.GetBytes(0xA0000003u).CopyTo(del, 0);
+        long flips = 0;
+        DateTime end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end && !File.Exists(stopFile)) {
+            foreach (string p in paths) if (Reparse(p, set, false)) flips++;
+            Hold(holdMs);
+            foreach (string p in paths) Reparse(p, del, true);
+            Hold(holdMs);
+        }
+        return "flipped " + flips + " of " + paths.Length;
     }
 
     public static string Race(string path, string target, string stopFile, int seconds) {
@@ -205,7 +257,8 @@ public static class BopRestricted {
 
 # Start the racer as described above; returns its process (Id, Process) and its files. $Work: a folder this function makes
 # writable for Users (the racer's script copy, its TEMP for Add-Type, its log and marker files).
-function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int]$Seconds = 300) {
+# -Flip: the flip mode (see the top).
+function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int]$Seconds = 300, [switch]$Flip) {
     if (-not ('BopRestricted' -as [type])) { Add-Type -TypeDefinition $LauncherSource }
     New-Item -ItemType Directory -Force -Path $Work | Out-Null
     & icacls.exe $Work /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
@@ -215,6 +268,7 @@ function Start-JunctionRacer([string]$Path, [string]$Target, [string]$Work, [int
     $log = Join-Path $Work 'racer.log'; $stop = Join-Path $Work 'stop'; $ready = Join-Path $Work 'ready'
     Remove-Item -LiteralPath $log, $stop, $ready -Force -ErrorAction SilentlyContinue
     $cmd = "`"$ps`" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$copy`" -RacerPath `"$Path`" -RacerTarget `"$Target`" -RacerLog `"$log`" -RacerStop `"$stop`" -RacerReady `"$ready`" -RacerSeconds $Seconds"
+    if ($Flip) { $cmd += " -RacerFlip" }
     $saved = $env:TEMP, $env:TMP
     $env:TEMP = $Work; $env:TMP = $Work
     try {
@@ -249,8 +303,14 @@ if ($RacerPath) {
         Add-Type -TypeDefinition $RacerSource
         $who = [System.Security.Principal.WindowsIdentity]::GetCurrent()
         $admin = (New-Object System.Security.Principal.WindowsPrincipal($who)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-        Set-Content -LiteralPath $RacerReady -Value "admin=$admin"
-        $result = [BopRacer]::Race($RacerPath, $RacerTarget, $RacerStop, $RacerSeconds)
+        if ($RacerFlip) {
+            $victims = [BopRacer]::Victims($RacerPath)
+            Set-Content -LiteralPath $RacerReady -Value "admin=$admin"
+            $result = [BopRacer]::Flip($victims, $RacerTarget, $RacerStop, $RacerHoldMs, $RacerSeconds)
+        } else {
+            Set-Content -LiteralPath $RacerReady -Value "admin=$admin"
+            $result = [BopRacer]::Race($RacerPath, $RacerTarget, $RacerStop, $RacerSeconds)
+        }
         Set-Content -LiteralPath $RacerLog -Value "$result admin=$admin"
     } catch {
         Set-Content -LiteralPath $RacerLog -Value "racer-failed $($_.Exception.Message)"

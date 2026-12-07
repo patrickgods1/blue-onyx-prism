@@ -47,6 +47,7 @@ mod live_config;
 mod multi_model_http;
 mod postprocess;
 mod provision;
+mod remove_data_folder;
 mod resources;
 mod review_walk;
 mod select;

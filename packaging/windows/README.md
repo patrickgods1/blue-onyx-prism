@@ -22,7 +22,8 @@ cargo build --release --locked --bins
   14.44.35211.0, versions and SHA-256 in the build log); the release zip has the same files. Windows looks in the program
   folder before System32, so the exes and the OpenVINO / ONNX Runtime DLLs they load use these copies; `smoke-test.ps1`
   checks the running service loaded them from there.
-- Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
+- Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService` with its own SID `NT SERVICE\BlueOnyxPrismService`:
+  `sc sidtype ... unrestricted`, custom action `SetServiceSidType`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
   restarts after 5 s / 30 s / 120 s (count reset after 1 h). Its only required privilege is `SeChangeNotifyPrivilege`:
   the SCM removes every other one from the process, as `scripts\install_service.ps1` does.
 - `C:\ProgramData\BlueOnyxPrism`: config, models, cache, logs. It fails closed (`scripts\data_folder.ps1`, installed
@@ -34,7 +35,8 @@ cargo build --release --locked --bins
     those inherited entries first.
   - **An existing folder** is used only when it is a real folder (not a junction or other reparse point), owned by
     Administrators or SYSTEM, its DACL protected and no allow entry giving a write, delete or permission right to
-    anyone but Administrators, SYSTEM and LocalService (a NULL DACL fails). Anything else (0.1.0 and 0.2.0 left it
+    anyone but Administrators, SYSTEM and the service (its SID; LocalService on a folder of an install from before the
+    service had its own SID, whose DACL is then rewritten as below) (a NULL DACL fails). Anything else (0.1.0 and 0.2.0 left it
     inherited and writable by Users) stops the install with exit code 1603, a line starting `Blue Onyx Prism setup
     stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
     nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
@@ -58,13 +60,28 @@ cargo build --release --locked --bins
     service uses another). As SYSTEM it loads only Windows
     PowerShell's own modules (`PSModulePath` set first: a folder of the machine's path others can write could
     otherwise plant one).
-  - Its DACL is then made exactly: Administrators/SYSTEM full control, LocalService modify, Users read and execute on
-    the folder and the files directly in it only (`(OI)(NP)`: the tray reads the port from the config; the service
-    replaces that file on every save, so a grant on the file itself would not last). Subfolders have no entry for
-    Users. `auth` (the HTTPS key, the accounts; made the same way when missing) has its own protected DACL:
-    Administrators/SYSTEM full control, LocalService modify, no Users; `tools\hf` (the Hugging Face token of
-    `hf-login`) too, LocalService read. Commands that write here, such as `hf-login` or a `fetch` by hand, need an
-    elevated terminal.
+  - Its DACL is then made exactly: Administrators/SYSTEM full control; the service's SID modify on what is inside
+    (inherit-only) and, on the folder itself, modify without DELETE (it cannot rename the folder away); OWNER RIGHTS
+    read-permissions only, inherited by everything (the service's process is LocalService, so what it creates is owned
+    by LocalService, and an owner may otherwise always rewrite a DACL: every other service running as LocalService
+    could give itself the HTTPS key); Users read and execute on the folder and the files directly in it only
+    (`(OI)(NP)`: the tray reads the port from the config; the service replaces that file on every save, so a grant on
+    the file itself would not last). Subfolders have no entry for Users. `auth` (the HTTPS key, the accounts; made the
+    same way when missing) has its own protected DACL: the same without Users; `tools\hf` (the Hugging Face token of
+    `hf-login`) too, the service's SID read. A folder of an earlier install (LocalService modify) is rewritten to this,
+    and what is inside follows through inheritance. What that install's service made for LocalService itself, which
+    inheritance does not reach (a folder it gave a protected DACL, such as `training`, and explicit entries on files
+    such as the config), and anything another LocalService process could have re-permissioned there, is reset first:
+    every file and folder with an explicit entry, a protected DACL or a NULL DACL inherits again with no explicit entry
+    (`icacls /reset`), by a walk that never enters or changes a link (`Reset-BopLocalServiceBelow`). An entry it cannot
+    reset is named in a `Blue Onyx Prism data folder WARNING:` line of the MSI log (the smoke test fails on one) and
+    left; no later setup walks again. The service's SID is defence
+    in depth: the service still runs in LocalService's logon session, so another process running as LocalService can
+    reach the service's process (running it as its virtual account is a later change). Commands that write here, such as `hf-login` or a `fetch` by hand,
+    need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that
+    the service's process still belongs to LocalService (`BopWaitServiceExit`), and, from a scheduled task running as
+    LocalService (no service SID), that `auth\tls\key.pem` can be neither read nor opened for WRITE_DAC, with a
+    control file that task owns, which it can open for WRITE_DAC.
   - What a folder that passes holds is not checked: only the accounts above could have written it. A folder that a
     pre-release build protected after making it (mkdir, then icacls) could have been changed in between; set such a
     folder aside the way the README describes for 0.2.0.
@@ -103,11 +120,13 @@ allow their TCP port from the local subnet only, on the Domain and Private netwo
 config if you change them. They must differ (the install refuses otherwise). Example:
 `msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder cannot be changed: `INSTALLFOLDER=` is refused before anything is installed (`RefuseInstallFolder`), and an upgrade of an install in a folder an older version let you pick goes to `C:\Program Files\Blue Onyx Prism`. `MsiLogging` is on (`voicewarmup`), so even an install without `/l*v` leaves a log (`%TEMP%\MSI*.LOG`) that the error dialog names.
 
-`REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check (then with
-`rd /s`, which removes a junction it finds inside without following it); a folder that fails stays, with a line in the
-log. That check trusts LocalService, which may change the folder: a process of that shared account could swap a
-subfolder for a junction after `rd` listed it, and `rd` would delete the target as SYSTEM (as 0.2.0 and earlier did;
-the follow-up to PR #261 deletes by handle and gives the service its own SID). Only
+`REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check; a folder that
+fails stays, with a line in the log. The delete is `blue-onyx-prism-service.exe --remove-data-folder <folder>`, run as
+SYSTEM from the program folder before its files go: it opens every entry by handle relative to its parent and deletes
+a junction, symbolic link or mount point as the link, never entering it (Rust's `std::fs::remove_dir_all`), so the
+service's account, which may change the folder, cannot steer it elsewhere by swapping a subfolder for a link during
+the delete, as it could with `rd /s` (which lists a folder, then works by path). A file the stopping service still
+holds is tried again for 10 s, then left with a line in the log. Without the exe the folder stays (never `rd`). Only
 the value `1` does. `KEEPDATA=1` asked for keeping
 that folder before it became the default: it is still accepted, so old scripts work, and wins over `REMOVEDATA=1`.
 
@@ -162,7 +181,10 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   0.2.0 ACL and a token is refused and unchanged; the README's manual step (rename to `BlueOnyxPrism.old`, install,
   copy the dataset back with `robocopy /E /XJ /COPY:DAT`, which leaves a junction planted in it behind, never the
   config) then succeeds, and `KEEPDATA=1` keeps the data. A token in `tools\hf` of a trusted
-  folder gets its protected DACL, and `REMOVEDATA=1` removes everything.
+  folder gets its protected DACL. The delete `REMOVEDATA=1` runs is raced first: an account with Administrators
+  removed from its token turns 50 empty subfolders into mount points to an administrators-only canary and back, over
+  and over, while the delete runs; `rd /s /q` must be caught at least once (or the race proves nothing), the installed
+  exe never, in 5 runs. Then `REMOVEDATA=1` removes everything, and the log holds the exe's line.
 
 These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
 step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with
@@ -171,7 +193,7 @@ the service running, as a user would run it). Rounds 2 to 5 start from what the 
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
-is LocalService's, so another account's process of the same name cannot hold up a repair or an upgrade; its
+user is LocalService (the service's own SID is a group in that token), so another account's process of the same name cannot hold up a repair or an upgrade; its
 `Blue Onyx Prism stop wait:` line is required in the repair's log; before the repair, round 7 runs that line from
 `main.wxs` against the running service with a 2 s limit, which must count its process and exit 1): without them the repair replaced the program's files while the stopping service was still exiting,
 started the service inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
