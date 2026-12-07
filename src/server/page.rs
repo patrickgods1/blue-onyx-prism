@@ -163,6 +163,9 @@ impl Page {
     /// A page for nobody signed in: no rail and nothing else that needs a session.
     pub(crate) const SIGNED_OUT: Page = Page { key: "" };
 
+    /// A signed-in page no rail item stands for (the 404 page): the rail, none of it current.
+    pub(crate) const UNLISTED: Page = Page { key: "unlisted" };
+
     /// The page of the rail item `key` (an [`Item::key`]; debug builds check it is one).
     pub(crate) fn new(key: &'static str) -> Self {
         debug_assert!(

@@ -458,21 +458,51 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
         .with_state(shared)
 }
 
-/// 404 for an unknown path: JSON for API clients, a short page for browsers. The path is
-/// never echoed (not even escaped), so nothing a client sends appears in the answer.
-async fn fallback(headers: HeaderMap) -> Response {
-    if wants_html(&headers) {
-        (
-            StatusCode::NOT_FOUND,
-            Html(
-                "<!doctype html><title>Not found</title><h1>Not found</h1>\
-                 <p>There is no page at this address. <a href=\"/\">Home</a></p>",
-            ),
-        )
-            .into_response()
-    } else {
-        answer::json_error(StatusCode::NOT_FOUND, "Not found")
+/// The browsers' 404 page (`templates/not_found.html`): the rail only when signed in.
+#[derive(Template)]
+#[template(path = "not_found.html")]
+struct NotFoundTemplate {
+    page: page::Page,
+}
+
+/// 404 for an unknown path: JSON for API clients, a short page on the app's look for browsers
+/// ([`wants_html`]). The page has the rail only for a session on HTTPS under an allowed host (the
+/// checks `admin_only` makes; an API token is not tried here, so nothing is counted); anyone
+/// else gets it signed out, which shows nothing. The path is never echoed (not even escaped),
+/// so nothing a client sends appears in the answer.
+async fn fallback(
+    State(state): State<Arc<AppState>>,
+    peer: Result<
+        axum::extract::ConnectInfo<std::net::SocketAddr>,
+        axum::extract::rejection::ExtensionRejection,
+    >,
+    transport: Option<axum::Extension<Transport>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    if !wants_html(&headers) {
+        return answer::json_error(StatusCode::NOT_FOUND, "Not found");
     }
+    let user = if transport.is_some_and(|t| t.0 == Transport::Tls)
+        && !headers.contains_key(header::AUTHORIZATION)
+        && guard::foreign_host(&headers, &uri, &state.config_read().allowed_hosts).is_none()
+    {
+        match auth::authenticate(&state, peer.ok().map(|c| c.0), &headers, auth::Scope::Admin).await
+        {
+            auth::Outcome::SignedIn(s) => Some(s.user),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let page = if user.is_some() {
+        page::Page::UNLISTED
+    } else {
+        page::Page::SIGNED_OUT
+    };
+    let mut resp = render(&NotFoundTemplate { page });
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    auth::no_store(auth::personalize(resp, user.as_deref()).await)
 }
 
 /// Test-only route: a handler that panics.
@@ -2446,6 +2476,7 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&b).unwrap(),
             serde_json::json!({"success": false, "message": "Not found", "error": "Not found"})
         );
+        // The page (it loads scripts, so the check is for the path's own text).
         let (s, h, b) = call(&state, from(REMOTE, "GET", evil, true)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         assert!(
@@ -2456,10 +2487,36 @@ mod tests {
         );
         let body = String::from_utf8_lossy(&b);
         assert!(
-            !body.contains("script") && !body.contains("no/such"),
+            !body.contains("alert") && !body.contains("no/such"),
             "{body}"
         );
         assert_eq!(h["content-security-policy"], guard::CSP);
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        // On the app's look: signed in, the rail with no item current and the user's name;
+        // signed out, an API token or a foreign host, nothing of the rail.
+        for p in [
+            "/static/theme.js?v=",
+            "/static/style.css?v=",
+            "<h1>Page not found</h1>",
+            "<a href=\"/\">Home</a>",
+        ] {
+            assert!(body.contains(p), "{p}");
+        }
+        assert!(body.contains("id=\"rail\"") && body.contains("data-page=\"unlisted\""));
+        assert!(!body.contains("aria-current=") && !body.contains("<!--bop:user-->"));
+        for req in [
+            anonymous(from(REMOTE, "GET", "/nope", true)),
+            plain(from(LOCAL, "GET", "/nope", true)),
+            bearer(from(REMOTE, "GET", "/nope", true), "not-the-token"),
+            with_host(from(REMOTE, "GET", "/nope", true), "rebind.attacker.test"),
+        ] {
+            let (_, _, b) = call(&state, req).await;
+            let body = String::from_utf8_lossy(&b);
+            assert!(
+                !body.contains("id=\"rail\"") && !body.contains("Sign out"),
+                "{body}"
+            );
+        }
         let (s, _, _) = call(&state, from(REMOTE, "POST", "/nope", false)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 

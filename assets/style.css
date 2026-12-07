@@ -148,7 +148,9 @@
 }
 * { box-sizing: border-box; }
 /* No text inflation in landscape (iOS): the layout is already sized for the width. */
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* `scrollbar-gutter`: the drawer's scroll lock (overflow: hidden) keeps the scrollbar's room, so the
+   page does not move sideways; overlay scrollbars (phones, macOS) reserve nothing. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-gutter: stable; }
 body {
   margin: 0;
   background: var(--bg);
@@ -218,6 +220,11 @@ dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top
   .rail-menu { display: inline-flex; align-items: center; min-height: 44px; margin: 0; background: none; color: var(--head-fg); border-color: rgba(255, 255, 255, 0.35); }
   .rail nav a { min-height: 44px; }
   .theme-switch label { display: flex; align-items: center; justify-content: center; min-height: 44px; }
+  /* The top bar (the Menu button) stays at the top while the page scrolls, under the notch's
+     inset; anchors and scrolled-to cards land below it. Not on Review, whose script scrolls the
+     frame to the top. */
+  .shell:not([data-page="review"]) .topbar { position: sticky; top: 0; z-index: 20; padding-top: env(safe-area-inset-top); }
+  html:has(> body.shell:not([data-page="review"])) { scroll-padding-top: calc(44px + env(safe-area-inset-top) + var(--sp-2)); }
 }
 /* `--main-px`: the page's side padding, at least the notch's inset (edge-to-edge parts such as
    the Review frame on a phone undo exactly this much). */
@@ -246,6 +253,9 @@ tbody tr:last-child td { border-bottom: none; }
 /* `--card-px` / `--card-py`: its padding, which a bar stuck to its edges undoes (.action-bar). */
 .card { --card-px: var(--sp-5); --card-py: var(--sp-5); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--card-py) var(--card-px); margin: var(--sp-5) 0; }
 .card h2:first-child { margin-top: 0; }
+/* Also when only hidden helpers come before it (hidden inputs, a `hidden` element, the Train
+   card's aria-hidden default-submit button). */
+.card > h2:nth-child(1 of :not([hidden], input[type="hidden"], [aria-hidden="true"])) { margin-top: 0; }
 form label { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-3) 0; font-size: var(--fs-sm); color: var(--muted); }
 form label.check { flex-direction: row; align-items: center; gap: var(--sp-2); color: var(--fg); }
 /* A hidden check row (the "Start anyway" checkbox of a memory refusal) stays hidden: `form label` sets display. */
@@ -706,10 +716,13 @@ button.term[hidden] { display: none; }
 button.term.tag { font-size: var(--fs-xs); line-height: inherit; padding: 0 0.4rem; border-radius: var(--r-sm); text-decoration: none; }
 button.term.muted { color: var(--muted); }
 button.term.small { font-size: var(--fs-sm); }
-/* A finger: the round "?" and the badges get a little more to hit. */
+/* A finger: the round "?" and the badges get a little more to see, and a 44 px hit box around
+   them (`::before`, no change to their size or to the text around them). */
 @media (pointer: coarse) {
   button.term.term-q { width: 1.75rem; height: 1.75rem; }
   button.term.tag { padding: 0.15rem 0.5rem; }
+  button.term.term-q, button.term.tag { position: relative; }
+  button.term.term-q::before, button.term.tag::before { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
 
 /* Chips: one short label in a tone, everywhere (Benchmark rows, Review boxes and HUD, class
