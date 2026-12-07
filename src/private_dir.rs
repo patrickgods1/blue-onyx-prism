@@ -20,8 +20,11 @@
 //!   a start that crashed or failed between creating it and restricting it left it with the data
 //!   root's permissions, so the next start repairs it and warns that the secrets written while
 //!   it was open (the HTTPS key, the admin token) should be replaced. A protected folder (the
-//!   installer's) is left as it is: the service (LocalService, modify) could not rewrite its
-//!   DACL. Its subfolders and files inherit it.
+//!   installer's) is left as it is: the service (its own SID, modify; OWNER RIGHTS leaves an
+//!   owner only READ_CONTROL, see [`acl`]) could not rewrite its DACL, and neither can it give
+//!   one it creates itself its own DACL (that folder keeps the data root's entries, the same
+//!   accounts: [`private_already`] sees that and logs it at debug only, audit S1c N2). Its
+//!   subfolders and files inherit it.
 //! - **Writes** ([`write_file`]) go through a temporary file made inside the folder, never in the
 //!   data root (which Users can read on Windows), then a rename over the old file, retried for a
 //!   short while when Windows reports a sharing violation (an antivirus or indexer holding it).
@@ -61,9 +64,9 @@ pub fn ensure(data_root: &Path) -> Result<PathBuf> {
 /// Folders whose DACL [`first_check_protected`] already looked at in this process.
 static CHECKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// [`crate::backend::acl::dacl_protected`] the first time this process asks about `dir`; later
-/// calls answer `Ok(true)`. `ensure` runs on every write of a secret, so a folder that cannot be
-/// protected (an account without the right) is tried, and warned about, once per process.
+/// [`private_already`] the first time this process asks about `dir`; later calls answer
+/// `Ok(true)`. `ensure` runs on every write of a secret, so a folder that cannot be protected (an
+/// account without the right) is tried, and warned about, once per process.
 fn first_check_protected(dir: &Path) -> Result<bool> {
     {
         let mut checked = CHECKED
@@ -74,13 +77,59 @@ fn first_check_protected(dir: &Path) -> Result<bool> {
         }
         checked.push(dir.to_path_buf());
     }
-    crate::backend::acl::dacl_protected(dir)
+    private_already(dir)
+}
+
+/// Whether `dir` is private already: its DACL is protected
+/// ([`crate::backend::acl::dacl_protected`]), or it inherits one that lets only trusted accounts
+/// in ([`crate::backend::acl::only_trusted`], an allowlist: Administrators, SYSTEM, the service's
+/// SID, this account unless it is LocalService or NetworkService, OWNER RIGHTS, inherit-only
+/// CREATOR OWNER; the owner too unless OWNER RIGHTS limits it). The second is a folder the
+/// service made under an installer's data root (audit S1c N2): the root's entries reach it
+/// (Administrators, SYSTEM, the service's SID, OWNER RIGHTS; the root's Users read entry is for
+/// the files directly in it only), and the service, which has no WRITE_DAC there, could never give
+/// it its own DACL, so there is nothing to repair or warn about. Any other account in an
+/// inherited entry (another user, Domain Users, ALL APPLICATION PACKAGES, another service's SID)
+/// makes it not private, so it is repaired as before (audit S1c review S1). Always `Ok(true)` off
+/// Windows.
+fn private_already(dir: &Path) -> Result<bool> {
+    if crate::backend::acl::dacl_protected(dir)? {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use crate::backend::acl::{current_user_sid, only_trusted, read_dacl};
+        // Not protected: private only when the allowlist can be checked and passes. A DACL or
+        // token that cannot be read is "not private", so the folder is repaired (and the repair
+        // warned about when it fails), never left alone on an error.
+        match read_dacl(dir).and_then(|d| Ok((d, current_user_sid()?))) {
+            Ok((dacl, me)) => Ok(only_trusted(
+                &dacl,
+                &me,
+                acl::SERVICE_SID.trim_start_matches('*'),
+            )),
+            Err(e) => {
+                tracing::debug!(
+                    "treating {} as not private: its inherited permissions could not be \
+                     checked: {e:#}",
+                    dir.display()
+                );
+                Ok(false)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
+    }
 }
 
 /// [`ensure`] with `protect` as the Windows protection of a folder (`Err`: why not) and
-/// `protected` telling whether an existing folder's DACL is already protected, returning the
+/// `protected` telling whether a folder is private already ([`private_already`]), returning the
 /// warning instead of logging it. A folder made now is protected; an existing one only when
-/// `protected` says `Ok(false)` (an `Err` leaves it alone: nothing proves it needs it).
+/// `protected` says `Ok(false)` (an `Err` leaves it alone: nothing proves it needs it). A folder
+/// made now that could not be protected but is private already (it inherits an installer's data
+/// root's DACL) is logged at debug only, not warned about (audit S1c N2).
 fn ensure_with(
     data_root: &Path,
     protect: &dyn Fn(&Path) -> Result<(), String>,
@@ -104,6 +153,13 @@ fn ensure_with(
         };
     let warning = if created || repair {
         match protect(&dir) {
+            Err(why) if created && matches!(protected(&dir), Ok(true)) => {
+                tracing::debug!(
+                    "{} keeps the data folder's permissions, which are private already ({why})",
+                    dir.display()
+                );
+                None
+            }
             Err(why) => Some(acl_warning(&dir, &why)),
             Ok(()) if repair => Some(repaired_warning(&dir)),
             Ok(()) => None,
@@ -145,23 +201,40 @@ fn make_dir(dir: &Path) -> Result<bool> {
 }
 
 /// An error when `dir` is a link rather than a folder of its own, read from the entry itself
-/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows a junction (std
-/// reports both name-surrogate reparse points as symlinks), never another reparse point such as a
-/// OneDrive / cloud-files placeholder folder. Someone who could create `auth` before the service
-/// (an older install let every local account write in the data folder) could point it at a folder
-/// of theirs and receive every secret written there; this refuses such a link.
+/// ([`std::fs::symlink_metadata`], never followed): a symlink, or on Windows any reparse point
+/// ([`is_link`]). Someone who could create `auth` before the service (an older install let every
+/// local account write in the data folder) could point it at a folder of theirs and receive every
+/// secret written there; this refuses such a link.
 fn refuse_link(dir: &Path) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if meta.file_type().is_symlink() {
+    #[cfg(windows)]
+    let attributes = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+    #[cfg(not(windows))]
+    let attributes = 0;
+    if is_link(meta.file_type().is_symlink(), attributes) {
         anyhow::bail!(
-            "{} is a link (a symlink or junction), not a folder of its own, so the service's \
-             secrets are not written there; move the link away (its target is left as it is) \
-             and start the service again",
+            "{} is a link (a symlink, junction, mount point or other reparse point, such as a \
+             OneDrive / cloud-files folder), not a plain folder of its own, so the service's \
+             secrets are not written there; move it away (a link's target is left as it is; keep \
+             the data folder out of a synced folder) and start the service again",
             dir.display()
         );
     }
     Ok(())
+}
+
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+const REPARSE_POINT: u32 = 0x400;
+
+/// Whether an entry is no folder of its own: a symlink (std's `is_symlink`: on Windows only the
+/// name-surrogate reparse points, symbolic links, junctions and mount points), or on Windows,
+/// from its `FILE_ATTRIBUTE_*` bits (0 elsewhere), any reparse point at all. A reparse point std
+/// does not call a symlink (a cloud-files / OneDrive placeholder, a filter driver's tag) hands
+/// the folder's contents to the program behind that tag, so it is refused too (audit S1c L7):
+/// nothing here expects one.
+fn is_link(is_symlink: bool, attributes: u32) -> bool {
+    is_symlink || attributes & REPARSE_POINT != 0
 }
 
 /// The warning of a Windows folder that kept its parent's permissions.
@@ -272,7 +345,9 @@ pub fn open_to_others(dir: &Path) -> Result<Openness> {
 /// Administrators and SYSTEM full control, this account full control, the installed service's
 /// account modify, nothing inherited, no Users) unless its volume keeps no permissions; Unix makes
 /// it 0750 (the service's data root mode). A folder that exists is left as it is. A permission
-/// that cannot be set is logged as a warning and the folder used anyway.
+/// that cannot be set is logged as a warning and the folder used anyway, at debug only when the
+/// folder inherits private permissions ([`private_already`]: the service making it under an
+/// installer's data root, audit S1c N2).
 pub fn make_service_folder(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -282,6 +357,14 @@ pub fn make_service_folder(dir: &Path) -> Result<()> {
     {
         let keeps = !matches!(open_to_others(dir), Ok(Openness::NoAcls));
         if keeps && let Err(why) = acl::protect_private_folder(dir, acl::ServiceAccess::Modify) {
+            if matches!(private_already(dir), Ok(true)) {
+                tracing::debug!(
+                    "{} keeps the permissions of the folder above it, which are private already \
+                     ({why})",
+                    dir.display()
+                );
+                return Ok(());
+            }
             tracing::warn!(
                 "{} was created but keeps the permissions of the folder above it ({why}); other \
                  accounts on this computer may be able to read or change it",
@@ -444,6 +527,31 @@ mod tests {
         }
     }
 
+    /// S1c L7: any reparse point is refused, not only the ones std calls symlinks: cloud-files
+    /// placeholders (tags 0x9000xx1A with FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS or _OPEN) and
+    /// other tags carry only FILE_ATTRIBUTE_REPARSE_POINT.
+    #[test]
+    fn any_reparse_point_is_a_link() {
+        const DIRECTORY: u32 = 0x10;
+        const RECALL_ON_OPEN: u32 = 0x4_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        const PINNED: u32 = 0x8_0000;
+        assert!(!is_link(false, 0));
+        assert!(!is_link(false, DIRECTORY));
+        assert!(!is_link(false, DIRECTORY | PINNED));
+        assert!(is_link(true, 0), "a Unix symlink");
+        assert!(is_link(true, DIRECTORY | REPARSE_POINT), "a junction");
+        assert!(
+            is_link(false, DIRECTORY | REPARSE_POINT),
+            "a tag std does not call a symlink"
+        );
+        assert!(is_link(false, DIRECTORY | REPARSE_POINT | RECALL_ON_OPEN));
+        assert!(is_link(
+            false,
+            DIRECTORY | REPARSE_POINT | RECALL_ON_DATA_ACCESS | PINNED
+        ));
+    }
+
     /// S1 review: an `auth` or `auth/tls` that is a link (a junction on Windows, which std's
     /// `symlink_metadata` reports as a symlink; `is_dir` follows it) is refused, and nothing is
     /// written through it.
@@ -566,17 +674,85 @@ mod tests {
     #[test]
     fn a_failed_acl_is_a_warning_and_the_folder_is_still_usable() {
         let root = scratch();
-        let (dir, warning) = ensure_with(
-            &root.0,
-            &|_| Err("Access is denied".to_string()),
-            &protected,
-        )
-        .unwrap();
+        let (dir, warning) =
+            ensure_with(&root.0, &|_| Err("Access is denied".to_string()), &|_| {
+                Ok(false)
+            })
+            .unwrap();
         let w = warning.unwrap();
         assert!(w.contains("Access is denied"), "{w}");
         assert!(w.contains("administrator"), "{w}");
         write_file(&dir, "x", "y").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("x")).unwrap(), "y");
+    }
+
+    /// Audit S1c N2: a folder the service made under an installer's data root, which it cannot
+    /// give its own DACL, inherits private permissions: no warning (it was one on every start).
+    /// A probe that cannot tell keeps the warning.
+    #[test]
+    fn a_folder_that_inherits_private_permissions_is_not_warned_about() {
+        let root = scratch();
+        let (_, warning) = ensure_with(
+            &root.0,
+            &|_| Err("Access is denied".to_string()),
+            &protected,
+        )
+        .unwrap();
+        assert_eq!(warning, None);
+        let other = scratch();
+        let (_, warning) = ensure_with(&other.0, &|_| Err("Access is denied".to_string()), &|_| {
+            Err(anyhow::anyhow!("denied"))
+        })
+        .unwrap();
+        assert!(warning.unwrap().contains("Access is denied"));
+    }
+
+    /// The real probe on Windows: a folder inheriting from an owner-only parent is private
+    /// already; one whose parent gives Users read, or LocalService anything, is not.
+    #[cfg(windows)]
+    #[test]
+    fn private_already_reads_what_the_folder_inherits() {
+        let root = scratch();
+        let icacls = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        // OWNER RIGHTS full control keeps this account (the owner) able to remove it all.
+        icacls(
+            &root.0,
+            &["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "/Q"],
+        );
+        if crate::backend::acl::read_dacl(&root.0).unwrap() == crate::backend::acl::Dacl::NoAcls {
+            return;
+        }
+        let child = root.0.join("child");
+        std::fs::create_dir(&child).unwrap();
+        assert!(!crate::backend::acl::dacl_protected(&child).unwrap());
+        assert!(private_already(&child).unwrap());
+        icacls(&root.0, &["/grant", "*S-1-5-19:(OI)(CI)(RX)", "/Q"]);
+        assert!(!private_already(&child).unwrap(), "LocalService reaches it");
+        icacls(&root.0, &["/remove:g", "*S-1-5-19", "/Q"]);
+        assert!(private_already(&child).unwrap());
+        // Audit S1c review S1: an allowlist, not a list of broad groups. Any other account that
+        // the folder above passes on read access to makes it not private: ALL APPLICATION
+        // PACKAGES, NETWORK SERVICE, another service's SID (TrustedInstaller's), Guests.
+        for other in [
+            "S-1-15-2-1",
+            "S-1-5-20",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            "S-1-5-32-546",
+        ] {
+            icacls(&root.0, &["/grant", &format!("*{other}:(OI)(CI)(R)"), "/Q"]);
+            assert!(!private_already(&child).unwrap(), "{other} reads it");
+            icacls(&root.0, &["/remove:g", &format!("*{other}"), "/Q"]);
+            assert!(private_already(&child).unwrap(), "{other} removed");
+        }
+        icacls(&root.0, &["/grant", "*S-1-5-32-545:(OI)(CI)(R)", "/Q"]);
+        assert!(!private_already(&child).unwrap(), "Users read it");
     }
 
     #[test]

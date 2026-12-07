@@ -142,6 +142,12 @@
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; privs BlueOnyxPrismService SeChangeNotifyPrivilege"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- The service's own SID (NT SERVICE\BlueOnyxPrismService, unrestricted: a group in its
+         token besides LocalService), so the data folder can be granted to this service alone. -->
+    <CustomAction Id="SetServiceSidType"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]sc.exe&quot; sidtype BlueOnyxPrismService unrestricted"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <!-- Stop budget at an OS shutdown: the service accepts PRESHUTDOWN, and the SCM then waits up to
          the service's preshutdown timeout (Windows' default is 10 s, less than the service's own
          bounded stop). The service exe sets it to runner::SERVICE_MANAGER_STOP, as
@@ -158,13 +164,17 @@
          protected DACL, so it is never writable by other accounts, not even for an instant;
          accepts an existing one only when it is a real folder (no junction or other link), owned
          by Administrators or SYSTEM, with a protected DACL that lets nobody but Administrators,
-         SYSTEM and LocalService change it; and refuses anything else, changing nothing, with the
+         SYSTEM and the service change it (its own SID, or LocalService on a folder of an install
+         from before the service had one, which it then moves); and refuses anything else, changing nothing, with the
          reason and the README's manual step ("Upgrading from 0.2.0 or earlier": 0.1.0 and 0.2.0
          left the folder writable by every local account). Return="check": a refusal fails the
          install, which rolls back (an upgrade puts the old version back). It then gives the
          folder, auth (made in the same way when missing) and tools\hf (the Hugging Face token)
-         their DACLs: Administrators and SYSTEM full control, LocalService modify (tools\hf:
-         read), Users read and execute on the data folder and the files directly in it only (the
+         their DACLs: Administrators and SYSTEM full control, the service's own SID modify on what
+         is inside and, on the folder itself, modify without DELETE (tools\hf: read), OWNER RIGHTS
+         read-permissions only (what the service creates is owned by LocalService, and an owner
+         could otherwise rewrite the DACL from any process of that account), Users read and
+         execute on the data folder and the files directly in it only (the
          tray reads the port from the config; no subfolder inherits it), no Users on auth and
          tools\hf. The script's header has the details.
 
@@ -207,15 +217,16 @@
                   ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[INSTALLFOLDER]&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- REMOVEDATA=1: scripts\data_folder.ps1 deletes the data folder only when it passes the
-         same rule (anything else stays, with a line in the log): rd /s, which removes a junction
-         or symbolic link it finds below it without following it. Not safe against LocalService,
-         which the rule lets change the folder: a process of that shared account could swap a
-         subfolder for a junction after rd listed it, and rd would then delete the junction's
-         target as SYSTEM (the script's Invoke-BopMsiRemove has the details; 0.2.0 and earlier did
-         the same; the follow-up to PR #261 deletes by handle instead). Before RemoveFiles, which
-         deletes the script; after StopServices. An uninstall skips BopWaitServiceExit (below), so
-         the service's process may still be ending and hold a file open: rd then leaves that file
-         and the script logs that it could not delete everything (Return="ignore": the uninstall
+         same rule (anything else stays, with a line in the log), through
+         blue-onyx-prism-service.exe (its remove-data-folder argument): it opens every entry by handle
+         relative to its parent and deletes a junction, symbolic link or mount point as the link,
+         never entering it, so the service's account, which the rule lets change the folder,
+         cannot steer the delete (run as SYSTEM) to another folder by swapping a subfolder for a
+         link during it (rd /s, used before, works by path and would follow it; the script's
+         Invoke-BopMsiRemove has the details). Before RemoveFiles, which deletes the script and
+         the exe; after StopServices. An uninstall skips BopWaitServiceExit (below), so the
+         service's process may still be ending and hold a file open: the exe tries again for 10 s,
+         then the script logs that it could not delete everything (Return="ignore": the uninstall
          goes on). -->
     <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
@@ -231,9 +242,8 @@
          the account the service runs as: any account can start a process of that name, and
          a path can be hidden or forged, so a process of another account is never waited for
          (it would otherwise block every repair and upgrade). GetOwnerSid reads the token's user,
-         so the follow-up to PR #261 (S1c), which gives the service its own SID (NT
-         SERVICE\BlueOnyxPrismService), must revisit this owner: it stays LocalService as long as
-         the service runs as that account. smoke-test.ps1 round 7 runs this line against the
+         which stays LocalService with the service's own SID (SetServiceSidType) a group in the
+         token: CI measured S-1-5-19, and smoke-test.ps1 checks it on every install. Round 7 runs this line against the
          running service. At most $limit = 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop bound),
          then Return="check": one still running stops setup, which rolls back with the installed
          version's files untouched (the failure the wait exists to prevent is worse than a refused
@@ -258,7 +268,8 @@
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServicePrivileges" After="SetServiceFailureFlag" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="SetServicePreshutdownTimeout" After="SetServicePrivileges" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetServiceSidType" After="SetServicePrivileges" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetServicePreshutdownTimeout" After="SetServiceSidType" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="RemoveProgramFolder" After="RemoveFiles"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER" />
       <Custom Action="BopDataFolderRemove" Before="RemoveFiles"
