@@ -22,7 +22,8 @@ cargo build --release --locked --bins
   14.44.35211.0, versions and SHA-256 in the build log); the release zip has the same files. Windows looks in the program
   folder before System32, so the exes and the OpenVINO / ONNX Runtime DLLs they load use these copies; `smoke-test.ps1`
   checks the running service loaded them from there.
-- Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
+- Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService` with its own SID `NT SERVICE\BlueOnyxPrismService`:
+  `sc sidtype ... unrestricted`, custom action `SetServiceSidType`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
   restarts after 5 s / 30 s / 120 s (count reset after 1 h). Its only required privilege is `SeChangeNotifyPrivilege`:
   the SCM removes every other one from the process, as `scripts\install_service.ps1` does.
 - `C:\ProgramData\BlueOnyxPrism`: config, models, cache, logs. It fails closed (`scripts\data_folder.ps1`, installed
@@ -34,7 +35,8 @@ cargo build --release --locked --bins
     those inherited entries first.
   - **An existing folder** is used only when it is a real folder (not a junction or other reparse point), owned by
     Administrators or SYSTEM, its DACL protected and no allow entry giving a write, delete or permission right to
-    anyone but Administrators, SYSTEM and LocalService (a NULL DACL fails). Anything else (0.1.0 and 0.2.0 left it
+    anyone but Administrators, SYSTEM and the service (its SID; LocalService on a folder of an install from before the
+    service had its own SID, whose DACL is then rewritten as below) (a NULL DACL fails). Anything else (0.1.0 and 0.2.0 left it
     inherited and writable by Users) stops the install with exit code 1603, a line starting `Blue Onyx Prism setup
     stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
     nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
@@ -58,13 +60,20 @@ cargo build --release --locked --bins
     service uses another). As SYSTEM it loads only Windows
     PowerShell's own modules (`PSModulePath` set first: a folder of the machine's path others can write could
     otherwise plant one).
-  - Its DACL is then made exactly: Administrators/SYSTEM full control, LocalService modify, Users read and execute on
-    the folder and the files directly in it only (`(OI)(NP)`: the tray reads the port from the config; the service
-    replaces that file on every save, so a grant on the file itself would not last). Subfolders have no entry for
-    Users. `auth` (the HTTPS key, the accounts; made the same way when missing) has its own protected DACL:
-    Administrators/SYSTEM full control, LocalService modify, no Users; `tools\hf` (the Hugging Face token of
-    `hf-login`) too, LocalService read. Commands that write here, such as `hf-login` or a `fetch` by hand, need an
-    elevated terminal.
+  - Its DACL is then made exactly: Administrators/SYSTEM full control; the service's SID modify on what is inside
+    (inherit-only) and, on the folder itself, modify without DELETE (it cannot rename the folder away); OWNER RIGHTS
+    read-permissions only, inherited by everything (the service's process is LocalService, so what it creates is owned
+    by LocalService, and an owner may otherwise always rewrite a DACL: every other service running as LocalService
+    could give itself the HTTPS key); Users read and execute on the folder and the files directly in it only
+    (`(OI)(NP)`: the tray reads the port from the config; the service replaces that file on every save, so a grant on
+    the file itself would not last). Subfolders have no entry for Users. `auth` (the HTTPS key, the accounts; made the
+    same way when missing) has its own protected DACL: the same without Users; `tools\hf` (the Hugging Face token of
+    `hf-login`) too, the service's SID read. A folder of an earlier install (LocalService modify) is rewritten to this,
+    and what is inside follows through inheritance. Commands that write here, such as `hf-login` or a `fetch` by hand,
+    need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that
+    the service's process still belongs to LocalService (`BopWaitServiceExit`), and, from a scheduled task running as
+    LocalService (no service SID), that `auth\tls\key.pem` can be neither read nor opened for WRITE_DAC, with a
+    control file that task owns, which it can open for WRITE_DAC.
   - What a folder that passes holds is not checked: only the accounts above could have written it. A folder that a
     pre-release build protected after making it (mkdir, then icacls) could have been changed in between; set such a
     folder aside the way the README describes for 0.2.0.
@@ -176,7 +185,7 @@ the service running, as a user would run it). Rounds 2 to 5 start from what the 
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
-is LocalService's, so another account's process of the same name cannot hold up a repair or an upgrade; its
+user is LocalService (the service's own SID is a group in that token), so another account's process of the same name cannot hold up a repair or an upgrade; its
 `Blue Onyx Prism stop wait:` line is required in the repair's log; before the repair, round 7 runs that line from
 `main.wxs` against the running service with a 2 s limit, which must count its process and exit 1): without them the repair replaced the program's files while the stopping service was still exiting,
 started the service inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its

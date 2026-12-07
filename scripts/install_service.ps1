@@ -409,7 +409,12 @@ if ($makeRoot) {
     }
     Write-Host "Made $dataRoot (Administrators, SYSTEM and the service account only)."
 } elseif ($separateRoot -and -not $useSystem) {
-    Invoke-Icacls $dataRoot /grant "${Svc}:(OI)(CI)M" /Q
+    # Modify inside, the folder itself without DELETE (as Get-BopModifyAces): the service cannot
+    # rename or delete the data root. `/remove:g` first drops a plain Modify an earlier install
+    # granted; the service is stopped while this runs.
+    if (Test-BopLink (Get-BopAttributes $dataRoot)) { throw "$dataRoot became a junction or symbolic link while this script ran. Remove the link and run this script again." }
+    Invoke-Icacls $dataRoot /remove:g $Svc /Q
+    Invoke-Icacls $dataRoot /grant "${Svc}:(OI)(CI)(IO)M" "${Svc}:(RD,WD,AD,REA,WEA,X,RA,WA,RC,S)" "*${BopOW}:(OI)(CI)(RC)" /Q
 }
 
 if (-not $useSystem) {

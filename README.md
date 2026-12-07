@@ -1710,6 +1710,12 @@ protected DACL and let nobody but those and the service write; rename one that d
 example to `<name>.old`), run the script again, which then makes the folder with those
 permissions, and copy back what you trust. `models`, `cache`, `tools`, `openvino`, `onnxruntime`,
 `.downloads`, `auth`, `tools\hf` and the folders the config names must not be junctions or links.
+A `models_dir`, `cache_dir`, `save_image_path` or `log_path` outside the install dir and the data
+root gets Modify, so it passes the data root's rule too: never a drive root, the Windows folder or
+anything below it, Program Files, ProgramData or the profiles folder; no folder above it another
+account could rename; and, when it exists, owned by Administrators, SYSTEM or an administrator with
+nobody else able to write to it (a missing one is made with Administrators, SYSTEM and the service
+only). None of them may be the install dir or the data root, or a folder above them.
 A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be
 removed: fix the cause and run the script again.
 
@@ -1719,10 +1725,14 @@ execute; nothing below is reset, so `auth` and `tools\hf` keep their own protect
 gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
 dirs `openvino`, `onnxruntime` and `.downloads` (so runtime downloads and updates keep working),
 `blue_onyx_prism_config_service.json` and the files it keeps next to it, plus any `download_dir`,
-`models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. It can add
+`models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. A
+`download_dir` outside the install dir, and `auth`, get Modify on what is inside but not DELETE on
+the folder itself, plus an OWNER RIGHTS entry that leaves an owner only reading permissions (as the
+MSI's data folder; a Modify grant of an earlier run is replaced). It can add
 new files to the install dir but cannot change the exe or the files shipped with it. A
-`save_image_path` or `log_path` set later needs the same grant:
-`icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"`.
+`save_image_path` or `log_path` set later needs the same grant (run the script again, which checks
+it first, or `icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"` on a folder that
+passes the rule above).
 If GPU access fails under the virtual account, reinstall with `-Account LocalSystem` (full control of
 the machine) or `-Account DOMAIN\user` (you are prompted for the password; the account needs the
 "Log on as a service" right). The service token carries the service SID (`sc.exe sidtype

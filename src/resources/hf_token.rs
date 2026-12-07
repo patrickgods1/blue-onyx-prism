@@ -1137,11 +1137,12 @@ mod tests {
         assert_eq!(saved.warning, None);
         let calls = calls.borrow();
         let tools: Vec<_> = calls.iter().map(|(tool, _)| tool.as_str()).collect();
-        assert_eq!(tools, ["whoami.exe", "icacls.exe", "icacls.exe"]);
+        // `sc qsidtype` answered nothing the fake knows: LocalService.
+        assert_eq!(tools, ["whoami.exe", "sc.exe", "icacls.exe", "icacls.exe"]);
         assert_eq!(calls[0].1, ["/user", "/fo", "csv", "/nh"]);
-        assert!(calls[2].1.contains(&"*S-1-5-19:(OI)(CI)RX".to_string()));
+        assert!(calls[3].1.contains(&"*S-1-5-19:(OI)(CI)RX".to_string()));
         assert!(
-            calls[2]
+            calls[3]
                 .1
                 .contains(&"*S-1-5-21-9-1001:(OI)(CI)F".to_string())
         );

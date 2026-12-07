@@ -20,8 +20,10 @@
 //!   a start that crashed or failed between creating it and restricting it left it with the data
 //!   root's permissions, so the next start repairs it and warns that the secrets written while
 //!   it was open (the HTTPS key, the admin token) should be replaced. A protected folder (the
-//!   installer's) is left as it is: the service (LocalService, modify) could not rewrite its
-//!   DACL. Its subfolders and files inherit it.
+//!   installer's) is left as it is: the service (its own SID, modify; OWNER RIGHTS leaves an
+//!   owner only READ_CONTROL, see [`acl`]) could not rewrite its DACL, and neither can it give
+//!   one it creates itself its own DACL (that folder keeps the data root's entries, the same
+//!   accounts, and the start warns). Its subfolders and files inherit it.
 //! - **Writes** ([`write_file`]) go through a temporary file made inside the folder, never in the
 //!   data root (which Users can read on Windows), then a rename over the old file, retried for a
 //!   short while when Windows reports a sharing violation (an antivirus or indexer holding it).

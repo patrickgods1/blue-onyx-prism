@@ -23,9 +23,9 @@ function Check([bool]$Ok, [string]$What) {
 }
 
 $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$rootDacl = Get-BopRootDacl $BopLS -UsersReadFiles
+$rootDacl = Get-BopRootDacl $BopSvc -UsersReadFiles
 $owners = @($BopBA, $BopSY)
-$writers = @($BopBA, $BopSY, $BopLS)
+$writers = @($BopBA, $BopSY, $BopSvc, $BopLS)
 function Problems([string]$Sddl, [switch]$Protected) {
     return @(Get-BopSddlProblems -Sddl $Sddl -Owners $owners -Writers $writers -Protected:$Protected)
 }
@@ -33,8 +33,16 @@ function Problems([string]$Sddl, [switch]$Protected) {
 # --- The rule over SDDL text ------------------------------------------------------------------
 Check (@(Problems ("O:BA" + $rootDacl) -Protected).Count -eq 0) 'a root as the MSI makes it passes'
 Check (Test-BopSddlExact -Sddl ("O:BA" + $rootDacl) -Dacl $rootDacl) 'and is exact'
-$reordered = 'O:SYD:PAI(A;OINP;0x1200a9;;;BU)(A;OICI;0x1301bf;;;LS)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+$reordered = 'O:SYD:PAI(A;OINP;0x1200a9;;;BU)(A;OICI;RC;;;OW)(A;;0x1201bf;;;S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847)(A;OICIIO;0x1301bf;;;S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
 Check (Test-BopSddlExact -Sddl $reordered -Dacl $rootDacl) 'the order of the entries does not matter'
+# S1c M2: the service by its own SID, never LocalService; modify inside, the root itself without
+# DELETE, OWNER RIGHTS read-permissions only (what the service creates is owned by LocalService).
+Check ($rootDacl -eq 'D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;SY)(A;OICIIO;0x1301bf;;;S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847)(A;;0x1201bf;;;S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847)(A;OICI;0x20000;;;OW)(A;OINP;0x1200a9;;;BU)') "the root DACL names the service's SID ($rootDacl)"
+Check ($rootDacl -notmatch ';LS\)') 'and not LocalService'
+# What the MSI of S1b left: LocalService modify, Users read the files in the root.
+$s1bRoot = 'O:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)(A;OINP;0x1200a9;;;BU)'
+Check (@(Problems $s1bRoot -Protected).Count -eq 0) 'a root of the S1b MSI passes'
+Check (-not (Test-BopSddlExact -Sddl $s1bRoot -Dacl $rootDacl)) 'but is not exact (LocalService, not the service SID)'
 # What the MSI of main before this change left: mkdir as SYSTEM, then icacls with Users (OI)(CI)RX.
 $mainRoot = 'O:SYD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)(A;OICI;0x1200a9;;;BU)'
 Check (@(Problems $mainRoot -Protected).Count -eq 0) 'a root protected by an earlier MSI passes'
@@ -93,7 +101,7 @@ Check (@(Above 'O:BAD:NO_ACCESS_CONTROL' $BopDeleteSelf).Count -eq 1) 'a parent 
 
 # --- On folders (no administrator rights needed: the runner stands in for Administrators) -----
 $mine = @($me, $BopBA, $BopSY)
-$rootDacl = Get-BopRootDacl $BopLS -UsersReadFiles -Admin $me
+$rootDacl = Get-BopRootDacl $BopSvc -UsersReadFiles -Admin $me
 $prog = Join-Path $Base 'no-program-folder'
 function Install([string]$Root) {
     $out = @(Invoke-BopMsiInstall -Root $Root -ProgramFolder $prog -Owner $me -Owners $mine -Admin $me 6>&1)
@@ -123,7 +131,7 @@ Check (Test-BopSddlExact -Sddl (Sddl $fresh) -Dacl $rootDacl) 'with exactly the 
 # By SID, not SDDL text: the built-in Administrator account (CI's runneradmin) prints as O:LA.
 $freshOwner = (New-Object System.Security.AccessControl.RawSecurityDescriptor((Sddl $fresh))).Owner.Value
 Check ($freshOwner -eq $me) "and the owner asked for ($freshOwner)"
-Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $fresh 'auth')) -Dacl (Get-BopAuthDacl $BopLS -Admin $me)) 'auth has its own protected DACL'
+Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $fresh 'auth')) -Dacl (Get-BopAuthDacl $BopSvc -Admin $me)) 'auth has its own protected DACL'
 Set-Content -LiteralPath (Join-Path $fresh 'config.json') -Value '{}'
 New-Item -ItemType Directory -Path (Join-Path $fresh 'logs') | Out-Null
 Check ((FileSddl (Join-Path $fresh 'config.json')) -match '\(A;ID;0x1200a9;;;BU\)') 'a file in the root inherits Users read'
@@ -138,7 +146,30 @@ New-Item -ItemType Directory -Path (Join-Path $earlier 'tools\hf') | Out-Null
 $r = Install $earlier
 Check ($r.Code -eq 0 -and $r.Text -match "set the permissions of $([regex]::Escape($earlier))\.") "an earlier MSI's root is kept and made exact ($($r.Text))"
 Check (Test-BopSddlExact -Sddl (Sddl $earlier) -Dacl $rootDacl) 'it is exact now'
-Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $earlier 'tools\hf')) -Dacl (Get-BopTokenDacl $BopLS -Admin $me)) 'tools\hf has its own protected DACL'
+Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $earlier 'tools\hf')) -Dacl (Get-BopTokenDacl $BopSvc -Admin $me)) 'tools\hf has its own protected DACL'
+
+# A root of the S1b MSI (LocalService modify on the root and auth, read on tools\hf): kept and
+# moved to the service's SID; what is inside follows through inheritance (S1c M2).
+$s1b = Join-Path $Base 's1b'
+New-BopProtectedFolder $s1b ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)(A;OINP;0x1200a9;;;BU)")
+New-BopProtectedFolder (Join-Path $s1b 'auth') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)")
+New-Item -ItemType Directory -Path (Join-Path $s1b 'auth\tls') | Out-Null
+Set-Content -LiteralPath (Join-Path $s1b 'auth\tls\key.pem') -Value 'not-a-key'
+New-Item -ItemType Directory -Path (Join-Path $s1b 'tools') | Out-Null
+New-BopProtectedFolder (Join-Path $s1b 'tools\hf') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;LS)")
+New-Item -ItemType Directory -Path (Join-Path $s1b 'logs') | Out-Null
+Check ((FileSddl (Join-Path $s1b 'auth\tls\key.pem')) -match '\(A;ID;0x1301bf;;;LS\)') 'the S1b key inherits LocalService modify'
+$r = Install $s1b
+Check ($r.Code -eq 0 -and $r.Text -match "set the permissions of $([regex]::Escape($s1b))\.") "an S1b root is kept and moved to the service SID ($($r.Text))"
+Check (Test-BopSddlExact -Sddl (Sddl $s1b) -Dacl $rootDacl) 'the root is exact now'
+Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $s1b 'auth')) -Dacl (Get-BopAuthDacl $BopSvc -Admin $me)) 'so is auth'
+Check (Test-BopSddlExact -Sddl (Sddl (Join-Path $s1b 'tools\hf')) -Dacl (Get-BopTokenDacl $BopSvc -Admin $me)) 'and tools\hf'
+foreach ($rel in @('auth\tls', 'auth\tls\key.pem', 'logs')) {
+    $s = FileSddl (Join-Path $s1b $rel)
+    Check ($s -notmatch ';LS\)' -and $s -match "\(A;(OICI)?ID;0x1301bf;;;$BopSvc\)" -and $s -match '\(A;(OICI)?ID;(RC|0x20000);;;OW\)') "$rel inherits the service SID and OWNER RIGHTS, no LocalService ($s)"
+}
+$r = Install $s1b
+Check ($r.Code -eq 0 -and $r.Text -match 'kept;' -and $r.Text -notmatch 'set the permissions') "running again changes nothing ($($r.Text))"
 
 # A 0.2.0-like root (inherits, Users can write) with a planted file: refused, nothing changed.
 $old = Join-Path $Base 'old'
@@ -314,6 +345,7 @@ Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $asMsi)) "-BopMode Remove
 # --- Helpers of scripts\install_service.ps1 ---------------------------------------------------
 Check ((Get-BopServiceSid 'TrustedInstaller') -eq $BopTI) 'a virtual account SID is computed as Windows does (TrustedInstaller)'
 Check ((Get-BopServiceSid 'trustedinstaller') -eq $BopTI) 'whatever the case of the name'
+Check ((Get-BopServiceSid 'BlueOnyxPrismService') -eq $BopSvc) "the service's SID in data_folder.ps1 is its name's ($BopSvc)"
 Check ((Get-BopAuthDacl $BopSY) -eq 'D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;SY)') 'a service running as SYSTEM gets no second SYSTEM entry'
 Check ((Get-BopVolumeProblem '\\server\share\data') -match 'network path') 'a network path is refused'
 Check ($null -eq (Get-BopVolumeProblem $Base)) "this test's NTFS folder is accepted"

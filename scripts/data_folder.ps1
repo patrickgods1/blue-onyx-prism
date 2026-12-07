@@ -70,8 +70,14 @@ if ($BopMode) { $env:PSModulePath = "$PSHOME\Modules" }
 # Well-known SIDs (never account names: they are translated on a non-English Windows).
 $BopBA = 'S-1-5-32-544'                                   # BUILTIN\Administrators
 $BopSY = 'S-1-5-18'                                       # NT AUTHORITY\SYSTEM
-$BopLS = 'S-1-5-19'                                       # NT AUTHORITY\LOCAL SERVICE (the MSI's service)
+$BopLS = 'S-1-5-19'                                       # NT AUTHORITY\LOCAL SERVICE (the MSI's service account)
 $BopCO = 'S-1-3-0'                                        # CREATOR OWNER (inherit-only entries)
+$BopOW = 'S-1-3-4'                                        # OWNER RIGHTS
+# NT SERVICE\BlueOnyxPrismService, the service's own SID (Get-BopServiceSid 'BlueOnyxPrismService';
+# test-data-folder.ps1 checks it). The MSI sets the service's SID type to unrestricted, so its token
+# holds this SID besides LocalService, and the data folder is granted to it, not to LocalService,
+# an account every LocalService service shares.
+$BopSvc = 'S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847'
 $BopTI = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # NT SERVICE\TrustedInstaller
 
 # Rights that only read: list / read data 0x1, read EA 0x8, traverse / execute 0x20, read
@@ -87,30 +93,44 @@ $BopDeleteSelf = [int64]0x10000 -bor 0x40000 -bor 0x80000 -bor 0x2000000 -bor 0x
 $BopDeleteChild = [int64]0x40 -bor 0x40000 -bor 0x80000 -bor 0x2000000 -bor 0x10000000
 
 # The data folder's DACL (protected; every folder and file below inherits it): Administrators and
-# SYSTEM full control, $Service modify (the service writes its downloads, logs and config there),
-# and with -UsersReadFiles, Users read and execute on the folder itself and the files directly in
-# it ((OI)(NP): no subfolder inherits it), so the tray, which runs as the logged-in user, reads
-# the port from the config. Not a grant on the config file itself: the service replaces that file
-# on every save (a new file renamed over it), which would drop such a grant.
+# SYSTEM full control, $Service modify on what is inside it but not on the folder itself
+# (Get-BopModifyAces), OWNER RIGHTS read-permissions, and with -UsersReadFiles, Users read and
+# execute on the folder itself and the files directly in it ((OI)(NP): no subfolder inherits it),
+# so the tray, which runs as the logged-in user, reads the port from the config. Not a grant on
+# the config file itself: the service replaces that file on every save (a new file renamed over
+# it), which would drop such a grant.
 function Get-BopRootDacl([string]$Service, [switch]$UsersReadFiles, [string]$Admin = $BopBA) {
-    $dacl = Get-BopBaseDacl $Service 0x1301bf $Admin
+    $dacl = (Get-BopBaseDacl $Service $Admin) + (Get-BopModifyAces $Service)
     if ($UsersReadFiles) { $dacl += '(A;OINP;0x1200a9;;;BU)' }
     return $dacl
 }
-# <data root>\auth (HTTPS key, accounts, API token; src/private_dir.rs): $Service modify, no Users.
+# <data root>\auth (HTTPS key, accounts, API token; src/private_dir.rs): as the data folder, no Users.
 function Get-BopAuthDacl([string]$Service, [string]$Admin = $BopBA) {
-    return Get-BopBaseDacl $Service 0x1301bf $Admin
+    return (Get-BopBaseDacl $Service $Admin) + (Get-BopModifyAces $Service)
 }
-# <data root>\tools\hf (the Hugging Face token of hf-login; src/resources/hf_token.rs): $Service reads.
+# <data root>\tools\hf (the Hugging Face token of hf-login; src/resources/hf_token.rs): $Service
+# reads (the service never writes there, so no OWNER RIGHTS entry is needed).
 function Get-BopTokenDacl([string]$Service, [string]$Admin = $BopBA) {
-    return Get-BopBaseDacl $Service 0x1200a9 $Admin
-}
-# $Admin and SYSTEM full control, $Service $Mask; no entry of its own when $Service is SYSTEM
-# (scripts\install_service.ps1 -Account LocalSystem), which Windows would merge with the other.
-function Get-BopBaseDacl([string]$Service, [int]$Mask, [string]$Admin) {
-    $dacl = "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)"
-    if ($Service -ne $BopSY -and $Service -ne 'SY') { $dacl += ('(A;OICI;0x{0:x};;;{1})' -f $Mask, $Service) }
+    $dacl = Get-BopBaseDacl $Service $Admin
+    if ($Service -ne $BopSY -and $Service -ne 'SY') { $dacl += "(A;OICI;0x1200a9;;;$Service)" }
     return $dacl
+}
+# $Admin and SYSTEM full control.
+function Get-BopBaseDacl([string]$Service, [string]$Admin) {
+    return "D:PAI(A;OICI;FA;;;$Admin)(A;OICI;FA;;;SY)"
+}
+# $Service's entries on a folder it writes in (audit S1c M2): modify (0x1301bf) on everything
+# inside, inherit-only, and on the folder itself the same without DELETE (0x1201bf), so the
+# service can neither rename nor delete the data folder or auth and put another folder in their
+# place. Neither entry has WRITE_DAC or WRITE_OWNER. Then OWNER RIGHTS (S-1-3-4) read-permissions
+# only, inherited by everything: the service's process runs as LocalService, so what it creates is
+# owned by LocalService, and an owner may otherwise always read and rewrite an object's DACL,
+# which would let every service running as LocalService give itself the HTTPS key. Nothing of its
+# own when $Service is SYSTEM (scripts\install_service.ps1 -Account LocalSystem), which Windows
+# would merge with the entry above.
+function Get-BopModifyAces([string]$Service) {
+    if ($Service -eq $BopSY -or $Service -eq 'SY') { return '' }
+    return "(A;OICIIO;0x1301bf;;;$Service)(A;;0x1201bf;;;$Service)(A;OICI;0x20000;;;OW)"
 }
 
 function Write-BopLine([string]$Text) {
@@ -507,10 +527,13 @@ function Invoke-BopMsiInstall {
         }
         $made = $false
         if ($null -eq (Get-BopAttributes $Root)) {
-            New-BopProtectedFolder $Root ("O:$Owner" + (Get-BopRootDacl $BopLS -UsersReadFiles -Admin $Admin))
+            New-BopProtectedFolder $Root ("O:$Owner" + (Get-BopRootDacl $BopSvc -UsersReadFiles -Admin $Admin))
             $made = $true
         }
-        $writers = @($Admin, $BopSY, $BopLS)
+        # LocalService too: a folder setup gave LocalService (an MSI from before the service had
+        # a SID of its own) is accepted, and then gets the DACLs below, which name only the
+        # service's SID: Windows passes them on to everything that inherits them.
+        $writers = @($Admin, $BopSY, $BopSvc, $BopLS)
         $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers $writers -Protected)
         if ($p.Count -gt 0) {
             if ($made) {
@@ -520,16 +543,16 @@ function Invoke-BopMsiInstall {
             }
             return 1
         }
-        $rootDacl = Get-BopRootDacl $BopLS -UsersReadFiles -Admin $Admin
+        $rootDacl = Get-BopRootDacl $BopSvc -UsersReadFiles -Admin $Admin
         if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
             Assert-BopNoLink $Root $Root
             Set-BopDacl $Root $rootDacl
             Write-BopLine "Blue Onyx Prism data folder: set the permissions of $Root."
         }
-        Initialize-BopSubfolder $Root (Join-Path $Root 'auth') (Get-BopAuthDacl $BopLS -Admin $Admin) $Owner -Create
-        Initialize-BopSubfolder $Root (Join-Path $Root 'tools\hf') (Get-BopTokenDacl $BopLS -Admin $Admin) $Owner
+        Initialize-BopSubfolder $Root (Join-Path $Root 'auth') (Get-BopAuthDacl $BopSvc -Admin $Admin) $Owner -Create
+        Initialize-BopSubfolder $Root (Join-Path $Root 'tools\hf') (Get-BopTokenDacl $BopSvc -Admin $Admin) $Owner
         # Again, now that auth is in it: a folder with something in it cannot become a junction,
-        # and nobody but Administrators, SYSTEM and LocalService can change it from here on.
+        # and nobody but Administrators, SYSTEM and the service can change it from here on.
         $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers $writers -Protected)
         if ($p.Count -gt 0 -or -not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl $rootDacl)) {
             Write-BopLine "Blue Onyx Prism setup stopped: $Root changed while setup prepared it: it $(($p + 'does not have the permissions setup gave it') -join '; it '). Delete it in an elevated PowerShell (Remove-Item -LiteralPath '$Root' -Recurse -Force) and run setup again."
@@ -576,7 +599,7 @@ function Invoke-BopMsiRemove {
             Write-BopLine "Blue Onyx Prism data folder: $Root does not exist; nothing to delete."
             return 0
         }
-        $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers @($Admin, $BopSY, $BopLS) -Protected)
+        $p = @(Get-BopFolderProblems -Path $Root -Owners $Owners -Writers @($Admin, $BopSY, $BopSvc, $BopLS) -Protected)
         if ($p.Count -gt 0) {
             Write-BopLine "Blue Onyx Prism uninstall left $Root in place: it $($p -join '; it '). Delete it by hand if it is yours."
             return 0

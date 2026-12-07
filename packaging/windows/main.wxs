@@ -164,13 +164,17 @@
          protected DACL, so it is never writable by other accounts, not even for an instant;
          accepts an existing one only when it is a real folder (no junction or other link), owned
          by Administrators or SYSTEM, with a protected DACL that lets nobody but Administrators,
-         SYSTEM and LocalService change it; and refuses anything else, changing nothing, with the
+         SYSTEM and the service change it (its own SID, or LocalService on a folder of an install
+         from before the service had one, which it then moves); and refuses anything else, changing nothing, with the
          reason and the README's manual step ("Upgrading from 0.2.0 or earlier": 0.1.0 and 0.2.0
          left the folder writable by every local account). Return="check": a refusal fails the
          install, which rolls back (an upgrade puts the old version back). It then gives the
          folder, auth (made in the same way when missing) and tools\hf (the Hugging Face token)
-         their DACLs: Administrators and SYSTEM full control, LocalService modify (tools\hf:
-         read), Users read and execute on the data folder and the files directly in it only (the
+         their DACLs: Administrators and SYSTEM full control, the service's own SID modify on what
+         is inside and, on the folder itself, modify without DELETE (tools\hf: read), OWNER RIGHTS
+         read-permissions only (what the service creates is owned by LocalService, and an owner
+         could otherwise rewrite the DACL from any process of that account), Users read and
+         execute on the data folder and the files directly in it only (the
          tray reads the port from the config; no subfolder inherits it), no Users on auth and
          tools\hf. The script's header has the details.
 
@@ -238,9 +242,8 @@
          the account the service runs as: any account can start a process of that name, and
          a path can be hidden or forged, so a process of another account is never waited for
          (it would otherwise block every repair and upgrade). GetOwnerSid reads the token's user,
-         so the follow-up to PR #261 (S1c), which gives the service its own SID (NT
-         SERVICE\BlueOnyxPrismService), must revisit this owner: it stays LocalService as long as
-         the service runs as that account. smoke-test.ps1 round 7 runs this line against the
+         which stays LocalService with the service's own SID (SetServiceSidType) a group in the
+         token: CI measured S-1-5-19, and smoke-test.ps1 checks it on every install. Round 7 runs this line against the
          running service. At most $limit = 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop bound),
          then Return="check": one still running stops setup, which rolls back with the installed
          version's files untouched (the failure the wait exists to prevent is worse than a refused

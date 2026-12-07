@@ -27,6 +27,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// One race at a time: each racer keeps a core busy, and two at once on a small CI runner could
+/// slow the other's delete and race (and other timing-sensitive tests in this binary).
+fn one_race() -> std::sync::MutexGuard<'static, ()> {
+    static RACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    RACE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Files in the folder deleted first, and the folders the racer turns.
 const FILES: usize = 500;
 const VICTIMS: usize = 50;
@@ -111,14 +119,16 @@ impl Racer {
             .expect("run powershell.exe");
         let racer = Racer { child, stop, log };
         let deadline = Instant::now() + Duration::from_secs(90);
-        while !ready.exists() {
+        // The marker may exist a moment before its text does.
+        let mut text = String::new();
+        while !text.starts_with("admin=") && !text.starts_with("failed") {
             assert!(
                 Instant::now() < deadline,
-                "the racer did not start within 90 s"
+                "the racer did not start within 90 s ({text:?})"
             );
             std::thread::sleep(Duration::from_millis(50));
+            text = std::fs::read_to_string(&ready).unwrap_or_default();
         }
-        let text = std::fs::read_to_string(&ready).unwrap_or_default();
         assert!(
             text.starts_with("admin="),
             "the racer failed to start: {text:?}"
@@ -178,6 +188,8 @@ impl Canary {
         [self.0.join("keep.txt"), self.0.join("sub").join("keep.txt")]
     }
     fn reset(&self) {
+        // rd deletes the subfolder too when it follows a mount point.
+        std::fs::create_dir_all(self.0.join("sub")).unwrap();
         for f in self.files() {
             std::fs::write(f, b"keep").unwrap();
         }
@@ -227,6 +239,7 @@ fn text(out: &Output) -> String {
 /// The old delete is caught: without this the races below could be too slow to prove anything.
 #[test]
 fn the_racer_catches_rd() {
+    let _one = one_race();
     let base = common::temp_dir("rd_race");
     let canary = Canary::new(&base);
     let target = canary.0.display().to_string();
@@ -249,6 +262,7 @@ fn the_racer_catches_rd() {
 /// The service exe's delete against the racer, `runs` times: the canary stays whole and the
 /// folder goes every time.
 fn handle_delete_holds(deep: bool, volume: bool) {
+    let _one = one_race();
     let base = common::temp_dir("remove_data_race");
     let canary = Canary::new(&base);
     let target = if volume {

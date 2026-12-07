@@ -28,6 +28,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   deletes it by handle (`blue-onyx-prism-service.exe --remove-data-folder`, run as SYSTEM): a
   junction, symbolic link or mount point in it is deleted as the link and never followed, even
   one the service's account swaps in during the delete (`rd /s` would have followed it).
+- Windows MSI: the service gets its own SID (`NT SERVICE\BlueOnyxPrismService`, still running as
+  LocalService), and the data folder, `auth` and `tools\hf` are granted to that SID instead of
+  LocalService, which every service running as LocalService shares. The service can no longer
+  delete or rename the data folder or `auth` themselves, and no other LocalService process can
+  read or re-permission the files the service creates (an OWNER RIGHTS entry). An upgrade moves the
+  earlier permissions over; `scripts\install_service.ps1` gives a separate `download_dir` the same
+  split.
 - Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
   folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
   PowerShell steps load only Windows PowerShell's own modules.
@@ -39,9 +46,17 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   It refuses an install dir other accounts can write (extract the archive as administrator into,
   for example, `C:\Program Files\BlueOnyxPrism`), a folder above it or the data root that another
   account could rename, a `download_dir` on a drive without permissions (exFAT, FAT, a network
-  path) or one that exists without a protected DACL, and junctions where the service writes. It no
+  path) or one that exists without a protected DACL, and junctions where the service writes. A
+  `models_dir`, `cache_dir`, `save_image_path` or `log_path` outside the install dir and the data root
+  must pass the data root's rule before it gets the service's Modify grant: never a drive root, a
+  Windows, Program Files or ProgramData folder or the profiles folder, never the install dir or the
+  data root, and an existing one owned by Administrators, SYSTEM or an administrator with nobody else
+  able to write to it (a new one is made with those permissions). It no
   longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
   `-CheckOnly` runs just the checks.
+- Windows: an `auth` (or `auth\tls`) folder that is any reparse point is refused, not only a junction
+  or symbolic link: a data folder inside a OneDrive or other cloud-synced folder, where `auth` becomes
+  a cloud-files placeholder, no longer starts. Keep the data folder out of synced folders.
 - **Breaking: the web UI moves to HTTPS with a login.** It is served at `https://<server>:32169/`
   (`https_port`, a self-signed certificate: compare its fingerprint with `blue-onyx-prism
   tls-fingerprint` once) and every page needs a sign-in with a username and password, from every

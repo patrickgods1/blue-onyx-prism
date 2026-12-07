@@ -169,17 +169,46 @@ function Assert-NoUserWrite([string]$Path, [string[]]$Logs) {
     }
 }
 
-# $Expected: account -> rights. Exactly these ACEs, none inherited: the DACL is protected.
-function Assert-ExactDacl([string]$Path, [hashtable]$Expected, [string[]]$Logs) {
-    $aces = @(Get-Aces $Path $Logs)
-    foreach ($ace in $aces) {
-        if ($ace.Rights -match '\(I\)') { Fail "$Path has an inherited ACE: $($ace.Account):$($ace.Rights)" $Logs }
-        if ($Expected[$ace.Account] -cne $ace.Rights) {
-            Fail "$Path has $($ace.Account):$($ace.Rights), expected '$($Expected[$ace.Account])'" $Logs
-        }
+# NT SERVICE\BlueOnyxPrismService, the service's own SID (sc sidtype unrestricted, S1c M2).
+$ServiceSid = "S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847"
+
+# The DACL of $Path, one "<SID> 0x<mask> <flags>" line per ACE (flags: OI, CI, NP, IO joined by
+# ','; '-' for none), read with Get-Acl by SID and access mask: icacls prints the service's split
+# modify differently by Windows version. Fails on an inherited or deny ACE or an unprotected DACL.
+function Get-DaclLines([string]$Path, [string[]]$Logs) {
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) { Fail "$Path has a DACL that is not protected" $Logs }
+    $lines = @()
+    foreach ($r in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        $mask = [int64]([int]$r.FileSystemRights) -band 0xFFFFFFFFL
+        $flags = @()
+        if ($r.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) { $flags += "OI" }
+        if ($r.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) { $flags += "CI" }
+        if ($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::NoPropagateInherit) { $flags += "NP" }
+        if ($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { $flags += "IO" }
+        $line = "{0} 0x{1:x} {2}" -f $r.IdentityReference.Value, $mask, $(if ($flags) { $flags -join ',' } else { '-' })
+        if ($r.IsInherited) { Fail "$Path has an inherited ACE: $line" $Logs }
+        if ($r.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { Fail "$Path has a deny ACE: $line" $Logs }
+        $lines += $line
     }
-    if ($aces.Count -ne $Expected.Count) { Fail "$Path has $($aces.Count) ACEs, expected $($Expected.Count)" $Logs }
+    return $lines
 }
+
+# Exactly the ACEs $Expected ("<SID> 0x<mask> <flags>", see Get-DaclLines), none inherited, the
+# DACL protected. icacls' view is printed for the log.
+function Assert-ExactDacl([string]$Path, [string[]]$Expected, [string[]]$Logs) {
+    [void](Get-Aces $Path $Logs)
+    $have = @(Get-DaclLines $Path $Logs | Sort-Object)
+    $want = @($Expected | Sort-Object)
+    if (($have -join "`n") -cne ($want -join "`n")) {
+        Fail "$Path has the DACL`n  $($have -join "`n  ")`nexpected`n  $($want -join "`n  ")" $Logs
+    }
+}
+
+# The service's ACEs on a folder it writes (scripts\data_folder.ps1, Get-BopModifyAces): modify
+# inside (inherit-only), the folder itself without DELETE, OWNER RIGHTS read-permissions only.
+$ServiceModify = @("$ServiceSid 0x1301bf OI,CI,IO", "$ServiceSid 0x1201bf -", "S-1-3-4 0x20000 OI,CI")
+$AdminsAndSystem = @("S-1-5-32-544 0x1f01ff OI,CI", "S-1-5-18 0x1f01ff OI,CI")
 
 # The owner of $Path as a SID string (Get-Acl reads the item itself).
 function Get-OwnerSid([string]$Path) {
@@ -190,25 +219,98 @@ function Test-ReparsePoint([string]$Path) {
     return (([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
-# S1c M2 probe (measurements only, no check yet): the service's SID type, the account
-# Win32_Process.GetOwnerSid names for its process, and the owner of the files it created. A file
-# owned by LocalService gives every LocalService process READ_CONTROL and WRITE_DAC on it (owner
-# rights), whatever the DACL grants the service's own SID.
-function Write-ServiceSidProbe([int]$ProcessId) {
-    $sid = (& sc.exe qsidtype $Service | Out-String) -replace '\s+', ' '
-    Write-Host "::notice::probe sc qsidtype: $sid"
+# S1c M2: the service's token holds its own SID (sc sidtype unrestricted), and another
+# LocalService process can neither read the HTTPS key nor rewrite its DACL. CI measured (S1c, run 1)
+# that the service's process is still LocalService to Win32_Process.GetOwnerSid (S-1-5-19, so
+# BopWaitServiceExit's owner check stays) and that everything it creates is owned by LocalService:
+# without the OWNER RIGHTS entry every LocalService process would have the owner's READ_CONTROL and
+# WRITE_DAC on the key.
+function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
+    $said = (& sc.exe qsidtype $Service | Out-String)
+    if ($said -notmatch 'SERVICE_SID_TYPE\s*:\s*UNRESTRICTED') { Fail "the service's SID type is not unrestricted (sc qsidtype: $($said -replace '\s+', ' '))" @($Log) }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -OperationTimeoutSec 30
     $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid).Sid } else { "(no process)" }
-    Write-Host "::notice::probe GetOwnerSid of the service process $ProcessId`: $owner"
-    $files = @($Config) + @(Get-ChildItem -LiteralPath $AuthDir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.FullName })
-    $files += @(Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "auth" } | Select-Object -First 8 | ForEach-Object { $_.FullName })
-    foreach ($f in $files) {
-        try {
-            $sddl = (Get-Acl -LiteralPath $f).Sddl
-            Write-Host "::notice::probe $f`: $sddl"
-        } catch {
-            Write-Host "probe $f`: $($_.Exception.Message)"
-        }
+    if ($owner -ne "S-1-5-19") { Fail "GetOwnerSid of the service process $ProcessId is $owner, expected S-1-5-19 (BopWaitServiceExit counts that account's processes)" @($Log) }
+    Write-Host "Service SID type unrestricted; its process belongs to $owner."
+
+    $key = Join-Path $AuthDir "tls\key.pem"
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $key) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+    if (-not (Test-Path -LiteralPath $key)) { Fail "$key was not created within 60 s of the service being ready" @($Log) }
+    $keyOwner = Get-OwnerSid $key
+    Write-Host "$key is owned by ${keyOwner}: $((Get-Acl -LiteralPath $key).Sddl)"
+
+    # Control: a file a LocalService process made and owns, whose DACL then names nobody but
+    # Administrators: owner rights still let it open the file for WRITE_DAC. So the probe can see
+    # owner rights, and what keeps it off the key is the key's OWNER RIGHTS entry.
+    $probe = Join-Path $env:SystemDrive "bop-ls-probe-$Rand-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    New-Item -ItemType Directory -Path $probe | Out-Null
+    Invoke-Icacls-Checked $probe @("/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", "/Q") $Log
+    $control = Join-Path $probe "owned.txt"
+    $made = Invoke-AsLocalService $probe "[System.IO.File]::WriteAllText('$control', 'x')" $Log
+    if (-not (Test-Path -LiteralPath $control)) { Fail "the LocalService probe could not make $control ($made)" @($Log) }
+    if ((Get-OwnerSid $control) -ne "S-1-5-19") { Fail "$control is owned by $(Get-OwnerSid $control), not LocalService: the control tests nothing" @($Log) }
+    Invoke-Icacls-Checked $control @("/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "/Q") $Log
+
+    # 'yes', 'denied' (access denied only), or 'error:<type>': a missing file or a sharing
+    # violation must not pass for a refusal.
+    $check = @'
+function Try-Open([string]$Path, [System.Security.AccessControl.FileSystemRights]$Rights) {
+    try {
+        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, $Rights, [System.IO.FileShare]::ReadWrite, 4096, [System.IO.FileOptions]::None)
+        $fs.Dispose()
+        return 'yes'
+    } catch {
+        $e = $_.Exception
+        while ($e.InnerException) { $e = $e.InnerException }
+        if ($e -is [System.UnauthorizedAccessException]) { return 'denied' }
+        return "error:$($e.GetType().Name)"
+    }
+}
+'@
+    foreach ($p in @($control, $key)) {
+        $check += "`n`$out += '$p read=' + (Try-Open '$p' 'ReadData') + ' write_dac=' + (Try-Open '$p' 'ChangePermissions')"
+    }
+    $said = Invoke-AsLocalService $probe ("`$out = @()`n" + $check + "`n`$out -join ';'") $Log
+    Write-Host "LocalService probe: $said"
+    if ($said -notmatch [regex]::Escape("$control read=denied write_dac=yes")) { Fail "the control failed: a LocalService process could not open a file it owns for WRITE_DAC ($said); the probe shows nothing" @($Log) }
+    if ($said -notmatch [regex]::Escape("$key read=denied write_dac=denied")) { Fail "another LocalService process can read $key or rewrite its DACL ($said)" @($Log) }
+    Remove-Item -LiteralPath $probe -Recurse -Force
+    Write-Host "Another LocalService process can neither read the HTTPS key nor change its permissions."
+}
+
+function Invoke-Icacls-Checked([string]$Path, [string[]]$Arguments, [string]$Log) {
+    $r = Invoke-Bounded -What "icacls '$Path'" -File "icacls.exe" -Arguments (@($Path) + $Arguments) -Seconds 60 -Capture -Logs @($Log)
+    if ($r.TimedOut -or $r.ExitCode -ne 0) { Fail "icacls '$Path' $($Arguments -join ' ') failed: $($r.Output + $r.Errors)" @($Log) }
+}
+
+# Runs $Code in powershell.exe as NT AUTHORITY\LocalService (a scheduled task: no service SID,
+# what any other service running as LocalService has) and returns what it wrote to stdout. The
+# script and its output live in $Dir, which LocalService may write.
+function Invoke-AsLocalService([string]$Dir, [string]$Code, [string]$Log) {
+    $n = [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $script = Join-Path $Dir "probe-$n.ps1"
+    $out = Join-Path $Dir "probe-$n.txt"
+    Set-Content -LiteralPath $script -Value "& { $Code } *> '$out'" -Encoding UTF8
+    $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $name = "bop-ls-probe-$Rand-$n"
+    $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`""
+    $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\LOCALSERVICE" -LogonType ServiceAccount
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $name
+        $deadline = (Get-Date).AddSeconds(90)
+        do {
+            Start-Sleep -Milliseconds 500
+            $task = Get-ScheduledTask -TaskName $name
+        } while (($task.State -eq "Running" -or -not (Test-Path -LiteralPath $out)) -and (Get-Date) -lt $deadline)
+        if ($task.State -eq "Running" -or -not (Test-Path -LiteralPath $out)) { Fail "the LocalService probe task $name did not finish within 90 s (state $($task.State))" @($Log) }
+        $info = Get-ScheduledTaskInfo -TaskName $name
+        $text = (Get-Content -LiteralPath $out -Raw)
+        if ($null -eq $text) { $text = "" }
+        return "$($text.Trim()) (task result $($info.LastTaskResult))"
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
     }
 }
 
@@ -255,7 +357,11 @@ function Assert-DeleteRace([string]$Log) {
     & icacls.exe $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "icacls could not protect $base" @($Log) }
     $keep = @((Join-Path $canary "keep.txt"), (Join-Path $canary "sub\keep.txt"))
-    function Reset-Canary { foreach ($f in $keep) { Set-Content -LiteralPath $f -Value "keep" } }
+    # rd deletes the canary's subfolder too when it follows a mount point: made again here.
+    function Reset-Canary {
+        New-Item -ItemType Directory -Force -Path (Join-Path $canary "sub") | Out-Null
+        foreach ($f in $keep) { Set-Content -LiteralPath $f -Value "keep" }
+    }
     function Test-CanaryWhole { return -not @($keep | Where-Object { -not (Test-Path -LiteralPath $_) }) }
     $script:DeleteRaceRuns = 0
     # One race: a fresh root the racer may change (a\ with 500 files, v000..v049 empty), the
@@ -315,12 +421,7 @@ function Assert-Hardening([string]$Log) {
     if ($owner -ne "S-1-5-32-544" -and $owner -ne "S-1-5-18") { Fail "$DataDir is owned by $owner, expected Administrators or SYSTEM" @($Log) }
     # Users: read the folder and the files directly in it (the tray reads the port from the
     # config), nothing below: (OI)(NP) reaches files in the folder and no subfolder.
-    Assert-ExactDacl $DataDir @{
-        $Administrators = "(OI)(CI)(F)"
-        $LocalSystem    = "(OI)(CI)(F)"
-        $LocalService   = "(OI)(CI)(M)"
-        $BuiltinUsers   = "(OI)(NP)(RX)"
-    } @($Log)
+    Assert-ExactDacl $DataDir ($AdminsAndSystem + $ServiceModify + @("S-1-5-32-545 0x1200a9 OI,NP")) @($Log)
     # The service writes the config anew (write_atomic). CI showed its entries as explicit copies of
     # the folder's (no (I)), so either form passes: Users read it and nothing more, on an upgrade too.
     Assert-NoUserWrite $Config @($Log)
@@ -367,11 +468,7 @@ function Assert-Hardening([string]$Log) {
 
     # <data root>\auth (HTTPS key): its own protected DACL, nothing for Users.
     if (-not (Test-Path $AuthDir)) { Fail "$AuthDir was not created" @($Log) }
-    Assert-ExactDacl $AuthDir @{
-        $Administrators = "(OI)(CI)(F)"
-        $LocalSystem    = "(OI)(CI)(F)"
-        $LocalService   = "(OI)(CI)(M)"
-    } @($Log)
+    Assert-ExactDacl $AuthDir ($AdminsAndSystem + $ServiceModify) @($Log)
     $authSids = @((Get-Acl -LiteralPath $AuthDir).Access | ForEach-Object {
         $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value })
     if ($authSids -contains "S-1-5-32-545") { Fail "$AuthDir has an entry for Users (S-1-5-32-545)" @($Log) }
@@ -389,11 +486,7 @@ function Set-OlderVersionData {
 }
 
 function Assert-TokenFolderProtected([string]$Log) {
-    Assert-ExactDacl $TokenDir @{
-        $Administrators = "(OI)(CI)(F)"
-        $LocalSystem    = "(OI)(CI)(F)"
-        $LocalService   = "(OI)(CI)(RX)"
-    } @($Log)
+    Assert-ExactDacl $TokenDir ($AdminsAndSystem + @("$ServiceSid 0x1200a9 OI,CI")) @($Log)
     $token = Join-Path $TokenDir "token"
     if (@(Get-Aces $token @($Log) | Where-Object { $_.Account -eq $BuiltinUsers }).Count -gt 0) {
         Fail "$BuiltinUsers can read $token" @($Log)
@@ -556,7 +649,7 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
 
     if (-not (Test-Path $Config)) { Fail "$Config was not created" @($Log) }
     Write-Host "Config present: $Config"
-    Write-ServiceSidProbe $pidNow
+    Assert-ServiceSid $pidNow $Log
 
     foreach ($name in $FirewallRules) {
         if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
