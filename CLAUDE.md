@@ -606,7 +606,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path for links from the data
     root (in `install_service.ps1` also the install dir) down, right before each write (`Assert-BopNoLink`,
     `Test-BopLink`; by path, not by handle). Both take plain drive paths only (`Get-BopPathProblem`: `X:\...`; no
-    `\?\`, `\.\`, `\??\`, UNC, drive-relative or `:` stream name). The MSI keeps only
+    `\\?\`, `\\.\`, `\??\`, UNC, drive-relative or `:` stream name). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
     action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
