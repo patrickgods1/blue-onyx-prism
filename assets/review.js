@@ -2186,11 +2186,11 @@
       card.appendChild(body);
     } else {
       var i = selected;
-      // Put-away boxes are not counted: box numbers keep their place, so the total would mislead.
-      var putAway = boxes().some(isPutAway);
       var verb, yes, no;
+      // The line's wordings are short (sideNeed keeps the longest of them whole, so they set the
+      // panel's narrowest width): "Is this a <class>?" and "Accepted: <class>" the longest.
       if (b.source === 'human') { verb = 'Drawn: '; yes = 'Keep'; no = 'Delete'; }
-      else if (b.state === 'accepted') { verb = 'Accepted as '; yes = 'Right, keep'; no = 'No, reject'; }
+      else if (b.state === 'accepted') { verb = 'Accepted: '; yes = 'Right, keep'; no = 'No, reject'; }
       // The line is short so the class always shows; the state is the chip at its end, why a box
       // was hidden the first thing on the "why" line.
       else if (isDismissed(b)) { verb = 'Is it a '; yes = 'Yes, accept'; no = 'No, reject'; }
@@ -2202,7 +2202,8 @@
       // what found the box (filled in with the card's row, below).
       var inBarAll = inBar && !!decideBar && !blockHasBar;
       var head = inBarAll ? qHead(null, [], b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i))
-        : qHead('Box ' + (i + 1) + (putAway ? '' : ' / ' + boxes().length),
+        // The box's number only (the box list under the card counts them).
+        : qHead('Box ' + (i + 1),
           [document.createTextNode(verb), el('strong', null, b.label), document.createTextNode(ask)],
           b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i));
       card.appendChild(head);
@@ -2558,21 +2559,109 @@
 
   // One column: the frame box's height (`--rv-stage-h`) is the tallest frame's this viewer has
   // seen (its ratio kept in storage, `stage-ar`), so a frame of a wider ratio letterboxes and the
-  // HUD, the buttons and the card under it never move: the overview (when shown: `ovNarrow`, following) and
-  // the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport height. Two
-  // columns: the stylesheet sizes the box (the stage between the HUD and the tool row), and with no
-  // width kept the side panel takes the width that leaves the frame that height (`--rv-side-auto`,
-  // between SIDE_AUTO_MIN and SIDE_AUTO_MAX: review-panel-width.js's narrowest and default).
-  var STAGE_CAP = 0.6, MIN_STAGE = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
-  var STAGE_AR = 4 / 3, SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400;
-  // CSS px: the card's row on screen (the answers' second row: It's a <class>, the reasons, a
-  // suggestion, or the why text); the dock.
-  var CARD_PEEK = 64, DOCK_MIN = 120;
+  // HUD, the buttons and the card under it never move: the overview (when shown: `ovNarrow`,
+  // following) and the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport
+  // height. Two columns: the stylesheet sizes the box (the stage between the HUD and the tool row),
+  // and with no width kept the side panel takes the width that leaves the frame that height
+  // (`--rv-side-auto`, at least what its rows need, sideNeed, and SIDE_AUTO_MIN, review-panel-
+  // width.js's narrowest; at most SIDE_AUTO_MAX, its default, or what they need).
+  var STAGE_CAP = 0.6, MIN_STAGE = 0.4, MIN_ROWS = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
+  var SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400, SIDE_NEED_MAX = 520;
+  // CSS px before anything is laid out to measure: the card's line and its row (style.css
+  // .rv-q-head, .rv-q-slot, the card's padding: cardPeek); the dock.
+  var CARD_PEEK = 84, DOCK_MIN = 120;
+  var cardPeekSeen = 0, aboveSeen = null, sideFloor = SIDE_AUTO_MIN;
   var stageAr = parseFloat(prefText('stage-ar')) || 0;
   var svhProbe = el('div', 'rv-svh-probe');
   svhProbe.setAttribute('aria-hidden', 'true');
   document.body.appendChild(svhProbe);
-  function sizeStage() {
+  function shown(e) { return !!e && e.offsetParent !== null; }
+
+  // One column: from the card's top to the foot of its first row (the slot while the bar holds the
+  // answers, else the answers' first row and the gap under it). It is kept on screen over Back /
+  // Skip / Next, so the next row starts at the bars' top edge: never a sliver of it. The two are
+  // the same height (style.css: `.rv-q-meta` is a `.rv-q-head`, the slot's margin the answers' gap),
+  // so the card changing from one to the other in a frame cuts nothing either.
+  function cardPeek() {
+    if (shown(decide)) {
+      var top = decide.getBoundingClientRect().top, foot = 0;
+      var slot = decide.querySelector('.rv-q-body > .rv-q-slot');
+      var first = slot ? null : decide.querySelector('.rv-q-answers > button');
+      if (slot) foot = slot.getBoundingClientRect().bottom;
+      else if (first) foot = first.getBoundingClientRect().bottom + (parseFloat(window.getComputedStyle(first.parentNode).rowGap) || 0);
+      if (foot > top) cardPeekSeen = Math.ceil(foot - top);
+    }
+    return cardPeekSeen || CARD_PEEK;
+  }
+
+  // Two columns, no width kept: the narrowest panel that shows its buttons and the card's question
+  // whole (no "Ba…", no "I…"): the foot's grid (Back … Keys), the answers' grid and the question's
+  // line, each item at its min-content width (`width: min-content` for one layout: a one-line item,
+  // `white-space: nowrap`, at its whole line; the foot's second row, which wraps, at its longest
+  // word) over the grid's columns. It only grows in a page's life (a longer class name widens the
+  // panel once), so the next box never moves the frame; at most SIDE_NEED_MAX (style.css holds it
+  // under 60% too).
+  function gridNeed(g, items, widths) {
+    var cs = window.getComputedStyle(g);
+    var n = cs.gridTemplateColumns.split(' ').length, gap = parseFloat(cs.columnGap) || 0, col = 0;
+    items.forEach(function (it, k) {
+      var c = window.getComputedStyle(it), s = parseInt(c.gridColumnStart, 10), e = parseInt(c.gridColumnEnd, 10);
+      if (e < 0) e += n + 2;
+      var span = s > 0 && e > s ? e - s : 1;
+      col = Math.max(col, (widths[k] - (span - 1) * gap) / span);
+    });
+    return n * col + (n - 1) * gap;
+  }
+  function sideNeed() {
+    var side = grid.querySelector('.review-side');
+    if (!side) return sideFloor;
+    var groups = [side.querySelector('.rv-actions'), decide.querySelector('.rv-q-answers')].filter(shown).map(function (g) {
+      return { g: g, w: g.getBoundingClientRect().width, items: Array.prototype.filter.call(g.querySelectorAll('button'), shown) };
+    });
+    // The question's longest wordings ("Is this a <class>?", "Accepted: <class>") for every class
+    // the frame's boxes have or may be given, one per line in a stand-in beside the question:
+    // whichever box is selected later in the frame, its line is whole too.
+    var head = decide.querySelector('.rv-q-head:not(.rv-q-meta)'), text = head && head.querySelector('.rv-q-text');
+    var sideW = side.getBoundingClientRect().width, textW = 0, probe = null;
+    var all = [];
+    groups.forEach(function (x) { all = all.concat(x.items); });
+    if (shown(text) && cur) {
+      textW = text.getBoundingClientRect().width;
+      probe = el('span', 'rv-q-text');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.position = 'absolute';
+      probe.style.visibility = 'hidden';
+      visible().concat(boxes().map(function (b) { return b.label; })).forEach(function (c, n) {
+        [['Is this a ', '?'], ['Accepted: ', '']].forEach(function (w, m) {
+          if (n || m) probe.appendChild(el('br'));
+          probe.appendChild(document.createTextNode(w[0]));
+          probe.appendChild(el('strong', null, c));
+          probe.appendChild(document.createTextNode(w[1]));
+        });
+      });
+      head.appendChild(probe);
+      all.push(probe);
+    }
+    var was = all.map(function (e) { return e.style.width; });
+    all.forEach(function (e) { e.style.width = 'min-content'; });
+    var widths = all.map(function (e) { return e.getBoundingClientRect().width; });
+    all.forEach(function (e, k) { e.style.width = was[k]; });
+    if (probe) probe.remove();
+    var need = 0, k = 0;
+    groups.forEach(function (x) {
+      need = Math.max(need, gridNeed(x.g, x.items, widths.slice(k, k + x.items.length)) + sideW - x.w);
+      k += x.items.length;
+    });
+    if (probe) need = Math.max(need, sideW - textW + widths[k]);
+    sideFloor = Math.min(SIDE_NEED_MAX, Math.max(sideFloor, Math.ceil(need)));
+    return sideFloor;
+  }
+
+  // `keep` (a part over the work area changed size, queueFit): one column keeps the way the work
+  // area sits (fitted under the top bar, or scrolled to: then the browser keeps what is on screen
+  // where it is) and only gives the frame what the change gave or took, so the rows under it stay
+  // where they are.
+  function sizeStage(keep) {
     if (!frameBox) return;
     var ar = FW / FH;
     if (cur && ar > 0 && (!stageAr || ar < stageAr)) {
@@ -2599,31 +2688,52 @@
         var fixed = (fb.top - st.top) + (legend.getBoundingClientRect().bottom - fb.bottom);
         var gap = parseFloat(window.getComputedStyle(grid).columnGap) || 0;
         var side = Math.round(grid.clientWidth - gap - Math.max(0, fit - fixed) * sa);
-        setVar(grid, '--rv-side-auto', clamp(side, SIDE_AUTO_MIN, SIDE_AUTO_MAX) + 'px');
+        var floor = sideNeed();
+        setVar(grid, '--rv-side-auto', clamp(side, floor, Math.max(floor, SIDE_AUTO_MAX)) + 'px');
       }
       return;
     }
     if (root.style.getPropertyValue('--rv-fit')) root.style.removeProperty('--rv-fit');
-    // At least a 4:3 frame's height (with 16:9 the commonest camera ratio): a session mixing the
-    // two never grows the box.
-    var a = Math.min(stageAr || ar, ar, STAGE_AR);
+    // The tallest frame shape seen (stageAr, kept): a 16:9 camera gets a 16:9 box, no black band;
+    // the first 4:3 frame grows it once and it stays.
+    var a = Math.min(stageAr || ar, ar);
     var w = frameBox.clientWidth || window.innerWidth, svh = svhProbe.offsetHeight || window.innerHeight;
     var h = ovNarrow && followPref()
       ? Math.round(Math.min(w / a, OV_SHARE * svh)) + OV_GAP + Math.min(w / a, FRAME_SHARE_OV * svh)
       : Math.min(w / a, FRAME_SHARE * svh);
-    // The cap also leaves the HUD, the view buttons, the legend, the message line, the card's row,
-    // the row of Back / Skip / Next and the dock on one screen (their heights are the layout's
-    // own), under the top bar (`above`, unless that leaves the frame under MIN_STAGE: fitScroll).
-    var dock = Math.max(hh(decideBar), hh(saveBtn && saveBtn.closest('.rv-actions-main')), DOCK_MIN);
+    // What else is on one screen, as laid out: over the frame box the HUD (`lead`); under it the
+    // view buttons (`toolsFoot`), the legend, the message line and the card's first row
+    // (`between` + cardPeek); stuck at the foot Back / Skip / Next and the dock (`stack`); and over
+    // the HUD the top bar, the title, the counts and the filters (`above`; on a phone the parts
+    // only Details shows never count: opening Details moves the page, it never sizes it again).
+    var dock = Math.max(hh(decideBar), hh(saveBtn && saveBtn.closest('.rv-actions-main'))) || DOCK_MIN;
+    var stack = dock + hh(moreRow);
     var box = frameBox.getBoundingClientRect(), hudTop = hud ? hud.getBoundingClientRect().top : box.top;
-    // From the frame box's foot to the card's top (the view buttons, the legend, gaps, the message
-    // line), as laid out, while the card is there; else the sum of what is known.
-    var between = decide.offsetParent ? decide.getBoundingClientRect().top - box.bottom
-      : hh(root.querySelector('.rv-tools')) + hh(stage && stage.querySelector('.rv-legend')) + 5 + hh(msg) + 12;
-    var rest = (box.top - hudTop) + between + CARD_PEEK + hh(moreRow) + dock;
+    var lead = box.top - hudTop;
+    var tools = root.querySelector('.rv-tools');
+    var toolsFoot = shown(tools) ? tools.getBoundingClientRect().bottom - box.bottom : hh(tools) + 5;
+    var between = shown(decide) ? decide.getBoundingClientRect().top - box.bottom
+      : toolsFoot + hh(stage && stage.querySelector('.rv-legend')) + hh(msg) + 12;
+    var rest = lead + between + cardPeek() + stack;
     var above = hud ? docTop(hud) : 0;
-    fitScroll = svh - rest - above >= MIN_STAGE * svh ? 0 : Math.max(0, Math.round(above - 4));
-    var cap = Math.max(MIN_STAGE * svh, Math.min(STAGE_CAP * svh, svh - rest - (fitScroll ? 4 : above)));
+    if (root.classList.contains('rv-info-open') && aboveSeen != null) above = aboveSeen; else aboveSeen = above;
+    if (keep && fitScroll) return;
+    var minH = MIN_STAGE * svh, room1 = svh - rest - above, cap;
+    if (room1 >= minH || keep) {
+      // All of it under the top bar (a change over it after the frame came: the frame gives or
+      // takes the difference, down to a quarter of the window).
+      fitScroll = 0;
+      cap = Math.max(keep ? 0.25 * svh : 0, Math.min(STAGE_CAP * svh, room1));
+    } else {
+      // Scrolled to: the HUD 4 px under the window's top, then the frame and every row down to the
+      // card's; when even that leaves the frame under MIN_ROWS (a phone on its side), the frame
+      // and the view buttons only, which end where the bars at the foot begin (the legend, the
+      // message and the card under the bars, a scroll away: no row cut by them).
+      fitScroll = Math.max(0, Math.round(above - 4));
+      var all = svh - 4 - rest;
+      if (all >= MIN_ROWS * svh) cap = Math.min(STAGE_CAP * svh, all);
+      else h = cap = Math.max(0, svh - 4 - lead - toolsFoot - stack);
+    }
     var ov = Math.round(Math.min(w / a, OV_SHARE * svh)) + 'px';
     setVar(frameBox, '--rv-ov-h', ov);
     setVar(frameBox, '--rv-stage-h', Math.round(Math.min(h, cap)) + 'px');
@@ -2642,14 +2752,27 @@
   }
 
   // What is over the work area changes height (the Train strip filled in after the page loads, a
-  // job's progress, the Filters card opened or closed): the work area fits again, once per
-  // animation frame. Nothing scrolls until the next frame comes (revealFrame).
-  var fitQueued = false;
+  // job's progress, the Filters card opened or closed): the work area fits again (sizeStage
+  // `keep`), once per animation frame, never during a drag on the frame, the overview or the
+  // panel's edge (right after it). Nothing scrolls until the next frame comes (revealFrame).
+  function dragging() { return !!gesture || !!ovDrag || (!!grid && grid.classList.contains('rv-resizing')); }
+  var fitQueued = false, fitAfterDrag = false;
   function queueFit() {
     if (fitQueued) return;
     fitQueued = true;
-    window.requestAnimationFrame(function () { fitQueued = false; sizeStage(); });
+    window.requestAnimationFrame(function () {
+      fitQueued = false;
+      if (dragging()) { fitAfterDrag = true; return; }
+      sizeStage(true);
+    });
   }
+  ['pointerup', 'pointercancel'].forEach(function (t) {
+    document.addEventListener(t, function () {
+      if (!fitAfterDrag) return;
+      fitAfterDrag = false;
+      window.setTimeout(queueFit, 0);
+    }, true);
+  });
   if (window.ResizeObserver) {
     var aboveSizes = new window.ResizeObserver(queueFit);
     ['.topbar', '.train-title', '#train-strip', '.rv-bar', '#rv-al-progress', '#rv-al-status', '#rv-filters-card'].forEach(function (q) {
@@ -3820,7 +3943,10 @@
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
       resizeTimer = null;
+      // A page where a new frame lands it stays there (a phone turned on its side).
+      var landed = Math.abs(window.pageYOffset - fitScroll) <= 1;
       sizeStage();
+      if (landed && Math.abs(window.pageYOffset - fitScroll) > 1) window.scrollTo(window.pageXOffset, fitScroll);
       if (!window.ResizeObserver) draw();
     }, 100);
   });

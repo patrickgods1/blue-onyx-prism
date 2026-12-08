@@ -1328,9 +1328,14 @@ starts hidden, so the frame takes the width. Drag
 the outline to pan, use the wheel over the overview to zoom, tap an empty spot to centre the view there, or tap
 a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too); it is kept for your next visits and
 never takes more than 60% of the page. Until you set one (and after a double-click on the edge) the panel takes
-the width that lets the frame fill the window's height, 280 to 400 px. The work area fits the window under the
+the width that lets the frame fill the window's height, 280 to 400 px, but never narrower than its buttons and the
+box's question need whole. The work area fits the window under the
 title, the counts and the filters, so the page does not scroll when it loads; only when they leave it too little
-room (an open Filters card, a short window, a phone on its side) does each new frame scroll the page to it. The last choice of
+room (an open Filters card, a short window, a phone on its side) does each new frame scroll the page to it. Under
+900 px wide the frame box takes the shape of the tallest frame seen (a 16:9 camera gets no black band; a first 4:3
+frame makes it taller once). A phone on its side keeps the frame and its view buttons over the bars at the foot, which
+are fixed to the window's foot there (the six answers in one row, and the row of Back, Skip, Next and Undo over
+them); the legend, the message and the card are a scroll away. The last choice of
 *Fit whole frame* or *Zoom to box* is remembered for the next box and frame; after a zoom you set yourself
 (wheel, pinch, pan, overview drag) the next box is framed with *Zoom to box*.
 
