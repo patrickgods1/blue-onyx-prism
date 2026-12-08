@@ -10,19 +10,21 @@
 // (on AZERTY the letters sit elsewhere than on QWERTY: an accepted limit of the home-row map).
 // Letters are lowercased (Caps Lock does not matter) and Shift is read from `shiftKey`; `?`, `[`,
 // `]`, `{`, `}` match their character with Shift ignored (the character carries it); the digits
-// match `ev.code` (Digit / Numpad: Shift+1-9 and Shift+0 name the key, not the layout's symbol).
+// match `ev.code` (Shift+1-9 and Shift+0 name the key, not the layout's symbol, so on AZERTY the
+// unshifted digit row picks a class and Shift+digit gives a reason; a Numpad code only with a
+// digit, see `names`).
 (function () {
   'use strict';
 
-  // One record per key binding: {action, key | char | code, shift, ctrl, once, decides, group,
-  // text, label, name, more}.
+  // One record per key binding: {action, key | char | code, shift, ctrl, once, group, text, label,
+  // hint, more}.
   // - `key`: a letter (lowercase) or a named key ('Enter', 'Delete', 'ArrowLeft', ' ', ...);
   //   `char`: a character matched with Shift ignored; `code`: an `ev.code` pattern (its `label`
   //   names it).
   // - `shift`: true = Shift held, false = not held, 'any' = either. `ctrl`: Ctrl or Cmd held
   //   (never with Alt or Shift: AltGr arrives as Ctrl+Alt, Ctrl+Shift+Z is the browser's redo).
   // - `once`: the action runs once per press; a held key's repeats do nothing (`held`). Every
-  //   action that `decides` (changes a box or the frame's file, or the frame shown) is once: most
+  //   action that decides (changes a box or the frame's file, or the frame shown) is once: most
   //   go on to the next undecided box, so a held one would decide every box of the frame (a held
   //   `4` once relabelled a frame's pots, slippers and gate ornaments as motorcycles and accepted
   //   them), a held save passes its "are you sure" steps, a held next frame walks the folder. Undo
@@ -33,96 +35,95 @@
   //   column when the bindings alone would not say it (may hold `{action}` placeholders); without
   //   it, the bindings joined. A record without `action` only shows (a pointer gesture, a note):
   //   the resolver never matches it.
-  // - `name`: what the action does, in a word or two (the notice says what an old key does now).
   // - `hint`: the key a decision-card button shows when its label is too long for it (`hint`).
   // - `text` may hold `{action}` placeholders, filled with that action's key (`fill`).
   var D = 'Decide', N = 'Navigate', V = 'View';
   var DIGIT = /^(Digit|Numpad)[0-9]$/, SHIFT_DIGIT = /^Digit[1-9]$/;
   var KEYS = [
-    { group: D, action: 'accept', key: 'a', shift: false, once: true, decides: true, name: 'accept',
+    { group: D, action: 'accept', key: 'a', shift: false, once: true,
       text: 'accept the selected box (keep a drawn one) and go to the next' },
-    { group: D, action: 'reject', key: 'd', shift: false, once: true, decides: true, name: 'reject',
+    { group: D, action: 'reject', key: 'd', shift: false, once: true,
       text: 'reject the selected box (delete a drawn one) and go to the next' },
-    { group: D, action: 'park', key: 't', shift: true, once: true, decides: true, name: 'real, parked',
+    { group: D, action: 'park', key: 't', shift: true, once: true,
       text: 'real, parked: accept the selected box and remember its spot, so that auto-label runs accept it there (a VLM no stays flagged); not on drawn boxes' },
-    { group: D, action: 'class', code: DIGIT, shift: false, once: true, decides: true, name: 'class',
+    { group: D, action: 'class', code: DIGIT, shift: false, once: true,
       label: '1-9, 0', hint: '1-9', text: null },
-    { group: D, action: 'duplicate', key: 'x', shift: false, once: true, decides: true, name: 'duplicate',
+    { group: D, action: 'duplicate', key: 'x', shift: false, once: true,
       text: 'reject the selected box as a duplicate of the box it overlaps (stacked, nested or partly overlapping)' },
-    { group: D, action: 'keep-best', key: 'x', shift: true, once: true, decides: true, name: 'keep the best of stacks',
+    { group: D, action: 'keep-best', key: 'x', shift: true, once: true,
       text: 'stacked boxes: keep the best of each stack, reject the others as duplicates' },
-    { group: D, action: 'suggest-yes', key: 'e', shift: false, once: true, decides: true, name: 'suggestion yes',
+    { group: D, action: 'suggest-yes', key: 'e', shift: false, once: true,
       text: 'overlap suggestion: accept the one on screen (drops the box marked drop?, as a duplicate; or keeps both as two objects). {suggest-no} or anything else ignores it' },
     { group: D, label: '{suggest-yes} (dataset check)',
       text: 'once no overlap suggestion is on screen, accept the dataset check\'s suggestion (strongest first): add the dashed box, take the other class or the tighter box, or keep a label no model found. Doing anything else leaves it open' },
-    { group: D, action: 'suggest-no', key: 'r', shift: false, once: true, decides: true, name: 'suggestion no',
+    { group: D, action: 'suggest-no', key: 'r', shift: false, once: true,
       text: 'dataset check suggestion: no (not an object, keep the label or the box as they are, or dismiss "no model found"); remembered, the next check does not ask again. Overlap suggestion: ignore it on this visit (the next suggestion comes up; nothing on the frame changes)' },
-    { group: D, action: 'unsure', key: 't', shift: false, once: true, decides: true, name: 'unsure',
+    { group: D, action: 'unsure', key: 't', shift: false, once: true,
       text: 'unsure: a real object you cannot name for sure: kept out of training, its frame goes to held-out only, ignored by the benchmark (?! on the box); again: not unsure' },
-    { group: D, action: 'reason', code: SHIFT_DIGIT, shift: true, once: true, decides: true, name: 'reject reason',
+    { group: D, action: 'reason', code: SHIFT_DIGIT, shift: true, once: true,
       label: 'Shift+1-9', text: 'after a rejection, or on a rejected box: why it was wrong (optional; nothing there, insect / web, rain / snow, IR glare, reflection, part of the scene, other object, too small, duplicate). Too small is also a button in the decision card: a real object too small to label, no negative, treated like unsure' },
-    { group: D, action: 'accept-likely', key: 'c', shift: false, once: true, decides: true, name: 'accept likely',
+    { group: D, action: 'accept-likely', key: 'c', shift: false, once: true,
       text: 'accept likely: every likely (★) box on the frame; the others stay pending' },
-    { group: D, action: 'accept-proposals', key: 'a', shift: true, once: true, decides: true, name: 'accept proposals',
+    { group: D, action: 'accept-proposals', key: 'a', shift: true, once: true,
       text: 'accept proposals: the pending boxes saving would accept (flagged ? boxes and hints stay pending)' },
-    { group: D, action: 'reject-rest', key: 'd', shift: true, once: true, decides: true, name: 'reject the rest',
+    { group: D, action: 'reject-rest', key: 'd', shift: true, once: true,
       text: 'reject the rest: every box still undecided, the way to clear the unlikely boxes' },
-    { group: D, action: 'empty', key: 'e', shift: true, once: true, decides: true, name: 'confirmed empty',
+    { group: D, action: 'empty', key: 'e', shift: true, once: true,
       text: 'confirmed empty (rejects every box); again: not empty' },
-    { group: D, action: 'delete', key: 'Delete', shift: 'any', once: true, decides: true, name: 'delete',
+    { group: D, action: 'delete', key: 'Delete', shift: 'any', once: true,
       label: 'Delete', text: 'delete a drawn box, reject a model box (Backspace too)' },
-    { action: 'delete', key: 'Backspace', shift: 'any', once: true, decides: true, more: true },
-    { group: D, action: 'undo', key: 'z', shift: false, name: 'undo', text: 'undo' },
+    { action: 'delete', key: 'Backspace', shift: 'any', once: true, more: true },
+    { group: D, action: 'undo', key: 'z', shift: false, text: 'undo' },
     { action: 'undo', key: 'z', shift: false, ctrl: true, more: true },
-    { group: D, action: 'save', key: 's', shift: false, once: true, decides: true, name: 'save & next',
+    { group: D, action: 'save', key: 's', shift: false, once: true,
       text: 'save & next; flagged (?) boxes need a decision first, then it asks about boxes not checked yet and "Anything missing?" (Panel options)' },
-    { action: 'save', key: 'Enter', shift: 'any', once: true, decides: true, more: true },
-    { action: 'save', key: 's', shift: false, ctrl: true, once: true, decides: true, more: true },
+    { action: 'save', key: 'Enter', shift: 'any', once: true, more: true },
+    { action: 'save', key: 's', shift: false, ctrl: true, once: true, more: true },
     { group: D, label: 'drag', text: 'on an edge or corner of the selected box (it lights up under the pointer): resize; inside it: move; elsewhere: draw a box' },
-    { group: D, action: 'nudge', key: 'ArrowLeft', shift: 'any', name: 'move the box', label: 'arrows',
+    { group: D, action: 'nudge', key: 'ArrowLeft', shift: 'any', label: 'arrows',
       text: 'move the selected box 1 px (Shift: 10 px)' },
     { action: 'nudge', key: 'ArrowRight', shift: 'any', more: true },
     { action: 'nudge', key: 'ArrowUp', shift: 'any', more: true },
     { action: 'nudge', key: 'ArrowDown', shift: 'any', more: true },
     { group: D, label: '', text: 'The next box is the next likely (★) one, then the next flagged (?) one, then the next pending one, then each accepted / rejected box not checked yet (check pass, marked to check).' },
 
-    { group: N, action: 'next-box', key: 'w', shift: false, name: 'next box', label: '{next-box} / {prev-box}',
+    { group: N, action: 'next-box', key: 'w', shift: false, label: '{next-box} / {prev-box}',
       text: 'select the next / previous box' },
-    { action: 'prev-box', key: 'q', shift: false, name: 'previous box', more: true },
-    { group: N, action: 'escape', key: 'Escape', shift: 'any', name: 'no box selected',
+    { action: 'prev-box', key: 'q', shift: false, more: true },
+    { group: N, action: 'escape', key: 'Escape', shift: 'any',
       text: 'no box selected (during the quarter look: the whole frame first)' },
-    { group: N, action: 'next-frame', key: 'g', shift: false, once: true, decides: true, name: 'next frame',
+    { group: N, action: 'next-frame', key: 'g', shift: false, once: true,
       text: 'next frame without saving (after Back: the frame you came from)' },
-    { group: N, action: 'prev-frame', key: 'g', shift: true, once: true, decides: true, name: 'previous frame',
+    { group: N, action: 'prev-frame', key: 'g', shift: true, once: true,
       text: 'back to the previous frame of this session (as saved)' },
-    { group: N, action: 'zoom-fit', key: 'f', shift: false, once: true, name: 'zoom to box / fit',
+    { group: N, action: 'zoom-fit', key: 'f', shift: false, once: true,
       text: 'zoom to the selected box and follow the selection (the next box, the next frame); pressed again, or after zooming or panning by hand: fit, the whole frame, for the next boxes and frames too' },
-    { group: N, action: 'quarter', key: 'q', shift: true, once: true, name: 'quarter look',
+    { group: N, action: 'quarter', key: 'q', shift: true, once: true,
       text: 'while "Anything missing?" asks: zoom to the top-left, top-right, bottom-left and bottom-right quarter in turn, then the whole frame again (small, distant objects are the ones most often missed; drawing works there, {save} saves)' },
     { group: N, label: 'wheel', text: 'zoom about the pointer (up to 16x; sharp pixels from 3x on screen); after zooming or panning by hand the next box is zoomed to, and that stays the choice until {zoom-fit} fits' },
-    { group: N, action: 'pan', key: ' ', shift: 'any', name: 'pan', label: 'right / middle drag, Space + drag', text: 'pan' },
+    { group: N, action: 'pan', key: ' ', shift: 'any', label: 'right / middle drag, Space + drag', text: 'pan' },
     { group: N, label: 'overview', text: 'drag the outlined part to pan, the wheel zooms there; click a box to select it, elsewhere to move the view there' },
 
-    { group: V, action: 'image', key: 'v', shift: false, name: 'image mode',
+    { group: V, action: 'image', key: 'v', shift: false,
       text: 'image (view only): auto, off, bright, bright + equalised; auto = bright + equalised on night / IR frames' },
-    { group: V, action: 'darker', char: '[', name: 'brightness down', label: '{darker} / {brighter}',
+    { group: V, action: 'darker', char: '[', label: '{darker} / {brighter}',
       text: 'image brightness down / up (view only; the View menu has the slider): lifts or deepens the shadows, never clips the highlights' },
-    { action: 'brighter', char: ']', name: 'brightness up', more: true },
-    { group: V, action: 'flatter', char: '{', name: 'contrast down', label: '{flatter} / {steeper}',
+    { action: 'brighter', char: ']', more: true },
+    { group: V, action: 'flatter', char: '{', label: '{flatter} / {steeper}',
       text: 'image contrast down / up (Shift+[ / ]; view only; the View menu has the slider), about the frame\'s median level (a dark frame does not go black)' },
-    { action: 'steeper', char: '}', name: 'contrast up', more: true },
-    { group: V, action: 'image-reset', code: /^Digit0$/, shift: true, name: 'reset image', label: 'Shift+0',
+    { action: 'steeper', char: '}', more: true },
+    { group: V, action: 'image-reset', code: /^Digit0$/, shift: true, label: 'Shift+0',
       text: 'image back to auto, brightness and contrast 0' },
-    { group: V, action: 'spotlight', key: 'b', shift: false, name: 'spotlight',
+    { group: V, action: 'spotlight', key: 'b', shift: false,
       text: 'spotlight on / off: the frame dimmed outside the selected box, the other boxes faint' },
-    { group: V, action: 'overview', key: 'o', shift: false, once: true, name: 'overview place',
+    { group: V, action: 'overview', key: 'o', shift: false, once: true,
       text: 'the overview of the whole frame: at the top of the side panel, or in a corner of the frame (wide screens; kept for your next visits)' },
-    { group: V, action: 'hide', key: 'h', shift: false, once: true, name: 'hide boxes', label: '{hide} (hold)',
+    { group: V, action: 'hide', key: 'h', shift: false, once: true, label: '{hide} (hold)',
       text: 'hide the boxes' },
-    { group: V, action: 'labels', key: 'l', shift: false, name: 'labels', text: 'labels on the boxes on / off' },
-    { group: V, action: 'hidden', key: 'i', shift: false, name: 'hidden boxes',
+    { group: V, action: 'labels', key: 'l', shift: false, text: 'labels on the boxes on / off' },
+    { group: V, action: 'hidden', key: 'i', shift: false,
       text: 'show / put away the hidden boxes of this frame (low-score auto boxes and boxes at spots you rejected, dimmed; accepting one makes it a label)' },
-    { group: V, action: 'keys', char: '?', name: 'this list', text: 'this list (Esc closes it)' }
+    { group: V, action: 'keys', char: '?', text: 'this list (Esc closes it)' }
   ];
   var GROUPS = [D, N, V];
 
@@ -203,11 +204,17 @@
   function shiftOk(r, ev) { return r.shift === 'any' || (r.shift === true) === !!ev.shiftKey; }
   function isLetter(k) { return k.length === 1 && k !== ' '; }
 
-  // Whether binding `r` names the key of `ev` (Ctrl / Cmd checked by the caller).
+  // Whether binding `r` names the key of `ev` (Ctrl / Cmd checked by the caller). A Numpad code
+  // counts only with a digit: with NumLock off, or with Shift on Windows (which lifts NumLock for
+  // the press and sends no `shiftKey`), the pad sends End, ArrowUp, Insert, Clear... A Digit code
+  // counts whatever `ev.key` says (AZERTY's symbols; a dead key, US-International's Shift+6).
   function names(r, ev) {
     var k = ev.key || '';
     if (r.char != null) return k === r.char;
-    if (r.code) return r.code.test(ev.code || '') && shiftOk(r, ev);
+    if (r.code) {
+      var c = ev.code || '';
+      return r.code.test(c) && (c.indexOf('Numpad') !== 0 || /^[0-9]$/.test(k)) && shiftOk(r, ev);
+    }
     if (isLetter(r.key)) return isLetter(k) && k.toLowerCase() === r.key && shiftOk(r, ev);
     return k === r.key && shiftOk(r, ev);
   }
@@ -227,11 +234,13 @@
   //   reason   a box Shift+1-9 would give a reason to;
   //   quarter  "Anything missing?" asks (Shift+Q looks in quarters);
   //   selected a box is selected (the arrows move it);
-  //   canvas   the pointer or the focus is on the frame (Space pans);
   //   route    (function of 'suggest-yes' / 'suggest-no') the suggestion route
   //            (ReviewRules.suggestionKey): 'none' leaves the key to the browser.
+  // Space is 'pan' wherever it lands: off the frame the page lets it scroll (no preventDefault)
+  // and still marks it held, so moving onto the frame pans.
   // Order: a field that takes the key, an open dialog, Alt (AltGr is Ctrl+Alt: it never saves or
-  // undoes), Ctrl / Cmd (only S and Z, never with Shift), Enter / Space on a button, then the table.
+  // undoes), Ctrl / Cmd (only S and Z, never with Shift), Enter / Space on a button, then the
+  // table.
   function resolve(ev, s) {
     s = s || {};
     var t = ev.target, k = ev.key || '';
@@ -254,7 +263,6 @@
     if (a === 'reason' && !value(s.reason)) return null;
     if (a === 'quarter' && !value(s.quarter)) return null;
     if (a === 'nudge' && !value(s.selected)) return null;
-    if (a === 'pan' && !value(s.canvas)) return null;
     if ((a === 'suggest-yes' || a === 'suggest-no') && (!s.route || s.route(a) === 'none')) return null;
     return ev.repeat && once(a) ? 'held' : a;
   }
@@ -277,47 +285,33 @@
   }
 
   // ---- "Keys changed" (shown once) ----
-  // The keys of the earlier keymap that moved: [old key, what it did, the actions it is now]. The
-  // first five are keys that now do a different write: they lead.
+  // The keys of the earlier keymap that moved: [old key, what it did, the actions it is now, what
+  // the old key does now ('' for nothing)]. The first five now make a different change to your
+  // labels: they lead.
   var MOVED = [
-    ['d', 'unsure', ['unsure']],
-    ['r', 'reject', ['reject']],
-    ['t', 'real, parked', ['park']],
-    ['e', 'confirmed empty', ['empty']],
-    ['x', 'zoom to box', ['zoom-fit']],
-    ['j / k', 'next / previous box', ['next-box', 'prev-box']],
-    ['n', 'next frame', ['next-frame']],
-    ['p', 'previous frame', ['prev-frame']],
-    ['f', 'fit', ['zoom-fit']],
-    ['Shift+R', 'reject the rest', ['reject-rest']],
-    ['u', 'duplicate', ['duplicate']],
-    ['Shift+U', 'keep the best of stacks', ['keep-best']],
-    ['y', 'suggestion yes', ['suggest-yes']],
-    ['w', 'suggestion no', ['suggest-no']],
-    ['q', 'quarter look', ['quarter']],
-    ['b', 'image mode', ['image']],
-    ['v', 'spotlight', ['spotlight']]
+    ['d', 'unsure', ['unsure'], 'd now: reject'],
+    ['r', 'reject', ['reject'], 'r now: suggestion no'],
+    ['t', 'real, parked', ['park'], 't now: unsure'],
+    ['e', 'confirmed empty', ['empty'], 'e now: suggestion yes'],
+    ['x / f', 'zoom to box / fit', ['zoom-fit'], 'x now: duplicate'],
+    ['j / k', 'next / previous box', ['next-box', 'prev-box'], ''],
+    ['n', 'next frame', ['next-frame'], ''],
+    ['p', 'previous frame', ['prev-frame'], ''],
+    ['Shift+R', 'reject the rest', ['reject-rest'], ''],
+    ['u', 'duplicate', ['duplicate'], ''],
+    ['Shift+U', 'keep the best of stacks', ['keep-best'], ''],
+    ['y', 'suggestion yes', ['suggest-yes'], ''],
+    ['w', 'suggestion no', ['suggest-no'], 'w now: next box'],
+    ['q', 'quarter look', ['quarter'], 'q now: previous box'],
+    ['b', 'image mode', ['image'], 'b now: spotlight'],
+    ['v', 'spotlight', ['spotlight'], 'v now: image mode']
   ];
-  var NOTICE_FLAG = 'prism.review.keys-v2';
-
-  // The name of what plain key `key` (a letter, no Shift) does now; '' for nothing.
-  function nowDoes(key) {
-    var r = KEYS.filter(function (x) { return bound(x) && !x.ctrl && x.key === key && x.shift === false; })[0];
-    if (!r) return '';
-    var named = KEYS.filter(function (x) { return x.action === r.action && x.name; })[0];
-    return named ? named.name : '';
-  }
 
   // The notice's rows: {old, what, now (its key or keys now), then (what the old key does now;
-  // '' when it does nothing or is not one letter)}.
+  // '' for nothing)}.
   function moved() {
     return MOVED.map(function (m) {
-      return {
-        old: m[0],
-        what: m[1],
-        now: m[2].map(label).join(' / '),
-        then: /^[a-z]$/.test(m[0]) ? nowDoes(m[0]) : ''
-      };
+      return { old: m[0], what: m[1], now: m[2].map(label).join(' / '), then: m[3] };
     });
   }
 
@@ -327,9 +321,10 @@
 
   // Draws the key table and the overlay and wires the overlay. `c`: `el`, `button` (dom.js /
   // review.js), `dialog` (the overlay), `canvas` (the focus after it closes) and `keysBtn` (the
-  // Keys ? button, may be null); for the notice `noticeDialog` (may be null: no notice), `storage`
-  // (localStorage; may be null or throw) and `pointer` (a mouse or trackpad is there; may be a
-  // function). Returns `open` (the `?` key) and `notice` ({due(keyed), show()}).
+  // Keys ? button, may be null); for the notice `noticeDialog` (may be null: no notice), `seen`
+  // (a function: it was closed before), `remember` (called when it closes) and `pointer` (a mouse
+  // or trackpad is there; may be a function). Returns `open` (the `?` key) and `notice`
+  // ({due(keyed), show()}).
   function init(c) {
     var el = c.el, button = c.button, keysDialog = c.dialog, canvas = c.canvas, keysBtn = c.keysBtn;
 
@@ -397,32 +392,30 @@
   }
 
   // The "Keys changed" notice: a dialog in the overlay's style listing every moved key, old ->
-  // new, shown once. Closing it any way (Got it, Esc, a click on its backdrop) sets the flag in
-  // localStorage; without storage it shows once per page load. While it is open the page's keys do
+  // new, shown once. Closing it any way (Got it, Esc, a click on its backdrop) calls `remember`;
+  // it shows at most once per page load whatever `seen` says. While it is open the page's keys do
   // nothing (an open dialog), so no key acts before it was seen.
   function notice(c) {
-    var d = c.noticeDialog, el = c.el, store = c.storage, shown = false;
-    function seen() {
-      if (shown) return true;
-      try { return !!store && store.getItem(NOTICE_FLAG) === '1'; } catch (e) { return false; }
-    }
+    var d = c.noticeDialog, el = c.el, shown = false;
+    function seen() { return shown || !!(c.seen && c.seen()); }
     function build() {
       d.textContent = '';
       var head = el('div', 'rv-keys-head');
       head.appendChild(el('h3', null, 'Review keys changed'));
       head.appendChild(c.button('Got it', function () { d.close(); }, 'secondary'));
       d.appendChild(head);
-      d.appendChild(el('p', 'muted', 'The keys moved to the home row. The first five now do something else.'));
+      d.appendChild(el('p', 'muted',
+        'The keys moved to the home row. The first five now make a different change to your labels.'));
       var t = el('table', 'review-keys'), tb = el('tbody');
       moved().forEach(function (m) {
         var tr = el('tr');
         tr.appendChild(el('td', null, m.old + ' → ' + m.now));
-        tr.appendChild(el('td', null, m.what + (m.then ? ' (' + m.old + ' now: ' + m.then + ')' : '')));
+        tr.appendChild(el('td', null, m.what + (m.then ? ' (' + m.then + ')' : '')));
         tb.appendChild(tr);
       });
       var tr = el('tr');
       tr.appendChild(el('td', null, 'new'));
-      tr.appendChild(el('td', null, labels('save').split(', ').pop() + ' saves & next, ' + labels('undo').split(', ').pop() + ' undoes'));
+      tr.appendChild(el('td', null, 'Ctrl/Cmd+S saves & next, Ctrl/Cmd+Z undoes'));
       tb.appendChild(tr);
       t.appendChild(tb);
       d.appendChild(t);
@@ -431,7 +424,7 @@
     if (d) {
       d.addEventListener('click', function (ev) { if (ev.target === d) d.close(); });
       d.addEventListener('close', function () {
-        try { if (store) store.setItem(NOTICE_FLAG, '1'); } catch (e) { /* once per page load */ }
+        if (c.remember) c.remember();
         if (c.canvas) c.canvas.focus({ preventScroll: true });
       });
     }
@@ -448,7 +441,7 @@
   }
 
   globalThis.ReviewKeys = {
-    KEYS: KEYS, GROUPS: GROUPS, MOVED: MOVED, NOTICE_FLAG: NOTICE_FLAG,
+    KEYS: KEYS, GROUPS: GROUPS, MOVED: MOVED,
     typing: typing, resolve: resolve, once: once, lifts: lifts, label: label, hint: hint, labels: labels, fill: fill,
     rows: rows, zoomOrFit: zoomOrFit, moved: moved, noticeDue: noticeDue, init: init
   };

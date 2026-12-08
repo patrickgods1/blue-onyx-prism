@@ -5,9 +5,9 @@
 // camera. `init` takes from review.js `api`, `postJson`, `say`, `refresh` (draw the frame and the
 // panel again once an answer comes) and `current` (the labels answer on screen); it returns the
 // constants (src/collect/labels/repeats.rs checks them) and what the card and the edits use.
-// The spot actions that edit boxes stay in review.js beside the other edits: `t` (parkSelected),
-// the repeats' Reject button (repeatRejects, rejectRepeats) and "Reject / accept this spot on all
-// <camera> frames" (spotEverywhere).
+// The spot actions that edit boxes stay in review.js beside the other edits: Shift+T
+// (parkSelected), the repeats' Reject button (repeatRejects, rejectRepeats) and "Reject / accept
+// this spot on all <camera> frames" (spotEverywhere).
 (function () {
   'use strict';
 

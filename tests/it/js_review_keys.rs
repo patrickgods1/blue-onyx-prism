@@ -44,7 +44,7 @@ assert.strictEqual(K.hint('reject'), 'd');
 const DECIDES = ['accept', 'reject', 'park', 'class', 'duplicate', 'keep-best', 'suggest-yes', 'suggest-no',
   'unsure', 'reason', 'accept-likely', 'accept-proposals', 'reject-rest', 'empty', 'delete', 'save',
   'next-frame', 'prev-frame'];
-assert.deepStrictEqual(actions.filter((a) => K.KEYS.some((r) => r.action === a && r.decides)).sort(), DECIDES.slice().sort());
+for (const a of DECIDES) assert.ok(actions.includes(a), a);
 for (const r of K.KEYS) {
   if (r.action && DECIDES.includes(r.action)) assert.ok(r.once, 'a decision acts once: ' + r.action);
 }
@@ -54,7 +54,7 @@ for (const a of ['nudge', 'darker', 'brighter', 'flatter', 'steeper', 'next-box'
 // Events. `on`: the frame (no field). Every state flag on unless a test says otherwise.
 const on = { tagName: 'CANVAS' };
 const ev = (key, o) => Object.assign({ key, code: '', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false, target: on }, o || {});
-const ALL = { reason: true, quarter: true, selected: true, canvas: true, route: () => 'overlap' };
+const ALL = { reason: true, quarter: true, selected: true, route: () => 'overlap' };
 const res = (e, s) => K.resolve(e, s === undefined ? ALL : s);
 
 // Every binding resolves to its action (the event a keyboard sends for it).
@@ -107,6 +107,17 @@ assert.strictEqual(res(ev('[')), 'darker');
 // Digits by code: AZERTY's unshifted digit row sends symbols, its shifted one digits.
 assert.strictEqual(res(ev('&', { code: 'Digit1' })), 'class');
 assert.strictEqual(res(ev('5', { code: 'Numpad5' })), 'class');
+assert.strictEqual(res(ev('7', { code: 'Numpad7' })), 'class');
+// The pad without a digit (NumLock off; Shift on Windows, which sends no shiftKey) is no class.
+assert.strictEqual(res(ev('ArrowUp', { code: 'Numpad8' })), 'nudge');
+assert.strictEqual(res(ev('ArrowUp', { code: 'Numpad8' }), Object.assign({}, ALL, { selected: false })), null);
+for (const [key, code] of [['Insert', 'Numpad0'], ['End', 'Numpad1'], ['Clear', 'Numpad5'], ['PageUp', 'Numpad9'], ['Delete', 'NumpadDecimal']]) {
+  const want = key === 'Delete' ? 'delete' : null;
+  assert.strictEqual(res(ev(key, { code })), want, key + '/' + code);
+}
+// A Digit code counts whatever the key says: US-International's Shift+6 is a dead key.
+assert.strictEqual(res(ev('Dead', { code: 'Digit6', shiftKey: true })), 'reason');
+assert.strictEqual(res(ev('Dead', { code: 'Digit6' })), 'class');
 assert.strictEqual(res(ev('1', { code: 'Digit1', shiftKey: true })), 'reason');
 assert.strictEqual(res(ev('!', { code: 'Digit1', shiftKey: true })), 'reason');
 assert.strictEqual(res(ev(')', { code: 'Digit0', shiftKey: true })), 'image-reset');
@@ -196,10 +207,11 @@ assert.strictEqual(res(ev('Q', { shiftKey: true })), 'quarter');
 assert.strictEqual(res(ev('Q', { shiftKey: true }), noQuarter), null);
 assert.strictEqual(res(ev('q'), noQuarter), 'prev-box');
 assert.strictEqual(res(ev('q')), 'prev-box');
-// Arrows with no box selected, and Space off the frame, stay the browser's (scrolling).
-const none = Object.assign({}, ALL, { selected: false, canvas: () => false });
+// Arrows with no box selected stay the browser's (scrolling). Space is pan anywhere: off the
+// frame the page lets it scroll and still marks it held (review.js's keydown).
+const none = Object.assign({}, ALL, { selected: false });
 assert.strictEqual(res(ev('ArrowDown'), none), null);
-assert.strictEqual(res(ev(' '), none), null);
+assert.strictEqual(res(ev(' '), none), 'pan');
 assert.strictEqual(res(ev('ArrowDown', { shiftKey: true })), 'nudge');
 assert.strictEqual(res(ev(' ')), 'pan');
 assert.strictEqual(K.resolve(ev('d')), 'reject', 'no state');
@@ -220,17 +232,28 @@ assert.ok(!K.lifts({ key: 'x' }, 'hide') && !K.lifts({ key: 'Enter' }, 'pan'));
 // Sentences name keys through the table.
 assert.strictEqual(K.fill('{save} saves, {undo} undoes, {keep-best} stacks; {nope} stays'), 's saves, z undoes, Shift+X stacks; {nope} stays');
 
-// "Keys changed": every moved action, old -> new, the five that now write differently first.
+// "Keys changed": every moved action, old -> new, the five that now change labels differently
+// first.
 const moved = K.moved();
-assert.deepStrictEqual(moved.slice(0, 5).map((m) => m.old), ['d', 'r', 't', 'e', 'x']);
+assert.deepStrictEqual(moved.slice(0, 5).map((m) => m.old), ['d', 'r', 't', 'e', 'x / f']);
 assert.deepStrictEqual(moved.slice(0, 5).map((m) => [m.now, m.then]),
-  [['t', 'reject'], ['d', 'suggestion no'], ['Shift+T', 'unsure'], ['Shift+E', 'suggestion yes'], ['f', 'duplicate']]);
-assert.deepStrictEqual(moved.map((m) => m.old + '>' + m.now), ['d>t', 'r>d', 't>Shift+T', 'e>Shift+E', 'x>f',
-  'j / k>w / q', 'n>g', 'p>Shift+G', 'f>f', 'Shift+R>Shift+D', 'u>x', 'Shift+U>Shift+X', 'y>e', 'w>r', 'q>Shift+Q',
+  [['t', 'd now: reject'], ['d', 'r now: suggestion no'], ['Shift+T', 't now: unsure'], ['Shift+E', 'e now: suggestion yes'], ['f', 'x now: duplicate']]);
+assert.deepStrictEqual(moved.map((m) => m.old + '>' + m.now), ['d>t', 'r>d', 't>Shift+T', 'e>Shift+E', 'x / f>f',
+  'j / k>w / q', 'n>g', 'p>Shift+G', 'Shift+R>Shift+D', 'u>x', 'Shift+U>Shift+X', 'y>e', 'w>r', 'q>Shift+Q',
   'b>v', 'v>b']);
 for (const m of moved) assert.ok(m.now && m.what, JSON.stringify(m));
-// Old keys that do nothing now say nothing.
-assert.deepStrictEqual(moved.filter((m) => ['n', 'p', 'u', 'y'].includes(m.old)).map((m) => m.then), ['', '', '', '']);
+// The "now" column is written by hand: it must agree with the table. An old letter it names acts,
+// and does something else than before; one it leaves out does nothing, or what it did before.
+for (const m of K.MOVED) {
+  const said = m[3] ? m[3].split(' now: ')[0] : null;
+  const olds = m[0].split(' / ');
+  if (said) assert.ok(olds.includes(said), JSON.stringify(m));
+  for (const k of olds.filter((o) => /^[a-z]$/.test(o))) {
+    const now = res(ev(k));
+    if (k === said) assert.ok(now && !m[2].includes(now), k + ' now: ' + now);
+    else assert.ok(now === null || m[2].includes(now), k + ' still does ' + now);
+  }
+}
 assert.strictEqual(K.noticeDue(false, true, false), true, 'a mouse or trackpad: at load');
 assert.strictEqual(K.noticeDue(false, false, false), false, 'touch only: never at load');
 assert.strictEqual(K.noticeDue(false, false, true), true, 'touch with a keyboard: at the first key');
@@ -356,54 +379,63 @@ K.init({ el, button, dialog: bare, canvas, keysBtn: null }).open();
 assert.deepStrictEqual(bare.attr, ['open', '']);
 assert.strictEqual(bare.children.length, 2, 'the overlay without a page table');
 
-// The notice: due at load with a mouse, drawn on show, the flag set when it closes (any way).
-const store = (fail) => {
-  const m = {};
-  return { m, getItem(k) { if (fail) throw new Error('off'); return k in m ? m[k] : null; }, setItem(k, v) { if (fail) throw new Error('off'); m[k] = v; } };
+// The notice: due at load with a mouse, drawn on show, remembered when it closes (any way).
+// `flag`: the page's pref (review.js keeps it as `bop.review.keys-v2`).
+const flag = (on) => {
+  const f = { on: !!on, set: 0 };
+  f.seen = () => f.on;
+  f.remember = () => { f.on = true; f.set++; };
+  return f;
 };
-const noticeOf = (storage, pointer) => {
+const noticeOf = (f, pointer) => {
   const d = node('dialog');
   d.open = false;
   d.showModal = function () { this.open = true; this.shown = (this.shown || 0) + 1; };
   d.close = function () { this.open = false; this.fire('close'); };
-  const n = K.init({ el, button, dialog: node('dialog'), canvas, keysBtn: null, noticeDialog: d, storage, pointer }).notice;
+  const n = K.init({ el, button, dialog: node('dialog'), canvas, keysBtn: null, noticeDialog: d,
+    seen: f && f.seen, remember: f && f.remember, pointer }).notice;
   return { d, n };
 };
-const s1 = store(false);
-let { d, n } = noticeOf(s1, () => true);
+const f1 = flag(false);
+let { d, n } = noticeOf(f1, () => true);
 assert.strictEqual(n.due(false), true);
 n.show();
 assert.strictEqual(d.open, true);
 assert.strictEqual(d.children[0].children[0].text, 'Review keys changed');
 assert.strictEqual(d.children[0].children[1].text, 'Got it');
+assert.strictEqual(d.children[1].text, 'The keys moved to the home row. The first five now make a different change to your labels.');
 const table = d.children.find((c) => c.tag === 'table');
 assert.strictEqual(table.className, 'review-keys');
 const lines = table.children[0].children.map((r) => r.children.map((c) => c.text));
 assert.strictEqual(lines.length, K.MOVED.length + 1);
 assert.deepStrictEqual(lines[0], ['d → t', 'unsure (d now: reject)']);
+assert.deepStrictEqual(lines[4], ['x / f → f', 'zoom to box / fit (x now: duplicate)']);
 assert.deepStrictEqual(lines[5], ['j / k → w / q', 'next / previous box']);
 assert.deepStrictEqual(lines[lines.length - 1], ['new', 'Ctrl/Cmd+S saves & next, Ctrl/Cmd+Z undoes']);
+assert.strictEqual(d.children[d.children.length - 1].text, '? lists every key.');
 assert.strictEqual(n.due(true), false, 'shown: not again on this page');
-assert.strictEqual(s1.m[K.NOTICE_FLAG], undefined, 'not dismissed yet');
+assert.strictEqual(f1.set, 0, 'not dismissed yet');
 d.children[0].children[1].fn();
 assert.strictEqual(d.open, false);
-assert.strictEqual(s1.m[K.NOTICE_FLAG], '1', 'dismissed: remembered');
+assert.deepStrictEqual([f1.on, f1.set], [true, 1], 'dismissed: remembered');
 // The next page load: seen.
-({ d, n } = noticeOf(s1, () => true));
+({ d, n } = noticeOf(f1, () => true));
 assert.strictEqual(n.due(true), false);
 // Touch only: never at load, at the first key that acts.
-({ d, n } = noticeOf(store(false), () => false));
+({ d, n } = noticeOf(flag(false), () => false));
 assert.strictEqual(n.due(false), false);
 assert.strictEqual(n.due(true), true);
 // Esc or the backdrop close it too (the close event).
-({ d, n } = noticeOf(store(false), true));
+const f2 = flag(false);
+({ d, n } = noticeOf(f2, true));
 n.show();
 d.fire('click', { target: d.children[0] });
 assert.strictEqual(d.open, true, 'a click inside keeps it');
 d.fire('click', { target: d });
 assert.strictEqual(d.open, false, 'the backdrop closes it');
-// Storage off: once per page load, never a throw.
-({ d, n } = noticeOf(store(true), true));
+assert.strictEqual(f2.set, 1);
+// Nothing kept (no `seen` / `remember`, or a pref that never sticks): once per page load.
+({ d, n } = noticeOf(null, true));
 assert.strictEqual(n.due(false), true);
 n.show();
 d.close();

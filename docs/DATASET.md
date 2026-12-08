@@ -1294,11 +1294,14 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `Shift+0` | Image back to auto, brightness and contrast 0. |
 | `?` | Every key, in an overlay (the same list as *Keyboard and colours* under Panel options). |
 
-The keys follow the letter a key types (`ev.key`), so they move with the keyboard layout. Every decision
-acts once per press, as do `f`, `o`, `h` and `Shift+Q`: holding the key does not repeat it. Every other key
+The keys follow the letter a key types (`ev.key`), so they move with the keyboard layout. The digits follow
+the key's place instead (`ev.code`): on AZERTY the unshifted digit row picks a class and `Shift`+digit gives a
+reason (before, the unshifted row did nothing there and `Shift`+digit picked a class when no box took a
+reason); the number pad picks a class only while it types digits (NumLock on). Every decision acts once per press, as do `f`, `o`, `h` and `Shift+Q`: holding the key does not repeat it. Every other key
 repeats while held (the arrows, the brackets, `q` / `w`, undo, ...). `Ctrl`/`Cmd`+`S` and `+Z` are a text
 field's own while you type in one, and `Ctrl`+`Alt` (AltGr) never saves or undoes. The keys moved to the
-home row in this release; the page lists the old and new key once (*Review keys changed*).
+home row in this release; the page lists the old and new key once (*Review keys changed*) to anyone who
+reviewed in this browser before.
 
 Click a box to select it. Drag on the image to draw a new one. Drag any edge or corner of the selected box
 to resize it, or inside it to move it (touch screens show handles at the corners and sides instead; a small box gets corners only, and a very small one none, so a drag moves it).

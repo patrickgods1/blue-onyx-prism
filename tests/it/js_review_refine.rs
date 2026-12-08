@@ -400,7 +400,7 @@ fn a_held_yes_or_no_answers_once() {
 }
 
 /// A yes to an add holds the next suggestion back while the new box is fitted: the box is marked,
-/// `y` is Accept box (`w` nothing, a held `y` nothing, an overlap on screen keeps its `y`), a move
+/// `e` is Accept box (`r` nothing, a held `e` nothing, an overlap on screen keeps its `e`), a move
 /// and its undo keep the mark, undoing the accept takes the box and the mark and the add is live
 /// again, the mark never reaches a save (the moved box does), rejecting the box or Accept box ends
 /// it, and the next suggestion is the current one again. Another kind's yes marks nothing.
@@ -424,7 +424,7 @@ fn an_accepted_add_is_fitted_before_the_next_suggestion() {
     assert_eq!(a["done"], -1);
     assert_eq!(
         a["done_key"], "accept",
-        "the next suggestion answers to y again"
+        "the next suggestion answers to e again"
     );
     // The relabel (strength band 4) is what Accept box brings up.
     assert_eq!(a["next"], json!({"index": 1, "k": 1, "n": 3}));
@@ -515,13 +515,14 @@ fn an_overlap_on_screen_holds_the_check_back_until_answered() {
     );
 }
 
-/// No on an overlap suggestion ignores it, as doing anything else always did: the page stops
-/// showing it on this visit (the dataset check's suggestion comes up and the keys answer that),
-/// and nothing a save sends changes. The save builds its body from the frame's labels alone
-/// (assets/review.js `save`), so the labels, the body and the `overlaps_checked` decision are
-/// compared before and after; yes on the same suggestion shows the comparison can tell.
+/// No on an overlap suggestion hides it on this visit (the dataset check's suggestion comes up
+/// and the keys answer that), and the rule functions leave the label file as it was:
+/// `R.ignoreOverlap` / `R.shownOverlaps` touch only their own list, so the labels, the save body
+/// built from them and the `overlaps_checked` decision compare equal before and after; yes on the
+/// same suggestion shows the comparison can tell. That the page keeps that list out of the labels
+/// is `the_page_keeps_ignored_overlaps_out_of_the_labels`.
 #[test]
-fn no_on_an_overlap_ignores_it_and_changes_nothing_a_save_sends() {
+fn no_on_an_overlap_hides_it_and_the_rules_leave_the_file_as_it_was() {
     if !have_node() {
         return;
     }
@@ -560,6 +561,68 @@ fn no_on_an_overlap_ignores_it_and_changes_nothing_a_save_sends() {
         g["yes_changes_body"], true,
         "the comparison can see a change"
     );
+}
+
+/// The page side of an ignored overlap (assets/review.js, read as text): `overlapsIgnored`, the
+/// list of overlaps ignored on this visit, appears only at its declaration, in
+/// `liveSuggestions` (what shows), in `ignoreOverlap` (the one writer) and at `loadFrame`'s reset,
+/// so it never reaches the labels or a save; and `ignoreOverlap` takes no undo snapshot and marks
+/// nothing unsaved.
+#[test]
+fn the_page_keeps_ignored_overlaps_out_of_the_labels() {
+    let src = std::fs::read_to_string(asset("review.js")).unwrap();
+    // Where the two-space-indented `function <name>(` starts, and its text up to its `  }`.
+    let body = |name: &str| -> (usize, &str) {
+        let start = src
+            .find(&format!("\n  function {name}("))
+            .unwrap_or_else(|| panic!("no function {name} in review.js"));
+        let len = src[start + 1..].find("\n  }\n").unwrap() + 4;
+        (start, &src[start..start + 1 + len])
+    };
+    // Every use: where its line starts, and the line.
+    let uses: Vec<(usize, &str)> = src
+        .match_indices("overlapsIgnored")
+        .map(|(at, _)| {
+            let line_start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = at + src[at..].find('\n').unwrap();
+            (line_start, src[line_start..line_end].trim())
+        })
+        .collect();
+    let mut lines: Vec<&str> = uses.iter().map(|(_, l)| *l).collect();
+    lines.dedup();
+    assert_eq!(lines.len(), 4, "{lines:#?}");
+    assert!(
+        lines[0].starts_with("var overlapsIgnored = [];"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1],
+        "function liveSuggestions() { return R.shownOverlaps(R.liveSuggestions(cur, dups), overlapsIgnored); }"
+    );
+    assert_eq!(
+        lines[2],
+        "overlapsIgnored = R.ignoreOverlap(overlapsIgnored, g);"
+    );
+    assert_eq!(lines[3], "overlapsIgnored = [];");
+    let (ignore_at, ignore) = body("ignoreOverlap");
+    let (load_at, load) = body("loadFrame");
+    for (at, line) in &uses {
+        if *line == lines[2] {
+            assert!(
+                *at > ignore_at && *at < ignore_at + ignore.len(),
+                "the writer is ignoreOverlap"
+            );
+        }
+        if *line == lines[3] {
+            assert!(
+                *at > load_at && *at < load_at + load.len(),
+                "the reset is in loadFrame"
+            );
+        }
+    }
+    assert!(!ignore.contains("snapshot("), "no undo step: {ignore}");
+    assert!(!ignore.contains("dirty"), "nothing unsaved: {ignore}");
 }
 
 #[test]
@@ -859,7 +922,7 @@ fn an_unsure_box_cannot_be_answered_and_taking_it_back_reopens_the_suggestion() 
     if !have_node() {
         return;
     }
-    // The page holds a verify on box 2 as current; the reviewer presses d: a y now finds no live
+    // The page holds a verify on box 2 as current; the reviewer presses t: an e now finds no live
     // suggestion of that index (acceptRefine refuses, the file stays as it is), and taking the
     // mark back makes it live again (nothing was answered).
     let mut labels = frame();

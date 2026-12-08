@@ -1,5 +1,5 @@
 // Review tab, the view-only image setting (/train/review; loaded before review.js): the image mode
-// (`b`: auto, off, bright, bright + equalised), View's Brightness and Contrast sliders (`[` `]`,
+// (`v`: auto, off, bright, bright + equalised), View's Brightness and Contrast sliders (`[` `]`,
 // `{` `}`; Shift+0 resets) and the adjusted copy of the frame the canvas and the overview draw
 // (viewSource, through ReviewTouch.viewLut). View only: the saved frame never changes. `init`
 // takes from review.js `$`, `say`, `draw`, `queueDraw`, `setText`, `prefJson` / `setPrefJson`
@@ -75,7 +75,7 @@
       draw();
     }
 
-    // `b`: auto -> off -> bright -> bright + equalised -> auto.
+    // `v`: auto -> off -> bright -> bright + equalised -> auto.
     function cycleImg() {
       var order = ['auto', 'off', 'bright', 'eq'];
       setImgView(order[(order.indexOf(imgView.mode) + 1) % order.length], imgView.brightness, imgView.contrast);

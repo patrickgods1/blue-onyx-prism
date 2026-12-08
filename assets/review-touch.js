@@ -122,7 +122,7 @@
     return best;
   }
 
-  // "Anything missing?" in quarters (`q`): the part of a `w` x `h` frame step `i` shows, as
+  // "Anything missing?" in quarters (Shift+Q): the part of a `w` x `h` frame step `i` shows, as
   // [x0, y0, x1, y1] in frame pixels. Steps 0..3 are the top-left, top-right, bottom-left and
   // bottom-right corners, each `share` of the frame's width and height (clamped to 0.5..1), so
   // two neighbours overlap by (2 x share - 1) of the side and an object on a centre line is whole
