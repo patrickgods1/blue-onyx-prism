@@ -173,9 +173,6 @@
   // bar's top edge and a count; the answers under it.
   var barHead = decideBar.querySelector('.rv-bar-head');
   var barBtns = decideBar.querySelector('.rv-bar-btns');
-  // One column: "Boxes (N) and options" folds the box list, the session line and Panel options.
-  var listToggle = $('rv-list-toggle');
-  var listOpen = pref('list', false);
 
   var cur = null;      // answer of GET /v1/review/labels (with `revision`)
   var img = null;       // the frame image
@@ -198,6 +195,8 @@
   var spotlight = pref('spotlight', true);   // {spotlight}: veil the frame and dim the other boxes
   var ovLayout = 'side';                     // the overview on two columns: 'side' panel or 'corner'
   if (prefText('ov-layout') === 'corner') ovLayout = 'corner';
+  var ovNarrow = pref('ov-narrow', false);   // one column: the overview shown over the frame ({overview})
+  try { window.localStorage.removeItem('bop.review.list'); } catch (e) { /* the gone list fold's switch: harmless if kept */ }
   var hoverIdx = -1;                   // the box under the pointer (its tag shows in full)
   var hoverEdge = null;                // the selected box's edge under the mouse ('n', 'se', ...)
   var classGrid = false;               // the decision bar's "It's a..." class buttons open
@@ -301,12 +300,17 @@
     }, MSG_DIM_MS) : null;
     if (text) fitMsg();
   }
-  // Opens the message when its line cuts it (after the buttons a caller adds: call again then).
+  // Opens the message when its line cuts it (after the buttons a caller adds: call again then):
+  // in place over its line; or while the line is out of sight (msgUnseen), then just above the
+  // bars at the screen's foot (`rv-msg-float`, style.css). A save's green note is no warning: out
+  // of sight, it is not shown.
   function fitMsg() {
     var t = msg.querySelector('.rv-msg-text');
     if (!t || msg.classList.contains('rv-msg-open')) return;
     var line = msgLine();
-    if (t.scrollWidth <= t.clientWidth + 1 && line.scrollWidth <= line.clientWidth + 1) return;
+    var unseen = msgUnseen();
+    if (unseen && msg.classList.contains('ok-text')) return;
+    if (t.scrollWidth <= t.clientWidth + 1 && line.scrollWidth <= line.clientWidth + 1 && !unseen) return;
     var full = el('div', 'rv-msg-full');
     var copy = line.cloneNode(true);
     var mine = line.querySelectorAll('button'), theirs = copy.querySelectorAll('button');
@@ -316,14 +320,39 @@
     full.appendChild(copy);
     msg.appendChild(full);
     msg.classList.add('rv-msg-open');
+    msg.classList.toggle('rv-msg-float', unseen);
     msg.classList.remove('rv-msg-old');
     msgOpenTimer = setTimeout(function () { msgOpenTimer = null; closeMsg(); }, MSG_OPEN_MS);
+  }
+  // One column: the message line is under the bars at the screen's foot (a phone on its side lands
+  // with the frame over them) or scrolled off screen, so a message there would go unseen.
+  function msgUnseen() {
+    if (!oneColumn || !oneColumn.matches || document.documentElement.classList.contains('kb-open')) return false;
+    var r = msg.getBoundingClientRect();
+    if (!r.height) return false;
+    return r.top < 0 || r.bottom > screenFoot() + 1;
+  }
+  // Where the screen ends for the page's content: one column, the top of the bars at its foot.
+  function screenFoot() {
+    var foot = window.innerHeight;
+    var row = oneColumn && oneColumn.matches && moreRow && moreRow.getBoundingClientRect();
+    if (row && row.height) foot = Math.min(foot, row.top);
+    return foot;
+  }
+  // A sentence the card's note may say too (no box selected: "Anything missing?", what saving
+  // does) goes to the message line unless that note says it and is in sight: one sentence in one
+  // place, the line kept for what an action did. Both are filled the same way (K.fill, the same
+  // touch wording). Call after the card is drawn (refresh, select).
+  function sayNote(text) {
+    var note = !boxes()[selected] && decide && decide.querySelector('.rv-q-note');
+    var r = note && note.textContent && text.indexOf(note.textContent) >= 0 && note.getBoundingClientRect();
+    say(r && r.height && r.top >= 0 && r.bottom <= screenFoot() + 1 ? '' : text);
   }
   // Back to one line (`quiet`: a new message comes, no dimming).
   function closeMsg(quiet) {
     if (msgOpenTimer) { clearTimeout(msgOpenTimer); msgOpenTimer = null; }
     if (!msg.classList.contains('rv-msg-open')) return;
-    msg.classList.remove('rv-msg-open');
+    msg.classList.remove('rv-msg-open', 'rv-msg-float');
     var full = msg.querySelector('.rv-msg-full');
     if (full) full.remove();
     if (!quiet && msgDim) msg.classList.add('rv-msg-old');
@@ -473,7 +502,7 @@
     var u = undecidedCount(), c = uncheckedCount();
     if (u) say(u + ' box(es) still undecided.');
     else if (c) say('Check pass: ' + c + ' accepted / rejected box(es) left to double-check ({accept} keep / accept, {reject} reject).');
-    else say('Every box decided and checked: {save} saves.');
+    else sayNote('Every box decided and checked: ' + saveSays(noHover.matches));
   }
 
   function fmtScore(s) { return (typeof s === 'number') ? s.toFixed(2) : ''; }
@@ -748,7 +777,7 @@
 
   // What the status line adds about the suggestions left on the frame.
   function refineLeft() {
-    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: {save} saves.';
+    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: ' + saveSays(noHover.matches);
   }
 
   // {suggest-yes} (Accept box) on an accepted add's box: the adjusting is done (R.endAdjust; no
@@ -918,6 +947,9 @@
 
   function lookQuarter() {
     if (!quarterOpen()) return false;
+    // The look is on the frame: the work area back where a frame lands (revealFrame's place) when
+    // the page was scrolled away from it (to the panel, under the frame).
+    if (Math.abs(window.pageYOffset - fitScroll) > 1) { releaseFrame(); window.scrollTo(window.pageXOffset, fitScroll); }
     if (quarter < 0) quarterFollow = view.follow;
     var next = quarter + 1;
     if (next > 3) { endQuarters(); return true; }
@@ -929,7 +961,7 @@
     view.ox = r[0]; view.oy = r[1];
     clampView();
     refresh();
-    say(missingText());
+    sayNote(missingText());
     return true;
   }
 
@@ -941,7 +973,7 @@
     view.custom = false;
     view.z = 1; view.ox = 0; view.oy = 0;
     refresh();
-    if (quarterOpen()) say(missingText());
+    if (quarterOpen()) sayNote(missingText());
     return true;
   }
 
@@ -1065,7 +1097,7 @@
       var fits = zoomBoxFits();
       setText(zoomBoxBtn, fits ? 'Fit' : 'Zoom to box');
       setTitle(zoomBoxBtn, touchUi.matches ? ''
-        : (fits ? 'Show the whole frame (f)' : 'Zoom to the selected box and follow the selection (x)'));
+        : K.fill(fits ? 'Show the whole frame ({zoom-fit})' : 'Zoom to the selected box and follow the selection ({zoom-fit})'));
       // Its slot stays: shown and hidden in place.
       setClass(zoomBoxBtn, 'rv-off', !sb && !zoomed);
       // Its text names what a click does; no pressed state (a filled "Fit" reads as the main action).
@@ -1080,8 +1112,8 @@
     if (imgBtn) {
       setText(imgBtn, imgLabel());
       setTitle(imgBtn, touchUi.matches
-        ? 'View only: cycles auto / off / bright / bright + equalised; View has Brightness, Contrast and Reset image'
-        : K.fill('View only: {image} cycles auto / off / bright / bright + equalised; {darker} and {brighter} brightness, {flatter} and {steeper} contrast (View has the sliders), {image-reset} resets'));
+        ? 'Image enhancement, view only: cycles auto / off / bright / bright + equalised; View has Brightness, Contrast and Reset image'
+        : K.fill('Image enhancement, view only: {image} cycles auto / off / bright / bright + equalised; {darker} and {brighter} brightness, {flatter} and {steeper} contrast (View has the sliders), {image-reset} resets'));
     }
     touchViewUi();
   }
@@ -1515,11 +1547,12 @@
 
   function drawOverview() {
     if (!overview) return;
-    // One column: following keeps it shown when a box too big to zoom on comes up (zoom 1): the
-    // frame and the answers under it stay where they were from one decision to the next; before
-    // the first frame it shows already when it will be (following), so the frame does not move
-    // down under it when the frame comes. Two columns: with every frame, in both layouts.
-    var show = oneColumn.matches ? !!((cur || !noneShown) && (view.z > 1 || view.follow)) : !!cur;
+    // One column: only when asked for ({overview}, View: the frame comes first), and then
+    // following keeps it shown when a box too big to zoom on comes up (zoom 1): the frame and the
+    // answers under it stay where they were from one decision to the next; before the first frame
+    // it shows already when it will be (following), so the frame does not move down under it when
+    // the frame comes. Two columns: with every frame, in both layouts.
+    var show = oneColumn.matches ? !!(ovNarrow && (cur || !noneShown) && (view.z > 1 || view.follow)) : !!cur;
     if (gesture) show = !overview.hidden;
     if (overview.hidden === show) overview.hidden = !show;
     if (!show) return;
@@ -1707,31 +1740,49 @@
     return b;
   }
 
-  function stateChip(b) {
+  // A chip that opens its glossary sentence (PrismTip, glossary.js `key`): a tap pins it, since
+  // touch has no hover. `at` names its place (`box3`, `card3`): an open bubble follows the chip
+  // when the panel is drawn again (PrismTip.refresh, renderDecision). Only the selected box's
+  // entry and the card have them: a row's chips are plain, so a tap on a row selects its box.
+  // tests/it/js_glossary.rs checks every key named here (a literal, the third argument) is in the
+  // glossary.
+  function termChip(tone, text, key, at) {
+    var c = el('button', 'term chip' + (tone ? ' ' + tone : ''), text);
+    c.type = 'button';
+    c.setAttribute('data-term', key);
+    c.setAttribute('data-tip-id', at + ':' + key);
+    return c;
+  }
+
+  function stateChip(b, at) {
     if (b.state === 'pending') {
       var r = resolved(b);
-      if (mustDecide(b)) return el('span', 'chip warn', 'needs a decision');
-      return el('span', 'chip' + (r === 'rejected' ? ' bad' : ''), 'pending → ' + r + ' on save');
+      if (mustDecide(b)) return termChip('warn', 'needs a decision', 'decide', at);
+      return r === 'rejected' ? termChip('bad', 'pending → rejected on save', 'to_reject', at)
+        : termChip('', 'pending → accepted on save', 'to_accept', at);
     }
     if (b.state === 'added') return el('span', 'chip drawn', 'drawn');
     return el('span', 'chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
   }
 
-  function triageChip(b) {
-    if (b.triage === 'accept') return el('span', 'chip ok', 'auto: accept');
-    if (b.triage === 'review') {
-      var c = el('span', 'chip warn', 'auto: review' + (b.why && b.why.length ? ': ' + b.why.join('; ') : ''));
-      return c;
-    }
+  // The auto-labelers' sorting: accept, or review (its reason is on the card's "why" line).
+  function triageChip(b, at) {
+    if (b.triage === 'accept') return termChip('ok', 'auto: accept', 'auto_accept', at);
+    if (b.triage === 'review') return termChip('warn', 'auto: review', 'auto_review', at);
     return null;
   }
 
   // One muted line: labelers, VLM, SigLIP, the model's score / origin / reason, relabel, moved.
-  function evidence(b) {
+  // What found the box and what checked it. `lineScore`: a score already on screen beside this
+  // text (the one-column card's line); a lone labeler with that score is named without it.
+  function evidence(b, lineScore) {
     var parts = [];
     var names = Object.keys(b.labelers || {});
     if (names.length) {
-      parts.push(names.map(function (k) { return k + ' ' + fmtScore(b.labelers[k]); }).join(', ') +
+      parts.push(names.map(function (k) {
+        var s = fmtScore(b.labelers[k]);
+        return lineScore && names.length === 1 && s === lineScore ? k : k + ' ' + s;
+      }).join(', ') +
         (b.agree === false && names.length < 2 ? ' (one labeler)' : ''));
     } else if (b.agree === false) parts.push('one labeler');
     if (b.vlm) {
@@ -1746,9 +1797,10 @@
       if (best) parts.push('SigLIP ' + best + ' ' + fmtScore(b.species_scores[best]));
     }
     if (b.source === 'model') {
+      // "model prediction 0.67": what found it, then its score (unless the line shows it).
       var m = ['model'];
-      if (b.score != null && !names.length) m.push(fmtScore(b.score));
       if (b.origin) m.push(b.origin.replace(/_/g, ' '));
+      if (b.score != null && !names.length && fmtScore(b.score) !== lineScore) m.push(fmtScore(b.score));
       if (b.reason) m.push(b.reason);
       parts.push(m.join(' '));
     } else if (isDismissed(b)) parts.push(hiddenWhy(b));
@@ -1804,6 +1856,15 @@
     return c;
   }
 
+  // The same chip in the selected box's entry: a tap shows what the suggestion says.
+  function refineTerm(i) {
+    var c = el('button', 'term chip refine', refineTag(refineRole(i)).trim());
+    c.type = 'button';
+    c.setAttribute('data-tip', 'Dataset check: ' + (refineCur.l.why || 'a suggestion about this box') + ' (the card answers it)');
+    c.setAttribute('data-tip-id', 'box' + i + ':refine');
+    return c;
+  }
+
   // A box that is not selected: one row (number, class, state, score); a click selects it.
   function boxRow(b, i) {
     var li = el('li', 'compact st-' + b.state + ' lk-' + look(b));
@@ -1829,7 +1890,7 @@
     var rp = b.state === 'pending' ? repeatOf(b) : null;
     if (rp) li.appendChild(repeatChip(rp));
     li.appendChild(el('span', 'bx-score muted', fmtScore(b.score)));
-    li.addEventListener('click', function () { select(i, oneColumn.matches); });
+    li.addEventListener('click', function () { select(i, oneColumn.matches && 'list'); });
     return li;
   }
 
@@ -1842,20 +1903,19 @@
     li.appendChild(head);
     li.appendChild(classSelect(b, i));
     var chips = el('span', 'bx-chips');
-    chips.appendChild(stateChip(b));
-    if (isLikely(b)) chips.appendChild(el('span', 'chip likely', 'likely'));
-    if (isDismissed(b)) chips.appendChild(el('span', 'chip', 'hidden'));
-    if (b.state !== 'pending') chips.appendChild(el('span', 'chip' + (b._checked ? ' ok' : ' warn'), b._checked ? 'checked' : 'to check'));
-    // The reason of an `auto: review` is in the decision bar above: the chip alone here.
-    var t = b.triage === 'review' ? el('span', 'chip warn', 'auto: review') : triageChip(b);
-    if (t && b.why && b.why.length) t.title = b.why.join('; ');
+    var at = 'box' + i;
+    chips.appendChild(stateChip(b, at));
+    if (isLikely(b)) chips.appendChild(termChip('likely', 'likely', 'likely', at));
+    if (isDismissed(b)) chips.appendChild(termChip('', 'hidden', 'hidden_box', at));
+    if (b.state !== 'pending') chips.appendChild(b._checked ? el('span', 'chip ok', 'checked') : termChip('warn', 'to check', 'to_check', at));
+    var t = triageChip(b, at);
     if (t) chips.appendChild(t);
-    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(el('span', 'chip warn', 'dup'));
-    else if (dups.near[i] != null) chips.appendChild(el('span', 'chip warn', 'overlap'));
+    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(termChip('warn', 'dup', 'dup', at));
+    else if (dups.near[i] != null) chips.appendChild(termChip('warn', 'overlap', 'overlap', at));
     var role = suggestionRole(i);
     if (role) chips.appendChild(el('span', 'chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
-    else if (refineRole(i)) chips.appendChild(refineChip(i));
-    if (b.difficult) chips.appendChild(el('span', 'chip warn', 'unsure'));
+    else if (refineRole(i)) chips.appendChild(refineTerm(i));
+    if (b.difficult) chips.appendChild(termChip('warn', 'unsure', 'unsure', at));
     var small = floorOf(b);
     if (small) chips.appendChild(el('span', 'chip warn', small.chip));
     if (b.state === 'rejected' && b.reject_reason) chips.appendChild(el('span', 'chip bad', reasonText(b.reject_reason)));
@@ -1881,15 +1941,13 @@
     [0, 1, 2, 3].forEach(function (r) {
       bs.forEach(function (b, i) { if (rank(b) === r) order.push(i); });
     });
-    var offScreen = 0, unwanted = 0, putAway = 0, listed = 0;
+    var offScreen = 0, unwanted = 0, putAway = 0;
     order.forEach(function (i) {
       if (isUnwanted(bs[i])) { unwanted++; return; }
       if (isPutAway(bs[i])) { putAway++; return; }
       if (!isShown(bs[i])) { offScreen++; return; }
       boxList.appendChild(boxItem(bs[i], i));
-      listed++;
     });
-    showListToggle(listed);
     if (offScreen) {
       boxList.appendChild(el('li', 'muted', offScreen + ' box(es) of other classes hidden by "Show boxes of" (still saved).'));
     }
@@ -1901,24 +1959,6 @@
     renderTools();
     renderDecision();
   }
-
-  // One column: the fold of the box list, the session line and Panel options (closed by default,
-  // per viewer); `n` boxes in the list.
-  function showListToggle(n) {
-    root.classList.toggle('rv-list-open', listOpen);
-    if (!listToggle) return;
-    listToggle.textContent = 'Boxes (' + n + ') and options ' + (listOpen ? '▴' : '▾');
-    listToggle.setAttribute('aria-expanded', listOpen ? 'true' : 'false');
-  }
-  if (listToggle) {
-    listToggle.addEventListener('click', function () {
-      listOpen = !listOpen;
-      setPref('list', listOpen);
-      renderSide();
-      if (listOpen) revealSelected();
-    });
-  }
-  showListToggle(0);
 
   // "Show N hidden" under the card ("Accept likely" is in the card or the dock's Save row).
   function renderTools() {
@@ -1940,7 +1980,8 @@
     boxTools.hidden = !n;
   }
 
-  // The "Anything missing?" question, with the frame's dismissed boxes when they are off.
+  // The "Anything missing?" question, with the frame's dismissed boxes when they are off; its keys
+  // filled in (K.fill), for the card's note as for the message line.
   function missingText() {
     var n = dismissedOn ? 0 : dismissedCount();
     var pick = isRandomPick() ? 'A random pick scores models, so it must be complete. ' : '';
@@ -1950,9 +1991,22 @@
       return where + pick + 'Anything missing? Look over the whole frame and draw a missed object with Draw' +
         (n ? ' (' + n + ' hidden: Show them under the question)' : '') + '; Save & next saves.';
     }
-    return where + pick + 'Anything missing? Look over the whole frame and drag to draw a missed object; ' +
+    return K.fill(where + pick + 'Anything missing? Look over the whole frame and drag to draw a missed object; ' +
       (n ? n + ' hidden: {hidden} shows them; ' : '') + '{quarter} looks in four zoomed quarters' +
-      (quarter >= 0 ? ' ({escape}: whole frame)' : '') + '; {save} saves.';
+      (quarter >= 0 ? ' ({escape}: whole frame)' : '') + '; {save} saves.');
+  }
+
+  // Whether the next {save} of a reviewed frame asks "Anything missing?" first (save): once per
+  // frame, always on a random pick, never on a frame confirmed empty.
+  function willAskMissing() {
+    return !!cur && (askMissing || isRandomPick()) && missingAsked !== cur.frame && !cur.labels.empty_confirmed;
+  }
+
+  // What saving does from here, its keys filled in (`tap`: the button's name): "saves", or the last
+  // look first when save will ask for it.
+  function saveSays(tap) {
+    var key = tap ? 'Save & next' : '{save}';
+    return K.fill(willAskMissing() ? key + ' first asks for a last look for missed objects; ' + key + ' again saves.' : key + ' saves.');
   }
 
   // The question's quarter look as a button (the touch UI has no {quarter}): Look in quarters, Next
@@ -1974,7 +2028,8 @@
     return { total: shown.length, undecided: u, unchecked: c, done: shown.length - u - c };
   }
 
-  function kbd(text) { return el('kbd', null, text); }
+  // A button's key, in the one key chip (style.css `kbd.rv-key`, hidden without hover).
+  function kbd(text) { return el('kbd', 'rv-key', text); }
 
   // One column: an answer keeps the frame where it was on the screen. Nothing over the frame
   // changes, yet a browser may move the page once the panel under it is rebuilt (scroll anchoring
@@ -2023,11 +2078,12 @@
     return p.undecided + p.unchecked > 0;
   }
 
-  // The card's first line, in fixed slots: `num` (Box 3 / 8), the question (`nodes`, one line,
-  // cut with an ellipsis; the whole of it in the title), the score and the box's tier (`chip`).
+  // The card's first line, in fixed slots: `num` (Box 3 / 8; null: none, the line of a box whose
+  // answers are in the bar, `rv-q-meta`), the question (`nodes`, one line, cut with an ellipsis;
+  // the whole of it in the title), the score and the box's tier (`chip`).
   function qHead(num, nodes, score, chip) {
-    var h = el('div', 'rv-q rv-q-head');
-    h.appendChild(el('span', 'rv-q-num', num));
+    var h = el('div', 'rv-q rv-q-head' + (num == null ? ' rv-q-meta' : ''));
+    if (num != null) h.appendChild(el('span', 'rv-q-num', num));
     var q = el('span', 'rv-q-text');
     nodes.forEach(function (n) { q.appendChild(n); });
     h.title = q.textContent;
@@ -2040,13 +2096,16 @@
   }
 
   // The selected box's tier at a glance (the colours of the legend): likely, flagged, unsure,
-  // small, or what was decided.
-  function tierChip(b) {
-    var small = Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) < 24;
-    var c = b.difficult ? ['unsure', 'warn'] : (b.source === 'human' ? ['drawn', 'drawn']
-      : (isDismissed(b) ? ['hidden', ''] : (b.state === 'rejected' ? ['rejected', 'bad'] : (b.state === 'accepted' ? ['accepted', 'ok']
-        : (isLikely(b) ? ['likely ★', 'likely'] : (isReview(b) ? ['flagged ?', 'warn'] : (small ? ['small', ''] : null)))))));
-    return c ? el('span', 'chip' + (c[1] ? ' ' + c[1] : ''), c[0]) : null;
+  // small, or what was decided. `at`: the chip's place (termChip).
+  function tierChip(b, at) {
+    if (b.difficult) return termChip('warn', 'unsure', 'unsure', at);
+    if (b.source === 'human') return el('span', 'chip drawn', 'drawn');
+    if (isDismissed(b)) return termChip('', 'hidden', 'hidden_box', at);
+    if (b.state === 'rejected') return el('span', 'chip bad', 'rejected');
+    if (b.state === 'accepted') return el('span', 'chip ok', 'accepted');
+    if (isLikely(b)) return termChip('likely', 'likely ★', 'likely', at);
+    if (isReview(b)) return termChip('warn', 'flagged ?', 'flagged', at);
+    return Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) < 24 ? el('span', 'chip', 'small') : null;
   }
 
   // One column: the dock just changed (answers <-> Save row) or a new frame came: taps on it wait
@@ -2089,14 +2148,17 @@
     if (!head) return;
     var q = head.querySelector('.rv-bar-q'), n = head.querySelector('.rv-bar-count'), fill = head.querySelector('.rv-bar-meter > i');
     if (fill) fill.style.width = (p.total ? Math.round(100 * p.done / p.total) : 0) + '%';
-    if (q) q.textContent = !cur ? '' : (p.undecided || p.unchecked ? 'No box selected: tap one' : (p.total ? 'Every box decided' : 'No box on this frame'));
+    if (q) q.textContent = !cur ? '' : (p.undecided || p.unchecked ? 'No box selected: tap one'
+      : (quarterOpen() ? 'Anything missing?' : (p.total ? 'Every box decided' : 'No box on this frame')));
     if (n) n.textContent = !cur ? '' : (p.undecided ? p.undecided + ' to decide' : (p.unchecked ? p.unchecked + ' to check' : (p.total ? 'all done' : '')));
   }
 
   // The decision card: the selected box's question, its answers, the frame's progress. Top to
   // bottom, each answer at the same place for every box and frame:
   // - the question's line (qHead, one line), then the answers in a fixed grid right under it (no
-  //   box: a note of the grid's height in its place, two columns);
+  //   box: a note of the grid's height in its place, two columns); one column while boxes need a
+  //   decision, the six answers and the question are the bar at the screen's foot instead, and the
+  //   card's line has the score, the tier and what found the box (the same height: sizeStage);
   // - a suggestion's block (overlap or dataset check: its one-line head, then its answers, then its
   //   evidence); one column: its answers are in the bar at the screen's foot, the block takes the
   //   card's second row (between the main answers and the others) when they are in the card;
@@ -2105,7 +2167,12 @@
   //   rejection, one column Accept likely (while the bar holds the answers);
   // - the "why" text, which may take any height (two columns: the card keeps a minimum height,
   //   so the box list under it stays put).
+  // A tooltip open on one of its chips (or the selected box's) follows the chip to its new copy.
   function renderDecision() {
+    buildDecision();
+    if (window.PrismTip) window.PrismTip.refresh();
+  }
+  function buildDecision() {
     decide.textContent = '';
     decideMore.textContent = '';
     // The card itself inside its slot (#rv-decide keeps the slot's minimum height, so the room a
@@ -2161,27 +2228,34 @@
         : (p.undecided || p.unchecked
           ? (tap ? 'Tap one, or turn on Draw to draw one.' : K.fill('{next-box} selects the next one; drag on the frame to draw one.'))
           : (missingAsked === cur.frame ? missingText()
-            : (p.total ? (tap ? 'Save & next saves.' : K.fill('{save} saves.'))
+            : (p.total ? saveSays(tap)
               : (tap ? 'Turn on Draw to draw one, or tick Confirmed empty below.' + (off ? ' ' + off + ' hidden.' : '')
                 : K.fill('Drag on the frame to draw one, or {empty} confirms it empty.' + (off ? ' ' + off + ' hidden: {hidden} shows them.' : ''))))))));
       if (!refBlock && !p.undecided && !p.unchecked && quarterOpen()) body.appendChild(quarterButtons());
       card.appendChild(body);
     } else {
       var i = selected;
-      // Put-away boxes are not counted: box numbers keep their place, so the total would mislead.
-      var putAway = boxes().some(isPutAway);
       var verb, yes, no;
+      // The line's wordings are short (sideNeed keeps the longest of them whole, so they set the
+      // panel's narrowest width): "Is this a <class>?" and "Accepted: <class>" the longest.
       if (b.source === 'human') { verb = 'Drawn: '; yes = 'Keep'; no = 'Delete'; }
-      else if (b.state === 'accepted') { verb = 'Accepted as '; yes = 'Right, keep'; no = 'No, reject'; }
+      else if (b.state === 'accepted') { verb = 'Accepted: '; yes = 'Right, keep'; no = 'No, reject'; }
       // The line is short so the class always shows; the state is the chip at its end, why a box
       // was hidden the first thing on the "why" line.
       else if (isDismissed(b)) { verb = 'Is it a '; yes = 'Yes, accept'; no = 'No, reject'; }
       else if (b.state === 'rejected') { verb = 'Is it a '; yes = 'Yes, accept'; no = 'Keep rejected'; }
       else { verb = 'Is this a '; yes = 'Yes, ' + b.label; no = 'No, reject'; }
       var ask = verb.indexOf('Is') === 0 || verb.indexOf('is it') >= 0 ? '?' : '';
-      card.appendChild(qHead('Box ' + (i + 1) + (putAway ? '' : ' / ' + boxes().length),
-        [document.createTextNode(verb), el('strong', null, b.label), document.createTextNode(ask)],
-        b.score != null ? fmtScore(b.score) : '', tierChip(b)));
+      // The answers: in the card, or (one column, deciding) all six in the bar at the foot, whose
+      // head asks the question (renderBarHead): the card's line then has the score, the tier and
+      // what found the box (filled in with the card's row, below).
+      var inBarAll = inBar && !!decideBar && !blockHasBar;
+      var head = inBarAll ? qHead(null, [], b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i))
+        // The box's number only (the box list under the card counts them).
+        : qHead('Box ' + (i + 1),
+          [document.createTextNode(verb), el('strong', null, b.label), document.createTextNode(ask)],
+          b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i));
+      card.appendChild(head);
       card.appendChild(body);
       if (isDismissed(b)) why.push(b.reason === 'spot_dismissed' ? 'hidden at a spot you rejected' : (b.reason === 'size_floor' ? 'hidden as under the size floor' : 'hidden for its score'));
       if (b.auto_label && b.auto_label !== b.label) {
@@ -2195,41 +2269,37 @@
       if (b.state === 'rejected' && b.reject_reason === 'too_small') why.unshift('too small: a real object, no negative; its frame goes to held-out only, ignored by the benchmark');
       if (b.state === 'rejected' && b.reject_reason) why.unshift('why: ' + reasonText(b.reject_reason));
       var rp = b.state === 'pending' ? repeatOf(b) : null;
-      // The answers in a fixed grid: Yes | No, Real, parked | It's a…, Unsure | Too small; a
-      // missing one keeps its cell (an invisible stand-in), so the others never move.
+      // The answers in a fixed grid: Yes | No, Real, parked | It's a…, Unsure | Too small (the
+      // bar: three to a row); a missing one keeps its cell (an invisible stand-in), so the others
+      // never move.
       btns = el('div', 'rv-q-btns rv-q-answers');
+      var answers = inBarAll ? barBtns : btns;
       var hold = function () { var h = el('span', 'rv-q-ph'); h.setAttribute('aria-hidden', 'true'); return h; };
-      // The main answers: in the card, or (one column, deciding) in the bar at the foot, which
-      // leaves the card the other answers as one compact row.
-      var answers = inBar && decideBar && !blockHasBar ? barBtns : btns;
-      if (answers === btns) btns.classList.add('rv-q-all');
       answers.appendChild(decideButton(yes, 'accept', 'ok' + (rp && rp.verdict === 'accepted' ? ' suggest' : ''), acceptSelected));
       answers.appendChild(decideButton(no, 'reject', 'bad' + (rp && rp.verdict === 'rejected' ? ' suggest' : ''), rejectSelected));
       if (b.source !== 'human') {
         var parked = decideButton('Real, parked', 'park', 'ok', parkSelected);
         parked.title = 'A real object that stays put: accept it and remember the spot, so that auto-label runs accept it there (same class, a close match) unless the VLM sees nothing';
         answers.appendChild(parked);
-      } else if (answers === btns) btns.appendChild(hold());
+      } else answers.appendChild(hold());
       var other = decideButton('It\'s a…', 'class', 'secondary', function () { classGrid = !classGrid; renderDecision(); });
       other.setAttribute('aria-expanded', classGrid ? 'true' : 'false');
-      btns.appendChild(other);
+      answers.appendChild(other);
       var unsure = decideButton(b.difficult ? 'Not unsure' : 'Unsure', 'unsure', 'secondary', toggleUnsure);
       unsure.title = 'A real object you cannot name for sure: kept out of training, its frame goes to held-out only, ignored by the benchmark';
-      btns.appendChild(unsure);
+      answers.appendChild(unsure);
       // A drawn box has nothing to reject: deleting it is the way out (Unsure still applies).
       if (b.source !== 'human') {
         var small = decideButton('Too small', null, 'secondary' + (b.reject_reason === 'too_small' ? ' active' : ''), tooSmall);
         small.title = 'A real object too small to label (same as reason ' + (reasonIndex('too_small') + 1) + ', Shift+' + (reasonIndex('too_small') + 1) +
           '): rejected but never a negative, its frame goes to held-out only, ignored by the benchmark';
-        btns.appendChild(small);
-      } else btns.appendChild(hold());
-      body.appendChild(btns);
-      // The labelers' class: one column with the answers in the bar, a cell of the card's row (it
-      // has the room); else first under the fixed cells.
+        answers.appendChild(small);
+      } else answers.appendChild(hold());
+      if (!inBarAll) body.appendChild(btns);
+      // The labelers' class: first under the fixed cells (one column: the card's row).
       if (b.auto_label && b.auto_label !== b.label) {
         var al = b.auto_label;
-        var alb = decideButton('It\'s a ' + al, null, 'ok rv-q-wide', function () { relabelNext(i, al); });
-        if (answers !== btns) btns.insertBefore(alb, btns.firstChild); else tools.appendChild(alb);
+        tools.appendChild(decideButton('It\'s a ' + al, null, 'ok rv-q-wide', function () { relabelNext(i, al); }));
       }
       // The class grid: two columns under the answers; one column a sheet over the screen's foot
       // (fourteen classes are rows the card has no room for under the fold).
@@ -2327,23 +2397,33 @@
       whyLine = el('div', 'rv-q-why muted', why.join(' · '));
       whyLine.title = why.join(' · ');
     }
-    // One column, a box selected: the card's second row (`rv-q-slot`, one row high, on screen above
-    // the row of Back / Skip / Next) holds, with the main answers in the card, the suggestion's
-    // block (between them and the other answers); else the tools; else the why text, or what found
-    // the box (the box list is folded there). The rest follows, under the fold.
+    // One column, a box selected: the card's row (`rv-q-slot`, one row high, on screen above the row
+    // of Back / Skip / Next; the card's first row while the bar holds the answers) holds, with the
+    // answers in the card, the suggestion's block (between their two rows); else the tools; else the
+    // why text, or what found the box. The rest follows, under the fold.
     if (oneCol && b) {
-      var inGrid = btns.classList.contains('rv-q-all');
+      var inGrid = btns.parentNode === body;
       var slot = el('div', 'rv-q-slot');
       // The suggestion in one row: its head line and the first line of its evidence (the whole
       // block follows the other answers).
       var mini = inGrid && block ? miniBlock(block) : null;
       var put = mini || (tools.childNodes.length ? tools : null);
+      // The score the card's line already shows (the answers in the bar).
+      var lineScore = inGrid ? '' : fmtScore(b.score);
       if (!put) {
-        put = whyLine || el('div', 'rv-q-why muted', evidence(b));
+        put = whyLine || el('div', 'rv-q-why muted', evidence(b, lineScore));
         put.classList.add('rv-q-clamp');
       }
       slot.appendChild(put);
       if (inGrid) btns.appendChild(slot); else body.appendChild(slot);
+      // The answers in the bar: the card's line says what found the box, under the tools or the why
+      // text in the row (the why text, when the tools take the row, follows whole under them: said
+      // once).
+      var metaText = inGrid ? null : head.querySelector('.rv-q-text');
+      if (metaText) {
+        metaText.textContent = put === tools || put === whyLine ? evidence(b, lineScore) : '';
+        head.title = metaText.textContent;
+      }
       if (block) card.appendChild(block);
       if (put !== tools && tools.childNodes.length) card.appendChild(tools);
       if (put !== whyLine && whyLine) card.appendChild(whyLine);
@@ -2472,10 +2552,13 @@
     if (b) {
       var putAway = boxes().some(isPutAway);
       q.appendChild(document.createTextNode('Box ' + (selected + 1) + (putAway ? '' : ' of ' + boxes().length) + ' · '));
-      var state = b.source === 'human' ? 'drawn ' : (b.state === 'accepted' ? 'accepted ' : (b.state === 'rejected' ? 'rejected ' : ''));
+      // A hidden box was set aside, not rejected by anyone: it is asked about by its tier.
+      var hidden = isDismissed(b);
+      var state = b.source === 'human' ? 'drawn ' : (hidden ? 'hidden ' : (b.state === 'accepted' ? 'accepted '
+        : (b.state === 'rejected' ? 'rejected ' : '')));
       if (state) q.appendChild(document.createTextNode(state));
       q.appendChild(el('strong', null, b.label));
-      if (!state) q.appendChild(document.createTextNode('?'));
+      if (!state || hidden) q.appendChild(document.createTextNode('?'));
     }
     barHead.appendChild(q);
     barHead.appendChild(el('span', 'rv-bar-count', p.undecided ? p.undecided + ' to decide'
@@ -2498,82 +2581,255 @@
     if (page) {
       var dr = decide.getBoundingClientRect();
       if (oneColumn.matches) {
-        // The answers are in the bar at the screen's foot while boxes need a decision: the page
-        // stays put, so the frame and the buttons are where they were for the next answer. Else
-        // only a card scrolled away above (a tap in the box list far below) is brought back.
-        if (!(decideBar && !decideBar.hidden) && dr.top < 0) { releaseFrame(); decide.scrollIntoView({ block: 'start' }); }
+        // A box tapped in the list (`page` 'list', the list being under the card): the work area
+        // back where a new frame lands it (revealFrame), the frame in sight with the answers. Else
+        // the answers are in the bar at the screen's foot while boxes need a decision: the page
+        // stays put, so the frame and the buttons are where they were for the next answer; only a
+        // card scrolled away above is brought back.
+        if (page === 'list') {
+          if (Math.abs(window.pageYOffset - fitScroll) > 1) { releaseFrame(); window.scrollTo(window.pageXOffset, fitScroll); }
+        } else if (!(decideBar && !decideBar.hidden) && dr.top < 0) { releaseFrame(); decide.scrollIntoView({ block: 'start' }); }
       } else if (dr.top < 0 || dr.bottom > window.innerHeight) decide.scrollIntoView({ block: 'nearest' });
     }
   }
 
+  // The work area fits the window under what the page shows above it, so loading the page scrolls
+  // nothing (the top bar, the title, the counts and the filters stay in sight). Two columns:
+  // `--rv-fit` on #review (style.css: the stage's and the side panel's height) is the window's
+  // height from the grid's place on the page down, less FIT_GAP. One column: the frame box's height
+  // counts the room over the HUD (the top bar) in. Only when that leaves the work area too little
+  // room (an open Filters card, a short window, a phone on its side: under FIT_MIN of the window on
+  // two columns, a frame under MIN_STAGE on one) is it sized for the window as before and a new
+  // frame scrolls the page down to it (`fitScroll`, the page's scroll then; revealFrame).
+  var FIT_GAP = 8, FIT_MIN = 0.6;
+  var fitScroll = 0;
+  function docTop(e) { return e.getBoundingClientRect().top + window.pageYOffset; }
+  function setVar(e, k, v) { if (e && e.style.getPropertyValue(k) !== v) e.style.setProperty(k, v); }
+
   // One column: the frame box's height (`--rv-stage-h`) is the tallest frame's this viewer has
   // seen (its ratio kept in storage, `stage-ar`), so a frame of a wider ratio letterboxes and the
-  // HUD, the buttons and the card under it never move: the overview (shown while following, the
-  // default) and the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport
-  // height. Two columns: the stylesheet sizes the box (the window between the HUD and the tool
-  // row).
-  var STAGE_CAP = 0.6, MIN_STAGE = 0.4, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
-  var STAGE_AR = 4 / 3;
-  // CSS px: the card's question line and two rows under it (the answers, then Accept likely / the
-  // reason chips / a suggestion, or the main answers and that row); the dock.
-  var CARD_PEEK = 136, DOCK_MIN = 86;
+  // HUD, the buttons and the card under it never move: the overview (when shown: `ovNarrow`,
+  // following) and the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport
+  // height. Two columns: the stylesheet sizes the box (the stage between the HUD and the tool row),
+  // and with no width kept the side panel takes the width that leaves the frame that height
+  // (`--rv-side-auto`, at least what its rows need, sideNeed, and SIDE_AUTO_MIN, review-panel-
+  // width.js's narrowest; at most SIDE_AUTO_MAX, its default, or what they need).
+  var STAGE_CAP = 0.6, MIN_STAGE = 0.4, MIN_ROWS = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
+  var SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400, SIDE_NEED_MAX = 520;
+  // CSS px before anything is laid out to measure: the card's line and its row (style.css
+  // .rv-q-head, .rv-q-slot, the card's padding: cardPeek); the dock.
+  var CARD_PEEK = 84, DOCK_MIN = 120;
+  var cardPeekSeen = 0, aboveSeen = null, sideFloor = SIDE_AUTO_MIN;
   var stageAr = parseFloat(prefText('stage-ar')) || 0;
   var svhProbe = el('div', 'rv-svh-probe');
   svhProbe.setAttribute('aria-hidden', 'true');
   document.body.appendChild(svhProbe);
-  function sizeStage() {
+  function shown(e) { return !!e && e.offsetParent !== null; }
+
+  // One column: from the card's top to the foot of its first row (the slot while the bar holds the
+  // answers, else the answers' first row and the gap under it). It is kept on screen over Back /
+  // Skip / Next, so the next row starts at the bars' top edge: never a sliver of it. The two are
+  // the same height (style.css: `.rv-q-meta` is a `.rv-q-head`, the slot's margin the answers' gap),
+  // so the card changing from one to the other in a frame cuts nothing either.
+  function cardPeek() {
+    if (shown(decide)) {
+      var top = decide.getBoundingClientRect().top, foot = 0;
+      var slot = decide.querySelector('.rv-q-body > .rv-q-slot');
+      var first = slot ? null : decide.querySelector('.rv-q-answers > button');
+      if (slot) foot = slot.getBoundingClientRect().bottom;
+      else if (first) foot = first.getBoundingClientRect().bottom + (parseFloat(window.getComputedStyle(first.parentNode).rowGap) || 0);
+      if (foot > top) cardPeekSeen = Math.ceil(foot - top);
+    }
+    return cardPeekSeen || CARD_PEEK;
+  }
+
+  // Two columns, no width kept: the narrowest panel that shows its buttons and the card's question
+  // whole (no "Ba…", no "I…"): the foot's grid (Back … Keys), the answers' grid and the question's
+  // line, each item at its min-content width (`width: min-content` for one layout: a one-line item,
+  // `white-space: nowrap`, at its whole line; the foot's second row, which wraps, at its longest
+  // word) over the grid's columns. It only grows in a page's life (a longer class name widens the
+  // panel once), so the next box never moves the frame; at most SIDE_NEED_MAX (style.css holds it
+  // under 60% too).
+  function gridNeed(g, items, widths) {
+    var cs = window.getComputedStyle(g);
+    var n = cs.gridTemplateColumns.split(' ').length, gap = parseFloat(cs.columnGap) || 0, col = 0;
+    items.forEach(function (it, k) {
+      var c = window.getComputedStyle(it), s = parseInt(c.gridColumnStart, 10), e = parseInt(c.gridColumnEnd, 10);
+      if (e < 0) e += n + 2;
+      var span = s > 0 && e > s ? e - s : 1;
+      col = Math.max(col, (widths[k] - (span - 1) * gap) / span);
+    });
+    return n * col + (n - 1) * gap;
+  }
+  function sideNeed() {
+    var side = grid.querySelector('.review-side');
+    if (!side) return sideFloor;
+    var groups = [side.querySelector('.rv-actions'), decide.querySelector('.rv-q-answers')].filter(shown).map(function (g) {
+      return { g: g, w: g.getBoundingClientRect().width, items: Array.prototype.filter.call(g.querySelectorAll('button'), shown) };
+    });
+    // The question's longest wordings ("Is this a <class>?", "Accepted: <class>") for every class
+    // the frame's boxes have or may be given, one per line in a stand-in beside the question:
+    // whichever box is selected later in the frame, its line is whole too.
+    var head = decide.querySelector('.rv-q-head:not(.rv-q-meta)'), text = head && head.querySelector('.rv-q-text');
+    var sideW = side.getBoundingClientRect().width, textW = 0, probe = null;
+    var all = [];
+    groups.forEach(function (x) { all = all.concat(x.items); });
+    if (shown(text) && cur) {
+      textW = text.getBoundingClientRect().width;
+      probe = el('span', 'rv-q-text');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.position = 'absolute';
+      probe.style.visibility = 'hidden';
+      visible().concat(boxes().map(function (b) { return b.label; })).forEach(function (c, n) {
+        [['Is this a ', '?'], ['Accepted: ', '']].forEach(function (w, m) {
+          if (n || m) probe.appendChild(el('br'));
+          probe.appendChild(document.createTextNode(w[0]));
+          probe.appendChild(el('strong', null, c));
+          probe.appendChild(document.createTextNode(w[1]));
+        });
+      });
+      head.appendChild(probe);
+      all.push(probe);
+    }
+    var was = all.map(function (e) { return e.style.width; });
+    all.forEach(function (e) { e.style.width = 'min-content'; });
+    var widths = all.map(function (e) { return e.getBoundingClientRect().width; });
+    all.forEach(function (e, k) { e.style.width = was[k]; });
+    if (probe) probe.remove();
+    var need = 0, k = 0;
+    groups.forEach(function (x) {
+      need = Math.max(need, gridNeed(x.g, x.items, widths.slice(k, k + x.items.length)) + sideW - x.w);
+      k += x.items.length;
+    });
+    if (probe) need = Math.max(need, sideW - textW + widths[k]);
+    sideFloor = Math.min(SIDE_NEED_MAX, Math.max(sideFloor, Math.ceil(need)));
+    return sideFloor;
+  }
+
+  // `keep` (a part over the work area changed size, queueFit): one column keeps the way the work
+  // area sits (fitted under the top bar, or scrolled to: then the browser keeps what is on screen
+  // where it is) and only gives the frame what the change gave or took, so the rows under it stay
+  // where they are.
+  function sizeStage(keep) {
     if (!frameBox) return;
     var ar = FW / FH;
     if (cur && ar > 0 && (!stageAr || ar < stageAr)) {
       stageAr = ar;
       setPrefText('stage-ar', String(Math.round(ar * 1000) / 1000));
     }
+    var hh = function (e) { return e ? e.getBoundingClientRect().height : 0; };
     if (!oneColumn.matches) {
       if (frameBox.style.getPropertyValue('--rv-stage-h')) frameBox.style.removeProperty('--rv-stage-h');
-      // Two columns: the frame box is as tall as the tallest frame seen needs at the editor's
-      // width (style.css, at most the window's room), so the tool row sits right under the frame
-      // and stays put when a frame of another ratio letterboxes in it.
-      var sa = String(Math.round(Math.min(stageAr || ar, ar) * 1000) / 1000);
-      if (frameBox.style.getPropertyValue('--rv-stage-ar') !== sa) frameBox.style.setProperty('--rv-stage-ar', sa);
+      // The frame box is as tall as the tallest frame seen needs at the editor's width (style.css,
+      // at most the stage's room), so the tool row sits right under the frame and stays put when a
+      // frame of another ratio letterboxes in it.
+      var sa = Math.min(stageAr || ar, ar);
+      setVar(frameBox, '--rv-stage-ar', String(Math.round(sa * 1000) / 1000));
+      if (!grid) return;
+      var vh = window.innerHeight, top = docTop(grid), room = vh - top - FIT_GAP;
+      fitScroll = room >= FIT_MIN * vh ? 0 : Math.max(0, Math.round(top - FIT_GAP));
+      var fit = Math.round(fitScroll ? vh - 2 * FIT_GAP : room);
+      setVar(root, '--rv-fit', fit + 'px');
+      // The stage's parts over and under the frame box (HUD, tool row, legend) keep their heights.
+      var legend = stage && stage.querySelector('.rv-legend');
+      if (stage && legend && !frameBox.hidden) {
+        var st = stage.getBoundingClientRect(), fb = frameBox.getBoundingClientRect();
+        var fixed = (fb.top - st.top) + (legend.getBoundingClientRect().bottom - fb.bottom);
+        var gap = parseFloat(window.getComputedStyle(grid).columnGap) || 0;
+        var side = Math.round(grid.clientWidth - gap - Math.max(0, fit - fixed) * sa);
+        var floor = sideNeed();
+        setVar(grid, '--rv-side-auto', clamp(side, floor, Math.max(floor, SIDE_AUTO_MAX)) + 'px');
+      }
       return;
     }
-    // At least a 4:3 frame's height (with 16:9 the commonest camera ratio): a session mixing the
-    // two never grows the box.
-    var a = Math.min(stageAr || ar, ar, STAGE_AR);
+    if (root.style.getPropertyValue('--rv-fit')) root.style.removeProperty('--rv-fit');
+    // The tallest frame shape seen (stageAr, kept): a 16:9 camera gets a 16:9 box, no black band;
+    // the first 4:3 frame grows it once and it stays.
+    var a = Math.min(stageAr || ar, ar);
     var w = frameBox.clientWidth || window.innerWidth, svh = svhProbe.offsetHeight || window.innerHeight;
-    var h = followPref()
+    var h = ovNarrow && followPref()
       ? Math.round(Math.min(w / a, OV_SHARE * svh)) + OV_GAP + Math.min(w / a, FRAME_SHARE_OV * svh)
       : Math.min(w / a, FRAME_SHARE * svh);
-    // The cap also leaves the HUD, the view buttons, the message line, the top of the card, the
-    // row of Back / Skip / Next and the dock on one screen (their heights are the layout's own).
-    var hh = function (e) { return e ? e.getBoundingClientRect().height : 0; };
-    var tools = root.querySelector('.rv-tools');
-    var dock = Math.max(hh(decideBar), hh(saveBtn && saveBtn.closest('.rv-actions-main')), DOCK_MIN);
+    // What else is on one screen, as laid out: over the frame box the HUD (`lead`); under it the
+    // view buttons (`toolsFoot`), the legend, the message line and the card's first row
+    // (`between` + cardPeek); stuck at the foot Back / Skip / Next and the dock (`stack`); and over
+    // the HUD the top bar, the title, the counts and the filters (`above`; on a phone the parts
+    // only Details shows never count: opening Details moves the page, it never sizes it again).
+    var dock = Math.max(hh(decideBar), hh(saveBtn && saveBtn.closest('.rv-actions-main'))) || DOCK_MIN;
+    var stack = dock + hh(moreRow);
     var box = frameBox.getBoundingClientRect(), hudTop = hud ? hud.getBoundingClientRect().top : box.top;
-    // From the frame box's foot to the card's top (the view buttons, gaps, the message line), as
-    // laid out, while the card is there; else the sum of what is known.
-    var between = decide.offsetParent ? decide.getBoundingClientRect().top - box.bottom : hh(tools) + 5 + hh(msg) + 12;
-    var rest = 4 + (box.top - hudTop) + between + CARD_PEEK + hh(moreRow) + dock;
-    var cap = Math.max(MIN_STAGE * svh, Math.min(STAGE_CAP * svh, svh - rest));
-    var px = Math.round(Math.min(h, cap)) + 'px';
+    var lead = box.top - hudTop;
+    var tools = root.querySelector('.rv-tools');
+    var toolsFoot = shown(tools) ? tools.getBoundingClientRect().bottom - box.bottom : hh(tools) + 5;
+    var between = shown(decide) ? decide.getBoundingClientRect().top - box.bottom
+      : toolsFoot + hh(stage && stage.querySelector('.rv-legend')) + hh(msg) + 12;
+    var rest = lead + between + cardPeek() + stack;
+    var above = hud ? docTop(hud) : 0;
+    if (root.classList.contains('rv-info-open') && aboveSeen != null) above = aboveSeen; else aboveSeen = above;
+    if (keep && fitScroll) return;
+    var minH = MIN_STAGE * svh, room1 = svh - rest - above, cap;
+    if (room1 >= minH || keep) {
+      // All of it under the top bar (a change over it after the frame came: the frame gives or
+      // takes the difference, down to a quarter of the window).
+      fitScroll = 0;
+      cap = Math.max(keep ? 0.25 * svh : 0, Math.min(STAGE_CAP * svh, room1));
+    } else {
+      // Scrolled to: the HUD 4 px under the window's top, then the frame and every row down to the
+      // card's; when even that leaves the frame under MIN_ROWS (a phone on its side), the frame
+      // and the view buttons only, which end where the bars at the foot begin (the legend, the
+      // message and the card under the bars, a scroll away: no row cut by them).
+      fitScroll = Math.max(0, Math.round(above - 4));
+      var all = svh - 4 - rest;
+      if (all >= MIN_ROWS * svh) cap = Math.min(STAGE_CAP * svh, all);
+      else h = cap = Math.max(0, svh - 4 - lead - toolsFoot - stack);
+    }
     var ov = Math.round(Math.min(w / a, OV_SHARE * svh)) + 'px';
-    if (frameBox.style.getPropertyValue('--rv-ov-h') !== ov) frameBox.style.setProperty('--rv-ov-h', ov);
-    if (frameBox.style.getPropertyValue('--rv-stage-h') !== px) frameBox.style.setProperty('--rv-stage-h', px);
+    setVar(frameBox, '--rv-ov-h', ov);
+    setVar(frameBox, '--rv-stage-h', Math.round(Math.min(h, cap)) + 'px');
   }
 
-  // A new frame lands at the same place, to the pixel: one column with the HUD 4 px under the
-  // window's top, two columns with the grid 8 px under it (the frame box and the side panel fill
-  // the window from there). The box list starts at its top.
+  // A new frame lands at the same place: the page's top (nothing scrolled: the work area fits under
+  // what is above it), or where sizeStage's fitScroll puts the work area when it does not (one
+  // column the HUD 4 px under the window's top, two columns the grid FIT_GAP under it). The box
+  // list starts at its top.
   function revealFrame() {
     releaseFrame();
     boxList.scrollTop = 0;
     sizeStage();
     revealSelected();
-    if (!grid) return;
-    var head = oneColumn.matches && hud && hud.getBoundingClientRect().height ? hud : grid;
-    var at = oneColumn.matches ? 4 : 8;
-    var top = head.getBoundingClientRect().top;
-    if (Math.abs(top - at) > 0.5) window.scrollBy(0, top - at);
+    if (Math.abs(window.pageYOffset - fitScroll) > 0.5) window.scrollTo(window.pageXOffset, fitScroll);
+    // A message said before the frame landed (a save's note) is seen where the page is now.
+    fitMsg();
+  }
+
+  // What is over the work area changes height (the Train strip filled in after the page loads, a
+  // job's progress, the Filters card opened or closed): the work area fits again (sizeStage
+  // `keep`), once per animation frame, never during a drag on the frame, the overview or the
+  // panel's edge (right after it). Nothing scrolls until the next frame comes (revealFrame).
+  function dragging() { return !!gesture || !!ovDrag || (!!grid && grid.classList.contains('rv-resizing')); }
+  var fitQueued = false, fitAfterDrag = false;
+  function queueFit() {
+    if (fitQueued) return;
+    fitQueued = true;
+    window.requestAnimationFrame(function () {
+      fitQueued = false;
+      if (dragging()) { fitAfterDrag = true; return; }
+      sizeStage(true);
+    });
+  }
+  ['pointerup', 'pointercancel'].forEach(function (t) {
+    document.addEventListener(t, function () {
+      if (!fitAfterDrag) return;
+      fitAfterDrag = false;
+      window.setTimeout(queueFit, 0);
+    }, true);
+  });
+  if (window.ResizeObserver) {
+    var aboveSizes = new window.ResizeObserver(queueFit);
+    ['.topbar', '.train-title', '#train-strip', '.rv-bar', '#rv-al-progress', '#rv-al-status', '#rv-filters-card'].forEach(function (q) {
+      var e = document.querySelector(q);
+      if (e) aboveSizes.observe(e);
+    });
   }
 
   // ---- edits --------------------------------------------------------------------------------
@@ -3529,8 +3785,6 @@
   // The touch controls show on the touch UI only, with their state; the wording that names keys,
   // the wheel or a hover follows it too.
   var canvasLabel = canvas.getAttribute('aria-label') || '';
-  var legendHover = $('rv-legend-hover');
-  var legendText = legendHover ? legendHover.textContent : '';
   var viewBtns = null;   // the View menu's items (fixed once the page is built)
   function touchViewUi() {
     var on = touchUi.matches;
@@ -3569,7 +3823,6 @@
     canvas.setAttribute('aria-label', on
       ? 'The frame with its boxes. Tap a box to select it, drag its handles to resize it, drag inside it to move it; pinch to zoom, drag a zoomed frame to pan; turn on Draw to draw a new box (drag, or tap two corners).'
       : canvasLabel);
-    if (legendHover) legendHover.textContent = on ? 'a selected box shows its full tag' : legendText;
   }
   function touchUiChanged() {
     // Off the touch UI the toggles have no button: they go off.
@@ -3643,8 +3896,11 @@
   var ovHome = homeOf(overview);
   var ovLayoutBtn = $('rv-ov-layout');
 
-  // What a click on the switch does.
-  function ovLayoutLabel() { return ovLayout === 'side' ? 'Overview in a corner' : 'Overview in the panel'; }
+  // What a click on the switch does (one column: show or hide the overview over the frame).
+  function ovLayoutLabel() {
+    if (oneColumn.matches) return ovNarrow ? 'Hide the overview' : 'Show the overview';
+    return ovLayout === 'side' ? 'Overview in a corner' : 'Overview in the panel';
+  }
 
   function goHome(node, home) {
     if (!node || !home || !home.parent) return;
@@ -3663,13 +3919,23 @@
     if (ovLayoutBtn && ovLayoutBtn.textContent !== ovLayoutLabel()) ovLayoutBtn.textContent = ovLayoutLabel();
   }
 
-  // {overview}: the overview in the side panel or in a corner of the frame (two columns).
+  // {overview}: the overview in the side panel or in a corner of the frame (two columns); one
+  // column: shown over the frame or not (off by default: the frame first), kept per viewer.
   function toggleOvLayout() {
-    if (oneColumn.matches) { say('On this narrow screen the overview stays over the frame.'); return; }
+    if (oneColumn.matches) {
+      ovNarrow = !ovNarrow;
+      setPref('ov-narrow', ovNarrow);
+      placeLayout();
+      sizeStage();
+      touchViewUi();
+      say(ovNarrow ? 'Overview shown over the frame while zoomed.' : 'Overview hidden: the frame first.');
+      draw();
+      return;
+    }
     ovLayout = ovLayout === 'side' ? 'corner' : 'side';
     setPrefText('ov-layout', ovLayout);
     placeLayout();
-    say(ovLayout === 'side' ? 'Overview in the side panel (o moves it to a corner of the frame).' : 'Overview in a corner of the frame (o moves it to the side panel).');
+    say(ovLayout === 'side' ? 'Overview in the side panel ({overview} moves it to a corner of the frame).' : 'Overview in a corner of the frame ({overview} moves it to the side panel).');
     draw();
   }
   if (ovLayoutBtn) ovLayoutBtn.addEventListener('click', function () { toggleOvLayout(); canvas.focus({ preventScroll: true }); });
@@ -3728,28 +3994,43 @@
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
       resizeTimer = null;
+      // A page where a new frame lands it stays there (a phone turned on its side).
+      var landed = Math.abs(window.pageYOffset - fitScroll) <= 1;
       sizeStage();
+      if (landed && Math.abs(window.pageYOffset - fitScroll) > 1) window.scrollTo(window.pageXOffset, fitScroll);
       if (!window.ResizeObserver) draw();
     }, 100);
   });
 
   // ---- loading and saving -------------------------------------------------------------------
 
+  // The counts: one summary line over the grid (a live region, one line: nothing under it moves),
+  // the rest in the Counts details beside it (only its body is filled, so it stays open across
+  // refreshes and is not read out with each).
+  var statsBody = $('rv-stats-body');
   function showCounts(j) {
     var c = j.counts || {};
     var box = $('rv-counts');
     box.textContent = '';
-    var add = function (k, v) {
+    statsBody.textContent = '';
+    var add = function (k, v, into) {
       var s = el('span');
       s.appendChild(el('span', 'k', k + ' '));
       s.appendChild(document.createTextNode(String(v)));
-      box.appendChild(s);
+      (into || statsBody).appendChild(s);
       return s;
     };
-    // A big folder's index still filling in: the counts and the order are of the frames so far.
-    if (j.indexing) add('Indexing', indexingRest(j.indexing)).id = 'rv-indexing';
-    add('Reviewed', c.reviewed || 0);
-    add('Remaining', c.remaining || 0);
+    add('Reviewed', c.reviewed || 0, box);
+    add('Remaining', c.remaining || 0, box);
+    add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0), box);
+    if (j.unreadable) add('Unreadable', j.unreadable, box);
+    // A big folder's index still filling in: the counts and the order are of the frames so far
+    // (last and short on the line, so it never pushes the others off; the whole of it in Counts).
+    if (j.indexing) {
+      var ix = j.indexing;
+      add('Indexing', ix.total ? Math.floor(100 * (ix.done || 0) / ix.total) + '%' : '…', box).id = 'rv-indexing';
+      add('Indexing', indexingRest(ix));
+    }
     add('Skipped', c.skipped || 0);
     add('Confirmed empty', c.empty_confirmed || 0);
     add('Rejected boxes', c.rejected_boxes || 0);
@@ -3768,8 +4049,6 @@
     add('Per class', keys.length ? keys.map(function (k) { return k + ' ' + per[k]; }).join(', ') : 'none yet');
     if (j.balance) add('Reviewed frames', balanceCounts(j.balance));
     if (j.need && window.ReviewNeed) add('Reviewed boxes', ReviewNeed.counts(j.need));
-    add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0));
-    if (j.unreadable) add('Unreadable', j.unreadable);
     // The place of the frame the answer landed on (the HUD shows it once that frame is on screen).
     // Recommended and `balance:` re-sort the queue after every save, so a place in it jumps
     // (15, then 25, then 11): the HUD says how many frames are left instead.
@@ -4321,12 +4600,12 @@
       // next).
       // Always on a random pick, whatever the preference: those frames score models, so a
       // missed object there is a false miss. A frame confirmed empty was looked over already.
-      if ((askMissing || isRandomPick()) && missingAsked !== cur.frame && !cur.labels.empty_confirmed) {
+      if (willAskMissing()) {
         missingAsked = cur.frame;
         selected = -1;
         view.z = 1; view.ox = 0; view.oy = 0;
         refresh();
-        say(missingText());
+        sayNote(missingText());
         return;
       }
     }

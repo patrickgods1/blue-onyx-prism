@@ -221,8 +221,8 @@ dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top
   .rail nav a { min-height: 44px; }
   .theme-switch label { display: flex; align-items: center; justify-content: center; min-height: 44px; }
   /* The top bar (the Menu button) stays at the top while the page scrolls, under the notch's
-     inset; anchors and scrolled-to cards land below it. Not on Review, whose script scrolls the
-     frame to the top. */
+     inset; anchors and scrolled-to cards land below it. Not on Review: its work area fits under the
+     bar (review.js sizeStage), and only a screen too short for it scrolls the bar away. */
   .shell:not([data-page="review"]) .topbar { position: sticky; top: 0; z-index: 20; padding-top: env(safe-area-inset-top); }
   html:has(> body.shell:not([data-page="review"])) { scroll-padding-top: calc(44px + env(safe-area-inset-top) + var(--sp-2)); }
 }
@@ -747,8 +747,6 @@ button.term.chip[aria-expanded="true"] { outline: 1px solid currentColor; }
 
 /* Trust badges, run tags, best trade-off. */
 
-.small-print { font-size: var(--fs-sm); margin: 0.3rem 0 0; }
-
 /* Numbers: tabular figures, right-aligned; best per column in bold with the gap on the others. */
 table.bench td.num { font-variant-numeric: tabular-nums; }
 .swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.15rem; }
@@ -804,16 +802,18 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 /* The workspace shows once review.js has sized it and its first frame is in (review.js ready): it
    never paints at one size and jumps to another while the page loads. */
 #review:not(.rv-ready) > .review-grid { visibility: hidden; }
-#review > details.help, #review > details.rv-bulk, #review > details.rv-filters-card { max-width: 75rem; }
+#review > details.rv-bulk, #review > details.rv-filters-card, #review > .rv-help { max-width: 75rem; }
 /* Two columns: the editor, then the side panel at the width its handle sets (review-panel-width.js
    `--rv-side-w`, per viewer), held between 280 px and 60% of the grid, so a smaller window never
-   squeezes the editor and no script follows the window's size. */
-.review-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, var(--rv-side-w, 400px), 60%); gap: 1rem; align-items: start; }
+   squeezes the editor. With no width kept, the width that leaves the frame the stage's height
+   (`--rv-side-auto`, review.js sizeStage: 280 to 400 px). */
+.review-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, var(--rv-side-w, var(--rv-side-auto, 400px)), 60%); gap: 1rem; align-items: start; }
 /* While the handle is dragged nothing gets selected. */
 .review-grid.rv-resizing { -webkit-user-select: none; user-select: none; cursor: col-resize; }
-/* The side panel stays in view while the page scrolls, at the window's height: its body scrolls
-   (the box list scrolls inside it first), its foot (message, actions) is pinned to its bottom. */
-.review-side { position: sticky; top: 0.5rem; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); overflow: hidden; display: flex; flex-direction: column; padding: 0; }
+/* The side panel stays in view while the page scrolls, as tall as the work area (`--rv-fit`, the
+   window under what is above the grid: review.js sizeStage): its body scrolls (the box list scrolls
+   inside it first), its foot (message, actions) is pinned to its bottom. */
+.review-side { position: sticky; top: 0.5rem; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); height: var(--rv-fit, calc(100dvh - 1rem)); overflow: hidden; display: flex; flex-direction: column; padding: 0; }
 .rv-side-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 0.7rem 0.9rem 0.4rem; }
 .rv-side-body > * { flex: none; }
 .rv-side-body > .review-boxes { flex: 1 1 0; min-height: 8rem; max-height: none; margin: 0.3rem 0; }
@@ -847,7 +847,20 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
   .review-side .review-boxes { flex: none; max-height: 40vh; max-height: 40dvh; }
 }
 .rv-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; }
-.rv-bar .review-counts { flex: 1 1 20rem; min-width: 0; }
+/* The summary line: one line whatever the counts (cut at its end), so the grid under it never moves. */
+.rv-bar #rv-counts { flex: 1 1 20rem; min-width: 0; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+#rv-counts > span { flex: none; }
+/* Counts: the rest over the page (out of the flow), so opening it moves nothing. */
+details.rv-stats { position: relative; font-size: var(--fs-sm); }
+details.rv-stats > summary { margin: 0; white-space: nowrap; }
+details.rv-stats > .review-counts { position: absolute; z-index: 25; right: 0; top: calc(100% + var(--sp-1)); width: max-content; max-width: min(40rem, calc(100vw - 2rem)); max-height: 60vh; max-height: 60dvh; overflow-y: auto; padding: var(--sp-2) var(--sp-3); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); flex-direction: column; flex-wrap: nowrap; overflow-wrap: anywhere; }
+/* What is over the work area keeps one height (review.js sizeStage fits the work area under it,
+   and a size changing there would size the frame again): the Train strip one line, its place kept
+   before it fills in; a running job's line on #rv-al-status (its progress bar shown) one line. */
+.shell[data-page="review"] .train-strip, .shell[data-page="review"] .train-strip[hidden] { display: block; height: 1.3rem; margin: 0 0 var(--sp-2); overflow: hidden; line-height: 1.3rem; }
+.shell[data-page="review"] .train-strip[hidden] { visibility: hidden; }
+.shell[data-page="review"] ul.train-counts { flex-wrap: nowrap; margin: 0; white-space: nowrap; }
+#rv-al-progress:not([hidden]) + #rv-al-status > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-al-link { white-space: nowrap; }
 details.rv-filters-card { margin: 0.2rem 0 0.5rem; font-size: var(--fs-sm); }
 details.rv-filters-card > summary { overflow-wrap: anywhere; margin: 0; }
@@ -899,7 +912,7 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
 .rv-tool-zoom { width: 3rem; justify-content: flex-end; }
 .rv-tool-zoomout, .rv-tool-zoomin { width: 2.2rem; }
 .rv-tool-zoombox { width: 7.5rem; }
-.rv-tool-image { width: 11.5rem; }
+.rv-tool-image { width: 15rem; }
 .rv-tool-draw { width: 4.5rem; }
 .rv-tool-redraw { width: 5.5rem; }
 .rv-tool-view { width: 5rem; overflow: visible; }
@@ -915,10 +928,10 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
 .rv-details-pace { margin-top: 0.3rem; }
 .rv-details-pace:empty { display: none; }
 .review-meta { font-size: var(--fs-sm); margin: 0 0 0.4rem; overflow-wrap: anywhere; }
-/* Two columns: the HUD row, the frame box and the tool row fill the window; the page lands every
-   frame with the grid's top at the same place (review.js revealFrame). */
+/* Two columns: the HUD row, the frame box, the tool row and the legend fill the work area
+   (`--rv-fit`: the window under what is above the grid, review.js sizeStage). */
 @media (min-width: 901px) {
-  .review-stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); container: rv-stage / inline-size; }
+  .review-stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); height: var(--rv-fit, calc(100dvh - 1rem)); container: rv-stage / inline-size; }
   .review-stage:has(#rv-none:not([hidden])) { height: auto; }
   .rv-head { flex: none; margin-bottom: 0.4rem; }
   /* The frame box: the height the tallest frame seen needs at the editor's width (`--rv-stage-ar`,
@@ -942,7 +955,8 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
   .rv-hud-details { width: 5.5rem; }
   /* A narrower editor: the facts make way, pace first, then time, scene and camera (all of them
      are in Details too); then the box meter shortens and loses "done", and at last the queue's
-     place and the meter's slot shrink with an ellipsis. The progress never goes. Each step is the
+     place takes just its width (the count stays whole) and the meter's slot shrinks with an
+     ellipsis. The progress never goes. Each step is the
      row's width with the slots it still has (73rem: 30 progress, 42.5 facts, 0.5 between; then
      each slot that goes takes its width and a gap with it). */
   @container rv-stage (max-width: 73rem) {
@@ -963,14 +977,21 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
     .rv-hud-unit { display: none; }
   }
   @container rv-stage (max-width: 36.5rem) {
-    .rv-hud > .rv-hud-pos, .rv-hud > .rv-hud-progress { flex: 0 1 auto; min-width: 0; }
+    .rv-hud > .rv-hud-pos { width: auto; min-width: 4.5rem; }
+    .rv-hud > .rv-hud-progress { flex: 0 1 auto; min-width: 0; }
     .rv-hud-pos { font-size: var(--fs-lg); }
+  }
+  /* The narrowest editor (a 901 px window with the panel at its widest, 60%: about 280 px; the
+     place 4.5, To do 7 and Details 5.5rem with their gaps need 18.5rem): the place gives way too. */
+  @container rv-stage (max-width: 19rem) {
+    .rv-hud > .rv-hud-pos { flex: 0 1 auto; min-width: 0; }
   }
   /* The tool row, under the frame, is one fixed-height row at every width (never wraps): Zoom to box
      and View always stay; the slots give way in order of least use: the - / + buttons (the wheel
      and View zoom too), then the zoom %, then Image, Draw and Redraw shrink with an ellipsis. */
   .rv-tools { flex: none; flex-wrap: nowrap; margin-top: 0.4rem; }
-  .rv-tools .rv-tool-image { flex: 0 1 11.5rem; min-width: 0; }
+  .review-stage > .rv-legend { flex: none; }
+  .rv-tools .rv-tool-image { flex: 0 1 15rem; min-width: 0; }
   .rv-tools .rv-tool-draw { flex: 0 1 4.5rem; min-width: 0; }
   .rv-tools .rv-tool-redraw { flex: 0 1 5.5rem; min-width: 0; }
   @container rv-stage (max-width: 540px) {
@@ -1021,9 +1042,12 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
    (its one-line head, its answers, its evidence), the row of what comes and goes after an answer
    (rv-q-tools), the "why" text. Two columns: the card's slot keeps a minimum height (the card's old
    one), so the box list under it stays put whatever the text under the answers. */
-.rv-q-head { display: grid; grid-template-columns: 4.8rem minmax(0, 1fr) 2.4rem 4.6rem; column-gap: 0.35rem; align-items: baseline; height: 1.6rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rv-q-head { display: grid; grid-template-columns: 3.2rem minmax(0, 1fr) 2.1rem 4.6rem; column-gap: 0.3rem; align-items: baseline; height: 1.6rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rv-q-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rv-q-head strong { font-size: var(--fs-md); }
+/* Two columns: the wording smaller than the class it asks about, so the line stays short (it sets
+   the panel's narrowest width, review.js sideNeed). */
+@media (min-width: 901px) { .rv-q-head > .rv-q-text { font-size: var(--fs-sm); } }
 .rv-q-head .rv-q-score { font-size: var(--fs-sm); color: var(--muted); text-align: right; }
 .rv-q-head .rv-q-tier { font-size: var(--fs-xs); justify-self: end; max-width: 100%; }
 .rv-q-head .rv-q-tier .chip { white-space: nowrap; }
@@ -1038,7 +1062,6 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
 .rv-q-btns button.small { margin: 0; padding: 0.3rem 0.55rem; font-size: var(--fs-sm); font-weight: 600; }
 .rv-q-btns.rv-q-answers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem; }
 .rv-q-answers > button.small { min-width: 0; min-height: 2.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rv-q-answers > .rv-q-wide { grid-column: 1 / -1; }
 .rv-q-answers > .rv-q-ph { visibility: hidden; min-height: 2.15rem; }
 .rv-q-tools > .rv-q-reason { margin: 0; min-height: 1.6rem; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; white-space: nowrap; }
 .rv-q-tools > .rv-q-reason button.small { flex: none; }
@@ -1051,8 +1074,10 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
 .rv-q-reason { align-items: center; gap: 0.15rem; font-size: var(--fs-xs); margin-top: 0.3rem; }
 .rv-q-reason button.small { padding: 0 0.25rem; font-size: var(--fs-xs); line-height: 1.35; }
 .rv-q-reason > span { margin-right: 0.15rem; }
-.rv-decide kbd, .rv-decide-bar kbd, .rv-q-classes kbd, .rv-q-reason kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); font-weight: normal; padding: 0 0.3rem; border: 1px solid currentColor; border-radius: 3px; }
-.rv-decide .rv-q-reason kbd { font-size: 0.6rem; padding: 0 0.15rem; margin-right: 0.15rem; border: 0; }
+/* A button's key (review.js kbd): one chip wherever the button is (card, bar, sheet, the rows under
+   the card); none without hover (below). */
+kbd.rv-key { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); font-weight: normal; padding: 0 0.3rem; border: 1px solid currentColor; border-radius: 3px; }
+.rv-q-reason kbd.rv-key { font-size: 0.6rem; padding: 0 0.15rem; margin-right: 0.15rem; border: 0; }
 .rv-progress { display: flex; flex-direction: column; gap: 0.15rem; margin-top: 0.45rem; font-size: var(--fs-xs); }
 .rv-progress progress { width: 100%; max-width: none; height: 0.45rem; accent-color: var(--rv-accepted); }
 .rv-q-dup { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.4rem; font-size: var(--fs-sm); }
@@ -1095,7 +1120,7 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
 .rv-class-sheet .rv-q-classes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.35rem; margin: 0; }
 .rv-class-sheet .rv-q-classes button { margin: 0; min-width: 0; padding: 0.2rem 0.3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* One column only (the max-width: 900px block below). */
-.rv-decide-bar, .rv-list-toggle { display: none; }
+.rv-decide-bar { display: none; }
 /* The page places the frame itself (review.js revealFrame, and an answer keeps it in place):
    scroll anchoring to the panel rebuilt under it would move it. */
 html:has(#review) { overflow-anchor: none; }
@@ -1116,8 +1141,25 @@ dialog.rv-keys-dialog h4 { margin: 0.2rem 0 0.3rem; font-size: var(--fs-sm); col
 .rv-keys-cols .review-keys td:first-child { white-space: normal; width: 6.5rem; }
 .rv-progress-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.3rem; }
 .rv-progress-row button.small { margin: 0; padding: 0.1rem 0.45rem; font-size: var(--fs-xs); font-weight: normal; }
-ul.rv-rules { margin: 0.2rem 0 0.4rem; padding-left: 1.2rem; }
-details.help kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-sm); padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 3px; }
+/* The help line at the page's foot (its facts are glossary terms) and the keys named in text. */
+.rv-help { margin: var(--sp-4) 0 0; font-size: var(--fs-sm); }
+.rv-help kbd, details.rv-bulk kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 3px; }
+/* The box colours under the frame (review.html .rv-legend): every item always shows, wrapping to a
+   second line where one is too narrow (review.js sizeStage measures its height), each a box outline
+   in the canvas's colour (the --rv-* tokens): solid, dashed when rejected, dashed and dimmed when
+   hidden. */
+.rv-legend { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0.15rem var(--sp-3); min-height: 1.8rem; margin: 0; padding: 0.15rem 0; font-size: var(--fs-xs); color: var(--muted); }
+.rv-legend > * { flex: none; white-space: nowrap; }
+.rv-legend .lg-k { margin-right: calc(-1 * var(--sp-2)); }
+.rv-legend .lg { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.rv-legend .lg::before { content: ""; width: 0.8rem; height: 0.55rem; border: 2px solid var(--lg); border-radius: 1px; }
+.lg-pending { --lg: var(--rv-pending); } .lg-hint { --lg: var(--rv-hint); } .lg-likely { --lg: var(--rv-likely); } .lg-review { --lg: var(--rv-review); }
+.lg-accepted { --lg: var(--rv-accepted); } .lg-added { --lg: var(--rv-added); } .lg-ghost { --lg: var(--rv-ghost); }
+.lg-rejected, .lg-hidden { --lg: var(--rv-rejected); }
+.rv-legend .lg-hint::before, .rv-legend .lg-rejected::before, .rv-legend .lg-hidden::before, .rv-legend .lg-ghost::before { border-style: dashed; }
+.rv-legend .lg-hidden::before { opacity: 0.55; }
+/* No frame (an empty queue): no colours to explain. */
+.review-stage:has(.rv-frame-box[hidden]) > .rv-legend { display: none; }
 .review-boxes li.st-rejected .bx-label { text-decoration: line-through; opacity: 0.75; }
 .review-boxes select { max-width: 100%; min-width: 0; }
 .review-boxes .bx-note { grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
@@ -1537,12 +1579,14 @@ td.tr-bal-bars { vertical-align: middle; }
 @media (min-width: 901px) { #rv-accept-likely { display: none; } }
 .rv-dock-head, .rv-nav-save, .rv-flow-acts { display: none; }
 /* Wide screens: the panel's foot, two rows in a fixed grid (12 columns): Back, Skip, Next and Save &
-   next, then Accept proposals, Reject the rest, Undo and Keys. Phones place them in the
-   max-width: 900px block below. */
+   next, each on one line, then Accept proposals, Reject the rest, Undo and Keys, which wrap to a
+   second line in a narrow panel (review.js sideNeed measures them so: never cut). Phones place
+   them in the max-width: 900px block below. */
 @media (min-width: 901px) {
   .rv-actions { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0.3rem; }
   .rv-actions-main, .rv-actions-more { display: contents; }
   .rv-actions button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rv-actions #rv-accept-all, .rv-actions #rv-reject-rest, .rv-actions #rv-undo, .rv-actions #rv-keys-open { white-space: normal; text-overflow: clip; line-height: 1.2; }
   .rv-actions #rv-back { grid-area: 1 / 1 / 2 / 3; }
   .rv-actions #rv-skip { grid-area: 1 / 3 / 2 / 5; }
   .rv-actions #rv-next { grid-area: 1 / 5 / 2 / 7; }
@@ -1729,15 +1773,16 @@ td.tr-bal-bars { vertical-align: middle; }
 
 /* ---- Review: frame, question, answers, Save on one screen ---- */
 @media (hover: none) {
-  .rv-decide kbd, .rv-decide-bar kbd, .rv-q-classes kbd, .rv-q-reason kbd { display: none; }
+  kbd.rv-key, .rv-help-keys { display: none; }
   .review-stage canvas:focus-visible { outline: none; }
   #rv-keys-open { display: none; }
 }
 @media (max-width: 900px) {
-  /* Top to bottom, each in a place that does not move: the HUD (two rows), the frame box (its height
-     only grows: review.js sizeStage), the view buttons, then Back / Skip / Next / Undo, the message
-     line and the card. The dock at the screen's foot holds the answers or the Save row, at one
-     height. */
+  /* Frame first. Top to bottom, each in a place that does not move: the HUD (two rows), the frame
+     box at the full width (the overview over it only when asked for; review.js sizeStage), the view
+     buttons, the legend, the message line, the card's row, then the box list. Stuck to the screen's
+     foot: Back / Skip / Next / Undo, and the dock, which holds the selected box's six answers under
+     one head line, or the Save row, at one height. */
   .review-stage { display: flex; flex-direction: column; }
   .rv-head { display: contents; }
   .rv-hud { order: 0; grid-template-columns: 5.4rem minmax(0, 6.5rem) 6.6rem minmax(0, 1fr) 4.8rem; grid-template-rows: 2.5rem 1.4rem; column-gap: 0.4rem; height: auto; margin-bottom: 0.2rem; font-size: var(--fs-sm); }
@@ -1748,7 +1793,10 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-hud-camera { grid-area: 2 / 1; }
   .rv-hud-scene { grid-area: 2 / 2; }
   .rv-hud-time { grid-area: 2 / 3; }
-  .rv-hud-pick { grid-area: 2 / 5; }
+  /* The random pick chip takes the row's free cell too (under nothing), so it is never cut. */
+  .rv-hud-pick { grid-area: 2 / 4 / 3 / 6; justify-content: flex-end; }
+  .rv-hud .rv-pick { padding: 0 var(--sp-1); }
+  .rv-hud-pick > .rv-pick { flex: none; overflow: visible; text-overflow: clip; }
   .rv-hud-pace { display: none; }
   .rv-hud-unit { display: none; }
   .rv-hud-meter { width: 1.8rem; }
@@ -1760,11 +1808,15 @@ td.tr-bal-bars { vertical-align: middle; }
   /* The overview keeps one band over the frame (`--rv-ov-h`, review.js sizeStage): a frame of
      another ratio letterboxes in it, so the frame under it never moves. */
   .review-stage .rv-frame-box > canvas.rv-overview { width: auto; height: min(var(--rv-ov-h, 26svh), calc(100cqw / var(--rv-ar, 1.78))); margin: 0 auto calc(var(--rv-ov-h, 26svh) - min(var(--rv-ov-h, 26svh), calc(100cqw / var(--rv-ar, 1.78))) + 0.3rem); }
+  .review-stage > .rv-legend { order: 2; }
   .review-meta-row.rv-tools { order: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.3rem; height: auto; margin-top: 0.3rem; }
   .rv-tools .rv-slot { width: auto; overflow: visible; }
   /* One column is always the touch UI (review.js touchUi): Draw and Redraw, the image setting in View. */
   .rv-tools .rv-tool-image, .rv-tools .rv-tool-zoom, .rv-tools .rv-tool-zoomout, .rv-tools .rv-tool-zoomin { display: none; }
-  .rv-side-top, .rv-side-resize, #rv-ov-layout, .rv-view-items button[data-view=ov-layout] { display: none; }
+  /* A button that does not apply here (Zoom to box / Fit, Redraw with no box selected) leaves no
+     empty cell: the shown ones share the row. */
+  .rv-tools > .rv-slot:has(> .rv-off), .rv-tools > .rv-slot:has(> [hidden]) { display: none; }
+  .rv-side-top, .rv-side-resize { display: none; }
   .rv-tools button.small, .rv-tools .rv-view-menu > summary { min-height: 44px; padding: 0.1rem 0.5rem; justify-content: center; }
   /* View, open: a sheet over the screen's foot (over the dock), so all of it is on screen and the
      frame above it stays in sight while the brightness and contrast change. */
@@ -1775,7 +1827,11 @@ td.tr-bal-bars { vertical-align: middle; }
   /* Back, Skip, Next, Undo: a row stuck right over the dock (`--rv-dock-h`, the dock's one height),
      the same in both of its modes; its fifth cell holds Save & next while the dock holds the answers
      (review.js placeSave), else a stand-in, so the four never change place or size. */
-  #review { --rv-dock-h: calc(1.9rem + 53px + env(safe-area-inset-bottom)); }
+  /* `--rv-more-h`: that row's height (a 44 px button, its padding, its top border). Both are on
+     the root, whose scroll padding keeps a focused control above them (Tab never leaves one under
+     the bars; scroll padding moves no layout, so sizeStage measures the same). */
+  :root:has(#review) { --rv-dock-h: calc(2.1rem + 89px + env(safe-area-inset-bottom)); --rv-more-h: calc(45px + 0.6rem); scroll-padding-bottom: calc(var(--rv-dock-h) + var(--rv-more-h)); }
+  :root.kb-open:has(#review) { scroll-padding-bottom: 0; }
   .rv-actions-more { order: 19; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.3rem; position: sticky; bottom: var(--rv-dock-h); z-index: 9; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem; background: var(--card); border-top: 1px solid var(--border); }
   .rv-actions-more button { min-width: 0; min-height: 44px; margin: 0; padding: 0.1rem 0.2rem; }
   .rv-actions-more #rv-keys-open { display: none; }
@@ -1784,31 +1840,31 @@ td.tr-bal-bars { vertical-align: middle; }
   .review-side .rv-flow-acts { order: 5; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem; margin: 0.25rem 0; }
   .rv-flow-acts button.small { min-width: 0; height: 44px; margin: 0; }
   .review-side #rv-msg { order: 3; height: 1.5rem; margin: 0; font-size: var(--fs-sm); }
+  /* A message whose line is under the bars or off screen (review.js fitMsg, `rv-msg-float`) opens
+     just above the bars at the screen's foot, never over them or their buttons; one whose line is
+     on screen opens over its line, as on a wide screen. */
+  #review #rv-msg.rv-msg-float > .rv-msg-full { position: fixed; left: max(0.5rem, env(safe-area-inset-left)); right: max(0.5rem, env(safe-area-inset-right)); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); max-height: 40vh; max-height: 40svh; }
+  html.kb-open #review #rv-msg.rv-msg-float > .rv-msg-full { position: absolute; left: -0.45rem; right: -0.45rem; bottom: 0; }
   .review-side #rv-decide { order: 4; }
-  /* The parts whose height changes from box to box come last, so what is above them stays put. */
-  .rv-side-body > label.check { order: 6; }
-  .review-side .rv-list-toggle { order: 7; display: block; align-self: stretch; text-align: left; margin: 0.2rem 0; }
-  .review-side #rv-box-tools { order: 8; }
-  .review-side #rv-decide-more { order: 9; }
-  .review-side .review-boxes { order: 10; max-height: none; overflow: visible; }
-  .review-side #rv-session { order: 11; }
-  .review-side #rv-panel-opts { order: 12; }
-  /* "Boxes (N) and options" folds what is used less (review.js, per viewer). */
-  #review:not(.rv-list-open) .review-side .review-boxes, #review:not(.rv-list-open) .review-side #rv-session, #review:not(.rv-list-open) .review-side #rv-panel-opts { display: none; }
+  /* The parts whose height changes from box to box come last, so what is above them stays put: the
+     box list right under the card. */
+  .review-side #rv-decide-more { order: 6; }
+  .review-side #rv-box-tools { order: 7; }
+  .review-side .review-boxes { order: 8; max-height: none; overflow: visible; }
+  .rv-side-body > label.check { order: 9; }
+  .review-side #rv-session { order: 10; }
+  .review-side #rv-panel-opts { order: 11; }
   /* The dock, Save mode: the Save row, stuck to the bottom of the screen while the panel is in view,
-     with a head line like the answers' (the same height as the answers' dock, so switching moves
-     nothing). */
+     with a head line like the answers' and two rows (Save & next, then Accept likely, Accept
+     proposals and Reject the rest), the answers' dock's height, so switching moves nothing. */
   .rv-actions-main { order: 20; display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.2rem 0.35rem; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   .rv-actions-main > button { flex: 1 1 0; min-width: 0; margin: 0; padding-left: 0.3rem; padding-right: 0.3rem; font-size: var(--fs-sm); line-height: 1.2; }
+  .rv-actions-main > #rv-save { flex-basis: 100%; font-size: var(--fs-md); font-weight: 600; }
   .rv-actions-main > .rv-dock-head { display: flex; flex: 1 1 100%; }
-  .rv-actions-main > button, .rv-decide-bar button.small { height: 52px; overflow: hidden; }
-  @media (max-height: 600px) {
-    .rv-actions-main > button, .rv-decide-bar button.small { height: 46px; }
-    #review { --rv-dock-h: calc(1.9rem + 47px + env(safe-area-inset-bottom)); }
-  }
-  /* While a box needs a decision (review.js `rv-deciding`): its main answers are the dock, Save & next
-     and its row sit right under the card (whose height is fixed then: one line of question, one row
-     of the other answers, one row for Accept likely, the reason chips or the why text). */
+  .rv-actions-main > button, .rv-decide-bar button.small { height: 44px; overflow: hidden; }
+  /* While a box needs a decision (review.js `rv-deciding`): its six answers are the dock, under one
+     head line (the box, how many are left), three to a row; Save & next and its row sit in the row
+     of Back / Skip / Next and right under the card. */
   .review-grid > .rv-decide-bar { flex-direction: column; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   #review.rv-deciding .review-grid > .rv-decide-bar { display: flex; }
   /* Pinned with the answers: the box they are about, how many are left, the frame's progress as
@@ -1818,8 +1874,10 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-bar-count { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
   .rv-bar-meter { position: absolute; left: -0.6rem; right: -0.6rem; top: calc(-0.3rem - 1px); height: 3px; background: var(--border); }
   .rv-bar-meter > i { display: block; width: 0; height: 100%; background: var(--rv-accepted); }
-  .rv-bar-btns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.35rem; }
+  .rv-bar-btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.2rem 0.35rem; }
+  .rv-bar-btns > .rv-q-ph { visibility: hidden; }
   .rv-decide-bar button.small { margin: 0; padding: 0.2rem 0.3rem; font-size: var(--fs-md); font-weight: 600; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
+  .rv-decide-bar button.small.secondary { font-size: var(--fs-sm); font-weight: normal; }
   #review.rv-deciding .rv-actions-main { display: none; }
   /* A dock that just changed (answers to Save row) or a new frame: taps wait a moment (review.js
      guardDock), so a double tap on the last answer never lands on what replaced it. */
@@ -1827,22 +1885,27 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-q-body { min-height: 0; }
   .rv-q-btns.rv-q-answers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rv-q-answers > .rv-q-ph { display: none; }
-  .rv-q-answers > button.small { min-height: 44px; font-size: var(--fs-sm); padding-left: 0.4rem; padding-right: 0.4rem; }
-  #review.rv-deciding .rv-decide .rv-q-answers:not(.rv-q-all) { display: flex; flex-wrap: nowrap; }
-  #review.rv-deciding .rv-decide .rv-q-answers:not(.rv-q-all) > button.small { flex: 1 1 0; height: 44px; font-size: var(--fs-xs); font-weight: normal; }
+  /* The card's answers (while the dock holds Save & next), three to a row as in the bar: a label
+     wraps and the key chip goes whole to the next line, never cut. */
+  .rv-q-answers > button.small { min-height: 44px; font-size: var(--fs-sm); padding-left: 0.4rem; padding-right: 0.4rem; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.2; }
+  .rv-q-answers kbd.rv-key { white-space: nowrap; }
   .rv-q-body.rv-q-none { min-height: 0; }
-  /* The card's second row (review.js renderDecision, one row high): with the main answers in the
-     card, a cell of the grid's whole width between them and the other answers (a suggestion's head
-     and first line, else the tools, else the why text); with them in the dock, the row under the
-     other answers. Either way on screen over the row of Back / Skip / Next (sizeStage CARD_PEEK). */
+  /* The card's row (review.js renderDecision, one row high): with the answers in the card, a cell of
+     the grid's whole width between their two rows (a suggestion's head and first line, else the
+     tools, else the why text); with them in the dock, the row under the card's line (`.rv-q-meta`:
+     the score, the tier, what found the box; a `.rv-q-head`'s height, so both cards are the same
+     to their first row's foot). Either way on screen over the row of Back / Skip / Next (sizeStage
+     cardPeek). */
   .rv-q-slot { min-width: 0; height: 44px; overflow: hidden; margin-top: 0.35rem; }
+  .rv-q-head.rv-q-meta { grid-template-columns: minmax(0, 1fr) 2.4rem 4.6rem; }
+  .rv-q-meta .rv-q-text { font-size: var(--fs-sm); color: var(--muted); }
   .rv-q-slot > .rv-q-sug-mini { height: 100%; padding: 0.1rem 0.5rem; }
   .rv-q-answers > .rv-q-slot { grid-column: 1 / -1; grid-row: 2; margin: 0; }
   .rv-q-slot > .rv-q-sug, .rv-q-slot > .rv-q-tools, .rv-q-slot > .rv-q-why { margin: 0; }
   .rv-q-slot > .rv-q-why.rv-q-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-top: 0.15rem; }
-  /* The card's slot is three rows high at least in every mode (the third under the row of Back /
-     Skip / Next): what is under it does not move when the dock switches or a box has no answers. */
-  .rv-decide { min-height: calc(3.75rem + 136px); }
+  /* The card's slot holds its line and its row at least (the padding, `.rv-q-head`, the slot), so the
+     box list under it keeps its place from one box to the next while the dock holds the answers. */
+  .rv-decide { min-height: calc(2.95rem + 46px); }
   .rv-q-tools { flex-direction: row; flex-wrap: nowrap; align-items: center; }
   .rv-q-tools > * { flex: none; }
   .rv-q-tools > .rv-q-reason { flex: 1 1 auto; min-width: 0; min-height: 44px; }
@@ -1856,6 +1919,25 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-q-spot button.small, .rv-q-dup button.small { font-size: var(--fs-sm); padding: 0 0.6rem; }
   .rv-q-classes { gap: 0.35rem; }
   .review-boxes li.compact { min-height: 44px; }
+  /* A short screen (a phone on its side): 40 px rows, and the six answers in one row, the Save row
+     too (Save & next beside the others), so the frame keeps the room a second row took. */
+  @media (max-height: 600px) {
+    #review .rv-actions-main > button, #review .rv-decide-bar button.small, #review .rv-actions-more button { height: 40px; min-height: 40px; }
+    .rv-bar-btns { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .rv-decide-bar button.small { font-size: var(--fs-sm); }
+    .rv-actions-main > #rv-save { flex: 2 1 0; }
+    :root:has(#review) { --rv-dock-h: calc(1.9rem + 41px + env(safe-area-inset-bottom)); --rv-more-h: calc(41px + 0.6rem); }
+    /* The dock and the row over it are fixed to the window's foot here, not stuck: the frame and its
+       view buttons fill the window down to them (review.js sizeStage, exact mode), so the row's
+       place is above the side panel's top, where a sticky row (held inside the panel) cannot go.
+       The page ends with their height free, so nothing stays under them. */
+    #review .rv-actions-more, #review .review-grid > .rv-decide-bar, #review .rv-actions-main { position: fixed; left: 0; right: 0; margin: 0; padding-left: max(0.6rem, env(safe-area-inset-left)); padding-right: max(0.6rem, env(safe-area-inset-right)); }
+    #review .review-grid > .rv-decide-bar, #review .rv-actions-main { bottom: 0; }
+    #review .rv-actions-more { bottom: var(--rv-dock-h); }
+    #review { padding-bottom: calc(var(--rv-dock-h) + var(--rv-more-h)); }
+    html.kb-open #review .rv-actions-more, html.kb-open #review .review-grid > .rv-decide-bar, html.kb-open #review .rv-actions-main { position: static; }
+    html.kb-open #review { padding-bottom: 0; }
+  }
 }
 @media (max-width: 700px) {
   main:has(#review:not(.rv-info-open)) .train-strip { display: none; }
@@ -1864,10 +1946,11 @@ td.tr-bal-bars { vertical-align: middle; }
   #review:not(.rv-info-open):not(:has(#rv-none:not([hidden]))) > .rv-bar,
   #review:not(.rv-info-open):not(:has(#rv-none:not([hidden]))) > #rv-filters-card { display: none; }
   .rv-bar { margin-bottom: 0.3rem; }
+  details.rv-stats > .review-counts { position: static; width: auto; max-width: none; box-shadow: none; }
   /* The frame edge to edge (black around a frame of another ratio), the HUD over it and its view
      buttons under it at the page's padding. */
   .review-stage { margin: 0 calc(-1 * var(--main-px, 1rem)); }
-  .rv-hud, .review-meta-row.rv-tools { padding-left: var(--main-px, 1rem); padding-right: var(--main-px, 1rem); }
+  .rv-hud, .review-meta-row.rv-tools, .review-stage > .rv-legend { padding-left: var(--main-px, 1rem); padding-right: var(--main-px, 1rem); }
   .rv-frame-box { background: #000; }
   .review-stage canvas { border-radius: 0; }
   .review-stage #rv-none { padding: 1rem; }

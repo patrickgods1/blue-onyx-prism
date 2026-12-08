@@ -202,6 +202,16 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   one set of type sizes, spacing and colours, and tap-to-pin `?` help from one glossary. The Train
   tabs are menu items now; the Jobs item shows running / paused / queued for any job (training,
   imports, checks, benchmarks, exports). A browser's "page not found" uses the same look.
+- A calmer Review page:
+  - The work area fits the window, so a new frame never scrolls the page. The side panel takes the
+    width its buttons need and no more.
+  - On phones and tablets (900 px or narrower) the frame comes first, and the six answers sit in one
+    bar at the foot of the screen with the question above them. The overview opens with `o` or
+    View. On a phone on its side the bars stay at the foot.
+  - One help line, a colour legend under the frame, and chips that explain themselves on a tap.
+  - The counts are one line, with the rest behind Counts.
+  - Every button shows its key.
+  - "Anything missing?" names its keys, and the card says when `s` first asks for that last look.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

@@ -956,7 +956,7 @@ need = round(1000 · (V + H))
   `camera`, `label`, `bucket` or `source` filter the need weighs within that view. `empty_s`: reviewed frames of
   scene s with no wanted training box; `p_{m,s}`: the share of camera m's reviewed frames in s with an animal's
   box (an "empty" frame of a camera that sees animals may hold one nobody proposed). The answer's `need` holds the
-  per class and scene counts (page: Details, *Reviewed boxes*).
+  per class and scene counts (page: *Counts*, *Reviewed boxes*).
 - **Recall** (from `runs.json`: per scene the newest finished run measured on held-out frames,
   `collect/labels/recall.rs`): m̂ is the camera's miss rate of the class in the scene shrunk toward the class's,
   the scene's and the overall rate (a prior worth 20 objects). A class the trained model lacks needs most
@@ -1262,23 +1262,23 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | Key | Action |
 |---|---|
 | `1`-`9`, `0` | Pick class 1-10: relabel the selected box (accepting it), else set the class of new boxes. |
-| `Shift+1`-`9` | After a rejection, or on a rejected box: why it was wrong (`reject_reason`). |
+| `Shift+1`-`9` | After a rejection, or on a rejected box: why it was wrong (`reject_reason`, optional): nothing there, insect / web, rain / snow, IR glare, reflection, part of the scene, other object, too small, duplicate. *Too small* is also a button on the decision card: a real object too small to label, no negative, treated like unsure. |
 | `q` / `w` | Select the previous / next box. |
 | `e` | Yes to the suggestion on screen. An overlap suggestion: reject the box marked `drop?` as a duplicate and keep the other (a hint saving would reject is accepted, so the object keeps a box), or for two objects keep both. Once no overlap suggestion is on screen, accept the dataset check's suggestion. |
 | `r` | No to the suggestion on screen. An overlap suggestion is ignored on this visit (nothing in the file changes; doing anything else ignores it too); a dataset check suggestion is answered no and remembered. |
-| `t` | Unsure: a real object you cannot name for sure (`difficult`); again: not unsure. |
+| `t` | Unsure: a real object you cannot name for sure (`difficult`): kept out of training, its frame goes to held-out only, ignored by the benchmark (`?!` on the box); again: not unsure. |
 | `a` | Accept the selected box (keep a drawn one) and go to the next. |
-| `s`, `Enter`, `Ctrl`/`Cmd`+`S` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. |
+| `s`, `Enter`, `Ctrl`/`Cmd`+`S` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. Then it asks about boxes not checked yet and, unless turned off in Panel options, *Anything missing?*. |
 | `d` | Reject the selected box (delete a drawn one) and go to the next. |
 | `f` | Zoom to the selected box and follow the selection; pressed again, or after zooming or panning by hand: fit the whole frame. |
-| `g` | Next frame without saving. |
+| `g` | Next frame without saving (after `Shift+G`: the frame you came from). |
 | `z`, `Ctrl`/`Cmd`+`Z` | Undo. |
 | `x` | Reject the selected box as a duplicate of the box it overlaps. |
 | `c` | Accept likely: every likely (★) box on the frame. |
-| `v` | Image mode, view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
-| `b` | Spotlight on / off. |
-| `Shift+A` | Accept proposals: the pending boxes saving would accept. |
-| `Shift+D` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory). |
+| `v` | *Enhance* (the image mode), view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
+| `b` | Spotlight on / off: the frame dimmed outside the selected box, the other boxes faint. |
+| `Shift+A` | Accept proposals: the pending boxes saving would accept (flagged `?` boxes and hints stay pending). |
+| `Shift+D` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory), the way to clear the unlikely boxes. |
 | `Shift+X` | Every stack on the frame: keep the best box, reject the others as duplicates. |
 | `Shift+G` | Back to the previous frame of this session. |
 | `Shift+E` | Confirmed empty (rejects every box). |
@@ -1288,11 +1288,14 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `Esc` | No box selected (during the quarter look: the whole frame first). |
 | arrows | Move the selected box 1 px (Shift: 10 px). |
 | `h` (hold), `l`, `i` | Hide the boxes; labels on / off; show / put away the hidden boxes. |
-| `o` | Switch the overview between the side panel and a corner of the frame. |
+| `o` | Switch the overview between the side panel and a corner of the frame; under 900 px wide, show or hide it over the frame. |
 | `[` / `]` | Image brightness down / up by 10 (view only). |
 | `{` / `}` | Image contrast down / up by 10 (Shift+`[` / `]`; view only). |
-| `Shift+0` | Image back to auto, brightness and contrast 0. |
-| `?` | Every key, in an overlay (the same list as *Keyboard and colours* under Panel options). |
+| `Shift+0` | *Enhance* back to auto, brightness and contrast 0. |
+| `?` | Every key, in an overlay (the same list as *Keyboard* under Panel options). |
+
+Deciding a box moves to the next one: the next likely (★) box, then the next flagged (`?`) one, then the next
+pending one, then each accepted or rejected box not checked yet (the check pass, marked *to check*).
 
 The keys follow the letter a key types (`ev.key`), so they move with the keyboard layout. The digits follow
 the key's place instead (`ev.code`): on AZERTY the unshifted digit row picks a class and `Shift`+digit gives a
@@ -1308,16 +1311,34 @@ to resize it, or inside it to move it (touch screens show handles at the corners
 
 The frame is a zoomable editor. The wheel always zooms over it, up to 16x, with sharp pixels at high
 zoom; the *+* and *-* buttons and the View menu zoom too. Box lines are 1 px, drawn just outside the
-box's edge so the object's own edge stays visible. On a wide screen a progress row sits over the frame: the
+box's edge so the object's own edge stays visible. The colours, in the legend under the frame (on two lines where one is too narrow):
+proposed (pending, accepted on save), likely ★ and flagged ? (outlined; a decision before saving; flagged
+boxes after a run that sorted them are drawn quieter), accepted, drawn, rejected (dashed; a pending box under
+the threshold or suppressed is dashed too and rejected on save unless accepted), hidden (dashed, dimmed) and
+a dataset check's proposed box (dashed violet; not a box until accepted; a box it asks about is outlined in
+violet). A decided and checked box shows only its number; the pointer over a box, or selecting it on a touch
+screen, shows its full tag. A moved or resized box is accepted. On a wide screen a progress row sits over the frame: the
 frame's place in the queue (`15 / 250`, or `249 left` for an order worked out again after every save), the
 box meter (`3 / 8 done`) and what is left to decide, then the frame's camera, scene, time, random pick, the
 session's pace and *Details*. When the editor is narrow the facts make way (pace first, then time, scene and
 camera; all of them stay in *Details*); the progress always shows. The view buttons sit under the frame.
 An overview of the whole frame, with the zoomed part outlined, sits at the top of the side panel (the default)
-or, with `o`, *Overview in a corner* (View menu or Panel options) always shown in a corner of the frame. Drag
+or, with `o`, *Overview in a corner* (View menu or Panel options) always shown in a corner of the frame. Under 900 px wide `o` (or View's *Show the overview*) shows or hides it over the frame instead; it
+starts hidden, so the frame takes the width. Drag
 the outline to pan, use the wheel over the overview to zoom, tap an empty spot to centre the view there, or tap
-a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too, double-click for
-the default); it is kept for your next visits and never takes more than 60% of the page. The last choice of
+a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too); it is kept for your next visits and
+never takes more than 60% of the page. Until you set one (and after a double-click on the edge) the panel takes
+the width that lets the frame fill the window's height, 280 to 400 px, but never narrower than its buttons and the
+box's question need whole. The work area fits the window under the
+title, the counts and the filters, so the page does not scroll when it loads; only when they leave it too little
+room (an open Filters card, a short window, a phone on its side) does each new frame scroll the page to it. Under
+900 px wide the frame box takes the shape of the tallest frame seen (a 16:9 camera gets no black band; a first 4:3
+frame makes it taller once). A phone on its side keeps the frame and its view buttons over the bars at the foot, which
+are fixed to the window's foot there (the six answers in one row, and the row of Back, Skip, Next and Undo over
+them); the legend, the message and the card are a scroll away. Under 900 px a message whose line is under the bars
+or off screen shows just above the bars until the next key or tap (a save's green note does not: the next frame is
+the news), and *Look in quarters* (`Shift+Q`) brings the frame back on screen first. What the card's note already
+says (*Anything missing?*, what saving does) is not repeated on the message line while the card is on screen. The last choice of
 *Fit whole frame* or *Zoom to box* is remembered for the next box and frame; after a zoom you set yourself
 (wheel, pinch, pan, overview drag) the next box is framed with *Zoom to box*.
 
@@ -1325,7 +1346,7 @@ The View menu (it opens upward on a wide screen; on a phone it is a sheet over t
 *Done*, so the frame stays in sight) also holds the image setting, which changes only what you
 see, never the frame: the mode (`v`), *Brightness* (`[` / `]`, a gamma that lifts the shadows without
 clipping the highlights) and *Contrast* (`{` / `}`, about the frame's median level, so a dark frame does not
-go black), then *Reset image* (`Shift+0`). The setting stays from frame to frame and for your next visits. *Label size*
+go black), then *Reset image* (`Shift+0`). The tool row's *Enhance* button shows the mode (`Enhance: auto (off)`). The setting stays from frame to frame and for your next visits. *Label size*
 (8 to 24 px, 12 by default) sets the size of the boxes' tags at every zoom; it is kept too, and *Reset image*
 leaves it.
 

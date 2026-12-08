@@ -1660,8 +1660,12 @@ included; once you have signed in, the page goes on where it was.
 **Review with a finger.** Tap a box to select it; drag its handles to resize it, or inside it to
 move it. Pinch to zoom, and drag with two fingers to pan. Turn on **Draw** to add a box: drag it
 out, or tap two opposite corners. **Redraw** sets the selected box's corners with the next two
-taps. **View** holds zoom in and out, *Hide boxes*, *Labels*, *Spotlight*, the *Brightness* and
-*Contrast* sliders, *Label size* (the boxes' tags), and *Reset image*.
+taps. **View** holds zoom in and out, *Show the overview* (the whole frame over the frame while zoomed; off at
+first, so the frame takes the width), *Hide boxes*, *Labels*, *Spotlight*, *Enhance*, the *Brightness* and
+*Contrast* sliders, *Label size* (the boxes' tags), and *Reset image*. Under 900 px wide the frame comes first,
+the box list under it, and the bar at the screen's foot holds the selected box's six answers (Yes, No, *Real,
+parked*, *It's a…*, Unsure, *Too small*) under one line naming the box; once every box is decided it holds *Save &
+next* instead.
 
 ## Running as a service
 

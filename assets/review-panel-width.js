@@ -15,6 +15,8 @@
     // `side-w` (CSS px; an older page's "Wider panel" starts at 480). style.css holds it in
     // [SIDE_MIN, 60% of the grid] (`--rv-side-w`), so a smaller window never squeezes the editor and
     // no resize listener is needed; review.js's ResizeObserver draws the frame and the overview again.
+    // With none kept (`sideW` null) the panel takes review.js sizeStage's width (`--rv-side-auto`:
+    // what leaves the frame the work area's height); a double-click goes back to that.
     // The drag's listeners are the handle's own (pointer capture): nothing is added per drag.
     var SIDE_W = 400, SIDE_MIN = 280, SIDE_MAX_SHARE = 0.6, SIDE_STEP = 16, SIDE_STEP_BIG = 64, SIDE_WAS_WIDE = 480;
     var sideHandle = $('rv-side-resize');
@@ -22,7 +24,7 @@
     var sideDrag = null;   // {id (pointer), x, w (at the start), max, want, raf}
     var sideW = (function () {
       var kept = prefText('side-w');
-      if (kept != null) return globalThis.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
+      if (kept != null && isFinite(parseFloat(kept))) return globalThis.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
       if (prefText('wide') === '1') {
         setPrefText('side-w', String(SIDE_WAS_WIDE));
         // The old switch goes only once the width is kept (a full storage keeps both as they were).
@@ -31,7 +33,7 @@
         }
         return SIDE_WAS_WIDE;
       }
-      return SIDE_W;
+      return null;
     }());
     // The widest the panel gets (style.css's 60% of the grid).
     function sideMax() { return grid ? Math.floor(grid.clientWidth * SIDE_MAX_SHARE) : SIDE_W; }
@@ -45,15 +47,16 @@
     function sideAria() {
       if (!sideHandle) return;
       var max = Math.max(SIDE_MIN, sideMax());
-      setAttr(sideHandle, 'aria-valuenow', String(Math.min(sideW, max)));
+      setAttr(sideHandle, 'aria-valuenow', String(Math.min(sideW != null ? sideW : shownSideW(), max)));
       setAttr(sideHandle, 'aria-valuemax', String(max));
     }
+    // Nothing kept (`sideW` null: the automatic width) stays so.
     function saveSideW() {
       sideAria();
-      setPrefText('side-w', String(sideW));
+      if (sideW != null) setPrefText('side-w', String(sideW));
     }
     // The width as shown (the stylesheet may hold it narrower than the one kept).
-    function shownSideW() { return sidePanel ? Math.round(sidePanel.getBoundingClientRect().width) : sideW; }
+    function shownSideW() { return sidePanel ? Math.round(sidePanel.getBoundingClientRect().width) : (sideW || SIDE_W); }
     function sideFrame() {
       if (!sideDrag) return;
       sideDrag.raf = 0;
@@ -68,10 +71,11 @@
       if (d.want != null) setSideW(d.want, d.max);
       if (grid) grid.classList.remove('rv-resizing');
       try { if (sideHandle.hasPointerCapture(d.id)) sideHandle.releasePointerCapture(d.id); } catch (e) { /* gone already */ }
-      saveSideW();
+      // A click without a move (a double-click's two) keeps what was kept, the automatic width too.
+      if (d.want != null) saveSideW();
     }
     if (sideHandle && grid) {
-      setSideW(sideW, Infinity);
+      if (sideW != null) setSideW(sideW, Infinity);
       sideAria();
       sideHandle.addEventListener('pointerdown', function (ev) {
         if (ev.button !== 0 || sideDrag || oneColumn.matches) return;
@@ -106,10 +110,13 @@
         setSideW(w, max);
         saveSideW();
       });
-      // Double-click: the default width.
+      // Double-click: the default, the width that leaves the frame the work area's height (nothing
+      // kept).
       sideHandle.addEventListener('dblclick', function () {
-        setSideW(SIDE_W, sideMax());
-        saveSideW();
+        sideW = null;
+        grid.style.removeProperty('--rv-side-w');
+        try { window.localStorage.removeItem('bop.review.side-w'); } catch (e) { /* storage off: nothing was kept */ }
+        sideAria();
       });
     }
   }

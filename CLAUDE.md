@@ -567,12 +567,16 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `assets/shell.js` (`PrismShell`, `js_shell.rs`): rail badges from `GET /v1/train/summary?rail=1` (its own 60 s poll
     off the Train tabs, sooner while not yet counted; on a Train tab train-area.js calls `PrismShell.show`; never two
     polls), the drawer, `details.row-menu`.
-  - Shared components: `.action-bar` (sticky bottom; Config Save rows, Review phone dock; live.js lifts the banner
-    above it) and `details.row-menu` (destructive row actions, each opening its form's confirm).
+  - Shared components: `.action-bar` (sticky bottom, fixed on Review on a short screen; Config Save rows, Review
+    phone dock; live.js lifts the banner above sticky or fixed ones) and `details.row-menu` (destructive row actions,
+    each opening its form's confirm).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
-    `<label>`.
+    `<label>`. review.js's self-explaining chips are `termChip(tone, text, 'key', at)` (a literal key, which
+    `js_glossary.rs` parses; `data-tip-id` keeps a pinned tip across re-renders, `PrismTip.refresh()` after
+    `renderDecision`), only in the selected entry and the card: box-list rows keep plain chips (a term chip there
+    would take the row's tap).
   - `assets/live.js`: `PrismPoll` (chained, never two in flight, nothing while hidden; `PrismPoll.latest` aborts a
     superseded request; `tests/it/js_poll.rs`; polls send
     `X-Prism-Poll: 1`, reloads they make go through `PrismPoll.navigate`), the in-page sign-in dialog on a 401 that
@@ -613,7 +617,20 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     browser's key); letters match `ev.key`, digits `ev.code` (a Numpad code only with a digit key), AltGr never acts;
     every writing action acts once per press; every key label on the page comes from the table (`label`, `hint`,
     `fill` with `{action}` placeholders; `js_review_keys.rs` checks placeholders, card actions and `review.html`'s
-    `<kbd>`s).
+    `<kbd>`s; every card / save sentence goes through `K.fill`). Buttons show their key in `kbd.rv-key` (hidden
+    under `hover: none`).
+  - Review layout (docs/DATASET.md): the work area fits the window, so a frame never scrolls the page on load.
+    `sizeStage` measures what is around the frame (the bars, `cardPeek`, an `aboveSizes` ResizeObserver; the Review
+    strip's place is reserved before it fills). Two columns: `--rv-fit`, and with no width kept the panel's automatic
+    width `--rv-side-auto`: at least `sideNeed` (its buttons and question line at their natural width), at most
+    400 px unless that needs more.
+    One column (<= 900 px, `oneColumn`): frame first in `--rv-stage-h` (the tallest frame ratio seen, `stage-ar`),
+    under the top bar while the frame keeps `MIN_STAGE` of the window, else scrolled to the HUD with every row
+    (`MIN_ROWS`), else the frame and view buttons only; the six answers sit in `.rv-decide-bar` (the card then shows
+    score, tier and evidence in `.rv-q-meta`), the overview behind `o`, and on a short screen the bars are fixed.
+    Refits after a frame lands keep the mode and never run mid-drag; on a phone Details' parts never count. A
+    sentence the card's note shows is not repeated on the message line (`sayNote`); a message whose line is out of
+    sight opens above the bars (`rv-msg-float`), never a green save note. The legend (`.rv-legend`, `lg-*`) wraps.
   - Phones (`assets/style.css`, *Phones and tablets*): every `vh` height is followed by `dvh`/`svh` and every `:hover`
     rule sits in `@media (hover: hover)` (pages.rs tests check both; iOS keeps `:hover` after a tap);
     `viewport-fit=cover`, never `maximum-scale` / `user-scalable`; side paddings `max(<pad>, env(safe-area-inset-*))`.

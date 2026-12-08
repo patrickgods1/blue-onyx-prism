@@ -656,12 +656,14 @@
   // A banner pinned to the top of the window while the server restarts (it does not move the
   // page).
   // On a phone (and a phone on its side) it sits at the bottom instead (style.css), above the action
-  // bars when they are stuck there (`--banner-lift`, kept while the page scrolls).
+  // bars when they are stuck there (`--banner-lift`, kept while the page scrolls). A bar fixed to
+  // the foot (Review's dock on a phone on its side) counts too; a hidden one has no box.
   var STICKY_BARS = ".action-bar";
   function liftBanner(b) {
     var rects = [];
     document.querySelectorAll(STICKY_BARS).forEach(function (bar) {
-      if (bar.offsetParent === null || getComputedStyle(bar).position !== "sticky") return;
+      var pos = getComputedStyle(bar).position;
+      if (!bar.getClientRects().length || (pos !== "sticky" && pos !== "fixed")) return;
       rects.push(bar.getBoundingClientRect());
     });
     b.style.setProperty("--banner-lift", PrismViewport.bottomLift(rects, window.innerHeight) + "px");

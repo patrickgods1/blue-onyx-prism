@@ -37,16 +37,17 @@
       return imgView.mode === 'auto' ? (darkScene() ? 'eq' : 'off') : imgView.mode;
     }
 
-    var IMG_NAMES = { off: 'off', bright: 'bright', eq: 'bright+eq' };
+    var IMG_NAMES = { off: 'off', bright: 'bright', eq: 'bright + equalised' };
 
     // A slider's level as shown: +20, −20, 0.
     function signedLevel(v) { return v > 0 ? '+' + v : (v < 0 ? '−' + (-v) : '0'); }
 
-    // "Image auto: off · B+20 C+10" (the brightness and contrast only when set).
+    // "Enhance: auto (off) · B+20 C+10" (the brightness and contrast only when set): the button,
+    // View's item and the status line say the same.
     function imgLabel() {
       var adj = (imgView.brightness ? 'B' + signedLevel(imgView.brightness) : '') +
         (imgView.brightness && imgView.contrast ? ' ' : '') + (imgView.contrast ? 'C' + signedLevel(imgView.contrast) : '');
-      return 'Image ' + (imgView.mode === 'auto' ? 'auto: ' + IMG_NAMES[imgMode()] : IMG_NAMES[imgView.mode]) +
+      return 'Enhance: ' + (imgView.mode === 'auto' ? 'auto (' + IMG_NAMES[imgMode()] + ')' : IMG_NAMES[imgView.mode]) +
         (adj ? ' · ' + adj : '');
     }
 
@@ -71,7 +72,7 @@
       imgView.contrast = globalThis.ReviewTouch.viewLevel(contrast);
       saveImgView();
       syncSliders();
-      say(imgLabel() + ' (view only: the frame is not changed).');
+      say(imgLabel() + '. View only: the frame is not changed.');
       draw();
     }
 
@@ -101,7 +102,7 @@
       });
       input.addEventListener('change', function () {
         saveImgView();
-        say(imgLabel() + ' (view only: the frame is not changed).');
+        say(imgLabel() + '. View only: the frame is not changed.');
       });
     }
     wireSlider(brightIn, brightOut, 'brightness');
