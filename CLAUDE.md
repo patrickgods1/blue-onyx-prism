@@ -599,7 +599,14 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     a JS ranking twin.
   - Pure modules are node-tested from `tests/it/`: `review-rules.js` (`js_rules.rs`), `review-touch.js`
     (`js_review_touch.rs`), charts, viewport, poll, pickers (`js_pickers.rs`). review.js keeps the canvas and editing
-    core; `review-{bulk,pace,keys,draft}.js` load before it (`tests/it/js_review_{bulk,pace,keys,draft}.rs`).
+    core (zoom, quarters, drawing, input, edits, side panel and decision card, suggestions, View menu, load/save,
+    class pickers). Parts it initialises load before it, each `globalThis.Review<Part> = { init }` reading live page
+    state through getters (`current()`): `review-{bulk,pace,keys,draft}.js`
+    (`tests/it/js_review_{bulk,pace,keys,draft}.rs`), `review-filters.js` (filter form, query, URL;
+    `js_review_filters.rs`), `review-view.js` (view-only image setting), `review-spots.js` (repeats history and spots
+    caches, `js_review_spots.rs`; `REPEAT_*` / `ACCEPT_SPOT_IOU` pinned by `repeats.rs`; the spot actions that edit
+    boxes stay in review.js), `review-panel-width.js`, `review-rescan.js`. A part moves out only with a clean seam
+    (few inputs, no state review.js also writes).
   - Phones (`assets/style.css`, *Phones and tablets*): every `vh` height is followed by `dvh`/`svh` and every `:hover`
     rule sits in `@media (hover: hover)` (pages.rs tests check both; iOS keeps `:hover` after a tap);
     `viewport-fit=cover`, never `maximum-scale` / `user-scalable`; side paddings `max(<pad>, env(safe-area-inset-*))`.
