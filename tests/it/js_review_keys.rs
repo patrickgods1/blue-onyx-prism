@@ -36,6 +36,8 @@ for (const a of actions) assert.strictEqual(K.labels(a), MAP[a], a);
 assert.strictEqual(K.label('save'), 's');
 assert.strictEqual(K.label('undo'), 'z');
 assert.strictEqual(K.label('nope'), '');
+assert.strictEqual(K.hint('class'), '1-9', 'the card button keeps its short hint');
+assert.strictEqual(K.hint('reject'), 'd');
 
 // Every action that decides acts once per press; so do o, Shift+Q, h (held) and the zoom / fit
 // toggle. The arrows, brackets, box steps and undo repeat, as before.

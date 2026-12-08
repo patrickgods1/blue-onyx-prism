@@ -34,6 +34,7 @@
   //   it, the bindings joined. A record without `action` only shows (a pointer gesture, a note):
   //   the resolver never matches it.
   // - `name`: what the action does, in a word or two (the notice says what an old key does now).
+  // - `hint`: the key a decision-card button shows when its label is too long for it (`hint`).
   // - `text` may hold `{action}` placeholders, filled with that action's key (`fill`).
   var D = 'Decide', N = 'Navigate', V = 'View';
   var DIGIT = /^(Digit|Numpad)[0-9]$/, SHIFT_DIGIT = /^Digit[1-9]$/;
@@ -45,7 +46,7 @@
     { group: D, action: 'park', key: 't', shift: true, once: true, decides: true, name: 'real, parked',
       text: 'real, parked: accept the selected box and remember its spot, so that auto-label runs accept it there (a VLM no stays flagged); not on drawn boxes' },
     { group: D, action: 'class', code: DIGIT, shift: false, once: true, decides: true, name: 'class',
-      label: '1-9, 0', text: null },
+      label: '1-9, 0', hint: '1-9', text: null },
     { group: D, action: 'duplicate', key: 'x', shift: false, once: true, decides: true, name: 'duplicate',
       text: 'reject the selected box as a duplicate of the box it overlaps (stacked, nested or partly overlapping)' },
     { group: D, action: 'keep-best', key: 'x', shift: true, once: true, decides: true, name: 'keep the best of stacks',
@@ -148,6 +149,13 @@
       if (KEYS[i].action === action && bound(KEYS[i])) return bindingLabel(KEYS[i]);
     }
     return '';
+  }
+
+  // The key a decision-card button shows for `action`: its `hint` ('1-9' for the class digits),
+  // else its label.
+  function hint(action) {
+    var r = KEYS.filter(function (x) { return x.action === action && x.hint; })[0];
+    return r ? r.hint : label(action);
   }
 
   // Every binding of `action`, joined ('s, Enter, Ctrl/Cmd+S').
@@ -441,7 +449,7 @@
 
   globalThis.ReviewKeys = {
     KEYS: KEYS, GROUPS: GROUPS, MOVED: MOVED, NOTICE_FLAG: NOTICE_FLAG,
-    typing: typing, resolve: resolve, once: once, lifts: lifts, label: label, labels: labels, fill: fill,
+    typing: typing, resolve: resolve, once: once, lifts: lifts, label: label, hint: hint, labels: labels, fill: fill,
     rows: rows, zoomOrFit: zoomOrFit, moved: moved, noticeDue: noticeDue, init: init
   };
 })();

@@ -239,7 +239,7 @@ pub struct LabelBox {
     /// The proposed box before the reviewer moved or resized it (set by the Review tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_bbox: Option<[f32; 4]>,
-    /// The reviewer could not tell what the object is (PASCAL VOC `difficult`, Review tab `d`):
+    /// The reviewer could not tell what the object is (PASCAL VOC `difficult`, Review tab `t`):
     /// an ignore region ([`LabelBox::is_ignore`]), an attribute in COCO. [`normalize`] clears it on
     /// a rejected box.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -488,7 +488,7 @@ impl LabelBox {
     /// A reviewer's verdict on an [`AutoInfo::audit`] box: `Some(true)` real, `Some(false)` not,
     /// None while undecided or when the decision is no verdict on the box: a bulk reject by score
     /// or class, a duplicate (another box stays on the object), too small (real, but no label).
-    /// Reject the rest counts as a no: the box was on screen and `Shift+R` is the way to clear
+    /// Reject the rest counts as a no: the box was on screen and `Shift+D` is the way to clear
     /// unlikely boxes, so leaving it out would leave the check nearly all accepts.
     pub fn audit_verdict(&self) -> Option<bool> {
         if !self.auto.audit {

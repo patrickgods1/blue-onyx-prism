@@ -1989,7 +1989,7 @@
   // `action`: the key hint (review-keys.js), null for none.
   function decideButton(text, action, cls, onClick) {
     var b = button(text + ' ', function () { holdFrame(); onClick(); canvas.focus({ preventScroll: true }); settleFrame(); }, cls);
-    if (action) b.appendChild(kbd(K.label(action)));
+    if (action) b.appendChild(kbd(K.hint(action)));
     return b;
   }
 
