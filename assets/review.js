@@ -1707,22 +1707,35 @@
     return b;
   }
 
-  function stateChip(b) {
+  // A chip that opens its glossary sentence (PrismTip, glossary.js `key`): a tap pins it, since
+  // touch has no hover. `at` names its place (`box3`, `card3`): an open bubble follows the chip
+  // when the panel is drawn again (PrismTip.refresh, renderDecision). Only the selected box's
+  // entry and the card have them: a row's chips are plain, so a tap on a row selects its box.
+  // tests/it/js_glossary.rs checks every key named here (a literal, the third argument) is in the
+  // glossary.
+  function termChip(tone, text, key, at) {
+    var c = el('button', 'term chip' + (tone ? ' ' + tone : ''), text);
+    c.type = 'button';
+    c.setAttribute('data-term', key);
+    c.setAttribute('data-tip-id', at + ':' + key);
+    return c;
+  }
+
+  function stateChip(b, at) {
     if (b.state === 'pending') {
       var r = resolved(b);
-      if (mustDecide(b)) return el('span', 'chip warn', 'needs a decision');
-      return el('span', 'chip' + (r === 'rejected' ? ' bad' : ''), 'pending → ' + r + ' on save');
+      if (mustDecide(b)) return termChip('warn', 'needs a decision', 'decide', at);
+      return r === 'rejected' ? termChip('bad', 'pending → rejected on save', 'to_reject', at)
+        : termChip('', 'pending → accepted on save', 'to_accept', at);
     }
     if (b.state === 'added') return el('span', 'chip drawn', 'drawn');
     return el('span', 'chip ' + (b.state === 'accepted' ? 'ok' : 'bad'), b.state);
   }
 
-  function triageChip(b) {
-    if (b.triage === 'accept') return el('span', 'chip ok', 'auto: accept');
-    if (b.triage === 'review') {
-      var c = el('span', 'chip warn', 'auto: review' + (b.why && b.why.length ? ': ' + b.why.join('; ') : ''));
-      return c;
-    }
+  // The auto-labelers' sorting: accept, or review (its reason is on the card's "why" line).
+  function triageChip(b, at) {
+    if (b.triage === 'accept') return termChip('ok', 'auto: accept', 'auto_accept', at);
+    if (b.triage === 'review') return termChip('warn', 'auto: review', 'auto_review', at);
     return null;
   }
 
@@ -1804,6 +1817,15 @@
     return c;
   }
 
+  // The same chip in the selected box's entry: a tap shows what the suggestion says.
+  function refineTerm(i) {
+    var c = el('button', 'term chip refine', refineTag(refineRole(i)).trim());
+    c.type = 'button';
+    c.setAttribute('data-tip', 'Dataset check: ' + (refineCur.l.why || 'a suggestion about this box') + ' (the card answers it)');
+    c.setAttribute('data-tip-id', 'box' + i + ':refine');
+    return c;
+  }
+
   // A box that is not selected: one row (number, class, state, score); a click selects it.
   function boxRow(b, i) {
     var li = el('li', 'compact st-' + b.state + ' lk-' + look(b));
@@ -1842,20 +1864,19 @@
     li.appendChild(head);
     li.appendChild(classSelect(b, i));
     var chips = el('span', 'bx-chips');
-    chips.appendChild(stateChip(b));
-    if (isLikely(b)) chips.appendChild(el('span', 'chip likely', 'likely'));
-    if (isDismissed(b)) chips.appendChild(el('span', 'chip', 'hidden'));
-    if (b.state !== 'pending') chips.appendChild(el('span', 'chip' + (b._checked ? ' ok' : ' warn'), b._checked ? 'checked' : 'to check'));
-    // The reason of an `auto: review` is in the decision bar above: the chip alone here.
-    var t = b.triage === 'review' ? el('span', 'chip warn', 'auto: review') : triageChip(b);
-    if (t && b.why && b.why.length) t.title = b.why.join('; ');
+    var at = 'box' + i;
+    chips.appendChild(stateChip(b, at));
+    if (isLikely(b)) chips.appendChild(termChip('likely', 'likely', 'likely', at));
+    if (isDismissed(b)) chips.appendChild(termChip('', 'hidden', 'hidden_box', at));
+    if (b.state !== 'pending') chips.appendChild(b._checked ? el('span', 'chip ok', 'checked') : termChip('warn', 'to check', 'to_check', at));
+    var t = triageChip(b, at);
     if (t) chips.appendChild(t);
-    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(el('span', 'chip warn', 'dup'));
-    else if (dups.near[i] != null) chips.appendChild(el('span', 'chip warn', 'overlap'));
+    if (dups.of[i] && dups.of[i].keeper !== i) chips.appendChild(termChip('warn', 'dup', 'dup', at));
+    else if (dups.near[i] != null) chips.appendChild(termChip('warn', 'overlap', 'overlap', at));
     var role = suggestionRole(i);
     if (role) chips.appendChild(el('span', 'chip ' + (role === 'drop' ? 'bad' : 'ok'), role === 'drop' ? 'drop?' : 'keep'));
-    else if (refineRole(i)) chips.appendChild(refineChip(i));
-    if (b.difficult) chips.appendChild(el('span', 'chip warn', 'unsure'));
+    else if (refineRole(i)) chips.appendChild(refineTerm(i));
+    if (b.difficult) chips.appendChild(termChip('warn', 'unsure', 'unsure', at));
     var small = floorOf(b);
     if (small) chips.appendChild(el('span', 'chip warn', small.chip));
     if (b.state === 'rejected' && b.reject_reason) chips.appendChild(el('span', 'chip bad', reasonText(b.reject_reason)));
@@ -2041,13 +2062,16 @@
   }
 
   // The selected box's tier at a glance (the colours of the legend): likely, flagged, unsure,
-  // small, or what was decided.
-  function tierChip(b) {
-    var small = Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) < 24;
-    var c = b.difficult ? ['unsure', 'warn'] : (b.source === 'human' ? ['drawn', 'drawn']
-      : (isDismissed(b) ? ['hidden', ''] : (b.state === 'rejected' ? ['rejected', 'bad'] : (b.state === 'accepted' ? ['accepted', 'ok']
-        : (isLikely(b) ? ['likely ★', 'likely'] : (isReview(b) ? ['flagged ?', 'warn'] : (small ? ['small', ''] : null)))))));
-    return c ? el('span', 'chip' + (c[1] ? ' ' + c[1] : ''), c[0]) : null;
+  // small, or what was decided. `at`: the chip's place (termChip).
+  function tierChip(b, at) {
+    if (b.difficult) return termChip('warn', 'unsure', 'unsure', at);
+    if (b.source === 'human') return el('span', 'chip drawn', 'drawn');
+    if (isDismissed(b)) return termChip('', 'hidden', 'hidden_box', at);
+    if (b.state === 'rejected') return el('span', 'chip bad', 'rejected');
+    if (b.state === 'accepted') return el('span', 'chip ok', 'accepted');
+    if (isLikely(b)) return termChip('likely', 'likely ★', 'likely', at);
+    if (isReview(b)) return termChip('warn', 'flagged ?', 'flagged', at);
+    return Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) < 24 ? el('span', 'chip', 'small') : null;
   }
 
   // One column: the dock just changed (answers <-> Save row) or a new frame came: taps on it wait
@@ -2106,7 +2130,12 @@
   //   rejection, one column Accept likely (while the bar holds the answers);
   // - the "why" text, which may take any height (two columns: the card keeps a minimum height,
   //   so the box list under it stays put).
+  // A tooltip open on one of its chips (or the selected box's) follows the chip to its new copy.
   function renderDecision() {
+    buildDecision();
+    if (window.PrismTip) window.PrismTip.refresh();
+  }
+  function buildDecision() {
     decide.textContent = '';
     decideMore.textContent = '';
     // The card itself inside its slot (#rv-decide keeps the slot's minimum height, so the room a
@@ -3530,8 +3559,6 @@
   // The touch controls show on the touch UI only, with their state; the wording that names keys,
   // the wheel or a hover follows it too.
   var canvasLabel = canvas.getAttribute('aria-label') || '';
-  var legendHover = $('rv-legend-hover');
-  var legendText = legendHover ? legendHover.textContent : '';
   var viewBtns = null;   // the View menu's items (fixed once the page is built)
   function touchViewUi() {
     var on = touchUi.matches;
@@ -3570,7 +3597,6 @@
     canvas.setAttribute('aria-label', on
       ? 'The frame with its boxes. Tap a box to select it, drag its handles to resize it, drag inside it to move it; pinch to zoom, drag a zoomed frame to pan; turn on Draw to draw a new box (drag, or tap two corners).'
       : canvasLabel);
-    if (legendHover) legendHover.textContent = on ? 'a selected box shows its full tag' : legendText;
   }
   function touchUiChanged() {
     // Off the touch UI the toggles have no button: they go off.

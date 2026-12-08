@@ -34,8 +34,24 @@
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",
-    // No page names these two yet: the Review page will (web UI refactor P4 / P5).
+    // Review: the help line, the legend and the box chips (review.js termChip).
+    hard_negative: "A rejected box kept as an example of what is not an object, so the model learns to stay quiet there.",
+    label_rules: "A tight box around the visible part; parked cars are cars; a cyclist is a person box plus a bicycle box; a person in a vehicle, or an object cut by the frame's edge, only when you can still recognise it; dark frames brightened before you decide; and look over the whole frame for missed objects, the commonest error.",
+    legend: "Proposed boxes are accepted on save and the dashed ones below the threshold rejected unless you accept them, likely and flagged ones wait for your answer, rejected and hidden boxes are dashed too (hidden: set aside unseen), and a check box is a dataset check's suggestion, not a box until you accept it.",
+    decide: "A flagged box a save would make a label, so it needs your yes or no first.",
+    to_accept: "Pending: a save accepts this box unless you reject it.",
+    to_reject: "Pending below the threshold or suppressed: a save rejects it unless you accept it.",
+    to_check: "Accepted or rejected before, not confirmed on this visit: a save asks about it first.",
     dup: "A second box on the same object; rejecting it as a duplicate keeps the other box.",
+    overlap: "Boxes that overlap or sit inside each other without being near-identical: two objects, or one boxed twice, your call.",
+    auto_accept: "Both auto-labelers agree at 0.6 or more with no objection, so a save accepts it.",
+    auto_review: "The auto-labelers flagged this box for the reason given, so it needs your decision before a save.",
+    likely: "An auto box scoring 0.25 or more that the VLM confirmed: it comes first, and Accept likely takes them all.",
+    flagged: "An auto box the labelers are not sure of: it needs your decision before a save.",
+    hidden_box: "An auto box set aside unseen (a score under 0.15, a spot you keep rejecting, or the size floor); Show hidden brings it back, and accepting it makes it a label.",
+    unsure: "A real object you cannot name for sure: kept out of training, its frame held out only, ignored by the benchmark.",
+    // No page names this one yet: the box list's "seen" chip is a plain chip (a tap on a row
+    // selects its box), and the card's spot line says the same in words.
     seen: "How often you accepted (✓) or rejected (✗) a box at this spot on this camera before."
   };
   root.PrismGlossary = {

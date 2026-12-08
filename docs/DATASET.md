@@ -1292,7 +1292,7 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `[` / `]` | Image brightness down / up by 10 (view only). |
 | `{` / `}` | Image contrast down / up by 10 (Shift+`[` / `]`; view only). |
 | `Shift+0` | *Enhance* back to auto, brightness and contrast 0. |
-| `?` | Every key, in an overlay (the same list as *Keyboard and colours* under Panel options). |
+| `?` | Every key, in an overlay (the same list as *Keyboard* under Panel options). |
 
 Deciding a box moves to the next one: the next likely (★) box, then the next flagged (`?`) one, then the next
 pending one, then each accepted or rejected box not checked yet (the check pass, marked *to check*).
@@ -1311,7 +1311,13 @@ to resize it, or inside it to move it (touch screens show handles at the corners
 
 The frame is a zoomable editor. The wheel always zooms over it, up to 16x, with sharp pixels at high
 zoom; the *+* and *-* buttons and the View menu zoom too. Box lines are 1 px, drawn just outside the
-box's edge so the object's own edge stays visible. On a wide screen a progress row sits over the frame: the
+box's edge so the object's own edge stays visible. The colours, in the legend under the frame (on two lines where one is too narrow):
+proposed (pending, accepted on save), likely ★ and flagged ? (outlined; a decision before saving; flagged
+boxes after a run that sorted them are drawn quieter), accepted, drawn, rejected (dashed; a pending box under
+the threshold or suppressed is dashed too and rejected on save unless accepted), hidden (dashed, dimmed) and
+a dataset check's proposed box (dashed violet; not a box until accepted; a box it asks about is outlined in
+violet). A decided and checked box shows only its number; the pointer over a box, or selecting it on a touch
+screen, shows its full tag. A moved or resized box is accepted. On a wide screen a progress row sits over the frame: the
 frame's place in the queue (`15 / 250`, or `249 left` for an order worked out again after every save), the
 box meter (`3 / 8 done`) and what is left to decide, then the frame's camera, scene, time, random pick, the
 session's pace and *Details*. When the editor is narrow the facts make way (pace first, then time, scene and

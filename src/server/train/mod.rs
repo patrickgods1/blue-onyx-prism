@@ -2640,7 +2640,9 @@ mod tests {
         let (_, html) = get_text(&state, "/train/collect").await;
         assert!(html.contains("<details class=\"tr-more\" id=\"collect-advanced\">"));
         let (_, html) = get_text(&state, "/train/review").await;
+        // Review's help is one line and its colours a legend under the frame, nothing to open.
+        assert!(html.contains("<p class=\"rv-help muted\">"));
+        assert!(html.contains("<p class=\"rv-legend\" role=\"group\""));
         assert!(html.contains("<details class=\"card rv-bulk\" id=\"rv-bulk\">"));
-        assert!(html.contains("<details class=\"help\">"));
     }
 }

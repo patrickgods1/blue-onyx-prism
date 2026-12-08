@@ -184,6 +184,24 @@ benchmarked by the service's benchmark runner (held-out AP50 0.572, 92 ms p50 on
 
 ## Dataset
 
+### Labelling rules
+
+What the Review tab asks of each frame (its help line names them; a model learns what the labels say):
+
+- A tight box around the visible part of the object.
+- Parked cars are cars: an object left unlabelled teaches the model it is background.
+- A cyclist is a person box plus a bicycle box.
+- A person inside a vehicle only if clearly visible.
+- An object cut by the frame edge only if you can still recognise it.
+- Dark frames: look at them brightened (`v`, *Enhance*) before deciding. A real object you still cannot name
+  for sure is *unsure* (`t`): kept, left out of YOLO training, ignored by the benchmark set. Reject what is not
+  an object at all.
+- Why a box was wrong is optional: after `d`, `Shift+1`-`9` (insect / web, IR glare, reflection, ...) marks it
+  for hard-negative mining.
+- Before saving, look over the whole frame for objects the model missed: they are the commonest label error.
+  Small and distant ones are the easiest to miss: at *Anything missing?*, `Shift+Q` (or *Look in quarters*)
+  zooms to each quarter of the frame in turn.
+
 ### Input: review exports
 
 The Train tab lists the folders in `training.datasets` and the Dataset tab's exports under

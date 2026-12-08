@@ -747,8 +747,6 @@ button.term.chip[aria-expanded="true"] { outline: 1px solid currentColor; }
 
 /* Trust badges, run tags, best trade-off. */
 
-.small-print { font-size: var(--fs-sm); margin: 0.3rem 0 0; }
-
 /* Numbers: tabular figures, right-aligned; best per column in bold with the gap on the others. */
 table.bench td.num { font-variant-numeric: tabular-nums; }
 .swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.15rem; }
@@ -804,7 +802,7 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 /* The workspace shows once review.js has sized it and its first frame is in (review.js ready): it
    never paints at one size and jumps to another while the page loads. */
 #review:not(.rv-ready) > .review-grid { visibility: hidden; }
-#review > details.help, #review > details.rv-bulk, #review > details.rv-filters-card { max-width: 75rem; }
+#review > details.rv-bulk, #review > details.rv-filters-card, #review > .rv-help { max-width: 75rem; }
 /* Two columns: the editor, then the side panel at the width its handle sets (review-panel-width.js
    `--rv-side-w`, per viewer), held between 280 px and 60% of the grid, so a smaller window never
    squeezes the editor and no script follows the window's size. */
@@ -970,6 +968,7 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
      and View always stay; the slots give way in order of least use: the - / + buttons (the wheel
      and View zoom too), then the zoom %, then Image, Draw and Redraw shrink with an ellipsis. */
   .rv-tools { flex: none; flex-wrap: nowrap; margin-top: 0.4rem; }
+  .review-stage > .rv-legend { flex: none; }
   .rv-tools .rv-tool-image { flex: 0 1 15rem; min-width: 0; }
   .rv-tools .rv-tool-draw { flex: 0 1 4.5rem; min-width: 0; }
   .rv-tools .rv-tool-redraw { flex: 0 1 5.5rem; min-width: 0; }
@@ -1118,8 +1117,25 @@ dialog.rv-keys-dialog h4 { margin: 0.2rem 0 0.3rem; font-size: var(--fs-sm); col
 .rv-keys-cols .review-keys td:first-child { white-space: normal; width: 6.5rem; }
 .rv-progress-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.3rem; }
 .rv-progress-row button.small { margin: 0; padding: 0.1rem 0.45rem; font-size: var(--fs-xs); font-weight: normal; }
-ul.rv-rules { margin: 0.2rem 0 0.4rem; padding-left: 1.2rem; }
-details.help kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-sm); padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 3px; }
+/* The help line at the page's foot (its facts are glossary terms) and the keys named in text. */
+.rv-help { margin: var(--sp-4) 0 0; font-size: var(--fs-sm); }
+.rv-help kbd, details.rv-bulk kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 3px; }
+/* The box colours under the frame (review.html .rv-legend): every item always shows, wrapping to a
+   second line where one is too narrow (review.js sizeStage measures its height), each a box outline
+   in the canvas's colour (the --rv-* tokens): solid, dashed when rejected, dashed and dimmed when
+   hidden. */
+.rv-legend { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0.15rem var(--sp-3); min-height: 1.8rem; margin: 0; padding: 0.15rem 0; font-size: var(--fs-xs); color: var(--muted); }
+.rv-legend > * { flex: none; white-space: nowrap; }
+.rv-legend .lg-k { margin-right: calc(-1 * var(--sp-2)); }
+.rv-legend .lg { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.rv-legend .lg::before { content: ""; width: 0.8rem; height: 0.55rem; border: 2px solid var(--lg); border-radius: 1px; }
+.lg-pending { --lg: var(--rv-pending); } .lg-hint { --lg: var(--rv-hint); } .lg-likely { --lg: var(--rv-likely); } .lg-review { --lg: var(--rv-review); }
+.lg-accepted { --lg: var(--rv-accepted); } .lg-added { --lg: var(--rv-added); } .lg-ghost { --lg: var(--rv-ghost); }
+.lg-rejected, .lg-hidden { --lg: var(--rv-rejected); }
+.rv-legend .lg-hint::before, .rv-legend .lg-rejected::before, .rv-legend .lg-hidden::before, .rv-legend .lg-ghost::before { border-style: dashed; }
+.rv-legend .lg-hidden::before { opacity: 0.55; }
+/* No frame (an empty queue): no colours to explain. */
+.review-stage:has(.rv-frame-box[hidden]) > .rv-legend { display: none; }
 .review-boxes li.st-rejected .bx-label { text-decoration: line-through; opacity: 0.75; }
 .review-boxes select { max-width: 100%; min-width: 0; }
 .review-boxes .bx-note { grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
@@ -1731,7 +1747,7 @@ td.tr-bal-bars { vertical-align: middle; }
 
 /* ---- Review: frame, question, answers, Save on one screen ---- */
 @media (hover: none) {
-  kbd.rv-key { display: none; }
+  kbd.rv-key, .rv-help-keys { display: none; }
   .review-stage canvas:focus-visible { outline: none; }
   #rv-keys-open { display: none; }
 }
@@ -1762,6 +1778,7 @@ td.tr-bal-bars { vertical-align: middle; }
   /* The overview keeps one band over the frame (`--rv-ov-h`, review.js sizeStage): a frame of
      another ratio letterboxes in it, so the frame under it never moves. */
   .review-stage .rv-frame-box > canvas.rv-overview { width: auto; height: min(var(--rv-ov-h, 26svh), calc(100cqw / var(--rv-ar, 1.78))); margin: 0 auto calc(var(--rv-ov-h, 26svh) - min(var(--rv-ov-h, 26svh), calc(100cqw / var(--rv-ar, 1.78))) + 0.3rem); }
+  .review-stage > .rv-legend { order: 2; }
   .review-meta-row.rv-tools { order: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.3rem; height: auto; margin-top: 0.3rem; }
   .rv-tools .rv-slot { width: auto; overflow: visible; }
   /* One column is always the touch UI (review.js touchUi): Draw and Redraw, the image setting in View. */
@@ -1869,7 +1886,7 @@ td.tr-bal-bars { vertical-align: middle; }
   /* The frame edge to edge (black around a frame of another ratio), the HUD over it and its view
      buttons under it at the page's padding. */
   .review-stage { margin: 0 calc(-1 * var(--main-px, 1rem)); }
-  .rv-hud, .review-meta-row.rv-tools { padding-left: var(--main-px, 1rem); padding-right: var(--main-px, 1rem); }
+  .rv-hud, .review-meta-row.rv-tools, .review-stage > .rv-legend { padding-left: var(--main-px, 1rem); padding-right: var(--main-px, 1rem); }
   .rv-frame-box { background: #000; }
   .review-stage canvas { border-radius: 0; }
   .review-stage #rv-none { padding: 1rem; }

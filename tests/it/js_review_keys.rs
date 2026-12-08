@@ -496,7 +496,8 @@ const labels = new Set();
 K.KEYS.forEach((r) => { if (r.action) K.labels(r.action).split(', ').forEach((l) => labels.add(l)); });
 const ok = (k) => labels.has(k) || /^[0-9]$/.test(k) || k === 'Shift+1';
 for (const k of kbds) assert.ok(ok(k), 'review.html names <kbd>' + k + '</kbd>, which no action binds');
-assert.ok(kbds.length >= 10, 'kbds found: ' + kbds.length);
+// The help line and the Bulk tools name a few (the old help prose went to the glossary and the docs, P5b).
+assert.ok(kbds.length >= 3, 'kbds found: ' + kbds.length);
 console.log('ok');
 "#;
 
