@@ -417,14 +417,16 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Server routes: `server/review.rs` (page, `next`, labels) and `server/review/` (bulk, spots, folder, export);
     handlers return `Answer` (`Refused` via `?`). The review folder is `collect.review_dir` (default `collect.dir`);
     auto-label runs follow it.
-  - Page-only decisions with no Rust twin (`refineCurrent`, `suggestionKey`, `refineForSave`, `adjustingBox`, ...) are
-    tested in `tests/it/js_review_refine.rs`; `q` looks in zoomed quarters (`ReviewTouch.quarterView`).
+  - Page-only decisions with no Rust twin (`refineCurrent`, `suggestionKey`, `refineForSave`, `adjustingBox`,
+    `ignoreOverlap`, ...) are tested in `tests/it/js_review_refine.rs`; Shift+Q looks in zoomed quarters
+    (`ReviewTouch.quarterView`).
 
 - **Overlap suggestions** (`collect/labels/overlaps.rs`, job `training/overlaps/`, `train overlaps`; docs/TRAINING.md
   "Overlap suggestions"): assist mode only, because a blind test of automatic drops removed a real object 13 of 99
   times. **Only ever writes `LabelFile.overlap_suggestions`** (`overlaps::apply` under `labels::update`; no box state,
-  status, `reviewed_at` or `overlaps_checked`). The page's `y` (`acceptOverlap`, twin `overlaps::accept`) rejects as
-  `Duplicate` and never leaves the object without a box. Ported from `scripts/research/eval_overlaps.py`, which was never
+  status, `reviewed_at` or `overlaps_checked`). The page's `e` (`acceptOverlap`, twin `overlaps::accept`) rejects as
+  `Duplicate` and never leaves the object without a box; `r` ignores it for this visit only (`ReviewRules.ignoreOverlap`,
+  page state, nothing saved). Ported from `scripts/research/eval_overlaps.py`, which was never
   committed: `tests/data/overlaps_parity.json` is frozen and cannot be regenerated, so a difference is a change in the
   code, never a reason to edit the fixture.
 
@@ -606,7 +608,12 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `js_review_filters.rs`), `review-view.js` (view-only image setting), `review-spots.js` (repeats history and spots
     caches, `js_review_spots.rs`; `REPEAT_*` / `ACCEPT_SPOT_IOU` pinned by `repeats.rs`; the spot actions that edit
     boxes stay in review.js), `review-panel-width.js`, `review-rescan.js`. A part moves out only with a clean seam
-    (few inputs, no state review.js also writes).
+    (few inputs, no state review.js also writes). Keys: `review-keys.js` holds the one `KEYS` table (home-row map) and
+    the pure `resolve(ev, state)` (an action id, `'held'` for a repeat of a once-per-press action, or null: the
+    browser's key); letters match `ev.key`, digits `ev.code` (a Numpad code only with a digit key), AltGr never acts;
+    every writing action acts once per press; every key label on the page comes from the table (`label`, `hint`,
+    `fill` with `{action}` placeholders; `js_review_keys.rs` checks placeholders, card actions and `review.html`'s
+    `<kbd>`s).
   - Phones (`assets/style.css`, *Phones and tablets*): every `vh` height is followed by `dvh`/`svh` and every `:hover`
     rule sits in `@media (hover: hover)` (pages.rs tests check both; iOS keeps `:hover` after a tap);
     `viewport-fit=cover`, never `maximum-scale` / `user-scalable`; side paddings `max(<pad>, env(safe-area-inset-*))`.
