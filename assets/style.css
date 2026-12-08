@@ -1052,7 +1052,6 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
 .rv-q-btns button.small { margin: 0; padding: 0.3rem 0.55rem; font-size: var(--fs-sm); font-weight: 600; }
 .rv-q-btns.rv-q-answers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem; }
 .rv-q-answers > button.small { min-width: 0; min-height: 2.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rv-q-answers > .rv-q-wide { grid-column: 1 / -1; }
 .rv-q-answers > .rv-q-ph { visibility: hidden; min-height: 2.15rem; }
 .rv-q-tools > .rv-q-reason { margin: 0; min-height: 1.6rem; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; white-space: nowrap; }
 .rv-q-tools > .rv-q-reason button.small { flex: none; }
@@ -1111,7 +1110,7 @@ kbd.rv-key { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; f
 .rv-class-sheet .rv-q-classes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.35rem; margin: 0; }
 .rv-class-sheet .rv-q-classes button { margin: 0; min-width: 0; padding: 0.2rem 0.3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* One column only (the max-width: 900px block below). */
-.rv-decide-bar, .rv-list-toggle { display: none; }
+.rv-decide-bar { display: none; }
 /* The page places the frame itself (review.js revealFrame, and an answer keeps it in place):
    scroll anchoring to the panel rebuilt under it would move it. */
 html:has(#review) { overflow-anchor: none; }
@@ -1767,10 +1766,11 @@ td.tr-bal-bars { vertical-align: middle; }
   #rv-keys-open { display: none; }
 }
 @media (max-width: 900px) {
-  /* Top to bottom, each in a place that does not move: the HUD (two rows), the frame box (its height
-     only grows: review.js sizeStage), the view buttons, then Back / Skip / Next / Undo, the message
-     line and the card. The dock at the screen's foot holds the answers or the Save row, at one
-     height. */
+  /* Frame first. Top to bottom, each in a place that does not move: the HUD (two rows), the frame
+     box at the full width (the overview over it only when asked for; review.js sizeStage), the view
+     buttons, the legend, the message line, the card's row, then the box list. Stuck to the screen's
+     foot: Back / Skip / Next / Undo, and the dock, which holds the selected box's six answers under
+     one head line, or the Save row, at one height. */
   .review-stage { display: flex; flex-direction: column; }
   .rv-head { display: contents; }
   .rv-hud { order: 0; grid-template-columns: 5.4rem minmax(0, 6.5rem) 6.6rem minmax(0, 1fr) 4.8rem; grid-template-rows: 2.5rem 1.4rem; column-gap: 0.4rem; height: auto; margin-bottom: 0.2rem; font-size: var(--fs-sm); }
@@ -1798,7 +1798,7 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-tools .rv-slot { width: auto; overflow: visible; }
   /* One column is always the touch UI (review.js touchUi): Draw and Redraw, the image setting in View. */
   .rv-tools .rv-tool-image, .rv-tools .rv-tool-zoom, .rv-tools .rv-tool-zoomout, .rv-tools .rv-tool-zoomin { display: none; }
-  .rv-side-top, .rv-side-resize, #rv-ov-layout, .rv-view-items button[data-view=ov-layout] { display: none; }
+  .rv-side-top, .rv-side-resize { display: none; }
   .rv-tools button.small, .rv-tools .rv-view-menu > summary { min-height: 44px; padding: 0.1rem 0.5rem; justify-content: center; }
   /* View, open: a sheet over the screen's foot (over the dock), so all of it is on screen and the
      frame above it stays in sight while the brightness and contrast change. */
@@ -1809,7 +1809,7 @@ td.tr-bal-bars { vertical-align: middle; }
   /* Back, Skip, Next, Undo: a row stuck right over the dock (`--rv-dock-h`, the dock's one height),
      the same in both of its modes; its fifth cell holds Save & next while the dock holds the answers
      (review.js placeSave), else a stand-in, so the four never change place or size. */
-  #review { --rv-dock-h: calc(1.9rem + 53px + env(safe-area-inset-bottom)); }
+  #review { --rv-dock-h: calc(2.1rem + 89px + env(safe-area-inset-bottom)); }
   .rv-actions-more { order: 19; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.3rem; position: sticky; bottom: var(--rv-dock-h); z-index: 9; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem; background: var(--card); border-top: 1px solid var(--border); }
   .rv-actions-more button { min-width: 0; min-height: 44px; margin: 0; padding: 0.1rem 0.2rem; }
   .rv-actions-more #rv-keys-open { display: none; }
@@ -1819,30 +1819,29 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-flow-acts button.small { min-width: 0; height: 44px; margin: 0; }
   .review-side #rv-msg { order: 3; height: 1.5rem; margin: 0; font-size: var(--fs-sm); }
   .review-side #rv-decide { order: 4; }
-  /* The parts whose height changes from box to box come last, so what is above them stays put. */
-  .rv-side-body > label.check { order: 6; }
-  .review-side .rv-list-toggle { order: 7; display: block; align-self: stretch; text-align: left; margin: 0.2rem 0; }
-  .review-side #rv-box-tools { order: 8; }
-  .review-side #rv-decide-more { order: 9; }
-  .review-side .review-boxes { order: 10; max-height: none; overflow: visible; }
-  .review-side #rv-session { order: 11; }
-  .review-side #rv-panel-opts { order: 12; }
-  /* "Boxes (N) and options" folds what is used less (review.js, per viewer). */
-  #review:not(.rv-list-open) .review-side .review-boxes, #review:not(.rv-list-open) .review-side #rv-session, #review:not(.rv-list-open) .review-side #rv-panel-opts { display: none; }
+  /* The parts whose height changes from box to box come last, so what is above them stays put: the
+     box list right under the card. */
+  .review-side #rv-decide-more { order: 6; }
+  .review-side #rv-box-tools { order: 7; }
+  .review-side .review-boxes { order: 8; max-height: none; overflow: visible; }
+  .rv-side-body > label.check { order: 9; }
+  .review-side #rv-session { order: 10; }
+  .review-side #rv-panel-opts { order: 11; }
   /* The dock, Save mode: the Save row, stuck to the bottom of the screen while the panel is in view,
-     with a head line like the answers' (the same height as the answers' dock, so switching moves
-     nothing). */
+     with a head line like the answers' and two rows (Save & next, then Accept likely, Accept
+     proposals and Reject the rest), the answers' dock's height, so switching moves nothing. */
   .rv-actions-main { order: 20; display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.2rem 0.35rem; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   .rv-actions-main > button { flex: 1 1 0; min-width: 0; margin: 0; padding-left: 0.3rem; padding-right: 0.3rem; font-size: var(--fs-sm); line-height: 1.2; }
+  .rv-actions-main > #rv-save { flex-basis: 100%; font-size: var(--fs-md); font-weight: 600; }
   .rv-actions-main > .rv-dock-head { display: flex; flex: 1 1 100%; }
-  .rv-actions-main > button, .rv-decide-bar button.small { height: 52px; overflow: hidden; }
+  .rv-actions-main > button, .rv-decide-bar button.small { height: 44px; overflow: hidden; }
   @media (max-height: 600px) {
-    .rv-actions-main > button, .rv-decide-bar button.small { height: 46px; }
-    #review { --rv-dock-h: calc(1.9rem + 47px + env(safe-area-inset-bottom)); }
+    .rv-actions-main > button, .rv-decide-bar button.small { height: 40px; }
+    #review { --rv-dock-h: calc(2.1rem + 81px + env(safe-area-inset-bottom)); }
   }
-  /* While a box needs a decision (review.js `rv-deciding`): its main answers are the dock, Save & next
-     and its row sit right under the card (whose height is fixed then: one line of question, one row
-     of the other answers, one row for Accept likely, the reason chips or the why text). */
+  /* While a box needs a decision (review.js `rv-deciding`): its six answers are the dock, under one
+     head line (the box, how many are left), three to a row; Save & next and its row sit in the row
+     of Back / Skip / Next and right under the card. */
   .review-grid > .rv-decide-bar { flex-direction: column; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0.3rem 0.6rem calc(0.4rem + env(safe-area-inset-bottom)); }
   #review.rv-deciding .review-grid > .rv-decide-bar { display: flex; }
   /* Pinned with the answers: the box they are about, how many are left, the frame's progress as
@@ -1852,8 +1851,10 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-bar-count { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
   .rv-bar-meter { position: absolute; left: -0.6rem; right: -0.6rem; top: calc(-0.3rem - 1px); height: 3px; background: var(--border); }
   .rv-bar-meter > i { display: block; width: 0; height: 100%; background: var(--rv-accepted); }
-  .rv-bar-btns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.35rem; }
+  .rv-bar-btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.2rem 0.35rem; }
+  .rv-bar-btns > .rv-q-ph { visibility: hidden; }
   .rv-decide-bar button.small { margin: 0; padding: 0.2rem 0.3rem; font-size: var(--fs-md); font-weight: 600; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
+  .rv-decide-bar button.small.secondary { font-size: var(--fs-sm); font-weight: normal; }
   #review.rv-deciding .rv-actions-main { display: none; }
   /* A dock that just changed (answers to Save row) or a new frame: taps wait a moment (review.js
      guardDock), so a double tap on the last answer never lands on what replaced it. */
@@ -1862,21 +1863,23 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-q-btns.rv-q-answers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rv-q-answers > .rv-q-ph { display: none; }
   .rv-q-answers > button.small { min-height: 44px; font-size: var(--fs-sm); padding-left: 0.4rem; padding-right: 0.4rem; }
-  #review.rv-deciding .rv-decide .rv-q-answers:not(.rv-q-all) { display: flex; flex-wrap: nowrap; }
-  #review.rv-deciding .rv-decide .rv-q-answers:not(.rv-q-all) > button.small { flex: 1 1 0; height: 44px; font-size: var(--fs-xs); font-weight: normal; }
   .rv-q-body.rv-q-none { min-height: 0; }
-  /* The card's second row (review.js renderDecision, one row high): with the main answers in the
-     card, a cell of the grid's whole width between them and the other answers (a suggestion's head
-     and first line, else the tools, else the why text); with them in the dock, the row under the
-     other answers. Either way on screen over the row of Back / Skip / Next (sizeStage CARD_PEEK). */
+  /* The card's row (review.js renderDecision, one row high): with the answers in the card, a cell of
+     the grid's whole width between their two rows (a suggestion's head and first line, else the
+     tools, else the why text); with them in the dock, the row under the card's line (`.rv-q-meta`:
+     the score, the tier, what found the box; a `.rv-q-head`'s height, so both cards are the same
+     to their first row's foot). Either way on screen over the row of Back / Skip / Next (sizeStage
+     cardPeek). */
   .rv-q-slot { min-width: 0; height: 44px; overflow: hidden; margin-top: 0.35rem; }
+  .rv-q-head.rv-q-meta { grid-template-columns: minmax(0, 1fr) 2.4rem 4.6rem; }
+  .rv-q-meta .rv-q-text { font-size: var(--fs-sm); color: var(--muted); }
   .rv-q-slot > .rv-q-sug-mini { height: 100%; padding: 0.1rem 0.5rem; }
   .rv-q-answers > .rv-q-slot { grid-column: 1 / -1; grid-row: 2; margin: 0; }
   .rv-q-slot > .rv-q-sug, .rv-q-slot > .rv-q-tools, .rv-q-slot > .rv-q-why { margin: 0; }
   .rv-q-slot > .rv-q-why.rv-q-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-top: 0.15rem; }
-  /* The card's slot is three rows high at least in every mode (the third under the row of Back /
-     Skip / Next): what is under it does not move when the dock switches or a box has no answers. */
-  .rv-decide { min-height: calc(3.75rem + 136px); }
+  /* The card's slot holds its line and its row at least (the padding, `.rv-q-head`, the slot), so the
+     box list under it keeps its place from one box to the next while the dock holds the answers. */
+  .rv-decide { min-height: calc(2.95rem + 46px); }
   .rv-q-tools { flex-direction: row; flex-wrap: nowrap; align-items: center; }
   .rv-q-tools > * { flex: none; }
   .rv-q-tools > .rv-q-reason { flex: 1 1 auto; min-width: 0; min-height: 44px; }

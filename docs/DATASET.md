@@ -1288,7 +1288,7 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `Esc` | No box selected (during the quarter look: the whole frame first). |
 | arrows | Move the selected box 1 px (Shift: 10 px). |
 | `h` (hold), `l`, `i` | Hide the boxes; labels on / off; show / put away the hidden boxes. |
-| `o` | Switch the overview between the side panel and a corner of the frame. |
+| `o` | Switch the overview between the side panel and a corner of the frame; under 900 px wide, show or hide it over the frame. |
 | `[` / `]` | Image brightness down / up by 10 (view only). |
 | `{` / `}` | Image contrast down / up by 10 (Shift+`[` / `]`; view only). |
 | `Shift+0` | *Enhance* back to auto, brightness and contrast 0. |
@@ -1323,7 +1323,8 @@ box meter (`3 / 8 done`) and what is left to decide, then the frame's camera, sc
 session's pace and *Details*. When the editor is narrow the facts make way (pace first, then time, scene and
 camera; all of them stay in *Details*); the progress always shows. The view buttons sit under the frame.
 An overview of the whole frame, with the zoomed part outlined, sits at the top of the side panel (the default)
-or, with `o`, *Overview in a corner* (View menu or Panel options) always shown in a corner of the frame. Drag
+or, with `o`, *Overview in a corner* (View menu or Panel options) always shown in a corner of the frame. Under 900 px wide `o` (or View's *Show the overview*) shows or hides it over the frame instead; it
+starts hidden, so the frame takes the width. Drag
 the outline to pan, use the wheel over the overview to zoom, tap an empty spot to centre the view there, or tap
 a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too); it is kept for your next visits and
 never takes more than 60% of the page. Until you set one (and after a double-click on the edge) the panel takes

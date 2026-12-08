@@ -173,9 +173,6 @@
   // bar's top edge and a count; the answers under it.
   var barHead = decideBar.querySelector('.rv-bar-head');
   var barBtns = decideBar.querySelector('.rv-bar-btns');
-  // One column: "Boxes (N) and options" folds the box list, the session line and Panel options.
-  var listToggle = $('rv-list-toggle');
-  var listOpen = pref('list', false);
 
   var cur = null;      // answer of GET /v1/review/labels (with `revision`)
   var img = null;       // the frame image
@@ -198,6 +195,8 @@
   var spotlight = pref('spotlight', true);   // {spotlight}: veil the frame and dim the other boxes
   var ovLayout = 'side';                     // the overview on two columns: 'side' panel or 'corner'
   if (prefText('ov-layout') === 'corner') ovLayout = 'corner';
+  var ovNarrow = pref('ov-narrow', false);   // one column: the overview shown over the frame ({overview})
+  try { window.localStorage.removeItem('bop.review.list'); } catch (e) { /* the gone list fold's switch: harmless if kept */ }
   var hoverIdx = -1;                   // the box under the pointer (its tag shows in full)
   var hoverEdge = null;                // the selected box's edge under the mouse ('n', 'se', ...)
   var classGrid = false;               // the decision bar's "It's a..." class buttons open
@@ -1515,11 +1514,12 @@
 
   function drawOverview() {
     if (!overview) return;
-    // One column: following keeps it shown when a box too big to zoom on comes up (zoom 1): the
-    // frame and the answers under it stay where they were from one decision to the next; before
-    // the first frame it shows already when it will be (following), so the frame does not move
-    // down under it when the frame comes. Two columns: with every frame, in both layouts.
-    var show = oneColumn.matches ? !!((cur || !noneShown) && (view.z > 1 || view.follow)) : !!cur;
+    // One column: only when asked for ({overview}, View: the frame comes first), and then
+    // following keeps it shown when a box too big to zoom on comes up (zoom 1): the frame and the
+    // answers under it stay where they were from one decision to the next; before the first frame
+    // it shows already when it will be (following), so the frame does not move down under it when
+    // the frame comes. Two columns: with every frame, in both layouts.
+    var show = oneColumn.matches ? !!(ovNarrow && (cur || !noneShown) && (view.z > 1 || view.follow)) : !!cur;
     if (gesture) show = !overview.hidden;
     if (overview.hidden === show) overview.hidden = !show;
     if (!show) return;
@@ -1740,11 +1740,16 @@
   }
 
   // One muted line: labelers, VLM, SigLIP, the model's score / origin / reason, relabel, moved.
-  function evidence(b) {
+  // What found the box and what checked it. `lineScore`: a score already on screen beside this
+  // text (the one-column card's line); a lone labeler with that score is named without it.
+  function evidence(b, lineScore) {
     var parts = [];
     var names = Object.keys(b.labelers || {});
     if (names.length) {
-      parts.push(names.map(function (k) { return k + ' ' + fmtScore(b.labelers[k]); }).join(', ') +
+      parts.push(names.map(function (k) {
+        var s = fmtScore(b.labelers[k]);
+        return lineScore && names.length === 1 && s === lineScore ? k : k + ' ' + s;
+      }).join(', ') +
         (b.agree === false && names.length < 2 ? ' (one labeler)' : ''));
     } else if (b.agree === false) parts.push('one labeler');
     if (b.vlm) {
@@ -1760,7 +1765,7 @@
     }
     if (b.source === 'model') {
       var m = ['model'];
-      if (b.score != null && !names.length) m.push(fmtScore(b.score));
+      if (b.score != null && !names.length && fmtScore(b.score) !== lineScore) m.push(fmtScore(b.score));
       if (b.origin) m.push(b.origin.replace(/_/g, ' '));
       if (b.reason) m.push(b.reason);
       parts.push(m.join(' '));
@@ -1851,7 +1856,7 @@
     var rp = b.state === 'pending' ? repeatOf(b) : null;
     if (rp) li.appendChild(repeatChip(rp));
     li.appendChild(el('span', 'bx-score muted', fmtScore(b.score)));
-    li.addEventListener('click', function () { select(i, oneColumn.matches); });
+    li.addEventListener('click', function () { select(i, oneColumn.matches && 'list'); });
     return li;
   }
 
@@ -1902,15 +1907,13 @@
     [0, 1, 2, 3].forEach(function (r) {
       bs.forEach(function (b, i) { if (rank(b) === r) order.push(i); });
     });
-    var offScreen = 0, unwanted = 0, putAway = 0, listed = 0;
+    var offScreen = 0, unwanted = 0, putAway = 0;
     order.forEach(function (i) {
       if (isUnwanted(bs[i])) { unwanted++; return; }
       if (isPutAway(bs[i])) { putAway++; return; }
       if (!isShown(bs[i])) { offScreen++; return; }
       boxList.appendChild(boxItem(bs[i], i));
-      listed++;
     });
-    showListToggle(listed);
     if (offScreen) {
       boxList.appendChild(el('li', 'muted', offScreen + ' box(es) of other classes hidden by "Show boxes of" (still saved).'));
     }
@@ -1922,24 +1925,6 @@
     renderTools();
     renderDecision();
   }
-
-  // One column: the fold of the box list, the session line and Panel options (closed by default,
-  // per viewer); `n` boxes in the list.
-  function showListToggle(n) {
-    root.classList.toggle('rv-list-open', listOpen);
-    if (!listToggle) return;
-    listToggle.textContent = 'Boxes (' + n + ') and options ' + (listOpen ? '▴' : '▾');
-    listToggle.setAttribute('aria-expanded', listOpen ? 'true' : 'false');
-  }
-  if (listToggle) {
-    listToggle.addEventListener('click', function () {
-      listOpen = !listOpen;
-      setPref('list', listOpen);
-      renderSide();
-      if (listOpen) revealSelected();
-    });
-  }
-  showListToggle(0);
 
   // "Show N hidden" under the card ("Accept likely" is in the card or the dock's Save row).
   function renderTools() {
@@ -2045,11 +2030,12 @@
     return p.undecided + p.unchecked > 0;
   }
 
-  // The card's first line, in fixed slots: `num` (Box 3 / 8), the question (`nodes`, one line,
-  // cut with an ellipsis; the whole of it in the title), the score and the box's tier (`chip`).
+  // The card's first line, in fixed slots: `num` (Box 3 / 8; null: none, the line of a box whose
+  // answers are in the bar, `rv-q-meta`), the question (`nodes`, one line, cut with an ellipsis;
+  // the whole of it in the title), the score and the box's tier (`chip`).
   function qHead(num, nodes, score, chip) {
-    var h = el('div', 'rv-q rv-q-head');
-    h.appendChild(el('span', 'rv-q-num', num));
+    var h = el('div', 'rv-q rv-q-head' + (num == null ? ' rv-q-meta' : ''));
+    if (num != null) h.appendChild(el('span', 'rv-q-num', num));
     var q = el('span', 'rv-q-text');
     nodes.forEach(function (n) { q.appendChild(n); });
     h.title = q.textContent;
@@ -2121,7 +2107,9 @@
   // The decision card: the selected box's question, its answers, the frame's progress. Top to
   // bottom, each answer at the same place for every box and frame:
   // - the question's line (qHead, one line), then the answers in a fixed grid right under it (no
-  //   box: a note of the grid's height in its place, two columns);
+  //   box: a note of the grid's height in its place, two columns); one column while boxes need a
+  //   decision, the six answers and the question are the bar at the screen's foot instead, and the
+  //   card's line has the score, the tier and what found the box (the same height: sizeStage);
   // - a suggestion's block (overlap or dataset check: its one-line head, then its answers, then its
   //   evidence); one column: its answers are in the bar at the screen's foot, the block takes the
   //   card's second row (between the main answers and the others) when they are in the card;
@@ -2209,9 +2197,15 @@
       else if (b.state === 'rejected') { verb = 'Is it a '; yes = 'Yes, accept'; no = 'Keep rejected'; }
       else { verb = 'Is this a '; yes = 'Yes, ' + b.label; no = 'No, reject'; }
       var ask = verb.indexOf('Is') === 0 || verb.indexOf('is it') >= 0 ? '?' : '';
-      card.appendChild(qHead('Box ' + (i + 1) + (putAway ? '' : ' / ' + boxes().length),
-        [document.createTextNode(verb), el('strong', null, b.label), document.createTextNode(ask)],
-        b.score != null ? fmtScore(b.score) : '', tierChip(b)));
+      // The answers: in the card, or (one column, deciding) all six in the bar at the foot, whose
+      // head asks the question (renderBarHead): the card's line then has the score, the tier and
+      // what found the box (filled in with the card's row, below).
+      var inBarAll = inBar && !!decideBar && !blockHasBar;
+      var head = inBarAll ? qHead(null, [], b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i))
+        : qHead('Box ' + (i + 1) + (putAway ? '' : ' / ' + boxes().length),
+          [document.createTextNode(verb), el('strong', null, b.label), document.createTextNode(ask)],
+          b.score != null ? fmtScore(b.score) : '', tierChip(b, 'card' + i));
+      card.appendChild(head);
       card.appendChild(body);
       if (isDismissed(b)) why.push(b.reason === 'spot_dismissed' ? 'hidden at a spot you rejected' : (b.reason === 'size_floor' ? 'hidden as under the size floor' : 'hidden for its score'));
       if (b.auto_label && b.auto_label !== b.label) {
@@ -2225,41 +2219,37 @@
       if (b.state === 'rejected' && b.reject_reason === 'too_small') why.unshift('too small: a real object, no negative; its frame goes to held-out only, ignored by the benchmark');
       if (b.state === 'rejected' && b.reject_reason) why.unshift('why: ' + reasonText(b.reject_reason));
       var rp = b.state === 'pending' ? repeatOf(b) : null;
-      // The answers in a fixed grid: Yes | No, Real, parked | It's a…, Unsure | Too small; a
-      // missing one keeps its cell (an invisible stand-in), so the others never move.
+      // The answers in a fixed grid: Yes | No, Real, parked | It's a…, Unsure | Too small (the
+      // bar: three to a row); a missing one keeps its cell (an invisible stand-in), so the others
+      // never move.
       btns = el('div', 'rv-q-btns rv-q-answers');
+      var answers = inBarAll ? barBtns : btns;
       var hold = function () { var h = el('span', 'rv-q-ph'); h.setAttribute('aria-hidden', 'true'); return h; };
-      // The main answers: in the card, or (one column, deciding) in the bar at the foot, which
-      // leaves the card the other answers as one compact row.
-      var answers = inBar && decideBar && !blockHasBar ? barBtns : btns;
-      if (answers === btns) btns.classList.add('rv-q-all');
       answers.appendChild(decideButton(yes, 'accept', 'ok' + (rp && rp.verdict === 'accepted' ? ' suggest' : ''), acceptSelected));
       answers.appendChild(decideButton(no, 'reject', 'bad' + (rp && rp.verdict === 'rejected' ? ' suggest' : ''), rejectSelected));
       if (b.source !== 'human') {
         var parked = decideButton('Real, parked', 'park', 'ok', parkSelected);
         parked.title = 'A real object that stays put: accept it and remember the spot, so that auto-label runs accept it there (same class, a close match) unless the VLM sees nothing';
         answers.appendChild(parked);
-      } else if (answers === btns) btns.appendChild(hold());
+      } else answers.appendChild(hold());
       var other = decideButton('It\'s a…', 'class', 'secondary', function () { classGrid = !classGrid; renderDecision(); });
       other.setAttribute('aria-expanded', classGrid ? 'true' : 'false');
-      btns.appendChild(other);
+      answers.appendChild(other);
       var unsure = decideButton(b.difficult ? 'Not unsure' : 'Unsure', 'unsure', 'secondary', toggleUnsure);
       unsure.title = 'A real object you cannot name for sure: kept out of training, its frame goes to held-out only, ignored by the benchmark';
-      btns.appendChild(unsure);
+      answers.appendChild(unsure);
       // A drawn box has nothing to reject: deleting it is the way out (Unsure still applies).
       if (b.source !== 'human') {
         var small = decideButton('Too small', null, 'secondary' + (b.reject_reason === 'too_small' ? ' active' : ''), tooSmall);
         small.title = 'A real object too small to label (same as reason ' + (reasonIndex('too_small') + 1) + ', Shift+' + (reasonIndex('too_small') + 1) +
           '): rejected but never a negative, its frame goes to held-out only, ignored by the benchmark';
-        btns.appendChild(small);
-      } else btns.appendChild(hold());
-      body.appendChild(btns);
-      // The labelers' class: one column with the answers in the bar, a cell of the card's row (it
-      // has the room); else first under the fixed cells.
+        answers.appendChild(small);
+      } else answers.appendChild(hold());
+      if (!inBarAll) body.appendChild(btns);
+      // The labelers' class: first under the fixed cells (one column: the card's row).
       if (b.auto_label && b.auto_label !== b.label) {
         var al = b.auto_label;
-        var alb = decideButton('It\'s a ' + al, null, 'ok rv-q-wide', function () { relabelNext(i, al); });
-        if (answers !== btns) btns.insertBefore(alb, btns.firstChild); else tools.appendChild(alb);
+        tools.appendChild(decideButton('It\'s a ' + al, null, 'ok rv-q-wide', function () { relabelNext(i, al); }));
       }
       // The class grid: two columns under the answers; one column a sheet over the screen's foot
       // (fourteen classes are rows the card has no room for under the fold).
@@ -2357,23 +2347,33 @@
       whyLine = el('div', 'rv-q-why muted', why.join(' · '));
       whyLine.title = why.join(' · ');
     }
-    // One column, a box selected: the card's second row (`rv-q-slot`, one row high, on screen above
-    // the row of Back / Skip / Next) holds, with the main answers in the card, the suggestion's
-    // block (between them and the other answers); else the tools; else the why text, or what found
-    // the box (the box list is folded there). The rest follows, under the fold.
+    // One column, a box selected: the card's row (`rv-q-slot`, one row high, on screen above the row
+    // of Back / Skip / Next; the card's first row while the bar holds the answers) holds, with the
+    // answers in the card, the suggestion's block (between their two rows); else the tools; else the
+    // why text, or what found the box. The rest follows, under the fold.
     if (oneCol && b) {
-      var inGrid = btns.classList.contains('rv-q-all');
+      var inGrid = btns.parentNode === body;
       var slot = el('div', 'rv-q-slot');
       // The suggestion in one row: its head line and the first line of its evidence (the whole
       // block follows the other answers).
       var mini = inGrid && block ? miniBlock(block) : null;
       var put = mini || (tools.childNodes.length ? tools : null);
+      // The score the card's line already shows (the answers in the bar).
+      var lineScore = inGrid ? '' : fmtScore(b.score);
       if (!put) {
-        put = whyLine || el('div', 'rv-q-why muted', evidence(b));
+        put = whyLine || el('div', 'rv-q-why muted', evidence(b, lineScore));
         put.classList.add('rv-q-clamp');
       }
       slot.appendChild(put);
       if (inGrid) btns.appendChild(slot); else body.appendChild(slot);
+      // The answers in the bar: the card's line says what found the box, under the tools or the why
+      // text in the row (the why text, when the tools take the row, follows whole under them: said
+      // once).
+      var metaText = inGrid ? null : head.querySelector('.rv-q-text');
+      if (metaText) {
+        metaText.textContent = put === tools || put === whyLine ? evidence(b, lineScore) : '';
+        head.title = metaText.textContent;
+      }
       if (block) card.appendChild(block);
       if (put !== tools && tools.childNodes.length) card.appendChild(tools);
       if (put !== whyLine && whyLine) card.appendChild(whyLine);
@@ -2502,10 +2502,13 @@
     if (b) {
       var putAway = boxes().some(isPutAway);
       q.appendChild(document.createTextNode('Box ' + (selected + 1) + (putAway ? '' : ' of ' + boxes().length) + ' · '));
-      var state = b.source === 'human' ? 'drawn ' : (b.state === 'accepted' ? 'accepted ' : (b.state === 'rejected' ? 'rejected ' : ''));
+      // A hidden box was set aside, not rejected by anyone: it is asked about by its tier.
+      var hidden = isDismissed(b);
+      var state = b.source === 'human' ? 'drawn ' : (hidden ? 'hidden ' : (b.state === 'accepted' ? 'accepted '
+        : (b.state === 'rejected' ? 'rejected ' : '')));
       if (state) q.appendChild(document.createTextNode(state));
       q.appendChild(el('strong', null, b.label));
-      if (!state) q.appendChild(document.createTextNode('?'));
+      if (!state || hidden) q.appendChild(document.createTextNode('?'));
     }
     barHead.appendChild(q);
     barHead.appendChild(el('span', 'rv-bar-count', p.undecided ? p.undecided + ' to decide'
@@ -2528,10 +2531,14 @@
     if (page) {
       var dr = decide.getBoundingClientRect();
       if (oneColumn.matches) {
-        // The answers are in the bar at the screen's foot while boxes need a decision: the page
-        // stays put, so the frame and the buttons are where they were for the next answer. Else
-        // only a card scrolled away above (a tap in the box list far below) is brought back.
-        if (!(decideBar && !decideBar.hidden) && dr.top < 0) { releaseFrame(); decide.scrollIntoView({ block: 'start' }); }
+        // A box tapped in the list (`page` 'list', the list being under the card): the work area
+        // back where a new frame lands it (revealFrame), the frame in sight with the answers. Else
+        // the answers are in the bar at the screen's foot while boxes need a decision: the page
+        // stays put, so the frame and the buttons are where they were for the next answer; only a
+        // card scrolled away above is brought back.
+        if (page === 'list') {
+          if (Math.abs(window.pageYOffset - fitScroll) > 1) { releaseFrame(); window.scrollTo(window.pageXOffset, fitScroll); }
+        } else if (!(decideBar && !decideBar.hidden) && dr.top < 0) { releaseFrame(); decide.scrollIntoView({ block: 'start' }); }
       } else if (dr.top < 0 || dr.bottom > window.innerHeight) decide.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -2551,16 +2558,16 @@
 
   // One column: the frame box's height (`--rv-stage-h`) is the tallest frame's this viewer has
   // seen (its ratio kept in storage, `stage-ar`), so a frame of a wider ratio letterboxes and the
-  // HUD, the buttons and the card under it never move: the overview (shown while following, the default) and
+  // HUD, the buttons and the card under it never move: the overview (when shown: `ovNarrow`, following) and
   // the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport height. Two
   // columns: the stylesheet sizes the box (the stage between the HUD and the tool row), and with no
   // width kept the side panel takes the width that leaves the frame that height (`--rv-side-auto`,
   // between SIDE_AUTO_MIN and SIDE_AUTO_MAX: review-panel-width.js's narrowest and default).
   var STAGE_CAP = 0.6, MIN_STAGE = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
   var STAGE_AR = 4 / 3, SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400;
-  // CSS px: the card's question line and two rows under it (the answers, then Accept likely / the
-  // reason chips / a suggestion, or the main answers and that row); the dock.
-  var CARD_PEEK = 136, DOCK_MIN = 86;
+  // CSS px: the card's row on screen (the answers' second row: It's a <class>, the reasons, a
+  // suggestion, or the why text); the dock.
+  var CARD_PEEK = 64, DOCK_MIN = 120;
   var stageAr = parseFloat(prefText('stage-ar')) || 0;
   var svhProbe = el('div', 'rv-svh-probe');
   svhProbe.setAttribute('aria-hidden', 'true');
@@ -2601,7 +2608,7 @@
     // two never grows the box.
     var a = Math.min(stageAr || ar, ar, STAGE_AR);
     var w = frameBox.clientWidth || window.innerWidth, svh = svhProbe.offsetHeight || window.innerHeight;
-    var h = followPref()
+    var h = ovNarrow && followPref()
       ? Math.round(Math.min(w / a, OV_SHARE * svh)) + OV_GAP + Math.min(w / a, FRAME_SHARE_OV * svh)
       : Math.min(w / a, FRAME_SHARE * svh);
     // The cap also leaves the HUD, the view buttons, the legend, the message line, the card's row,
@@ -3715,8 +3722,11 @@
   var ovHome = homeOf(overview);
   var ovLayoutBtn = $('rv-ov-layout');
 
-  // What a click on the switch does.
-  function ovLayoutLabel() { return ovLayout === 'side' ? 'Overview in a corner' : 'Overview in the panel'; }
+  // What a click on the switch does (one column: show or hide the overview over the frame).
+  function ovLayoutLabel() {
+    if (oneColumn.matches) return ovNarrow ? 'Hide the overview' : 'Show the overview';
+    return ovLayout === 'side' ? 'Overview in a corner' : 'Overview in the panel';
+  }
 
   function goHome(node, home) {
     if (!node || !home || !home.parent) return;
@@ -3735,13 +3745,23 @@
     if (ovLayoutBtn && ovLayoutBtn.textContent !== ovLayoutLabel()) ovLayoutBtn.textContent = ovLayoutLabel();
   }
 
-  // {overview}: the overview in the side panel or in a corner of the frame (two columns).
+  // {overview}: the overview in the side panel or in a corner of the frame (two columns); one
+  // column: shown over the frame or not (off by default: the frame first), kept per viewer.
   function toggleOvLayout() {
-    if (oneColumn.matches) { say('On this narrow screen the overview stays over the frame.'); return; }
+    if (oneColumn.matches) {
+      ovNarrow = !ovNarrow;
+      setPref('ov-narrow', ovNarrow);
+      placeLayout();
+      sizeStage();
+      touchViewUi();
+      say(ovNarrow ? 'Overview shown over the frame while zoomed.' : 'Overview hidden: the frame first.');
+      draw();
+      return;
+    }
     ovLayout = ovLayout === 'side' ? 'corner' : 'side';
     setPrefText('ov-layout', ovLayout);
     placeLayout();
-    say(ovLayout === 'side' ? 'Overview in the side panel (o moves it to a corner of the frame).' : 'Overview in a corner of the frame (o moves it to the side panel).');
+    say(ovLayout === 'side' ? 'Overview in the side panel ({overview} moves it to a corner of the frame).' : 'Overview in a corner of the frame ({overview} moves it to the side panel).');
     draw();
   }
   if (ovLayoutBtn) ovLayoutBtn.addEventListener('click', function () { toggleOvLayout(); canvas.focus({ preventScroll: true }); });

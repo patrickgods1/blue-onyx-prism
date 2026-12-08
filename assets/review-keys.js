@@ -117,7 +117,7 @@
     { group: V, action: 'spotlight', key: 'b', shift: false,
       text: 'spotlight: dim the frame outside the selected box' },
     { group: V, action: 'overview', key: 'o', shift: false, once: true,
-      text: 'overview: in the side panel or a corner' },
+      text: 'overview: in the side panel or a corner (phones: show / hide)' },
     { group: V, action: 'hide', key: 'h', shift: false, once: true, label: '{hide} (hold)',
       text: 'hide the boxes' },
     { group: V, action: 'labels', key: 'l', shift: false, text: 'labels on the boxes on / off' },
