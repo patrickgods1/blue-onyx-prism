@@ -95,6 +95,11 @@ pub(super) static STATIC_FILES: &[(&str, &str, &str)] = &[
     asset!("review-pace.js", JS),
     asset!("review-keys.js", JS),
     asset!("review-bulk.js", JS),
+    asset!("review-view.js", JS),
+    asset!("review-spots.js", JS),
+    asset!("review-panel-width.js", JS),
+    asset!("review-filters.js", JS),
+    asset!("review-rescan.js", JS),
     asset!("review.js", JS),
     asset!("welcome.js", JS),
     asset!("manifest.webmanifest", "application/manifest+json"),
@@ -2123,6 +2128,11 @@ console.log('ok');
             ("review-pace.js", "ReviewPace"),
             ("review-keys.js", "ReviewKeys"),
             ("review-bulk.js", "ReviewBulk"),
+            ("review-view.js", "ReviewView"),
+            ("review-spots.js", "ReviewSpots"),
+            ("review-panel-width.js", "ReviewPanelWidth"),
+            ("review-filters.js", "ReviewFilters"),
+            ("review-rescan.js", "ReviewRescan"),
         ] {
             let part = review.find(&format!("/static/{file}?v="));
             assert!(

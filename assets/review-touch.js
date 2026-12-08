@@ -192,7 +192,7 @@
     return { ox: Math.min(hx, Math.max(0, ox + dx)), oy: Math.min(hy, Math.max(0, oy + dy)) };
   }
 
-  // ---- the view-only image setting (review.js viewSource) ----
+  // ---- the view-only image setting (review-view.js viewSource) ----
 
   // A level of the Brightness or Contrast slider: an integer from -100 to 100; anything else
   // (not a number, NaN, Infinity) is 0.
@@ -271,7 +271,7 @@
     return finite(v) ? Math.max(TAG_MIN, Math.min(TAG_MAX, Math.round(v))) : TAG_SIZE;
   }
 
-  // ---- the side panel's width (two columns; review.js) ----
+  // ---- the side panel's width (two columns; review-panel-width.js) ----
 
   // The width in CSS px the panel takes for a wanted width `want`: rounded and held in
   // [min, max]; a `max` under `min` is `min`, one that is no finite number (Infinity: the page

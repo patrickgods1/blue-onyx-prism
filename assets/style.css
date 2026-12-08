@@ -805,7 +805,7 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
    never paints at one size and jumps to another while the page loads. */
 #review:not(.rv-ready) > .review-grid { visibility: hidden; }
 #review > details.help, #review > details.rv-bulk, #review > details.rv-filters-card { max-width: 75rem; }
-/* Two columns: the editor, then the side panel at the width its handle sets (review.js
+/* Two columns: the editor, then the side panel at the width its handle sets (review-panel-width.js
    `--rv-side-w`, per viewer), held between 280 px and 60% of the grid, so a smaller window never
    squeezes the editor and no script follows the window's size. */
 .review-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, var(--rv-side-w, 400px), 60%); gap: 1rem; align-items: start; }
@@ -819,7 +819,7 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 .rv-side-body > .review-boxes { flex: 1 1 0; min-height: 8rem; max-height: none; margin: 0.3rem 0; }
 .rv-side-body > label.check { margin: 0.2rem 0; }
 .rv-side-foot { flex: none; padding: 0.4rem 0.9rem 0.7rem; border-top: 1px solid var(--border); }
-/* The panel's width handle (review.js): a strip over its left edge, with an accent line while it
+/* The panel's width handle (review-panel-width.js): a strip over its left edge, with an accent line while it
    has the focus, is dragged, or is under the mouse. One column has none. */
 /* `scroll-margin: 0`: the `[id]` rule's top margin would scroll the page when it takes the focus. */
 .rv-side-resize { position: absolute; z-index: 3; left: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; scroll-margin: 0; }
@@ -1168,7 +1168,7 @@ details.help kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monosp
 /* Done: one column only (its sheet covers View). */
 .rv-view-items .rv-view-done { display: none; }
 .rv-view-items button[aria-pressed=true] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-/* Brightness and Contrast (review.js wireSlider): a row each, the name, the slider, its value. */
+/* Brightness and Contrast (review-view.js wireSlider): a row each, the name, the slider, its value. */
 .rv-view-items .rv-view-range { grid-column: 1 / -1; display: grid; grid-template-columns: 5.5rem minmax(9rem, 1fr) 2.6rem; align-items: center; gap: 0.4rem; font-size: var(--fs-sm); }
 .rv-view-range input[type=range] { width: 100%; margin: 0; padding: 0; border: 0; background: none; accent-color: var(--accent); }
 .rv-view-range output { text-align: right; font-variant-numeric: tabular-nums; }

@@ -5,7 +5,8 @@
 //! when the selection moves (`nextView`) and a drag of the overview's view rect (`overviewPan`);
 //! the view-only image setting (`viewSettings`, the tone table `viewLut`), the box tags' size
 //! (`tagSize`) and the side panel's width (`sideWidth`). The page applies these answers to its view, frame and boxes
-//! (`assets/review.js`), so they are checked here on exact numbers, in Node.
+//! (`assets/review.js`; the image setting `assets/review-view.js`, the panel's width
+//! `assets/review-panel-width.js`), so they are checked here on exact numbers, in Node.
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI), which
 //! makes a missing `node` a failure: a skip must not read as a pass there.
