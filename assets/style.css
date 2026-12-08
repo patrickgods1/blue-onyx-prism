@@ -899,7 +899,7 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
 .rv-tool-zoom { width: 3rem; justify-content: flex-end; }
 .rv-tool-zoomout, .rv-tool-zoomin { width: 2.2rem; }
 .rv-tool-zoombox { width: 7.5rem; }
-.rv-tool-image { width: 11.5rem; }
+.rv-tool-image { width: 15rem; }
 .rv-tool-draw { width: 4.5rem; }
 .rv-tool-redraw { width: 5.5rem; }
 .rv-tool-view { width: 5rem; overflow: visible; }
@@ -970,7 +970,7 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
      and View always stay; the slots give way in order of least use: the - / + buttons (the wheel
      and View zoom too), then the zoom %, then Image, Draw and Redraw shrink with an ellipsis. */
   .rv-tools { flex: none; flex-wrap: nowrap; margin-top: 0.4rem; }
-  .rv-tools .rv-tool-image { flex: 0 1 11.5rem; min-width: 0; }
+  .rv-tools .rv-tool-image { flex: 0 1 15rem; min-width: 0; }
   .rv-tools .rv-tool-draw { flex: 0 1 4.5rem; min-width: 0; }
   .rv-tools .rv-tool-redraw { flex: 0 1 5.5rem; min-width: 0; }
   @container rv-stage (max-width: 540px) {
@@ -1051,8 +1051,10 @@ button.bad { background: var(--err-bg); color: var(--err-fg); border-color: var(
 .rv-q-reason { align-items: center; gap: 0.15rem; font-size: var(--fs-xs); margin-top: 0.3rem; }
 .rv-q-reason button.small { padding: 0 0.25rem; font-size: var(--fs-xs); line-height: 1.35; }
 .rv-q-reason > span { margin-right: 0.15rem; }
-.rv-decide kbd, .rv-decide-bar kbd, .rv-q-classes kbd, .rv-q-reason kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); font-weight: normal; padding: 0 0.3rem; border: 1px solid currentColor; border-radius: 3px; }
-.rv-decide .rv-q-reason kbd { font-size: 0.6rem; padding: 0 0.15rem; margin-right: 0.15rem; border: 0; }
+/* A button's key (review.js kbd): one chip wherever the button is (card, bar, sheet, the rows under
+   the card); none without hover (below). */
+kbd.rv-key { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-xs); font-weight: normal; padding: 0 0.3rem; border: 1px solid currentColor; border-radius: 3px; }
+.rv-q-reason kbd.rv-key { font-size: 0.6rem; padding: 0 0.15rem; margin-right: 0.15rem; border: 0; }
 .rv-progress { display: flex; flex-direction: column; gap: 0.15rem; margin-top: 0.45rem; font-size: var(--fs-xs); }
 .rv-progress progress { width: 100%; max-width: none; height: 0.45rem; accent-color: var(--rv-accepted); }
 .rv-q-dup { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.4rem; font-size: var(--fs-sm); }
@@ -1729,7 +1731,7 @@ td.tr-bal-bars { vertical-align: middle; }
 
 /* ---- Review: frame, question, answers, Save on one screen ---- */
 @media (hover: none) {
-  .rv-decide kbd, .rv-decide-bar kbd, .rv-q-classes kbd, .rv-q-reason kbd { display: none; }
+  kbd.rv-key { display: none; }
   .review-stage canvas:focus-visible { outline: none; }
   #rv-keys-open { display: none; }
 }

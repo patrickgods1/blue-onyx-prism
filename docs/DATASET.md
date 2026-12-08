@@ -1262,23 +1262,23 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | Key | Action |
 |---|---|
 | `1`-`9`, `0` | Pick class 1-10: relabel the selected box (accepting it), else set the class of new boxes. |
-| `Shift+1`-`9` | After a rejection, or on a rejected box: why it was wrong (`reject_reason`). |
+| `Shift+1`-`9` | After a rejection, or on a rejected box: why it was wrong (`reject_reason`, optional): nothing there, insect / web, rain / snow, IR glare, reflection, part of the scene, other object, too small, duplicate. *Too small* is also a button on the decision card: a real object too small to label, no negative, treated like unsure. |
 | `q` / `w` | Select the previous / next box. |
 | `e` | Yes to the suggestion on screen. An overlap suggestion: reject the box marked `drop?` as a duplicate and keep the other (a hint saving would reject is accepted, so the object keeps a box), or for two objects keep both. Once no overlap suggestion is on screen, accept the dataset check's suggestion. |
 | `r` | No to the suggestion on screen. An overlap suggestion is ignored on this visit (nothing in the file changes; doing anything else ignores it too); a dataset check suggestion is answered no and remembered. |
-| `t` | Unsure: a real object you cannot name for sure (`difficult`); again: not unsure. |
+| `t` | Unsure: a real object you cannot name for sure (`difficult`): kept out of training, its frame goes to held-out only, ignored by the benchmark (`?!` on the box); again: not unsure. |
 | `a` | Accept the selected box (keep a drawn one) and go to the next. |
-| `s`, `Enter`, `Ctrl`/`Cmd`+`S` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. |
+| `s`, `Enter`, `Ctrl`/`Cmd`+`S` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. Then it asks about boxes not checked yet and, unless turned off in Panel options, *Anything missing?*. |
 | `d` | Reject the selected box (delete a drawn one) and go to the next. |
 | `f` | Zoom to the selected box and follow the selection; pressed again, or after zooming or panning by hand: fit the whole frame. |
-| `g` | Next frame without saving. |
+| `g` | Next frame without saving (after `Shift+G`: the frame you came from). |
 | `z`, `Ctrl`/`Cmd`+`Z` | Undo. |
 | `x` | Reject the selected box as a duplicate of the box it overlaps. |
 | `c` | Accept likely: every likely (★) box on the frame. |
-| `v` | Image mode, view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
-| `b` | Spotlight on / off. |
-| `Shift+A` | Accept proposals: the pending boxes saving would accept. |
-| `Shift+D` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory). |
+| `v` | *Enhance* (the image mode), view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
+| `b` | Spotlight on / off: the frame dimmed outside the selected box, the other boxes faint. |
+| `Shift+A` | Accept proposals: the pending boxes saving would accept (flagged `?` boxes and hints stay pending). |
+| `Shift+D` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory), the way to clear the unlikely boxes. |
 | `Shift+X` | Every stack on the frame: keep the best box, reject the others as duplicates. |
 | `Shift+G` | Back to the previous frame of this session. |
 | `Shift+E` | Confirmed empty (rejects every box). |
@@ -1291,8 +1291,11 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `o` | Switch the overview between the side panel and a corner of the frame. |
 | `[` / `]` | Image brightness down / up by 10 (view only). |
 | `{` / `}` | Image contrast down / up by 10 (Shift+`[` / `]`; view only). |
-| `Shift+0` | Image back to auto, brightness and contrast 0. |
+| `Shift+0` | *Enhance* back to auto, brightness and contrast 0. |
 | `?` | Every key, in an overlay (the same list as *Keyboard and colours* under Panel options). |
+
+Deciding a box moves to the next one: the next likely (★) box, then the next flagged (`?`) one, then the next
+pending one, then each accepted or rejected box not checked yet (the check pass, marked *to check*).
 
 The keys follow the letter a key types (`ev.key`), so they move with the keyboard layout. The digits follow
 the key's place instead (`ev.code`): on AZERTY the unshifted digit row picks a class and `Shift`+digit gives a
@@ -1325,7 +1328,7 @@ The View menu (it opens upward on a wide screen; on a phone it is a sheet over t
 *Done*, so the frame stays in sight) also holds the image setting, which changes only what you
 see, never the frame: the mode (`v`), *Brightness* (`[` / `]`, a gamma that lifts the shadows without
 clipping the highlights) and *Contrast* (`{` / `}`, about the frame's median level, so a dark frame does not
-go black), then *Reset image* (`Shift+0`). The setting stays from frame to frame and for your next visits. *Label size*
+go black), then *Reset image* (`Shift+0`). The tool row's *Enhance* button shows the mode (`Enhance: auto (off)`). The setting stays from frame to frame and for your next visits. *Label size*
 (8 to 24 px, 12 by default) sets the size of the boxes' tags at every zoom; it is kept too, and *Reset image*
 leaves it.
 

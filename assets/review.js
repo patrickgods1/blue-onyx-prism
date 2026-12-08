@@ -1065,7 +1065,7 @@
       var fits = zoomBoxFits();
       setText(zoomBoxBtn, fits ? 'Fit' : 'Zoom to box');
       setTitle(zoomBoxBtn, touchUi.matches ? ''
-        : (fits ? 'Show the whole frame (f)' : 'Zoom to the selected box and follow the selection (x)'));
+        : K.fill(fits ? 'Show the whole frame ({zoom-fit})' : 'Zoom to the selected box and follow the selection ({zoom-fit})'));
       // Its slot stays: shown and hidden in place.
       setClass(zoomBoxBtn, 'rv-off', !sb && !zoomed);
       // Its text names what a click does; no pressed state (a filled "Fit" reads as the main action).
@@ -1080,8 +1080,8 @@
     if (imgBtn) {
       setText(imgBtn, imgLabel());
       setTitle(imgBtn, touchUi.matches
-        ? 'View only: cycles auto / off / bright / bright + equalised; View has Brightness, Contrast and Reset image'
-        : K.fill('View only: {image} cycles auto / off / bright / bright + equalised; {darker} and {brighter} brightness, {flatter} and {steeper} contrast (View has the sliders), {image-reset} resets'));
+        ? 'Image enhancement, view only: cycles auto / off / bright / bright + equalised; View has Brightness, Contrast and Reset image'
+        : K.fill('Image enhancement, view only: {image} cycles auto / off / bright / bright + equalised; {darker} and {brighter} brightness, {flatter} and {steeper} contrast (View has the sliders), {image-reset} resets'));
     }
     touchViewUi();
   }
@@ -1974,7 +1974,8 @@
     return { total: shown.length, undecided: u, unchecked: c, done: shown.length - u - c };
   }
 
-  function kbd(text) { return el('kbd', null, text); }
+  // A button's key, in the one key chip (style.css `kbd.rv-key`, hidden without hover).
+  function kbd(text) { return el('kbd', 'rv-key', text); }
 
   // One column: an answer keeps the frame where it was on the screen. Nothing over the frame
   // changes, yet a browser may move the page once the panel under it is rebuilt (scroll anchoring
