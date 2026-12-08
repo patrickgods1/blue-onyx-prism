@@ -3762,21 +3762,33 @@
 
   // ---- loading and saving -------------------------------------------------------------------
 
+  // The counts: one summary line over the grid (a live region, one line: nothing under it moves),
+  // the rest in the Counts details beside it (only its body is filled, so it stays open across
+  // refreshes and is not read out with each).
+  var statsBody = $('rv-stats-body');
   function showCounts(j) {
     var c = j.counts || {};
     var box = $('rv-counts');
     box.textContent = '';
-    var add = function (k, v) {
+    statsBody.textContent = '';
+    var add = function (k, v, into) {
       var s = el('span');
       s.appendChild(el('span', 'k', k + ' '));
       s.appendChild(document.createTextNode(String(v)));
-      box.appendChild(s);
+      (into || statsBody).appendChild(s);
       return s;
     };
-    // A big folder's index still filling in: the counts and the order are of the frames so far.
-    if (j.indexing) add('Indexing', indexingRest(j.indexing)).id = 'rv-indexing';
-    add('Reviewed', c.reviewed || 0);
-    add('Remaining', c.remaining || 0);
+    add('Reviewed', c.reviewed || 0, box);
+    add('Remaining', c.remaining || 0, box);
+    add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0), box);
+    if (j.unreadable) add('Unreadable', j.unreadable, box);
+    // A big folder's index still filling in: the counts and the order are of the frames so far
+    // (last and short on the line, so it never pushes the others off; the whole of it in Counts).
+    if (j.indexing) {
+      var ix = j.indexing;
+      add('Indexing', ix.total ? Math.floor(100 * (ix.done || 0) / ix.total) + '%' : '…', box).id = 'rv-indexing';
+      add('Indexing', indexingRest(ix));
+    }
     add('Skipped', c.skipped || 0);
     add('Confirmed empty', c.empty_confirmed || 0);
     add('Rejected boxes', c.rejected_boxes || 0);
@@ -3795,8 +3807,6 @@
     add('Per class', keys.length ? keys.map(function (k) { return k + ' ' + per[k]; }).join(', ') : 'none yet');
     if (j.balance) add('Reviewed frames', balanceCounts(j.balance));
     if (j.need && window.ReviewNeed) add('Reviewed boxes', ReviewNeed.counts(j.need));
-    add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0));
-    if (j.unreadable) add('Unreadable', j.unreadable);
     // The place of the frame the answer landed on (the HUD shows it once that frame is on screen).
     // Recommended and `balance:` re-sort the queue after every save, so a place in it jumps
     // (15, then 25, then 11): the HUD says how many frames are left instead.

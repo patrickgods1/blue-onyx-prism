@@ -956,7 +956,7 @@ need = round(1000 · (V + H))
   `camera`, `label`, `bucket` or `source` filter the need weighs within that view. `empty_s`: reviewed frames of
   scene s with no wanted training box; `p_{m,s}`: the share of camera m's reviewed frames in s with an animal's
   box (an "empty" frame of a camera that sees animals may hold one nobody proposed). The answer's `need` holds the
-  per class and scene counts (page: Details, *Reviewed boxes*).
+  per class and scene counts (page: *Counts*, *Reviewed boxes*).
 - **Recall** (from `runs.json`: per scene the newest finished run measured on held-out frames,
   `collect/labels/recall.rs`): m̂ is the camera's miss rate of the class in the scene shrunk toward the class's,
   the scene's and the overall rate (a prior worth 20 objects). A class the trained model lacks needs most

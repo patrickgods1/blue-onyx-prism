@@ -2644,5 +2644,6 @@ mod tests {
         assert!(html.contains("<p class=\"rv-help muted\">"));
         assert!(html.contains("<p class=\"rv-legend\" role=\"group\""));
         assert!(html.contains("<details class=\"card rv-bulk\" id=\"rv-bulk\">"));
+        assert!(html.contains("<details id=\"rv-stats\" class=\"rv-stats\">"));
     }
 }

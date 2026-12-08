@@ -845,7 +845,13 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
   .review-side .review-boxes { flex: none; max-height: 40vh; max-height: 40dvh; }
 }
 .rv-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; }
-.rv-bar .review-counts { flex: 1 1 20rem; min-width: 0; }
+/* The summary line: one line whatever the counts (cut at its end), so the grid under it never moves. */
+.rv-bar #rv-counts { flex: 1 1 20rem; min-width: 0; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+#rv-counts > span { flex: none; }
+/* Counts: the rest over the page (out of the flow), so opening it moves nothing. */
+details.rv-stats { position: relative; font-size: var(--fs-sm); }
+details.rv-stats > summary { margin: 0; white-space: nowrap; }
+details.rv-stats > .review-counts { position: absolute; z-index: 25; right: 0; top: calc(100% + var(--sp-1)); width: max-content; max-width: min(40rem, calc(100vw - 2rem)); max-height: 60vh; max-height: 60dvh; overflow-y: auto; padding: var(--sp-2) var(--sp-3); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); flex-direction: column; flex-wrap: nowrap; overflow-wrap: anywhere; }
 .rv-al-link { white-space: nowrap; }
 details.rv-filters-card { margin: 0.2rem 0 0.5rem; font-size: var(--fs-sm); }
 details.rv-filters-card > summary { overflow-wrap: anywhere; margin: 0; }
@@ -1883,6 +1889,7 @@ td.tr-bal-bars { vertical-align: middle; }
   #review:not(.rv-info-open):not(:has(#rv-none:not([hidden]))) > .rv-bar,
   #review:not(.rv-info-open):not(:has(#rv-none:not([hidden]))) > #rv-filters-card { display: none; }
   .rv-bar { margin-bottom: 0.3rem; }
+  details.rv-stats > .review-counts { position: static; width: auto; max-width: none; box-shadow: none; }
   /* The frame edge to edge (black around a frame of another ratio), the HUD over it and its view
      buttons under it at the page's padding. */
   .review-stage { margin: 0 calc(-1 * var(--main-px, 1rem)); }

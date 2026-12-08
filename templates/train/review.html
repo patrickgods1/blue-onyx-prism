@@ -4,8 +4,10 @@
 {% block content %}
 {% include "train/head.html" %}
 <div id="review" data-classes="{{ classes_json }}">
+<!-- The counts: one summary line (a live region, review.js showCounts), the rest behind Counts. -->
 <div class="rv-bar">
   <div id="rv-counts" class="review-counts" role="status">Loading...</div>
+  <details id="rv-stats" class="rv-stats"><summary>Counts</summary><div id="rv-stats-body" class="review-counts"></div></details>
   <a id="rv-autolabel-link" class="rv-al-link" href="/train/autolabel">Auto-label these frames</a>
 </div>
 <progress id="rv-al-progress" max="100" value="0" hidden></progress>
