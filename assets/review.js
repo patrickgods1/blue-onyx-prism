@@ -7,28 +7,31 @@
 // on. The canvas edits boxes (draw, select, move, resize, nudge) under a zoom / pan view; its buffer
 // is its CSS size x devicePixelRatio (the frame's size is FW x FH), so the 1 px box lines drawn
 // just outside each box are sharp at any zoom. The overview shows the whole frame and the part in
-// view (two columns: at the top of the side panel, or in a corner of the frame, `o`). Two columns
-// put the HUD (the progress, then the frame's facts) over the frame and the view buttons under it;
-// the side panel's width is dragged on its left edge (kept per viewer). The View menu's Brightness
-// and Contrast (`[` `]`, `{` `}`) and the image mode (`b`) change the view only (viewSource).
+// view (two columns: at the top of the side panel, or in a corner of the frame, {overview}). Two
+// columns put the HUD (the progress, then the frame's facts) over the frame and the view buttons
+// under it; the side panel's width is dragged on its left edge (kept per viewer). The View menu's
+// Brightness and Contrast ({darker} {brighter}, {flatter} {steeper}) and the image mode ({image})
+// change the view only (viewSource). Keys are named here by their action in braces: review-keys.js
+// holds the one table that maps them to keys.
 // Parts in files of their own, loaded before this one (each gets what it needs from here): a job
 // followed above the frame and the Bulk tools (review-bulk.js), the session pace (review-pace.js),
-// the key table and the `?` overlay (review-keys.js), the drafts' decisions (review-draft.js), the
-// view-only image setting (review-view.js), the camera's repeats and spots (review-spots.js), the
-// side panel's width (review-panel-width.js), the filters (review-filters.js) and Rescan folder
-// (review-rescan.js); the pure rules (review-rules.js, review-touch.js, review-need.js); the shared
-// DOM and fetch helpers (assets/dom.js). The overlap check's stored suggestions show on the frame,
-// and `y` accepts the one on screen. The dataset check's suggestions (`labels.refine`,
+// the key table, the `?` overlay, the key resolver and the "Keys changed" notice (review-keys.js),
+// the drafts' decisions (review-draft.js), the view-only image setting (review-view.js), the
+// camera's repeats and spots (review-spots.js), the side panel's width (review-panel-width.js), the
+// filters (review-filters.js) and Rescan folder (review-rescan.js); the pure rules (review-rules.js,
+// review-touch.js, review-need.js); the shared DOM and fetch helpers (assets/dom.js). The overlap
+// check's stored suggestions show on the frame, and {suggest-yes} accepts the one on screen
+// ({suggest-no} ignores it on this visit). The dataset check's suggestions (`labels.refine`,
 // `refine_live`; Auto filter "dataset check suggestions", `auto=refine[&refine_kind=]`) come after
 // them, one at a time, strongest first: drawn on the frame (a dashed proposed box, or the box they
-// are about marked and selected), `y` accepts and `w` says no (R.answerRefine), saved with the
-// frame by the ordinary save. An accepted add stays selected for adjusting, and `y` again (Accept
-// box) brings the next suggestion (R.adjustingBox). A labelers run sorts its new boxes into tiers
-// (training/autolabel/triage.rs): dismissed ones (state rejected, reason auto_dismissed or, at a
-// spot the reviewer rejected, spot_dismissed; the Refine tab's size floor rule adds size_floor) are
-// left off the frame and the list until `i` shows
-// them, likely ones come first and `c` accepts them, the other flagged ones are drawn quieter.
-// `t` accepts a real object that stays put and remembers its spot (POST /v1/review/spots/parked);
+// are about marked and selected), {suggest-yes} accepts and {suggest-no} says no (R.answerRefine),
+// saved with the frame by the ordinary save. An accepted add stays selected for adjusting, and
+// {suggest-yes} again (Accept box) brings the next suggestion (R.adjustingBox). A labelers run
+// sorts its new boxes into tiers (training/autolabel/triage.rs): dismissed ones (state rejected,
+// reason auto_dismissed or, at a spot the reviewer rejected, spot_dismissed; the Refine tab's size
+// floor rule adds size_floor) are left off the frame and the list until {hidden} shows them, likely
+// ones come first and {accept-likely} accepts them, the other flagged ones are drawn quieter.
+// {park} accepts a real object that stays put and remembers its spot (POST /v1/review/spots/parked);
 // later runs accept it there. GET /v1/review/spots feeds the card's line, and Panel options has
 // "Camera moved: forget spots" (POST /v1/review/spots/moved).
 // The folder form posts JSON to /v1/review/folder; a new folder reloads the page. Export, X-AnyLabeling
@@ -63,6 +66,8 @@
   var shownLabels = [];    // "Show boxes of": empty = every box
   // The pure rules (review-rules.js, tested against their Rust twins by tests/it/js_rules.rs).
   var R = window.ReviewRules;
+  // The keys (review-keys.js): `K.fill` names an action's key in a sentence, `K.label` in a hint.
+  var K = window.ReviewKeys;
   var resolved = R.resolved, isDismissal = R.isDismissal, endDismissal = R.endDismissal;
   var iou = R.iou, sameObject = R.sameObject;
   var markRejected = R.markRejected, markDuplicate = R.markDuplicate;
@@ -124,10 +129,10 @@
   var decideMore = $('rv-decide-more');
   // "Show N hidden", right under the card.
   var boxTools = $('rv-box-tools');
-  // "Zoom to box" and the view-only image setting (`b`), next to Zoom / Fit.
+  // "Zoom to box" and the view-only image setting ({image}), next to Zoom / Fit.
   var zoomBoxBtn = $('rv-zoombox');
   var imgBtn = $('rv-imgmode');
-  // Back (`p`) and the keys overlay (`?`) in the Save row.
+  // Back ({prev-frame}) and the keys overlay ({keys}) in the Save row.
   var backBtn = $('rv-back');
   var keysBtn = $('rv-keys-open');
   // The session line (pace, acceptance, time; a break note) under the message line.
@@ -173,15 +178,15 @@
   // The frame's size in frame pixels (box coordinates and the view's units; the canvas's buffer is
   // its CSS size x devicePixelRatio, syncBuffer). Before the first frame, the canvas's own.
   var FW = 640, FH = 360;
-  var hideBoxes = false;               // `h` held
-  var showTags = true;                 // `l` toggles
-  var spotlight = pref('spotlight', true);   // `v`: veil the frame and dim the other boxes
+  var hideBoxes = false;               // {hide} held
+  var showTags = true;                 // {labels} toggles
+  var spotlight = pref('spotlight', true);   // {spotlight}: veil the frame and dim the other boxes
   var ovLayout = 'side';                     // the overview on two columns: 'side' panel or 'corner'
   if (prefText('ov-layout') === 'corner') ovLayout = 'corner';
   var hoverIdx = -1;                   // the box under the pointer (its tag shows in full)
   var hoverEdge = null;                // the selected box's edge under the mouse ('n', 'se', ...)
   var classGrid = false;               // the decision bar's "It's a..." class buttons open
-  var dismissedOn = false;             // `i`: this frame's dismissed boxes are shown
+  var dismissedOn = false;             // {hidden}: this frame's dismissed boxes are shown
   var spaceDown = false;               // Space held: left-drag pans
   var overCanvas = false;
   var guard = null;                    // {frame, count}: the save that warned about review boxes
@@ -191,10 +196,10 @@
   var seenLabels = [];                 // classes the queue saw (Class filter)
   var lastNudge = null;                // {i, t}: arrow nudges in a row share one undo step
   var labelPicker = null;
-  var backStack = [], fwdStack = [];   // frames left by Back (`p`) / by moving on, for `p` and `n`
+  var backStack = [], fwdStack = [];   // frames left by Back ({prev-frame}) / by moving on, for both
   var missingAsked = null;             // the frame "Anything missing?" was asked on
   var askMissing = pref('askMissing', true);
-  var quarter = -1;                    // `q` while "Anything missing?" is open: the quarter shown
+  var quarter = -1;                    // {quarter} while "Anything missing?" is open: the quarter shown
                                        // (0..3, ReviewTouch.quarterView), -1 the whole frame
   var quarterFollow = false;           // view.follow before the look (restored after it)
   var frameStart = 0;                  // when the frame was loaded (session pace)
@@ -211,6 +216,7 @@
   var suggestions = [];                // liveSuggestions, as of the last render
   var refineCur = null;                // R.refineCurrent ({l, k, n}), as of the last render
   var refinePutOff = [];               // keys (R.refineKey) put off with Later on this visit
+  var overlapsIgnored = [];            // overlap suggestions ({suggest-no}) ignored on this visit
   var refineDoneOn = null;             // the frame whose last dataset check suggestion was answered
   // Under the card once the last suggestion is answered: no suggestion left is not a complete frame.
   var REFINE_MISSES = 'The check finds some errors, not all: small, dark or partly hidden objects most often slip past it.';
@@ -235,15 +241,16 @@
   var DISMISS_SCORE = 0.15;   // training/autolabel/triage.rs
 
   // The status line's keys, in the words of the buttons (no keyboard on a touch screen).
+  // The key side is written with `{action}` placeholders (K.fill), as the status lines are.
   var TOUCH_WORDS = [
-    [' (z undoes)', ' (Undo takes it back)'], [': s saves.', ': Save & next saves.'],
-    ['a accepts, r rejects, Shift+R rejects the rest', 'answer each, or Reject the rest'],
-    ['a keeps, r rejects, or save again', 'answer each, or save again'], [' (a keep / accept, r reject)', ''],
-    ['j selects one', 'tap one'], ['click one, then a accepts it, r rejects it; i puts them away', 'tap one, then answer it'],
-    ['n returns, s saves it and returns', 'Next returns, Save & next saves it and returns'],
-    ['Shift+U clears every stack', 'Reject stacked dups (under the question) clears every stack'],
-    ['Shift+A accepts every proposal', 'Accept proposals accepts every proposal']
-  ];
+    [' ({undo} undoes)', ' (Undo takes it back)'], [': {save} saves.', ': Save & next saves.'],
+    ['{accept} accepts, {reject} rejects, {reject-rest} rejects the rest', 'answer each, or Reject the rest'],
+    ['{accept} keeps, {reject} rejects, or save again', 'answer each, or save again'], [' ({accept} keep / accept, {reject} reject)', ''],
+    ['{next-box} selects one', 'tap one'], ['click one, then {accept} accepts it, {reject} rejects it; {hidden} puts them away', 'tap one, then answer it'],
+    ['{next-frame} returns, {save} saves it and returns', 'Next returns, Save & next saves it and returns'],
+    ['{keep-best} clears every stack', 'Reject stacked dups (under the question) clears every stack'],
+    ['{accept-proposals} accepts every proposal', 'Accept proposals accepts every proposal']
+  ].map(function (w) { return [K.fill(w[0]), w[1]]; });
 
   // The message slot under the side panel: one line in the same place always (the full text in its
   // title), green for a save (`ok`), red for an error. After MSG_DIM_MS a message (not an error) dims
@@ -260,7 +267,9 @@
     if (!line) { line = el('span', 'rv-msg-in'); msg.appendChild(line); }
     return line;
   }
+  // `text` may name keys as `{action}` (K.fill).
   function say(text, isError, ok) {
+    if (text) text = K.fill(text);
     if (text && noHover.matches) TOUCH_WORDS.forEach(function (w) { text = text.replace(w[0], w[1]); });
     closeMsg(true);
     msgSeq++;
@@ -425,7 +434,7 @@
     return boxes().filter(function (b) { return b.state === 'pending' && !isUnwanted(b); }).length;
   }
 
-  // The box to look at after `i` (wrapping; -1 for the first): the next likely box, else the next
+  // The box to look at after `i` (an index; wrapping; -1 for the first): the next likely box, else the next
   // review box, else the next pending one, else (the check pass) the first unchecked decided one,
   // else -1.
   function nextUndecided(i) {
@@ -448,8 +457,8 @@
     if (deciding()) { say(''); return; }
     var u = undecidedCount(), c = uncheckedCount();
     if (u) say(u + ' box(es) still undecided.');
-    else if (c) say('Check pass: ' + c + ' accepted / rejected box(es) left to double-check (a keep / accept, r reject).');
-    else say('Every box decided and checked: s saves.');
+    else if (c) say('Check pass: ' + c + ' accepted / rejected box(es) left to double-check ({accept} keep / accept, {reject} reject).');
+    else say('Every box decided and checked: {save} saves.');
   }
 
   function fmtScore(s) { return (typeof s === 'number') ? s.toFixed(2) : ''; }
@@ -494,8 +503,9 @@
 
   // ---- overlap suggestions ------------------------------------------------------------------
 
-  // The suggestions a reviewer can act on now (R.liveSuggestions). Reads `dups`.
-  function liveSuggestions() { return R.liveSuggestions(cur, dups); }
+  // The suggestions a reviewer can act on now (R.liveSuggestions), less those ignored on this visit
+  // (R.shownOverlaps). Reads `dups`.
+  function liveSuggestions() { return R.shownOverlaps(R.liveSuggestions(cur, dups), overlapsIgnored); }
 
   // The suggestion on screen: the one about the selected box, else the strongest.
   function shownSuggestion() {
@@ -513,7 +523,7 @@
     return i === g.a || i === g.b ? 'keep' : '';
   }
 
-  // `y`: the suggestion on screen. A drop rejects the box as a duplicate and keeps the other through
+  // {suggest-yes}: the suggestion on screen. A drop rejects the box as a duplicate and keeps the other through
   // the save; two objects keeps both (the save then records `overlaps_checked`). One undo step.
   // The rule is R.acceptOverlap.
   function acceptOverlap() {
@@ -525,8 +535,8 @@
     snapshot();
     R.acceptOverlap(cur.labels, g);
     var text = g.drop >= 0
-      ? 'Box ' + (g.drop + 1) + ' rejected as a duplicate of box ' + (g.keep + 1) + ' (z undoes).'
-      : 'Boxes ' + (g.a + 1) + ' and ' + (g.b + 1) + ' kept as two objects (z undoes).';
+      ? 'Box ' + (g.drop + 1) + ' rejected as a duplicate of box ' + (g.keep + 1) + ' ({undo} undoes).'
+      : 'Boxes ' + (g.a + 1) + ' and ' + (g.b + 1) + ' kept as two objects ({undo} undoes).';
     dups = dupGroups();
     suggestions = liveSuggestions();
     // After the last one, a dataset check suggestion of the frame comes up (if any).
@@ -537,6 +547,26 @@
       select(next >= 0 ? next : (g.drop >= 0 ? g.keep : g.a), true);
     }
     say(text + (suggestions.length ? ' ' + suggestions.length + ' more suggestion(s) on this frame.' : ''));
+  }
+
+  // {suggest-no} on the suggestion on screen: ignored, as doing anything else always did
+  // (R.ignoreOverlap). The file keeps it unanswered (a save sends it as served); only this visit
+  // stops showing it, so the next one (or the dataset check's) comes up. No undo step: nothing
+  // changed.
+  function ignoreOverlap() {
+    if (!cur) return;
+    dups = dupGroups();
+    suggestions = liveSuggestions();
+    var g = shownSuggestion();
+    if (!g) return;
+    overlapsIgnored = R.ignoreOverlap(overlapsIgnored, g);
+    suggestions = liveSuggestions();
+    refineCur = suggestions.length ? null : currentRefine();
+    if (refineCur) focusRefine();
+    else if (suggestions.length) select(suggestionBox(suggestions[0]), true);
+    else refresh();
+    say('Overlap suggestion ignored on this visit: nothing changed on the frame.' +
+      (suggestions.length ? ' ' + suggestions.length + ' more suggestion(s) on this frame.' : ''));
   }
 
   // The card's block for the suggestion on screen: a one-line head (what is suggested, how many),
@@ -554,7 +584,7 @@
       ? 'Suggested: drop box ' + (g.drop + 1) + ', keep box ' + (g.keep + 1) + '.'
       : 'Suggested: two objects, keep boxes ' + (g.a + 1) + ' and ' + (g.b + 1) + '.',
       suggestions.length > 1 ? (suggestions.indexOf(g) + 1) + ' of ' + suggestions.length : ''));
-    var yes = decideButton(g.drop >= 0 ? 'Accept: drop box ' + (g.drop + 1) : 'Accept: keep both', 'y', 'ok', acceptOverlap);
+    var yes = decideButton(g.drop >= 0 ? 'Accept: drop box ' + (g.drop + 1) : 'Accept: keep both', 'suggest-yes', 'ok', acceptOverlap);
     if (inBar) barBtns.appendChild(yes);
     else {
       var row = el('div', 'rv-q-btns rv-q-sug-btns');
@@ -585,7 +615,8 @@
   // ---- the dataset check's suggestions (labels.refine) --------------------------------------
   //
   // One is current at a time (R.refineCurrent): strongest first, and only once no overlap
-  // suggestion is on screen (those keep `y`). Accept (`y`) and No (`w`) are edits like any other:
+  // suggestion is on screen (those keep {suggest-yes}). Accept ({suggest-yes}) and No ({suggest-no})
+  // are edits like any other:
   // one undo step, kept in a draft, saved with the frame by the ordinary save. Anything else the
   // reviewer does leaves the suggestion open; an edit that makes it no longer apply (a rejected,
   // moved, too-small or unsure box) ends it by itself (R.liveRefine on the frame as it is now).
@@ -647,17 +678,18 @@
     return !!f && (f.mark >= 0 ? selected === f.mark : selected < 0);
   }
 
-  // What key `y` or `w` acts on now (R.suggestionKey); `repeat`: the key is held down.
-  function suggestionRoute(key, repeat) {
-    if (!cur) return R.suggestionKey(key, false, null, repeat);
+  // What `action` ('suggest-yes' / 'suggest-no') acts on now (R.suggestionKey); a held key is
+  // K.resolve's ('held').
+  function suggestionRoute(action) {
+    if (!cur) return R.suggestionKey(action, false, null, false);
     dups = dupGroups();
     suggestions = liveSuggestions();
-    return R.suggestionKey(key, suggestions.length > 0, currentRefine(), repeat, adjusting() >= 0);
+    return R.suggestionKey(action, suggestions.length > 0, currentRefine(), false, adjusting() >= 0);
   }
 
-  // `y` (yes) / `w` (no) on the current suggestion, one undo step (R.answerRefine). An accepted
+  // {suggest-yes} (yes) / {suggest-no} (no) on the current suggestion, one undo step (R.answerRefine). An accepted
   // add leaves its new box selected and in view to move or resize: the next suggestion waits for
-  // `y` again (Accept box, finishAdjust). Any other answer brings the next suggestion up, selected
+  // {suggest-yes} again (Accept box, finishAdjust). Any other answer brings the next suggestion up, selected
   // and brought into view; after the last, the next box to look at.
   function answerRefine(yes) {
     if (!cur) return;
@@ -665,7 +697,7 @@
     suggestions = liveSuggestions();
     var c = currentRefine();
     if (!c) { say('No dataset check suggestion on this frame.'); return; }
-    var l = c.l, card = R.refineCard(l, boxes(), noHover.matches);
+    var l = c.l, card = R.refineCard(l, boxes(), noHover.matches, K.fill);
     var was = dirty;
     snapshot();
     var r = R.answerRefine(cur.labels, l, yes, classes, hiddenClasses);
@@ -684,7 +716,7 @@
       select(adjusting(), true);
       // Handles where handleAt takes them (touchUi), the edges with a mouse; no keys without hover.
       say((card ? card.said_yes : 'Added') + ': drag it or its ' + (touchUi.matches ? 'handles' : 'edges') +
-        ' to fit, then ' + (noHover.matches ? 'Accept box.' : 'y (Accept box).') + ' z undoes.');
+        ' to fit, then ' + (noHover.matches ? 'Accept box.' : '{suggest-yes} (Accept box).') + ' {undo} undoes.');
       return;
     }
     if (refineCur) focusRefine();
@@ -693,16 +725,16 @@
       var next = nextUndecided(-1);
       select(next >= 0 ? next : r.box, true);
     }
-    var text = (card ? (yes ? card.said_yes : card.said_no) : 'Answered') + ' (z undoes).';
+    var text = (card ? (yes ? card.said_yes : card.said_no) : 'Answered') + ' ({undo} undoes).';
     say(text + refineLeft());
   }
 
   // What the status line adds about the suggestions left on the frame.
   function refineLeft() {
-    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: s saves.';
+    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: {save} saves.';
   }
 
-  // `y` (Accept box) on an accepted add's box: the adjusting is done (R.endAdjust; no undo step,
+  // {suggest-yes} (Accept box) on an accepted add's box: the adjusting is done (R.endAdjust; no undo step,
   // the edits were theirs) and the next suggestion comes up, else the box stays selected.
   function finishAdjust() {
     if (!cur) return;
@@ -717,7 +749,7 @@
     say((at >= 0 ? 'Box ' + (at + 1) + ' accepted.' : 'Accepted.') + refineLeft());
   }
 
-  // The card while an accepted add's box is being adjusted: what to do, and Accept box (`y`),
+  // The card while an accepted add's box is being adjusted: what to do, and Accept box ({suggest-yes}),
   // which brings the next suggestion.
   function adjustBlock(inBar) {
     var at = adjusting(), b = boxes()[at];
@@ -728,15 +760,15 @@
     // The answers right under the head line (their place does not depend on the text under them).
     var row = el('div', 'rv-q-btns rv-q-sug-btns');
     var answers = inBar ? barBtns : row;
-    answers.appendChild(decideButton('Accept box', 'y', 'ok', finishAdjust));
+    answers.appendChild(decideButton('Accept box', 'suggest-yes', 'ok', finishAdjust));
     if (selected !== at) {
       var show = decideButton('Show it', null, 'secondary', function () { select(at, true); });
       show.title = 'Select the new box and bring it into view';
       row.appendChild(show);
     }
     if (row.childNodes.length) box.appendChild(row);
-    box.appendChild(el('div', 'muted', 'Drag it or its ' + (touchUi.matches ? 'handles' : 'edges') + ' to fit the object, then Accept box' + (noHover.matches ? '' : ' (y)') +
-      (rest ? ': the next suggestion follows (' + rest.n + ' left).' : ': no suggestion left on this frame.') + ' z undoes.'));
+    box.appendChild(el('div', 'muted', K.fill('Drag it or its ' + (touchUi.matches ? 'handles' : 'edges') + ' to fit the object, then Accept box' + (noHover.matches ? '' : ' ({suggest-yes})') +
+      (rest ? ': the next suggestion follows (' + rest.n + ' left).' : ': no suggestion left on this frame.') + ' {undo} undoes.')));
     if (!rest) box.appendChild(el('div', 'muted', REFINE_MISSES));
     return box;
   }
@@ -764,7 +796,7 @@
   function refineBlock(inBar) {
     if (adjusting() >= 0) return adjustBlock(inBar);
     if (!refineCur) return null;
-    var l = refineCur.l, card = R.refineCard(l, boxes(), noHover.matches);
+    var l = refineCur.l, card = R.refineCard(l, boxes(), noHover.matches, K.fill);
     if (!card) return null;
     var box = el('div', 'rv-q-sug rv-q-refine');
     // One line (the question, cut; whole in the title), the answers, then the evidence, which may
@@ -772,8 +804,8 @@
     box.appendChild(sugHead(card.head, refineCur.k + ' of ' + refineCur.n));
     var row = el('div', 'rv-q-btns rv-q-sug-btns');
     var answers = inBar ? barBtns : row;
-    var yesB = decideButton(card.yes, 'y', 'ok', function () { answerRefine(true); });
-    var noB = decideButton(card.no, 'w', card.no_bad ? 'bad' : 'secondary', function () { answerRefine(false); });
+    var yesB = decideButton(card.yes, 'suggest-yes', 'ok', function () { answerRefine(true); });
+    var noB = decideButton(card.no, 'suggest-no', card.no_bad ? 'bad' : 'secondary', function () { answerRefine(false); });
     // Their cells may cut a long answer: the whole of it in the title.
     yesB.title = card.yes; noB.title = card.no;
     answers.appendChild(yesB);
@@ -858,7 +890,7 @@
     draw();
   }
 
-  // ---- "Anything missing?" in quarters (`q`, the question's Look in quarters button) ----------
+  // ---- "Anything missing?" in quarters ({quarter}, the question's Look in quarters button) ---
   // Missed objects are mostly small or distant, and the question shows the whole frame: each step
   // zooms to the next quarter (ReviewTouch.quarterView: top left, top right, bottom left, bottom
   // right, each QUARTER_SHARE of the frame's sides), the fifth back to the whole frame. Following
@@ -883,7 +915,7 @@
     return true;
   }
 
-  // Back to the whole frame (the fifth `q`, Esc, Fit): following as it was before the look.
+  // Back to the whole frame (the fifth {quarter}, Esc, Fit): following as it was before the look.
   function endQuarters() {
     if (quarter < 0) return false;
     quarter = -1;
@@ -913,12 +945,12 @@
   // touch UI a pinch-zoomed frame keeps Zoom to box (the box to come back to).
   function zoomBoxFits() { return view.follow || !viewTarget() || (!touchUi.matches && view.z > 1); }
 
-  // `x`: zoom to the selected box and keep following the selection (until Fit; after the wheel or
-  // a pan the next box is zoomed to again, followTarget). With a dataset check suggestion on
-  // screen, to what viewTarget frames.
+  // Zoom to the selected box and keep following the selection (until Fit; after the wheel or a pan
+  // the next box is zoomed to again, followTarget). With a dataset check suggestion on screen, to
+  // what viewTarget frames.
   function zoomToSelected() {
     var b = viewTarget();
-    if (!b) { say('No box selected: j selects one.'); return false; }
+    if (!b) { say('No box selected: {next-box} selects one.'); return false; }
     quarter = -1;
     view.follow = true;
     view.custom = false;
@@ -927,7 +959,7 @@
     return true;
   }
 
-  // The viewer's choice (`x`, `f`, the Zoom to box / Fit toggle, View's Fit whole frame): kept
+  // The viewer's choice ({zoom-fit}, the Zoom to box / Fit toggle, View's Fit whole frame): kept
   // for the next frames (followPref). The wheel, a pinch or a pan make the view custom: the next
   // box is zoomed to, and that becomes the choice (followTarget).
   function chooseZoom() { if (zoomToSelected()) setFollowPref(true); }
@@ -935,6 +967,12 @@
   function chooseFit() {
     if (endQuarters()) return;
     setFollowPref(false); fit();
+  }
+  // {zoom-fit}, one key for both (K.zoomOrFit): fit while following the selection, after a zoom or
+  // pan by hand and during the quarter look; else zoom to the box and follow it.
+  function zoomOrFit() {
+    if (K.zoomOrFit({ follow: view.follow, custom: view.custom, quarter: quarter >= 0 }) === 'fit') chooseFit();
+    else chooseZoom();
   }
 
   // The view was changed by hand (the wheel, a pinch, a pan, the overview, - / +), after
@@ -1025,7 +1063,7 @@
       setText(imgBtn, imgLabel());
       setTitle(imgBtn, touchUi.matches
         ? 'View only: cycles auto / off / bright / bright + equalised; View has Brightness, Contrast and Reset image'
-        : 'View only: b cycles auto / off / bright / bright + equalised; [ and ] brightness, { and } contrast (View has the sliders), Shift+0 resets');
+        : K.fill('View only: {image} cycles auto / off / bright / bright + equalised; {darker} and {brighter} brightness, {flatter} and {steeper} contrast (View has the sliders), {image-reset} resets'));
     }
     touchViewUi();
   }
@@ -1876,7 +1914,7 @@
       placeAcceptAll();
     }
     if (n) {
-      var show = decideButton((dismissedOn ? 'Hide ' : 'Show ') + n + ' hidden', 'i', 'secondary', toggleDismissed);
+      var show = decideButton((dismissedOn ? 'Hide ' : 'Show ') + n + ' hidden', 'hidden', 'secondary', toggleDismissed);
       show.setAttribute('aria-pressed', dismissedOn ? 'true' : 'false');
       show.title = 'Boxes set aside unseen: by the auto-labelers for a score below ' + DISMISS_SCORE + ' (about 5% were real on public sets) or at a spot you keep rejecting, or by the size floor as too small. Accept one if it is real.';
       boxTools.appendChild(show);
@@ -1895,16 +1933,16 @@
         (n ? ' (' + n + ' hidden: Show them under the question)' : '') + '; Save & next saves.';
     }
     return where + pick + 'Anything missing? Look over the whole frame and drag to draw a missed object; ' +
-      (n ? n + ' hidden: i shows them; ' : '') + 'q looks in four zoomed quarters' +
-      (quarter >= 0 ? ' (Esc: whole frame)' : '') + '; s saves.';
+      (n ? n + ' hidden: {hidden} shows them; ' : '') + '{quarter} looks in four zoomed quarters' +
+      (quarter >= 0 ? ' ({escape}: whole frame)' : '') + '; {save} saves.';
   }
 
-  // The question's quarter look as a button (the touch UI has no `q`): Look in quarters, Next
+  // The question's quarter look as a button (the touch UI has no {quarter}): Look in quarters, Next
   // quarter, and from the last one back to the whole frame.
   function quarterButtons() {
     var row = el('div', 'rv-q-btns');
     var text = quarter < 0 ? 'Look in quarters' : (quarter < 3 ? 'Next quarter' : 'Whole frame');
-    var look = decideButton(text, 'q', 'secondary', lookQuarter);
+    var look = decideButton(text, 'quarter', 'secondary', lookQuarter);
     look.title = 'Small and distant objects are the ones most often missed: zoom to each quarter of the frame in turn (top left, top right, bottom left, bottom right), then the whole frame again';
     row.appendChild(look);
     return row;
@@ -1948,9 +1986,10 @@
   ['touchmove', 'wheel', 'keydown'].forEach(function (t) { window.addEventListener(t, releaseFrame, { passive: true, capture: true }); });
 
   // A decision button with its key; the frame keeps the focus (the bar is rebuilt) and its place.
-  function decideButton(text, key, cls, onClick) {
+  // `action`: the key hint (review-keys.js), null for none.
+  function decideButton(text, action, cls, onClick) {
     var b = button(text + ' ', function () { holdFrame(); onClick(); canvas.focus({ preventScroll: true }); settleFrame(); }, cls);
-    if (key) b.appendChild(kbd(key));
+    if (action) b.appendChild(kbd(K.label(action)));
     return b;
   }
 
@@ -2102,11 +2141,11 @@
       body.appendChild(el('div', 'rv-q-note', refBlock
         ? 'The dataset check proposes a box (dashed): ' + (blockHasBar ? 'its answers are at the foot of the screen.' : 'answer it below.')
         : (p.undecided || p.unchecked
-          ? (tap ? 'Tap one, or turn on Draw to draw one.' : 'j selects the next one; drag on the frame to draw one.')
+          ? (tap ? 'Tap one, or turn on Draw to draw one.' : K.fill('{next-box} selects the next one; drag on the frame to draw one.'))
           : (missingAsked === cur.frame ? missingText()
-            : (p.total ? (tap ? 'Save & next saves.' : 's saves.')
+            : (p.total ? (tap ? 'Save & next saves.' : K.fill('{save} saves.'))
               : (tap ? 'Turn on Draw to draw one, or tick Confirmed empty below.' + (off ? ' ' + off + ' hidden.' : '')
-                : 'Drag on the frame to draw one, or e confirms it empty.' + (off ? ' ' + off + ' hidden: i shows them.' : '')))))));
+                : K.fill('Drag on the frame to draw one, or {empty} confirms it empty.' + (off ? ' ' + off + ' hidden: {hidden} shows them.' : ''))))))));
       if (!refBlock && !p.undecided && !p.unchecked && quarterOpen()) body.appendChild(quarterButtons());
       card.appendChild(body);
     } else {
@@ -2146,17 +2185,17 @@
       // leaves the card the other answers as one compact row.
       var answers = inBar && decideBar && !blockHasBar ? barBtns : btns;
       if (answers === btns) btns.classList.add('rv-q-all');
-      answers.appendChild(decideButton(yes, 'a', 'ok' + (rp && rp.verdict === 'accepted' ? ' suggest' : ''), acceptSelected));
-      answers.appendChild(decideButton(no, 'r', 'bad' + (rp && rp.verdict === 'rejected' ? ' suggest' : ''), rejectSelected));
+      answers.appendChild(decideButton(yes, 'accept', 'ok' + (rp && rp.verdict === 'accepted' ? ' suggest' : ''), acceptSelected));
+      answers.appendChild(decideButton(no, 'reject', 'bad' + (rp && rp.verdict === 'rejected' ? ' suggest' : ''), rejectSelected));
       if (b.source !== 'human') {
-        var parked = decideButton('Real, parked', 't', 'ok', parkSelected);
+        var parked = decideButton('Real, parked', 'park', 'ok', parkSelected);
         parked.title = 'A real object that stays put: accept it and remember the spot, so that auto-label runs accept it there (same class, a close match) unless the VLM sees nothing';
         answers.appendChild(parked);
       } else if (answers === btns) btns.appendChild(hold());
-      var other = decideButton('It\'s a…', '1-9', 'secondary', function () { classGrid = !classGrid; renderDecision(); });
+      var other = decideButton('It\'s a…', 'class', 'secondary', function () { classGrid = !classGrid; renderDecision(); });
       other.setAttribute('aria-expanded', classGrid ? 'true' : 'false');
       btns.appendChild(other);
-      var unsure = decideButton(b.difficult ? 'Not unsure' : 'Unsure', 'd', 'secondary', toggleUnsure);
+      var unsure = decideButton(b.difficult ? 'Not unsure' : 'Unsure', 'unsure', 'secondary', toggleUnsure);
       unsure.title = 'A real object you cannot name for sure: kept out of training, its frame goes to held-out only, ignored by the benchmark';
       btns.appendChild(unsure);
       // A drawn box has nothing to reject: deleting it is the way out (Unsure still applies).
@@ -2195,7 +2234,7 @@
         var dl = el('div', 'rv-q-dup');
         dl.appendChild(el('span', null, 'Overlaps box ' + (mate + 1) + ' (' + mb.label + (mb.score != null ? ' ' + fmtScore(mb.score) : '') + ')' +
           (dups.of[i] ? (dups.of[i].keeper === i ? ', this one kept as the best' : '') : ', not near-identical: keep both if they are two objects')));
-        dl.appendChild(decideButton('Reject as duplicate', 'u', 'bad', function () { rejectWith(i, 'duplicate'); }));
+        dl.appendChild(decideButton('Reject as duplicate', 'duplicate', 'bad', function () { rejectWith(i, 'duplicate'); }));
         more.appendChild(dl);
       }
       // Repeats: what the reviewer decided at this spot before, and the spot on every frame.
@@ -2241,7 +2280,7 @@
     // bar holds the answers (the dock's Save row has it otherwise).
     var likely = boxes().filter(isLikely).length;
     if (likely && (!oneCol || inBar)) {
-      var acc = decideButton('Accept likely (' + likely + ')', 'c', 'ok rv-q-likely', acceptLikely);
+      var acc = decideButton('Accept likely (' + likely + ')', 'accept-likely', 'ok rv-q-likely', acceptLikely);
       acc.title = 'Accept every likely box (★) on this frame; the other boxes stay pending';
       tools.appendChild(acc);
     }
@@ -2252,7 +2291,7 @@
       var rb = boxes()[ri];
       var rr = el('div', 'rv-q-reason');
       var cap = el('span', 'muted', (ri === selected ? 'Why?' : (ri + 1) + ' why?'));
-      cap.title = 'Optional: why box ' + (ri + 1) + ' is wrong' + (touchUi.matches ? '' : ' (Shift+1-9)');
+      cap.title = 'Optional: why box ' + (ri + 1) + ' is wrong' + (touchUi.matches ? '' : ' (' + K.label('reason') + ')');
       rr.appendChild(cap);
       REASONS.forEach(function (r, n) {
         var cb = button('', function () { setReason(n); canvas.focus({ preventScroll: true }); },
@@ -2321,18 +2360,18 @@
     var extra = dupDrops(dups).length;
     var stackBtn = null;
     if (extra) {
-      stackBtn = decideButton('Reject ' + extra + ' stacked dup' + (extra === 1 ? '' : 's'), 'Shift+U', 'secondary', rejectDuplicates);
+      stackBtn = decideButton('Reject ' + extra + ' stacked dup' + (extra === 1 ? '' : 's'), 'keep-best', 'secondary', rejectDuplicates);
       stackBtn.title = 'Keep the best box of each of the ' + dups.groups.length + ' stack(s) of overlapping boxes, reject the others as duplicates';
     }
     // Overlapping boxes that are no stack: the reviewer's call, named so they can be found (the
-    // boxes carry the `overlap` chip, the decision bar names the partner, `u` works on them).
+    // boxes carry the `overlap` chip, the decision bar names the partner, {duplicate} works on them).
     var lapping = (dups.overlaps || []).filter(function (o) { return boxes()[o[0]] && boxes()[o[1]]; });
     var lapNote = null;
     if (lapping.length) {
       lapNote = el('span', 'muted', 'Overlap: ' + lapping.slice(0, 3).map(function (o) { return (o[0] + 1) + '+' + (o[1] + 1); }).join(', ') +
         (lapping.length > 3 ? ' +' + (lapping.length - 3) + ' more' : ''));
       lapNote.title = 'These boxes of one object overlap or sit inside each other. Select one: ' +
-        (touchUi.matches ? 'Reject as duplicate or No, reject under the question' : 'u rejects it as a duplicate, r rejects it as wrong') +
+        (touchUi.matches ? 'Reject as duplicate or No, reject under the question' : K.fill('{duplicate} rejects it as a duplicate, {reject} rejects it as wrong')) +
         '. Saving with both kept stops flagging the frame.';
     }
     // The HUD and the dock show the progress: the card keeps the stack / repeat tools.
@@ -2638,7 +2677,7 @@
   // setState leaves a confirmed rejection as it is.
   function tooSmall() {
     var i = selected, b = boxes()[i];
-    if (!b) { say('No box selected: j selects one.'); return; }
+    if (!b) { say('No box selected: {next-box} selects one.'); return; }
     if (b.state !== 'rejected') { rejectWith(i, 'too_small'); return; }
     snapshot();
     endDismissal(b);
@@ -2648,13 +2687,13 @@
     refresh();
   }
 
-  // `d`: the selected box is a real object the reviewer cannot name for sure (VOC "difficult"):
+  // {unsure}: the selected box is a real object the reviewer cannot name for sure (VOC "difficult"):
   // an ignore region (LabelBox::is_ignore), so kept out of training, its frame held-out only,
   // ignored by the benchmark; then the next box. Again on an unsure box: no longer unsure (its
   // decision stays).
   function toggleUnsure() {
     var b = boxes()[selected];
-    if (!b) { say('No box selected: j selects one.'); return; }
+    if (!b) { say('No box selected: {next-box} selects one.'); return; }
     snapshot();
     if (b.difficult) {
       delete b.difficult;
@@ -2676,10 +2715,10 @@
   // The non-drawn boxes of the stacks that are not their keeper.
   function dupDrops(d) { return R.dupDrops(d, boxes()); }
 
-  // Of those, the pending ones: what saving or Shift+A would otherwise accept as new duplicates.
+  // Of those, the pending ones: what saving or {accept-proposals} would otherwise accept as new duplicates.
   function pendingDupDrops(d) { return R.pendingDupDrops(d, boxes()); }
 
-  // Shift+U: keep the best box of each stack, reject the others as duplicates (one undo step).
+  // {keep-best}: keep the best box of each stack, reject the others as duplicates (one undo step).
   function rejectDuplicates() {
     if (!cur) return;
     var d = dupGroups(), drop = dupDrops(d);
@@ -2688,12 +2727,12 @@
     drop.forEach(function (k) { markRejected(boxes()[k], 'duplicate'); });
     var sb = boxes()[selected];
     select(sb && sb.state !== 'rejected' ? selected : nextUndecided(selected), true);
-    say('Rejected ' + drop.length + ' duplicate box(es) in ' + d.groups.length + ' stack(s); the best box of each stays for you to decide (z undoes).');
+    say('Rejected ' + drop.length + ' duplicate box(es) in ' + d.groups.length + ' stack(s); the best box of each stays for you to decide ({undo} undoes).');
   }
 
-  // `u`: reject the selected box as a duplicate of the box it overlaps.
+  // {duplicate}: reject the selected box as a duplicate of the box it overlaps.
   function rejectDupSelected() {
-    if (!boxes()[selected]) { say('No box selected: j selects one; Shift+U clears every stack.'); return; }
+    if (!boxes()[selected]) { say('No box selected: {next-box} selects one; {keep-best} clears every stack.'); return; }
     dups = dupGroups();
     if (dupPartner(selected) < 0) { say('Box ' + (selected + 1) + ' overlaps no other box of its object.'); return; }
     rejectWith(selected, 'duplicate');
@@ -2712,7 +2751,7 @@
   var parkedSince = spotMemory.parkedSince, forgetSpot = spotMemory.forgetSpot;
   var cameraMoved = spotMemory.cameraMoved;
 
-  // `t`: a real object that stays put: accept it (unsaved, like `a`) and remember the spot (at once,
+  // {park}: a real object that stays put: accept it (unsaved, like {accept}) and remember the spot (at once,
   // so z undoes the accept only; the card's Forget this spot undoes the spot).
   function parkSelected() {
     var i = selected, b = boxes()[i];
@@ -2722,7 +2761,7 @@
     postJson('/v1/review/spots/parked', { frame: cur.frame, label: label, bbox: b.bbox }).then(function (j) {
       reloadSpots(cam);
       say(j.new ? 'Parked spot saved: auto-label runs accept ' + label + ' here from now on. ' : 'This spot was already marked parked, since ' + j.spot.from + '.');
-      // Right here: `t` moved on to the next box, and z undoes the accept but not the spot.
+      // Right here: {park} moved on to the next box, and {undo} undoes the accept but not the spot.
       if (j.new) { msgLine().appendChild(button('Forget this spot', function () { forgetSpot(j.spot); }, 'small secondary')); fitMsg(); }
     }).catch(function (e) { say('Accepted, but the spot was not saved: ' + e.message, true); });
     setState(i, 'accepted');
@@ -2746,7 +2785,7 @@
     snapshot();
     rs.forEach(function (r) { markRejected(boxes()[r.i], r.reason); });
     select(nextUndecided(-1), true);
-    say('Rejected ' + rs.length + ' box(es) where you rejected boxes of this camera before (z undoes).');
+    say('Rejected ' + rs.length + ' box(es) where you rejected boxes of this camera before ({undo} undoes).');
   }
 
   // "Reject / accept this spot on every unreviewed frame of the camera": counts first, asks, then
@@ -2797,14 +2836,14 @@
     }).catch(function (e) { say(e.message, true); });
   }
 
-  // `a`: accept the selected box (a drawn one is kept), then the next one.
+  // {accept}: accept the selected box (a drawn one is kept), then the next one.
   function acceptSelected() {
     var b = boxes()[selected];
-    if (!b) { say('No box selected: j selects one, Shift+A accepts every proposal.'); return; }
+    if (!b) { say('No box selected: {next-box} selects one, {accept-proposals} accepts every proposal.'); return; }
     setState(selected, b.source === 'human' ? 'added' : 'accepted');
   }
 
-  // `r`: reject the selected box (a drawn one is deleted), then the next one.
+  // {reject}: reject the selected box (a drawn one is deleted), then the next one.
   function rejectSelected() {
     var b = boxes()[selected];
     if (!b) return;
@@ -2845,7 +2884,7 @@
     refresh();
   }
 
-  // `a`: accept the pending non-human boxes saving would accept anyway; hints stay pending, and a
+  // {accept-proposals}: accept the pending non-human boxes saving would accept anyway; hints stay pending, and a
   // box stacked on a better one is rejected as a duplicate instead (z undoes both).
   function acceptProposals() {
     if (!cur) return;
@@ -2865,12 +2904,12 @@
     drop.forEach(function (k) { markDuplicate(boxes()[k]); });
     cur.labels.empty_confirmed = false;
     say('Accepted ' + todo.length + ' box(es)' +
-      (drop.length ? '; rejected ' + drop.length + ' stacked duplicate(s) (z undoes)' : '') +
+      (drop.length ? '; rejected ' + drop.length + ' stacked duplicate(s) ({undo} undoes)' : '') +
       (hints ? '; ' + hints + ' hint box(es) stay pending (rejected on save unless you accept them).' : '.') + left);
     refresh();
   }
 
-  // `c`: accept every likely box of the frame; the others stay pending, and a likely box stacked on
+  // {accept-likely}: accept every likely box of the frame; the others stay pending, and a likely box stacked on
   // a better one is left for the save to reject as a duplicate. They stay to check: a likely box is
   // not a sure one, 23% were false on public sets (z undoes).
   function acceptLikely() {
@@ -2883,10 +2922,10 @@
     cur.labels.empty_confirmed = false;
     select(nextUndecided(-1), true);
     var u = undecidedCount();
-    say('Accepted ' + todo.length + ' likely box(es)' + (u ? '; ' + u + ' still undecided' : '') + ' (z undoes).');
+    say('Accepted ' + todo.length + ' likely box(es)' + (u ? '; ' + u + ' still undecided' : '') + ' ({undo} undoes).');
   }
 
-  // `i`: show or put away this frame's dismissed boxes (view only: nothing changes until one is
+  // {hidden}: show or put away this frame's dismissed boxes (view only: nothing changes until one is
   // decided).
   function toggleDismissed() {
     if (!cur) return;
@@ -2897,10 +2936,10 @@
     if (dismissedOn || (boxes()[selected] && isOff(boxes()[selected]))) selected = -1;
     if (boxes()[hoverIdx] && isOff(boxes()[hoverIdx])) hoverIdx = -1;
     refresh();
-    say(dismissedOn ? n + ' hidden box(es) shown, dashed: click one, then a accepts it, r rejects it; i puts them away.' : 'Hidden boxes put away.');
+    say(dismissedOn ? n + ' hidden box(es) shown, dashed: click one, then {accept} accepts it, {reject} rejects it; {hidden} puts them away.' : 'Hidden boxes put away.');
   }
 
-  // Shift+R: reject every box still undecided, for "the real ones are done, the rest are wrong".
+  // {reject-rest}: reject every box still undecided, for "the real ones are done, the rest are wrong".
   // Counts for the repeats history and spot memory like a rejection by hand (z undoes).
   function rejectRest() {
     if (!cur) return;
@@ -2908,7 +2947,7 @@
     if (!todo.length) { say('No undecided box.'); return; }
     snapshot();
     todo.forEach(function (b) { markRejected(b); b.reason = 'rest_rejected'; });
-    say('Rejected ' + todo.length + ' undecided box(es) (z undoes).');
+    say('Rejected ' + todo.length + ' undecided box(es) ({undo} undoes).');
     refresh();
   }
 
@@ -3178,7 +3217,7 @@
   // Redraw: the next two taps are the selected box's corners.
   function startRedraw() {
     var b = boxes()[selected];
-    if (!b) { say('No box selected: j selects one.'); return; }
+    if (!b) { say('No box selected: {next-box} selects one.'); return; }
     if (taps && taps.kind === 'redraw') { cancelTaps(true); return; }
     taps = { kind: 'redraw', idx: selected, first: null };
     say('Redraw box ' + (selected + 1) + ': tap one corner of the object, then the opposite one.');
@@ -3213,12 +3252,12 @@
       lastNudge = null;
       selected = t.idx;
       refresh();
-      say('Box ' + (t.idx + 1) + ' redrawn (z undoes).');
+      say('Box ' + (t.idx + 1) + ' redrawn ({undo} undoes).');
       return;
     }
     addDrawn(r);
     refresh();
-    say('Box ' + (selected + 1) + ' drawn (z undoes). Tap two more corners for another.');
+    say('Box ' + (selected + 1) + ' drawn ({undo} undoes). Tap two more corners for another.');
   }
 
   // A drawn box (a drag or two taps), selected.
@@ -3413,7 +3452,7 @@
 
   // ---- the View menu (touch UI): what the wheel and the view keys do ----
 
-  // `l`, `v`, hold-`h`: one function each for the key and the menu.
+  // {labels}, {spotlight}, held {hide}: one function each for the key and the menu.
   function toggleTags() { showTags = !showTags; draw(); }
   function toggleSpotlight() {
     spotlight = !spotlight;
@@ -3442,14 +3481,15 @@
   var VIEW_KEYS = {
     'zoom-in': 'Or the wheel, where the pointer is',
     'zoom-out': 'Or the wheel, where the pointer is',
-    fit: 'f',
-    'ov-layout': 'o',
-    hide: 'Until clicked again; hold h to hide them for a moment',
-    labels: 'l',
-    spotlight: 'v',
-    image: 'b cycles auto / off / bright / bright + equalised',
-    reset: 'Shift+0 (auto, brightness and contrast 0)'
+    fit: '{zoom-fit} (again: zoom to the selected box)',
+    'ov-layout': '{overview}',
+    hide: 'Until clicked again; hold {hide} to hide them for a moment',
+    labels: '{labels}',
+    spotlight: '{spotlight}',
+    image: '{image} cycles auto / off / bright / bright + equalised',
+    reset: '{image-reset} (auto, brightness and contrast 0)'
   };
+  Object.keys(VIEW_KEYS).forEach(function (k) { VIEW_KEYS[k] = K.fill(VIEW_KEYS[k]); });
   if (viewMenu) {
     viewMenu.addEventListener('click', function (ev) {
       var btn = ev.target.closest && ev.target.closest('button[data-view]');
@@ -3499,8 +3539,8 @@
         // With a mouse each item names its key (the touch UI has none to name).
         setTitle(b, on || !VIEW_KEYS ? '' : (VIEW_KEYS[k] || ''));
       }
-      setTitle(brightIn, on ? '' : '[ and ] (view only)');
-      setTitle(contrastIn, on ? '' : '{ and } (Shift+[ and ]; view only)');
+      setTitle(brightIn, on ? '' : K.fill('{darker} and {brighter} (view only)'));
+      setTitle(contrastIn, on ? '' : K.fill('{flatter} and {steeper} (Shift+[ and ]; view only)'));
     }
   }
   function touchWords() {
@@ -3530,7 +3570,7 @@
   touchWords();
   touchViewUi();
 
-  // "Accept proposals" (Shift+A) keeps its cell in the Save row on every layout: on one column the
+  // "Accept proposals" ({accept-proposals}) keeps its cell in the Save row on every layout: on one column the
   // dock shows "Accept likely" beside it when the frame has likely boxes (the row has one more
   // cell, the dock the same height), so nothing moves when they come or go.
   var acceptAllBtn = $('rv-accept-all');
@@ -3575,7 +3615,7 @@
   // ---- where the overview goes (two columns) ----
   // The DOM is the phone layout's (style.css orders it there), so two columns move the overview and
   // one column puts it back where the page had it: into the slot at the side panel's top (`side`,
-  // the default) or over a corner of the frame (`corner`, placeOverview). `o`, View's item and Panel
+  // the default) or over a corner of the frame (`corner`, placeOverview). {overview}, View's item and Panel
   // options switch; kept per viewer (`ov-layout`). The HUD stays over the frame in every layout.
   var homeOf = function (node) { return node ? { parent: node.parentNode, next: node.nextSibling } : null; };
   var ovHome = homeOf(overview);
@@ -3601,7 +3641,7 @@
     if (ovLayoutBtn && ovLayoutBtn.textContent !== ovLayoutLabel()) ovLayoutBtn.textContent = ovLayoutLabel();
   }
 
-  // `o`: the overview in the side panel or in a corner of the frame (two columns).
+  // {overview}: the overview in the side panel or in a corner of the frame (two columns).
   function toggleOvLayout() {
     if (oneColumn.matches) { say('On this narrow screen the overview stays over the frame.'); return; }
     ovLayout = ovLayout === 'side' ? 'corner' : 'side';
@@ -4000,7 +4040,7 @@
   // Frames on their way to the screen (`loadFrame`): a counts refresh does not land over one.
   var framesLoading = 0;
 
-  // `nav`: 'back' (`p`) or 'forward' (`n` after Back); else a move on, which forgets the frames
+  // `nav`: 'back' ({prev-frame}) or 'forward' ({next-frame} after Back); else a move on, which forgets the frames
   // Back left.
   // The frame stays on screen until the new one's labels and decoded image are both in, then
   // everything changes in one go (a newer loadFrame wins over one still on its way).
@@ -4039,6 +4079,7 @@
       sizeFloor = j.size_floor || null;
       undo = []; dirty = false; guard = null; lastNudge = null; gesture = null; taps = null;
       emptyBackup = null; missingAsked = null; quarter = -1; frameStart = Date.now();
+      overlapsIgnored = [];
       // Asking for these frames means asking to see those boxes.
       dismissedOn = !!filtersForm.elements.auto && filtersForm.elements.auto.value === 'dismissed';
       FW = j.width || 640;
@@ -4229,11 +4270,11 @@
   function save(status) {
     if (!cur || busy) return;
     if (status === 'reviewed') {
-      // No second press gets past this: pressing s must never turn a flagged box into a label.
+      // No second press gets past this: pressing {save} must never turn a flagged box into a label.
       var stacked = pendingDupDrops(dupGroups());
       var must = boxes().filter(function (b, i) { return stacked.indexOf(i) < 0 && mustDecide(b); }).length;
       if (must > 0) {
-        say(must + ' box(es) the auto-labeler flagged (marked ?) need a decision: a accepts, r rejects, Shift+R rejects the rest.', true);
+        say(must + ' box(es) the auto-labeler flagged (marked ?) need a decision: {accept} accepts, {reject} rejects, {reject-rest} rejects the rest.', true);
         select(selected >= 0 && mustDecide(boxes()[selected]) ? selected : firstReview(), true);
         return;
       }
@@ -4248,13 +4289,13 @@
       var u = uncheckedCount();
       if (n === 0 && u > 0 && !(guard && guard.frame === cur.frame && guard.unchecked === u)) {
         guard = { frame: cur.frame, count: 0, unchecked: u };
-        say(u + ' accepted / rejected box(es) not double-checked yet (marked "to check"): a keeps, r rejects, or save again to save as they are.', true);
+        say(u + ' accepted / rejected box(es) not double-checked yet (marked "to check"): {accept} keeps, {reject} rejects, or save again to save as they are.', true);
         var bs = boxes();
         if (!(selected >= 0 && isUnchecked(bs[selected]))) select(nextUndecided(-1), true);
         return;
       }
       // Then once per frame: missed objects are the commonest label error. The whole frame,
-      // every box at full strength (no selection, no zoom; `x` keeps following on the next).
+      // every box at full strength (no selection, no zoom; zooming to a box keeps following on the next).
       // Always on a random pick, whatever the preference: those frames score models, so a
       // missed object there is a false miss. A frame confirmed empty was looked over already.
       if ((askMissing || isRandomPick()) && missingAsked !== cur.frame && !cur.labels.empty_confirmed) {
@@ -4341,7 +4382,7 @@
     });
   }
 
-  // `n`: the next frame without saving; after Back, the frame Back left.
+  // {next-frame}: the next frame without saving; after Back, the frame Back left.
   function skipToNext() {
     if (nextComing()) return;
     if (!cur) return loadNext();
@@ -4353,12 +4394,12 @@
     loadNext(cur.frame, '');
   }
 
-  // `p`: the previous frame of this session, as saved (or not yet).
+  // {prev-frame}: the previous frame of this session, as saved (or not yet).
   function goBack() {
     if (!backStack.length) { say('No earlier frame in this session.'); return; }
     if (!leaveOk()) return;
     loadFrame(backStack.pop(), 'back').then(function () {
-      say('Back to an earlier frame (' + (cur.saved ? 'saved as ' + cur.labels.status : 'not saved yet') + '): n returns, s saves it and returns.');
+      say('Back to an earlier frame (' + (cur.saved ? 'saved as ' + cur.labels.status : 'not saved yet') + '): {next-frame} returns, {save} saves it and returns.');
     }).catch(function (e) { say(e.message, true); });
   }
 
@@ -4413,105 +4454,54 @@
     if (cur && dirty) { ev.preventDefault(); ev.returnValue = ''; }
   });
 
-  // ---- keys: one list for the table under Panel options and the `?` overlay ----------------
-  // review-keys.js draws both and wires the overlay; `typing`: a field that takes the key itself.
-  var keyTable = window.ReviewKeys.init({ el: el, button: button, dialog: keysDialog, canvas: canvas, keysBtn: keysBtn });
-  var typing = window.ReviewKeys.typing;
+  // ---- keys: one table (review-keys.js) for the resolver, the tables and the hints -----------
+  // review-keys.js draws the table under Panel options and the `?` overlay, wires the overlay and
+  // the "Keys changed" notice, and resolves a key to an action id (K.resolve); this file maps the
+  // ids to what they do. `typing`: a field that takes the key itself.
+  var keyTable = K.init({
+    el: el, button: button, dialog: keysDialog, canvas: canvas, keysBtn: keysBtn,
+    noticeDialog: $('rv-keys-notice'), storage: (function () { try { return window.localStorage; } catch (e) { return null; } }()),
+    // A mouse or trackpad (any pointer, not just the primary one: a touch laptop has both). A
+    // phone or a tablet without one sees the notice only when a key is pressed (a keyboard).
+    pointer: function () { return media('(any-hover: hover), (any-pointer: fine)').matches; }
+  });
+  var typing = K.typing;
+  // "Keys changed": once, before the first key acts (an open dialog keeps every key its own).
+  if (keyTable.notice.due(false)) keyTable.notice.show();
 
-  document.addEventListener('keydown', function (ev) {
-    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    var t = ev.target;
-    if (typing(t, ev.key)) return;
-    // The Browse dialog is modal: its keys are not review shortcuts.
-    if (document.querySelector('dialog[open]')) return;
-    // Letters are case-blind (Caps Lock); Shift is read from shiftKey.
-    var k = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
-    if (t && (t.tagName === 'BUTTON' || t.tagName === 'SUMMARY' || t.tagName === 'INPUT') && (k === 'Enter' || k === ' ')) {
-      // Held on a button, Enter clicks it again per repeat, and a second Save is "save anyway".
-      if (ev.repeat && t.tagName === 'BUTTON') ev.preventDefault();
-      return;
-    }
-    // A letter on a box's class select is a shortcut, never "jump to the class starting with it";
-    // the frame takes the focus back.
-    if (t && t.tagName === 'SELECT') {
-      if (k.length === 1) ev.preventDefault();
-      canvas.focus({ preventScroll: true });
-    }
-    // Shift+1-9: the reason of the box just rejected (or the selected rejected box).
-    if (ev.shiftKey && /^Digit[1-9]$/.test(ev.code) && reasonTarget() >= 0) {
-      setReason(Number(ev.code.slice(5)) - 1);
-      ev.preventDefault();
-      return;
-    }
-    // Keys that decide a box act once per press: most move on to the next undecided box, so a
-    // held one (key repeat) would decide every box of the frame (a held `4` once relabelled a
-    // frame's pots, slippers and gate ornaments as motorcycles and accepted them), and the
-    // toggles would flip back and forth.
-    if (ev.repeat && (/^[0-9]$/.test(k) || /^[acdetru]$/.test(k) || k === 'Delete' || k === 'Backspace')) {
-      ev.preventDefault();
-      return;
-    }
-    var handled = true;
-    if (k === ' ') {
-      spaceDown = true;
-      if (!gesture) setCursor('grab');
-      // Space scrolls the page unless the pointer or the focus is on the frame.
-      handled = overCanvas || document.activeElement === canvas;
-    } else if (k === 'h') {
-      if (!ev.repeat && !hideBoxes) { hideBoxes = true; draw(); }
-    } else if (k === 'l') toggleTags();
-    else if (k === 'v') toggleSpotlight();
-    else if (k === 'o') { if (!ev.repeat) toggleOvLayout(); }
-    else if (k === 'x') chooseZoom();
-    else if (k === 'f') chooseFit();
-    else if (k === 'b') cycleImg();
-    else if (k === '[' || k === ']') stepBrightness(k === ']' ? 1 : -1);
-    else if (k === '{' || k === '}') stepContrast(k === '}' ? 1 : -1);
-    else if (ev.code === 'Digit0' && ev.shiftKey) setImgView('auto', 0, 0);
-    else if (k === 'p') goBack();
-    else if (k === 'd') toggleUnsure();
-    else if (k === 't') parkSelected();
-    else if (k === 'u') { if (ev.shiftKey) rejectDuplicates(); else rejectDupSelected(); }
-    // `y`: the overlap suggestion on screen, else the dataset check's (R.suggestionKey); `w`: no
-    // to the dataset check's, else nothing (the key stays the browser's). Once per press: a held
-    // key ('held') answers nothing more.
-    else if (k === 'y' || k === 'w') {
-      var route = suggestionRoute(k, ev.repeat);
-      if (route === 'done') finishAdjust();
-      else if (route === 'accept' || route === 'dismiss') answerRefine(route === 'accept');
-      else if (route === 'overlap') acceptOverlap();
-      else if (route === 'none') handled = false;
-    }
-    else if (k === 'c') { if (!ev.shiftKey) acceptLikely(); }
-    else if (k === 'i') toggleDismissed();
-    // `q`: the next quarter of "Anything missing?" (once per press; the browser's key otherwise).
-    else if (k === 'q') handled = quarterOpen() && (ev.repeat || lookQuarter());
-    else if (k === '?') keyTable.open();
-    else if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') {
-      var step = ev.shiftKey ? 10 : 1;
-      handled = selected >= 0 && nudge(
-        k === 'ArrowLeft' ? -step : (k === 'ArrowRight' ? step : 0),
+  // What each action does. `ev`: the keydown (the digits, the arrows' direction and Shift).
+  var KEY_ACTIONS = {
+    accept: acceptSelected,
+    reject: rejectSelected,
+    park: parkSelected,
+    'class': function (ev) { var d = Number(ev.code.slice(-1)); pickClass(d === 0 ? 9 : d - 1); },
+    duplicate: rejectDupSelected,
+    'keep-best': rejectDuplicates,
+    // The overlap suggestion on screen, else the dataset check's (R.suggestionKey); no to an
+    // overlap ignores it on this visit.
+    'suggest-yes': function () { suggestionAnswer('suggest-yes'); },
+    'suggest-no': function () { suggestionAnswer('suggest-no'); },
+    unsure: toggleUnsure,
+    reason: function (ev) { setReason(Number(ev.code.slice(5)) - 1); },
+    'accept-likely': acceptLikely,
+    'accept-proposals': acceptProposals,
+    'reject-rest': rejectRest,
+    empty: function () { confirmEmpty(!(cur && cur.labels.empty_confirmed)); },
+    'delete': function () {
+      if (selected < 0) return;
+      if (boxes()[selected].source === 'human') removeBox(selected);
+      else rejectWith(selected, null);
+    },
+    undo: doUndo,
+    save: function () { save('reviewed'); },
+    nudge: function (ev) {
+      var step = ev.shiftKey ? 10 : 1, k = ev.key;
+      nudge(k === 'ArrowLeft' ? -step : (k === 'ArrowRight' ? step : 0),
         k === 'ArrowUp' ? -step : (k === 'ArrowDown' ? step : 0));
-    } else if (k === 'a') {
-      if (ev.shiftKey) acceptProposals(); else acceptSelected();
-    } else if (k === 'r') {
-      if (ev.shiftKey) rejectRest(); else rejectSelected();
-    }
-    // Held keys: `n` and `s` once per press (each costs a walk of the folder, and a second `s` is
-    // what passes the save's "are you sure" steps), like the decision keys above; the arrows
-    // keep repeating.
-    else if (k === 'n') { if (!ev.repeat) skipToNext(); }
-    else if (k === 'e') confirmEmpty(!(cur && cur.labels.empty_confirmed));
-    else if (k === 'z') doUndo();
-    else if (k === 's' || k === 'Enter') { if (!ev.repeat) save('reviewed'); }
-    else if (k === 'j') select(stepShown(1), true);
-    else if (k === 'k') select(stepShown(-1), true);
-    else if (k === 'Delete' || k === 'Backspace') {
-      if (selected >= 0) {
-        if (boxes()[selected].source === 'human') removeBox(selected);
-        else rejectWith(selected, null);
-      }
-    } else if (k === 'Escape') {
+    },
+    'next-box': function () { select(stepShown(1), true); },
+    'prev-box': function () { select(stepShown(-1), true); },
+    escape: function () {
       // The quarter look goes back to the whole frame first; then a two-tap box waiting for its
       // corners is cancelled (Draw itself stays on), else no box is selected. The class sheet
       // (one column) closes before anything else.
@@ -4520,15 +4510,69 @@
       else if (!endQuarters()) {
         if (taps) cancelTaps(true); else select(-1);
       }
+    },
+    'next-frame': skipToNext,
+    'prev-frame': goBack,
+    'zoom-fit': zoomOrFit,
+    quarter: lookQuarter,
+    pan: function () { spaceDown = true; if (!gesture) setCursor('grab'); },
+    image: cycleImg,
+    darker: function () { stepBrightness(-1); },
+    brighter: function () { stepBrightness(1); },
+    flatter: function () { stepContrast(-1); },
+    steeper: function () { stepContrast(1); },
+    'image-reset': function () { setImgView('auto', 0, 0); },
+    spotlight: toggleSpotlight,
+    overview: toggleOvLayout,
+    hide: function () { if (!hideBoxes) { hideBoxes = true; draw(); } },
+    labels: toggleTags,
+    hidden: toggleDismissed,
+    keys: function () { keyTable.open(); }
+  };
+
+  function suggestionAnswer(action) {
+    var route = suggestionRoute(action);
+    if (route === 'done') finishAdjust();
+    else if (route === 'accept' || route === 'dismiss') answerRefine(route === 'accept');
+    else if (route === 'overlap') acceptOverlap();
+    else if (route === 'ignore') ignoreOverlap();
+  }
+
+  document.addEventListener('keydown', function (ev) {
+    var t = ev.target, spaceOff = false;
+    var act = K.resolve(ev, {
+      dialog: function () { return !!document.querySelector('dialog[open]'); },
+      reason: function () { return reasonTarget() >= 0; },
+      quarter: quarterOpen,
+      selected: function () { return selected >= 0; },
+      // Space scrolls the page unless the pointer or the focus is on the frame; it still marks
+      // Space held, so moving onto the frame pans.
+      canvas: function () {
+        var on = overCanvas || document.activeElement === canvas;
+        if (!on) spaceOff = true;
+        return on;
+      },
+      route: suggestionRoute
+    });
+    if (spaceOff) KEY_ACTIONS.pan(ev);
+    // A letter on a box's class select is a shortcut, never "jump to the class starting with it";
+    // the frame takes the focus back.
+    if (t && t.tagName === 'SELECT' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !typing(t, ev.key) &&
+        !document.querySelector('dialog[open]')) {
+      if (ev.key.length === 1) ev.preventDefault();
+      canvas.focus({ preventScroll: true });
     }
-    else if (/^[0-9]$/.test(k)) pickClass(k === '0' ? 9 : Number(k) - 1);
-    else handled = false;
-    if (handled) ev.preventDefault();
+    if (act === null) return;
+    ev.preventDefault();
+    if (act === 'held') return;
+    // A keyboard on a touch device: the notice first, and this key does nothing.
+    if (keyTable.notice.due(true)) { keyTable.notice.show(); return; }
+    KEY_ACTIONS[act](ev);
   });
 
   document.addEventListener('keyup', function (ev) {
-    if ((ev.key === 'h' || ev.key === 'H') && hideBoxes) { hideBoxes = false; draw(); }
-    if (ev.key === ' ' && spaceDown) { spaceDown = false; if (!gesture) hoverCursor(lastPointer); }
+    if (K.lifts(ev, 'hide') && hideBoxes) { hideBoxes = false; draw(); }
+    if (K.lifts(ev, 'pan') && spaceDown) { spaceDown = false; if (!gesture) hoverCursor(lastPointer); }
   });
   window.addEventListener('blur', function () {
     var redraw = hideBoxes;

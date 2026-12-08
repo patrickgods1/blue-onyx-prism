@@ -532,7 +532,7 @@ the order of JPEG noise.
 > on `train prepare|run`). Each run records its mode (`progress.settings.ignore`), and the Comparison card
 > warns when the runs it compares differ in it.
 
-An unsure box (Review tab `d`), a box rejected as too small (the *Too small* button) or, with
+An unsure box (Review tab `t`), a box rejected as too small (the *Too small* button) or, with
 `collect.size_floor` set, a training box under the size floor (`docs/DATASET.md`, Size floor) means "a
 real object, do not train on it" (`docs/DATASET.md`, Ignore regions). None of the trainers here can leave
 a box out of its loss: Ultralytics and transformers show no ignore support and RF-DETR's crowd handling
@@ -1846,7 +1846,7 @@ in `training/autolabel/triage.rs`; change them only after measuring again.
 |---|---|---|
 | Hidden | Pending auto box, score < 0.15, not a `truck`, not found by SAM 3 | Rejected with `reason: "auto_dismissed"`: not drawn or listed until you ask |
 | Likely | Pending auto box, score >= 0.25, the VLM said yes to the yes/no question | Marked with a star, first in the list, and its frame first in the queue. `c` or *Accept likely (N)* accepts them all |
-| Unlikely | Everything else | Drawn quieter, listed after the likely boxes. `Shift+R` clears them |
+| Unlikely | Everything else | Drawn quieter, listed after the likely boxes. `Shift+D` clears them |
 
 - **Only the score hides a box.** A VLM no never does, because 40% of those boxes were real on public sets.
   With the VLM off nothing is likely, and the score still hides boxes.
@@ -1858,7 +1858,7 @@ in `training/autolabel/triage.rs`; change them only after measuring again.
 - **Hidden boxes are recoverable.** They stay in the label file. *Show N hidden* or `i` shows a frame's
   boxes dimmed, `auto=dismissed` finds the frames, and accepting one makes it a label. They are no hard
   negatives and teach no spot memory, since nobody judged them. Before you save, *Anything missing?* says
-  how many are hidden; `q` (or *Look in quarters*) then zooms to each quarter of the frame in turn
+  how many are hidden; `Shift+Q` (or *Look in quarters*) then zooms to each quarter of the frame in turn
   (`QUARTER_SHARE` 0.55 of each side, so an object on a centre line is whole in one; Esc or a fifth
   press shows the whole frame), because missed objects are mostly small or distant. No bulk save takes a frame with hidden boxes: a saved frame claims it is complete,
   so a real object nobody looked at would train as background.
@@ -1901,7 +1901,7 @@ the page says *hidden: you rejected this spot N times*.
   score filter's samples.
 - A box below 0.15 is hidden by the score first, so it reads as `auto_dismissed`.
 
-**Parked spots.** *Real, parked* (`t` on the decision card) accepts the box and adds a spot to
+**Parked spots.** *Real, parked* (`Shift+T` on the decision card) accepts the box and adds a spot to
 `<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). This store exists because the
 repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
 accepted with `reason: "parked_spot"` and keeps its evidence; its frame stays unreviewed. If the VLM said
@@ -2355,7 +2355,7 @@ again: a frame it trained or validated on that a reviewer reopened while the mod
 unreviewed path. The summary says how many of each kind it took; the report adds `taken_reviewed`,
 `taken_unreviewed`, `unreviewed_frames` and `unreviewed_added`.
 
-*Accept this spot on all frames* takes the proposals like any pending box (parked cars), `d` marks an
+*Accept this spot on all frames* takes the proposals like any pending box (parked cars), `t` (unsure) marks an
 unclear one. For a labelers run, see [Spot memory](#spot-memory-of-fixed-cameras).
 
 ### Overlap suggestions
@@ -2427,11 +2427,12 @@ or *From* / *To* days with optional times, by the time each frame was taken in t
 
 **On the Review tab**, *Auto: overlapping boxes* (which sets Status to any and Frames to all collected)
 lists the frames strongest suggestion first. A frame opens on the box it would drop, marked `drop?` on the
-frame and in the list, with its partner marked `keep`, and the decision bar says why. `y` accepts: the box
+frame and in the list, with its partner marked `keep`, and the decision bar says why. `e` accepts: the box
 is rejected as a duplicate (out of `hard_negatives.json` and the repeats history), and a keeper that is a
-hint a save would reject is accepted, so the object keeps a box. On a two-object suggestion `y` keeps both,
-and the save records `overlaps_checked`. To turn a suggestion down, do anything else: decide the boxes
-yourself, or save with both kept. The twin rules are `liveSuggestions` / `acceptOverlap` in
+hint a save would reject is accepted, so the object keeps a box. On a two-object suggestion `e` keeps both,
+and the save records `overlaps_checked`. To turn a suggestion down, press `r` or do anything else: decide the
+boxes yourself, or save with both kept. `r` only stops showing it on this visit (the next suggestion, or
+the dataset check's, comes up); the file keeps it unanswered and the save sends it unchanged. The twin rules are `liveSuggestions` / `acceptOverlap` in
 `assets/review-rules.js` and `live` / `accept` in `collect/labels/overlaps.rs`.
 
 ### Dataset check (cross-check)
@@ -2658,7 +2659,7 @@ suggestion names its box by `target` and `target_label`, so two boxes of differe
 same place each get their own.
 The reviewer's own edits end a suggestion without an answer (`refine::live`, computed when the file is
 read): a `relabel`, `tighten` or `verify` is stale once its box is rejected (also as too small), marked
-unsure (`d`), deleted, moved (`tighten`, `verify`) or relabelled (`relabel`). An unsure
+unsure (`t`), deleted, moved (`tighten`, `verify`) or relabelled (`relabel`). An unsure
 or too-small box is an ignore region, which the judge never judges either; taking the unsure mark back
 makes an unanswered suggestion about it live again. An `add` is stale once a box of its object or an ignore
 box covers it, or a judged reject of its object lies on it.
@@ -2677,9 +2678,9 @@ and `dismiss`, compared in `tests/it/js_rules.rs`) and saves the file as usual: 
 the file a save checks (`refine::check`) and keeps; a check that wrote the frame meanwhile makes the save a
 409 like any other write. A big folder answers `auto=refine` from the review index like the other filters.
 
-**Fitting an accepted missing box.** *Accept: add this box* (`y`) adds the box and keeps it selected and in
-view; the next suggestion waits. Drag the box or its edges (handles on a touch screen) to fit the object, then *Accept box* (`y` again)
-brings the next suggestion (after the last: *s saves*). Meanwhile `w` does nothing, `z` undoes the moves one by
+**Fitting an accepted missing box.** *Accept: add this box* (`e`) adds the box and keeps it selected and in
+view; the next suggestion waits. Drag the box or its edges (handles on a touch screen) to fit the object, then *Accept box* (`e` again)
+brings the next suggestion (after the last: *s saves*). Meanwhile `r` does nothing, `z` undoes the moves one by
 one and then the accept itself (the suggestion is back), and rejecting the box ends the step. Only adds work
 this way; a tighter box, a relabel or a kept label moves on at once. The page marks the box `_adjusting`
 (`ReviewRules.adjustingBox` / `endAdjust`, page-only, never saved; `tests/it/js_review_refine.rs`).
@@ -3312,7 +3313,7 @@ The Review tab's session line counts effort in boxes, since active-learning gain
 effort is counted in boxes rather than images: *Session 23 frames · 64 boxes, 2.8 a minute · 82% accepted
 · 37 min*. Boxes = boxes pending when the frame was served that the save decides, a box made by accepting a
 suggestion, and boxes drawn by hand (`ReviewRules.boxDecisions`, node-tested); a box decided before the
-visit (a frame seen again with `p`), a duplicate, a too-small box, a dismissal, a parked spot's accept and a
+visit (a frame seen again with `Shift+G`), a duplicate, a too-small box, a dismissal, a parked spot's accept and a
 "don't want" box the save rejects unseen are no decision. A minute is the frames' own time (load to save,
 at most 10 min each), so breaks do not count. *% accepted* is over the same decided boxes. The *Going fast*
 note (the last 10 frames much faster while accepting more) and the break note every 45 min are unchanged.
