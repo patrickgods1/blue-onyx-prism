@@ -22,7 +22,7 @@
     var sideDrag = null;   // {id (pointer), x, w (at the start), max, want, raf}
     var sideW = (function () {
       var kept = prefText('side-w');
-      if (kept != null) return window.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
+      if (kept != null) return globalThis.ReviewTouch.sideWidth(parseFloat(kept), SIDE_MIN, Infinity, SIDE_W);
       if (prefText('wide') === '1') {
         setPrefText('side-w', String(SIDE_WAS_WIDE));
         // The old switch goes only once the width is kept (a full storage keeps both as they were).
@@ -36,7 +36,7 @@
     // The widest the panel gets (style.css's 60% of the grid).
     function sideMax() { return grid ? Math.floor(grid.clientWidth * SIDE_MAX_SHARE) : SIDE_W; }
     function setSideW(w, max) {
-      sideW = window.ReviewTouch.sideWidth(w, SIDE_MIN, max, SIDE_W);
+      sideW = globalThis.ReviewTouch.sideWidth(w, SIDE_MIN, max, SIDE_W);
       var v = sideW + 'px';
       if (grid && grid.style.getPropertyValue('--rv-side-w') !== v) grid.style.setProperty('--rv-side-w', v);
     }

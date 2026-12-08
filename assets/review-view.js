@@ -17,8 +17,8 @@
     // on night / IR frames, else off), off, bright (levels stretched, lifted), eq (histogram
     // equalised); `brightness` and `contrast` (-100 .. 100; View's sliders, [ ] and { }) on top.
     // Kept per viewer, the same from frame to frame.
-    var imgView = window.ReviewTouch.viewSettings(null);
-    try { imgView = window.ReviewTouch.viewSettings(prefJson('view')); } catch (e) { /* the defaults */ }
+    var imgView = globalThis.ReviewTouch.viewSettings(null);
+    try { imgView = globalThis.ReviewTouch.viewSettings(prefJson('view')); } catch (e) { /* the defaults */ }
     // The adjusted frame (viewSource), only while the setting is not neutral: {img, w, h, canvas,
     // c (its context), orig (the frame's pixels, read once per frame), out (one ImageData, written
     // through the table at each change), hist, n, mode, b, k (the setting it shows; k the contrast),
@@ -67,8 +67,8 @@
     // A new setting from a key or a View button: kept, said once, drawn.
     function setImgView(mode, brightness, contrast) {
       imgView.mode = mode;
-      imgView.brightness = window.ReviewTouch.viewLevel(brightness);
-      imgView.contrast = window.ReviewTouch.viewLevel(contrast);
+      imgView.brightness = globalThis.ReviewTouch.viewLevel(brightness);
+      imgView.contrast = globalThis.ReviewTouch.viewLevel(contrast);
       saveImgView();
       syncSliders();
       say(imgLabel() + ' (view only: the frame is not changed).');
@@ -93,7 +93,7 @@
     function wireSlider(input, out, key) {
       if (!input) return;
       input.addEventListener('input', function () {
-        var v = window.ReviewTouch.viewLevel(Number(input.value));
+        var v = globalThis.ReviewTouch.viewLevel(Number(input.value));
         if (imgView[key] === v) return;
         imgView[key] = v;
         setText(out, signedLevel(v));
@@ -156,7 +156,7 @@
           for (i = 0; i < orig.length; i += step) { hist[(orig[i] * 77 + orig[i + 1] * 150 + orig[i + 2] * 29) >> 8]++; n++; }
           vc.n = n || 1;
         }
-        var lut = window.ReviewTouch.viewLut(vc.hist, vc.n, mode, b, k, viewTable);
+        var lut = globalThis.ReviewTouch.viewLut(vc.hist, vc.n, mode, b, k, viewTable);
         var s = vc.orig, d = vc.out.data, len = s.length;
         for (i = 0; i < len; i += 4) { d[i] = lut[s[i]]; d[i + 1] = lut[s[i + 1]]; d[i + 2] = lut[s[i + 2]]; }
         vc.c.putImageData(vc.out, 0, 0);

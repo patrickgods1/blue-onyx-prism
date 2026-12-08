@@ -16,10 +16,9 @@
 // the key table and the `?` overlay (review-keys.js), the drafts' decisions (review-draft.js), the
 // view-only image setting (review-view.js), the camera's repeats and spots (review-spots.js), the
 // side panel's width (review-panel-width.js), the filters (review-filters.js) and Rescan folder
-// (review-rescan.js); the pure rules (review-rules.js, review-touch.js, review-need.js); the
-// shared DOM and fetch helpers
-// (assets/dom.js). The overlap check's stored suggestions show on the frame, and `y` accepts the
-// one on screen. The dataset check's suggestions (`labels.refine`,
+// (review-rescan.js); the pure rules (review-rules.js, review-touch.js, review-need.js); the shared
+// DOM and fetch helpers (assets/dom.js). The overlap check's stored suggestions show on the frame,
+// and `y` accepts the one on screen. The dataset check's suggestions (`labels.refine`,
 // `refine_live`; Auto filter "dataset check suggestions", `auto=refine[&refine_kind=]`) come after
 // them, one at a time, strongest first: drawn on the frame (a dashed proposed box, or the box they
 // are about marked and selected), `y` accepts and `w` says no (R.answerRefine), saved with the
@@ -48,7 +47,8 @@
 // shown only once its image is decoded. The layout is still from frame to frame (a HUD of fixed
 // slots, a frame box of one size, the side panel's foot pinned, one-column docks of one height):
 // setHud, sizeStage, revealFrame.
-// No inline handlers (CSP): everything is wired here; server values come from data-*.
+// No inline handlers (CSP): everything is wired here or in the review-*.js parts it initialises;
+// server values come from data-*.
 (function () {
   'use strict';
   var root = document.getElementById('review');
