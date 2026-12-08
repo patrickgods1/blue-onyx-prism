@@ -221,8 +221,8 @@ dialog.rail-drawer .rail { padding-top: max(var(--sp-3), env(safe-area-inset-top
   .rail nav a { min-height: 44px; }
   .theme-switch label { display: flex; align-items: center; justify-content: center; min-height: 44px; }
   /* The top bar (the Menu button) stays at the top while the page scrolls, under the notch's
-     inset; anchors and scrolled-to cards land below it. Not on Review, whose script scrolls the
-     frame to the top. */
+     inset; anchors and scrolled-to cards land below it. Not on Review: its work area fits under the
+     bar (review.js sizeStage), and only a screen too short for it scrolls the bar away. */
   .shell:not([data-page="review"]) .topbar { position: sticky; top: 0; z-index: 20; padding-top: env(safe-area-inset-top); }
   html:has(> body.shell:not([data-page="review"])) { scroll-padding-top: calc(44px + env(safe-area-inset-top) + var(--sp-2)); }
 }
@@ -805,13 +805,15 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 #review > details.rv-bulk, #review > details.rv-filters-card, #review > .rv-help { max-width: 75rem; }
 /* Two columns: the editor, then the side panel at the width its handle sets (review-panel-width.js
    `--rv-side-w`, per viewer), held between 280 px and 60% of the grid, so a smaller window never
-   squeezes the editor and no script follows the window's size. */
-.review-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, var(--rv-side-w, 400px), 60%); gap: 1rem; align-items: start; }
+   squeezes the editor. With no width kept, the width that leaves the frame the stage's height
+   (`--rv-side-auto`, review.js sizeStage: 280 to 400 px). */
+.review-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, var(--rv-side-w, var(--rv-side-auto, 400px)), 60%); gap: 1rem; align-items: start; }
 /* While the handle is dragged nothing gets selected. */
 .review-grid.rv-resizing { -webkit-user-select: none; user-select: none; cursor: col-resize; }
-/* The side panel stays in view while the page scrolls, at the window's height: its body scrolls
-   (the box list scrolls inside it first), its foot (message, actions) is pinned to its bottom. */
-.review-side { position: sticky; top: 0.5rem; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); overflow: hidden; display: flex; flex-direction: column; padding: 0; }
+/* The side panel stays in view while the page scrolls, as tall as the work area (`--rv-fit`, the
+   window under what is above the grid: review.js sizeStage): its body scrolls (the box list scrolls
+   inside it first), its foot (message, actions) is pinned to its bottom. */
+.review-side { position: sticky; top: 0.5rem; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); height: var(--rv-fit, calc(100dvh - 1rem)); overflow: hidden; display: flex; flex-direction: column; padding: 0; }
 .rv-side-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 0.7rem 0.9rem 0.4rem; }
 .rv-side-body > * { flex: none; }
 .rv-side-body > .review-boxes { flex: 1 1 0; min-height: 8rem; max-height: none; margin: 0.3rem 0; }
@@ -852,6 +854,13 @@ table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 details.rv-stats { position: relative; font-size: var(--fs-sm); }
 details.rv-stats > summary { margin: 0; white-space: nowrap; }
 details.rv-stats > .review-counts { position: absolute; z-index: 25; right: 0; top: calc(100% + var(--sp-1)); width: max-content; max-width: min(40rem, calc(100vw - 2rem)); max-height: 60vh; max-height: 60dvh; overflow-y: auto; padding: var(--sp-2) var(--sp-3); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); flex-direction: column; flex-wrap: nowrap; overflow-wrap: anywhere; }
+/* What is over the work area keeps one height (review.js sizeStage fits the work area under it,
+   and a size changing there would size the frame again): the Train strip one line, its place kept
+   before it fills in; a running job's line on #rv-al-status (its progress bar shown) one line. */
+.shell[data-page="review"] .train-strip, .shell[data-page="review"] .train-strip[hidden] { display: block; height: 1.3rem; margin: 0 0 var(--sp-2); overflow: hidden; line-height: 1.3rem; }
+.shell[data-page="review"] .train-strip[hidden] { visibility: hidden; }
+.shell[data-page="review"] ul.train-counts { flex-wrap: nowrap; margin: 0; white-space: nowrap; }
+#rv-al-progress:not([hidden]) + #rv-al-status > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-al-link { white-space: nowrap; }
 details.rv-filters-card { margin: 0.2rem 0 0.5rem; font-size: var(--fs-sm); }
 details.rv-filters-card > summary { overflow-wrap: anywhere; margin: 0; }
@@ -919,10 +928,10 @@ details.rv-panel-opts > label { display: flex; flex-direction: column; gap: 0.25
 .rv-details-pace { margin-top: 0.3rem; }
 .rv-details-pace:empty { display: none; }
 .review-meta { font-size: var(--fs-sm); margin: 0 0 0.4rem; overflow-wrap: anywhere; }
-/* Two columns: the HUD row, the frame box and the tool row fill the window; the page lands every
-   frame with the grid's top at the same place (review.js revealFrame). */
+/* Two columns: the HUD row, the frame box, the tool row and the legend fill the work area
+   (`--rv-fit`: the window under what is above the grid, review.js sizeStage). */
 @media (min-width: 901px) {
-  .review-stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); container: rv-stage / inline-size; }
+  .review-stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 1rem); height: calc(100dvh - 1rem); height: var(--rv-fit, calc(100dvh - 1rem)); container: rv-stage / inline-size; }
   .review-stage:has(#rv-none:not([hidden])) { height: auto; }
   .rv-head { flex: none; margin-bottom: 0.4rem; }
   /* The frame box: the height the tallest frame seen needs at the editor's width (`--rv-stage-ar`,

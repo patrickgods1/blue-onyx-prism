@@ -2536,14 +2536,28 @@
     }
   }
 
+  // The work area fits the window under what the page shows above it, so loading the page scrolls
+  // nothing (the top bar, the title, the counts and the filters stay in sight). Two columns:
+  // `--rv-fit` on #review (style.css: the stage's and the side panel's height) is the window's
+  // height from the grid's place on the page down, less FIT_GAP. One column: the frame box's height
+  // counts the room over the HUD (the top bar) in. Only when that leaves the work area too little
+  // room (an open Filters card, a short window, a phone on its side: under FIT_MIN of the window on
+  // two columns, a frame under MIN_STAGE on one) is it sized for the window as before and a new
+  // frame scrolls the page down to it (`fitScroll`, the page's scroll then; revealFrame).
+  var FIT_GAP = 8, FIT_MIN = 0.6;
+  var fitScroll = 0;
+  function docTop(e) { return e.getBoundingClientRect().top + window.pageYOffset; }
+  function setVar(e, k, v) { if (e && e.style.getPropertyValue(k) !== v) e.style.setProperty(k, v); }
+
   // One column: the frame box's height (`--rv-stage-h`) is the tallest frame's this viewer has
   // seen (its ratio kept in storage, `stage-ar`), so a frame of a wider ratio letterboxes and the
-  // HUD, the buttons and the card under it never move: the overview (shown while following, the
-  // default) and the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport
-  // height. Two columns: the stylesheet sizes the box (the window between the HUD and the tool
-  // row).
-  var STAGE_CAP = 0.6, MIN_STAGE = 0.4, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
-  var STAGE_AR = 4 / 3;
+  // HUD, the buttons and the card under it never move: the overview (shown while following, the default) and
+  // the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport height. Two
+  // columns: the stylesheet sizes the box (the stage between the HUD and the tool row), and with no
+  // width kept the side panel takes the width that leaves the frame that height (`--rv-side-auto`,
+  // between SIDE_AUTO_MIN and SIDE_AUTO_MAX: review-panel-width.js's narrowest and default).
+  var STAGE_CAP = 0.6, MIN_STAGE = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
+  var STAGE_AR = 4 / 3, SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400;
   // CSS px: the card's question line and two rows under it (the answers, then Accept likely / the
   // reason chips / a suggestion, or the main answers and that row); the dock.
   var CARD_PEEK = 136, DOCK_MIN = 86;
@@ -2558,15 +2572,31 @@
       stageAr = ar;
       setPrefText('stage-ar', String(Math.round(ar * 1000) / 1000));
     }
+    var hh = function (e) { return e ? e.getBoundingClientRect().height : 0; };
     if (!oneColumn.matches) {
       if (frameBox.style.getPropertyValue('--rv-stage-h')) frameBox.style.removeProperty('--rv-stage-h');
-      // Two columns: the frame box is as tall as the tallest frame seen needs at the editor's
-      // width (style.css, at most the window's room), so the tool row sits right under the frame
-      // and stays put when a frame of another ratio letterboxes in it.
-      var sa = String(Math.round(Math.min(stageAr || ar, ar) * 1000) / 1000);
-      if (frameBox.style.getPropertyValue('--rv-stage-ar') !== sa) frameBox.style.setProperty('--rv-stage-ar', sa);
+      // The frame box is as tall as the tallest frame seen needs at the editor's width (style.css,
+      // at most the stage's room), so the tool row sits right under the frame and stays put when a
+      // frame of another ratio letterboxes in it.
+      var sa = Math.min(stageAr || ar, ar);
+      setVar(frameBox, '--rv-stage-ar', String(Math.round(sa * 1000) / 1000));
+      if (!grid) return;
+      var vh = window.innerHeight, top = docTop(grid), room = vh - top - FIT_GAP;
+      fitScroll = room >= FIT_MIN * vh ? 0 : Math.max(0, Math.round(top - FIT_GAP));
+      var fit = Math.round(fitScroll ? vh - 2 * FIT_GAP : room);
+      setVar(root, '--rv-fit', fit + 'px');
+      // The stage's parts over and under the frame box (HUD, tool row, legend) keep their heights.
+      var legend = stage && stage.querySelector('.rv-legend');
+      if (stage && legend && !frameBox.hidden) {
+        var st = stage.getBoundingClientRect(), fb = frameBox.getBoundingClientRect();
+        var fixed = (fb.top - st.top) + (legend.getBoundingClientRect().bottom - fb.bottom);
+        var gap = parseFloat(window.getComputedStyle(grid).columnGap) || 0;
+        var side = Math.round(grid.clientWidth - gap - Math.max(0, fit - fixed) * sa);
+        setVar(grid, '--rv-side-auto', clamp(side, SIDE_AUTO_MIN, SIDE_AUTO_MAX) + 'px');
+      }
       return;
     }
+    if (root.style.getPropertyValue('--rv-fit')) root.style.removeProperty('--rv-fit');
     // At least a 4:3 frame's height (with 16:9 the commonest camera ratio): a session mixing the
     // two never grows the box.
     var a = Math.min(stageAr || ar, ar, STAGE_AR);
@@ -2574,36 +2604,51 @@
     var h = followPref()
       ? Math.round(Math.min(w / a, OV_SHARE * svh)) + OV_GAP + Math.min(w / a, FRAME_SHARE_OV * svh)
       : Math.min(w / a, FRAME_SHARE * svh);
-    // The cap also leaves the HUD, the view buttons, the message line, the top of the card, the
-    // row of Back / Skip / Next and the dock on one screen (their heights are the layout's own).
-    var hh = function (e) { return e ? e.getBoundingClientRect().height : 0; };
-    var tools = root.querySelector('.rv-tools');
+    // The cap also leaves the HUD, the view buttons, the legend, the message line, the card's row,
+    // the row of Back / Skip / Next and the dock on one screen (their heights are the layout's
+    // own), under the top bar (`above`, unless that leaves the frame under MIN_STAGE: fitScroll).
     var dock = Math.max(hh(decideBar), hh(saveBtn && saveBtn.closest('.rv-actions-main')), DOCK_MIN);
     var box = frameBox.getBoundingClientRect(), hudTop = hud ? hud.getBoundingClientRect().top : box.top;
-    // From the frame box's foot to the card's top (the view buttons, gaps, the message line), as
-    // laid out, while the card is there; else the sum of what is known.
-    var between = decide.offsetParent ? decide.getBoundingClientRect().top - box.bottom : hh(tools) + 5 + hh(msg) + 12;
-    var rest = 4 + (box.top - hudTop) + between + CARD_PEEK + hh(moreRow) + dock;
-    var cap = Math.max(MIN_STAGE * svh, Math.min(STAGE_CAP * svh, svh - rest));
-    var px = Math.round(Math.min(h, cap)) + 'px';
+    // From the frame box's foot to the card's top (the view buttons, the legend, gaps, the message
+    // line), as laid out, while the card is there; else the sum of what is known.
+    var between = decide.offsetParent ? decide.getBoundingClientRect().top - box.bottom
+      : hh(root.querySelector('.rv-tools')) + hh(stage && stage.querySelector('.rv-legend')) + 5 + hh(msg) + 12;
+    var rest = (box.top - hudTop) + between + CARD_PEEK + hh(moreRow) + dock;
+    var above = hud ? docTop(hud) : 0;
+    fitScroll = svh - rest - above >= MIN_STAGE * svh ? 0 : Math.max(0, Math.round(above - 4));
+    var cap = Math.max(MIN_STAGE * svh, Math.min(STAGE_CAP * svh, svh - rest - (fitScroll ? 4 : above)));
     var ov = Math.round(Math.min(w / a, OV_SHARE * svh)) + 'px';
-    if (frameBox.style.getPropertyValue('--rv-ov-h') !== ov) frameBox.style.setProperty('--rv-ov-h', ov);
-    if (frameBox.style.getPropertyValue('--rv-stage-h') !== px) frameBox.style.setProperty('--rv-stage-h', px);
+    setVar(frameBox, '--rv-ov-h', ov);
+    setVar(frameBox, '--rv-stage-h', Math.round(Math.min(h, cap)) + 'px');
   }
 
-  // A new frame lands at the same place, to the pixel: one column with the HUD 4 px under the
-  // window's top, two columns with the grid 8 px under it (the frame box and the side panel fill
-  // the window from there). The box list starts at its top.
+  // A new frame lands at the same place: the page's top (nothing scrolled: the work area fits under
+  // what is above it), or where sizeStage's fitScroll puts the work area when it does not (one
+  // column the HUD 4 px under the window's top, two columns the grid FIT_GAP under it). The box
+  // list starts at its top.
   function revealFrame() {
     releaseFrame();
     boxList.scrollTop = 0;
     sizeStage();
     revealSelected();
-    if (!grid) return;
-    var head = oneColumn.matches && hud && hud.getBoundingClientRect().height ? hud : grid;
-    var at = oneColumn.matches ? 4 : 8;
-    var top = head.getBoundingClientRect().top;
-    if (Math.abs(top - at) > 0.5) window.scrollBy(0, top - at);
+    if (Math.abs(window.pageYOffset - fitScroll) > 0.5) window.scrollTo(window.pageXOffset, fitScroll);
+  }
+
+  // What is over the work area changes height (the Train strip filled in after the page loads, a
+  // job's progress, the Filters card opened or closed): the work area fits again, once per
+  // animation frame. Nothing scrolls until the next frame comes (revealFrame).
+  var fitQueued = false;
+  function queueFit() {
+    if (fitQueued) return;
+    fitQueued = true;
+    window.requestAnimationFrame(function () { fitQueued = false; sizeStage(); });
+  }
+  if (window.ResizeObserver) {
+    var aboveSizes = new window.ResizeObserver(queueFit);
+    ['.topbar', '.train-title', '#train-strip', '.rv-bar', '#rv-al-progress', '#rv-al-status', '#rv-filters-card'].forEach(function (q) {
+      var e = document.querySelector(q);
+      if (e) aboveSizes.observe(e);
+    });
   }
 
   // ---- edits --------------------------------------------------------------------------------

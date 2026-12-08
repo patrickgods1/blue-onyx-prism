@@ -1325,8 +1325,11 @@ camera; all of them stay in *Details*); the progress always shows. The view butt
 An overview of the whole frame, with the zoomed part outlined, sits at the top of the side panel (the default)
 or, with `o`, *Overview in a corner* (View menu or Panel options) always shown in a corner of the frame. Drag
 the outline to pan, use the wheel over the overview to zoom, tap an empty spot to centre the view there, or tap
-a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too, double-click for
-the default); it is kept for your next visits and never takes more than 60% of the page. The last choice of
+a box to select it. Drag the side panel's left edge to set its width (arrow keys on it too); it is kept for your next visits and
+never takes more than 60% of the page. Until you set one (and after a double-click on the edge) the panel takes
+the width that lets the frame fill the window's height, 280 to 400 px. The work area fits the window under the
+title, the counts and the filters, so the page does not scroll when it loads; only when they leave it too little
+room (an open Filters card, a short window, a phone on its side) does each new frame scroll the page to it. The last choice of
 *Fit whole frame* or *Zoom to box* is remembered for the next box and frame; after a zoom you set yourself
 (wheel, pinch, pan, overview drag) the next box is framed with *Zoom to box*.
 
