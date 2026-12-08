@@ -67,6 +67,8 @@ console.log(JSON.stringify(req.map((r) => {
     // page shows and what the keys act on, before and after, and what a save would send.
     const labels = clone(r.labels);
     R.markServed(labels);
+    // Yes on the same suggestion, on a copy taken before anything: what a change looks like.
+    const other = clone(labels);
     const cur = { labels: labels, overlap_live_boxes: r.overlap_live_boxes };
     const live = () => R.liveSuggestions(cur, R.dupGroups(labels.boxes, r.classes, r.hidden));
     let ignored = [];
@@ -88,7 +90,6 @@ console.log(JSON.stringify(req.map((r) => {
     ignored = R.ignoreOverlap(ignored, live()[0]);   // again: no second entry
     const after = look();
     // Yes on the same suggestion does change what a save sends: the comparison can tell.
-    const other = clone(labels);
     const ocur = { labels: other, overlap_live_boxes: r.overlap_live_boxes };
     R.acceptOverlap(other, R.liveSuggestions(ocur, R.dupGroups(other.boxes, r.classes, r.hidden))[0]);
     return {
