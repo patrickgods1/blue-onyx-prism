@@ -1793,7 +1793,10 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-hud-camera { grid-area: 2 / 1; }
   .rv-hud-scene { grid-area: 2 / 2; }
   .rv-hud-time { grid-area: 2 / 3; }
-  .rv-hud-pick { grid-area: 2 / 5; }
+  /* The random pick chip takes the row's free cell too (under nothing), so it is never cut. */
+  .rv-hud-pick { grid-area: 2 / 4 / 3 / 6; justify-content: flex-end; }
+  .rv-hud .rv-pick { padding: 0 var(--sp-1); }
+  .rv-hud-pick > .rv-pick { flex: none; overflow: visible; text-overflow: clip; }
   .rv-hud-pace { display: none; }
   .rv-hud-unit { display: none; }
   .rv-hud-meter { width: 1.8rem; }
@@ -1810,6 +1813,9 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-tools .rv-slot { width: auto; overflow: visible; }
   /* One column is always the touch UI (review.js touchUi): Draw and Redraw, the image setting in View. */
   .rv-tools .rv-tool-image, .rv-tools .rv-tool-zoom, .rv-tools .rv-tool-zoomout, .rv-tools .rv-tool-zoomin { display: none; }
+  /* A button that does not apply here (Zoom to box / Fit, Redraw with no box selected) leaves no
+     empty cell: the shown ones share the row. */
+  .rv-tools > .rv-slot:has(> .rv-off), .rv-tools > .rv-slot:has(> [hidden]) { display: none; }
   .rv-side-top, .rv-side-resize { display: none; }
   .rv-tools button.small, .rv-tools .rv-view-menu > summary { min-height: 44px; padding: 0.1rem 0.5rem; justify-content: center; }
   /* View, open: a sheet over the screen's foot (over the dock), so all of it is on screen and the
@@ -1821,7 +1827,11 @@ td.tr-bal-bars { vertical-align: middle; }
   /* Back, Skip, Next, Undo: a row stuck right over the dock (`--rv-dock-h`, the dock's one height),
      the same in both of its modes; its fifth cell holds Save & next while the dock holds the answers
      (review.js placeSave), else a stand-in, so the four never change place or size. */
-  #review { --rv-dock-h: calc(2.1rem + 89px + env(safe-area-inset-bottom)); }
+  /* `--rv-more-h`: that row's height (a 44 px button, its padding, its top border). Both are on
+     the root, whose scroll padding keeps a focused control above them (Tab never leaves one under
+     the bars; scroll padding moves no layout, so sizeStage measures the same). */
+  :root:has(#review) { --rv-dock-h: calc(2.1rem + 89px + env(safe-area-inset-bottom)); --rv-more-h: calc(45px + 0.6rem); scroll-padding-bottom: calc(var(--rv-dock-h) + var(--rv-more-h)); }
+  :root.kb-open:has(#review) { scroll-padding-bottom: 0; }
   .rv-actions-more { order: 19; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.3rem; position: sticky; bottom: var(--rv-dock-h); z-index: 9; margin: 0.3rem -0.6rem 0; padding: 0.3rem 0.6rem; background: var(--card); border-top: 1px solid var(--border); }
   .rv-actions-more button { min-width: 0; min-height: 44px; margin: 0; padding: 0.1rem 0.2rem; }
   .rv-actions-more #rv-keys-open { display: none; }
@@ -1830,6 +1840,11 @@ td.tr-bal-bars { vertical-align: middle; }
   .review-side .rv-flow-acts { order: 5; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem; margin: 0.25rem 0; }
   .rv-flow-acts button.small { min-width: 0; height: 44px; margin: 0; }
   .review-side #rv-msg { order: 3; height: 1.5rem; margin: 0; font-size: var(--fs-sm); }
+  /* A message whose line is under the bars or off screen (review.js fitMsg, `rv-msg-float`) opens
+     just above the bars at the screen's foot, never over them or their buttons; one whose line is
+     on screen opens over its line, as on a wide screen. */
+  #review #rv-msg.rv-msg-float > .rv-msg-full { position: fixed; left: max(0.5rem, env(safe-area-inset-left)); right: max(0.5rem, env(safe-area-inset-right)); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); max-height: 40vh; max-height: 40svh; }
+  html.kb-open #review #rv-msg.rv-msg-float > .rv-msg-full { position: absolute; left: -0.45rem; right: -0.45rem; bottom: 0; }
   .review-side #rv-decide { order: 4; }
   /* The parts whose height changes from box to box come last, so what is above them stays put: the
      box list right under the card. */
@@ -1870,7 +1885,10 @@ td.tr-bal-bars { vertical-align: middle; }
   .rv-q-body { min-height: 0; }
   .rv-q-btns.rv-q-answers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rv-q-answers > .rv-q-ph { display: none; }
-  .rv-q-answers > button.small { min-height: 44px; font-size: var(--fs-sm); padding-left: 0.4rem; padding-right: 0.4rem; }
+  /* The card's answers (while the dock holds Save & next), three to a row as in the bar: a label
+     wraps and the key chip goes whole to the next line, never cut. */
+  .rv-q-answers > button.small { min-height: 44px; font-size: var(--fs-sm); padding-left: 0.4rem; padding-right: 0.4rem; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.2; }
+  .rv-q-answers kbd.rv-key { white-space: nowrap; }
   .rv-q-body.rv-q-none { min-height: 0; }
   /* The card's row (review.js renderDecision, one row high): with the answers in the card, a cell of
      the grid's whole width between their two rows (a suggestion's head and first line, else the
@@ -1908,16 +1926,15 @@ td.tr-bal-bars { vertical-align: middle; }
     .rv-bar-btns { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     .rv-decide-bar button.small { font-size: var(--fs-sm); }
     .rv-actions-main > #rv-save { flex: 2 1 0; }
-    #review { --rv-dock-h: calc(1.9rem + 41px + env(safe-area-inset-bottom)); }
+    :root:has(#review) { --rv-dock-h: calc(1.9rem + 41px + env(safe-area-inset-bottom)); --rv-more-h: calc(41px + 0.6rem); }
     /* The dock and the row over it are fixed to the window's foot here, not stuck: the frame and its
        view buttons fill the window down to them (review.js sizeStage, exact mode), so the row's
        place is above the side panel's top, where a sticky row (held inside the panel) cannot go.
-       The page ends with their height free (the row: 40 px, its padding, its border), so nothing
-       stays under them. */
+       The page ends with their height free, so nothing stays under them. */
     #review .rv-actions-more, #review .review-grid > .rv-decide-bar, #review .rv-actions-main { position: fixed; left: 0; right: 0; margin: 0; padding-left: max(0.6rem, env(safe-area-inset-left)); padding-right: max(0.6rem, env(safe-area-inset-right)); }
     #review .review-grid > .rv-decide-bar, #review .rv-actions-main { bottom: 0; }
     #review .rv-actions-more { bottom: var(--rv-dock-h); }
-    #review { padding-bottom: calc(var(--rv-dock-h) + 41px + 0.6rem); }
+    #review { padding-bottom: calc(var(--rv-dock-h) + var(--rv-more-h)); }
     html.kb-open #review .rv-actions-more, html.kb-open #review .review-grid > .rv-decide-bar, html.kb-open #review .rv-actions-main { position: static; }
     html.kb-open #review { padding-bottom: 0; }
   }

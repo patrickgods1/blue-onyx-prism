@@ -300,12 +300,17 @@
     }, MSG_DIM_MS) : null;
     if (text) fitMsg();
   }
-  // Opens the message when its line cuts it (after the buttons a caller adds: call again then).
+  // Opens the message when its line cuts it (after the buttons a caller adds: call again then):
+  // in place over its line; or while the line is out of sight (msgUnseen), then just above the
+  // bars at the screen's foot (`rv-msg-float`, style.css). A save's green note is no warning: out
+  // of sight, it is not shown.
   function fitMsg() {
     var t = msg.querySelector('.rv-msg-text');
     if (!t || msg.classList.contains('rv-msg-open')) return;
     var line = msgLine();
-    if (t.scrollWidth <= t.clientWidth + 1 && line.scrollWidth <= line.clientWidth + 1) return;
+    var unseen = msgUnseen();
+    if (unseen && msg.classList.contains('ok-text')) return;
+    if (t.scrollWidth <= t.clientWidth + 1 && line.scrollWidth <= line.clientWidth + 1 && !unseen) return;
     var full = el('div', 'rv-msg-full');
     var copy = line.cloneNode(true);
     var mine = line.querySelectorAll('button'), theirs = copy.querySelectorAll('button');
@@ -315,14 +320,39 @@
     full.appendChild(copy);
     msg.appendChild(full);
     msg.classList.add('rv-msg-open');
+    msg.classList.toggle('rv-msg-float', unseen);
     msg.classList.remove('rv-msg-old');
     msgOpenTimer = setTimeout(function () { msgOpenTimer = null; closeMsg(); }, MSG_OPEN_MS);
+  }
+  // One column: the message line is under the bars at the screen's foot (a phone on its side lands
+  // with the frame over them) or scrolled off screen, so a message there would go unseen.
+  function msgUnseen() {
+    if (!oneColumn || !oneColumn.matches || document.documentElement.classList.contains('kb-open')) return false;
+    var r = msg.getBoundingClientRect();
+    if (!r.height) return false;
+    return r.top < 0 || r.bottom > screenFoot() + 1;
+  }
+  // Where the screen ends for the page's content: one column, the top of the bars at its foot.
+  function screenFoot() {
+    var foot = window.innerHeight;
+    var row = oneColumn && oneColumn.matches && moreRow && moreRow.getBoundingClientRect();
+    if (row && row.height) foot = Math.min(foot, row.top);
+    return foot;
+  }
+  // A sentence the card's note may say too (no box selected: "Anything missing?", what saving
+  // does) goes to the message line unless that note says it and is in sight: one sentence in one
+  // place, the line kept for what an action did. Both are filled the same way (K.fill, the same
+  // touch wording). Call after the card is drawn (refresh, select).
+  function sayNote(text) {
+    var note = !boxes()[selected] && decide && decide.querySelector('.rv-q-note');
+    var r = note && note.textContent && text.indexOf(note.textContent) >= 0 && note.getBoundingClientRect();
+    say(r && r.height && r.top >= 0 && r.bottom <= screenFoot() + 1 ? '' : text);
   }
   // Back to one line (`quiet`: a new message comes, no dimming).
   function closeMsg(quiet) {
     if (msgOpenTimer) { clearTimeout(msgOpenTimer); msgOpenTimer = null; }
     if (!msg.classList.contains('rv-msg-open')) return;
-    msg.classList.remove('rv-msg-open');
+    msg.classList.remove('rv-msg-open', 'rv-msg-float');
     var full = msg.querySelector('.rv-msg-full');
     if (full) full.remove();
     if (!quiet && msgDim) msg.classList.add('rv-msg-old');
@@ -472,7 +502,7 @@
     var u = undecidedCount(), c = uncheckedCount();
     if (u) say(u + ' box(es) still undecided.');
     else if (c) say('Check pass: ' + c + ' accepted / rejected box(es) left to double-check ({accept} keep / accept, {reject} reject).');
-    else say('Every box decided and checked: {save} saves.');
+    else sayNote('Every box decided and checked: ' + saveSays(noHover.matches));
   }
 
   function fmtScore(s) { return (typeof s === 'number') ? s.toFixed(2) : ''; }
@@ -747,7 +777,7 @@
 
   // What the status line adds about the suggestions left on the frame.
   function refineLeft() {
-    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: {save} saves.';
+    return refineCur ? ' ' + refineCur.n + ' more suggestion(s) on this frame.' : ' No suggestion left on this frame: ' + saveSays(noHover.matches);
   }
 
   // {suggest-yes} (Accept box) on an accepted add's box: the adjusting is done (R.endAdjust; no
@@ -917,6 +947,9 @@
 
   function lookQuarter() {
     if (!quarterOpen()) return false;
+    // The look is on the frame: the work area back where a frame lands (revealFrame's place) when
+    // the page was scrolled away from it (to the panel, under the frame).
+    if (Math.abs(window.pageYOffset - fitScroll) > 1) { releaseFrame(); window.scrollTo(window.pageXOffset, fitScroll); }
     if (quarter < 0) quarterFollow = view.follow;
     var next = quarter + 1;
     if (next > 3) { endQuarters(); return true; }
@@ -928,7 +961,7 @@
     view.ox = r[0]; view.oy = r[1];
     clampView();
     refresh();
-    say(missingText());
+    sayNote(missingText());
     return true;
   }
 
@@ -940,7 +973,7 @@
     view.custom = false;
     view.z = 1; view.ox = 0; view.oy = 0;
     refresh();
-    if (quarterOpen()) say(missingText());
+    if (quarterOpen()) sayNote(missingText());
     return true;
   }
 
@@ -1764,9 +1797,10 @@
       if (best) parts.push('SigLIP ' + best + ' ' + fmtScore(b.species_scores[best]));
     }
     if (b.source === 'model') {
+      // "model prediction 0.67": what found it, then its score (unless the line shows it).
       var m = ['model'];
-      if (b.score != null && !names.length && fmtScore(b.score) !== lineScore) m.push(fmtScore(b.score));
       if (b.origin) m.push(b.origin.replace(/_/g, ' '));
+      if (b.score != null && !names.length && fmtScore(b.score) !== lineScore) m.push(fmtScore(b.score));
       if (b.reason) m.push(b.reason);
       parts.push(m.join(' '));
     } else if (isDismissed(b)) parts.push(hiddenWhy(b));
@@ -1946,7 +1980,8 @@
     boxTools.hidden = !n;
   }
 
-  // The "Anything missing?" question, with the frame's dismissed boxes when they are off.
+  // The "Anything missing?" question, with the frame's dismissed boxes when they are off; its keys
+  // filled in (K.fill), for the card's note as for the message line.
   function missingText() {
     var n = dismissedOn ? 0 : dismissedCount();
     var pick = isRandomPick() ? 'A random pick scores models, so it must be complete. ' : '';
@@ -1956,9 +1991,22 @@
       return where + pick + 'Anything missing? Look over the whole frame and draw a missed object with Draw' +
         (n ? ' (' + n + ' hidden: Show them under the question)' : '') + '; Save & next saves.';
     }
-    return where + pick + 'Anything missing? Look over the whole frame and drag to draw a missed object; ' +
+    return K.fill(where + pick + 'Anything missing? Look over the whole frame and drag to draw a missed object; ' +
       (n ? n + ' hidden: {hidden} shows them; ' : '') + '{quarter} looks in four zoomed quarters' +
-      (quarter >= 0 ? ' ({escape}: whole frame)' : '') + '; {save} saves.';
+      (quarter >= 0 ? ' ({escape}: whole frame)' : '') + '; {save} saves.');
+  }
+
+  // Whether the next {save} of a reviewed frame asks "Anything missing?" first (save): once per
+  // frame, always on a random pick, never on a frame confirmed empty.
+  function willAskMissing() {
+    return !!cur && (askMissing || isRandomPick()) && missingAsked !== cur.frame && !cur.labels.empty_confirmed;
+  }
+
+  // What saving does from here, its keys filled in (`tap`: the button's name): "saves", or the last
+  // look first when save will ask for it.
+  function saveSays(tap) {
+    var key = tap ? 'Save & next' : '{save}';
+    return K.fill(willAskMissing() ? key + ' first asks for a last look for missed objects; ' + key + ' again saves.' : key + ' saves.');
   }
 
   // The question's quarter look as a button (the touch UI has no {quarter}): Look in quarters, Next
@@ -2100,7 +2148,8 @@
     if (!head) return;
     var q = head.querySelector('.rv-bar-q'), n = head.querySelector('.rv-bar-count'), fill = head.querySelector('.rv-bar-meter > i');
     if (fill) fill.style.width = (p.total ? Math.round(100 * p.done / p.total) : 0) + '%';
-    if (q) q.textContent = !cur ? '' : (p.undecided || p.unchecked ? 'No box selected: tap one' : (p.total ? 'Every box decided' : 'No box on this frame'));
+    if (q) q.textContent = !cur ? '' : (p.undecided || p.unchecked ? 'No box selected: tap one'
+      : (quarterOpen() ? 'Anything missing?' : (p.total ? 'Every box decided' : 'No box on this frame')));
     if (n) n.textContent = !cur ? '' : (p.undecided ? p.undecided + ' to decide' : (p.unchecked ? p.unchecked + ' to check' : (p.total ? 'all done' : '')));
   }
 
@@ -2179,7 +2228,7 @@
         : (p.undecided || p.unchecked
           ? (tap ? 'Tap one, or turn on Draw to draw one.' : K.fill('{next-box} selects the next one; drag on the frame to draw one.'))
           : (missingAsked === cur.frame ? missingText()
-            : (p.total ? (tap ? 'Save & next saves.' : K.fill('{save} saves.'))
+            : (p.total ? saveSays(tap)
               : (tap ? 'Turn on Draw to draw one, or tick Confirmed empty below.' + (off ? ' ' + off + ' hidden.' : '')
                 : K.fill('Drag on the frame to draw one, or {empty} confirms it empty.' + (off ? ' ' + off + ' hidden: {hidden} shows them.' : ''))))))));
       if (!refBlock && !p.undecided && !p.unchecked && quarterOpen()) body.appendChild(quarterButtons());
@@ -2749,6 +2798,8 @@
     sizeStage();
     revealSelected();
     if (Math.abs(window.pageYOffset - fitScroll) > 0.5) window.scrollTo(window.pageXOffset, fitScroll);
+    // A message said before the frame landed (a save's note) is seen where the page is now.
+    fitMsg();
   }
 
   // What is over the work area changes height (the Train strip filled in after the page loads, a
@@ -4549,12 +4600,12 @@
       // next).
       // Always on a random pick, whatever the preference: those frames score models, so a
       // missed object there is a false miss. A frame confirmed empty was looked over already.
-      if ((askMissing || isRandomPick()) && missingAsked !== cur.frame && !cur.labels.empty_confirmed) {
+      if (willAskMissing()) {
         missingAsked = cur.frame;
         selected = -1;
         view.z = 1; view.ox = 0; view.oy = 0;
         refresh();
-        say(missingText());
+        sayNote(missingText());
         return;
       }
     }

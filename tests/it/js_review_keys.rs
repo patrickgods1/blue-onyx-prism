@@ -538,3 +538,110 @@ fn every_key_the_page_names_is_in_the_table() {
         ],
     );
 }
+
+/// The card's note and the save sentences name keys filled in (review.js `missingText`,
+/// `saveSays`, the card's `rv-q-note`): a raw `{quarter}` once reached the side panel because the
+/// card, unlike `say`, does not fill. And the save sentence says what the next save does: the last
+/// look ("Anything missing?") first when it will be asked, else that it saves.
+/// `process.argv[2]`: review-keys.js, `[3]`: review.js.
+const NOTES: &str = r#"
+const assert = require('assert');
+const fs = require('fs');
+require(process.argv[2]);
+const K = globalThis.ReviewKeys;
+const page = fs.readFileSync(process.argv[3], 'utf8');
+const fn = (name) => {
+  const at = page.indexOf('\n  function ' + name + '(');
+  assert.ok(at >= 0, 'no function ' + name);
+  return page.slice(at, page.indexOf('\n  }\n', at) + 4);
+};
+const names = page.match(/\n  var QUARTER_NAMES = [^\n]*/);
+assert.ok(names, 'QUARTER_NAMES');
+const make = new Function('K', 'S',
+  'var dismissedOn, quarter, cur, askMissing, missingAsked;' +
+  'function dismissedCount() { return S.hidden; }' +
+  'function isRandomPick() { return S.pick; }' +
+  'var noHover = { get matches() { return S.touch; } };' +
+  names[0] + ['missingText', 'willAskMissing', 'saveSays'].map(fn).join('\n') +
+  '\nreturn { missingText: missingText, saveSays: saveSays, set: function (o) {' +
+  ' S = o; dismissedOn = o.dismissedOn; quarter = o.quarter; cur = o.cur; askMissing = o.askMissing; missingAsked = o.missingAsked; } };');
+const f = make(K, {});
+const placeholder = /\{[a-z-]+\}/;
+let seen = 0;
+for (const touch of [false, true]) for (const q of [-1, 0, 3]) for (const hidden of [0, 2]) for (const pick of [false, true]) {
+  f.set({ touch: touch, quarter: q, hidden: hidden, pick: pick, dismissedOn: false, cur: { frame: 'a', labels: {} }, askMissing: true, missingAsked: 'a' });
+  const t = f.missingText();
+  assert.ok(!placeholder.test(t) && t.indexOf('Anything missing?') >= 0, t);
+  if (!touch) assert.ok(t.indexOf('Shift+Q looks in four zoomed quarters') >= 0 && t.indexOf('; s saves.') >= 0, t);
+  seen++;
+}
+assert.strictEqual(seen, 24);
+// say() fills again: filling is idempotent.
+f.set({ touch: false, quarter: 1, hidden: 2, pick: true, dismissedOn: false, cur: { frame: 'a', labels: {} }, missingAsked: 'a' });
+assert.strictEqual(K.fill(f.missingText()), f.missingText());
+
+const ask = (o) => { f.set(Object.assign({ touch: false, quarter: -1, hidden: 0, pick: false, cur: { frame: 'a', labels: {} }, askMissing: true, missingAsked: null }, o)); return f.saveSays(o.touch); };
+assert.strictEqual(ask({}), 's first asks for a last look for missed objects; s again saves.');
+assert.strictEqual(ask({ touch: true }), 'Save & next first asks for a last look for missed objects; Save & next again saves.');
+assert.strictEqual(ask({ missingAsked: 'a' }), 's saves.', 'asked already on this frame');
+assert.strictEqual(ask({ missingAsked: 'a', touch: true }), 'Save & next saves.');
+assert.strictEqual(ask({ askMissing: false }), 's saves.', 'the question is off');
+assert.strictEqual(ask({ askMissing: false, pick: true }), 's first asks for a last look for missed objects; s again saves.', 'always on a random pick');
+assert.strictEqual(ask({ cur: { frame: 'a', labels: { empty_confirmed: true } } }), 's saves.', 'confirmed empty');
+// save() asks under the same rule.
+assert.ok(/\n      if \(willAskMissing\(\)\) \{\n        missingAsked = cur\.frame;/.test(page), 'save asks by willAskMissing');
+
+// The card's note: every literal naming a key sits inside K.fill(...) or comes from the two
+// filled helpers.
+const start = page.indexOf("body.appendChild(el('div', 'rv-q-note',");
+assert.ok(start >= 0, 'the card note');
+const note = page.slice(start, page.indexOf(');\n', start));
+assert.ok(note.indexOf('missingText()') >= 0 && note.indexOf('saveSays(tap)') >= 0, note);
+// Drop each K.fill( ... ) call (parentheses balanced outside strings); no placeholder is left.
+let rest = '', i = 0;
+while (i < note.length) {
+  if (note.startsWith('K.fill(', i)) {
+    let depth = 0, quote = null, j = i + 6;
+    for (; j < note.length; j++) {
+      const c = note[j];
+      if (quote) { if (c === '\\') j++; else if (c === quote) quote = null; continue; }
+      if (c === "'" || c === '"') quote = c;
+      else if (c === '(') depth++;
+      else if (c === ')' && --depth === 0) break;
+    }
+    i = j + 1;
+  } else rest += note[i++];
+}
+assert.ok(!placeholder.test(rest), 'a key placeholder outside K.fill in the card note: ' + rest);
+
+// One sentence in one place: what the card's note says goes to the message line through sayNote
+// only (said there while the note is out of sight), never through say.
+assert.ok(!/say\(missingText\(\)\)/.test(page.replace(/sayNote\(missingText\(\)\)/g, '')), 'missingText through say');
+assert.strictEqual((page.match(/sayNote\(missingText\(\)\)/g) || []).length, 3, 'the question, a quarter, back to the whole frame');
+assert.ok(fn('sayProgress').indexOf("sayNote('Every box decided and checked: ' + saveSays(") >= 0, fn('sayProgress'));
+// Silent only when the note on screen says the same (another note, a dataset check's, never hides it).
+assert.ok(fn('sayNote').indexOf('text.indexOf(note.textContent) >= 0') >= 0, fn('sayNote'));
+
+// What found a model's box: "model prediction 0.67", the score dropped when the card's line shows it.
+const ev = new Function('fmtScore', 'isDismissed', 'hiddenWhy', fn('evidence') + '\nreturn evidence;')(
+  (s) => (typeof s === 'number' ? s.toFixed(2) : ''), () => false, () => '');
+assert.strictEqual(ev({ source: 'model', origin: 'prediction', score: 0.67 }), 'model prediction 0.67');
+assert.strictEqual(ev({ source: 'model', origin: 'prediction', score: 0.67 }, '0.67'), 'model prediction');
+assert.strictEqual(ev({ source: 'model', origin: 'prediction', score: 0.67, labelers: { 'rf-detr': 0.67 } }, '0.67'), 'rf-detr · model prediction');
+assert.strictEqual(ev({ source: 'model', origin: 'prediction', score: 0.9, labelers: { a: 0.9, b: 0.5 } }, '0.90'), 'a 0.90, b 0.50 · model prediction', 'several labelers keep their scores');
+console.log('ok');
+"#;
+
+#[test]
+fn the_card_and_the_save_sentences_fill_their_keys() {
+    if !have_node() {
+        return;
+    }
+    run_node_ok(
+        NOTES,
+        &[
+            asset("review-keys.js").as_os_str(),
+            asset("review.js").as_os_str(),
+        ],
+    );
+}

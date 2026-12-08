@@ -1335,7 +1335,10 @@ room (an open Filters card, a short window, a phone on its side) does each new f
 900 px wide the frame box takes the shape of the tallest frame seen (a 16:9 camera gets no black band; a first 4:3
 frame makes it taller once). A phone on its side keeps the frame and its view buttons over the bars at the foot, which
 are fixed to the window's foot there (the six answers in one row, and the row of Back, Skip, Next and Undo over
-them); the legend, the message and the card are a scroll away. The last choice of
+them); the legend, the message and the card are a scroll away. Under 900 px a message whose line is under the bars
+or off screen shows just above the bars until the next key or tap (a save's green note does not: the next frame is
+the news), and *Look in quarters* (`Shift+Q`) brings the frame back on screen first. What the card's note already
+says (*Anything missing?*, what saving does) is not repeated on the message line while the card is on screen. The last choice of
 *Fit whole frame* or *Zoom to box* is remembered for the next box and frame; after a zoom you set yourself
 (wheel, pinch, pan, overview drag) the next box is framed with *Zoom to box*.
 
