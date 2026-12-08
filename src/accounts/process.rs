@@ -402,18 +402,29 @@ mod tests {
             })
         });
         std::thread::sleep(Duration::from_millis(525));
+        // About 10 by now. A loaded machine (a CI runner) may run the thread late: wait for 3
+        // (it keeps ticking, a loop that stopped after one never gets there), then cancel. The
+        // upper bound is the time that really passed, so waiting longer only raises it: never
+        // more than once per 50 ms (no short steps between ticks; +1 for a nap that ended as the
+        // cancel came).
+        let wait = Instant::now() + Duration::from_secs(10);
+        while n.load(Ordering::SeqCst) < 3 {
+            assert!(
+                Instant::now() < wait,
+                "{} ticks in 10 s at 50 ms",
+                n.load(Ordering::SeqCst)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         stop.cancel();
         let elapsed = start.elapsed();
         h.join().unwrap();
         let ticks = n.load(Ordering::SeqCst);
-        // About 10. A loaded machine (a CI runner) may run the thread late and sleep longer, so the
-        // bound is the time that really passed: it ticks, and never more than once per 50 ms (no
-        // short steps between ticks; +1 for a nap that ended as the cancel came).
         let most = u32::try_from(elapsed.as_millis() / 50)
             .unwrap_or(u32::MAX)
             .saturating_add(1);
         assert!(
-            (1..=most).contains(&ticks),
+            (3..=most).contains(&ticks),
             "{ticks} ticks in {elapsed:?} at 50 ms (at most {most})"
         );
 
