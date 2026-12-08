@@ -10,6 +10,23 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
+  `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
+  unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now
+  `Shift+E`) and `x` rejects as a duplicate (was zoom to box, now `f`). The others: next / previous
+  box `w` / `q` (were `j` / `k`), next frame `g` (was `n`), previous frame `Shift+G` (was `p`), zoom to
+  box and fit are one key, `f`, reject the rest `Shift+D` (was `Shift+R`), keep the best of stacks
+  `Shift+X` (was `Shift+U`), suggestion yes `e` / no `r` (were `y` / `w`), the quarter look `Shift+Q`
+  (was `q`), image mode `v` and spotlight `b` (swapped). New: `Ctrl`/`Cmd`+`S` saves & next and
+  `Ctrl`/`Cmd`+`Z` undoes (never while typing in a field, never with AltGr). `j`, `k`, `n`, `p`, `u`
+  and `y` do nothing now. `r` on an overlap suggestion ignores it on this visit (the file keeps it
+  unanswered). The page shows the old and new keys once to anyone who reviewed in that browser
+  before, with a mouse or at the first key on a touch device; `?` lists every key. Digits,
+  `Shift+1`-`9`, `Shift+0`, `Enter`, `Delete`, `Esc`, the arrows, `h`, `l`, `i`, `o`, `[` `]` `{` `}`
+  and `?` are unchanged on QWERTY. On AZERTY the digits now follow the key's place: the unshifted
+  digit row picks a class and `Shift`+digit gives a reason (before, the unshifted row did nothing and
+  `Shift`+digit picked a class when no box took a reason); the number pad picks a class only with
+  NumLock on.
 - **Breaking (Windows MSI): a data folder of 0.2.0 or earlier stops the upgrade.** Those versions
   left `C:\ProgramData\BlueOnyxPrism` writable by every account on the PC, and the service loads
   DLLs and models from it. Setup now makes the folder so that only administrators, SYSTEM and the

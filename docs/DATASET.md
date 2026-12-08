@@ -570,13 +570,13 @@ read is left as it is. Run it again after a copy that was running; a frame with 
   class list's spelling (pre-fill, auto-label runs, *Reject boxes of unwanted classes*).
 - **`orig_bbox`:** the proposed box before the reviewer moved or resized it (set by the page; checked
   and clamped like `bbox`, dropped when equal to it).
-- **`difficult`** (written only when true): the reviewer marked the box *unsure* (Review tab `d`), a
+- **`difficult`** (written only when true): the reviewer marked the box *unsure* (Review tab `t`), a
   real object they cannot name for sure (PASCAL VOC `difficult`). It is an [ignore region](#ignore-regions):
   left out of the YOLO labels and listed in `ignore.json`, `ignore` in the benchmark manifest. It carries
   `"attributes": {"difficult": true}` in COCO and `difficult` in X-AnyLabeling (both ways). Cleared on a
   rejected box.
 - **`reject_reason`** (optional, rejected boxes only): why the reviewer rejected it (Review tab,
-  Shift+1-9 after `r`): `false_positive`, `duplicate`, `insect_web`, `rain_snow`, `ir_glare`,
+  Shift+1-9 after `d`): `false_positive`, `duplicate`, `insect_web`, `rain_snow`, `ir_glare`,
   `reflection`, `static_object`, `other_object`, `too_small`. Absent = a plain false positive; a
   value this build does not know (a newer build's) loads and is written back unchanged (the API refuses
   one it is sent). Separate from `reason`, which is provenance. Copied to `hard_negatives.json`, which
@@ -647,7 +647,7 @@ read is left as it is. Run it again after a copy that was running; a frame with 
   overlapping pair is left, whatever made it on that visit (a box drawn, moved or relabelled by hand, or
   an accepted `refine` suggestion, whose accept alone ends the flag on the file). That is sound because
   the save is the look: the page marks every pair it holds (the `dup` / `overlap` chips, "Overlap: a+b" in
-  the progress line, "Overlaps box N" with `u` on the selected box), and the save's check pass steps
+  the progress line, "Overlaps box N" with `x` on the selected box), and the save's check pass steps
   through every decided box not looked at on that visit, so the partner of a new pair is shown before the
   save unless the reviewer looked at it already or saves again past the check.
 - **`checked_before_reopen`** (written only when true): a rerun's new box took `overlaps_checked` off this
@@ -1261,24 +1261,47 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 
 | Key | Action |
 |---|---|
-| `a` | Accept every pending box. |
-| `r` | Reject or restore the selected box. |
-| `t` | Real, parked: accept the selected box and remember its spot. Not on drawn boxes. |
-| `1`-`9`, `0` | Pick class 1-10: relabel the selected box, else set the class of new boxes. |
-| `u` | Reject the selected box as a duplicate of the box it overlaps (Shift: every stack on the frame). |
-| `y` | Accept the overlap suggestion on screen: reject the box marked `drop?` as a duplicate and keep the other (a hint saving would reject is accepted, so the object keeps a box), or for two objects keep both. Doing anything else ignores it. |
-| `j` / `k` | Select the next / previous box. |
-| `Delete` | Delete a drawn box, reject a model box. |
-| `e` | Confirmed empty (rejects every box). |
-| `z` | Undo. |
-| `s`, `Enter` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. |
-| `Shift+R` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory). |
-| `n` | Next without saving. |
+| `1`-`9`, `0` | Pick class 1-10: relabel the selected box (accepting it), else set the class of new boxes. |
+| `Shift+1`-`9` | After a rejection, or on a rejected box: why it was wrong (`reject_reason`). |
+| `q` / `w` | Select the previous / next box. |
+| `e` | Yes to the suggestion on screen. An overlap suggestion: reject the box marked `drop?` as a duplicate and keep the other (a hint saving would reject is accepted, so the object keeps a box), or for two objects keep both. Once no overlap suggestion is on screen, accept the dataset check's suggestion. |
+| `r` | No to the suggestion on screen. An overlap suggestion is ignored on this visit (nothing in the file changes; doing anything else ignores it too); a dataset check suggestion is answered no and remembered. |
+| `t` | Unsure: a real object you cannot name for sure (`difficult`); again: not unsure. |
+| `a` | Accept the selected box (keep a drawn one) and go to the next. |
+| `s`, `Enter`, `Ctrl`/`Cmd`+`S` | Save & next. A box the auto-labelers flagged (`?`) needs a decision first: the save refuses it, on the page and on the server, however often it is pressed. |
+| `d` | Reject the selected box (delete a drawn one) and go to the next. |
+| `f` | Zoom to the selected box and follow the selection; pressed again, or after zooming or panning by hand: fit the whole frame. |
+| `g` | Next frame without saving. |
+| `z`, `Ctrl`/`Cmd`+`Z` | Undo. |
+| `x` | Reject the selected box as a duplicate of the box it overlaps. |
+| `c` | Accept likely: every likely (★) box on the frame. |
+| `v` | Image mode, view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
+| `b` | Spotlight on / off. |
+| `Shift+A` | Accept proposals: the pending boxes saving would accept. |
+| `Shift+D` | Reject the rest: every box still undecided (`reason: rest_rejected`; these count for the repeats history and spot memory). |
+| `Shift+X` | Every stack on the frame: keep the best box, reject the others as duplicates. |
+| `Shift+G` | Back to the previous frame of this session. |
+| `Shift+E` | Confirmed empty (rejects every box). |
+| `Shift+T` | Real, parked: accept the selected box and remember its spot. Not on drawn boxes. |
+| `Shift+Q` | While *Anything missing?* asks: look at each quarter of the frame in turn. |
+| `Delete`, `Backspace` | Delete a drawn box, reject a model box. |
+| `Esc` | No box selected (during the quarter look: the whole frame first). |
+| arrows | Move the selected box 1 px (Shift: 10 px). |
+| `h` (hold), `l`, `i` | Hide the boxes; labels on / off; show / put away the hidden boxes. |
 | `o` | Switch the overview between the side panel and a corner of the frame. |
-| `b` | Image mode, view only: auto (bright + equalised on night / IR frames), off, bright, bright + equalised. |
 | `[` / `]` | Image brightness down / up by 10 (view only). |
 | `{` / `}` | Image contrast down / up by 10 (Shift+`[` / `]`; view only). |
 | `Shift+0` | Image back to auto, brightness and contrast 0. |
+| `?` | Every key, in an overlay (the same list as *Keyboard and colours* under Panel options). |
+
+The keys follow the letter a key types (`ev.key`), so they move with the keyboard layout. The digits follow
+the key's place instead (`ev.code`): on AZERTY the unshifted digit row picks a class and `Shift`+digit gives a
+reason (before, the unshifted row did nothing there and `Shift`+digit picked a class when no box took a
+reason); the number pad picks a class only while it types digits (NumLock on). Every decision acts once per press, as do `f`, `o`, `h` and `Shift+Q`: holding the key does not repeat it. Every other key
+repeats while held (the arrows, the brackets, `q` / `w`, undo, ...). `Ctrl`/`Cmd`+`S` and `+Z` are a text
+field's own while you type in one, and `Ctrl`+`Alt` (AltGr) never saves or undoes. The keys moved to the
+home row in this release; the page lists the old and new key once (*Review keys changed*) to anyone who
+reviewed in this browser before.
 
 Click a box to select it. Drag on the image to draw a new one. Drag any edge or corner of the selected box
 to resize it, or inside it to move it (touch screens show handles at the corners and sides instead; a small box gets corners only, and a very small one none, so a drag moves it).
@@ -1300,7 +1323,7 @@ the default); it is kept for your next visits and never takes more than 60% of t
 
 The View menu (it opens upward on a wide screen; on a phone it is a sheet over the screen's foot, closed with
 *Done*, so the frame stays in sight) also holds the image setting, which changes only what you
-see, never the frame: the mode (`b`), *Brightness* (`[` / `]`, a gamma that lifts the shadows without
+see, never the frame: the mode (`v`), *Brightness* (`[` / `]`, a gamma that lifts the shadows without
 clipping the highlights) and *Contrast* (`{` / `}`, about the frame's median level, so a dark frame does not
 go black), then *Reset image* (`Shift+0`). The setting stays from frame to frame and for your next visits. *Label size*
 (8 to 24 px, 12 by default) sets the size of the boxes' tags at every zoom; it is kept too, and *Reset image*

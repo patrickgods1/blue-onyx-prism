@@ -2,7 +2,8 @@
 //! decisions after the twins: `refineCurrent`, `refineLater`, `suggestionKey`, `refineCard`,
 //! `refineFocus`, `answerRefine`, `sendsFilter`, `refineForSave`). `assets/review.js` applies these
 //! answers to its canvas, card and keys, so they are checked here in Node: which suggestion is
-//! current, what `y` and `w` act on, what the card says per kind, what an answer does to the file
+//! current, what the yes and no keys (`suggest-yes`, `suggest-no`) act on and what no does to an
+//! overlap suggestion, what the card says per kind, what an answer does to the file
 //! and the page flags, and that the reviewer's own edits end a suggestion by themselves. Also the
 //! session line's other page decision without a twin, `boxDecisions` (effort counted in boxes),
 //! which frames a save marks as random picks (`servedPicks`, `servedAsPick`), and when the Details
@@ -16,12 +17,15 @@ use crate::js_harness::{asset, have_node, run_node_json};
 use serde_json::{Value, json};
 
 /// Runs each request through `ReviewRules` and prints the answers as one JSON array.
-/// `process.argv`: this script, the rules file, the request file.
+/// `process.argv`: this script, the rules file, the keys file (`ReviewKeys.fill` names the keys
+/// in the card's note), the request file.
 const DRIVER: &str = r#"
 const fs = require('fs');
 require(process.argv[2]);
+require(process.argv[3]);
 const R = globalThis.ReviewRules;
-const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const K = globalThis.ReviewKeys;
+const req = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
 const clone = (v) => JSON.parse(JSON.stringify(v));
 // What a save strips (assets/review.js `save`).
 const saved = (labels) => {
@@ -58,6 +62,42 @@ console.log(JSON.stringify(req.map((r) => {
     return out;
   }
   if (r.op === 'key') return R.suggestionKey(r.key, r.overlap, r.refine ? {} : null, !!r.repeat);
+  if (r.op === 'ignore_overlap') {
+    // The no key on the overlap suggestion on screen (assets/review.js `ignoreOverlap`): what the
+    // page shows and what the keys act on, before and after, and what a save would send.
+    const labels = clone(r.labels);
+    R.markServed(labels);
+    // Yes on the same suggestion, on a copy taken before anything: what a change looks like.
+    const other = clone(labels);
+    const cur = { labels: labels, overlap_live_boxes: r.overlap_live_boxes };
+    const live = () => R.liveSuggestions(cur, R.dupGroups(labels.boxes, r.classes, r.hidden));
+    let ignored = [];
+    const shown = () => R.shownOverlaps(live(), ignored);
+    const current = () => R.refineCurrent(R.liveRefine(labels, r.classes, r.hidden), shown().length > 0, []);
+    const look = () => ({
+      overlaps: shown().length, current: brief(current()),
+      yes: R.suggestionKey('suggest-yes', shown().length > 0, current()),
+      no: R.suggestionKey('suggest-no', shown().length > 0, current())
+    });
+    // A save's body is built from the frame's labels alone (assets/review.js `save`: a copy of
+    // `cur.labels`, `saved` here, and overlaps_checked from its boxes); the ignored list is page
+    // state no save reads.
+    const body = () => JSON.stringify(saved(clone(labels)));
+    const checked = () => R.overlapsCheckedOnSave(saved(clone(labels)).boxes, r.classes, r.hidden);
+    const file = JSON.stringify(labels), sent = body(), wasChecked = checked();
+    const before = look();
+    ignored = R.ignoreOverlap(ignored, shown()[0]);
+    ignored = R.ignoreOverlap(ignored, live()[0]);   // again: no second entry
+    const after = look();
+    // Yes on the same suggestion does change what a save sends: the comparison can tell.
+    const ocur = { labels: other, overlap_live_boxes: r.overlap_live_boxes };
+    R.acceptOverlap(other, R.liveSuggestions(ocur, R.dupGroups(other.boxes, r.classes, r.hidden))[0]);
+    return {
+      before: before, after: after, ignored: ignored, live_in_file: live().length,
+      same_file: JSON.stringify(labels) === file, same_body: body() === sent, same_checked: checked() === wasChecked,
+      checked: wasChecked, yes_changes_body: JSON.stringify(saved(clone(other))) !== sent
+    };
+  }
   if (r.op === 'pair_on_save') {
     // A pair made on this visit: by a yes to dataset check suggestion `answer`, by the page's own
     // edits (`edits`) or by a box drawn by hand (`draw`). What the page shows of it and what a
@@ -86,7 +126,7 @@ console.log(JSON.stringify(req.map((r) => {
     return R.liveRefine(labels, r.classes, r.hidden).map((l) => ({ index: l.index, kind: l.kind, target_box: l.target_box, replaces: l.replaces }));
   }
   if (r.op === 'cards') {
-    return R.liveRefine(r.labels, r.classes, r.hidden).map((l) => R.refineCard(l, r.labels.boxes, r.touch));
+    return R.liveRefine(r.labels, r.classes, r.hidden).map((l) => R.refineCard(l, r.labels.boxes, r.touch, K.fill));
   }
   if (r.op === 'focus') {
     return R.liveRefine(r.labels, r.classes, r.hidden).map((l) => R.refineFocus(l, r.labels.boxes));
@@ -124,9 +164,9 @@ console.log(JSON.stringify(req.map((r) => {
     const cur = { labels: labels, overlap_live_boxes: r.overlap_live_boxes };
     const sugs = () => R.liveSuggestions(cur, R.dupGroups(labels.boxes, r.classes, r.hidden));
     const live = () => R.liveRefine(labels, r.classes, r.hidden);
-    const before = { overlaps: sugs().length, current: brief(R.refineCurrent(live(), sugs().length > 0, [])), y: R.suggestionKey('y', sugs().length > 0, R.refineCurrent(live(), sugs().length > 0, [])) };
+    const before = { overlaps: sugs().length, current: brief(R.refineCurrent(live(), sugs().length > 0, [])), y: R.suggestionKey('suggest-yes', sugs().length > 0, R.refineCurrent(live(), sugs().length > 0, [])) };
     R.acceptOverlap(labels, sugs()[0]);
-    const after = { overlaps: sugs().length, current: brief(R.refineCurrent(live(), sugs().length > 0, [])), y: R.suggestionKey('y', sugs().length > 0, R.refineCurrent(live(), sugs().length > 0, [])) };
+    const after = { overlaps: sugs().length, current: brief(R.refineCurrent(live(), sugs().length > 0, [])), y: R.suggestionKey('suggest-yes', sugs().length > 0, R.refineCurrent(live(), sugs().length > 0, [])) };
     return { before: before, after: after };
   }
   if (r.op === 'relabel_ends_overlap') {
@@ -148,10 +188,10 @@ console.log(JSON.stringify(req.map((r) => {
     const res = R.answerRefine(labels, live(labels).find((x) => x.kind === 'add'), true, r.classes, r.hidden);
     const out = { box: res.box, adjusting: R.adjustingBox(labels.boxes), next: brief(R.refineCurrent(live(labels), false, [])) };
     out.keys = [
-      R.suggestionKey('y', false, out.next ? {} : null, false, true),
-      R.suggestionKey('w', false, out.next ? {} : null, false, true),
-      R.suggestionKey('y', false, out.next ? {} : null, true, true),
-      R.suggestionKey('y', true, null, false, true),
+      R.suggestionKey('suggest-yes', false, out.next ? {} : null, false, true),
+      R.suggestionKey('suggest-no', false, out.next ? {} : null, false, true),
+      R.suggestionKey('suggest-yes', false, out.next ? {} : null, true, true),
+      R.suggestionKey('suggest-yes', true, null, false, true),
     ];
     const accepted = JSON.stringify(labels);   // the snapshot of a move
     labels.boxes[res.box].bbox = labels.boxes[res.box].bbox.map((v) => v + 3);
@@ -167,7 +207,7 @@ console.log(JSON.stringify(req.map((r) => {
     out.rejected = R.adjustingBox(rejected.boxes);
     R.endAdjust(labels.boxes);
     out.done = R.adjustingBox(labels.boxes);
-    out.done_key = R.suggestionKey('y', false, {}, false, false);
+    out.done_key = R.suggestionKey('suggest-yes', false, {}, false, false);
     // Any other yes marks nothing to fit.
     const other = clone(r.labels);
     const t = live(other).find((x) => x.kind === 'tighten');
@@ -214,7 +254,10 @@ console.log(JSON.stringify(req.map((r) => {
 fn node(requests: &Value) -> Vec<Value> {
     run_node_json(
         DRIVER,
-        &[asset("review-rules.js").as_os_str()],
+        &[
+            asset("review-rules.js").as_os_str(),
+            asset("review-keys.js").as_os_str(),
+        ],
         &[("request.json", &serde_json::to_vec(requests).unwrap())],
     )
     .as_array()
@@ -290,22 +333,29 @@ fn the_current_suggestion_is_the_strongest_after_any_overlap() {
     assert_eq!(walk[0], json!([2, 1, 3, 0, 4, 2, 1]));
 }
 
+/// The suggestion keys (assets/review-keys.js actions `suggest-yes` and `suggest-no`; changed on
+/// purpose with the home-row keymap, which made the no key ignore an overlap suggestion): yes stays
+/// with an overlap suggestion, no ignores it there, and only then answers the dataset check.
 #[test]
-fn y_stays_with_an_overlap_and_w_only_answers_the_check() {
+fn yes_stays_with_an_overlap_and_no_ignores_it_before_the_check() {
     if !have_node() {
         return;
     }
     let cases = [
-        ("y", true, true, "overlap"),
-        ("y", true, false, "overlap"),
-        ("y", false, true, "accept"),
+        ("suggest-yes", true, true, "overlap"),
+        ("suggest-yes", true, false, "overlap"),
+        ("suggest-yes", false, true, "accept"),
         // Nothing at all: the overlap handler says there is no suggestion, as it always did.
-        ("y", false, false, "overlap"),
-        ("w", true, true, "none"),
-        ("w", false, true, "dismiss"),
-        // No suggestion: `w` does nothing (the page leaves the key alone).
-        ("w", false, false, "none"),
-        ("a", false, true, "none"),
+        ("suggest-yes", false, false, "overlap"),
+        ("suggest-no", true, true, "ignore"),
+        ("suggest-no", true, false, "ignore"),
+        ("suggest-no", false, true, "dismiss"),
+        // No suggestion: no does nothing (the page leaves the key alone).
+        ("suggest-no", false, false, "none"),
+        // An old letter or another action is no suggestion key.
+        ("y", true, true, "none"),
+        ("w", false, true, "none"),
+        ("accept", false, true, "none"),
     ];
     let req: Vec<Value> = cases
         .iter()
@@ -317,25 +367,27 @@ fn y_stays_with_an_overlap_and_w_only_answers_the_check() {
     }
 }
 
-/// A held `y` or `w` (the keydown's auto-repeat) answers nothing more: each answer is remembered,
-/// so holding `w` must not dismiss every suggestion of the frame. The first press is unchanged.
+/// A held yes or no key (the keydown's auto-repeat) answers nothing more: each answer is
+/// remembered, so holding no must not dismiss every suggestion of the frame. The first press is
+/// unchanged.
 #[test]
-fn a_held_y_or_w_answers_once() {
+fn a_held_yes_or_no_answers_once() {
     if !have_node() {
         return;
     }
     let cases = [
-        ("y", false, true, false, "accept"),
-        ("y", false, true, true, "held"),
-        ("w", false, true, false, "dismiss"),
-        ("w", false, true, true, "held"),
-        // The overlap suggestion's `y` too, and `y` with nothing on screen.
-        ("y", true, false, false, "overlap"),
-        ("y", true, false, true, "held"),
-        ("y", false, false, true, "held"),
+        ("suggest-yes", false, true, false, "accept"),
+        ("suggest-yes", false, true, true, "held"),
+        ("suggest-no", false, true, false, "dismiss"),
+        ("suggest-no", false, true, true, "held"),
+        // The overlap suggestion's yes and no too, and yes with nothing on screen.
+        ("suggest-yes", true, false, false, "overlap"),
+        ("suggest-yes", true, false, true, "held"),
+        ("suggest-no", true, false, true, "held"),
+        ("suggest-yes", false, false, true, "held"),
         // A key that does nothing stays nothing.
-        ("w", false, false, true, "none"),
-        ("a", false, true, true, "none"),
+        ("suggest-no", false, false, true, "none"),
+        ("accept", false, true, true, "none"),
     ];
     let req: Vec<Value> = cases
         .iter()
@@ -348,7 +400,7 @@ fn a_held_y_or_w_answers_once() {
 }
 
 /// A yes to an add holds the next suggestion back while the new box is fitted: the box is marked,
-/// `y` is Accept box (`w` nothing, a held `y` nothing, an overlap on screen keeps its `y`), a move
+/// `e` is Accept box (`r` nothing, a held `e` nothing, an overlap on screen keeps its `e`), a move
 /// and its undo keep the mark, undoing the accept takes the box and the mark and the add is live
 /// again, the mark never reaches a save (the moved box does), rejecting the box or Accept box ends
 /// it, and the next suggestion is the current one again. Another kind's yes marks nothing.
@@ -372,7 +424,7 @@ fn an_accepted_add_is_fitted_before_the_next_suggestion() {
     assert_eq!(a["done"], -1);
     assert_eq!(
         a["done_key"], "accept",
-        "the next suggestion answers to y again"
+        "the next suggestion answers to e again"
     );
     // The relabel (strength band 4) is what Accept box brings up.
     assert_eq!(a["next"], json!({"index": 1, "k": 1, "n": 3}));
@@ -463,6 +515,116 @@ fn an_overlap_on_screen_holds_the_check_back_until_answered() {
     );
 }
 
+/// No on an overlap suggestion hides it on this visit (the dataset check's suggestion comes up
+/// and the keys answer that), and the rule functions leave the label file as it was:
+/// `R.ignoreOverlap` / `R.shownOverlaps` touch only their own list, so the labels, the save body
+/// built from them and the `overlaps_checked` decision compare equal before and after; yes on the
+/// same suggestion shows the comparison can tell. That the page keeps that list out of the labels
+/// is `the_page_keeps_ignored_overlaps_out_of_the_labels`.
+#[test]
+fn no_on_an_overlap_hides_it_and_the_rules_leave_the_file_as_it_was() {
+    if !have_node() {
+        return;
+    }
+    let labels = json!({
+        "version": 1, "status": "reviewed",
+        "boxes": [
+            {"label": "dog", "bbox": [0, 0, 100, 100], "source": "model", "state": "accepted"},
+            {"label": "dog", "bbox": [0, 0, 60, 100], "source": "model", "state": "accepted"}
+        ],
+        "overlap_suggestions": [{"a": [0, 0, 100, 100], "b": [0, 0, 60, 100], "verdict": "drop_b"}],
+        "refine": [{"kind": "verify", "target": [0, 0, 100, 100], "target_label": "dog", "score": 0.3}]
+    });
+    let got = node(&json!([{
+        "op": "ignore_overlap", "labels": labels, "classes": classes(), "hidden": [],
+        "overlap_live_boxes": [{"index": 0, "a": 0, "b": 1}]
+    }]));
+    let g = &got[0];
+    assert_eq!(
+        g["before"],
+        json!({"overlaps": 1, "current": null, "yes": "overlap", "no": "ignore"})
+    );
+    assert_eq!(
+        g["after"],
+        json!({"overlaps": 0, "current": {"index": 0, "k": 1, "n": 1}, "yes": "accept", "no": "dismiss"})
+    );
+    assert_eq!(g["ignored"], json!([0]), "once, however often");
+    assert_eq!(g["live_in_file"], 1, "the file still holds it, unanswered");
+    assert_eq!(g["same_file"], true, "{g}");
+    assert_eq!(g["same_body"], true, "{g}");
+    assert_eq!(g["same_checked"], true, "{g}");
+    assert_eq!(
+        g["checked"], true,
+        "the pair is still there: the save is the look"
+    );
+    assert_eq!(
+        g["yes_changes_body"], true,
+        "the comparison can see a change"
+    );
+}
+
+/// The page side of an ignored overlap (assets/review.js, read as text): `overlapsIgnored`, the
+/// list of overlaps ignored on this visit, appears only at its declaration, in
+/// `liveSuggestions` (what shows), in `ignoreOverlap` (the one writer) and at `loadFrame`'s reset,
+/// so it never reaches the labels or a save; and `ignoreOverlap` takes no undo snapshot and marks
+/// nothing unsaved.
+#[test]
+fn the_page_keeps_ignored_overlaps_out_of_the_labels() {
+    let src = std::fs::read_to_string(asset("review.js")).unwrap();
+    // Where the two-space-indented `function <name>(` starts, and its text up to its `  }`.
+    let body = |name: &str| -> (usize, &str) {
+        let start = src
+            .find(&format!("\n  function {name}("))
+            .unwrap_or_else(|| panic!("no function {name} in review.js"));
+        let len = src[start + 1..].find("\n  }\n").unwrap() + 4;
+        (start, &src[start..start + 1 + len])
+    };
+    // Every use: where its line starts, and the line.
+    let uses: Vec<(usize, &str)> = src
+        .match_indices("overlapsIgnored")
+        .map(|(at, _)| {
+            let line_start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = at + src[at..].find('\n').unwrap();
+            (line_start, src[line_start..line_end].trim())
+        })
+        .collect();
+    let mut lines: Vec<&str> = uses.iter().map(|(_, l)| *l).collect();
+    lines.dedup();
+    assert_eq!(lines.len(), 4, "{lines:#?}");
+    assert!(
+        lines[0].starts_with("var overlapsIgnored = [];"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1],
+        "function liveSuggestions() { return R.shownOverlaps(R.liveSuggestions(cur, dups), overlapsIgnored); }"
+    );
+    assert_eq!(
+        lines[2],
+        "overlapsIgnored = R.ignoreOverlap(overlapsIgnored, g);"
+    );
+    assert_eq!(lines[3], "overlapsIgnored = [];");
+    let (ignore_at, ignore) = body("ignoreOverlap");
+    let (load_at, load) = body("loadFrame");
+    for (at, line) in &uses {
+        if *line == lines[2] {
+            assert!(
+                *at > ignore_at && *at < ignore_at + ignore.len(),
+                "the writer is ignoreOverlap"
+            );
+        }
+        if *line == lines[3] {
+            assert!(
+                *at > load_at && *at < load_at + load.len(),
+                "the reset is in loadFrame"
+            );
+        }
+    }
+    assert!(!ignore.contains("snapshot("), "no undo step: {ignore}");
+    assert!(!ignore.contains("dirty"), "nothing unsaved: {ignore}");
+}
+
 #[test]
 fn the_card_says_what_each_kind_suggests() {
     if !have_node() {
@@ -486,15 +648,16 @@ fn the_card_says_what_each_kind_suggests() {
     assert_eq!(verify["score"], "score 0.20");
     let note = verify["note"].as_str().unwrap();
     assert!(
-        note.contains("r rejects box 3")
-            && note.contains("Too small or d (unsure) marks it")
+        note.contains("d rejects box 3")
+            && note.contains("Too small or t (unsure) marks it")
             && note.contains("ends the suggestion")
-            && note.contains("w dismisses"),
+            && note.contains("r dismisses")
+            && !note.contains('{'),
         "{note}"
     );
-    // An unsure box ends the suggestion by itself: no "then y" after d.
+    // An unsure box ends the suggestion by itself: no "then e" after t.
     assert!(
-        !note.contains("then y") && !note.contains("d keeps"),
+        !note.contains("then e") && !note.contains("t keeps"),
         "{note}"
     );
     // On a touch screen the note names the buttons, no key.
@@ -504,7 +667,8 @@ fn the_card_says_what_each_kind_suggests() {
             && tnote.contains("Too small or Unsure marks it")
             && tnote.contains("ends the suggestion")
             && !tnote.contains("then Keep the label")
-            && !tnote.contains(" r "),
+            && !tnote.contains(" d ")
+            && !tnote.contains('{'),
         "{tnote}"
     );
 
@@ -758,7 +922,7 @@ fn an_unsure_box_cannot_be_answered_and_taking_it_back_reopens_the_suggestion() 
     if !have_node() {
         return;
     }
-    // The page holds a verify on box 2 as current; the reviewer presses d: a y now finds no live
+    // The page holds a verify on box 2 as current; the reviewer presses t: an e now finds no live
     // suggestion of that index (acceptRefine refuses, the file stays as it is), and taking the
     // mark back makes it live again (nothing was answered).
     let mut labels = frame();

@@ -730,7 +730,7 @@
   }
 
   // The suggestion the page shows, one at a time: none while an overlap suggestion is on screen
-  // (`overlapShown`: those come first and keep `y`), else the strongest live one the reviewer did
+  // (`overlapShown`: those come first and keep the yes key), else the strongest live one the reviewer did
   // not put off with Later (`later`: keys, refineKey), else the strongest. {l, k, n}: the live
   // entry, its place in the order (from 1), how many are live; null for none.
   function refineCurrent(live, overlapShown, later) {
@@ -752,26 +752,46 @@
     return all ? [] : out;
   }
 
-  // What key `y` or `w` acts on: 'overlap' (`y` while an overlap suggestion is on screen, and `y`
-  // with no suggestion at all: the overlap handler says there is none, as it always did), 'accept'
-  // / 'dismiss' (the current dataset check suggestion `refine`, refineCurrent), 'done' (`y` while
-  // the box of an accepted add is being adjusted, `adjusting`: adjustingBox; `w` does nothing
-  // then), 'none' (`w` with nothing to answer: the key does nothing), 'held' (`repeat`: the key's
-  // auto-repeat while held down; nothing is done, as for `n` and `s`: every answer is remembered,
-  // so a held key must not answer one suggestion after another, nor accept the adjusted box the
-  // moment it was added).
-  function suggestionKey(key, overlapShown, refine, repeat, adjusting) {
+  // What the suggestion keys act on (assets/review-keys.js: `action` 'suggest-yes' or
+  // 'suggest-no'): 'overlap' (yes while an overlap suggestion is on screen, and yes with no
+  // suggestion at all: the overlap handler says there is none, as it always did), 'ignore' (no
+  // while an overlap suggestion is on screen: ignoreOverlap), 'accept' / 'dismiss' (the current
+  // dataset check suggestion `refine`, refineCurrent), 'done' (yes while the box of an accepted
+  // add is being adjusted, `adjusting`: adjustingBox; no does nothing then), 'none' (no with
+  // nothing to answer: the key stays the browser's), 'held' (`repeat`: the key's auto-repeat while
+  // held down; nothing is done, as for save and next frame: every answer is remembered, so a held
+  // key must not answer one suggestion after another, nor accept the adjusted box the moment it
+  // was added).
+  function suggestionKey(action, overlapShown, refine, repeat, adjusting) {
     var route = 'none';
-    if (key === 'y') route = overlapShown ? 'overlap' : (adjusting ? 'done' : (refine ? 'accept' : 'overlap'));
-    else if (key === 'w') route = !overlapShown && !adjusting && refine ? 'dismiss' : 'none';
+    if (action === 'suggest-yes') route = overlapShown ? 'overlap' : (adjusting ? 'done' : (refine ? 'accept' : 'overlap'));
+    else if (action === 'suggest-no') route = overlapShown ? 'ignore' : (!adjusting && refine ? 'dismiss' : 'none');
     return repeat && route !== 'none' ? 'held' : route;
+  }
+
+  // No to an overlap suggestion is ignoring it, as doing anything else always did: the file keeps
+  // it unanswered (the save sends `overlap_suggestions` as served, and records `overlaps_checked`
+  // when the pair is still there: the save is the look). The page only stops showing it on this
+  // visit, so the next suggestion comes up (another overlap, else the dataset check's). `ignored`:
+  // the indices (liveSuggestions' `index`) ignored so far; returns them with `g`'s. Never touches
+  // the frame's labels.
+  function ignoreOverlap(ignored, g) {
+    var out = (ignored || []).slice();
+    if (g && out.indexOf(g.index) < 0) out.push(g.index);
+    return out;
+  }
+
+  // The live overlap suggestions `live` (liveSuggestions) the page shows: those not ignored on
+  // this visit.
+  function shownOverlaps(live, ignored) {
+    return (live || []).filter(function (g) { return (ignored || []).indexOf(g.index) < 0; });
   }
 
   // ---- Adjusting the box of an accepted add (page decision) ----
   //
   // A yes to an `add` does not move on at once: answerRefine marks the new box `_adjusting`
   // (page-only, never saved), the page keeps it selected for the reviewer to move or resize, and
-  // `y` again (Accept box, endAdjust) brings the next suggestion. The flag lives on the box, so
+  // yes again (Accept box, endAdjust) brings the next suggestion. The flag lives on the box, so
   // the undo snapshots carry it: undoing past the accept takes the box and the step away and the
   // suggestion is current again; rejecting the box ends the step too.
 
@@ -792,7 +812,7 @@
   // Whether a reviewed save records `overlaps_checked` (assets/review.js `save`): stacks or
   // overlapping pairs left on boxes `bs` as saved (hints resolved as the save resolves them). The
   // save is the look: the page shows every pair it holds (the `dup` / `overlap` chips, the
-  // progress line's "Overlap: a+b", the selected box's "Overlaps box N" with `u`) and the save's
+  // progress line's "Overlap: a+b", the selected box's "Overlaps box N" with the duplicate key) and the save's
   // check pass steps through the decided boxes not looked at on this visit. What made a pair on
   // this visit does not matter: a box drawn, moved or relabelled by hand and an accepted dataset
   // check suggestion (acceptRefine, which ends the flag on the file as its Rust twin does) count
@@ -822,11 +842,12 @@
   }
 
   // What the card says about live suggestion `l` on boxes `bs`: {head (the question), short (the
-  // one-column bar's line), yes, no (the buttons, keys y and w), no_bad (the no answer is a
-  // rejection: drawn red), note ('' or a line under the evidence), score ('' or "score 0.82"),
-  // said_yes, said_no (what the status line says after each answer)}. `touch`: the note names
-  // buttons, not keys.
-  function refineCard(l, bs, touch) {
+  // one-column bar's line), yes, no (the buttons, actions suggest-yes and suggest-no), no_bad (the
+  // no answer is a rejection: drawn red), note ('' or a line under the evidence), score ('' or
+  // "score 0.82"), said_yes, said_no (what the status line says after each answer)}. `touch`: the
+  // note names buttons, not keys; else it names them as `{action}` placeholders through `fill`
+  // (ReviewKeys.fill; none: left as placeholders).
+  function refineCard(l, bs, touch, fill) {
     var at = l.target_box == null ? -1 : l.target_box;
     var b = (bs || [])[at];
     var now = b ? b.label : (l.target_label || '');
@@ -873,7 +894,7 @@
         c.no = 'Dismiss';
         c.note = touch
           ? 'If it is wrong: No, reject rejects ' + n.toLowerCase() + '; Too small or Unsure marks it. Each ends the suggestion. Dismiss changes nothing and is not asked again.'
-          : 'If it is wrong: r rejects ' + n.toLowerCase() + '; Too small or d (unsure) marks it. Each ends the suggestion. w dismisses: nothing changes, and it is not asked again.';
+          : (fill || String)('If it is wrong: {reject} rejects ' + n.toLowerCase() + '; Too small or {unsure} (unsure) marks it. Each ends the suggestion. {suggest-no} dismisses: nothing changes, and it is not asked again.');
         c.said_yes = n + ': label kept';
         c.said_no = n + ': suggestion dismissed';
         break;
@@ -1045,6 +1066,8 @@
     refineCurrent: refineCurrent,
     refineLater: refineLater,
     suggestionKey: suggestionKey,
+    ignoreOverlap: ignoreOverlap,
+    shownOverlaps: shownOverlaps,
     overlapsCheckedOnSave: overlapsCheckedOnSave,
     refineCard: refineCard,
     TIGHTER_INSIDE: TIGHTER_INSIDE,
