@@ -1099,12 +1099,19 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
             .to_string(),
     );
     // Enter in a text field of the queue form submits its first submit button (HTML's implicit
-    // submission): Queue training, never a folder's Remove, which posts its own form.
-    assert_eq!(
-        default_submit(&html, "id=\"train\""),
-        "Queue training",
-        "{html}"
-    );
+    // submission): Queue training, never a folder's Remove, which posts its own form. Where
+    // training is not available (no supported GPU, as on CI's Linux and Windows runners) the
+    // form only saves folders, so Enter saves the typed one.
+    let first = default_submit(&html, "id=\"train\"");
+    if html.contains("id=\"train-queue\"") {
+        assert_eq!(first, "Queue training", "{html}");
+    } else {
+        assert!(
+            html.contains("Training is not available on this machine"),
+            "{html}"
+        );
+        assert_eq!(first, "Save folder", "{html}");
+    }
     assert!(
         html.contains("form=\"train-datasets-form\" name=\"remove\""),
         "{html}"
