@@ -24,26 +24,28 @@ for (const [n, text] of [[0, '0'], [7, '7'], [999, '999'], [1000, '1k'], [1099, 
 const none = {review: null, refine: null, jobs: null};
 assert.deepStrictEqual(plain(S.badges(null)), none);
 const idle = {running: 0, paused: 0, queued: 0};
-assert.deepStrictEqual(plain(S.badges({counted: true, frames_to_review: 0, open_relabel_add: null, jobs: idle})), none);
+assert.deepStrictEqual(plain(S.badges({counted: true, frames_queued: 0, open_relabel_add: null, jobs: idle})), none);
 // Still counting: no Review badge (a 0 or a stale number would mislead), the others still show.
-assert.deepStrictEqual(plain(S.badges({counted: false, frames_to_review: 0, open_relabel_add: [0, 2],
+assert.deepStrictEqual(plain(S.badges({counted: false, frames_queued: 0, open_relabel_add: [0, 2],
   jobs: {running: 0, paused: 1, queued: 2}})), {
   review: null,
   refine: {text: '2', label: '2 suggestions to answer'},
   jobs: {text: 'paused', label: '1 job paused, 2 queued'},
 });
-assert.deepStrictEqual(plain(S.badges({counted: true, frames_to_review: 1, open_relabel_add: [1, 0],
+assert.deepStrictEqual(plain(S.badges({counted: true, frames_queued: 1, frames_to_review: 9, open_relabel_add: [1, 0],
   jobs: {running: 2, paused: 0, queued: 1}})), {
   review: {text: '1', label: '1 frame to review'},
   refine: {text: '1', label: '1 suggestion to answer'},
   jobs: {text: 'running', label: '2 jobs running, 1 queued'},
 });
 // A queued job alone says so (it read "running").
-assert.deepStrictEqual(plain(S.badges({counted: true, frames_to_review: 0, jobs: {running: 0, paused: 0, queued: 1}})).jobs,
+assert.deepStrictEqual(plain(S.badges({counted: true, frames_queued: 0, jobs: {running: 0, paused: 0, queued: 1}})).jobs,
   {text: 'queued', label: '1 job queued'});
-assert.deepStrictEqual(plain(S.badges({counted: true, frames_to_review: 16420, open_relabel_add: [0, 0]})), {
+assert.deepStrictEqual(plain(S.badges({counted: true, frames_queued: 16420, open_relabel_add: [0, 0]})), {
   review: {text: '16k', label: '16420 frames to review'}, refine: null, jobs: null,
 });
+// Frames outside the Review list are no badge: the badge is the Review list's count.
+assert.deepStrictEqual(plain(S.badges({counted: true, frames_queued: 0, frames_to_review: 40})).review, null);
 assert.strictEqual(S.show, undefined, 'nothing that needs a page');
 console.log('ok');
 "#;

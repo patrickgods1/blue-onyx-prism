@@ -3252,6 +3252,25 @@ no `labeler_ms`.
 
 ## Train area
 
+### Counts
+
+Each count word means one thing wherever it shows (the strip, the rail's badge, Collect, Dataset, Refine,
+`GET /v1/train/summary`), and each has a `?` from the glossary (`assets/glossary.js`, `frames_*` keys):
+
+| Word | What it counts | Computed by |
+|---|---|---|
+| Frames collected | frames the dataset folder's index files list (collected and imported) | `collect::global().brief_of(dir).summary.frames` (Home and Collect too) |
+| Frames to review | unreviewed frames in the Review list (`review-queue.jsonl`), the Review tab's default list, including frames whose details file (sidecar) is missing or unreadable, which Review lists as unreadable | `queue::Tally::queued_to_review`; a test pins it to Review's *Left in this view* without filters plus those frames (the walk reads no sidecar) |
+| Not sent to review | unreviewed frames that are not in the Review list (Review lists them with `source=all`) | `Tally::to_review - queued_to_review` |
+| Frames reviewed | every reviewed frame of the folder under review, whatever brought it there | `Tally::reviewed` |
+| Boxes reviewed | accepted and drawn boxes of every reviewed frame, unsure ones left out, by class in the class list (aliases merged, unwanted and hidden classes out); an export can train on fewer (it leaves out reopened frames, frames it cannot read and boxes under the size floor) | `Tally::coverage` mapped through `bulk::Wanted` (Dataset), Refine's Coverage card likewise |
+| Exports | the dataset folders the Train tab offers: `training.datasets` plus the newest 20 exports under the training folder | `training::offered_exports` |
+
+A count specific to one page has another name: Review's counts are *Reviewed in this view* and *Left in
+this view* (its filters apply), Collect's disk line names the frames retention never deletes (reviewed, or
+with boxes waiting for a decision). The counts can still differ for a moment after a save: the strip keeps
+the last walk (at most one every 5 minutes for the rail) and the collector's brief summary is kept briefly.
+
 ### Next step
 
 The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
@@ -3285,8 +3304,10 @@ finished model nobody decided about, nothing collected yet, then:
    background walk as the strip's other counts (`server::train::auto_gap`, after `queue::tally`, kept with it),
    never from the request. The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review. The review step counts
-   effort in boxes: *M boxes on N frames to review.* when every frame to review has a label file, else *N
-   frames (M boxes) to review.*, since boxes only a sidecar proposes are not counted (`Tally.unfiled_to_review`).
+   the Review list's frames and effort in boxes: *M boxes on N frames to review.* when every frame to
+   review has a label file, else *N frames (M boxes) to review.*, since boxes only a sidecar proposes are
+   not counted (`Tally.queued_unfiled`). With an empty Review list it says *N unreviewed frames were never
+   sent to the Review list.* and links `/train/review?source=all`.
 4. **Run the dataset check** (`run_check`), once nothing is left to review: when this machine can train, at
    least `refine::MIN_FRAMES` (40) reviewed frames on 2 camera days or more (`Tally::reviewed_camera_days`,
    (camera, date) from the frame's path as the check groups them), and no check yet or the last one judged

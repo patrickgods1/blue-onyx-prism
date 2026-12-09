@@ -143,6 +143,17 @@ pub fn runs_file(config: &Config) -> PathBuf {
 /// Review exports found under `<training dir>/exports/` (the Review tab's default export
 /// folder), newest first, at most 20: folders with a `classes.txt` or `data.yaml`.
 pub fn discover_exports(config: &Config) -> Vec<PathBuf> {
+    let mut v = all_exports(config);
+    v.truncate(EXPORTS_LISTED);
+    v
+}
+
+/// Most exports [`discover_exports`] lists (the newest); the Dataset tab says how many more there
+/// are ([`exports_found`]).
+pub const EXPORTS_LISTED: usize = 20;
+
+/// Every export folder under `<training dir>/exports`, newest first.
+fn all_exports(config: &Config) -> Vec<PathBuf> {
     let root = training_dir(config).join("exports");
     let Ok(rd) = std::fs::read_dir(&root) else {
         return Vec::new();
@@ -156,7 +167,54 @@ pub fn discover_exports(config: &Config) -> Vec<PathBuf> {
         .collect();
     v.sort();
     v.reverse();
-    v.truncate(20);
+    v
+}
+
+/// How many export folders `<training dir>/exports` holds, past [`EXPORTS_LISTED`] too.
+pub fn exports_found(config: &Config) -> usize {
+    all_exports(config).len()
+}
+
+/// A dataset folder training is offered ([`offered_exports`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedExport {
+    /// As saved in `training.datasets`, else the export's path: the Train form's value.
+    pub path: PathBuf,
+    /// Where it is ([`Config::data_path`] of a saved one).
+    pub dir: PathBuf,
+    /// Saved in `training.datasets`.
+    pub saved: bool,
+}
+
+/// The one list of "exports": the dataset folders training is offered, `training.datasets` as
+/// saved, then the [`discover_exports`] folders not saved. The Train tab's Datasets list, the
+/// Dataset tab's Exports card and the Train area's count all read it.
+pub fn offered_exports(config: &Config) -> Vec<OfferedExport> {
+    offered_exports_of(config, discover_exports(config))
+}
+
+/// [`offered_exports`] with the [`discover_exports`] folders already read (the Train area's
+/// summary reads them once for both).
+pub fn offered_exports_of(config: &Config, discovered: Vec<PathBuf>) -> Vec<OfferedExport> {
+    let mut v: Vec<OfferedExport> = config
+        .training
+        .datasets
+        .iter()
+        .map(|d| OfferedExport {
+            path: d.clone(),
+            dir: config.data_path(d),
+            saved: true,
+        })
+        .collect();
+    for d in discovered {
+        if !v.iter().any(|o| o.dir == d || o.path == d) {
+            v.push(OfferedExport {
+                path: d.clone(),
+                dir: d,
+                saved: false,
+            });
+        }
+    }
     v
 }
 

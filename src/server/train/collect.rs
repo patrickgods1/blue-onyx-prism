@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const MB: f64 = 1024.0 * 1024.0;
+const GB: f64 = 1024.0 * MB;
 
 /// Apply the page's settings form to `c`: checkboxes are on when present; a number field that
 /// is missing or empty keeps its value ([`field`]); the night interval and the folder read
@@ -156,7 +157,7 @@ fn label_rows(summary: &crate::collect::Summary) -> Vec<LabelRow> {
 struct CameraRow {
     name: String,
     frames: u64,
-    mb: String,
+    size: String,
     newest: String,
 }
 
@@ -196,7 +197,11 @@ struct DatasetTemplate {
     health: Health,
     /// Reasons frames were not saved, those that happened.
     drops: Vec<DropCount>,
-    queued: usize,
+    /// Frames to review and not sent to review; None while counting or when the folder under
+    /// review is not available.
+    review: Option<ReviewCounts>,
+    /// Why the folder under review cannot be counted (`review_folder_problem`).
+    review_problem: Option<String>,
     bucket_names: Vec<&'static str>,
     buckets: Vec<BucketRow>,
     scenes: Vec<SceneRow>,
@@ -211,22 +216,73 @@ fn clean(x: f32) -> String {
     crate::config::clean_f32(x).to_string()
 }
 
-/// The Status card's disk line: the total, what counts toward the cap, and the protected data.
-fn disk_line(s: &Status, max_gb: f32) -> String {
-    let mb = |b: u64| format!("{:.1} MB", b as f64 / MB);
-    let cap = clean(max_gb);
-    let used = mb(s.summary.bytes);
-    if s.usage.protected_frames == 0 {
-        return format!("{used} of {cap} GB");
+/// A size as the Collect tab shows it: GB from 1 GB on (the cap's unit), else MB (binary units,
+/// as the cap counts).
+fn size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else {
+        format!("{:.1} MB", b / MB)
     }
-    let protected = s.usage.protected_frames;
-    let unit = if protected == 1 { "frame" } else { "frames" };
-    format!(
-        "{used} in all: {} toward the {cap} GB limit, and {} of protected data, reviewed or waiting for review ({protected} \
-         {unit}), which is never deleted automatically and does not count toward the limit",
-        mb(s.usage.prunable_bytes),
-        mb(s.usage.protected_bytes),
+}
+
+/// Two sizes (bytes) and their total for the disk line, each rounded to 0.1 (half up, in
+/// integers) in one unit: GB once the total would read 1024.0 MB or more, else MB. The total is
+/// the sum of the rounded parts, so the line adds up as read. A part above zero that would read
+/// 0.0 in that unit is given in MB, or as "under 0.1 MB" (never "0.0 GB" beside a real size).
+/// Returns (total, first, second).
+fn sizes_adding_up(a: u64, b: u64) -> (String, String, String) {
+    const MIB: u128 = 1024 * 1024;
+    let tenths = |bytes: u64, scale: u128| (u128::from(bytes) * 20 + scale) / (2 * scale);
+    let gb = tenths(a, MIB) + tenths(b, MIB) >= 10_240;
+    let (unit, scale) = if gb { ("GB", 1024 * MIB) } else { ("MB", MIB) };
+    let shown = |t: u128, unit: &str| format!("{}.{} {unit}", t / 10, t % 10);
+    let part = |bytes: u64| {
+        let t = tenths(bytes, scale);
+        if t > 0 || bytes == 0 {
+            shown(t, unit)
+        } else if gb && tenths(bytes, MIB) > 0 {
+            shown(tenths(bytes, MIB), "MB")
+        } else {
+            "under 0.1 MB".to_string()
+        }
+    };
+    (
+        shown(tenths(a, scale) + tenths(b, scale), unit),
+        part(a),
+        part(b),
     )
+}
+
+/// The Status card's disk line: the total, what counts toward the cap, and the frames retention
+/// never deletes (`labels::is_protected`: reviewed, or with boxes waiting for a decision; not the
+/// Train area's "frames to review"). With protected frames the total is the two parts' sum (the
+/// store's figures of one moment, [`sizes_adding_up`]), not the last walk's folder size.
+fn disk_line(s: &Status, max_gb: f32) -> String {
+    let cap = clean(max_gb);
+    if s.usage.protected_frames == 0 {
+        return format!("{} of {cap} GB", size(s.summary.bytes));
+    }
+    let kept = s.usage.protected_frames;
+    let unit = if kept == 1 { "frame" } else { "frames" };
+    let (used, prunable, protected) =
+        sizes_adding_up(s.usage.prunable_bytes, s.usage.protected_bytes);
+    format!(
+        "{used} in all: {prunable} toward the {cap} GB limit, plus {protected} in {kept} {unit} \
+         that are never deleted (reviewed, or with boxes waiting for a decision)"
+    )
+}
+
+/// The folder under review's counts, as the Train area's strip words them ([`Tally`]); None while
+/// its first count runs.
+struct ReviewCounts {
+    /// Frames to review: unreviewed frames in the Review list.
+    to_review: u64,
+    /// Unreviewed frames never sent to the Review list.
+    not_sent: u64,
+    /// The folder under review, when it is not the dataset folder.
+    other_folder: Option<String>,
 }
 
 /// The page for the config as it is now (call off the async runtime: it may scan the folder).
@@ -236,6 +292,21 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         (cfg.collect.clone(), CollectSettings::for_config(&cfg))
     };
     let status = crate::collect::global().status_of(&settings.dir);
+    let review_dir = {
+        let cfg = state.config_read();
+        cfg.collect.resolved_review_dir(&cfg.data_root())
+    };
+    // An unplugged folder under review is said as such, never counted as "0 in the Review list".
+    let review_problem = c.review_folder_problem(&review_dir);
+    let review = if review_problem.is_some() {
+        None
+    } else {
+        super::tally_of(&review_dir, std::time::Duration::from_millis(400)).map(|t| ReviewCounts {
+            to_review: t.queued_to_review,
+            not_sent: t.to_review.saturating_sub(t.queued_to_review),
+            other_folder: (review_dir != settings.dir).then(|| review_dir.display().to_string()),
+        })
+    };
     let health = Health::of(c.enabled, &status, Counts::now());
     let disk_line = disk_line(&status, c.max_gb);
     let Status {
@@ -276,7 +347,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         .map(|(name, t)| CameraRow {
             name: name.clone(),
             frames: t.frames,
-            mb: format!("{:.1}", t.bytes as f64 / MB),
+            size: size(t.bytes),
             newest: zone.display_stored(&t.newest),
         })
         .collect();
@@ -342,7 +413,8 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
             .cloned()
             .collect(),
         health,
-        queued: layout::read_review(&settings.dir.join(REVIEW_QUEUE_FILE)).len(),
+        review,
+        review_problem,
         imports: {
             let mut v = crate::training::import::write::read_imports(&settings.dir);
             v.reverse();
@@ -580,6 +652,9 @@ mod tests {
         let mut s = Status::default();
         s.summary.bytes = 3 * 1024 * 1024;
         assert_eq!(disk_line(&s, 5.0), "3.0 MB of 5 GB");
+        s.summary.bytes = 7_808 * 1024 * 1024;
+        assert_eq!(disk_line(&s, 5.0), "7.6 GB of 5 GB", "large sizes in GB");
+        s.summary.bytes = 3 * 1024 * 1024;
         s.usage = crate::retention::DatasetUsage {
             prunable_bytes: 1024 * 1024,
             protected_bytes: 2 * 1024 * 1024,
@@ -590,8 +665,39 @@ mod tests {
             l.starts_with("3.0 MB in all: 1.0 MB toward the 5 GB limit"),
             "{l}"
         );
+        // The parts add up to the total as read (a walk's 384.0 MB beside 240.6 + 147.3 did not),
+        // in one unit, after rounding.
+        s.summary.bytes = 384 * 1024 * 1024;
+        s.usage.prunable_bytes = (240.64 * MB) as u64;
+        s.usage.protected_bytes = (147.34 * MB) as u64;
+        assert!(disk_line(&s, 5.0).starts_with("387.9 MB in all: 240.6 MB toward"));
+        s.usage.prunable_bytes = (0.64 * GB) as u64;
+        s.usage.protected_bytes = (0.44 * GB) as u64;
+        let g = disk_line(&s, 5.0);
         assert!(
-            l.contains("2.0 MB of protected data, reviewed or waiting for review (7 frames)"),
+            g.starts_with("1.0 GB in all: 0.6 GB toward the 5 GB limit, plus 0.4 GB"),
+            "{g}"
+        );
+        // A small part beside a GB total keeps its own unit, never "0.0 GB".
+        assert_eq!(
+            sizes_adding_up((5.0 * GB) as u64, 12 * 1024 * 1024),
+            ("5.0 GB".into(), "5.0 GB".into(), "12.0 MB".into())
+        );
+        assert_eq!(
+            sizes_adding_up((5.0 * GB) as u64, 1024),
+            ("5.0 GB".into(), "5.0 GB".into(), "under 0.1 MB".into())
+        );
+        // Just under 1 GiB never reads 1024.0 MB: it is 1.0 GB.
+        assert_eq!(
+            sizes_adding_up((1023.96 * MB) as u64, 0),
+            ("1.0 GB".into(), "1.0 GB".into(), "0.0 GB".into())
+        );
+        assert_eq!(sizes_adding_up((1023.9 * MB) as u64, 0).0, "1023.9 MB");
+        assert!(
+            l.contains(
+                "plus 2.0 MB in 7 frames that are never deleted (reviewed, or with boxes \
+                 waiting for a decision)"
+            ),
             "{l}"
         );
     }
@@ -680,6 +786,25 @@ mod tests {
         let (_, body) = get_text(&state, "/").await;
         assert!(body.contains(">collecting, 1 frame so far"), "{body}");
         assert!(!body.contains("Turn on collecting"), "{body}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_folder_under_review_is_said_never_counted() {
+        let (_, dir) = dataset_state();
+        let gone = dir.join("unplugged");
+        let (d, g) = (dir.clone(), gone.clone());
+        let state = test_state_with(move |c| {
+            c.collect.dir = Some(d);
+            c.collect.review_dir = Some(g);
+        });
+        let (_, body) = get_text(&state, "/train/collect").await;
+        assert!(
+            body.contains("The folder under review is not available"),
+            "{body}"
+        );
+        assert!(!body.contains("in the Review list"), "{body}");
+        assert!(!body.contains("counting&hellip;"), "{body}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -962,6 +1087,39 @@ mod tests {
         .await;
         assert!(String::from_utf8_lossy(&page).contains("Nothing queued"));
         assert_eq!(layout::read_review(&dir.join(REVIEW_QUEUE_FILE)).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Status card's counts are the Train area's: frames collected (the index), frames to
+    /// review (the Review list) and the unreviewed frames never sent to it, linking to them.
+    #[tokio::test]
+    async fn the_status_card_counts_to_review_as_the_strip_does() {
+        let (state, dir) = dataset_state();
+        let sent = put_frame(&dir, "ir/cam/2026-10-22", "20261022T010203004Z_abcd");
+        put_frame(&dir, "ir/cam/2026-10-22", "20261022T010203005Z_abce");
+        put_frame(&dir, "day/cam/2026-10-22", "20261022T010203006Z_abcf");
+        let body = format!("frame={}", encode_uri_component(&sent));
+        call(&state, post("/train/collect/review", &body)).await;
+        super::super::forget_tally(&dir);
+        let mut page = String::new();
+        for _ in 0..200 {
+            page = get_text(&state, "/train/collect").await.1;
+            if !page.contains("counting&hellip;") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            page.contains("<a href=\"/train/review\">1 in the Review list</a>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<a href=\"/train/review?source=all\">2 not sent to review</a>"),
+            "{page}"
+        );
+        assert!(page.contains("data-term=\"frames_to_review\""));
+        assert!(page.contains("data-term=\"frames_collected\""));
+        assert!(!page.contains("Review queue"), "the raw line count is gone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

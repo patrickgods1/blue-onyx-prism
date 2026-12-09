@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/head.html" %}
@@ -18,9 +19,9 @@
   <div class="facts">
     <div><span class="k">Collection</span> {% if enabled %}on{% else %}off{% endif %}</div>
     <div><span class="k">Folder</span> <code>{{ dir }}</code></div>
-    <div><span class="k">Frames</span> {{ frames }}</div>
+    <div><span class="k">Frames collected {% call ui::term("frames_collected", "frames collected") %}{% endcall %}</span> {{ frames }}</div>
     <div><span class="k">Disk used</span> {{ disk_line }}</div>
-    <div><span class="k">Review queue</span> {{ queued }} frame(s)</div>
+    <div id="collect-review"><span class="k">To review {% call ui::term("frames_to_review", "frames to review") %}{% endcall %}</span> {% if let Some(p) = review_problem %}<span class="error">{{ p }}</span>{% else if let Some(r) = review %}<a href="/train/review">{{ r.to_review }} in the Review list</a>{% if r.not_sent > 0 %} &middot; <a href="/train/review?source=all">{{ r.not_sent }} not sent to review</a> {% call ui::term("frames_not_sent", "not sent to review") %}{% endcall %}{% endif %}{% if let Some(f) = r.other_folder %} <span class="muted small">(in the folder under review, <code>{{ f }}</code>)</span>{% endif %}{% else %}<span class="muted">counting&hellip; reload in a moment</span>{% endif %}</div>
     <div><span class="k">Requests seen</span> {{ health.counts.requests_seen }} since this service started</div>
     <div><span class="k">Frames saved</span> {{ health.counts.frames_saved }} since this service started</div>
     <div><span class="k">Last frame</span> {% if let Some(t) = health.last_frame_when %}{{ t }}{% else %}none yet{% endif %}</div>
@@ -64,6 +65,7 @@
         </tbody>
       </table>
       </div>
+      <p class="muted small">Saved: the frames each bucket kept. A frame can be kept for more than one bucket, so the column can add up to more than the frames collected.</p>
       <div class="fields">
         <label>Near-threshold margin <input type="number" name="near_threshold.margin" min="0.01" max="0.5" step="0.01" value="{{ near_margin }}"></label>
         <label>Dedup distance (dHash bits) <input inputmode="numeric" type="number" name="dedup_hamming" min="0" max="32" step="1" value="{{ dedup_hamming }}"></label>
@@ -103,9 +105,9 @@
   <h2>Cameras</h2>
   {% if cameras.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
   <table class="rcards" data-sort="cameras">
-    <thead><tr><th>Camera</th><th class="num">Frames</th><th class="num">MB</th><th>Newest</th></tr></thead>
+    <thead><tr><th>Camera</th><th class="num">Frames</th><th class="num">Size</th><th>Newest</th></tr></thead>
     <tbody>
-    {% for c in cameras %}<tr><td class="rc-title">{{ c.name }}</td><td class="num" data-label="Frames">{{ c.frames }}</td><td class="num" data-label="MB">{{ c.mb }}</td><td data-label="Newest">{{ c.newest }}</td></tr>{% endfor %}
+    {% for c in cameras %}<tr><td class="rc-title">{{ c.name }}</td><td class="num" data-label="Frames">{{ c.frames }}</td><td class="num" data-label="Size">{{ c.size }}</td><td data-label="Newest">{{ c.newest }}</td></tr>{% endfor %}
     </tbody>
   </table>
   {% endif %}

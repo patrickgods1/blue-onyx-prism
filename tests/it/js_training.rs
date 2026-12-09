@@ -394,3 +394,43 @@ assert.strictEqual(shown(n('review', '/train/review?auto=refine'), 'review', '')
 console.log('ok');
 "##);
 }
+
+/// The strip's counts (`TrainArea.stripItems`): one definition per word, each with its glossary
+/// term; "to review" is the Review list (`frames_queued`), the frames never
+/// sent to it show apart as "not sent to review" (linking to them), and nothing review-related
+/// shows a number while the first count runs.
+#[test]
+fn the_strip_counts_use_one_definition_per_word() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+const W = page({path: '/train/collect', body: h('body', {}, []), scripts: ['train-area.js']});
+const items = W.ctx.TrainArea.stripItems;
+const s = {counted: true, frames_collected: 17491, frames_to_review: 10987, frames_queued: 6834,
+  frames_not_sent: 4153, boxes_to_review: 30000, boxes_queued: 21000, frames_reviewed: 6576,
+  exports: 1, runs: 16, models: 16};
+const got = JSON.parse(JSON.stringify(items(s)));
+assert.deepStrictEqual(got.map(i => [i.n, i.word, i.term || '']), [
+  [17491, 'collected', 'frames_collected'],
+  [6834, 'to review', 'frames_to_review'],
+  [4153, 'not sent to review', 'frames_not_sent'],
+  [6576, 'reviewed', 'frames_reviewed'],
+  [1, 'export', 'exports'],
+  [16, 'runs', ''],
+  [16, 'models', ''],
+]);
+assert.strictEqual(got[1].note, '(21000 boxes)', 'the boxes of the same frames');
+assert.strictEqual(got[1].href, undefined, 'the Review tab itself: its default list');
+assert.strictEqual(got[2].href, '/train/review?source=all');
+// Every term is in the glossary.
+const G = page({path: '/train/collect', body: h('body', {}, []), scripts: ['glossary.js']}).ctx.PrismGlossary;
+got.filter(i => i.term).forEach(i => assert.ok(G.text(i.term), i.term));
+// Nothing outside the list: no "not sent" item. Still counting: dots, no list item either.
+assert.strictEqual(items(Object.assign({}, s, {frames_not_sent: 0})).length, 6);
+const counting = JSON.parse(JSON.stringify(items(Object.assign({}, s, {counted: false}))));
+assert.deepStrictEqual(counting.map(i => i.n), [17491, '…', '…', 1, 16, 16]);
+assert.strictEqual(counting[1].note, '');
+console.log('ok');
+"##);
+}

@@ -20,7 +20,7 @@ pub(super) mod tasks;
 
 use super::{AppState, blocking, encode_uri_component, render};
 use crate::collect::CollectSettings;
-use crate::collect::labels::queue::{self, Tally};
+use crate::collect::labels::queue::{self, ClassCoverage, Tally};
 use crate::collect::layout::SCENES;
 use crate::server::Shared;
 use crate::server::page::Page;
@@ -140,17 +140,31 @@ pub(crate) struct JobCounts {
 pub(crate) struct Summary {
     /// `collect.enabled`.
     pub(crate) collecting: bool,
-    /// Frames in the dataset folder (the collector's own count).
+    /// Frames collected: the frames the dataset folder's index files list (the collector's own
+    /// count, `collect::global().brief_of`; what Home and the Collect tab show).
     pub(crate) frames_collected: u64,
     /// The review counts below are known; false while the first walk of a folder runs.
     pub(crate) counted: bool,
+    /// Every frame of the folder under review not reviewed or skipped yet, in the Review list or
+    /// not ([`Tally::to_review`]).
     pub(crate) frames_to_review: u64,
-    /// Of those, in the review queue (the Review tab's default list).
+    /// Of those, in the review queue (the Review tab's default list): what the strip and the
+    /// rail call "frames to review" ([`Tally::queued_to_review`]). The Review tab's Remaining
+    /// without filters plus the frames whose details file (sidecar) is missing or unreadable:
+    /// this walk reads no sidecar, and Review lists those frames as unreadable.
     pub(crate) frames_queued: u64,
+    /// Of `frames_to_review`, frames never sent to the Review list (`source=all` lists them).
+    pub(crate) frames_not_sent: u64,
+    /// Pending boxes of every frame to review (`frames_to_review`).
     pub(crate) boxes_to_review: u64,
+    /// Pending boxes of the frames in the Review list (`frames_queued`).
+    pub(crate) boxes_queued: u64,
+    /// Of `frames_queued`, frames with no label file: `boxes_queued` undercounts while above 0.
+    pub(crate) unfiled_queued: u64,
     pub(crate) never_auto_labelled: u64,
     pub(crate) frames_reviewed: u64,
-    /// Review export folders offered to training.
+    /// Review export folders offered to training ([`crate::training::offered_exports`]: the
+    /// Train tab's Datasets list and the Dataset tab's Exports card).
     pub(crate) exports: u64,
     /// Frames of the newest export.
     pub(crate) exported_frames: u64,
@@ -310,29 +324,47 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
                 "Auto-label",
             );
         }
+        // The Review list first: its frames are the ones the strip calls "to review".
+        if s.frames_queued == 0 {
+            return step(
+                "review",
+                REVIEW,
+                format!(
+                    "{} never sent to the Review list.",
+                    counted_noun(
+                        s.frames_not_sent,
+                        "unreviewed frame was",
+                        "unreviewed frames were"
+                    )
+                ),
+                "/train/review?source=all".to_string(),
+                "Review them",
+            );
+        }
         // Effort is boxes more than frames; the count is whole only when every frame to review
         // has a label file (a sidecar's boxes are not read by the walk).
-        let text = if s.boxes_to_review > 0 && s.unfiled_to_review == 0 {
+        let text = if s.boxes_queued > 0 && s.unfiled_queued == 0 {
             format!(
                 "{} on {} to review.",
-                counted_noun(s.boxes_to_review, "box", "boxes"),
-                frames(s.frames_to_review)
+                counted_noun(s.boxes_queued, "box", "boxes"),
+                frames(s.frames_queued)
             )
-        } else if s.boxes_to_review > 0 {
+        } else if s.boxes_queued > 0 {
             format!(
                 "{} ({} boxes) to review.",
-                frames(s.frames_to_review),
-                s.boxes_to_review
+                frames(s.frames_queued),
+                s.boxes_queued
             )
         } else {
-            format!("{} to review.", frames(s.frames_to_review))
+            format!("{} to review.", frames(s.frames_queued))
         };
-        let link = if s.frames_queued > 0 {
-            "/train/review".to_string()
-        } else {
-            "/train/review?source=all".to_string()
-        };
-        return step("review", REVIEW, text, link, "Review them");
+        return step(
+            "review",
+            REVIEW,
+            text,
+            "/train/review".to_string(),
+            "Review them",
+        );
     }
     if let Some(n) = run_check(s) {
         return n;
@@ -863,6 +895,10 @@ pub(super) struct ExportRow {
     pub(super) formats: String,
     /// The Train tab with this folder ticked.
     pub(super) train_link: String,
+    /// Saved on the Train tab (`training.datasets`), not found under the exports folder.
+    pub(super) saved: bool,
+    /// A saved folder that is not there any more.
+    pub(super) missing: bool,
 }
 
 /// An export folder's name as a time in the process-wide zone ([`export_when_in`]).
@@ -875,6 +911,14 @@ fn export_when(name: &str) -> String {
 /// time in `zone`; the folder's name for any other.
 fn export_when_in(zone: crate::clock::Zone, name: &str) -> String {
     crate::clock::parse_frame_stamp(name).map_or_else(|| name.to_string(), |t| zone.display(t))
+}
+
+/// The Train tab with dataset folder `path` ticked (`?dataset=`, the form's value).
+fn train_link(path: &Path) -> String {
+    format!(
+        "/train/train?dataset={}",
+        encode_uri_component(&path.display().to_string())
+    )
 }
 
 /// The row of export folder `dir`, its report read when it has one.
@@ -894,10 +938,9 @@ pub(super) fn export_row(dir: &Path) -> ExportRow {
         .unwrap_or_default();
     per.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ExportRow {
-        train_link: format!(
-            "/train/train?dataset={}",
-            encode_uri_component(&dir.display().to_string())
-        ),
+        saved: false,
+        missing: false,
+        train_link: train_link(dir),
         path: dir.display().to_string(),
         when: export_when(
             &dir.file_name()
@@ -1028,14 +1071,14 @@ pub(super) fn summary_of(
     let brief = crate::collect::global().brief_of(&dataset_dir);
     let runs = crate::server::train::runs::records(state);
     let tasks = crate::server::train::runs::tasks(state);
+    // The exports folder is listed once, for the newest export's frames and the offered count.
     let exports = crate::training::discover_exports(&config);
+    let exported_frames = exports
+        .first()
+        .and_then(|d| export_row(d).frames)
+        .unwrap_or(0);
+    let offered = crate::training::offered_exports_of(&config, exports).len();
     let cap = crate::training::capability_now();
-    let saved = config
-        .training
-        .datasets
-        .iter()
-        .filter(|d| !exports.contains(d))
-        .count();
     let t = tally.as_deref();
     let g = gap.as_deref();
     let folder_problem = config.collect.review_folder_problem(&review_dir);
@@ -1068,19 +1111,18 @@ pub(super) fn summary_of(
             quick_model: super::refine::quick_model_ready(&config, state.config.revision()),
             folder_problem,
             collecting: config.collect.enabled,
-            // A folder under review holds frames of its own, and imports count once indexed.
-            frames_collected: brief.summary.frames.max(t.map_or(0, |t| t.frames)),
+            frames_collected: brief.summary.frames,
             counted: t.is_some(),
             frames_to_review: t.map_or(0, |t| t.to_review),
             frames_queued: t.map_or(0, |t| t.queued_to_review),
+            frames_not_sent: t.map_or(0, |t| t.to_review.saturating_sub(t.queued_to_review)),
             boxes_to_review: t.map_or(0, |t| t.pending_boxes),
+            boxes_queued: t.map_or(0, |t| t.queued_pending_boxes),
+            unfiled_queued: t.map_or(0, |t| t.queued_unfiled),
             never_auto_labelled: t.map_or(0, |t| t.never_auto_labelled),
             frames_reviewed: t.map_or(0, |t| t.reviewed),
-            exported_frames: exports
-                .first()
-                .and_then(|d| export_row(d).frames)
-                .unwrap_or(0),
-            exports: (exports.len() + saved) as u64,
+            exported_frames,
+            exports: offered as u64,
             runs: runs.len() as u64,
             models: runs
                 .iter()
@@ -1149,11 +1191,35 @@ struct CoverageRow {
     other: u64,
 }
 
-/// The coverage table of `t`: classes with the most boxes first, the cameras with the most boxes
-/// as columns.
-fn coverage(t: &Tally) -> (Vec<CoverageRow>, Vec<String>, bool) {
+/// The boxes reviewed of `t` by wanted class: each label in the class list's spelling (aliases
+/// merged), unwanted and hidden classes left out, as an export trains on them (before the size
+/// floor) and as the Refine tab's Coverage card counts them.
+fn wanted_coverage(
+    t: &Tally,
+    wanted: &crate::collect::labels::bulk::Wanted<'_>,
+) -> BTreeMap<String, ClassCoverage> {
+    let mut out: BTreeMap<String, ClassCoverage> = BTreeMap::new();
+    for (label, row) in &t.coverage {
+        let Some(class) = wanted.class_of(label) else {
+            continue;
+        };
+        let to = out.entry(class.to_string()).or_default();
+        to.boxes += row.boxes;
+        for (k, n) in &row.by_scene {
+            *to.by_scene.entry(k.clone()).or_default() += n;
+        }
+        for (k, n) in &row.by_camera {
+            *to.by_camera.entry(k.clone()).or_default() += n;
+        }
+    }
+    out
+}
+
+/// The coverage table of `coverage` (per class, [`wanted_coverage`]): classes with the most boxes
+/// first, the cameras with the most boxes as columns.
+fn coverage(coverage: &BTreeMap<String, ClassCoverage>) -> (Vec<CoverageRow>, Vec<String>, bool) {
     let mut per_camera: BTreeMap<&str, u64> = BTreeMap::new();
-    for row in t.coverage.values() {
+    for row in coverage.values() {
         for (c, n) in &row.by_camera {
             *per_camera.entry(c).or_default() += n;
         }
@@ -1165,8 +1231,7 @@ fn coverage(t: &Tally) -> (Vec<CoverageRow>, Vec<String>, bool) {
         .take(COVERAGE_CAMERAS)
         .map(|c| c.0.to_string())
         .collect();
-    let mut rows: Vec<CoverageRow> = t
-        .coverage
+    let mut rows: Vec<CoverageRow> = coverage
         .iter()
         .map(|(class, row)| {
             let cams: Vec<u64> = shown
@@ -1200,7 +1265,12 @@ struct DatasetTabTemplate {
     classes_json: String,
     classes_text: String,
     exports_dir: String,
+    /// [`crate::training::offered_exports`].
     exports: Vec<ExportRow>,
+    /// Export folders under `exports_dir`, and how many of them are past the newest
+    /// [`crate::training::EXPORTS_LISTED`] (not listed).
+    exports_found: usize,
+    more_exports: usize,
     /// The folder the coverage counts describe.
     dir: String,
     /// Still counted: the coverage table says so instead of waiting.
@@ -1236,14 +1306,38 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
         let config = state.config_read().clone();
         let dir = config.collect.resolved_review_dir(&config.data_root());
         let tally = tally_of(&dir, Duration::from_millis(1000));
-        let exports = crate::training::discover_exports(&config)
+        let exports: Vec<ExportRow> = crate::training::offered_exports(&config)
             .iter()
-            .map(|d| export_row(d))
+            .map(|o| {
+                let missing = o.saved && !o.dir.is_dir();
+                ExportRow {
+                    saved: o.saved,
+                    missing,
+                    // The folder as saved (a relative one stays relative), so the Train tab
+                    // ticks its saved row instead of adding it again; none for a missing one.
+                    train_link: if missing {
+                        String::new()
+                    } else {
+                        train_link(&o.path)
+                    },
+                    ..export_row(&o.dir)
+                }
+            })
             .collect();
-        let classes = config.collect.classes;
-        let (rows, cameras, other) = tally
-            .as_deref()
-            .map_or_else(|| (Vec::new(), Vec::new(), false), coverage);
+        let found = crate::training::exports_found(&config);
+        let hidden = super::review::in_list_spelling(
+            &config.collect.hidden_classes,
+            &config.collect.classes,
+        );
+        let wanted = crate::collect::labels::bulk::Wanted {
+            classes: &config.collect.classes,
+            hidden: &hidden,
+        };
+        let (rows, cameras, other) = tally.as_deref().map_or_else(
+            || (Vec::new(), Vec::new(), false),
+            |t| coverage(&wanted_coverage(t, &wanted)),
+        );
+        let classes = config.collect.classes.clone();
         render(&DatasetTabTemplate {
             page: Page::new("dataset"),
             tab: DATASET,
@@ -1254,6 +1348,8 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
                 .join("exports")
                 .display()
                 .to_string(),
+            more_exports: found.saturating_sub(crate::training::EXPORTS_LISTED),
+            exports_found: found,
             exports,
             dir: dir.display().to_string(),
             counting: tally.is_none(),
@@ -1577,11 +1673,14 @@ mod tests {
 
     #[test]
     fn frames_to_review_say_how_many_and_open_the_list_that_holds_them() {
+        // 12 frames in the Review list, 20 more never sent to it: the list's count is said.
         let s = Summary {
             frames_collected: 40,
-            frames_to_review: 12,
+            frames_to_review: 32,
             frames_queued: 12,
-            boxes_to_review: 30,
+            frames_not_sent: 20,
+            boxes_to_review: 50,
+            boxes_queued: 30,
             ..counted()
         };
         let n = next_step(&s);
@@ -1589,28 +1688,41 @@ mod tests {
         // Every frame to review has a label file: the box count is whole, and effort is boxes.
         assert_eq!(n.text, "30 boxes on 12 frames to review.");
         let one = Summary {
-            frames_to_review: 1,
-            boxes_to_review: 1,
+            frames_queued: 1,
+            boxes_queued: 1,
             ..s.clone()
         };
         assert_eq!(next_step(&one).text, "1 box on 1 frame to review.");
         // Frames with only sidecar predictions: their boxes are not counted, so frames lead.
         let unfiled = Summary {
-            unfiled_to_review: 2,
+            unfiled_queued: 2,
             ..s.clone()
         };
         assert_eq!(next_step(&unfiled).text, "12 frames (30 boxes) to review.");
+        // Unfiled frames outside the list do not touch the list's count.
+        let outside = Summary {
+            unfiled_to_review: 2,
+            ..s.clone()
+        };
+        assert_eq!(next_step(&outside).text, n.text);
         let no_boxes = Summary {
-            boxes_to_review: 0,
+            boxes_queued: 0,
             ..s.clone()
         };
         assert_eq!(next_step(&no_boxes).text, "12 frames to review.");
-        // Collected but never sent to review: the default list would be empty.
+        // Collected but never sent to review: the default list would be empty, so the link opens
+        // every frame and the sentence says why.
         let n = next_step(&Summary {
             frames_queued: 0,
+            boxes_queued: 0,
+            frames_not_sent: 32,
             ..s
         });
         assert_eq!(n.link, "/train/review?source=all");
+        assert_eq!(
+            n.text,
+            "32 unreviewed frames were never sent to the Review list."
+        );
     }
 
     /// Reviewed frames, nothing left to review, few enough unexported that no export is due: what a
@@ -2091,13 +2203,41 @@ mod tests {
                 by_camera: [("cam0".to_string(), 1)].into(),
             },
         );
-        let (rows, cameras, other) = coverage(&t);
+        let one = |n: u64, cam: &str| queue::ClassCoverage {
+            boxes: n,
+            by_scene: [("day".to_string(), n)].into(),
+            by_camera: [(cam.to_string(), n)].into(),
+        };
+        // Spellings of one class merge into the list's; classes off the list and hidden ones
+        // count nowhere, as an export and the Refine tab's Coverage card count them.
+        t.coverage.insert("motorbike".into(), one(2, "cam0"));
+        t.coverage.insert("motorcycle".into(), one(1, "cam1"));
+        t.coverage.insert("toilet".into(), one(5, "cam0"));
+        t.coverage.insert("dog".into(), one(4, "cam0"));
+        let classes: Vec<String> = ["person", "car", "motorcycle", "dog"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let hidden = vec!["dog".to_string()];
+        let wanted = crate::collect::labels::bulk::Wanted {
+            classes: &classes,
+            hidden: &hidden,
+        };
+        let merged = wanted_coverage(&t, &wanted);
+        assert_eq!(
+            merged.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["car", "motorcycle", "person"]
+        );
+        assert_eq!(merged["motorcycle"].boxes, 3);
+        assert_eq!(merged["motorcycle"].by_camera["cam0"], 2);
+        let (rows, cameras, other) = coverage(&merged);
         assert_eq!(rows[0].class, "person");
         assert_eq!(rows[0].scenes, vec![9, 0, 3], "{SCENES:?}");
         assert_eq!(cameras.len(), COVERAGE_CAMERAS);
         assert!(other);
         assert_eq!(rows[0].other, 2);
-        assert_eq!(rows[1].scenes, vec![0, 1, 0]);
+        assert_eq!(rows[1].class, "motorcycle");
+        assert_eq!(rows[2].scenes, vec![0, 1, 0]);
     }
 
     /// The tabs' URLs as a server sees them.
@@ -2229,6 +2369,29 @@ mod tests {
              X-AnyLabeling format keeps them as boxes."
         ));
         assert!(html.contains("/static/train-dataset.js?v="));
+    }
+
+    #[tokio::test]
+    async fn a_saved_folder_is_trained_on_as_saved_and_a_missing_one_not_at_all() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("mine")).unwrap();
+        let state = {
+            let dir = dir.clone();
+            test_state_with(move |c| {
+                c.download_dir = Some(dir.clone());
+                c.collect.dir = Some(dir.join("dataset"));
+                c.training.dir = Some(dir.join("training"));
+                c.training.datasets = vec!["mine".into(), "gone".into()];
+            })
+        };
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        // The relative path as saved: the Train tab ticks that row, never a second spelling.
+        assert!(
+            html.contains("href=\"/train/train?dataset=mine\""),
+            "{html}"
+        );
+        assert_eq!(html.matches(">Train on it</a>").count(), 1, "{html}");
+        assert!(html.contains("folder missing"));
     }
     async fn status_and_location(state: &Arc<AppState>, url: &str) -> (StatusCode, String) {
         let (s, h, _) = call(state, Request::get(url).body(Body::empty()).unwrap()).await;

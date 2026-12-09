@@ -499,6 +499,31 @@
     return !(n.tab === tab && (!more || more === here));
   }
 
+  // The strip's counts: one definition per word (src/server/train/mod.rs Summary, the glossary's
+  // frames_* keys). "To review" is the Review list (frames_queued; Review's own count leaves out
+  // the frames whose details file is missing or unreadable, which it lists as unreadable); the
+  // unreviewed frames never sent to it show as "not sent to review" (on Collect too) so the
+  // number never reads as lost work. `counted` false: the review counts show "…".
+  function stripItems(s) {
+    var unknown = s.counted ? null : "…";
+    var plural = function (n, one, many) { return n === 1 ? one : many; };
+    var out = [
+      { tab: "collect", n: s.frames_collected, word: "collected", term: "frames_collected" },
+      { tab: "review", n: unknown || s.frames_queued, word: "to review", term: "frames_to_review",
+        note: !unknown && s.boxes_queued ? "(" + s.boxes_queued + " " + plural(s.boxes_queued, "box", "boxes") + ")" : "" }
+    ];
+    if (!unknown && s.frames_not_sent > 0) {
+      out.push({ tab: "collect", href: "/train/review?source=all", n: s.frames_not_sent, word: "not sent to review", term: "frames_not_sent" });
+    }
+    out.push(
+      { tab: "dataset", n: unknown || s.frames_reviewed, word: "reviewed", term: "frames_reviewed" },
+      { tab: "dataset", n: s.exports, word: plural(s.exports, "export", "exports"), term: "exports" },
+      { tab: "train", n: s.runs, word: plural(s.runs, "run", "runs") },
+      { tab: "models", n: s.models, word: plural(s.models, "model", "models") }
+    );
+    return out;
+  }
+
   // "Latest request wins" with a debounce (see the head of this file).
   function latest(delay) {
     var loads = PrismPoll.latest(), timer = null;
@@ -514,7 +539,7 @@
   root.TrainArea = {
     asJson: asJson, checked: checked, toggle: toggle, restoreForm: restoreForm, openInvalid: openInvalid,
     alEntries: alEntries, alSelection: alSelection, keepAlOptions: keepAlOptions, alOptions: alOptions,
-    jobs: jobs, latest: latest, follow: follow, nextShown: nextShown
+    jobs: jobs, latest: latest, follow: follow, nextShown: nextShown, stripItems: stripItems
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 
@@ -550,35 +575,40 @@
   // This script runs above the tab's content: the Jobs card's list is looked up once it exists.
   var jobsBox = null, jobsEmpty = null;
 
-  function item(tabId, number, label, note) {
+  // A count: the number links to its tab, the word's "?" opens its definition (PrismTip).
+  function item(it) {
     var li = document.createElement("li");
     var a = document.createElement("a");
-    a.href = "/train/" + tabId;
+    a.href = it.href || "/train/" + it.tab;
     var b = document.createElement("strong");
-    b.textContent = number;
+    b.textContent = it.n;
     a.appendChild(b);
-    a.appendChild(document.createTextNode(" " + label));
-    if (note) {
+    a.appendChild(document.createTextNode(" " + it.word));
+    if (it.note) {
       var s = document.createElement("span");
       s.className = "muted";
-      s.textContent = " " + note;
+      s.textContent = " " + it.note;
       a.appendChild(s);
     }
     li.appendChild(a);
+    if (it.term) {
+      var q = document.createElement("button");
+      q.type = "button";
+      q.className = "term term-q";
+      q.dataset.term = it.term;
+      // A pinned tip follows its rebuilt button across redraws (PrismTip.refresh in draw()).
+      q.setAttribute("data-tip-id", "strip:" + it.term);
+      q.setAttribute("aria-label", "What is " + it.word + "?");
+      q.textContent = "?";
+      li.appendChild(q);
+    }
     return li;
   }
 
   function draw(j) {
     var s = j.summary, n = j.next;
-    var unknown = s.counted ? null : "…";
-    list.replaceChildren(
-      item("collect", s.frames_collected, "collected"),
-      item("review", unknown || s.frames_to_review, "to review", s.boxes_to_review ? "(" + s.boxes_to_review + " boxes)" : ""),
-      item("dataset", unknown || s.frames_reviewed, "reviewed"),
-      item("dataset", s.exports, s.exports === 1 ? "export" : "exports"),
-      item("train", s.runs, s.runs === 1 ? "run" : "runs"),
-      item("models", s.models, s.models === 1 ? "model" : "models")
-    );
+    list.replaceChildren.apply(list, TrainArea.stripItems(s).map(item));
+    if (window.PrismTip) window.PrismTip.refresh();
     nextText.textContent = n.text;
     nextLink.textContent = n.label;
     nextLink.href = n.link;

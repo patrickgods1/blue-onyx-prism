@@ -1,6 +1,6 @@
 // Blue Onyx Prism: the page shell of every signed-in page (base.html; served from /static/, ES5, no
 // build step, no inline scripts under the CSP): the rail's badges, the phone drawer, row menus.
-// - Badges: Review (frames to review), Refine (dataset check suggestions to answer) and Jobs (any
+// - Badges: Review (frames to review: the Review list's, `frames_queued`), Refine (dataset check suggestions to answer) and Jobs (any
 //   job the Jobs tab lists: running, else paused, else queued), from GET /v1/train/summary. One
 //   poll: off the Train area this script's own PrismPoll, every 60 s (backing off to 5 min on
 //   errors; nothing while the page is hidden; the poll header leaves the idle clock alone), asking
@@ -31,8 +31,9 @@
   function badges(s) {
     var out = {review: null, refine: null, jobs: null};
     if (!s) return out;
-    if (s.counted && s.frames_to_review > 0) {
-      out.review = {text: short(s.frames_to_review), label: plural(s.frames_to_review, "frame", "frames") + " to review"};
+    // Frames to review: the Review list's (frames_queued).
+    if (s.counted && s.frames_queued > 0) {
+      out.review = {text: short(s.frames_queued), label: plural(s.frames_queued, "frame", "frames") + " to review"};
     }
     var open = s.open_relabel_add ? s.open_relabel_add[0] + s.open_relabel_add[1] : 0;
     if (open > 0) out.refine = {text: short(open), label: plural(open, "suggestion", "suggestions") + " to answer"};

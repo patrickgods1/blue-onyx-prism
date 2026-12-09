@@ -4020,8 +4020,8 @@
       (into || statsBody).appendChild(s);
       return s;
     };
-    add('Reviewed', c.reviewed || 0, box);
-    add('Remaining', c.remaining || 0, box);
+    add('Reviewed in this view', c.reviewed || 0, box);
+    add('Left in this view', c.remaining || 0, box);
     add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0), box);
     if (j.unreadable) add('Unreadable', j.unreadable, box);
     // A big folder's index still filling in: the counts and the order are of the frames so far

@@ -212,6 +212,26 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - The counts are one line, with the rest behind Counts.
   - Every button shows its key.
   - "Anything missing?" names its keys, and the card says when `s` first asks for that last look.
+- The Train area's counts mean one thing each, wherever they show, and each has a `?` that says
+  what it counts:
+  - *Frames collected* is the dataset folder's index count, as on Home and Collect (the strip used
+    to show a larger count from another walk).
+  - *To review* is the Review list, on the strip and the rail badge alike; frames whose details
+    file is missing or unreadable count too, and Review lists them as unreadable. Unreviewed frames never sent to that list are not lost: the strip and Collect show them
+    as *not sent to review*, with a link that lists them.
+  - Collect's "Review queue" line counted the lines of `review-queue.jsonl`, reviewed frames
+    included; it now shows the frames to review and the frames not sent, and says when the folder
+    under review is not available instead of counting 0.
+  - *Boxes reviewed* (Dataset's coverage table) counts the accepted and drawn boxes of every
+    reviewed frame: unsure boxes and classes off your list are left out, and spellings of one class
+    are merged (motorbike and motorcycle). An export can train on fewer (reopened frames, frames it
+    cannot read, boxes under the size floor).
+  - *Exports* are the folders the Train tab offers. The Dataset tab lists the saved ones too
+    (*Train on it* ticks a saved folder as saved; a missing one has no link) and says when more
+    than the 20 newest exist.
+  - Review's counts say *Reviewed in this view* and *Left in this view*.
+  - Collect's disk line is in GB and names the frames retention never deletes; its parts add up
+    to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

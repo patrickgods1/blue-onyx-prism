@@ -1696,25 +1696,15 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
         .collect()
 }
 
-/// The Datasets list: `training.datasets` as saved, then the exports found under the training
-/// folder that are not saved.
+/// The Datasets list: [`crate::training::offered_exports`], the one list of exports.
 fn dataset_rows(config: &crate::config::Config) -> Vec<DatasetRow> {
-    let mut v: Vec<DatasetRow> = config
-        .training
-        .datasets
-        .iter()
-        .map(|d| {
-            let dir = config.data_path(d);
-            DatasetRow::of(d.display().to_string(), &dir, dir.is_dir(), true)
+    crate::training::offered_exports(config)
+        .into_iter()
+        .map(|o| {
+            let exists = !o.saved || o.dir.is_dir();
+            DatasetRow::of(o.path.display().to_string(), &o.dir, exists, o.saved)
         })
-        .collect();
-    for d in crate::training::discover_exports(config) {
-        let path = d.display().to_string();
-        if !v.iter().any(|r| r.path == path) {
-            v.push(DatasetRow::of(path, &d, true, false));
-        }
-    }
-    v
+        .collect()
 }
 
 /// An optional setting as its field shows it: blank when unset.
