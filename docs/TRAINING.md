@@ -3334,7 +3334,12 @@ as one row under its COCO name (a VOC-spelled model's `motorbike` is `motorcycle
 
 The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
-finished model nobody decided about, nothing collected yet, then:
+finished model nobody decided about, nothing collected yet, then the numbered rules below. A finished model
+nobody uses (the newest run's model: not the default, no night model or verifier) is first *Benchmark it*
+(`benchmark_model`, linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train` opens the Models tab then)
+while `benchmark.json` holds no result of it (the benchmark at the end of a run writes one, so this shows
+when it was turned off, failed or was cancelled), then *Make it the default* (`use_model`, linking its row,
+`/train/models#run-<id>`):
 
 1. **Answer the dataset check** (`answer_check`): open `relabel` and `add` suggestions (every label file's
    live ones, as the Refine tab counts them), e.g. *The dataset check found 5 likely fixes (2 wrong classes,

@@ -275,6 +275,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   and its *More* says what each frame keeps and when frames are deleted (and closes again). Collect's *Frames by detected class*
   counts `motorbike` and `motorcycle` (and other spellings of one class) as one row. The dataset
   check's report gains `left_out.unreadable_files`; those errors leave `warnings`.
+- *Suggested next* continues past training: a finished model nobody uses is first *Benchmark it*
+  (the Benchmark page), then *Make it the default* (its row on the Models tab).
+  `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
+  `benchmark_model` (with `tab` `benchmark`).
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

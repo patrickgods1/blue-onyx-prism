@@ -48,6 +48,8 @@ pub(super) const DATASET: &str = "dataset";
 pub(super) const TRAIN: &str = "train";
 pub(super) const MODELS: &str = "models";
 pub(super) const JOBS: &str = "jobs";
+/// Not a tab of the area: the one [`NextStep`] that leads out of it (`/benchmark/run`).
+const BENCHMARK: &str = "benchmark";
 
 /// The tabs in nav order: id, title.
 pub(super) const TABS: [(&str, &str); 9] = [
@@ -177,6 +179,10 @@ pub(crate) struct Summary {
     pub(crate) models: u64,
     /// The newest such model, when it is neither the default nor a night model or verifier.
     pub(crate) unused_model: Option<String>,
+    /// The run that made `unused_model` (its row on the Models tab is `#run-<id>`).
+    pub(crate) unused_run: Option<String>,
+    /// `unused_model` has results in `benchmark.json` (a speed on this machine's devices).
+    pub(crate) unused_benchmarked: bool,
     /// The newest run ended in failure.
     pub(crate) last_run_failed: bool,
     /// The queue's running job, else its paused one, else its first queued one.
@@ -221,7 +227,7 @@ pub(crate) struct NextStep {
     /// Where the action is: a tab, with a query or fragment when it helps.
     pub(crate) link: String,
     pub(crate) label: String,
-    /// The tab `link` opens.
+    /// The tab `link` opens ([`BENCHMARK`] for the Benchmark page).
     pub(crate) tab: &'static str,
 }
 
@@ -279,12 +285,31 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
         );
     }
     if let Some(m) = &s.unused_model {
+        if !s.unused_benchmarked {
+            return step(
+                "benchmark_model",
+                BENCHMARK,
+                format!(
+                    "{m} finished training without benchmark results. Benchmark it to compare it \
+                     with your other models on this machine's devices."
+                ),
+                "/benchmark/run".to_string(),
+                "Benchmark it",
+            );
+        }
         return step(
             "use_model",
             MODELS,
-            format!("{m} finished training. Check its results and decide whether to use it."),
-            "/train/models#use".to_string(),
-            "See the results",
+            format!(
+                "{m} finished training. Compare it with the default on its Models row and make \
+                 it the default if it does better."
+            ),
+            s.unused_run
+                .as_ref()
+                .map_or("/train/models".to_string(), |id| {
+                    format!("/train/models#run-{id}")
+                }),
+            "Make it the default",
         );
     }
     let none_yet = s.frames_collected == 0;
@@ -1032,22 +1057,96 @@ fn job_counts(list: &jobs::Jobs) -> JobCounts {
     }
 }
 
-/// The newest model when nothing uses it: not the default, no night model or verifier.
-fn unused_model(cfg: &crate::config::Config, runs: &[RunRecord]) -> Option<String> {
-    let newest = runs
+/// The newest model when nothing uses it: not the default, no night model or verifier; with the
+/// id of the run that made it.
+fn unused_model(cfg: &crate::config::Config, runs: &[RunRecord]) -> Option<(String, String)> {
+    let (run, newest) = runs
         .iter()
         .rev()
         .filter(|r| r.state == RunState::Done)
-        .find_map(|r| r.output.as_ref())?;
+        .find_map(|r| Some((r, r.output.as_ref()?)))?;
     let name = newest.name.as_str();
-    let same = |other: &str| other.eq_ignore_ascii_case(name);
+    // Names compare as every config lookup does (`normalize_name` on each raw name).
+    let same = |other: &str| crate::model::name::same_model_name(other, name);
     let current = crate::training::switch::current_default(cfg).unwrap_or_default();
     let used = same(&current)
         || cfg.models.iter().any(|m| {
             m.night_model.as_deref().is_some_and(same)
                 || m.verify.as_ref().is_some_and(|v| same(&v.model))
         });
-    (!used).then(|| name.to_string())
+    (!used).then(|| (name.to_string(), run.id.clone()))
+}
+
+/// Whether `benchmark.json` beside the config holds results of model `name` (asked only while a
+/// model waits for a decision: [`next_step`] asks to benchmark it first). Only the model names
+/// are read, never the "Your cameras" snapshot, and nothing is logged, moved or written. The
+/// summary is polled (the rail's badges, every Train tab) and the file can be tens of MB, so the
+/// names are kept in [`BENCHMARKED`], read again only when the file's stamp (length, modified
+/// time) changes. A file that does not parse counts as no results.
+fn benchmarked(config_path: &Path, name: &str) -> bool {
+    benchmarked_in(&BENCHMARKED, config_path, name)
+}
+
+/// The normalized model names of a `benchmark.json`, keyed by its path and stamp.
+type BenchmarkedCache = crate::benchmark::search::IdleCache<
+    (PathBuf, crate::benchmark::search::FileStamp),
+    Arc<std::collections::BTreeSet<String>>,
+>;
+
+/// The process's [`benchmarked`] names (one file: the config's).
+static BENCHMARKED: BenchmarkedCache =
+    crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+
+/// [`benchmarked`] with the cache given (tests).
+fn benchmarked_in(cache: &'static BenchmarkedCache, config_path: &Path, name: &str) -> bool {
+    let path = crate::benchmark::results_path(config_path);
+    // The stamp taken before reading: a file replaced while it was read is read again next time
+    // instead of being kept under the new stamp.
+    let key = (path.clone(), crate::benchmark::search::file_stamp(&path));
+    let names = match cache.get(&key) {
+        Some(names) => names,
+        None => {
+            let names = Arc::new(benchmark_names(&path));
+            cache.put(key, names.clone());
+            names
+        }
+    };
+    names.contains(&crate::registry::normalize_name(name))
+}
+
+/// The normalized names of the models `benchmark.json` at `path` holds results of; empty when it
+/// is missing or does not parse. Streamed from the file (only the names are kept).
+fn benchmark_names(path: &Path) -> std::collections::BTreeSet<String> {
+    #[derive(serde::Deserialize)]
+    struct Names {
+        #[serde(default)]
+        models: Vec<Named>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        model: String,
+    }
+    #[cfg(test)]
+    BENCHMARK_READS.with(|n| n.set(n.get() + 1));
+    let Ok(file) = std::fs::File::open(path) else {
+        return Default::default();
+    };
+    serde_json::from_reader::<_, Names>(std::io::BufReader::new(file)).map_or_else(
+        |_| Default::default(),
+        |n| {
+            n.models
+                .iter()
+                .map(|m| crate::registry::normalize_name(&m.model))
+                .collect()
+        },
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a `benchmark.json` for [`benchmarked`] (tests).
+    static BENCHMARK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// When the newest auto-label run that finished was queued (seconds since the epoch); None when none
@@ -1087,6 +1186,10 @@ pub(super) fn summary_of(
     let t = tally.as_deref();
     let g = gap.as_deref();
     let folder_problem = config.collect.review_folder_problem(&review_dir);
+    let unused = unused_model(&config, &runs);
+    let unused_benchmarked = unused
+        .as_ref()
+        .is_some_and(|(name, _)| benchmarked(&state.config_path, name));
     // Nothing is read from a folder that is not there; the counts never wait for a walk.
     let (open, covered) = if folder_problem.is_none() {
         (
@@ -1133,7 +1236,9 @@ pub(super) fn summary_of(
                 .iter()
                 .filter(|r| r.state == RunState::Done && r.output.is_some())
                 .count() as u64,
-            unused_model: unused_model(&config, &runs),
+            unused_run: unused.as_ref().map(|u| u.1.clone()),
+            unused_model: unused.map(|u| u.0),
+            unused_benchmarked,
             last_run_failed: runs.last().is_some_and(|r| r.state == RunState::Failed),
             job: current_job(&runs, &tasks),
             jobs: job_counts(&jobs::view(&runs, &tasks, &|_| None, &jobs::beside(state))),
@@ -1166,17 +1271,27 @@ pub(super) async fn summary(
     .await
 }
 
-/// `GET /train`: the tab [`next_step`] points at. It never waits long: a folder still being
-/// counted opens Review, which counts for itself.
+/// `GET /train`: the tab [`next_step`] points at ([`entry_link`]). It never waits long: a folder
+/// still being counted opens Review, which counts for itself.
 pub(super) async fn entry(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let (s, _) = summary_of(&state, Duration::from_millis(400), Duration::ZERO);
-        let link = next_step(&s).link;
+        let link = entry_link(next_step(&s));
         // The server's redirect drops the fragment on some clients; the tab is what matters.
         let at = link.split('#').next().unwrap_or(&link).to_string();
         Redirect::temporary(&at).into_response()
     })
     .await
+}
+
+/// Where `GET /train` goes for `next`: its link, except the one step that leads out of the area
+/// (*Benchmark it*), which opens the Models tab: `/train` stays in the area.
+fn entry_link(next: NextStep) -> String {
+    if next.tab == BENCHMARK {
+        "/train/models".to_string()
+    } else {
+        next.link
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1804,7 +1919,7 @@ mod tests {
             unused_model: Some("m".into()),
             ..s.clone()
         };
-        assert_eq!(key(&model), "use_model");
+        assert_eq!(key(&model), "benchmark_model");
         let gone = Summary {
             folder_problem: Some("gone".into()),
             ..s
@@ -1980,10 +2095,84 @@ mod tests {
             unused_model: Some("custom-yolo26s".into()),
             ..counted()
         };
+        // Not benchmarked yet: benchmark it first (the one step that leads out of the area).
         let n = next_step(&s);
-        assert_eq!((n.key, n.tab), ("use_model", MODELS));
-        assert!(n.text.contains("custom-yolo26s"));
-        assert!(n.link.ends_with("#use"));
+        assert_eq!(
+            (n.key, n.tab, n.link.as_str()),
+            ("benchmark_model", BENCHMARK, "/benchmark/run")
+        );
+        assert!(n.text.contains("custom-yolo26s"), "{}", n.text);
+        assert_eq!(n.label, "Benchmark it");
+        // Benchmarked: make it the default, on its row of the Models tab.
+        let n = next_step(&Summary {
+            unused_benchmarked: true,
+            unused_run: Some("r7".into()),
+            ..s.clone()
+        });
+        assert_eq!(
+            (n.key, n.tab, n.link.as_str()),
+            ("use_model", MODELS, "/train/models#run-r7")
+        );
+        assert_eq!(n.label, "Make it the default");
+        // A run id is always known in practice; without one the tab itself.
+        let n = next_step(&Summary {
+            unused_benchmarked: true,
+            ..s.clone()
+        });
+        assert_eq!(n.link, "/train/models");
+        // `/train` stays in the area: the Models tab, not the Benchmark page.
+        assert_eq!(entry_link(next_step(&s)), "/train/models");
+        // No benchmark file: not benchmarked. A file listing the model: benchmarked (the names
+        // only, any spelling `normalize_name` folds).
+        assert!(!benchmarked(
+            std::path::Path::new("/no/such/config.json"),
+            "m"
+        ));
+        let dir = std::env::temp_dir().join(format!("bop-bench-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("blue_onyx_prism_config.json");
+        std::fs::write(
+            crate::benchmark::results_path(&cfg),
+            r#"{"format": 9, "models": [{"model": "Custom-YOLO26s", "devices": []}]}"#,
+        )
+        .unwrap();
+        assert!(benchmarked(&cfg, "custom-yolo26s"));
+        assert!(!benchmarked(&cfg, "custom-rfdetr"));
+        std::fs::write(crate::benchmark::results_path(&cfg), "{not json").unwrap();
+        assert!(
+            !benchmarked(&cfg, "custom-yolo26s"),
+            "a damaged file: no results"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
+        static CACHE: BenchmarkedCache =
+            crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+        let reads = || BENCHMARK_READS.with(|n| n.get());
+        let dir = std::env::temp_dir().join(format!("bop-bench-reads-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("blue_onyx_prism_config.json");
+        let results = crate::benchmark::results_path(&cfg);
+        std::fs::write(&results, r#"{"models": [{"model": "a"}]}"#).unwrap();
+        let before = reads();
+        assert!(benchmarked_in(&CACHE, &cfg, "a"));
+        assert_eq!(reads(), before + 1, "the first ask reads the file");
+        for name in ["a", "b", "A"] {
+            benchmarked_in(&CACHE, &cfg, name);
+        }
+        assert_eq!(reads(), before + 1, "an unchanged file is not read again");
+        // Another length: read again.
+        std::fs::write(&results, r#"{"models": [{"model": "a"}, {"model": "b"}]}"#).unwrap();
+        assert!(benchmarked_in(&CACHE, &cfg, "b"));
+        assert_eq!(reads(), before + 2);
+        // Gone: not benchmarked, and the missing file is kept as such too.
+        std::fs::remove_file(&results).unwrap();
+        assert!(!benchmarked_in(&CACHE, &cfg, "a"));
+        assert!(!benchmarked_in(&CACHE, &cfg, "a"));
+        assert_eq!(reads(), before + 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2114,8 +2303,23 @@ mod tests {
                 quick_model: true,
                 ..checkable()
             },
+            Summary {
+                unused_model: Some("m".into()),
+                ..counted()
+            },
+            Summary {
+                unused_model: Some("m".into()),
+                unused_run: Some("r1".into()),
+                unused_benchmarked: true,
+                ..counted()
+            },
         ] {
             let n = next_step(&s);
+            // The one step that leads out of the area: the Benchmark page.
+            if n.tab == BENCHMARK {
+                assert_eq!(n.link, "/benchmark/run");
+                continue;
+            }
             assert!(n.link.starts_with(&format!("/train/{}", n.tab)), "{n:?}");
             assert!(TABS.iter().any(|(t, _)| *t == n.tab));
         }
