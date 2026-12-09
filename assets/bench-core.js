@@ -41,6 +41,9 @@
 //   defaultNotRun(models, rows): the default model's name when no Compare row is that model
 //   (null: no default, no rows, or it was run);
 //   headlineText(parts): Compare's headline sentence and its list of ties.
+// - History: historyModel(models, byModel, asked, default) (the model it opens on),
+//   blankColumn(values), trendEmpty(kind, entries, device, model) (why the trend is empty and
+//   what to do), runLabel(entry, when) (an A / B option: devices, when, images).
 // - compareCsv(view): the Compare table as CSV.
 // - cellTag(tag) (also globalThis.BenchTags.cellTag): held-out per-camera tags the tag lists leave
 //   out (twin: `training::dataset::is_cell_tag`).
@@ -595,6 +598,33 @@
     if (p.lowConfidence) text += k ? "; low confidence" : " (low confidence)";
     return {text: text + ".", list: list};
   }
+  // History: the model the page opens on. `?model=` when it has runs, then the default model
+  // (the server's `defaultModel`, null without runs), then the model with the newest run.
+  function historyModel(models, byModel, asked, def) {
+    var find = function (n) { return n ? models.filter(function (m) { return m.toLowerCase() === String(n).toLowerCase(); })[0] || null : null; };
+    var pick = find(asked) || find(def);
+    if (pick) return pick;
+    var newest = null, at = "";
+    models.forEach(function (m) { var e = (byModel[m] || [])[0]; if (e && String(e.timestamp) > at) { at = String(e.timestamp); newest = m; } });
+    return newest || models[0] || "";
+  }
+  // A column with no value in any row (History's goal metric when no run had labelled images).
+  function blankColumn(values) { return !(values || []).some(has); }
+  // History's trend with nothing to draw: why, and what to do ({text, action}: "run" = run the
+  // model on that device, "p95" = show p95 instead, null = nothing).
+  function trendEmpty(kind, entries, device, model) {
+    var on = (entries || []).filter(function (e) { return (e.devices || []).some(function (d) { return sameDevice(d.device, device); }); });
+    if (!device || !on.length) return {text: "No run of " + model + " on " + (device || "any device") + " yet.", action: "run"};
+    if (kind === "goal") return {text: "Its runs on " + device + " had no labelled images, so there is no goal metric to draw.", action: "p95"};
+    if (kind === "conf") return {text: "No saved threshold was recorded with its runs.", action: "p95"};
+    return {text: "Its runs on " + device + " recorded no p95.", action: null};
+  }
+  // A History run as the A / B selects name it: when, the images, the devices.
+  function runLabel(e, when) {
+    var s = e.settings || {}, sets = (s.datasets || []).join(", "), devs = (e.devices || []).map(function (d) { return d.device; }).join(", ");
+    // The devices first: a phone's select cuts the end of a long option.
+    return (devs ? devs + " · " : "") + when + (e.pinned ? " (pinned)" : "") + (sets ? " · " + sets + (s.images ? " (" + fmt.int(s.images) + " images)" : "") : "");
+  }
   // A model's entry in the config (`models` of GET /v1/config): {name, key, enabled}, or null when
   // no entry has that name (case aside); a Compare row's "<model>+served" names its model.
   function configState(models, name) {
@@ -629,7 +659,7 @@
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
     sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, headlineText: headlineText, store: store
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, runLabel: runLabel, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};

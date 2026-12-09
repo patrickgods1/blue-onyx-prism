@@ -18,7 +18,8 @@ pub mod trust;
 pub mod view;
 
 pub use compare::{
-    Changes, MetricChange, Verdict, comparable, compare, compare_with_history, macro_noise,
+    Changes, MetricChange, Verdict, comparable, compare, compare_with_history, default_pair,
+    macro_noise,
 };
 pub use trust::{Trust, TrustLevel, pareto};
 

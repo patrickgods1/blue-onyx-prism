@@ -1096,7 +1096,8 @@ the CLI and the UI read and write the same file (it stays there: `auto` device o
   that is not enabled is said so, with a link to its Config row); *All models and
   devices* saves every suggestion at once (*Save all suggested and use chosen devices* or *Save
   confidences only*), each save with Undo. **History** (`/benchmark/history`) compares runs of one
-  model, **Images** (`/benchmark/images`) shows every scored frame with its boxes. The Goal dialog
+  model (it opens on the default model, else the one run last, and on its newest pair of runs that
+  compare), **Images** (`/benchmark/images`) shows every scored frame with its boxes. The Goal dialog
   (the chip) tries a goal without saving it (the address carries it, a banner offers Save and Back)
   or saves it. On the Config page, choosing another device in a model's dropdown shows that device's
   saved profile, or pre-fills its benchmark best (Save keeps it). `/v1/status` shows each model's
@@ -1958,7 +1959,7 @@ the service's own stop short.
 | POST | `/v1/benchmark/apply-profiles` | one config change: `all=1` (optionally with repeated `model`) saves the suggested confidence of every measured device (the Tune view's pick for the saved goal; not savable ones are named, low-confidence ones need `confirm=1`), `use=<device>\|<model>` sets a device, `profile=<device>\|<0.xx or none>\|<model>` sets or removes one profile; answers `changes`, `undo` (form pairs that restore the previous values), `needsRestart` |
 | GET, POST | `/v1/benchmark/threshold-search` | GET: searchable models/devices/datasets/tags/classes; POST: `model` (repeated or `all`), `device` (default recommended), `dataset`, `tag`, `class` (repeated), `objective` (`f1`, `f2`, `f05`, `precision:<p>`, `recall:<r>`, `recall_at_fa:<N>`, `youden`, `fpr:<x>`), `iou` (0.5): best threshold, P/R/F1/F2/FP per image at best vs configured, exact curve, 0.05 grid, per dataset/class, `preds_capped_images`, CSV; 400 when nothing is stored (run a benchmark first) |
 | GET | `/v1/benchmark/images?model=&device=`, `/v1/benchmark/image?set=&file=` | per-image drill-down data; an image of the saved results (Your cameras: only a frame of the labels snapshot, resolved inside the folder under review) |
-| GET | `/v1/benchmark/history?model=`, `/v1/benchmark/history/compare?model=&a=&b=` | recent runs per model with whether each compares with the newest; what changed from run `a` to run `b` |
+| GET | `/v1/benchmark/history?model=`, `/v1/benchmark/history/compare?model=&a=&b=` | recent runs per model with whether each compares with the newest, `pairs` (per model the A / B pair the page opens on: the newest run against a comparable pinned baseline, else the newest two that compare) and `defaultModel` (the default model when it has runs, else null; the page opens on it); what changed from run `a` to run `b` |
 | POST | `/v1/benchmark/history/pin`, `/v1/benchmark/history/delete` | `model`, `run_id`, `pinned=1\|0`: pin a run as the model's baseline, or unpin it; `model` + `run_id`, `model` + `all=1` or `all=1` alone: delete one run, a model's runs or the whole history |
 | POST | `/v1/resources/add-to-config` | form `id` of a downloaded model, or `local:<file>` for a model file in `models_dir` (family `auto`): append it to `models` |
 

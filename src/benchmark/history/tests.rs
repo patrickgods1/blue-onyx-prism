@@ -208,6 +208,53 @@ fn threshold_inside_the_plateau_is_rounding() {
     assert!(threshold_change(None, None).is_none());
 }
 
+/// The History page's opening A / B pair: the newest run and a comparable pinned baseline; else
+/// the newest comparable pair (later run first, then the newest earlier one); none when no two
+/// runs compare.
+#[test]
+fn the_default_pair_is_the_newest_comparable_one() {
+    let cpu = |id: &str| entry(id, vec![snap("openvino:cpu", 20.0, Some(0.8), 200)]);
+    let other_images = |id: &str| {
+        let mut e = cpu(id);
+        e.settings.datasets = vec!["bmd45-cctv".into()];
+        e
+    };
+    let pair = |list: &[HistoryEntry]| {
+        let refs: Vec<&HistoryEntry> = list.iter().collect();
+        default_pair(&refs)
+    };
+    let p = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+    // Newest first. The two newest compare: they are the pair.
+    assert_eq!(pair(&[cpu("r3"), cpu("r2"), cpu("r1")]), p("r3", "r2"));
+    // The newest ran on other images: the newest earlier run that compares with it, none here,
+    // so the next later run and its match.
+    assert_eq!(
+        pair(&[other_images("r3"), cpu("r2"), cpu("r1")]),
+        p("r2", "r1")
+    );
+    // The newest compares with an older run only: that one, past a run on other images.
+    assert_eq!(
+        pair(&[cpu("r3"), other_images("r2"), cpu("r1")]),
+        p("r3", "r1")
+    );
+    // A comparable pinned baseline wins over the run before.
+    let mut pinned = cpu("r1");
+    pinned.pinned = true;
+    assert_eq!(pair(&[cpu("r3"), cpu("r2"), pinned.clone()]), p("r3", "r1"));
+    // A pinned baseline that does not compare is passed over.
+    let mut far = other_images("r1");
+    far.pinned = true;
+    assert_eq!(pair(&[cpu("r3"), cpu("r2"), far]), p("r3", "r2"));
+    // The newest pinned is no pair with itself.
+    let mut newest = cpu("r2");
+    newest.pinned = true;
+    assert_eq!(pair(&[newest, cpu("r1")]), p("r2", "r1"));
+    // No two runs compare, one run, no runs.
+    assert_eq!(pair(&[other_images("r2"), cpu("r1")]), None);
+    assert_eq!(pair(&[cpu("r1")]), None);
+    assert_eq!(pair(&[]), None);
+}
+
 #[test]
 fn comparability_reasons() {
     let a = entry("r1", vec![snap("openvino:cpu", 20.0, Some(0.8), 200)]);

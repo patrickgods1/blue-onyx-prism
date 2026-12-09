@@ -214,6 +214,32 @@ pub fn comparable(a: &HistoryEntry, b: &HistoryEntry) -> Result<(), Vec<String>>
     }
 }
 
+/// The History page's A / B pair on opening, `(later, earlier)` run ids, from entries newest
+/// first: the newest run against the pinned baseline when the two are [`comparable`], else the
+/// newest pair that is (the later run as new as can be, then the earlier one), else `None` (the
+/// page then takes the newest run and the baseline or the run before it). At most
+/// `MAX_ENTRIES_PER_MODEL` entries, so the pairs tried stay few.
+pub fn default_pair(newest_first: &[&HistoryEntry]) -> Option<(String, String)> {
+    let newest = newest_first.first()?;
+    let ids = |later: &HistoryEntry, earlier: &HistoryEntry| {
+        (later.run_id.clone(), earlier.run_id.clone())
+    };
+    if let Some(pin) = newest_first
+        .iter()
+        .find(|e| e.pinned && e.run_id != newest.run_id)
+        && comparable(pin, newest).is_ok()
+    {
+        return Some(ids(newest, pin));
+    }
+    newest_first.iter().enumerate().find_map(|(i, later)| {
+        newest_first
+            .iter()
+            .skip(i + 1)
+            .find(|earlier| comparable(earlier, later).is_ok())
+            .map(|earlier| ids(later, earlier))
+    })
+}
+
 /// The devices that ran (on themselves) in both runs, in `b`'s order.
 fn common_devices<'a>(
     a: &'a HistoryEntry,

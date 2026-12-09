@@ -1204,7 +1204,15 @@ fn history_delete_asks_about_one_run() {
   }}, ['bench-history.js']);
   await flush();
   const deletes = () => W.reqs.filter(r => /history\/delete/.test(r.url));
-  const delButton = ts => W.created.filter(e => e.tagName === 'BUTTON' && e.textContent === 'Delete' && e.isConnected && (e.getAttribute('aria-label') || '').indexOf(ts) >= 0).pop();
+  // Delete sits in the row's menu (the summary names the run).
+  const delButton = ts => { const s = W.created.filter(e => e.tagName === 'SUMMARY' && (e.getAttribute('aria-label') || '').indexOf(ts) >= 0).pop(); return s.parentNode.querySelector('button'); };
+  assert.strictEqual(delButton('2026-11-02').textContent, 'Delete run…');
+  assert.ok(delButton('2026-11-02').parentNode.parentNode.className.indexOf('in-place') >= 0, 'the menu opens in place');
+  // No run has a goal value: that column is left out; p95 stays.
+  const heads = W.created.filter(e => e.tagName === 'TH' && e.isConnected && e.parentNode && e.parentNode.parentNode && e.parentNode.parentNode.parentNode === W.$('h-runs')).map(e => e.textContent);
+  assert.ok(!heads.some(h => /Goal/.test(h)) && heads.indexOf('p95') >= 0, 'columns: ' + JSON.stringify(heads));
+  // The A / B options name the devices first, then the images.
+  assert.ok(W.$('h-a').children.some(o => /^ort:cpu · .* · coco \(10 images\)$/.test(o.textContent)), 'A options: ' + W.$('h-a').children.map(o => o.textContent).join(' | '));
   // F2: Delete A's r2, then switch to model B before answering: the box goes, and its yes still
   // means A's r2 (never B's run with the same id).
   delButton('2026-11-02').click();
@@ -1235,6 +1243,27 @@ fn history_delete_asks_about_one_run() {
     assert.ok(!V.$('h-runs').has('bn-skel'), 'no skeleton after a failed load');
     fail = false; V.ctx.BenchShell.viewChanged('run'); await flush();
     assert.ok(V.$('h-error').hidden, 'a later success hides the error');
+    // No `?model=` and no default with runs: the model with the newest run (B's 2026-11-03).
+    assert.strictEqual(V.$('h-model').children.filter(o => o.selected).map(o => o.textContent).join(), 'B');
+  }
+  { // The default model when the answer names one, over the newest run.
+    const D = benchPage({path: '/benchmark/history', step: 'history', route: req => /\/v1\/benchmark\/history$/.test(req.url) ? {json: Object.assign({defaultModel: 'A'}, hist)} : {hold: true}}, ['bench-history.js']);
+    await flush();
+    assert.strictEqual(D.$('h-model').children.filter(o => o.selected).map(o => o.textContent).join(), 'A');
+  }
+  { // A / B open on the server's pair (the newest that compares), not the two newest runs; two
+    // runs that do not compare say why with no empty table under it.
+    const C = Object.assign({}, hist, {models: {C: [run('r3', '2026-11-03T10:00:00Z'), run('r2', '2026-11-02T10:00:00Z'), run('r1', '2026-11-01T10:00:00Z')]}, pairs: {C: {a: 'r2', b: 'r1'}}});
+    const P = benchPage({path: '/benchmark/history', search: '?model=C', step: 'history', route: req => /history\/compare/.test(req.url) ? {hold: true} : /\/v1\/benchmark\/history$/.test(req.url) ? {json: C} : {hold: true}}, ['bench-history.js']);
+    await flush();
+    const picked = id => P.$(id).children.filter(o => o.selected).map(o => o.textContent).join();
+    assert.ok(/2026-11-02/.test(picked('h-a')) && /2026-11-01/.test(picked('h-b')), 'A / B: ' + picked('h-a') + ' / ' + picked('h-b'));
+    const asks = P.reqs.filter(r => /history\/compare/.test(r.url));
+    assert.ok(/a=r1&b=r2/.test(asks[asks.length - 1].url), asks[asks.length - 1].url);
+    asks[asks.length - 1].respond({success: true, changes: {comparable: false, reasons: ['different datasets: coco -> bmd'], metrics: []}}); await flush();
+    assert.ok(/Not comparable with the earlier run: different datasets/.test(P.$('h-ab-summary').textContent), P.$('h-ab-summary').textContent);
+    assert.strictEqual(P.$('h-ab').children.length, 0, 'no empty table');
+    assert.strictEqual(P.$('h-ab').hidden, true, 'nor its frame');
   }
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
@@ -1478,6 +1507,53 @@ fn compare_headline_from_its_parts() {
             {"text": "m on openvino:gpu.0 has the best F2; 2 other combos are not clearly different (0.85 to 0.87).", "list": ["n on ort:cpu 0.85", "o on openvino:gpu.0"]},
             {"text": "m on openvino:gpu.0 has the best F2.", "list": []},
             null
+        ])
+    );
+}
+
+/// History: the model it opens on (`?model=`, the default model, the newest run), a column with
+/// no value, why the trend is empty (and what to do) and the A / B option text (devices first, a
+/// phone cuts the end of a long option).
+#[test]
+fn history_model_columns_and_empty_trend() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var run = function (ts, devs, extra) { var e = {timestamp: ts, devices: devs.map(function (d) { return {device: d}; })}; for (var k in extra || {}) e[k] = extra[k]; return e; };
+          var by = {A: [run("2026-11-02T10:00:00Z", ["ort:cpu"])], B: [run("2026-11-03T10:00:00Z", ["openvino:gpu.0"])]};
+          var models = ["A", "B"];
+          return [
+            BC.historyModel(models, by, "a", "B"),
+            BC.historyModel(models, by, "gone", "A"),
+            BC.historyModel(models, by, "", null),
+            BC.historyModel(models, by, "", "notinhistory"),
+            BC.historyModel([], {}, "x", "y"),
+            BC.blankColumn([null, undefined, NaN]),
+            BC.blankColumn([null, 0]),
+            BC.blankColumn([]),
+            BC.trendEmpty("goal", by.A, "openvino:gpu.0", "A"),
+            BC.trendEmpty("goal", by.A, "", "A"),
+            BC.trendEmpty("goal", by.A, "ort:cpu", "A"),
+            BC.trendEmpty("conf", by.A, "ort:cpu", "A"),
+            BC.trendEmpty("p95", by.A, "ort:cpu", "A"),
+            BC.runLabel(run("x", ["ort:cpu", "openvino:gpu.0"], {settings: {datasets: ["coco-cctv"], images: 1200}, pinned: true}), "Dec 1 10:00"),
+            BC.runLabel(run("x", [], {}), "Dec 1 10:00")
+          ];
+        })()"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            "A", "A", "B", "B", "", true, false, true,
+            {"text": "No run of A on openvino:gpu.0 yet.", "action": "run"},
+            {"text": "No run of A on any device yet.", "action": "run"},
+            {"text": "Its runs on ort:cpu had no labelled images, so there is no goal metric to draw.", "action": "p95"},
+            {"text": "No saved threshold was recorded with its runs.", "action": "p95"},
+            {"text": "Its runs on ort:cpu recorded no p95.", "action": null},
+            "ort:cpu, openvino:gpu.0 · Dec 1 10:00 (pinned) · coco-cctv (1,200 images)",
+            "Dec 1 10:00"
         ])
     );
 }

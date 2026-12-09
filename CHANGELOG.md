@@ -343,6 +343,15 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   note linking its Config row, the default model with no row on the chosen images gets a note with
   *Run it*, the scatter's legend names devices by their spec (`openvino:gpu.0`, not `ov:gpu.0`), and
   a long *Not run on these images* list folds away.
+- Benchmark History opens on the default model (else the model run last; `GET /v1/benchmark/history`
+  gains `defaultModel`) and on its newest comparable pair of runs (`pairs`: the newest run against a
+  comparable pinned baseline, else the newest two that compare), leaves out a column no run has a
+  value in, names each run in the A / B lists by its devices first, then when and its images, says
+  in one line why two runs do not compare (with no empty table under it), marks runs that do not
+  compare with the newest *not comparable* (it was *other images*, also for a hardware or runtime
+  change), says why the trend is empty and what to do (run the model on that device, or show p95),
+  moves *Delete* into the row's "…" menu as *Delete run…* with its question, and calls the third
+  trend *Saved threshold*.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.
