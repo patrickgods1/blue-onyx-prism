@@ -475,7 +475,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll, `here(loc)` (a reload keeps a
   tab's own query, never a POST address), pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars;
   `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default),
-  `table-layout: fixed` from 701 px, Details as wide as the visible box.
+  a fixed-layout table while its box is at least 40rem wide (container query `tr-results`), cards below; it never
+  scrolls sideways, so an open Details row is never cut.
 
 - **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by
   GPU (CUDA lanes by compute capability + driver, MPS on Apple); a separate `tools/train-env` from
