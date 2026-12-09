@@ -258,6 +258,16 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   links to the Benchmark page; its dataset warnings fold behind *N warnings*. The table fits its
   card, or becomes one card per run when the card is narrower than 40rem; it never scrolls sideways.
   *Make it the default* lands on the run's row with its Details open.
+- Import, Auto-label, Refine and Train keep their main button in a bar at the bottom of the screen,
+  with one line saying what it will do (on Train, the runs it queues, in place of the line above). Auto-label's Advanced options sit above its button and its
+  class picker is the drop-down on every screen. Enter in a Train tab field still queues training,
+  now because the saved folders' Remove buttons post a form of their own (no hidden duplicate button).
+  A button that cannot act yet waits and its line says why: Import until a file, folder or URL and
+  the licence (stated, for a video, and confirmed) are given, Queue training until there is a
+  dataset and a model (*No dataset yet: export your reviewed frames first*), Collect's *Send to
+  review* until a frame is ticked; without JS the buttons send and the server refuses. The
+  Auto-label line names the folder and the order it takes frames in; the Refine line says how long
+  a full check takes and that it changes no box.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

@@ -3295,6 +3295,29 @@ this view* (its filters apply), Collect's disk line names the frames retention n
 with boxes waiting for a decision). The counts can still differ for a moment after a save: the strip keeps
 the last walk (at most one every 5 minutes for the rail) and the collector's brief summary is kept briefly.
 
+### Forms
+
+The main button of Import, Auto-label, Refine and Train sits in a bar that stays at the bottom of the
+screen while its form scrolls (`.action-bar`), with one line beside it saying what pressing it does with
+what the form holds: *Up to 200 frames from D:\Clips, then auto-label them.*, *Looks at up to 200
+unreviewed frames in D:\dataset, most uncertain first ...*, *Full check: trains 5 fold models of 30
+epochs each on night frames; about 5 hours, changes no box.*, *Queues 2 runs: day-yolo26s, night-yolo26s
+(compared on the same held-out frames).* (the Train tab's one line of its runs; `TrainArea.importLine` /
+`refineLine` / `trainLine`, node-tested; the Auto-label line is `train-autolabel.js`'s scope line). A
+button that cannot act yet says why on that line and waits: Import until a file, folder or URL is given
+and its licence confirmed, a video's licence also stated (*Choose a file or folder and confirm the
+licence.*; pinned footage needs no confirmation), Queue training until a dataset is ticked or given and
+a model is ticked (*No dataset yet: export your reviewed frames first.*, also in the page as served when
+none is listed; *The listed exports are missing: ...* when every listed one is gone), the Collect
+tab's Send to review until a frame is ticked. Only the page's script makes a button wait: the server
+serves it enabled and refuses the same requests itself, so without JS a form still sends (an *Another
+folder* path, for one).
+The full check's time scales the Refine card's figure (4 folds of 8 epochs, about an hour on a mid-range
+GPU) by folds times epochs. Auto-label's Advanced section is above its
+button, and its class picker is the drop-down at every width. On the Train tab, Enter in a text field
+queues training: the saved folders' Remove buttons post a form of their own
+(`form="train-datasets-form"`).
+
 ### Next step
 
 The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and

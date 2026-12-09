@@ -380,7 +380,7 @@ pub(super) struct SceneChoice {
     pub(super) value: &'static str,
     pub(super) title: &'static str,
     pub(super) describe: &'static str,
-    /// The model-name prefix (`custom`, `day`, `night`, ...), for the runs line.
+    /// The model-name prefix (`custom`, `day`, `night`, ...), for the sticky bar's runs line.
     pub(super) prefix: &'static str,
     /// Shown at once (else under "Other").
     pub(super) preset: bool,
@@ -695,6 +695,8 @@ pub(in crate::server) struct AutolabelTab {
     gpu_choices: Vec<GpuChoice>,
     /// What a run may need over the large-download gate ([`ImportTab::import_large`]).
     autolabel_large: Option<String>,
+    /// The folder a run looks in (`collect.resolved_review_dir`, the Review tab's), for the bar.
+    review_dir: String,
 }
 
 /// The Train tab (`train/train.html`).
@@ -779,6 +781,17 @@ pub(in crate::server) struct ModelsTab {
     revert: Option<crate::training::switch::RevertView>,
     /// `{model: verifier}` as JSON: the Use card's confirm names the one replaced.
     verifiers: String,
+}
+
+/// `p` as shown on a page with one separator: a configured `D:/x/training` joined with `exports`
+/// would read `D:/x/training\exports` on Windows.
+fn one_separator(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s
+    }
 }
 
 /// The Models card's "Current default: ..." line: the model serving `/v1/vision/detection`
@@ -1383,6 +1396,7 @@ fn autolabel_tab(
     let (_, autolabel_large) = large_downloads(cap, config.allow_large_downloads, &env, &paths);
     AutolabelTab {
         shared: page,
+        review_dir: one_separator(&config.collect.resolved_review_dir(&config.data_root())),
         labeler_device: cap.accelerator.as_ref().map_or_else(
             || "not available: needs an NVIDIA GPU or Apple silicon".to_string(),
             |a| format!("PyTorch on {}", a.torch_backend()),
@@ -2083,6 +2097,17 @@ mod tests {
         ComputeCapability, CudaInfo, GpuAdapter, GpuVendor, HardwareInfo, apple_gpu,
     };
     use crate::training::capability::capability;
+
+    #[test]
+    fn a_shown_folder_has_one_separator() {
+        let p = std::path::Path::new("D:/x/training").join("exports");
+        let s = one_separator(&p);
+        if cfg!(windows) {
+            assert_eq!(s, r"D:\x\training\exports");
+        } else {
+            assert_eq!(s, "D:/x/training/exports");
+        }
+    }
 
     fn nvidia(name: &str, cc: (u32, u32), vram_mb: u64, ordinal: u32) -> GpuAdapter {
         GpuAdapter {

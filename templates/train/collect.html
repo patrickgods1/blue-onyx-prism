@@ -127,7 +127,7 @@
 <div class="card">
   <h2>Newest frames</h2>
   {% if groups.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
-  <form method="post" action="/train/collect/review">
+  <form method="post" action="/train/collect/review" data-ticks="frame">
     {% for g in groups %}
     <h3><code>{{ g.key }}</code> <span class="muted">{{ g.describe }}</span></h3>
     <div class="thumbs">
@@ -139,7 +139,7 @@
       {% endfor %}
     </div>
     {% endfor %}
-    <p><button type="submit">Send to review</button> <span class="muted">appends the ticked frames to <code>review-queue.jsonl</code> in the dataset folder</span></p>
+    <p><button type="submit">Send to review</button> <span class="muted" data-ticks-note aria-live="polite">Adds the ticked frames to the Review list.</span></p>
   </form>
   {% endif %}
 </div>

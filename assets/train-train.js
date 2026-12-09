@@ -1,11 +1,12 @@
-// The Train tab of the Train area: the runs line (one run per ticked scene per model, named
-// before queuing), the Learning rate field's placeholder that follows the ticked family, the night
+// The Train tab of the Train area: the runs (one per ticked scene per model, named before
+// queuing, in the sticky bar's line, TrainArea.trainLine), the Learning rate field's placeholder that follows the ticked family, the night
 // augmentation fields, the class picker of the ticked folders (counts per scene, warnings, class
 // merges; GET /v1/train/dataset-classes, the latest answer wins), the balance preview (what the
-// Balance fieldset does to each run's training frames) and the pre-flight report above Queue
-// training. A link to /train/train?dataset=<folder> ticks that export. The line of its runs is
-// TrainArea.follow (train-area.js); the runs themselves (Finish now, the Stop now / Continue
-// notice, each run's settings line) are on the Jobs tab.
+// Balance fieldset does to each run's training frames), the pre-flight report above Queue
+// training. A link to
+// /train/train?dataset=<folder> ticks that export. The line of its runs is TrainArea.follow
+// (train-area.js); the runs themselves (Finish now, the Stop now / Continue notice, each run's
+// settings line) are on the Jobs tab.
 (function () {
   "use strict";
   var TA = TrainArea;
@@ -60,11 +61,24 @@
     // queuing; the model name field works for one run only (the server refuses it with more).
     var name = document.getElementById("train-name");
     var hint = document.getElementById("train-name-hint");
-    var runsLine = document.getElementById("train-runs-line");
     var models = train.querySelectorAll('input[name="model"]');
     var sceneBoxes = train.querySelectorAll('input[name="scene"]');
     var balanceBoxes = train.querySelectorAll('input[name="balance"]');
+    var datasetBoxes = train.querySelectorAll('input[name="dataset"]');
+    var queue = document.getElementById("train-queue");
     var hintText = hint ? hint.innerHTML : "";
+    // What the form trains on, for the bar (TrainArea.trainLine): "none" (the page lists no
+    // dataset and no other folder is given), "missing" (every listed one is gone), "unticked", or
+    // "given". Queue training waits for a dataset and a model here; the server is the authority
+    // (it refuses the same), so the button is enabled in the page as served.
+    var datasetState = function () {
+      var other = train.elements && train.elements.dataset_path;
+      if (other && other.value.trim()) return "given";
+      var offered = false, ticked = false;
+      datasetBoxes.forEach(function (b) { if (!b.disabled) { offered = true; if (b.checked) ticked = true; } });
+      if (!offered) return datasetBoxes.length ? "missing" : "none";
+      return ticked ? "given" : "unticked";
+    };
     var tickedScenes = function () {
       var out = [];
       sceneBoxes.forEach(function (b) { if (b.checked) out.push(b); });
@@ -81,13 +95,11 @@
       var n = list.length;
       var bal = [];
       balanceBoxes.forEach(function (b) { if (b.checked) bal.push(b.value.replace("-", " + ")); });
-      if (runsLine) {
-        runsLine.hidden = n === 0;
-        runsLine.textContent = n === 0 ? "" :
-          "Queues " + n + " run" + (n === 1 ? "" : "s") + ": " + list.join(", ") +
-          (prefixes.length > 1 ? " (compared on the same held-out frames)" : "") +
-          (bal.length ? "; training frames balanced by " + bal.join(", ") : "");
-      }
+      // The one line of the runs: the sticky bar's, beside Queue training.
+      var bar = document.getElementById("train-summary");
+      var ds = datasetState();
+      if (bar) bar.textContent = TA.trainLine(list, { compared: prefixes.length > 1, balance: bal, datasets: ds });
+      if (queue) queue.disabled = ds !== "given" || !list.length;
       if (!name) return;
       name.disabled = n > 1;
       if (hint) {
@@ -98,6 +110,8 @@
     models.forEach(function (m) { m.addEventListener("change", names); });
     sceneBoxes.forEach(function (b) { b.addEventListener("change", names); });
     balanceBoxes.forEach(function (b) { b.addEventListener("change", names); });
+    datasetBoxes.forEach(function (b) { b.addEventListener("change", names); });
+    if (train.elements && train.elements.dataset_path) train.elements.dataset_path.addEventListener("input", names);
     // Night only / IR only ticked: the Other section stays open.
     var other = train.querySelector(".tr-scene-other");
     if (other && other.querySelector("input:checked")) other.open = true;

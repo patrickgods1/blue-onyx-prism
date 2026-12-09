@@ -11,11 +11,9 @@
       <p class="muted small cp-note">Defaults to the classes your enabled models detect (within the class list, not hidden on the Review tab): see <a href="/config#at-models">Config, Models, Classes</a>. A class outside the list is appended to it (after asking).</p>
       <p id="al-classes-msg" class="form-msg" role="status"></p>
     </fieldset>
-    <p class="muted small" id="al-scope">Looks at up to 200 unreviewed frames, and leaves frames these labelers already looked at alone. Change that under Advanced.</p>
     {% if let Some(what) = autolabel_large %}
     <label class="check tr-confirm" data-mode="labelers"><input type="checkbox" name="confirm_large"> Allow downloads over 500 MB: {{ what }}</label>
     {% endif %}
-    <div class="actions"><button type="submit">Auto-label</button></div>
     <details class="tr-more" id="al-advanced">
       <summary>Advanced</summary>
     <fieldset class="tr-radios">
@@ -159,6 +157,7 @@
       <div id="al-preview" role="status" hidden></div>
       <label class="check tr-confirm" id="al-memory-anyway" hidden><input type="checkbox" name="ignore_memory_check" value="1" disabled> <span data-memory-label></span></label>
     </details>
+    <div class="actions action-bar"><span class="action-summary" id="al-scope" aria-live="polite" data-folder="{{ review_dir }}">Looks at up to 200 unreviewed frames in {{ review_dir }}, most uncertain first, and leaves frames these labelers already looked at alone. Change that under Advanced.</span><button type="submit">Auto-label</button></div>
   </form>
 </div>
 {% endblock %}

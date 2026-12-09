@@ -177,7 +177,7 @@ const els = {'train-strip': strip, 'train-jobs': box, 'train-jobs-empty': el(),
 const document = {
   hidden: false,
   getElementById: id => els[id] || null,
-  querySelector: () => null,
+  querySelector: () => null, querySelectorAll: () => [],
   createElement: () => el(), createTextNode: () => el(), createDocumentFragment: () => el(),
   addEventListener(t, f) { (W.listeners['d:' + t] = W.listeners['d:' + t] || []).push(f); },
 };

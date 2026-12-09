@@ -428,6 +428,9 @@
   });
   form.addEventListener('input', hideConfirm);
   form.addEventListener('change', hideConfirm);
+  form.addEventListener('input', barLine);
+  form.addEventListener('change', barLine);
+  barLine();
 
   // ---- the check in the queue
 
@@ -793,6 +796,16 @@
   function choiceChanged() {
     $('refine-preview').hidden = true;
     hideConfirm();
+    barLine();
+  }
+  // The sticky bar's line: what Start does with what the form holds (TrainArea.refineLine).
+  function barLine() {
+    var out = $('refine-summary');
+    if (!out) return;
+    var o = values();
+    out.textContent = TrainArea.refineLine({
+      quick: mode() === 'model', model: o.model, folds: o.folds, epochs: o.epochs, scenes: o.scenes, cameras: o.cameras
+    });
   }
 
   function fillModels(cap) {
@@ -834,6 +847,7 @@
     why.hidden = !text;
     why.textContent = text;
     $('refine-start').disabled = !canCheck;
+    barLine();
   }
 
   function drawCapability(state) {

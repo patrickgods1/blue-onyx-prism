@@ -106,7 +106,7 @@
       <p class="muted small">Needs <em>Save frames to</em>; with or without auto-label.</p>
     </div>
     <p id="import-autolabel-msg" class="form-msg" role="status"></p>
-    <div class="actions"><button type="submit">Import</button></div>
+    <div class="actions action-bar"><span class="action-summary" id="import-summary" aria-live="polite"></span><button type="submit">Import</button></div>
   </form>
   {% if !imports.is_empty() %}
   <details class="tr-more">

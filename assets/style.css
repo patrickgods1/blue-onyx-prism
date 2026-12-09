@@ -651,8 +651,12 @@ table.model-card select { max-width: 16rem; }
    from what the server holds, config.js); Review's dock on phones is one too (`.rv-actions-main`,
    `.rv-decide-bar`), laying its buttons out itself. */
 .action-bar { position: sticky; bottom: 0; z-index: 10; background: var(--card); border-top: 1px solid var(--border); }
-.card > .action-bar { align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-4) calc(-1 * var(--card-px)) 0; padding: var(--sp-2) var(--card-px) calc(var(--sp-2) + env(safe-area-inset-bottom)); }
+.card > .action-bar, .card > form > .action-bar { align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-4) calc(-1 * var(--card-px)) 0; padding: var(--sp-2) var(--card-px) calc(var(--sp-2) + env(safe-area-inset-bottom)); }
 .card > .action-bar:last-child { margin-bottom: calc(-1 * var(--card-py)); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+/* The Train tabs' bars (Import, Auto-label, Train, Refine's Start): what the button does, then the button. */
+.action-bar > .action-summary { flex: 1 1 16rem; min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
+/* Two buttons of one bar (Refine's Preview and Start) stay together when the summary wraps. */
+.action-bar > .action-buttons { display: inline-flex; flex: none; gap: var(--sp-2); }
 .unsaved-note { font-size: var(--fs-sm); font-weight: 600; color: var(--warn-fg); }
 /* A row's "…" menu for its destructive actions (Remove, Delete files): `<details class="row-menu">
    <summary aria-label="More for <row>">…</summary><div class="row-menu-items">` + one form per
@@ -1291,7 +1295,6 @@ details.tr-outcome { margin: 0; }
 details.tr-more > summary { margin: 0.3rem 0; }
 .tr-confirm { margin: 0.75rem 0 0 !important; }
 .tr-form .actions { margin-top: 0.6rem; }
-.tr-default-submit { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .tr-step { padding: 0.6rem 1rem 0.8rem; }
 .tr-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.6rem; }
 .tr-folder label.check { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
@@ -1707,7 +1710,7 @@ td.tr-bal-bars { vertical-align: middle; }
   h1 { font-size: var(--fs-xl); margin-bottom: 0.6rem; }
   .card { --card-px: var(--sp-4); --card-py: var(--sp-4); }
   footer { padding: 1.2rem max(1rem, env(safe-area-inset-right)) 1.2rem max(1rem, env(safe-area-inset-left)); }
-  .card > .action-bar button { margin: 0; }
+  .card > .action-bar button, .card > form > .action-bar button { margin: 0; }
   .card > .action-bar .form-msg { font-size: var(--fs-sm); }
 }
 

@@ -257,9 +257,9 @@
     CP.fetchCatalog().then(function (cat) {
       catalog = cat;
       picker = CP.create(holder, {
-        // A phone gets the drop-down: the chips of every class would push the form a screen down.
+        // The drop-down at every width: the chips of every class pushed the form a screen down.
         entries: TA.alEntries(cat), selected: restoredClasses || CP.util.defaultSelection(cat),
-        mode: window.matchMedia("(max-width: 700px)").matches ? "compact" : "full", label: "Classes", emptyText: "your class list", allowAdd: true,
+        mode: "compact", label: "Classes", emptyText: "your class list", allowAdd: true,
         quickSets: CP.util.quickSetsFor(cat)
       });
     }).catch(function (e) {
@@ -373,7 +373,7 @@
       var s = status.value || "unreviewed";
       modelPreset.value = s === "any" ? "self-training" : s === "unreviewed" ? "first-pass" : "";
     };
-    // The line above the button: what a run looks at, while its fields sit under Advanced.
+    // The sticky bar's line beside the button: what a run looks at, while its fields sit under Advanced.
     var scope = function () {
       var line = document.getElementById("al-scope");
       if (!line) return;
@@ -381,7 +381,12 @@
       var what = which.value === "custom" ? "frames matching your filters" :
         which.options[which.selectedIndex].text.toLowerCase() + (which.value === "all" ? " frames" : which.value.indexOf("overlaps") > 0 ? "" : " frames");
       var again = form.elements.again && form.elements.again.checked;
-      line.textContent = "Looks at up to " + limit + " " + what + (again ? ", also ones these labelers already looked at" : "") + ". Change that under Advanced.";
+      // The folder a run looks in (the Review tab's, collect.review_dir) and the order it takes
+      // frames in (queue::build's: most uncertain first; an `auto=` filter such as the overlap
+      // presets keeps its own order).
+      var folder = line.dataset.folder ? " in " + line.dataset.folder : "";
+      var order = auto.value ? "" : ", most uncertain first";
+      line.textContent = "Looks at up to " + limit + " " + what + folder + order + (again ? ", also ones these labelers already looked at" : "") + ". Change that under Advanced.";
     };
     var apply = function () {
       var p = PRESETS[which.value];

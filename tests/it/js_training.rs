@@ -414,7 +414,7 @@ fn closed_charts_are_drawn_when_they_first_open() {
 "##);
 }
 
-/// The Train tab's runs line: one run per ticked scene per ticked model, named before queuing;
+/// The Train tab's runs, in the sticky bar's line: one run per ticked scene per ticked model, named before queuing;
 /// several runs turn the model name field off.
 #[test]
 fn the_runs_line_names_each_run() {
@@ -429,19 +429,40 @@ fn the_runs_line_names_each_run() {
   const night = h('input', {type: 'checkbox', name: 'scene', value: 'night', 'data-prefix': 'night'});
   const bal = h('input', {type: 'checkbox', name: 'balance', value: 'camera-day'});
   const name = h('input', {type: 'text', id: 'train-name'});
-  const line = h('p', {id: 'train-runs-line', hidden: true});
-  const form = h('form', {id: 'train'}, [m1, m2, day, night, bal, name, h('span', {id: 'train-name-hint'}, ['one name']), line]);
+  const bar = h('span', {id: 'train-summary'});
+  const ds = h('input', {type: 'checkbox', name: 'dataset', value: '/exports/a', checked: true});
+  const queue = h('button', {type: 'submit', id: 'train-queue'});
+  const form = h('form', {id: 'train'}, [ds, m1, m2, day, night, bal, name, h('span', {id: 'train-name-hint'}, ['one name']), bar, queue]);
   const W = page({path: '/train/train', body: h('body', {}, [form]), scripts: TRAIN_TAB});
   await W.advance(0);
-  assert.strictEqual(line.textContent, 'Queues 1 run: custom-yolo11s');
+  assert.strictEqual(bar.textContent, 'Queues 1 run: custom-yolo11s.', 'the sticky bar says it');
+  assert.strictEqual(queue.disabled, false);
+  // No dataset ticked: the bar says so and Queue training waits.
+  ds.checked = false; ds.dispatch('change');
+  assert.strictEqual(bar.textContent, 'Tick a dataset to train on.');
+  assert.strictEqual(queue.disabled, true);
+  ds.checked = true; ds.dispatch('change');
+  assert.strictEqual(queue.disabled, false);
+  // No model ticked: the bar says so and Queue training waits for one too.
+  m1.checked = false; m1.dispatch('change');
+  assert.strictEqual(bar.textContent, 'Tick a model to train.');
+  assert.strictEqual(queue.disabled, true);
+  m1.checked = true; m1.dispatch('change');
+  assert.strictEqual(queue.disabled, false);
+  // Every listed export missing (their boxes disabled): the bar says so, not "No dataset yet".
+  ds.disabled = true; ds.dispatch('change');
+  assert.strictEqual(bar.textContent, 'The listed exports are missing: export again, or give another folder.');
+  assert.strictEqual(queue.disabled, true);
+  ds.disabled = false; ds.dispatch('change');
+  assert.strictEqual(queue.disabled, false);
   assert.strictEqual(name.disabled, false);
   day.checked = true; night.checked = true; m2.checked = true; bal.checked = true; bal.dispatch('change');
-  assert.strictEqual(line.textContent,
-    'Queues 4 runs: day-yolo11s, night-yolo11s, day-rfdetr-s, night-rfdetr-s (compared on the same held-out frames); training frames balanced by camera + day');
+  assert.strictEqual(bar.textContent,
+    'Queues 4 runs: day-yolo11s, night-yolo11s, day-rfdetr-s, … (compared on the same held-out frames); training frames balanced by camera + day.');
   assert.strictEqual(name.disabled, true, 'several runs: each gets its own name');
   assert.strictEqual(form.querySelector('#train-name-hint').textContent, '4 runs: each gets its own name (<scene>-<model>-<date>).');
   m1.checked = false; m2.checked = false; m1.dispatch('change');
-  assert.strictEqual(line.hidden, true, 'no model ticked: no line');
+  assert.strictEqual(bar.textContent, 'Tick a model to train.', 'no model ticked');
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##);
@@ -535,6 +556,61 @@ assert.strictEqual(shown(n('train', '/train/train', 'job'), 'jobs', ''), false, 
 assert.strictEqual(shown(n('train', '/train/train', 'job'), 'models', ''), true);
 assert.strictEqual(shown(n('autolabel', '/train/autolabel'), 'review', ''), false, 'never on Review');
 assert.strictEqual(shown(n('review', '/train/review?auto=refine'), 'review', ''), false);
+console.log('ok');
+"##);
+}
+
+/// The sticky bars' lines (`TrainArea.importLine`, `refineLine`, `trainLine`, `ticksLine`): what
+/// the tab's main button does with what its form holds, in one sentence, or what it still needs
+/// (`importMissing`: the page disables Import until nothing is missing).
+#[test]
+fn the_sticky_bar_lines_say_what_the_button_does() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+const T = page({path: '/train/collect', body: h('body', {}, []), scripts: ['train-area.js']}).ctx.TrainArea;
+assert.strictEqual(T.importLine({source: 'path', path: 'D:\\Clips', licensed: true, frames: '200'}), 'Up to 200 frames from D:\\Clips.');
+assert.strictEqual(T.importLine({source: 'path', path: 'D:\\Clips', licensed: true, frames: '200', autolabel: true}),
+  'Up to 200 frames from D:\\Clips, then auto-label them.');
+assert.strictEqual(T.importLine({source: 'url', url: 'https://x.test/v', license: 'CC BY 4.0', licensed: true, frames: ''}), 'Frames from the video at https://x.test/v.');
+assert.strictEqual(T.importLine({source: 'dataset', dataset: 'mot17: MOT17', frames: '50'}), 'Up to 50 frames from mot17: MOT17.');
+// What is missing, by name; pinned footage needs no licence confirmation.
+assert.strictEqual(T.importLine({source: 'path', path: '', frames: '200'}), 'Choose a file or folder and confirm the licence.');
+assert.strictEqual(T.importLine({source: 'path', path: 'D:\\Clips', frames: '200'}), 'Confirm the licence.');
+assert.strictEqual(T.importLine({source: 'url', url: '', license: 'own footage', licensed: true}), "Give the video's URL.");
+// A video needs its licence stated as well as confirmed (the server refuses an empty one); a file
+// or folder defaults to "own footage".
+assert.strictEqual(T.importLine({source: 'url', url: 'https://x.test/v', licensed: true}), "State the video's licence.");
+assert.strictEqual(T.importLine({source: 'url', url: ''}),
+  "Give the video's URL, state the video's licence and confirm the licence.");
+// Pinned footage needs no confirmation, but something to pick.
+assert.strictEqual(T.importMissing({source: 'dataset', dataset: 'mot17: MOT17'}).length, 0);
+assert.strictEqual(T.importLine({source: 'dataset', dataset: ''}), 'No pinned footage is listed here.');
+assert.strictEqual(T.importMissing({source: 'path', path: 'x', licensed: true}).length, 0);
+assert.strictEqual(T.importMissing({source: 'path', path: 'x'}).length, 1);
+assert.strictEqual(T.refineLine({quick: false, folds: 5, epochs: 30, scenes: [], cameras: []}),
+  'Full check: trains 5 fold models of 30 epochs each; about 5 hours, changes no box.');
+assert.strictEqual(T.refineLine({quick: false, folds: 4, epochs: 8, scenes: [], cameras: []}),
+  'Full check: trains 4 fold models of 8 epochs each; about an hour, changes no box.');
+assert.strictEqual(T.refineLine({quick: false, folds: 3, epochs: 1, scenes: ['night'], cameras: ['front', 'yard']}),
+  'Full check: trains 3 fold models of 1 epoch each on night frames of cameras front, yard; under an hour, changes no box.');
+assert.strictEqual(T.refineLine({quick: false, folds: null, epochs: null, scenes: [], cameras: []}),
+  'Full check: trains fold models; changes no box.');
+assert.strictEqual(T.refineLine({quick: true, model: 'custom-a', scenes: [], cameras: ['front']}),
+  'Quick check with custom-a on camera front; trains nothing and changes no box.');
+assert.strictEqual(T.refineLine({quick: true, model: '', scenes: [], cameras: []}), 'Quick check: pick a model first.');
+assert.strictEqual(T.trainLine([]), 'Tick a model to train.');
+assert.strictEqual(T.trainLine(['day-a', 'night-a']), 'Queues 2 runs: day-a, night-a.');
+assert.strictEqual(T.trainLine(['day-a', 'night-a'], {compared: true, balance: ['camera']}),
+  'Queues 2 runs: day-a, night-a (compared on the same held-out frames); training frames balanced by camera.');
+// The dataset comes first: none on the page, or none ticked.
+assert.strictEqual(T.trainLine(['day-a'], {datasets: 'none'}), 'No dataset yet: export your reviewed frames first.');
+assert.strictEqual(T.trainLine([], {datasets: 'unticked'}), 'Tick a dataset to train on.');
+assert.strictEqual(T.trainLine(['day-a'], {datasets: 'given'}), 'Queues 1 run: day-a.');
+assert.strictEqual(T.ticksLine(0), 'Tick frames to add them to the Review list.');
+assert.strictEqual(T.ticksLine(1), 'Adds 1 ticked frame to the Review list.');
+assert.strictEqual(T.ticksLine(3), 'Adds 3 ticked frames to the Review list.');
 console.log('ok');
 "##);
 }

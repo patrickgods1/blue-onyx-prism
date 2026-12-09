@@ -1098,14 +1098,22 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
             .display()
             .to_string(),
     );
-    assert!(html.contains("formaction=\"/train/train/datasets\" formnovalidate name=\"remove\""));
+    // Enter in a text field of the queue form submits its first submit button (HTML's implicit
+    // submission): Queue training, never a folder's Remove, which posts its own form.
+    assert_eq!(
+        default_submit(&html, "id=\"train\""),
+        "Queue training",
+        "{html}"
+    );
+    assert!(
+        html.contains("form=\"train-datasets-form\" name=\"remove\""),
+        "{html}"
+    );
+    assert!(html.contains("<form method=\"post\" action=\"/train/train/datasets\" id=\"train-datasets-form\" hidden></form>"));
+    // The Remove button's own form posts nothing but the button.
     let (_, _, _) = call(
         &state,
-        post_form(
-            "/train/train/datasets",
-            &format!("dataset={enc}&dataset_path=&remove={enc}"),
-            true,
-        ),
+        post_form("/train/train/datasets", &format!("remove={enc}"), true),
     )
     .await;
     assert!(state.config_read().training.datasets.is_empty());
@@ -2634,6 +2642,20 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         "{}",
         &jobs[i..j]
     );
+    // No dataset listed: the bar says so. Queue training is served enabled (train-train.js
+    // makes it wait for a dataset and a model; the server refuses without them, so a page
+    // without JS can still send an Another folder path).
+    if page.contains("Nothing to train on yet") {
+        assert!(
+            page.contains(
+                "id=\"train-summary\" aria-live=\"polite\">No dataset yet: export your reviewed \
+                 frames first.</span><button type=\"submit\" id=\"train-queue\">"
+            ),
+            "{page}"
+        );
+    } else {
+        assert!(page.contains("id=\"train-queue\">Queue training"), "{page}");
+    }
     // The Balance fieldset (collapsed, off by default) and the preview's holder.
     assert!(page.contains("<details class=\"tr-more tr-balance\" id=\"train-balance\">"));
     for a in ["class", "scene", "camera", "camera-day"] {
@@ -3441,4 +3463,29 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(state.config_read().training.dir, None);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The text of the button an Enter in a text field of the form marked `form_attr` submits: its
+/// first submit button in tree order that belongs to it (a button with `form="..."` belongs to
+/// another form; the Train form has no `<input type="submit">`).
+fn default_submit(html: &str, form_attr: &str) -> String {
+    let start = html
+        .find(&format!("{form_attr}>"))
+        .or_else(|| html.find(form_attr))
+        .expect("the form");
+    let body = &html[start..];
+    let body = &body[..body.find("</form>").expect("the form's end")];
+    let mut rest = body;
+    while let Some(i) = rest.find("<button") {
+        let tag_end = rest[i..].find('>').expect("a tag") + i;
+        let tag = &rest[i..tag_end];
+        let text_end = rest[tag_end..].find("</button>").expect("a button") + tag_end;
+        // A button without a type is a submit button too.
+        let submits = !tag.contains("type=\"button\"") && !tag.contains("type=\"reset\"");
+        if submits && !tag.contains(" form=\"") {
+            return rest[tag_end + 1..text_end].trim().to_string();
+        }
+        rest = &rest[text_end..];
+    }
+    panic!("no submit button in the form")
 }

@@ -613,10 +613,88 @@
     };
   }
 
+  // The sticky bar's line beside a tab's main button: what pressing it does, in one sentence.
+  // Pure (node-tested in tests/it/js_training.rs); each tab's script reads its form into `o`.
+  // import: {source: "path"|"url"|"dataset", path, url, dataset (the picked footage's title),
+  //   licensed (the licence confirmation ticked), frames, autolabel (the chained run ticked)}.
+  // What the form still needs before Import can start (the page disables Import until none):
+  // a file or folder, or a URL, and for both the licence confirmation (pinned footage needs none).
+  function importMissing(o) {
+    var out = [];
+    if (o.source === "dataset") {
+      if (!o.dataset) out.push("no pinned footage is listed here");
+      return out;
+    }
+    if (o.source === "url") {
+      if (!o.url) out.push("give the video's URL");
+      // A video's licence must be stated (a file or folder defaults to "own footage").
+      if (!o.license) out.push("state the video's licence");
+    } else if (!o.path) out.push("choose a file or folder");
+    if (!o.licensed) out.push("confirm the licence");
+    return out;
+  }
+  function importLine(o) {
+    var miss = importMissing(o);
+    if (miss.length) {
+      var t = miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss[miss.length - 1] : miss[0];
+      return t.charAt(0).toUpperCase() + t.slice(1) + ".";
+    }
+    var from;
+    if (o.source === "url") from = "the video at " + o.url;
+    else if (o.source === "dataset") from = o.dataset || "the pinned footage";
+    else from = o.path;
+    var n = o.frames ? "Up to " + o.frames + " frames from " : "Frames from ";
+    return n + from + (o.autolabel ? ", then auto-label them." : ".");
+  }
+  // How long a full check takes, scaled from the Refine card's figure (4 folds of 8 epochs:
+  // about an hour on a mid-range GPU); "" when the fields are not numbers.
+  function refineTime(folds, epochs) {
+    if (!(folds > 0) || !(epochs > 0)) return "";
+    var mins = folds * epochs * 60 / 32;
+    if (mins < 45) return "under an hour";
+    if (mins < 90) return "about an hour";
+    return "about " + Math.round(mins / 60) + " hours";
+  }
+  // refine: {quick (the quick check), model (its model's name), folds, epochs, scenes, cameras}.
+  function refineLine(o) {
+    var where = [];
+    if (o.scenes && o.scenes.length) where.push(o.scenes.join(", ") + " frames");
+    if (o.cameras && o.cameras.length) where.push((o.cameras.length > 1 ? "cameras " : "camera ") + o.cameras.join(", "));
+    var on = where.length ? " on " + where.join(" of ") : "";
+    if (o.quick) return o.model ? "Quick check with " + o.model + on + "; trains nothing and changes no box." : "Quick check: pick a model first.";
+    var f = o.folds == null ? "" : o.folds + " ";
+    var e = o.epochs == null ? "" : " of " + o.epochs + (o.epochs === 1 ? " epoch" : " epochs") + " each";
+    var time = refineTime(o.folds, o.epochs);
+    return "Full check: trains " + f + "fold models" + e + on + "; " + (time ? time + ", " : "") + "changes no box.";
+  }
+  // train: the run names the form queues (one per ticked scene per model); `o` (optional):
+  // {compared (several scenes: the runs are compared), balance (the ticked balancing words),
+  // datasets: "none" (no dataset on the page and no other folder given: Queue training is
+  // disabled) | "unticked" (none ticked, no other folder) | anything else (one is given)}.
+  function trainLine(names, o) {
+    o = o || {};
+    if (o.datasets === "none") return "No dataset yet: export your reviewed frames first.";
+    if (o.datasets === "missing") return "The listed exports are missing: export again, or give another folder.";
+    if (o.datasets === "unticked") return "Tick a dataset to train on.";
+    if (!names.length) return "Tick a model to train.";
+    var list = names.length > 3 ? names.slice(0, 3).join(", ") + ", …" : names.join(", ");
+    var bal = o.balance || [];
+    return "Queues " + names.length + (names.length === 1 ? " run: " : " runs: ") + list +
+      (o.compared ? " (compared on the same held-out frames)" : "") +
+      (bal.length ? "; training frames balanced by " + bal.join(", ") : "") + ".";
+  }
+  // Collect's "Send to review" note: what pressing it does with the `n` ticked frames.
+  function ticksLine(n) {
+    if (!n) return "Tick frames to add them to the Review list.";
+    return "Adds " + n + (n === 1 ? " ticked frame" : " ticked frames") + " to the Review list.";
+  }
+
   root.TrainArea = {
     asJson: asJson, checked: checked, toggle: toggle, restoreForm: restoreForm, openInvalid: openInvalid,
     alEntries: alEntries, alSelection: alSelection, keepAlOptions: keepAlOptions, alOptions: alOptions,
-    jobs: jobs, latest: latest, follow: follow, nextShown: nextShown, stripItems: stripItems
+    jobs: jobs, latest: latest, follow: follow, nextShown: nextShown, stripItems: stripItems,
+    importLine: importLine, importMissing: importMissing, refineLine: refineLine, trainLine: trainLine,
+    ticksLine: ticksLine, ride: ride, here: here
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 
@@ -644,6 +722,22 @@
   }
   document.addEventListener("DOMContentLoaded", openTarget);
   window.addEventListener("hashchange", openTarget);
+
+  // A form whose button acts on ticked boxes (`data-ticks="<name>"`: Collect's Send to review):
+  // the button waits for a tick and the note counts them (ticksLine). The server refuses an empty
+  // one too.
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("form[data-ticks]").forEach(function (f) {
+      var btn = f.querySelector('button[type="submit"]'), note = f.querySelector("[data-ticks-note]");
+      var sync = function () {
+        var n = f.querySelectorAll('input[name="' + f.dataset.ticks + '"]:checked').length;
+        if (btn) btn.disabled = !n;
+        if (note) note.textContent = window.TrainArea.ticksLine(n);
+      };
+      f.addEventListener("change", sync);
+      sync();
+    });
+  });
 
   var list = document.getElementById("train-counts");
   var nextText = document.getElementById("train-next-text");
