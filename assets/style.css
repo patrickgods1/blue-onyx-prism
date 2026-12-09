@@ -2135,6 +2135,8 @@ a.bn-step.done .bn-n { border-color: var(--ok-fg); color: var(--ok-fg); }
 @media (hover: hover) { .bn-side a:hover { border-color: var(--border); } }
 @media (max-width: 720px) {
   a.bn-step .bn-s { display: none; }
+  /* The step names wrap rather than lose their ends ("Tune & save" on two lines). */
+  a.bn-step .bn-t { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
   a.bn-step { padding: 0.45rem 0.55rem; gap: 0.45rem; }
   .bn-stepper li + li::before { flex-basis: 0.4rem; }
 }
@@ -2211,6 +2213,20 @@ label.check.unavailable { opacity: 0.65; }
 .bench .actions button { margin: 0; }
 .bn-save label.check, .bn-classes label.check, .bn-cols label.check, dialog.bn-dialog label.check { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; margin: 0.2rem 0; color: var(--fg); font-size: var(--fs-md); }
 .bn-start .actions { margin: 0; }
+/* Compare's table box shows a shade at an edge with more columns past it (the shades scroll with
+   the box; the covers scroll with the content, hiding a shade once its edge is reached). */
+#c-table-wrap {
+  background:
+    linear-gradient(to right, var(--card), var(--card)) left / 1.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--card), var(--card)) right / 1.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--border), transparent) left / 0.6rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--border), transparent) right / 0.6rem 100% no-repeat scroll;
+  background-color: var(--card);
+}
+#c-table-wrap > table { background: transparent; }
+/* Compare's "Not run on these images" list folds away past a few rows. */
+#c-missing details > summary { cursor: pointer; }
+#c-missing details[open] > summary { margin-bottom: var(--sp-2); }
 /* Run's Start card and Tune's Save bar stay at the window's foot while the form or the strips
    scroll (`.action-bar`); Tune's bar is a box of its own under the two cards. */
 .bench .bn-start.action-bar { margin-bottom: 0; }
@@ -2256,6 +2272,10 @@ label.check.unavailable { opacity: 0.65; }
 .bn-table tr.bn-detail > td > .bn-details { min-width: min(100%, var(--bn-box-w, 100%)); position: sticky; left: 1rem; }
 .bn-table td.cell-low { color: var(--muted); font-style: italic; }
 .bn-table td.bn-lead { overflow-wrap: anywhere; min-width: 9rem; }
+/* Compare: a long model name (custom-rf-detr-nano-6-s1) wraps at most once on a desktop. */
+@media (min-width: 901px) {
+  .bn-table td.bn-lead[data-label="Model"] { min-width: 13rem; }
+}
 .bn-table td.bn-lead .tag, .bn-table td.bn-lead .chip { margin-left: 0.35rem; }
 .bn-table td code { white-space: nowrap; overflow-wrap: normal; }
 .bn-ci { color: var(--muted); font-size: 0.82em; margin-left: 0.2rem; }

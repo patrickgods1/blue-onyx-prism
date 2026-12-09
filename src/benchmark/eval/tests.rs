@@ -293,6 +293,14 @@ fn compare_ranks_groups_budget_and_headline() {
     assert!(good.flags.low_confidence.is_none());
     assert_eq!(good.folds, 5);
     assert!(v.headline.contains("has the best F1"), "{}", v.headline);
+    let j = serde_json::to_value(&v).unwrap();
+    assert_eq!(
+        j["headlineParts"]["best"]["model"],
+        v.rows[0].model.as_str()
+    );
+    assert!(
+        j["headlineParts"]["sameDevice"].is_string() || j["headlineParts"]["sameDevice"].is_null()
+    );
     assert!(
         v.headline.contains("not clearly different"),
         "{}",
@@ -923,6 +931,36 @@ fn the_headline_names_the_rows_not_clearly_below_the_best() {
         "{h}"
     );
     assert!(!h.contains(&second), "{h}");
+    // The page's parts name the same rows: the best and exactly the third.
+    let p = compare::headline_parts(&rows, &Goal::default()).unwrap();
+    assert_eq!(
+        (p.best.model.as_str(), p.best.device.as_str()),
+        (rows[0].model.as_str(), rows[0].device.as_str())
+    );
+    let ties: Vec<String> = p
+        .ties
+        .iter()
+        .map(|c| format!("{} on {}", c.model, c.device))
+        .collect();
+    assert_eq!(ties, [third]);
+    assert!(!p.others_worse);
+    assert_eq!(p.metric, "F1");
+    let values = [&rows[0], &rows[2]].map(|r| r.metric.as_ref().unwrap().value);
+    assert_eq!(
+        p.range,
+        Some([values[0].min(values[1]), values[0].max(values[1])])
+    );
+    assert_eq!(
+        p.same_device,
+        (rows[2].device == rows[0].device).then(|| rows[0].device.clone())
+    );
+    // Every other row clearly below: no ties, the others are worse; no ok best: no parts.
+    rows[2].vs_best = Some(below);
+    let p = compare::headline_parts(&rows, &Goal::default()).unwrap();
+    assert!(p.ties.is_empty() && p.others_worse, "{p:?}");
+    assert_eq!(p.same_device.as_deref(), Some(rows[0].device.as_str()));
+    rows[0].block = Block::TooSlow;
+    assert!(compare::headline_parts(&rows, &Goal::default()).is_none());
 }
 
 /// S3: a fold whose other folds hold no counted object borrows the pick on every frame: its

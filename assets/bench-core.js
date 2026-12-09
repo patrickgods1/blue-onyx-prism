@@ -37,7 +37,10 @@
 //   vsBestText(d): a Compare row against the best; cvText(tune) / cvFact(folds, low): how a pick
 //   was validated (cross-validated, partly in-sample, in-sample); countsLine(at, emptyFrames):
 //   Tune's misses and false alerts at one threshold; saveLine(tune, on, value): Tune's Save bar line;
-//   configState(models, name): a model's config entry (enabled, key) for a notice.
+//   configState(models, name): a model's config entry (enabled, key) for a notice;
+//   defaultNotRun(models, rows): the default model's name when no Compare row is that model
+//   (null: no default, no rows, or it was run);
+//   headlineText(parts): Compare's headline sentence and its list of ties.
 // - compareCsv(view): the Compare table as CSV.
 // - cellTag(tag) (also globalThis.BenchTags.cellTag): held-out per-camera tags the tag lists leave
 //   out (twin: `training::dataset::is_cell_tag`).
@@ -574,12 +577,40 @@
     var where = !on ? "" : sameDevice(on, t.device) ? "; " + t.model + " runs on " + on : "; " + t.model + " runs on " + on + ", so it applies only once it runs on " + t.device;
     return was + where + ".";
   }
+  // Compare's headline from the server's parts (headlineParts: the best ok combo, exactly the
+  // combos not clearly different from it, the goal metric's range over them, the device they
+  // share): {text, list}, `list` naming the ties when there are two or more (shown under "Which
+  // ones"); null without parts (the server's `headline` then says why nothing meets the goal).
+  function headlineText(p) {
+    if (!p || !p.best) return null;
+    var within = p.withinBudget ? " within budget" : "", ties = p.ties || [], k = ties.length, dev = p.sameDevice;
+    var range = p.range ? " (" + fmt.n2(p.range[0]) + (p.range[0] === p.range[1] ? "" : " to " + fmt.n2(p.range[1])) + ")" : "";
+    var text = dev && k ? p.best.model + " has the best " + p.metric + within + " on " + dev : p.best.model + " on " + p.best.device + " has the best " + p.metric + within;
+    var list = [];
+    if (k === 1) text += "; " + ties[0].model + (dev ? "" : " on " + ties[0].device) + " is not clearly different" + range;
+    else if (k > 1) {
+      text += "; " + k + (dev ? " other models there" : " other combos") + " are not clearly different" + range;
+      list = ties.map(function (c) { return c.model + (dev ? "" : " on " + c.device) + (has(c.value) ? " " + fmt.n2(c.value) : ""); });
+    } else if (p.othersWorse) text += "; every other combo is clearly worse";
+    if (p.lowConfidence) text += k ? "; low confidence" : " (low confidence)";
+    return {text: text + ".", list: list};
+  }
   // A model's entry in the config (`models` of GET /v1/config): {name, key, enabled}, or null when
   // no entry has that name (case aside); a Compare row's "<model>+served" names its model.
   function configState(models, name) {
     var want = String(name || "").replace(/\+served$/, "").toLowerCase();
     var m = (models || []).filter(function (x) { return String(x.name).toLowerCase() === want; })[0];
     return m ? {name: m.name, key: m.key || "", enabled: m.enabled !== false} : null;
+  }
+  // Compare's "<default> (default) was not run on these images" note: the default model of
+  // GET /v1/config's `models` when the table has rows and none is that model ("+served" rows
+  // count as the model; names compared without case, as configState does).
+  function defaultNotRun(models, rows) {
+    var d = (models || []).filter(function (x) { return x.default === true; })[0];
+    if (!d || !rows || !rows.length) return null;
+    var want = String(d.name).toLowerCase();
+    var ran = rows.some(function (r) { return String(r.model || "").replace(/\+served$/, "").toLowerCase() === want; });
+    return ran ? null : d.name;
   }
   // The Compare details' "Cross-validation" fact.
   function cvFact(folds, low) {
@@ -598,7 +629,7 @@
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
     sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, mapHash: mapHash, disagree: disagree,
-    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, store: store
+    compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, headlineText: headlineText, store: store
   };
   root.BenchTags = {cellTag: cellTag};
   root.BenchPoll = {runUri: runUri, step: step};

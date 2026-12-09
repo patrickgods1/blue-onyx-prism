@@ -1447,6 +1447,41 @@ fn the_use_form_confirms_a_low_confidence_threshold() {
     );
 }
 
+/// Compare's headline from the server's parts: no tie (the others clearly worse), one tie named,
+/// several ties on one device (models listed) or on several (combos listed), the range of the
+/// goal metric over them, low confidence; no parts = null (the server's sentence is shown).
+#[test]
+fn compare_headline_from_its_parts() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var b = {model: "m", device: "openvino:gpu.0", value: 0.87};
+          var t = function (model, device, value) { return {model: model, device: device, value: value}; };
+          return [
+            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85)], metric: "F2", withinBudget: true, range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", range: [0.83, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85), t("o", "openvino:gpu.0", null)], metric: "F2", range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: false, range: null, sameDevice: "openvino:gpu.0"}),
+            BC.headlineText(null)
+          ];
+        })()"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            {"text": "m on openvino:gpu.0 has the best F2; every other combo is clearly worse.", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2 within budget; n on ort:cpu is not clearly different (0.85 to 0.87).", "list": []},
+            {"text": "m has the best F2 on openvino:gpu.0; 2 other models there are not clearly different (0.83 to 0.87); low confidence.", "list": ["n 0.85", "o 0.83"]},
+            {"text": "m on openvino:gpu.0 has the best F2; 2 other combos are not clearly different (0.85 to 0.87).", "list": ["n on ort:cpu 0.85", "o on openvino:gpu.0"]},
+            {"text": "m on openvino:gpu.0 has the best F2.", "list": []},
+            null
+        ])
+    );
+}
+
 /// Tune's counts line (objects and boxes with the frames they are in, the empty frames alerting),
 /// its Save bar line (what Save replaces, where the model runs and whether the value applies
 /// there) and a model's config entry for the "not enabled" notes (`+served` names its model).
@@ -1500,6 +1535,28 @@ fn tune_counts_save_line_and_config_state() {
             null
         ])
     );
+}
+
+/// Compare's note for the default model with no row: named when the table has rows and none is
+/// the default (a `+served` row counts as the model, case ignored); nothing without a config, a
+/// default or rows.
+#[test]
+fn compare_names_the_default_model_it_did_not_run() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var models = [{name: "yolo26s", default: false}, {name: "IPcam-general", default: true}];
+          return [BC.defaultNotRun(models, [{model: "yolo26s"}]),
+            BC.defaultNotRun(models, [{model: "yolo26s"}, {model: "ipcam-general"}]),
+            BC.defaultNotRun(models, [{model: "IPcam-general+served"}]),
+            BC.defaultNotRun(models, []),
+            BC.defaultNotRun([{name: "a"}], [{model: "b"}]),
+            BC.defaultNotRun(null, [{model: "b"}])];
+        })()"#,
+    );
+    assert_eq!(v, json!(["IPcam-general", null, null, null, null, null]));
 }
 
 /// The texts of the server's newer fields: the shell's "labels changed" banner (frames that

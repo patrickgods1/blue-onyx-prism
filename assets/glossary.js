@@ -12,7 +12,7 @@
     ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in.",
     rank: "Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero.",
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
-    confidence: "The suggested confidence for this model on this device, picked on every frame for your goal (0.34 is 34% in Blue Iris).",
+    confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
     p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
     recall: "Share of the labelled objects found at the confidence shown.",
     precision: "Share of the detections that were a labelled object at the confidence shown.",

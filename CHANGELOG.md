@@ -334,6 +334,15 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   one source (objects in frames, boxes in frames, empty frames alerting; `GET /v1/benchmark/tune`
   grid points gain `missFrames`, `fpFrames` and `emptyAlerts`), and says how a pick was checked in
   plain words ("Checked on frames the pick never saw (5 rounds over 230 camera days)").
+- Benchmark Compare words its headline from the server's new `headlineParts` (the best combo, exactly
+  the ones not clearly different from it, the goal metric's range over them, their shared device):
+  "m has the best F2 on openvino:gpu.0; 6 other models there are not clearly different (0.83 to
+  0.87)", the ties listed under *Which ones* (`headline` stays the CLI's sentence). Column heads are
+  short with a `?` (*F2*, *FA/100*, *Suggested threshold*), a shade marks columns past the table's
+  edge, the step names wrap on phones instead of being cut, a best model that is not enabled gets a
+  note linking its Config row, the default model with no row on the chosen images gets a note with
+  *Run it*, the scatter's legend names devices by their spec (`openvino:gpu.0`, not `ov:gpu.0`), and
+  a long *Not run on these images* list folds away.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.
