@@ -128,7 +128,7 @@ async fn threshold_applies_to_the_next_detection() {
     .await;
     let msg = j["message"].as_str().unwrap_or_default();
     assert!(msg.contains("Applied now"), "{j}");
-    assert!(msg.contains("Confidence threshold"), "{j}");
+    assert!(msg.contains("Threshold"), "{j}");
     assert_eq!(j["restarting"], false);
     let low = post_image(&client, &detect, &image).await;
     let applied_in = t.elapsed();

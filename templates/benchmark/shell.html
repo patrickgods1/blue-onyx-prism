@@ -8,7 +8,7 @@
   <ol>
     <li><a class="bn-step{% if shell.run_done %} done{% endif %}" href="/benchmark/run" data-step="run"{% if shell.step == "run" %} aria-current="step"{% endif %}><span class="bn-n" aria-hidden="true">{% if shell.run_done %}&#10003;{% else %}1{% endif %}</span><span><span class="bn-t">Run{% if shell.run_done %}<span class="sr-only"> (done)</span>{% endif %}</span><span class="bn-s">Images, models, devices</span></span></a></li>
     <li><a class="bn-step" href="/benchmark/compare" data-step="compare"{% if shell.step == "compare" %} aria-current="step"{% endif %}><span class="bn-n" aria-hidden="true">2</span><span><span class="bn-t">Compare</span><span class="bn-s">Best model for your goal</span></span></a></li>
-    <li><a class="bn-step" href="/benchmark/tune" data-step="tune"{% if shell.step == "tune" %} aria-current="step"{% endif %}><span class="bn-n" aria-hidden="true">3</span><span><span class="bn-t">Tune &amp; save</span><span class="bn-s">Confidence per device</span></span></a></li>
+    <li><a class="bn-step" href="/benchmark/tune" data-step="tune"{% if shell.step == "tune" %} aria-current="step"{% endif %}><span class="bn-n" aria-hidden="true">3</span><span><span class="bn-t">Tune &amp; save</span><span class="bn-s">Threshold per device</span></span></a></li>
   </ol>
   <div class="bn-side"><a href="/benchmark/history" data-step="history"{% if shell.step == "history" %} aria-current="page"{% endif %}>History</a><a href="/benchmark/images" data-step="images"{% if shell.step == "images" %} aria-current="page"{% endif %}>Images</a></div>
 </nav>

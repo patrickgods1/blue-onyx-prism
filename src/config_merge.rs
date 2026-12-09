@@ -188,7 +188,7 @@ fn global_label(k: &str) -> String {
         "gpu_index" => "GPU index".into(),
         "force_cpu" => "Force CPU".into(),
         "cache_dir" => "Cache dir".into(),
-        "confidence_threshold" => "Confidence threshold".into(),
+        "confidence_threshold" => "Threshold".into(),
         "nms_iou" => "NMS IoU".into(),
         "object_filter" => "Object filter".into(),
         "log_level" => "Log level".into(),
@@ -210,7 +210,7 @@ fn global_label(k: &str) -> String {
         "default_model" => "Default model".into(),
         "previous_default" => "Revert record of the default model".into(),
         "max_image_pixels" => "Max image pixels".into(),
-        "night_confidence_threshold" => "Night / IR confidence threshold".into(),
+        "night_confidence_threshold" => "Night / IR threshold".into(),
         "label_thresholds" => "Label thresholds".into(),
         "night_label_thresholds" => "Night / IR label thresholds".into(),
         "person_aspect" => "Person aspect (width/height)".into(),
@@ -1169,7 +1169,7 @@ mod tests {
         let live = applied_live(&changes);
         assert_eq!(live.len(), 4, "{changes:?}");
         assert!(
-            live.contains(&"Night / IR confidence threshold".to_string()),
+            live.contains(&"Night / IR threshold".to_string()),
             "{live:?}"
         );
         assert!(

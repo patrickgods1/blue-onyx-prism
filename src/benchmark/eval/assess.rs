@@ -45,9 +45,9 @@ pub const RANK_RESAMPLES: usize = 200;
 pub const MIN_GROUPS: usize = MIN_CAMERA_DAYS;
 
 /// Why a pick on a flat curve says nothing.
-pub const FLAT_NOTE: &str = "Every confidence from 0.05 to 1.00 scores within 0.002 of the best \
+pub const FLAT_NOTE: &str = "Every threshold from 0.05 to 1.00 scores within 0.002 of the best \
      on these frames (for example every scored frame is answered by the night model or held at a \
-     fixed night threshold): the pick says nothing about the confidence to use.";
+     fixed night threshold): the pick says nothing about the threshold to use.";
 
 /// What [`assess`] reads.
 #[derive(Debug, Clone, Copy)]

@@ -8,14 +8,14 @@
   "use strict";
   var TERMS = {
     // Benchmark
-    oof: "Cross-validated: the confidence is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
+    oof: "Cross-validated: the threshold is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
     ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in.",
     rank: "Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero.",
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
     confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
     p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
-    recall: "Share of the labelled objects found at the confidence shown.",
-    precision: "Share of the detections that were a labelled object at the confidence shown.",
+    recall: "Share of the labelled objects found at the threshold shown.",
+    precision: "Share of the detections that were a labelled object at the threshold shown.",
     f1: "Precision and recall with equal weight.",
     f2: "Recall counts more than precision: fewer missed objects.",
     f05: "Precision counts more than recall: fewer false alerts.",
@@ -23,7 +23,7 @@
     ap50_95: "Average precision over IoU 0.5 to 0.95: rewards tight boxes too.",
     roc_auc: "How well a frame's top confidence separates frames with an object from empty ones (0.5 = chance).",
     first_load: "Compile (or cache load) plus warm-up of this model on this device when it starts.",
-    cpu: "Detections compared image by image with the CPU device's, at this device's served confidence: catches a broken device path.",
+    cpu: "Detections compared image by image with the CPU device's, at this device's served threshold: catches a broken device path.",
     burst: "p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included.",
     last_answer: "Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers.",
     low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide.",
@@ -41,8 +41,8 @@
     epoch: "One pass of training over every training frame.",
     heldout: "Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw.",
     // The Models tab's columns (a trained model's held-out benchmark).
-    person_r: "Share of the people on every held-out frame the model finds at the confidence it runs with (a box counting at IoU 0.5).",
-    vehicle_r: "Share of the cars, trucks and buses on every held-out frame the model finds at its confidence, a car found as a truck counting.",
+    person_r: "Share of the people on every held-out frame the model finds at the threshold it runs with (a box counting at IoU 0.5).",
+    vehicle_r: "Share of the cars, trucks and buses on every held-out frame the model finds at its threshold, a car found as a truck counting.",
     speed_p50: "Median time per held-out image on the device its benchmark ran on.",
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",

@@ -285,7 +285,7 @@
     var cellLow = function (label, text, low, n) { var c = el("td", {class: "num" + (low ? " cell-low" : ""), "data-label": label, text: text}); if (low) c.title = n + " labelled objects: too few to judge"; return c; };
     if (state.tab === "scenes") {
       var scenes = ["day", "night", "ir"], names = {day: "Day", night: "Night", ir: "IR"};
-      kids.push(el("p", {class: "muted small", text: "Each pair at its confidence for your goal. Grey cells rest on fewer than 50 labelled objects: too few to judge."}));
+      kids.push(el("p", {class: "muted small", text: "Each pair at its threshold for your goal. Grey cells rest on fewer than 50 labelled objects: too few to judge."}));
       var head = ["Model · device"];
       scenes.forEach(function (s) { head.push(names[s] + " " + goal.metric, names[s] + " FA/100"); });
       var rows = v.rows.map(function (r) {

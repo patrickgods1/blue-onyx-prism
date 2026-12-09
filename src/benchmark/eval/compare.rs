@@ -939,14 +939,14 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
     }
     if goal.optimize_for.rank_only() {
         view.notes.push(format!(
-            "{} needs no confidence; each row's confidence is picked for {}.",
+            "{} needs no threshold; each row's threshold is picked for {}.",
             goal.optimize_for.short(),
             objective_short(goal.tune_for)
         ));
     }
     view.notes.push(
         "Figures are cross-validated over camera days (single images on public sets): the \
-         confidence is picked on the other folds and counted on each fold; \u{b1} is the 95% \
+         threshold is picked on the other folds and counted on each fold; \u{b1} is the 95% \
          interval of a cluster bootstrap. Rows sharing a rank are not clearly different."
             .to_string(),
     );

@@ -169,8 +169,8 @@
     if (f.served) out.push({cls: "chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
     if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
     if (f.lowConfidence) out.push({cls: "chip warn", text: "low confidence", tip: f.lowConfidence});
-    if (f.relative) out.push({cls: "chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its confidence cannot be saved."});
-    if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every confidence scores about the same here: the pick says nothing about the confidence to use."});
+    if (f.relative) out.push({cls: "chip same", text: "relative", tip: "These images have no labels: scored against another model's detections, so its threshold cannot be saved."});
+    if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every threshold scores about the same here: the pick says nothing about the threshold to use."});
     return out;
   }
 

@@ -352,6 +352,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   change), says why the trend is empty and what to do (run the model on that device, or show p95),
   moves *Delete* into the row's "…" menu as *Delete run…* with its question, and calls the third
   trend *Saved threshold*.
+- One word per thing on the pages: *threshold* is the score cut below which detections are dropped
+  (Tune's slider, curve and table, *Save thresholds only*, the Benchmark step line *Threshold per
+  device*, the Goal dialog, Images, the glossary, the flat-curve and cross-validation notes, a
+  trained model's *Threshold per device* row), *confidence* stays a detection's own score. The Train
+  runs preset *Night + IR* reads *Night and IR*. The notes in `GET /v1/benchmark/compare` and the
+  flat-curve text of `GET /v1/benchmark/tune` change wording only; config keys, API fields and query
+  values are unchanged.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

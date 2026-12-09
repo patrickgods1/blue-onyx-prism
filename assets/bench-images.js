@@ -1,5 +1,5 @@
 // Blue Onyx Prism: Benchmark Images (templates/benchmark/images.html; after bench-shell.js and
-// bench-frames.js). One combo's scored frames at a confidence, from GET
+// bench-frames.js). One combo's scored frames at a threshold, from GET
 // /v1/benchmark/tune/images (kind miss | fa | all, camera, scene, offset, limit): misses, false
 // alerts, every frame, or the frames on which it disagrees with another combo (both combos' frames,
 // compared here: BenchCore.disagree). The combos and sets come from GET /v1/benchmark/compare.
@@ -65,7 +65,7 @@
     var what = {miss: "frames with misses", fa: "frames with false alerts", all: "frames", dis: "frames on which they disagree"}[st.kind];
     $("i-count").textContent = "· showing " + fmt.int(shown) + " of " + fmt.int(total) + " " + what + (st.kind === "all" || st.kind === "dis" ? "" : ", worst first") + " at " + fmt.n2(st.threshold);
     $("i-more-p").hidden = shown >= total;
-    if (!total) grid.replaceChildren(el("p", {class: "bn-empty", text: st.kind === "miss" ? "Nothing missed at this confidence with these filters." : st.kind === "fa" ? "No false alert at this confidence with these filters." : "No frame matches these filters."}));
+    if (!total) grid.replaceChildren(el("p", {class: "bn-empty", text: st.kind === "miss" ? "Nothing missed at this threshold with these filters." : st.kind === "fa" ? "No false alert at this threshold with these filters." : "No frame matches these filters."}));
   }
   function base() { return {model: st.model, device: st.device, set: st.set, threshold: st.threshold.toFixed(2), camera: st.camera, scene: st.scene}; }
   function fetchPage(o, signal) { return PB.getJSON(api(o), signal ? {signal: signal} : {}); }

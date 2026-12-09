@@ -15,7 +15,7 @@
 // model that is not enabled gets a note with a link to its Config row (BenchCore.configState).
 // All models and devices: the Compare view's rows of the same set (saved, suggested, the goal and
 // FA/100 at the saved and the suggested value: `atSaved` / `atSuggested`) with Run on radios;
-// Save all / Save confidences only post explicit values. Every save answers with Undo (the
+// Save all / Save thresholds only post explicit values. Every save answers with Undo (the
 // server's `undo` pairs) and, when a device change waits for one, Restart now.
 (function () {
   "use strict";
@@ -165,13 +165,13 @@
     }
     var first = t.grid.length ? t.grid[0].threshold : 0.05, last = t.grid.length ? t.grid[t.grid.length - 1].threshold : 1;
     chartSvg = C.lineChart(series, {
-      title: name + ", recall, precision and false alerts against confidence for " + t.model + " on " + t.device,
+      title: name + ", recall, precision and false alerts against the threshold for " + t.model + " on " + t.device,
       desc: "Left axis 0 to 1: " + name + ", recall, precision. Right axis: false alerts per 100 empty frames (dashed). The table below the slider lists every value.",
       xMin: first, xMax: last, xTicks: [0.05, 0.25, 0.5, 0.75, 1].filter(function (v) { return v >= first - 1e-9 && v <= last + 1e-9; }), xFmt: function (v) { return v.toFixed(2); },
-      yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "confidence", xHover: fmt.n2,
+      yTicks: [0, 0.25, 0.5, 0.75, 1], yFmt: function (v) { return v.toFixed(2); }, yHover: fmt.n2, xName: "threshold", xHover: fmt.n2,
       right: {max: faMax, label: "FA/100", fmt: function (v) { return String(Math.round(v)); }, hover: fmt.n1},
       bands: sug && sug.plateau ? [{x1: sug.plateau[0], x2: sug.plateau[1]}] : [], marks: marks, hlines: hl, top: 30,
-      cursor: {x: st.t}, xLabel: "confidence →", avail: box.clientWidth,
+      cursor: {x: st.t}, xLabel: "threshold →", avail: box.clientWidth,
       width: Math.min(900, Math.max(300, box.clientWidth || 560)), height: box.clientWidth < 500 ? 260 : 300,
       onPick: function (x) { setT(x, true); }
     });
@@ -186,11 +186,11 @@
     var t = st.tune, o = objectiveOf(t), d = $("t-table-d");
     if (!d.open) return;
     var rows = t.grid.map(function (r) {
-      return el("tr", {}, [el("td", {class: "num", "data-label": "Confidence", text: fmt.n2(r.threshold)}), el("td", {class: "num", "data-label": t.objectiveName, text: fmt.n2(valueAt(r, o))}),
+      return el("tr", {}, [el("td", {class: "num", "data-label": "Threshold", text: fmt.n2(r.threshold)}), el("td", {class: "num", "data-label": t.objectiveName, text: fmt.n2(valueAt(r, o))}),
         el("td", {class: "num", "data-label": "Recall", text: fmt.n2(r.recall)}), el("td", {class: "num", "data-label": "Precision", text: fmt.n2(r.precision)}),
         el("td", {class: "num", "data-label": "FA/100 empty", text: fmt.n1(r.fa100)}), el("td", {class: "num", "data-label": "TP / FP / FN", text: r.tp + " / " + r.fp + " / " + r["fn"]})]);
     });
-    var tb = el("table", {class: "bn-table rcards"}, [el("thead", {}, [el("tr", {}, ["Confidence", t.objectiveName, "Recall", "Precision", "FA/100 empty", "TP / FP / FN"].map(function (h) { return el("th", {class: "num", scope: "col", text: h}); }))]), el("tbody", {}, rows)]);
+    var tb = el("table", {class: "bn-table rcards"}, [el("thead", {}, [el("tr", {}, ["Threshold", t.objectiveName, "Recall", "Precision", "FA/100 empty", "TP / FP / FN"].map(function (h) { return el("th", {class: "num", scope: "col", text: h}); }))]), el("tbody", {}, rows)]);
     $("t-table").replaceChildren(tb);
   }
   $("t-table-d").addEventListener("toggle", function () { if (st.tune) renderGridTable(); });
@@ -266,7 +266,7 @@
         var ex = j.images, link = "/benchmark/images?model=" + encodeURIComponent(t.model) + "&device=" + encodeURIComponent(t.device) + "&set=" + encodeURIComponent(t.set) + "&threshold=" + thr.toFixed(2) + "&kind=" + k;
         // The counts are the side card's line (one source: the grid), so the heading has none.
         kids.push(el("p", {class: "small"}, [el("strong", {text: name}), " ", ex.total ? el("a", {class: "bn-seeall", href: S.withGoal(link), text: "see all"}) : null]));
-        if (!ex.frames.length) kids.push(el("p", {class: "muted small", text: k === "miss" ? "Nothing missed at this confidence." : "No false alert at this confidence."}));
+        if (!ex.frames.length) kids.push(el("p", {class: "muted small", text: k === "miss" ? "Nothing missed at this threshold." : "No false alert at this threshold."}));
         else kids.push(el("div", {class: "bn-thumbs strip"}, ex.frames.map(function (f) { return F.thumb(f, {threshold: thr, model: t.model, device: t.device}); })));
       });
       box.replaceChildren.apply(box, kids);
@@ -393,7 +393,7 @@
   function savableRow(r) {
     if (!BC.has(r.confidence)) return "no suggestion";
     if (r.flags && r.flags.relative) return "labels are another model's detections";
-    if (r.flags && r.flags.flat) return "every confidence scores the same";
+    if (r.flags && r.flags.flat) return "every threshold scores the same";
     if (r.flags && r.flags.unmet) return "target not met";
     if (r.flags && r.flags.trainedHere) return "trained on these frames";
     return null;

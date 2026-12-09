@@ -386,11 +386,11 @@ pub(super) struct SceneChoice {
     pub(super) preset: bool,
 }
 
-/// The Runs checkboxes: the presets (mixed, day, night + IR), then night only and IR only.
+/// The Runs checkboxes: the presets (mixed, day, night and IR), then night only and IR only.
 pub(super) const SCENE_CHOICES: [(SceneFilter, &str, bool); 5] = [
     (SceneFilter::ALL_SCENES, "All scenes (mixed)", true),
     (SceneFilter::DAY, "Day", true),
-    (SceneFilter::NIGHT_IR, "Night + IR", true),
+    (SceneFilter::NIGHT_IR, "Night and IR", true),
     (SceneFilter::new(false, true, false), "Night only", false),
     (SceneFilter::new(false, false, true), "IR only", false),
 ];

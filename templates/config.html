@@ -277,7 +277,7 @@
 
   <fieldset class="group">
     <legend>Detection defaults {{ self.badge("confidence_threshold,nms_iou,object_filter")|safe }}</legend>
-    <label>Confidence threshold <input type="number" name="confidence_threshold" min="0" max="1" step="0.01" value="{{ c.confidence_threshold }}" required></label>
+    <label>Threshold <input type="number" name="confidence_threshold" min="0" max="1" step="0.01" value="{{ c.confidence_threshold }}" required></label>
     <div class="field"><span class="field-label"><label for="cfg-nms-iou">NMS IoU</label> {% call ui::term("nms_iou", "NMS IoU") %}{% endcall %}</span><input type="number" name="nms_iou" id="cfg-nms-iou" min="0" max="1" step="0.01" value="{{ c.nms_iou }}" required></div>
     <label>Object filter (comma separated, empty = all) <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="object_filter" id="object-filter" value="{{ c.object_filter }}"><button type="button" class="secondary" id="of-global-edit" hidden>Choose&hellip;</button></span></label>
     <p class="muted">Per-model thresholds in the Models tab override the global threshold. A model's own <em>Classes</em> choice (Models tab) replaces this filter for that model. The Review and Training auto-label forms default to the classes the enabled models detect.</p>
@@ -286,7 +286,7 @@
   <fieldset class="group" id="night">
     <legend>Night / IR {{ self.badge("night_confidence_threshold,night_label_thresholds,person_aspect,suppress_overlaps,static_suppression")|safe }}</legend>
     <input type="hidden" name="night_settings" value="1">
-    <label>Night / IR confidence threshold (empty = off) <input type="number" name="night_confidence_threshold" min="0" max="1" step="0.01" value="{{ c.night_confidence_threshold }}" placeholder="off"></label>
+    <label>Night / IR threshold (empty = off) <input type="number" name="night_confidence_threshold" min="0" max="1" step="0.01" value="{{ c.night_confidence_threshold }}" placeholder="off"></label>
     <label>Night / IR person threshold (empty = off) <input type="number" name="night_person_threshold" min="0" max="1" step="0.01" value="{{ c.night_person_threshold }}" placeholder="off"></label>
     <label>Person width/height min <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
     <label>Person width/height max <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
