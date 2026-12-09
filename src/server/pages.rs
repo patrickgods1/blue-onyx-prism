@@ -1434,9 +1434,35 @@ mod tests {
             "custom-model",
             "models-json",
             "pending-box",
+            "downloads",
+            "tab-accounts",
+            "accounts",
+            "admin-token",
         ] {
             assert!(cfg.contains(&format!("id=\"{id}\"")), "missing #{id}");
         }
+        // Four tabs; the Accounts and API token cards are on the Accounts tab, after the Server
+        // form (whose Save bar then covers everything on the Server tab).
+        assert!(cfg.contains("<a role=\"tab\" href=\"#tab-accounts\">Accounts</a>"));
+        let at = |needle: &str| cfg.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        assert!(at("<section class=\"panel\" id=\"tab-server\">") < at("id=\"server\""));
+        assert!(at("id=\"server\"") < at("<section class=\"panel\" id=\"tab-accounts\">"));
+        assert!(at("<section class=\"panel\" id=\"tab-accounts\">") < at("id=\"accounts\""));
+        assert!(at("id=\"accounts\"") < at("id=\"admin-token\""));
+        // Server fields with a glossary term keep the term out of their <label>.
+        for (input, term) in [
+            ("cfg-bind-address", "bind_address"),
+            ("cfg-nms-iou", "nms_iou"),
+        ] {
+            let field =
+                &cfg[at(&format!("<label for=\"{input}\">"))..at(&format!("id=\"{input}\""))];
+            assert!(
+                field.contains("</label> ") && field.contains(&format!("data-term=\"{term}\"")),
+                "{field}"
+            );
+        }
+        assert!(cfg.contains("data-term=\"dns_rebinding\""));
+        assert!(cfg.contains("Static-box suppression</label> <button type=\"button\" class=\"term term-q\" data-term=\"static_suppression\""));
         // The models JSON has its own form; the Server form carries the checkbox markers.
         assert!(cfg.contains("id=\"models-json-form\""));
         assert!(cfg.contains("name=\"inference_settings\""));

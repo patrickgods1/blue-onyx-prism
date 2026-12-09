@@ -311,7 +311,20 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   each row's "…" menu as *Remove and delete files…* with its confirm; the Threshold field's
   placeholder is the value alone, and the line under it says what empty means (*empty = 0.15 model
   default*); *Confidence per device* reads *Threshold per device*, the Device options' *best conf*
-  reads *threshold*. A link to `/config#mrow-<name>` opens a disabled model's row.
+  reads *threshold*. A link to `/config#mrow-<name>` opens a disabled model's row. Its buttons read
+  *Save models* and *Save models and restart* (the Server tab's *Save server settings*); a row menu
+  is as wide as its words, and a card leaves out a label with nothing under it.
+- Config has a fourth tab, *Accounts*, with the Accounts and API token cards (links to `#accounts`
+  and `#admin-token` open it), so the Server tab's Save bar covers everything on its tab. Resources
+  says *in use* for a runtime this server loaded and *next start* for the ONNX Runtime flavor the next
+  start loads (instead of *installed active loaded*); a resource's *Remove* moved into the row's "…"
+  menu as *Delete files…* (the export toolchain's keeps its name) with its confirm; the benchmark image
+  sets' long descriptions show one line plus *More*; the Storage card writes every path one way (no
+  `\\?\` prefix, one kind of slash). The same words reach `GET /v1/resources`' `state_text` /
+  `remove_blocked` and `list-resources`: an update of a loaded runtime is *used at the next start*,
+  a loaded runtime cannot be removed while *in use* (its fields are unchanged). The Server
+  tab explains *Bind address*, *NMS IoU*, *Static-box suppression* and DNS rebinding with a `?`, and
+  its long notes on allowed host names, folders and accounts are one line plus *More*.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

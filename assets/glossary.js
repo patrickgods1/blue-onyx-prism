@@ -31,6 +31,11 @@
     fell_back: "Yes when the model runs on another device than the one configured, because the model failed to load or warm up on that device; the Device column names the one it uses.",
     dropped: "Requests answered without detections because the model had failed, its queue was full, the request timed out or its worker stopped; answers while it was still loading are not counted.",
     queue: "Requests waiting for this model now, out of the most its queue holds; a request that finds it full is answered at once without detections.",
+    // Config > Server
+    bind_address: "The address the server listens on: 0.0.0.0 is every network adapter of this machine, 127.0.0.1 this machine only, and the local-network rule applies either way.",
+    dns_rebinding: "A trick where a web page you visit points its own name at this server, so your browser talks to the server as that page; refusing names that are not listed stops it.",
+    nms_iou: "How much two boxes of one class may overlap (intersection over union, 0 to 1) before the weaker one is dropped as the same object, for YOLOv5 and YOLOv8-style models whose raw output repeats each object.",
+    static_suppression: "Drops a person box that stays at the same place in 5 requests in a row of one camera (a rock or plant read as a person), so a person standing perfectly still is dropped too.",
     // Training and labels
     fold: "One part of a dataset check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
     epoch: "One pass of training over every training frame.",

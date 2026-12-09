@@ -1,11 +1,14 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}Config{% endblock %}
 {% macro notices(here) %}{% if at == here %}{% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}{% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}{% endif %}{% endmacro %}
+{# A Resources row's destructive action, in the row's "…" menu (in the row's flow: the table scrolls in its box). #}
+{% macro remove_menu(id, title, label, confirm) %}<details class="row-menu in-place res-menu"><summary aria-label="More actions for {{ title }}">&hellip;</summary><div class="row-menu-items"><form method="post" action="/v1/resources/remove#resource-{{ id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ id }}"><button type="submit" class="danger small"{% if !confirm.is_empty() %} data-confirm="{{ confirm }}"{% endif %}>{{ label }}&hellip;</button></form></div></details>{% endmacro %}
 {% block content %}
 <h1 id="cfg-title" data-revision="{{ revision }}">Configuration</h1>
 <p class="muted">File: <code>{{ config_path }}</code> &middot; revision <span id="cfg-rev">{{ revision }}</span></p>
 <nav class="toc tabs" role="tablist" aria-label="Sections">
-  <a role="tab" href="#tab-models">Models</a><a role="tab" href="#tab-resources">Resources</a><a role="tab" href="#tab-server">Server</a>
+  <a role="tab" href="#tab-models">Models</a><a role="tab" href="#tab-resources">Resources</a><a role="tab" href="#tab-server">Server</a><a role="tab" href="#tab-accounts">Accounts</a>
 </nav>
 <div id="at-restart" class="anchor"></div>
 <form method="post" action="/config/restart?back=restart" id="pending-box" class="pending-bar" role="status" data-ajax{% if pending.is_empty() %} hidden{% endif %}>
@@ -66,8 +69,8 @@
   </div>
   {% if models_off > 0 %}<p class="mc-off-row"><label class="check"><input type="checkbox" id="mc-show-off"> Show {{ models_off }} disabled {% if models_off == 1 %}model{% else %}models{% endif %}</label></p>{% endif %}
   <div class="actions action-bar">
-    <button type="submit" name="action" value="save">Save</button>
-    <button type="submit" name="action" value="restart" class="danger">Save and restart</button>
+    <button type="submit" name="action" value="save">Save models</button>
+    <button type="submit" name="action" value="restart" class="danger">Save models and restart</button>
     <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if pending.is_empty() %} hidden{% endif %}>Restart now</button>
     <span class="unsaved-note" hidden>Unsaved changes</span>
     <span class="form-msg" aria-live="polite"></span>
@@ -135,7 +138,7 @@
   {% call notices("resources") %}{% endcall %}
   <p class="muted">Pinned, SHA-256 checked downloads for this platform: runtimes, GPU libraries, models and benchmark image sets. Live JSON: <a href="/v1/resources"><code>/v1/resources</code></a>.</p>
   <details class="help"><summary>How downloads and exports work</summary>
-  <p>With <em>auto download</em> on (<a href="#tab-server">Server</a> tab), whatever the config needs is fetched at startup. A new runtime is used after a restart (automatic when a model waits for it). Some models are not downloadable as ONNX (licenses per recipe under <a href="#res-models-export">About exports</a>): use Export in the <a href="#res-models-export">exported models</a> section, or export by hand with <code>scripts/export_model.py --out-dir "{{ models_dir }}"</code> (see the README); other model files show up under <a href="#local-models">Local models</a>. The NVIDIA CUDA/cuDNN libraries (for <code>ort:cuda</code> without a CUDA 12 / cuDNN 9 install) are covered by NVIDIA's license.</p>
+  <p>With <em>auto download</em> on (<a href="#tab-server">Server</a> tab), whatever the config needs is fetched at startup. A new runtime is used from the next start (the server restarts by itself when a model waits for it). Some models are not downloadable as ONNX (licenses per recipe under <a href="#res-models-export">About exports</a>): use Export in the <a href="#res-models-export">exported models</a> section, or export by hand with <code>scripts/export_model.py --out-dir "{{ models_dir }}"</code> (see the README); other model files show up under <a href="#local-models">Local models</a>. The NVIDIA CUDA/cuDNN libraries (for <code>ort:cuda</code> without a CUDA 12 / cuDNN 9 install) are covered by NVIDIA's license.</p>
   </details>
   {% if !resources_enabled %}<p class="muted">This server has no download manager; use <code>blue-onyx-prism fetch</code>.</p>{% endif %}
   {% if !resource_groups.is_empty() %}<p class="res-filter-row" hidden><label class="inline-label">Filter <input autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search" type="search" id="res-filter" placeholder="name, id or state" autocomplete="off" aria-label="Filter resources"></label> <span id="res-filter-count" class="muted small" role="status"></span></p>{% endif %}
@@ -151,41 +154,41 @@
   <tbody>
   {% for r in g.rows %}
   <tr id="resource-{{ r.id }}" data-id="{{ r.id }}" data-busy="{{ r.busy }}" data-state="{{ r.state }}">
-    <td class="rc-title-plain">{{ r.title }} <code>{{ r.id }}</code>{% if let Some(v) = r.update_available %} <span class="tag update" title="Installed in an older version; Update replaces it in place (a loaded runtime is used after a restart)">update to {{ v }}</span>{% endif %}<br><span class="muted">{{ r.description }}{% if r.kind == "cuda-libs" %} &middot; {{ r.license }}{% else if r.kind == "model" %} &middot; <span class="res-license" title="License of this model's weights">License: {{ r.license }}</span>{% endif %}</span></td>
+    <td class="rc-title-plain">{{ r.title }} <code>{{ r.id }}</code>{% if let Some(v) = r.update_available %} <span class="tag update" title="Installed in an older version; Update replaces it in place (a runtime in use switches at the next start)">update to {{ v }}</span>{% endif %}{% if !self.long_desc(r.description) %}<br><span class="muted">{{ r.description }}{% if r.kind == "cuda-libs" %} &middot; {{ r.license }}{% else if r.kind == "model" %} &middot; <span class="res-license" title="License of this model's weights">License: {{ r.license }}</span>{% endif %}</span>{% else %}<details class="more-line muted res-desc"><summary><span class="res-desc-text">{{ r.description }}</span> <span class="more-word" aria-hidden="true">More</span></summary></details>{% if r.kind == "cuda-libs" %}<span class="muted">{{ r.license }}</span>{% else if r.kind == "model" %}<span class="muted res-license" title="License of this model's weights">License: {{ r.license }}</span>{% endif %}{% endif %}</td>
     <td class="num" data-label="Size">{{ r.size_text }}{% if let Some(n) = r.size_note %}<br><span class="muted">{{ n }}</span>{% else if r.large && r.action != "export" %}<br><span class="muted">large</span>{% endif %}</td>
-    <td class="res-state" data-label="State"><span class="res-text">{{ r.state_text }}</span>{% if r.busy %}<br><progress max="100"{% if let Some(p) = r.progress %} value="{{ p }}"{% endif %}></progress>{% endif %}{% if r.active %} <span class="tag">active</span>{% endif %}{% if r.loaded %} <span class="tag">loaded</span>{% endif %}{% if !r.blocking.is_empty() %}<br><span class="muted">needed by {{ r.blocking.join(", ") }}</span>{% endif %}{% if !r.log.is_empty() %}<details class="res-log"><summary>output</summary><pre>{% for l in r.log %}{{ l }}
+    <td class="res-state" data-label="State"><span class="res-text">{{ r.state_text }}</span>{% if r.busy %}<br><progress max="100"{% if let Some(p) = r.progress %} value="{{ p }}"{% endif %}></progress>{% endif %}{% if r.loaded %} <span class="tag res-in-use">in use</span>{% else if r.active %} <span class="tag res-next">next start</span>{% endif %}{% if !r.blocking.is_empty() %}<br><span class="muted">needed by {{ r.blocking.join(", ") }}</span>{% endif %}{% if !r.log.is_empty() %}<details class="res-log"><summary>output</summary><pre>{% for l in r.log %}{{ l }}
 {% endfor %}</pre></details>{% endif %}</td>
     <td class="res-action rc-action">
     {% if r.action == "export" %}
       {% if r.busy %}<form method="post" action="/v1/resources/export/cancel#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small" data-confirm="Cancel the export of {{ r.title }}?">Cancel</button></form>
       {% else if r.state == "installed" %}
-        {% if r.removable %}<form method="post" action="/v1/resources/remove#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small" data-confirm="Remove the exported {{ r.title }} files?">Remove</button></form>
-        {% else if let Some(why) = r.remove_blocked %}<span class="muted">{{ why }}</span>{% endif %}
         {% if r.can_add_to_config %}<form method="post" action="/v1/resources/add-to-config#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="small secondary">Add to config</button></form>{% endif %}
+        {% if r.removable %}{% call remove_menu(r.id, r.title, "Delete files", "Delete the exported {} files?"|format(r.title)) %}{% endcall %}
+        {% else if let Some(why) = r.remove_blocked %}<span class="muted">{{ why }}</span>{% endif %}
       {% else if resources_enabled %}
         <form method="post" action="/v1/resources/export#resource-{{ r.id }}" class="inline export" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="confirm_large" value="1">
         <input type="hidden" name="add_to_config" value="1" class="export-add">
         <button type="submit" class="small{% if r.state != "needs-export" %} secondary{% endif %}"{% if let Some(c) = r.confirm %} data-confirm="{{ c }}"{% endif %}>{% if r.state == "failed" %}Retry export{% else %}Export{% endif %}</button>
         </form>
-        {% if r.removable %}<form method="post" action="/v1/resources/remove#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small" data-confirm="Remove the leftover {{ r.title }} files?">Remove</button></form>{% endif %}
+        {% if r.removable %}{% call remove_menu(r.id, r.title, "Delete files", "Delete the leftover {} files?"|format(r.title)) %}{% endcall %}{% endif %}
       {% endif %}
     {% else if r.action == "toolchain" %}
-      {% if r.removable %}<form method="post" action="/v1/resources/remove#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small"{% if let Some(c) = r.confirm %} data-confirm="{{ c }}"{% endif %}>Remove export toolchain</button></form>
+      {% if r.removable %}{% call remove_menu(r.id, r.title, "Remove export toolchain", r.confirm.as_deref().unwrap_or("")) %}{% endcall %}
       {% else if r.busy %}<span class="muted">in progress</span>
       {% else if let Some(why) = r.remove_blocked %}<span class="muted">{{ why }}</span>{% endif %}
     {% else if r.action == "none" %}<span class="muted">not available here</span>
     {% else if r.state == "installed" %}
       {% if r.update_available.is_some() && resources_enabled %}<form method="post" action="/v1/resources/download#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}">{% if r.large %}<input type="hidden" name="confirm_large" value="1"><button type="submit" class="small" data-confirm="{{ r.title }} is {{ r.size_text }} ({{ r.license }}). Download the update?">Update {{ r.size_text }} (large)</button>{% else %}<button type="submit" class="small">Update</button>{% endif %}</form>{% endif %}
-      {% if r.removable %}<form method="post" action="/v1/resources/remove#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small" data-confirm="Remove {{ r.title }}?">Remove</button></form>
-      {% else if let Some(why) = r.remove_blocked %}<span class="muted">{{ why }}</span>{% endif %}
       {% if r.can_add_to_config %}<form method="post" action="/v1/resources/add-to-config#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="small secondary">Add to config</button></form>{% endif %}
+      {% if r.removable %}{% call remove_menu(r.id, r.title, "Delete files", "Delete the files of {}?"|format(r.title)) %}{% endcall %}
+      {% else if let Some(why) = r.remove_blocked %}<span class="muted">{{ why }}</span>{% endif %}
     {% else if r.busy %}<span class="muted">in progress</span>
     {% else if resources_enabled %}
       <form method="post" action="/v1/resources/download#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}">
       {% if r.large %}<input type="hidden" name="confirm_large" value="1"><button type="submit" class="small{% if r.state != "needed" %} secondary{% endif %}" data-confirm="{{ r.title }} is {{ r.size_text }} ({{ r.license }}). Download it?">{% if r.update_available.is_some() %}Update{% else %}Download{% endif %} {{ r.size_text }} (large)</button>
       {% else %}<button type="submit" class="small{% if r.state != "needed" %} secondary{% endif %}">{% if r.update_available.is_some() %}Update{% else %}Download{% endif %}</button>{% endif %}
       </form>
-      {% if r.removable && r.pending_bytes.is_some() %}<form method="post" action="/v1/resources/remove#resource-{{ r.id }}" class="inline" data-ajax><input type="hidden" name="id" value="{{ r.id }}"><button type="submit" class="danger small" data-confirm="Remove the downloaded {{ r.title }} update?">Remove</button></form>{% endif %}
+      {% if r.removable && r.pending_bytes.is_some() %}{% call remove_menu(r.id, r.title, "Delete the downloaded update", "Remove the downloaded {} update?"|format(r.title)) %}{% endcall %}{% endif %}
     {% endif %}
     {% if at_row == r.id %}{% call notices("resources-row") %}{% endcall %}{% endif %}
     </td>
@@ -230,10 +233,11 @@
     <legend>Network and access {{ self.badge("port,https_port,bind_address,request_timeout_secs,worker_queue_size")|safe }}</legend>
     <label>Port {{ self.badge("port")|safe }} <input inputmode="numeric" type="number" name="port" min="1" max="65535" value="{{ c.port }}" required> <span class="muted">(plain HTTP: Blue Iris and the detection API)</span></label>
     <label>HTTPS port {{ self.badge("https_port")|safe }} <input inputmode="numeric" type="number" name="https_port" min="1" max="65535" value="{{ c.https_port }}" required> <span class="muted">(this web UI over HTTPS; must differ from the port)</span></label>
-    <label>Bind address {{ self.badge("bind_address")|safe }} <input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="bind_address" value="{{ c.bind_address }}" placeholder="0.0.0.0" required></label>
+    <div class="field"><span class="field-label"><label for="cfg-bind-address">Bind address</label> {{ self.badge("bind_address")|safe }} {% call ui::term("bind_address", "the bind address") %}{% endcall %}</span><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="bind_address" id="cfg-bind-address" value="{{ c.bind_address }}" placeholder="0.0.0.0" required></div>
     <label>Request timeout (s) {{ self.badge("request_timeout_secs")|safe }} <input inputmode="numeric" type="number" name="request_timeout_secs" min="1" value="{{ c.request_timeout_secs }}" required></label>
     <label>Worker queue size (0 = auto) {{ self.badge("worker_queue_size")|safe }} <input inputmode="numeric" type="number" name="worker_queue_size" min="0" value="{{ c.worker_queue_size }}" required></label>
-    <label><span>Allowed host names</span> {{ self.badge("allowed_hosts")|safe }} <input autocapitalize="none" autocorrect="off" type="text" name="allowed_hosts" value="{{ c.allowed_hosts }}" placeholder="nas.local, prism.example.com" autocomplete="off" spellcheck="false"> <span class="muted">(comma separated, names only, no port; the names this page may be opened under, besides IP addresses and localhost. Any other name is refused, which stops a web page from reaching it through DNS rebinding. A browser on another machine that opens the server by name needs that name here to sign in)</span></label>
+    <div class="field"><span class="field-label"><label for="cfg-allowed-hosts">Allowed host names</label> {{ self.badge("allowed_hosts")|safe }}</span><input autocapitalize="none" autocorrect="off" type="text" name="allowed_hosts" id="cfg-allowed-hosts" value="{{ c.allowed_hosts }}" placeholder="nas.local, prism.example.com" autocomplete="off" spellcheck="false" aria-describedby="cfg-allowed-hosts-line">
+      <details class="more-line"><summary id="cfg-allowed-hosts-line">Names this page may be opened under besides IP addresses and localhost, comma separated, no port. <span class="more-word" aria-hidden="true">More</span></summary><p>Any other name is refused, which stops a web page from reaching this server through DNS rebinding {% call ui::term("dns_rebinding", "DNS rebinding") %}{% endcall %}. A browser on another machine that opens the server by name needs that name here to sign in.</p></details></div>
     <label><span>TLS certificate file</span> <input type="text" data-view="tls_cert_path" readonly value="{{ c.tls_cert_path }}" placeholder="generated: a self-signed certificate in the data root's auth folder"> <span class="muted">(config file only, with <code>tls_key_path</code>; <code>blue-onyx-prism tls-fingerprint</code> prints the fingerprint to compare with the browser's)</span></label>
     <label><span>Allowed networks</span> <input type="text" data-view="allowed_networks" readonly value="{{ c.allowed_networks }}" placeholder="none: this machine and the local network only"> <span class="muted">(config file only: this server answers loopback, link-local addresses and the subnets of this machine's network adapters, never its default gateways, and refuses every other client; <code>allowed_networks</code> in the config file adds networks, such as a VPN's)</span></label>
     <label><span>Detection clients</span> <input type="text" data-view="detection_clients" readonly value="{{ c.detection_clients }}" placeholder="default: &quot;this machine&quot; (&quot;lan&quot; in a container)"> <span class="muted">(config file only: who may call the detection API that Blue Iris uses: <code>"this machine"</code>, <code>"lan"</code> or a list such as <code>["this machine", "192.168.1.20"]</code>; the Test page works from any signed-in browser)</span></label>
@@ -260,8 +264,9 @@
     <label>Download folder (data root; empty = the program folder) <input type="text" data-view="download_dir" readonly value="{{ c.download_dir }}" placeholder="{{ exe_dir }}"></label>
     <label><span>ONNX Runtime folder (empty = <code>ORT_DYLIB_PATH</code>, else <code>onnxruntime/</code> in the data root)</span> <input type="text" data-view="onnxruntime_dir" readonly value="{{ c.onnxruntime_dir }}" placeholder="automatic"></label>
     <label><span>OpenVINO folder (empty = <code>openvino/</code> in the data root, else the system)</span> <input type="text" data-view="openvino_dir" readonly value="{{ c.openvino_dir }}" placeholder="automatic"></label>
-    <p class="muted">The download, ONNX Runtime and OpenVINO folders decide which libraries the service loads, so they are read-only here: anyone who can reach this page could otherwise run their own code as the service. To change one, edit it in the config file <code>{{ config_path }}</code> (or use <code>--onnxruntime-dir</code> / <code>--openvino-dir</code>), then restart.</p>
-    <p class="muted">The data root (now <code>{{ data_root }}</code>) holds downloaded runtimes and models; relative model paths and the models folder (now <code>{{ models_dir }}</code>) are under it. Relative download, ONNX Runtime and OpenVINO folders are under the program folder <code>{{ exe_dir }}</code>. Changing the download or models folder does not move files already downloaded: move them yourself, or download them again. System folders are refused here.</p>
+    <details class="more-line muted" id="folders-more"><summary>The download, ONNX Runtime and OpenVINO folders are read-only here: change them in the config file, then restart. <span class="more-word" aria-hidden="true">More</span></summary>
+    <p>They decide which libraries the service loads, so anyone who can reach this page could otherwise run their own code as the service. The config file is <code>{{ config_path }}</code> (or use <code>--onnxruntime-dir</code> / <code>--openvino-dir</code>).</p>
+    <p>The data root (now <code>{{ data_root }}</code>) holds downloaded runtimes and models; relative model paths and the models folder (now <code>{{ models_dir }}</code>) are under it. Relative download, ONNX Runtime and OpenVINO folders are under the program folder <code>{{ exe_dir }}</code>. Changing the download or models folder does not move files already downloaded: move them yourself, or download them again. System folders are refused here.</p></details>
   </fieldset>
 
   <fieldset class="group" id="downloads">
@@ -273,7 +278,7 @@
   <fieldset class="group">
     <legend>Detection defaults {{ self.badge("confidence_threshold,nms_iou,object_filter")|safe }}</legend>
     <label>Confidence threshold <input type="number" name="confidence_threshold" min="0" max="1" step="0.01" value="{{ c.confidence_threshold }}" required></label>
-    <label>NMS IoU <input type="number" name="nms_iou" min="0" max="1" step="0.01" value="{{ c.nms_iou }}" required></label>
+    <div class="field"><span class="field-label"><label for="cfg-nms-iou">NMS IoU</label> {% call ui::term("nms_iou", "NMS IoU") %}{% endcall %}</span><input type="number" name="nms_iou" id="cfg-nms-iou" min="0" max="1" step="0.01" value="{{ c.nms_iou }}" required></div>
     <label>Object filter (comma separated, empty = all) <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="object_filter" id="object-filter" value="{{ c.object_filter }}"><button type="button" class="secondary" id="of-global-edit" hidden>Choose&hellip;</button></span></label>
     <p class="muted">Per-model thresholds in the Models tab override the global threshold. A model's own <em>Classes</em> choice (Models tab) replaces this filter for that model. The Review and Training auto-label forms default to the classes the enabled models detect.</p>
   </fieldset>
@@ -286,7 +291,7 @@
     <label>Person width/height min <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
     <label>Person width/height max <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
     <label class="check"><input type="checkbox" name="drop_person_on_plant"{% if c.drop_person_on_plant %} checked{% endif %}> Drop a person box that overlaps a potted plant box</label>
-    <label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression <span class="muted">(a person box at the same place in 5 requests in a row is background; a person standing perfectly still is suppressed too)</span></label>
+    <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
     <p class="muted">Night / IR rules apply to dark or monochrome (IR) frames and only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
   </fieldset>
 
@@ -305,12 +310,15 @@
     <p class="muted">Recent log lines: <a href="/logs">Logs</a>.</p>
   </fieldset>
 
-  <div class="actions action-bar"><button type="submit">Save</button> <span class="unsaved-note" hidden>Unsaved changes</span> <span class="form-msg" aria-live="polite"></span></div>
+  <div class="actions action-bar"><button type="submit">Save server settings</button> <span class="unsaved-note" hidden>Unsaved changes</span> <span class="form-msg" aria-live="polite"></span></div>
 </form>
+</section>
+
+<section class="panel" id="tab-accounts">
 <section class="card" id="accounts">
   <h2>Accounts</h2>
   {% call notices("accounts") %}{% endcall %}
-  <p class="muted">People sign in to this web UI with an account; every account can do everything here. Adding, removing or unlocking an account, changing your password and signing out everywhere each ask for your current password.</p>
+  <details class="more-line muted" id="accounts-more"><summary>People sign in to this web UI with an account; every account can do everything here. <span class="more-word" aria-hidden="true">More</span></summary><p>Adding, removing or unlocking an account, changing your password and signing out everywhere each ask for your current password. Scripts and Prometheus use the API token instead.</p></details>
   {% if let Some(why) = accounts.closed %}<p class="error">{{ why }}</p>{% else %}
   <div class="scroll">
   <table class="accounts rcards" data-sort="accounts">

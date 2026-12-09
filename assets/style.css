@@ -663,6 +663,15 @@ fieldset.group { margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; display: grid;
 fieldset.group legend .tag { margin-left: 0.4rem; font-weight: normal; vertical-align: middle; }
 fieldset.group > p, fieldset.group > label.check, fieldset.group > .wide { grid-column: 1 / -1; }
 fieldset.group > p { margin: 0.2rem 0 0.4rem; font-size: var(--fs-sm); }
+fieldset.group > details.more-line { grid-column: 1 / -1; margin: 0.2rem 0 0.4rem; font-size: var(--fs-sm); }
+/* A field whose name has a glossary "?" (a term never sits inside a <label>, or its "?" would join
+   the control's name): `.field-label` holds the <label for> and the "?". In a form, `div.field`
+   stands where the <label> would, laid out the same; `div.check-field` does that for a check box. */
+.field-label > label { display: inline; margin: 0; }
+form .field { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-3) 0; font-size: var(--fs-sm); color: var(--muted); }
+form .field details.more-line { margin: 0; }
+form .check-field { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }
+form .check-field > label.check { margin: 0; }
 
 /* Models card: a control and its small hint line under it (hints wrap to the column). */
 table.model-card .sub { display: block; font-size: var(--fs-xs); color: var(--muted); margin-top: 0.15rem; white-space: normal; }
@@ -1303,9 +1312,7 @@ pre.tr-log { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.4rem 0 0;
 .tr-form label.check input { margin-top: 0.3rem; flex: none; }
 .tr-form .tr-field { margin: 0.6rem 0; min-width: 0; }
 .tr-form .tr-field > label:not(.check) { display: block; margin: 0 0 0.2rem; color: var(--muted); font-size: var(--fs-sm); }
-/* A field label with a glossary "?" after it, outside the <label> (the control's name stays the label's text). */
-.tr-form .tr-field > .tr-label { margin: 0 0 0.2rem; }
-.tr-form .tr-field > .tr-label > label { display: inline; margin: 0; }
+.tr-form .tr-field > .field-label { margin: 0 0 0.2rem; }
 .tr-form .tr-field > p.small { margin: 0.2rem 0 0; }
 .tr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 0 1.5rem; }
 .tr-grid > .tr-span { grid-column: 1 / -1; }
@@ -1426,6 +1433,14 @@ details.res-group table.resources td { overflow-wrap: anywhere; }
 details.res-group table.resources td:first-child code { overflow-wrap: anywhere; }
 details.res-group table.resources td.res-action form.inline { display: inline-flex; gap: 0.4rem; margin: 0 0.3rem 0.3rem 0; }
 details.res-group table.resources td.res-action button { margin: 0; }
+/* Delete files sits in the row's "…" menu, opening in the cell's flow; a long description is
+   one line plus More (`details.res-desc`). */
+details.res-group table.resources td.res-action details.row-menu { margin: 0 0 0.3rem; vertical-align: top; }
+details.res-group table.resources details.res-desc { margin: 0.15rem 0 0; }
+/* The description is the summary itself, cut to one line by CSS while closed. */
+details.res-desc > summary { display: flex; align-items: baseline; gap: 0.3em; }
+details.res-desc .res-desc-text { min-width: 0; }
+details.res-desc:not([open]) .res-desc-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 details.res-group table.resources tr[hidden] { display: none; }
 @media (max-width: 700px) {
   details.res-group table.resources, details.res-group table.resources tbody { display: block; }

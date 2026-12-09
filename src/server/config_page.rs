@@ -746,9 +746,9 @@ pub(super) struct ConfigTemplate {
     device_choices: Vec<DeviceChoice>,
     message: Option<String>,
     error: Option<String>,
-    /// The API token card (Server tab): set where the peer is known ([`token_panel`]).
+    /// The API token card (Accounts tab): set where the peer is known ([`token_panel`]).
     token_panel: Option<TokenPanel>,
-    /// The Accounts card (Server tab); "you" is marked where the handler knows who is signed in.
+    /// The Accounts card (Accounts tab); "you" is marked where the handler knows who is signed in.
     accounts: super::accounts::AccountsPanel,
     /// Resources card, grouped (Runtimes, GPU libraries, Models by family).
     pub(super) resource_groups: Vec<crate::resources::status::ResourceGroup>,
@@ -840,7 +840,17 @@ impl ConfigTemplate {
     fn badge(&self, keys: &str) -> &'static str {
         when_badge(keys)
     }
+
+    /// A description the Resources card shows as one clamped line plus More (CSS cuts the line;
+    /// opening it shows the whole text).
+    fn long_desc(&self, text: &str) -> bool {
+        text.chars().count() > DESCRIPTION_LINE
+    }
 }
+
+/// Longest resource description shown without More on the Resources card (the benchmark image
+/// sets' run to several hundred characters).
+const DESCRIPTION_LINE: usize = 140;
 
 /// One `<option>` of the Device select.
 #[derive(Debug, Clone, Default)]
@@ -1789,6 +1799,14 @@ mod tests {
         });
         live::tests::write_profiled_bench(&state);
         let (_, html) = get_text(&state, "/config").await;
+        // Each tab's Save names what it saves.
+        for b in [
+            "value=\"save\">Save models</button>",
+            "value=\"restart\" class=\"danger\">Save models and restart</button>",
+            "<button type=\"submit\">Save server settings</button>",
+        ] {
+            assert!(html.contains(b), "{b}");
+        }
         // The options carry the device, its profile, the threshold source and the benchmark's best.
         assert!(
             html.contains(
@@ -2037,6 +2055,77 @@ mod tests {
         );
     }
 
+    /// The Resources card: one state chip ("in use" for what this process loaded, "next start"
+    /// for the flavor named for the next start), Delete files in the row's menu with the row's
+    /// own confirm, and a long description clamped to one line plus More. The rows' states are set
+    /// here, never read from this machine.
+    #[test]
+    fn resources_rows_say_in_use_or_next_start_and_delete_from_a_menu() {
+        use crate::resources::status::RowState;
+        let state = test_state();
+        let mut t = config_template(&state, None, None, None);
+        t.resources_enabled = true;
+        let (mut ort, mut bench) = (None, None);
+        for row in t.resource_groups.iter_mut().flat_map(|g| g.rows.iter_mut()) {
+            match row.kind {
+                "openvino-runtime" => {
+                    row.state = RowState::Installed;
+                    row.loaded = true;
+                    row.removable = false;
+                    row.remove_blocked = Some(
+                        "in use: loaded by this server; stop the service, then remove it".into(),
+                    );
+                }
+                "onnx-runtime" if ort.is_none() => {
+                    row.state = RowState::Installed;
+                    row.active = true;
+                    row.removable = true;
+                    ort = Some(row.title);
+                }
+                "onnx-runtime" => row.active = false,
+                "bench-images" if bench.is_none() => bench = Some(row.description),
+                _ => {}
+            }
+        }
+        let html = t.render().expect("the Config page renders");
+        assert_eq!(
+            html.matches("<span class=\"tag res-in-use\">in use</span>")
+                .count(),
+            1
+        );
+        assert_eq!(
+            html.matches("<span class=\"tag res-next\">next start</span>")
+                .count(),
+            1
+        );
+        assert!(!html.contains("tag\">active<") && !html.contains("tag\">loaded<"));
+        assert!(html.contains("in use: loaded by this server; stop the service, then remove it"));
+        let ort = ort.expect("an ONNX Runtime row");
+        assert!(html.contains(&format!(
+            "<details class=\"row-menu in-place res-menu\"><summary aria-label=\"More actions for {ort}\">&hellip;</summary>"
+        )), "{html}");
+        assert!(
+            html.contains(&format!(
+                "data-confirm=\"Delete the files of {ort}?\">Delete files&hellip;</button>"
+            )),
+            "{html}"
+        );
+        let card =
+            &html[html.find("id=\"resources\"").unwrap()..html.find("id=\"storage\"").unwrap()];
+        assert!(!card.contains(">Remove</button>"), "{card}");
+        let bench = bench.expect("a benchmark image set");
+        assert!(bench.chars().count() > DESCRIPTION_LINE, "a long one");
+        let text = bench
+            .replace('&', "&#38;")
+            .replace('"', "&#34;")
+            .replace('\'', "&#39;")
+            .replace('<', "&#60;")
+            .replace('>', "&#62;");
+        assert!(html.contains(&format!(
+            "<details class=\"more-line muted res-desc\"><summary><span class=\"res-desc-text\">{text}</span> <span class=\"more-word\" aria-hidden=\"true\">More</span></summary></details>"
+        )), "{html}");
+    }
+
     /// The Models card lists enabled models first (config order within each group), hides the
     /// disabled ones behind "Show N disabled models" (a checkbox outside every posted field, so
     /// their fields still post and Save is unchanged), says Running only of enabled models, and
@@ -2200,7 +2289,7 @@ mod tests {
         assert!(String::from_utf8(b).unwrap().contains("Models not saved"));
         assert!(!state.restart.is_cancelled());
 
-        // Save and restart.
+        // Save models and restart.
         let (s, _, b) = call(
             &state,
             post_form(
@@ -2609,7 +2698,9 @@ mod tests {
         let state = test_state_with(|c| c.allowed_hosts = vec!["nas.local".into(), "b.lan".into()]);
         let (_, html) = get_text(&state, "/config").await;
         assert!(
-            html.contains("name=\"allowed_hosts\" value=\"nas.local, b.lan\""),
+            html.contains(
+                "name=\"allowed_hosts\" id=\"cfg-allowed-hosts\" value=\"nas.local, b.lan\""
+            ),
             "{html}"
         );
         let (_, _, b) = call(&state, post_form("/config", "allowed_hosts=nope%3A1", true)).await;
