@@ -243,6 +243,14 @@ impl Finished {
         if !self.rep.warnings.is_empty() {
             out.push_str(&format!("; {} warnings", self.rep.warnings.len()));
         }
+        // Kept out of `warnings` (the report's `left_out.unreadable_files` names them).
+        let unreadable = self.rep.left_out.unreadable;
+        if unreadable > 0 {
+            out.push_str(&format!(
+                "; {unreadable} label {} could not be read",
+                if unreadable == 1 { "file" } else { "files" }
+            ));
+        }
         out
     }
 

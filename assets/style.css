@@ -309,6 +309,8 @@ footer a { color: var(--muted); }
 h3 { font-size: var(--fs-lg); margin: var(--sp-5) 0 var(--sp-2); }
 h4 { font-size: var(--fs-md); margin: var(--sp-4) 0 var(--sp-1); }
 .warn { background: var(--warn-bg); color: var(--warn-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
+/* A note that informs (Collect's privacy line): the info tone, boxed like `.warn`. */
+.note-info { background: var(--info-bg); color: var(--info-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
 .error-text { color: var(--err-fg); }
 .hint { font-size: var(--fs-sm); color: var(--warn-fg); }
 .tag.now { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-fg); }
@@ -1286,12 +1288,25 @@ pre.tr-log { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.4rem 0 0;
 .tr-browse input { flex: 1 1 14rem; }
 .tr-browse button { margin: 0; }
 details.tr-more { margin: 0.5rem 0; }
+/* One line plus More (`details.more-line`: Collect's privacy note, Refine's cards): the summary is the
+   line, `.more-word` the word that opens the rest; open, the word goes. */
+details.more-line { margin: var(--sp-3) 0; }
+details.more-line > summary { list-style: none; color: inherit; margin: 0; }
+details.more-line > summary::-webkit-details-marker { display: none; }
+details.more-line .more-word { color: var(--accent); text-decoration: underline; white-space: nowrap; }
+details.more-line[open] .more-word { display: none; }
+details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
+details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
 /* The Jobs history: the Job column keeps room for its title, each time unbroken; a finished job's
    line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. */
 @media (min-width: 701px) { #training-history td.tr-job { min-width: 15rem; } }
 .tr-when > span { display: inline-block; white-space: nowrap; margin-right: var(--sp-2); }
 details.tr-outcome { margin: 0; }
 .tr-outcome-more { white-space: pre-line; overflow-wrap: break-word; }
+/* Still reading or counting (Refine's cards): a small spinner before the line. */
+.working::before { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-right: var(--sp-2); border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -0.1em; animation: working-spin 0.9s linear infinite; }
+@keyframes working-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .working::before { animation: none; } }
 details.tr-more > summary { margin: 0.3rem 0; }
 .tr-confirm { margin: 0.75rem 0 0 !important; }
 .tr-form .actions { margin-top: 0.6rem; }

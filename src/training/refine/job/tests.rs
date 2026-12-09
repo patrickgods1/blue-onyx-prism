@@ -1300,6 +1300,31 @@ fn write_failures_are_named_up_to_a_cap_and_counted_beyond_it() {
 }
 
 #[test]
+fn the_summary_counts_unreadable_label_files_apart_from_warnings() {
+    let recipe = report::RecipeInfo {
+        model: "rfdetr-nano".into(),
+        imgsz: 384,
+        epochs: 8,
+        batch: 4,
+        from: "default".into(),
+    };
+    let mut end = super::Finished {
+        rep: RefineReport::new("r", 2, recipe),
+        report_path: None,
+        sample: Vec::new(),
+    };
+    assert_eq!(end.summary_end(), "");
+    end.rep.left_out.unreadable = 1;
+    assert_eq!(end.summary_end(), "; 1 label file could not be read");
+    end.rep.left_out.unreadable = 3;
+    end.rep.warnings.push("w".into());
+    assert_eq!(
+        end.summary_end(),
+        "; 1 warnings; 3 label files could not be read"
+    );
+}
+
+#[test]
 fn an_unavailable_review_folder_is_not_an_empty_dataset() {
     let t = tmp("unplugged");
     dataset(&t.0.join("dataset"));
@@ -1557,21 +1582,28 @@ fn the_selection_counts_what_it_left_out_from_the_exports_counts() {
             pending: 1,
             off_class_list: 1,
             unreadable: 1,
+            unreadable_files: s.left_out.unreadable_files.clone(),
             ..Default::default()
         }
     );
-    // The damaged frame's sentence stays a warning; the pending and off-list ones are counted.
+    // The pending and off-list frames are counted, the damaged one's sentence is in
+    // `unreadable_files`: no warning is left.
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
     // The error names the label file by the folder's canonical path (`/private/var/...` on macOS,
-    // `\\?\C:\Users\<long name>\...` on Windows), so both spellings of the folder are taken out.
+    // `C:\Users\<long name>\...` on Windows, its `\\?\` prefix taken out), so both spellings of
+    // the folder are taken out.
     let slashes = |p: &Path| p.display().to_string().replace('\\', "/");
     let (canonical, at) = (
         slashes(&std::fs::canonicalize(&dir).unwrap()),
         slashes(&dir),
     );
+    let canonical = canonical.trim_start_matches("//?/").to_string();
     let warnings: Vec<String> = s
-        .warnings
+        .left_out
+        .unreadable_files
         .iter()
         .map(|w| {
+            assert!(!w.contains(r"\\?\"), "{w}");
             w.replace('\\', "/")
                 .replace(&canonical, "<dir>")
                 .replace(&at, "<dir>")
@@ -1650,6 +1682,16 @@ fn the_preview_counts_frames_folds_and_what_is_left_out() {
         "{text}"
     );
     assert!(text.contains("fold 4: 3 frames on 1 camera days"), "{text}");
+    // An unreadable frame's sentence is in `left_out.unreadable_files`, not `warnings`, and the
+    // dry run still names it.
+    let mut damaged = p.clone();
+    damaged.left_out.unreadable = 1;
+    damaged.left_out.unreadable_files = vec!["alpha/x.labels.json: EOF".into()];
+    let text = super::super::preview_text(&damaged);
+    assert!(
+        text.contains("unreadable: alpha/x.labels.json: EOF\n"),
+        "{text}"
+    );
     // A filter narrows it; 2 folds over 2 cameras.
     let req = RefineRequest {
         folds: 8,

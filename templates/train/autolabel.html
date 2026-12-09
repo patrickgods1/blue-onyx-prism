@@ -2,13 +2,13 @@
 {% import "ui_macros.html" as ui %}
 {% block card %}<div class="card" id="autolabel">
   <h2>Auto-label</h2>
-  <p class="muted">Proposes boxes for dataset frames, for you to confirm on the <a href="/train/review">Review</a> tab. Nothing becomes a label without you. The likeliest boxes are listed first; the weakest are hidden, not deleted, and <kbd>i</kbd> shows them.</p>
+  <p class="muted">Proposes boxes for dataset frames, for you to confirm on the <a href="/train/review">Review</a> tab. Nothing becomes a label without you. Review shows the likeliest boxes first and hides the weakest (not deleted: press <kbd>i</kbd> on the Review tab to show them).</p>
   <p class="notice" id="al-prefill" hidden><span id="al-prefill-text"></span> <a href="/train/autolabel">Clear</a></p>
   <form method="post" action="/train/autolabel/start" class="tr-form" id="autolabel-form">
     <fieldset class="tr-classes" data-mode="labelers model" id="al-classes">
       <legend>Classes to look for</legend>
       <div id="al-picker"><p class="muted small">Without scripts the labelers use the class list and <code>training.synonyms</code>.</p></div>
-      <p class="muted small cp-note">Defaults to the classes your enabled models detect (within the class list, not hidden on the Review tab): see <a href="/config#at-models">Config, Models, Classes</a>. A class outside the list is appended to it (after asking).</p>
+      <p class="muted small cp-note">None ticked = the classes your enabled models detect (within the class list, not hidden on the Review tab): see <a href="/config#at-models">Config, Models, Classes</a>. A class outside the list is appended to it (after asking).</p>
       <p id="al-classes-msg" class="form-msg" role="status"></p>
     </fieldset>
     {% if let Some(what) = autolabel_large %}

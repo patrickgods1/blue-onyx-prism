@@ -184,6 +184,10 @@ pub struct LeftOut {
     pub lost: usize,
     /// Label file or sidecar does not read.
     pub unreadable: usize,
+    /// The first of their sentences (`<frame>: <error>; left out`), for the page's details
+    /// (absent in reports written before it was recorded).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_files: Vec<String>,
     /// Folders that could not be listed (their frames are in no count).
     pub unreadable_folders: usize,
     /// Left out by the request's frame filter.

@@ -157,6 +157,8 @@ pub(in crate::server) struct History {
     pub(in crate::server) all_href: String,
     /// What an empty table says.
     pub(in crate::server) empty: String,
+    /// Nothing has run at all (no filter): the empty table links to the first steps.
+    pub(in crate::server) nothing_yet: bool,
     /// The filter's query (`?kind=import&failed=1`, empty for none): the address bar keeps it
     /// after a job action answers with the page (`train-jobs.js`).
     pub(in crate::server) query: String,
@@ -290,6 +292,7 @@ pub(in crate::server) fn history(
             }
             .query()
         ),
+        nothing_yet: filter.kind.is_none() && !filter.failed,
         empty,
         query: filter.query(),
         keep: filter.fields(),
@@ -657,6 +660,11 @@ mod tests {
             },
         );
         assert_eq!(none.empty, "No failed training runs.");
+        assert!(
+            !none.nothing_yet,
+            "a filter that keeps nothing is not an empty queue"
+        );
+        assert!(history(&[], &[], HistoryFilter::default()).nothing_yet);
         assert_eq!(
             history(&[], &[], HistoryFilter::default()).empty,
             "Nothing has run yet. Imports, auto-label runs, overlap checks, dataset checks and \

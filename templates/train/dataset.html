@@ -48,7 +48,7 @@
 <div class="card" id="coverage">
   <h2>What your reviewed boxes cover</h2>
   {% if counting %}<p class="muted">Still counting the frames. Reload in a moment.</p>
-  {% else if coverage.is_empty() %}<p class="muted">No reviewed boxes yet in <code>{{ dir }}</code>.</p>
+  {% else if coverage.is_empty() %}<p class="muted">No reviewed boxes yet in <code>{{ dir }}</code>: <a href="/train/review">review frames</a> to fill this table.</p>
   {% else %}
   <p class="muted">Boxes reviewed {% call ui::term("boxes_reviewed", "boxes reviewed") %}{% endcall %} on the {{ reviewed }} frames reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}, by class, scene and camera. A class with few boxes in a scene will be weak there.</p>
   <div class="scroll"><table class="rcards rgrid" data-sort="classes">

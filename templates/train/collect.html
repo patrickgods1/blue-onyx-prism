@@ -3,7 +3,7 @@
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/head.html" %}
-<p class="warn">The collector saves frames Blue Iris sends to this machine, with what the model saw, for review and training. They contain whatever your cameras see. They stay on this machine in the folder below and are never uploaded anywhere. Format: <code>docs/DATASET.md</code>.</p>
+<details class="more-line note-info" id="collect-privacy"><summary>Collected frames show whatever your cameras see; they stay on this machine and are never uploaded. <span class="more-word" aria-hidden="true">More</span></summary><p>The collector saves frames Blue Iris sends to this machine, for review and training, in the folder below. Each frame keeps the image as Blue Iris sent it and, in a small file beside it: the camera, the time, the model and device that looked at it, the scene (day, night or IR), the image's brightness and colour figures, its size, the confidence threshold, the boxes the model found (those below the threshold or filtered out too), the buckets that kept it, a picture fingerprint that spots near duplicates, and the address the image came from.</p><p>{% if max_gb == "0" && max_age_days == 0 %}No size or age limit is set: frames stay until you delete them.{% else if max_age_days == 0 %}Once the frames that can be deleted pass {{ max_gb }} GB, the oldest are deleted first; age alone deletes none.{% else if max_gb == "0" %}A frame is deleted once it is {{ max_age_days }} days old.{% else %}A frame is deleted once it is {{ max_age_days }} days old, and sooner, oldest first, once the frames that can be deleted pass {{ max_gb }} GB.{% endif %} Reviewed frames and frames with boxes waiting for a decision are never deleted. Nothing here sends a frame anywhere. The file layout is described in docs/DATASET.md of the documentation.</p></details>
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
 {% if let Some(d) = disabled %}
@@ -89,7 +89,7 @@
 <div class="card">
   <h2>Frames by detected class</h2>
   <p class="muted">The labels the model reported when the frame was collected (a frame counts once per class). Reviewed labels are counted on the <a href="/train/dataset#coverage">Dataset</a> tab and in the export report.</p>
-  {% if labels.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
+  {% if labels.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
   <div class="scroll">
   <table data-sort="classes">
     <thead><tr><th>Class</th><th class="num">day</th><th class="num">night</th><th class="num">ir</th><th class="num">Total</th></tr></thead>
@@ -103,7 +103,7 @@
 
 <div class="card">
   <h2>Cameras</h2>
-  {% if cameras.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
+  {% if cameras.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
   <table class="rcards" data-sort="cameras">
     <thead><tr><th>Camera</th><th class="num">Frames</th><th class="num">Size</th><th>Newest</th></tr></thead>
     <tbody>
@@ -115,8 +115,8 @@
 
 <div class="card">
   <h2>Imported footage</h2>
-  <p class="muted">Frames imported on the <a href="/train/import">Import</a> tab or with <code>train import</code> (videos, image folders, Blue Iris clips, URLs, pinned open footage) are stored here like collected frames, with no bucket, and queued for review. Their sidecars carry the source and licence.</p>
-  {% if imports.is_empty() %}<p class="muted">No imports yet.</p>{% else %}
+  <p class="muted">Frames imported on the <a href="/train/import">Import</a> tab or with <code>train import</code> are stored here like collected frames and queued for review, each with its source and licence.</p>
+  {% if imports.is_empty() %}<p class="muted">No imports yet: <a href="/train/import">import footage</a> from videos, image folders, Blue Iris clips or a URL.</p>{% else %}
   <div class="scroll"><table class="rcards" data-sort="imports">
     <thead><tr><th>Import</th><th>Source</th><th>Licence</th><th class="num">Frames</th><th>Scenes</th><th>Cameras</th></tr></thead>
     <tbody>{% for i in imports %}<tr><td class="rc-title-plain"><code>{{ i.id }}</code><br><span class="muted small">{{ i.created_shown() }}</span></td><td data-label="Source">{{ i.source }}</td><td data-label="Licence">{{ i.license }}</td><td class="num" data-label="Frames">{{ i.frames }}</td><td data-label="Scenes">{% for (k, v) in i.scenes %}{{ k }} {{ v }} {% endfor %}</td><td data-label="Cameras">{{ i.cameras.join(", ") }}</td></tr>{% endfor %}</tbody>
@@ -126,7 +126,7 @@
 
 <div class="card">
   <h2>Newest frames</h2>
-  {% if groups.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
+  {% if groups.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
   <form method="post" action="/train/collect/review" data-ticks="frame">
     {% for g in groups %}
     <h3><code>{{ g.key }}</code> <span class="muted">{{ g.describe }}</span></h3>

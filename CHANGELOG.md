@@ -268,6 +268,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   review* until a frame is ticked; without JS the buttons send and the server refuses. The
   Auto-label line names the folder and the order it takes frames in; the Refine line says how long
   a full check takes and that it changes no box.
+- Collect and Refine: long explanations are one line with *More*; Refine's cards say what they are
+  reading or counting instead of *Loading...*; frames whose label file does not read are one line
+  (*1 label file could not be read*) with the errors under *Details*, without the `\\?\` path
+  prefix. Empty tables link to the step that fills them. Collect's privacy note is informational
+  and its *More* says what each frame keeps and when frames are deleted (and closes again). Collect's *Frames by detected class*
+  counts `motorbike` and `motorcycle` (and other spellings of one class) as one row. The dataset
+  check's report gains `left_out.unreadable_files`; those errors leave `warnings`.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

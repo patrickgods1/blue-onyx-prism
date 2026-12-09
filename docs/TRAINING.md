@@ -2733,7 +2733,9 @@ its last report and neither replaces the other; the dataset walkers and retentio
 `refine/`). Fields: `version`, `run`, `created`,
 `cancelled`, `folds`, `folds_done`, `recipe` (`model`, `imgsz`, `epochs`, `batch`, `from`), `camera_days`,
 `frames_selected`, `frames_checked`, `left_out` (`pending`, `off_class_list`, `lost`, `unreadable`,
-`unreadable_folders`, `filtered`), `written` and `found` (`add`, `verify`, `relabel`, `tighten`; `tighten`
+`unreadable_files` (the first 20 of those frames' errors, `<frame>: <error>; left out`; absent when none and
+in earlier reports, whose `warnings` held them; `train refine --dry-run` prints each as an `unreadable:` line and
+the job's summary counts them), `unreadable_folders`, `filtered`), `written` and `found` (`add`, `verify`, `relabel`, `tighten`; `tighten`
 absent in earlier reports, read as 0), `frames_written` (a frame the folds and the closer look both wrote
 counts once), `loose`, `tighten` (the check took the closer look; false in earlier reports),
 `tighten_candidates` (loose labels sent to it), `tighten_left_out` (candidates past its limit of 2,000,
@@ -3317,6 +3319,16 @@ GPU) by folds times epochs. Auto-label's Advanced section is above its
 button, and its class picker is the drop-down at every width. On the Train tab, Enter in a text field
 queues training: the saved folders' Remove buttons post a form of their own
 (`form="train-datasets-form"`).
+
+### Text on the tabs
+
+A card's long explanation is one line with a **More** that opens the rest (`details.more-line`: Collect's
+privacy note, Refine's cards). A card still reading or counting says what it is doing beside a small spinner
+(`.working`) instead of *Loading...*. Frames whose label file or sidecar does not read are one line on
+Refine (*1 label file could not be read; its frame was left out*) with the errors under **Details**, Windows'
+`\\?\` path prefix taken out. An empty table says what fills it and links there (Collect: collection or
+Import; Dataset's coverage: Review; an empty Jobs tab: Import or Auto-label). Collect's *Frames by detected class* shows two spellings of one class
+as one row under its COCO name (a VOC-spelled model's `motorbike` is `motorcycle`, `coco::same_class`).
 
 ### Next step
 

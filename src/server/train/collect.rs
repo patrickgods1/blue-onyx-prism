@@ -129,22 +129,38 @@ struct LabelRow {
 }
 
 /// Rows of "Frames by detected class": most frames first (ties by name), frames without a
-/// detection ([`layout::NO_DETECTION`]) last.
+/// detection ([`layout::NO_DETECTION`]) last. Two spellings of one class are one row
+/// ([`crate::model::coco::same_class`]: a VOC-spelled model's `motorbike` is `motorcycle`), named
+/// by its COCO name, else its first spelling; their counts add up (one model reports one
+/// spelling, so a frame is rarely counted under both).
 fn label_rows(summary: &crate::collect::Summary) -> Vec<LabelRow> {
-    let mut rows: Vec<LabelRow> = summary
-        .by_label
-        .iter()
-        .map(|(label, by_scene)| {
-            let n = |s: &str| by_scene.get(s).copied().unwrap_or(0);
-            LabelRow {
-                label: label.clone(),
-                day: n("day"),
-                night: n("night"),
-                ir: n("ir"),
-                total: by_scene.values().sum(),
-            }
-        })
-        .collect();
+    let mut rows: Vec<LabelRow> = Vec::new();
+    for (label, by_scene) in &summary.by_label {
+        let n = |s: &str| by_scene.get(s).copied().unwrap_or(0);
+        let total: u64 = by_scene.values().sum();
+        let same = |r: &LabelRow| {
+            r.label != layout::NO_DETECTION
+                && label != layout::NO_DETECTION
+                && crate::model::coco::same_class(&r.label, label)
+        };
+        if let Some(r) = rows.iter_mut().find(|r| same(r)) {
+            r.day += n("day");
+            r.night += n("night");
+            r.ir += n("ir");
+            r.total += total;
+            continue;
+        }
+        let name = crate::model::coco::coco_class(label)
+            .filter(|_| label != layout::NO_DETECTION)
+            .map_or_else(|| label.clone(), str::to_string);
+        rows.push(LabelRow {
+            label: name,
+            day: n("day"),
+            night: n("night"),
+            ir: n("ir"),
+            total,
+        });
+    }
     rows.sort_by(|a, b| {
         (a.label == layout::NO_DETECTION)
             .cmp(&(b.label == layout::NO_DETECTION))
@@ -709,6 +725,20 @@ mod tests {
         for want in ["Requests seen", "Frames saved", "Last frame", "Last error"] {
             assert!(body.contains(want), "{want}");
         }
+        // The privacy note: the info tone, what a frame keeps and when frames go, from the
+        // settings; Save under Advanced, whose fields it saves; Send to review says what it does.
+        assert!(
+            body.contains("<details class=\"more-line note-info\" id=\"collect-privacy\">"),
+            "{body}"
+        );
+        assert!(body.contains("a picture fingerprint that spots near duplicates"));
+        assert!(
+            body.contains("frames that can be deleted pass")
+                || body.contains("days old")
+                || body.contains("No size or age limit is set"),
+            "{body}"
+        );
+        assert!(body.contains("docs/DATASET.md of the documentation"));
         let (_, _, bytes) = call(
             &state,
             Request::get("/v1/dataset").body(Body::empty()).unwrap(),
@@ -919,7 +949,9 @@ mod tests {
             "nav"
         );
         assert!(
-            page.contains("They contain whatever your cameras see"),
+            page.contains(
+                "Collected frames show whatever your cameras see; they stay on this machine"
+            ),
             "privacy note"
         );
         assert!(
@@ -1014,6 +1046,26 @@ mod tests {
                 night: 3,
                 ir: 4,
                 total: 7
+            }
+        );
+        // Two spellings of one class are one row under the COCO name.
+        set(&mut s, "motorbike", "night", 2);
+        set(&mut s, "motorcycle", "day", 1);
+        set(&mut s, "Motorcycle", "ir", 1);
+        let rows = label_rows(&s);
+        let order: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            order,
+            ["person", "motorcycle", "car", "dog", layout::NO_DETECTION]
+        );
+        assert_eq!(
+            rows[1],
+            LabelRow {
+                label: "motorcycle".into(),
+                day: 1,
+                night: 2,
+                ir: 1,
+                total: 4
             }
         );
     }

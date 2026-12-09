@@ -15,7 +15,7 @@
     <label class="check"><input type="checkbox" name="failed" value="1"{% if history.failed_only %} checked{% endif %}> Failed only</label>
     <button type="submit" class="small secondary">Show</button>
   </form>
-  {% if history.rows.is_empty() %}<p class="muted">{{ history.empty }}</p>{% else %}
+  {% if history.rows.is_empty() %}<p class="muted">{{ history.empty }}{% if history.nothing_yet %} Start with an <a href="/train/import">import</a> or an <a href="/train/autolabel">auto-label run</a>.{% endif %}</p>{% else %}
   <div class="scroll">
   <table id="training-history" class="rcards" data-sort="jobs">
     <thead><tr><th>Job</th><th>State</th><th>Progress</th><th></th></tr></thead>

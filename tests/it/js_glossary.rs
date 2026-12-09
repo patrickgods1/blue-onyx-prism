@@ -100,3 +100,81 @@ fn every_term_is_one_sentence_and_every_named_term_is_there() {
         ],
     );
 }
+
+/// `ui::term` draws only the `?` button, never its word: the page's text must say the word right
+/// before it ("fold models [?]", not "Full check: [?] models"). A word of the term's label (its
+/// first four letters, "the" and "a" aside) must be in the visible text just before the call.
+#[test]
+fn every_term_button_follows_its_word() {
+    fn visible(s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find(['<', '{']) {
+            out.push_str(&rest[..i]);
+            let close = match &rest[i..i + 1] {
+                "<" => ">",
+                _ if rest[i..].starts_with("{%") => "%}",
+                _ if rest[i..].starts_with("{{") => "}}",
+                _ if rest[i..].starts_with("{#") => "#}",
+                _ => {
+                    out.push('{');
+                    rest = &rest[i + 1..];
+                    continue;
+                }
+            };
+            rest = rest[i..]
+                .find(close)
+                .map_or("", |j| &rest[i + j + close.len()..]);
+        }
+        out.push_str(rest);
+        out
+    }
+    fn walk(dir: &Path, bad: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, bad);
+                continue;
+            }
+            if p.extension().is_none_or(|x| x != "html") || p.ends_with("ui_macros.html") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            for (at, _) in text.match_indices("{% call ui::term(\"") {
+                let args = &text[at + "{% call ui::term(\"".len()..];
+                let key = args.split('"').next().unwrap();
+                let label = args.split('"').nth(2).unwrap_or("").to_lowercase();
+                let start = text[..at].char_indices().rev().nth(240).map_or(0, |c| c.0);
+                let before = visible(&text[start..at]).to_lowercase();
+                let tail: String = before
+                    .chars()
+                    .rev()
+                    .take(60)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let said = label
+                    .split_whitespace()
+                    .filter(|w| !["the", "a", "an"].contains(w))
+                    .any(|w| tail.contains(&w.chars().take(4).collect::<String>()));
+                if !said {
+                    bad.push(format!(
+                        "{}: term(\"{key}\", \"{label}\") after {tail:?}",
+                        p.display()
+                    ));
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("templates"),
+        &mut bad,
+    );
+    assert!(
+        bad.is_empty(),
+        "a term button with no word before it:\n{}",
+        bad.join("\n")
+    );
+}
