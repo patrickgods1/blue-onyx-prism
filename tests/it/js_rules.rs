@@ -1910,8 +1910,8 @@ process.stdout.write(JSON.stringify({
 }
 
 /// The Refine tab's pure sentences (`RefineFloor` in `assets/train-refine.js`), loaded in Node
-/// without a page: which classes the floor leaves too few labels, and the question before the rule
-/// writes.
+/// without a page: which classes the floor leaves too few labels, the question before the rule
+/// writes, and the line over the frames whose label file did not read.
 #[test]
 fn the_too_small_cards_sentences_flag_a_class_the_floor_empties() {
     if !have_node() {
@@ -1942,6 +1942,9 @@ process.stdout.write(JSON.stringify({
   measured_floor: F.measuredWith({ folds_every_label: true, size_floor: { px: 10, input: 384 } }),
   measured_none: F.measuredWith({ folds_every_label: true }),
   measured_old: F.measuredWith({ recipe: { imgsz: 384 } }),
+  unreadable_none: F.unreadableLine(0),
+  unreadable_one: F.unreadableLine(1),
+  unreadable_many: F.unreadableLine(3),
 }));
 "#;
     let refine = asset("train-refine.js");
@@ -2003,6 +2006,16 @@ process.stdout.write(JSON.stringify({
             .as_str()
             .unwrap()
             .starts_with("Measured by a check of an earlier version")
+    );
+    // Frames whose label file did not read: one line, the errors under it (no raw error here).
+    assert_eq!(got["unreadable_none"], "");
+    assert_eq!(
+        got["unreadable_one"],
+        "1 label file could not be read; its frame was left out"
+    );
+    assert_eq!(
+        got["unreadable_many"],
+        "3 label files could not be read; their frames were left out"
     );
 }
 

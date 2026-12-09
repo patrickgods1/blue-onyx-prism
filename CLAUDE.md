@@ -459,11 +459,24 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   the rail's badges and never wait for a walk (`queue::tally` on its own thread, a stale answer served while it walks;
   the rail's `?rail=1` ask off the Train tabs starts a walk at most every `RAIL_GAP` (5 min), also past `keep_for` or a
   rescan; `job.state` running|paused|queued, `jobs` counted from the Jobs tab's own list (`jobs::view`, memory only);
-  the check steps' counts come from `server::refine::open_cached`, never waited for). The Jobs list is polled on the
-  Jobs tab only. Jobs tab: `server/train/jobs.rs`, `training/eta.rs` (`JobClock`, memory only). Import / Auto-label /
-  Train / Models have one template struct each over the shared `TrainPage` (`server/train/runs/view.rs::tab_view`;
-  each builds only what its tab shows) and load one script each (`assets/train-{import,autolabel,train,models}.js`) over `TrainArea`
-  (`train-area.js`: form helpers, `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll; `tests/it/js_training.rs`).
+  the check steps' counts come from `server::refine::open_cached`, never waited for). Counts: one definition per word
+  (docs/TRAINING.md "Counts"): collected = the dataset index count; to review = `Tally.queued_to_review` (Review's
+  default Remaining plus frames whose details file does not read; a test pins it); `frames_not_sent` = unreviewed,
+  never queued. A changed meaning gets a new JSON key, never an old key repurposed. `train::next_step` continues past
+  training: `benchmark_model` (the only step that leaves the area; `benchmark.json` names cached per file stamp,
+  `BENCHMARKED`), then `use_model` (`/train/models#run-<id>`, which opens that run's Details); GET /train never leaves the
+  area (`entry_link`). Jobs tab: `server/train/jobs.rs`, `runs/history.rs` (`HistoryFilter` from `?kind=&failed=`,
+  kept through job actions; `LastLine` / `last_line_with`: the one Last line Import, Auto-label and Train show; disk use
+  measured for failed or cancelled runs only), `training/eta.rs` (`JobClock`, memory only). The Jobs list is polled on
+  the Jobs tab (riding the history's chain through `TrainArea.ride` while it follows a job) and, off it, only by a Last
+  line naming a busy job. Import / Auto-label / Train / Models / Jobs have one template struct each over the shared
+  `TrainPage` (`server/train/runs/view.rs::tab_view`; each builds only what its tab shows) and load one script each
+  (`assets/train-{import,autolabel,train,models,jobs}.js`) over `TrainArea` (`train-area.js`: form helpers,
+  `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll, `here(loc)` (a reload keeps a
+  tab's own query, never a POST address), pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars;
+  `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default),
+  a fixed-layout table while its box is at least 40rem wide (container query `tr-results`), cards below; it never
+  scrolls sideways, so an open Details row is never cut.
 
 - **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by
   GPU (CUDA lanes by compute capability + driver, MPS on Apple); a separate `tools/train-env` from
@@ -568,12 +581,14 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     off the Train tabs, sooner while not yet counted; on a Train tab train-area.js calls `PrismShell.show`; never two
     polls), the drawer, `details.row-menu`.
   - Shared components: `.action-bar` (sticky bottom, fixed on Review on a short screen; Config Save rows, Review
-    phone dock; live.js lifts the banner above sticky or fixed ones) and `details.row-menu` (destructive row actions,
-    each opening its form's confirm).
+    phone dock, the Train tabs' long forms, whose `.action-summary` line says what the main button will do or what it
+    still needs; live.js lifts the banner above sticky or fixed ones), `details.row-menu` (destructive row actions,
+    each opening its form's confirm), `details.more-line` (one line, the rest behind More / Less) and `.working` (a
+    spinner before a line naming what runs).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
-    `<label>`. review.js's self-explaining chips are `termChip(tone, text, 'key', at)` (a literal key, which
+    `<label>`; it draws only the `?`, so the text says the word right before it (`every_term_button_follows_its_word`). review.js's self-explaining chips are `termChip(tone, text, 'key', at)` (a literal key, which
     `js_glossary.rs` parses; `data-tip-id` keeps a pinned tip across re-renders, `PrismTip.refresh()` after
     `renderDecision`), only in the selected entry and the card: box-list rows keep plain chips (a term chip there
     would take the row's tap).

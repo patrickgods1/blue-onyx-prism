@@ -1293,6 +1293,46 @@ fn the_frame_labels_keep_their_size_on_screen() {
     assert_eq!(v[5], json!([16, 3.692, 4.923, 0.178]), "another size");
 }
 
+/// Train -> Models landed on `#run-<id>` (the strip's "Make it the default"): that run's Details
+/// open and its Use as default button is scrolled into the middle; another hash or none leaves
+/// the page alone.
+#[test]
+fn a_link_to_a_run_opens_its_details_and_shows_its_button() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const run = (hash) => {
+    const scrolled = [];
+    let details = null, button = null;
+    const W = page({path: '/train/models', strict: true,
+      qs: (sel) => /details\.tr-charts\[data-run="run1"\]/.test(sel) ? details : null,
+      route: () => ({hold: true})});
+    details = new W.El('details');
+    const row = W.$('run-run1');
+    button = new W.El('button');
+    row.querySelector = (sel) => sel === 'form[data-switch] button' ? button : null;
+    button.scrollIntoView = (o) => scrolled.push(['button', o && o.block]);
+    row.scrollIntoView = (o) => scrolled.push(['row', o && o.block]);
+    W.ctx.location.hash = hash;
+    W.load('train-area.js'); W.load('train-models.js');
+    return {details, scrolled};
+  };
+  let r = run('#run-run1');
+  assert.ok(r.details.open, 'its Details open');
+  same(r.scrolled, [['button', 'center']], 'its button in view');
+  r = run('#run-other');
+  assert.ok(!r.details.open); same(r.scrolled, []);
+  r = run('');
+  assert.ok(!r.details.open); same(r.scrolled, []);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
+    );
+}
+
 /// Train -> Models, "Use as default" (assets/train-models.js on the stub page): a low-confidence
 /// suggestion (`suggestion.confirm`) asks in the page before the form saves its threshold (the
 /// box ticked, or always when the model is the default already), then posts `confirm=1` with

@@ -680,13 +680,15 @@ pub fn weak_epochs_warning(family: TrainFamily, epochs: u32, open: usize) -> Str
 /// Most selection warnings kept in a report.
 const MAX_WARNINGS: usize = 20;
 
-/// The export selection's counts of what it left out into `left_out`, and the first
-/// [`MAX_WARNINGS`] of its warnings but those of the frames counted as pending or off the class
-/// list ([`Selection::other_warnings`]).
+/// The export selection's counts of what it left out into `left_out` (with the first
+/// [`MAX_WARNINGS`] sentences of the unreadable frames), and the first [`MAX_WARNINGS`] of its
+/// warnings but those of the frames counted as pending, off the class list or unreadable
+/// ([`Selection::other_warnings`]).
 fn sort_warnings(sel: &Selection, left_out: &mut LeftOut) -> Vec<String> {
     left_out.pending = sel.pending;
     left_out.off_class_list = sel.off_class_list;
     left_out.unreadable = sel.unreadable_frames;
+    left_out.unreadable_files = sel.unreadable.iter().take(MAX_WARNINGS).cloned().collect();
     left_out.lost = sel.lost_frames;
     left_out.unreadable_folders = sel.unreadable_folders;
     sel.other_warnings
@@ -1202,6 +1204,11 @@ pub fn preview_text(p: &RefinePreview) -> String {
                 String::new()
             }
         ));
+    }
+    // The frames whose label file or sidecar did not read, each with its error (the page puts
+    // them under Details; `warnings` no longer holds them).
+    for f in &l.unreadable_files {
+        t.push_str(&format!("unreadable: {f}\n"));
     }
     let r = &p.recipe;
     if !quick {

@@ -795,9 +795,10 @@ pub fn reviewed_frames(
 pub struct Selection {
     pub frames: Vec<ExportFrame>,
     pub warnings: Vec<String>,
-    /// [`Self::warnings`] without the sentences of the frames counted in [`Self::pending`] and
-    /// [`Self::off_class_list`], in the same order: for a reader that counts those frames apart
-    /// (the dataset check). An unreadable frame's sentence stays: it names the error.
+    /// [`Self::warnings`] without the sentences of the frames counted in [`Self::pending`],
+    /// [`Self::off_class_list`] and [`Self::unreadable_frames`], in the same order: for a reader
+    /// that counts those frames apart (the dataset check; the unreadable ones' sentences are
+    /// [`Self::unreadable`]).
     pub other_warnings: Vec<String>,
     /// Reviewed frames left out because they still hold a pending box (each named in
     /// [`Self::warnings`]).
@@ -806,6 +807,9 @@ pub struct Selection {
     pub off_class_list: usize,
     /// Reviewed frames left out because their label file or sidecar does not read (each named).
     pub unreadable_frames: usize,
+    /// The sentences of [`Self::unreadable_frames`] (`<frame>: <error>; left out`), in
+    /// [`Self::warnings`] too.
+    pub unreadable: Vec<String>,
     /// Reviewed frames the filter left out.
     pub filtered_out: usize,
     /// [`ExportReport::lost_frames`].
@@ -936,6 +940,7 @@ fn select_with(
     let mut filtered_out = 0;
     let mut changed = 0;
     let (mut pending, mut off_class_list, mut unreadable_frames) = (0, 0, 0);
+    let mut unreadable = Vec::new();
     let mut unsure = BTreeSet::new();
     let flat_of = |rel: &str| layout::parse_rel(rel).map(|r| flat_name(&r));
     let mut revisions = BTreeMap::new();
@@ -989,8 +994,8 @@ fn select_with(
             ReadFrame::Failed(e) => {
                 unsure.extend(flat_of(&rel));
                 unreadable_frames += 1;
-                let w = format!("{rel}: {e}; left out");
-                other_warnings.push(w.clone());
+                let w = format!("{rel}: {}; left out", without_verbatim(&e));
+                unreadable.push(w.clone());
                 warnings.push(w);
                 continue;
             }
@@ -1052,6 +1057,7 @@ fn select_with(
         pending,
         off_class_list,
         unreadable_frames,
+        unreadable,
         filtered_out,
         lost_frames: lost.len(),
         unreadable_folders: scan.unreadable.len(),
@@ -1060,6 +1066,12 @@ fn select_with(
         unsure,
         unreadable_dirs: scan.unreadable,
     }
+}
+
+/// `text` with Windows' verbatim path prefixes (`\\?\C:\...`, `\\?\UNC\server\...`) spelled as
+/// plain paths: an error names a file by its canonical path, which a reader would not type.
+fn without_verbatim(text: &str) -> String {
+    text.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "")
 }
 
 /// What a size floor would do to the reviewed frames of a folder ([`floor_counts`]): the numbers of

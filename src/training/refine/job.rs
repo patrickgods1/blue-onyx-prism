@@ -243,6 +243,14 @@ impl Finished {
         if !self.rep.warnings.is_empty() {
             out.push_str(&format!("; {} warnings", self.rep.warnings.len()));
         }
+        // Kept out of `warnings` (the report's `left_out.unreadable_files` names them).
+        let unreadable = self.rep.left_out.unreadable;
+        if unreadable > 0 {
+            out.push_str(&format!(
+                "; {unreadable} label {} could not be read",
+                if unreadable == 1 { "file" } else { "files" }
+            ));
+        }
         out
     }
 
@@ -1272,6 +1280,8 @@ impl RefineJob {
         // 2. The folds.
         let predictor = self.predictor();
         let mut stop = None;
+        // The fold that failed (1-based), named by the task's stage once the report is written.
+        let mut failed_at = 0;
         for i in 0..k {
             if cancel.load(Ordering::Relaxed) {
                 stop = Some(Stop::Cancelled);
@@ -1296,6 +1306,7 @@ impl RefineJob {
                     break;
                 }
                 Err(e) => {
+                    failed_at = i + 1;
                     stop = Some(Stop::Failed(e));
                     break;
                 }
@@ -1367,8 +1378,21 @@ impl RefineJob {
         summary.push_str(&end.summary_end());
         let result = end.result(started);
         if let Some(Stop::Failed(e)) = stop {
-            return Err(e.context(format!(
-                "the suggestions of the {} finished fold(s) were saved{}{}",
+            // The task's stage names the fold that failed, not the report step that came after
+            // it, and the message says the cause first, then what was still saved.
+            Self::step(
+                report,
+                &format!("checking fold {failed_at} of {k}"),
+                failed_at + 1,
+                steps,
+                0,
+                "failed",
+            );
+            // (A flat message: nothing downcasts a failed fold's error; a Cancel never gets here.)
+            let cause = format!("{e:#}");
+            return Err(anyhow!(
+                "{}. The suggestions of the {} finished fold(s) were still saved{}{}",
+                cause.trim_end_matches('.'),
                 result.report.folds_done,
                 look_after_failed_fold(zoom.as_ref(), &result.report),
                 result
@@ -1376,7 +1400,7 @@ impl RefineJob {
                     .as_ref()
                     .map(|p| format!("; the report was written to {}", p.display()))
                     .unwrap_or_default()
-            )));
+            ));
         }
         Ok(TaskOutcome {
             summary,

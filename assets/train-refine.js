@@ -208,6 +208,13 @@
       if (!other) return '';
       return (other.mode === 'model' ? 'Last quick check: ' : 'Last full check: ') + when +
         ' (its suggestions are counted above with the others).';
+    },
+    // The one line over the frames whose label file or sidecar did not read (`left_out.unreadable`);
+    // their errors are under it, in a details ('' without any).
+    unreadableLine: function (n) {
+      if (!n) return '';
+      return n + (n === 1 ? ' label file' : ' label files') + ' could not be read; ' +
+        (n === 1 ? 'its frame was' : 'their frames were') + ' left out';
     }
   };
   globalThis.RefineFloor = api;
@@ -322,9 +329,9 @@
     if (l.pending) out.push(l.pending + ' with boxes still pending');
     if (l.off_class_list) out.push(l.off_class_list + ' with labels off the class list');
     if (l.lost) out.push(l.lost + ' with a file gone');
-    if (l.unreadable) out.push(l.unreadable + ' unreadable');
     if (l.filtered) out.push(l.filtered + ' outside the scene or camera');
     if (out.length) box.appendChild(el('p', 'muted small', 'Left out: ' + out.join(', ') + '.'));
+    unreadable(box, l);
     if (p.folds && p.folds.length) {
       var r = p.recipe || {};
       box.appendChild(el('p', null, plural(p.folds.length, 'fold', 'folds') + ', each a ' + r.model +
@@ -428,6 +435,9 @@
   });
   form.addEventListener('input', hideConfirm);
   form.addEventListener('change', hideConfirm);
+  form.addEventListener('input', barLine);
+  form.addEventListener('change', barLine);
+  barLine();
 
   // ---- the check in the queue
 
@@ -610,7 +620,26 @@
         r.warnings.forEach(function (w) { ul.appendChild(el('li', null, w)); });
         box.appendChild(ul);
       }
+      unreadable(box, r.left_out);
     }
+  }
+
+  // The frames whose label file or sidecar did not read: one line, their errors under Details
+  // (reports written before `unreadable_files` was recorded have the count only).
+  function unreadable(box, l) {
+    var text = RefineFloor.unreadableLine(l && l.unreadable);
+    if (!text) return;
+    var files = (l && l.unreadable_files) || [];
+    if (!files.length) { box.appendChild(el('p', 'warn-list small', text + '.')); return; }
+    var d = el('details', 'more-line small');
+    var s = el('summary', null, text + '. ');
+    s.appendChild(el('span', 'more-word', 'Details'));
+    d.appendChild(s);
+    var ul = el('ul', 'warn-list small');
+    files.forEach(function (f) { ul.appendChild(el('li', null, f)); });
+    if (files.length < l.unreadable) ul.appendChild(el('li', null, 'and ' + (l.unreadable - files.length) + ' more'));
+    d.appendChild(ul);
+    box.appendChild(d);
   }
 
   function recallText(x) {
@@ -793,6 +822,16 @@
   function choiceChanged() {
     $('refine-preview').hidden = true;
     hideConfirm();
+    barLine();
+  }
+  // The sticky bar's line: what Start does with what the form holds (TrainArea.refineLine).
+  function barLine() {
+    var out = $('refine-summary');
+    if (!out) return;
+    var o = values();
+    out.textContent = TrainArea.refineLine({
+      quick: mode() === 'model', model: o.model, folds: o.folds, epochs: o.epochs, scenes: o.scenes, cameras: o.cameras
+    });
   }
 
   function fillModels(cap) {
@@ -834,6 +873,7 @@
     why.hidden = !text;
     why.textContent = text;
     $('refine-start').disabled = !canCheck;
+    barLine();
   }
 
   function drawCapability(state) {

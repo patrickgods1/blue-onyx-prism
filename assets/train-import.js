@@ -3,8 +3,8 @@
 // /v1/import/preview, debounced, the latest answer wins), and the auto-label run an
 // import chains: a ticked "Auto-label after import" posts the settings of the last Auto-label run
 // (TrainArea.alOptions, else the form's defaults) as `al.<name>` hidden inputs, with the classes
-// picked here; the box and its follow-up options are remembered in localStorage. The Jobs card
-// is TrainArea.follow (train-area.js).
+// picked here; the box and its follow-up options are remembered in localStorage. The line of
+// its jobs is TrainArea.follow (train-area.js); the sticky bar's line TrainArea.importLine.
 (function () {
   "use strict";
   var TA = TrainArea;
@@ -155,6 +155,36 @@
       TA.alOptions().forEach(function (p) { add(p[0], p[1]); });
       if (cls) cls.names.forEach(function (n) { add("classes", n); });
     });
+  })();
+
+  // The sticky bar's line: what Import does with what the form holds (TrainArea.importLine).
+  (function () {
+    var form = document.getElementById("import-form");
+    var out = document.getElementById("import-summary");
+    if (!form || !out) return;
+    var f = form.elements;
+    // Import waits until the form names its footage and, for a file, folder or URL, the licence is
+    // confirmed (the line says what is missing; the server refuses the same).
+    var go = form.querySelector('.action-bar button[type="submit"]');
+    var update = function () {
+      var picked = form.querySelector('input[name="source"]:checked');
+      var ds = f.dataset && f.dataset.selectedIndex >= 0 ? f.dataset.options[f.dataset.selectedIndex] : null;
+      var o = {
+        source: picked ? picked.value : "path",
+        path: f.path ? f.path.value.trim() : "",
+        url: f.url ? f.url.value.trim() : "",
+        license: f.license ? f.license.value.trim() : "",
+        dataset: ds ? ds.textContent : "",
+        licensed: !!(f.confirm_license && f.confirm_license.checked),
+        frames: f.frames ? f.frames.value.trim() : "",
+        autolabel: !!(f.autolabel && f.autolabel.checked)
+      };
+      out.textContent = TA.importLine(o);
+      if (go) go.disabled = TA.importMissing(o).length > 0;
+    };
+    form.addEventListener("input", update);
+    form.addEventListener("change", update);
+    update();
   })();
 
   TA.follow();

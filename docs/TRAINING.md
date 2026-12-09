@@ -1195,8 +1195,8 @@ kills the process tree. Run records are kept in `<training dir>/runs.json` (stat
 stopped service is shown as failed. On Unix the trainer exits when the service process is gone; on
 Windows the job object does it.
 
-**Pause and resume.** A running training run, import or auto-label job has a **Pause** button on the
-Jobs card (Resume while paused, Cancel in both). Pause suspends the job's helper processes (Python,
+**Pause and resume.** A running training run, import or auto-label job has a **Pause** button in its
+row of the Jobs tab's history (Resume while paused, Cancel in both). Pause suspends the job's helper processes (Python,
 ffmpeg and what they started) where they are: Unix sends `SIGSTOP` to the process group, Windows
 suspends every thread of the job object's processes. Resume continues exactly where it stopped. While
 paused, the models stay loaded and the GPU memory stays in use (pause frees CPU and GPU time, not
@@ -1219,20 +1219,43 @@ The dataset folders a run uses are checked too: a ticked folder is used as is on
 offered it (`training.datasets` or an export under `<training dir>/exports`); any other value, the typed
 *Another folder* and its *Save folder* must be a browsable folder or one picked in the native dialog.
 
-**The results list** (Models tab, *Use a trained model*) groups the finished runs by what makes their
+**The results list** (Models tab, *Use a trained model*) starts with one line naming the current default
+(*Current default: IPcam-general*, its night model and verifier when set, and a link to its results on the
+Benchmark page's Compare step, or to the Benchmark page when it has none). When the configured
+`default_model` does not serve, the line says so: another enabled model serves in its place
+(*Current default: IPcam-general (in place of X, the configured default, which is disabled)*), or
+nothing is served (*Default: X, disabled: nothing is being served.*, or *No model is enabled*), with a
+link to the Config page's models; that run's row carries *default (disabled)*. It groups the finished runs by what makes their
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
-their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("Held-out
-set 3f2a1c…, 4 runs — scores compare only inside a group"; a held-out set two groups share names their
-classes and merges); a run without a benchmark is its own group ("Not benchmarked"), and so is a run
-of an older version without a fingerprint. Groups come newest first (by their newest run); inside a
+their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("4
+runs scored on the same held-out frames (set 3f2a1c…)"; a held-out set two groups share names their
+classes and merges); a run without a benchmark is its own group ("Not benchmarked yet"), and so is a run
+of an older version without a fingerprint ("Scored before held-out sets were recorded"). Groups come newest first (by their newest run); inside a
 group the runs come best first by the Comparison's rule (`training::compare::best_order_by`: person
 recall, then vehicle recall, then AP50-95 on every held-out frame, each highest first, a missing value
-last; equal runs newest first). Person R, Vehicle R and AP50-95 are columns beside the benchmark
-sentence (a dash without a benchmark); a click on a header sorts the runs inside each group
-(`data-sort-group` in `assets/sort.js`), never across groups, and **Best first** goes back. The
-Comparison card's runs start in the same best-first order, its routed and seed rows at the bottom.
+last; equal runs newest first). A row holds the model (its name, then its family and when it
+trained, then its status chips: *default*, *default (disabled)*, *night model of X*, *verifier of X*
+for an enabled model it serves, *not in config*, the share of the benchmark it trained on), Person R,
+Vehicle R, AP50-95 and Speed (median ms per held-out image and the device; a dash without a
+benchmark), *Use as default* and a row menu (**...**: *Remove from list*,
+asking *Remove run X from the list? Its files stay.*, and *Remove and delete files*). A click on a header
+sorts the runs inside each group (`data-sort-group` in `assets/sort.js`), never across groups, and
+**Best first** goes back. The card's width picks the layout (a container query, so the side rail
+coming and going does not matter): from 40rem it is a table exactly as wide as the card (fixed
+columns: the figures 5rem, Speed 6.5rem, the buttons 12rem, Model the rest), narrower it is one card
+per run, as on a phone. It never scrolls sideways, so an open Details row is never cut; every cell
+wraps (a name after a hyphen first). **Details**
+under each row (closed; its charts are drawn when it opens) holds the comparison with the default it had
+when it trained (or that there was none, with a link to compare on the Benchmark page), the full
+benchmark line with *Compare on these images*, the dataset warnings behind their own *N warnings*
+toggle, family, licence, classes and merges, the run files, the *Use as night model of / verifier of*
+form and the training charts. A link to a run's row (`/train/models#run-<id>`, the strip's *Make it the
+default*) opens its Details, marks the row and brings its *Use as default* button into view
+(`train-models.js`). The Comparison card's runs start in the same best-first order, its routed and seed
+rows at the bottom (a seed row reads *mean (min–max)*); a table wider than the card scrolls sideways
+with its Run column kept and a shadow at the edge that has more.
 
-**Use as** (Trained models card): *Use as default* first shows what changes (`GET
+**Use as** (Models tab): *Use as default* first shows what changes (`GET
 /v1/train/switch-preview`, `training/switch.rs`): thresholds, classes (a class reported today and
 not after the switch is called out, since Blue Iris may filter on labels), night model, filters,
 verifier, static suppression, device. *Copy settings from <current>* (default on) copies the per-model
@@ -1248,7 +1271,7 @@ different verifier unless the confirm names it (`replace_verifier`). All go thro
 save path and apply at once. A camera that names a custom model in Blue Iris keeps using that model.
 
 After a run's benchmark the current default runs on the same sets and devices (`Hooks::baseline`,
-Train tab only; `train run` and `train retry-export` print one line saying so), so the Models tab's Use card can say "On N held-out frames: new finds ...; current finds ...".
+Train tab only; `train run` and `train retry-export` print one line saying so), so the Models tab's Details can say "On N held-out frames: new finds ...; the default when it trained (X) finds ..." (the baseline is the default of that time, which may since have changed).
 Its results stay in `<run>/baseline/`, removed afterwards: they never touch `benchmark.json`, the
 history or the `auto` order. It is skipped, with the reason in the row, when the default is the new
 model, is not loaded, or reports none of its classes. A run of a comparison group (seeds, scene filters)
@@ -1338,7 +1361,8 @@ else `map`, else `map50`, else the lowest `val_loss`), which the stage text show
 also has `metrics` (label, short label, `higher_better`, `format` of every id) and `metric_columns`.
 Records written before this keep loading (no `history`: the page shows no metrics block).
 
-**The metrics view** (Jobs card and Models tab, every run with a history, running or finished): KPI tiles
+**The metrics view** (the Jobs tab's history and the Models tab, every run with a history, running or
+finished; under the run's *Training charts*, open while it trains and drawn when first opened otherwise): KPI tiles
 (epoch, ETA, the convergence countdown with what it follows, "by F2 over car, person", best of the selected key with its epoch, latest loss, validation loss and mean IoU with the
 change from the previous epoch), curves of the losses and of the quality metrics with the best epoch marked,
 a per-epoch table, newest first (led by the selected key when it is a `_sup` average no chosen column
@@ -2709,7 +2733,9 @@ its last report and neither replaces the other; the dataset walkers and retentio
 `refine/`). Fields: `version`, `run`, `created`,
 `cancelled`, `folds`, `folds_done`, `recipe` (`model`, `imgsz`, `epochs`, `batch`, `from`), `camera_days`,
 `frames_selected`, `frames_checked`, `left_out` (`pending`, `off_class_list`, `lost`, `unreadable`,
-`unreadable_folders`, `filtered`), `written` and `found` (`add`, `verify`, `relabel`, `tighten`; `tighten`
+`unreadable_files` (the first 20 of those frames' errors, `<frame>: <error>; left out`; absent when none and
+in earlier reports, whose `warnings` held them; `train refine --dry-run` prints each as an `unreadable:` line and
+the job's summary counts them), `unreadable_folders`, `filtered`), `written` and `found` (`add`, `verify`, `relabel`, `tighten`; `tighten`
 absent in earlier reports, read as 0), `frames_written` (a frame the folds and the closer look both wrote
 counts once), `loose`, `tighten` (the check took the closer look; false in earlier reports),
 `tighten_candidates` (loose labels sent to it), `tighten_left_out` (candidates past its limit of 2,000,
@@ -2885,8 +2911,9 @@ counts loose labels only.
 check's). A Cancel during it keeps the crops that finished: their boxes are written, the report is
 `cancelled` and the summary says *stopped by Cancel during the closer look ... after N of M crops*. A Cancel
 during the folds skips it (Cancel means stop; the report says the look did not run). After a failed fold it
-still runs on what the finished folds found, and the task's error says what it did (*... and the closer
-look at their loose labels then answered N of M and saved K better-fitting boxes*, or that it failed). A failure of the look (the environment, the download, the
+still runs on what the finished folds found, and the task's error names the failed fold and its cause first,
+then what was still saved (*... and the closer look at their loose labels then answered N of M and saved K
+better-fitting boxes*, or that it failed); the job's stage stays that fold, never the report step after it. A failure of the look (the environment, the download, the
 memory check, the script) keeps every fold's suggestions: the check ends as usual with the failure in its
 summary and in the report's warnings.
 
@@ -3045,7 +3072,7 @@ web UI and shows its results; the check itself is the one above and changes no b
   start over open suggestions asks first (409 `needs_confirm`, the inline *Start and replace N open
   suggestions* button; see "What a rerun replaces" above). While
   it runs the card shows the check's progress row (step, percent, time left, Pause / Resume / Cancel; the
-  Jobs tab links to it as `#job-<id>`).
+  Jobs tab's live list links to it as `/train/refine#job-<id>`, and its history row has the same controls).
 - **Findings**: the open suggestions per kind, in the Review tab's order (*Other class suggested* = `relabel`,
   *Missing boxes* = `add`, *Labels no model found* = `verify`, *Loose boxes* = `tighten`; `GET /v1/refine` `open`), counted over the label files of the folder under review
   (`refine::live`: answered and stale ones are not counted; kept 60 s, dropped when a check starts or ends,
@@ -3252,11 +3279,68 @@ no `labeler_ms`.
 
 ## Train area
 
+### Counts
+
+Each count word means one thing wherever it shows (the strip, the rail's badge, Collect, Dataset, Refine,
+`GET /v1/train/summary`), and each has a `?` from the glossary (`assets/glossary.js`, `frames_*` keys):
+
+| Word | What it counts | Computed by |
+|---|---|---|
+| Frames collected | frames the dataset folder's index files list (collected and imported) | `collect::global().brief_of(dir).summary.frames` (Home and Collect too) |
+| Frames to review | unreviewed frames in the Review list (`review-queue.jsonl`), the Review tab's default list, including frames whose details file (sidecar) is missing or unreadable, which Review lists as unreadable | `queue::Tally::queued_to_review`; a test pins it to Review's *Left in this view* without filters plus those frames (the walk reads no sidecar) |
+| Not sent to review | unreviewed frames that are not in the Review list (Review lists them with `source=all`) | `Tally::to_review - queued_to_review` |
+| Frames reviewed | every reviewed frame of the folder under review, whatever brought it there | `Tally::reviewed` |
+| Boxes reviewed | accepted and drawn boxes of every reviewed frame, unsure ones left out, by class in the class list (aliases merged, unwanted and hidden classes out); an export can train on fewer (it leaves out reopened frames, frames it cannot read and boxes under the size floor) | `Tally::coverage` mapped through `bulk::Wanted` (Dataset), Refine's Coverage card likewise |
+| Exports | the dataset folders the Train tab offers: `training.datasets` plus the newest 20 exports under the training folder | `training::offered_exports` |
+
+A count specific to one page has another name: Review's counts are *Reviewed in this view* and *Left in
+this view* (its filters apply), Collect's disk line names the frames retention never deletes (reviewed, or
+with boxes waiting for a decision). The counts can still differ for a moment after a save: the strip keeps
+the last walk (at most one every 5 minutes for the rail) and the collector's brief summary is kept briefly.
+
+### Forms
+
+The main button of Import, Auto-label, Refine and Train sits in a bar that stays at the bottom of the
+screen while its form scrolls (`.action-bar`), with one line beside it saying what pressing it does with
+what the form holds: *Up to 200 frames from D:\Clips, then auto-label them.*, *Looks at up to 200
+unreviewed frames in D:\dataset, most uncertain first ...*, *Full check: trains 5 fold models of 30
+epochs each on night frames; about 5 hours, changes no box.*, *Queues 2 runs: day-yolo26s, night-yolo26s
+(compared on the same held-out frames).* (the Train tab's one line of its runs; `TrainArea.importLine` /
+`refineLine` / `trainLine`, node-tested; the Auto-label line is `train-autolabel.js`'s scope line). A
+button that cannot act yet says why on that line and waits: Import until a file, folder or URL is given
+and its licence confirmed, a video's licence also stated (*Choose a file or folder and confirm the
+licence.*; pinned footage needs no confirmation), Queue training until a dataset is ticked or given and
+a model is ticked (*No dataset yet: export your reviewed frames first.*, also in the page as served when
+none is listed; *The listed exports are missing: ...* when every listed one is gone), the Collect
+tab's Send to review until a frame is ticked. Only the page's script makes a button wait: the server
+serves it enabled and refuses the same requests itself, so without JS a form still sends (an *Another
+folder* path, for one).
+The full check's time scales the Refine card's figure (4 folds of 8 epochs, about an hour on a mid-range
+GPU) by folds times epochs. Auto-label's Advanced section is above its
+button, and its class picker is the drop-down at every width. On the Train tab, Enter in a text field
+queues training: the saved folders' Remove buttons post a form of their own
+(`form="train-datasets-form"`).
+
+### Text on the tabs
+
+A card's long explanation is one line with a **More** that opens the rest (`details.more-line`: Collect's
+privacy note, Refine's cards). A card still reading or counting says what it is doing beside a small spinner
+(`.working`) instead of *Loading...*. Frames whose label file or sidecar does not read are one line on
+Refine (*1 label file could not be read; its frame was left out*) with the errors under **Details**, Windows'
+`\\?\` path prefix taken out. An empty table says what fills it and links there (Collect: collection or
+Import; Dataset's coverage: Review; an empty Jobs tab: Import or Auto-label). Collect's *Frames by detected class* shows two spellings of one class
+as one row under its COCO name (a VOC-spelled model's `motorbike` is `motorcycle`, `coco::same_class`).
+
 ### Next step
 
 The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
-finished model nobody decided about, nothing collected yet, then:
+finished model nobody decided about, nothing collected yet, then the numbered rules below. A finished model
+nobody uses (the newest run's model: not the default, no night model or verifier) is first *Benchmark it*
+(`benchmark_model`, linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train` opens the Models tab then)
+while `benchmark.json` holds no result of it (the benchmark at the end of a run writes one, so this shows
+when it was turned off, failed or was cancelled), then *Make it the default* (`use_model`, linking its row,
+`/train/models#run-<id>`):
 
 1. **Answer the dataset check** (`answer_check`): open `relabel` and `add` suggestions (every label file's
    live ones, as the Refine tab counts them), e.g. *The dataset check found 5 likely fixes (2 wrong classes,
@@ -3285,8 +3369,10 @@ finished model nobody decided about, nothing collected yet, then:
    background walk as the strip's other counts (`server::train::auto_gap`, after `queue::tally`, kept with it),
    never from the request. The link only fills the Auto-label tab; a run still starts only when you press it.
 3. Enough new reviewed frames to export (50), then frames to auto-label or review. The review step counts
-   effort in boxes: *M boxes on N frames to review.* when every frame to review has a label file, else *N
-   frames (M boxes) to review.*, since boxes only a sidecar proposes are not counted (`Tally.unfiled_to_review`).
+   the Review list's frames and effort in boxes: *M boxes on N frames to review.* when every frame to
+   review has a label file, else *N frames (M boxes) to review.*, since boxes only a sidecar proposes are
+   not counted (`Tally.queued_unfiled`). With an empty Review list it says *N unreviewed frames were never
+   sent to the Review list.* and links `/train/review?source=all`.
 4. **Run the dataset check** (`run_check`), once nothing is left to review: when this machine can train, at
    least `refine::MIN_FRAMES` (40) reviewed frames on 2 camera days or more (`Tally::reviewed_camera_days`,
    (camera, date) from the frame's path as the check groups them), and no check yet or the last one judged
@@ -3305,15 +3391,29 @@ room).
 
 ### Jobs tab
 
-The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
+The Jobs tab (`/train/jobs`) is where the queue's jobs live: their controls, logs and charts. Import,
+Auto-label and Train show one line of their own jobs at the top (*Import running: ...*, *Last training
+run: queued <time>, done: made <model>.*, *No import yet.*), linking to the Jobs tab filtered to that kind
+(`?kind=import`, at the job's row while one is busy); Auto-label's line also names a busy overlap check,
+which Review starts (`?kind=overlaps`). The line holds the outcome's first sentence, a long one cut at a
+clause boundary (or a space) with "…", never inside a word (`history::first_line`). A task record has no
+field for the dataset or review folder it ran on (only a finished import's summary names its folder in
+words and a finished dataset check's result its report's path; auto-label, overlap checks and failed
+jobs say nothing), so a job of another folder is not marked as such. While that line names a busy job the tab asks the job list every
+3 s (memory only on the server; the strip's summary does not poll while a job runs, and costs more) and
+reloads once the job has left it, so an import's new frames show.
+
+**Running and queued** (top, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
 started that is still working, with its step, percent, time left and a link to where it lives. The
 side rail's Jobs badge, on every signed-in page, says whether any of them runs, is paused or waits
 (`jobs` of `GET /v1/train/summary`, counted from the same list). Everything is read from memory (the
-page asks every 3 s):
+page asks every 3 s; while the history follows a busy job, in the same 3 s tick, `TrainArea.ride`, so
+the tab runs one poll):
 
 | Kind | Source | Link |
 |---|---|---|
-| Import, Auto-label, Overlap check, Dataset check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row on its tab, `#job-<id>` |
+| Import, Auto-label, Overlap check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row in the history below, `/train/jobs#job-<id>` |
+| Dataset check | the same queue | the Refine tab's check card, `/train/refine#job-<id>` (the card follows the check by this link) |
 | Dataset export, X-AnyLabeling import | side jobs (`server/side_jobs.rs`): the Dataset tab's `POST /v1/review/export` and `/import`, registered while they work | the Dataset tab's Export or Import card |
 | Benchmark | the benchmark runner's progress (`GET /v1/benchmark`): run *n* of *m* (model x device), the runner's own estimate | `/benchmark` |
 | Model export | the exporter's state (Config page, Resources), queued or running | `/config#res-models-export` |
@@ -3324,6 +3424,26 @@ it then, also after an error). An export moves through *selecting frames* (label
 files* (every image placed and per-frame label file written) and *publishing*; an import counts its
 files. While it waits, the Dataset tab shows the same line under its form. A training run's own
 benchmark step uses the benchmark runner, so it also shows as a Benchmark line with its progress.
+
+**History** (`server/train/runs/history.rs`) is one table of the queue's jobs, runs and tasks alike, read
+from the records the queue holds (`runs.json`, `tasks.json`): the busy ones first (running and paused,
+then queued, each in queue order) with Pause / Resume / Finish now / Cancel, then the finished ones,
+newest end first. Every row names the kind, what it is, when it was queued and ended; a training run
+also its model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued
+run has none yet, and its row shows once it starts). A finished row keeps its Log, *Retry export* for a
+failed run with a checkpoint, and a row menu (**...**) with *Remove from list* (asks first: *Remove run X
+from the list? Its files stay.*) and, for a failed or cancelled run with files, *Remove and delete files*
+(asks first, naming the size; only those runs' folders are measured, a finished model's files are the
+Models tab's). A run that made a model links to its row on the Models tab. A finished row's Progress is
+the outcome's first sentence with the rest behind *More* (`history::outcome`), without the "done:" the
+State column already says; a failed row's State is a red chip and its line the cause: the trainer's last
+output line when the message joins its lines with " | ", else the first sentence, followed by the next
+sentence (the messages say what happened, then what to do), with the whole message, one output line per
+line and the stage it failed in, behind *More*.
+`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only; the
+newest 100 finished jobs are listed (`HISTORY_SHOWN`), `?all=1` (*Show all*) lists every one. The rows'
+forms post `tab=jobs` and the filter, so their answer is this tab under the same filter (the address bar
+keeps it, and so does the reload when a job ends).
 
 ### Review pace in boxes
 

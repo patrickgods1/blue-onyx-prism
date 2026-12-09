@@ -1,25 +1,31 @@
-//! The Import, Auto-label, Train and Models tabs' pages: [`view`] reads the run records and the
-//! config, builds the part every tab shows ([`TrainPage`], `train/training.html`: the tab strip,
-//! the message line, the Jobs card from [`run_rows`]), then only what the asked tab shows, each tab
-//! its own template extending that page: [`ImportTab`], [`AutolabelTab`], [`TrainTab`],
-//! [`ModelsTab`]. What this machine can train ([`Capability`]) is probed only for the first three.
+//! The Import, Auto-label, Train, Models and Jobs tabs' pages: [`view`] reads the run records and
+//! the config, builds the part every tab shows ([`TrainPage`], `train/training.html`: the tab
+//! strip, the message line, the "Last <kind>" line of Import, Auto-label and Train), then only what
+//! the asked tab shows, each tab its own template extending that page: [`ImportTab`],
+//! [`AutolabelTab`], [`TrainTab`], [`ModelsTab`], [`JobsTab`] (the history of the queue's jobs,
+//! [`super::history`], one row per job from [`run_row`] and the task rows). What this machine can
+//! train ([`Capability`]) is probed only for Import, Auto-label and Train.
 //! The stages are pure, one per card: the environment line and GPU choices ([`env_view`]), the
 //! family / size grid ([`family_rows`]), the large-download confirmations ([`large_downloads`]),
 //! the finished runs in comparable groups ([`result_items`], [`result_groups`]), the Comparison
 //! cards ([`compare_cards`]) and the dataset list ([`dataset_rows`]).
 
+use super::history::{
+    History, HistoryFilter, HistoryKind, LastLine, Outcome, history, last_line_with, outcome,
+};
 use super::{EXTRA_SETS, runs, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::AppState;
 use crate::server::page::Page;
-use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
+use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
 use crate::training::dataset::{Balance, BalanceAxis, SceneFilter};
 use crate::training::job::BenchSummary;
 use crate::training::recipe;
 use crate::training::service::{RunRecord, RunState};
+use crate::training::task::TaskKind;
 use crate::training::{bench, estimate, retry};
 use askama::Template;
 use std::collections::BTreeMap;
@@ -97,6 +103,8 @@ pub(super) struct RunRow {
     pub(super) extend_no: u32,
     pub(super) percent: u8,
     pub(super) describe: String,
+    /// A finished run's line and More (empty while busy).
+    pub(super) outcome: Outcome,
     pub(super) dataset: String,
     /// The dataset's warnings, shown on the row.
     pub(super) warnings: Vec<String>,
@@ -105,6 +113,12 @@ pub(super) struct RunRow {
     /// What the retry exports when training did not end, else empty.
     pub(super) retry_note: String,
     pub(super) files: RunFiles,
+    /// Remove and delete files' confirmation ([`RunFiles::confirm`]).
+    pub(super) confirm: String,
+    /// It ended with its model made: its row links to the Models tab.
+    pub(super) done: bool,
+    /// Its charts' row shows: the run is busy or wrote a history (`history.jsonl`).
+    pub(super) charts: bool,
     pub(super) log_tail: String,
 }
 
@@ -117,6 +131,14 @@ pub(super) struct RunFiles {
 }
 
 impl RunFiles {
+    /// Nothing to show (not measured).
+    fn none() -> Self {
+        Self {
+            size: String::new(),
+            text: String::new(),
+        }
+    }
+
     /// The files of `r`; nothing is measured while it is busy.
     fn of(r: &RunRecord) -> Self {
         let total = if r.state.is_busy() {
@@ -125,10 +147,7 @@ impl RunFiles {
             retry::disk_use(&r.run_dir)
         };
         if total == 0 {
-            return Self {
-                size: String::new(),
-                text: String::new(),
-            };
+            return Self::none();
         }
         let size = catalog::format_size(total);
         let work = retry::disk_use(&retry::work_dir(&r.run_dir));
@@ -171,10 +190,21 @@ pub(super) struct ResultRow {
     pub(super) compare_href: String,
     /// The new model and the current default on the same frames, in words.
     pub(super) compare: String,
+    /// It was compared with the default it had when it trained (else Details points at the
+    /// Benchmark page).
+    pub(super) compared: bool,
     /// The share of the benchmark that is its own training frames, in words (empty: none).
     pub(super) trained_on: String,
     /// It is the default model now.
     pub(super) is_default: bool,
+    /// The configured `default_model` names this model's entry, which is disabled (nothing
+    /// serves as it: "default (disabled)").
+    pub(super) default_disabled: bool,
+    /// What else it serves: "night model of IPcam", "verifier of IPcam" (the row's chips).
+    pub(super) roles: Vec<String>,
+    /// "12.3 ms · GPU": its benchmark's median time per image and the device it ran on (a dash
+    /// without a benchmark).
+    pub(super) speed: String,
     pub(super) finished: String,
     pub(super) in_config: bool,
     pub(super) warnings: Vec<String>,
@@ -205,7 +235,7 @@ fn heldout_key(r: &RunRecord) -> Option<HeldoutKey> {
 /// One group of the Models tab's results list: the runs of one [`HeldoutKey`] (or one run
 /// that compares with nothing), best first.
 pub(super) struct ResultGroup {
-    /// The group's header row ("Held-out set 3f2a1c..., 4 runs ...").
+    /// The group's header row ("3 runs scored on the same held-out frames (set 3f2a1c...)").
     pub(super) head: String,
     pub(super) rows: Vec<ResultRow>,
 }
@@ -243,10 +273,11 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
             Some((fp, classes, rename)) => {
                 let short: String = fp.chars().take(6).collect();
                 let n = items.len();
-                let mut head = format!(
-                    "Held-out set {short}\u{2026}, {n} run{}",
-                    if n == 1 { "" } else { "s" }
-                );
+                let mut head = if n == 1 {
+                    format!("1 run scored on its held-out frames (set {short}\u{2026})")
+                } else {
+                    format!("{n} runs scored on the same held-out frames (set {short}\u{2026})")
+                };
                 if shared(fp) {
                     head.push_str(&format!(", classes {}", classes.join(", ")));
                     let merges = merges_text(rename);
@@ -254,17 +285,12 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
                         head.push_str(&format!(" ({merges})"));
                     }
                 }
-                if n > 1 {
-                    head.push_str(" \u{2014} scores compare only inside a group");
-                }
                 head
             }
-            None if *benchmarked => {
-                "Held-out set not recorded (a run of an older version): its scores compare with \
-                 no other run"
-                    .to_string()
-            }
-            None => "Not benchmarked".to_string(),
+            None if *benchmarked => "Scored before held-out sets were recorded (an older \
+                                     version): compares with no other run"
+                .to_string(),
+            None => "Not benchmarked yet".to_string(),
         })
         .collect();
     groups
@@ -354,7 +380,7 @@ pub(super) struct SceneChoice {
     pub(super) value: &'static str,
     pub(super) title: &'static str,
     pub(super) describe: &'static str,
-    /// The model-name prefix (`custom`, `day`, `night`, ...), for the runs line.
+    /// The model-name prefix (`custom`, `day`, `night`, ...), for the sticky bar's runs line.
     pub(super) prefix: &'static str,
     /// Shown at once (else under "Other").
     pub(super) preset: bool,
@@ -412,13 +438,14 @@ pub(super) struct SeedSummaryView {
     pub(super) cells: Vec<String>,
 }
 
-/// `0.412 (0.398-0.431)` of a [`compare::Spread`] with `decimals` places (`scale` 100 = percent).
+/// `0.412 (0.398–0.431)` of a [`compare::Spread`] with `decimals` places (`scale` 100 = percent):
+/// mean, then min to max joined by an en dash.
 fn spread_text(s: Option<&compare::Spread>, decimals: usize, scale: f64, unit: &str) -> String {
     s.map_or_else(
         || "\u{2014}".into(),
         |s| {
             format!(
-                "{:.d$}{unit} ({:.d$}EN\u{2014}{:.d$}{unit})",
+                "{:.d$}{unit} ({:.d$}\u{2013}{:.d$}{unit})",
                 s.mean * scale,
                 s.min * scale,
                 s.max * scale,
@@ -609,8 +636,9 @@ impl DatasetRow {
 }
 
 /// What every tab of the page shows (`train/training.html`, which each tab's template extends):
-/// the tab strip, the message line and the Jobs card. Rendered alone it answers a job action of
-/// a tab without a page of its own here (the Refine tab's).
+/// the tab strip, the message line and, on Import, Auto-label and Train, the line of the tab's
+/// jobs. Rendered alone it answers a job action of a tab without a page of its own here (the
+/// Refine tab's, read by its fetch).
 #[derive(Template)]
 #[template(path = "train/training.html")]
 pub(in crate::server) struct TrainPage {
@@ -620,17 +648,22 @@ pub(in crate::server) struct TrainPage {
     tab_title: &'static str,
     message: Option<String>,
     error: Option<String>,
-    /// The run queue ([`run_rows`]).
-    runs: Vec<RunRow>,
-    /// Import and auto-label jobs.
-    tasks: Vec<crate::server::train::tasks::TaskRow>,
-    /// A job is queued or running (its table starts open).
-    tasks_busy: bool,
-    /// A run or task is queued or running (the Jobs card comes first, and the training folder
-    /// cannot change).
+    /// "Last import: ..." / "Training run running: ..." ([`last_line`]), on Import, Auto-label
+    /// and Train; the Jobs tab holds the jobs themselves.
+    last: Option<LastLine>,
+    /// A run or task is queued or running (the training folder cannot change).
     jobs_busy: bool,
-    /// A run is on the queue or installed a model: the training charts' scripts load.
+    /// The Jobs or Models tab with a run that may have charts: the training charts' scripts load.
     charts: bool,
+}
+
+/// The Jobs tab (`train/jobs.html`): the live list of every job still working (drawn by
+/// `train-area.js`) and the history of the queue's jobs ([`history`]).
+#[derive(Template)]
+#[template(path = "train/jobs.html")]
+pub(in crate::server) struct JobsTab {
+    shared: TrainPage,
+    history: History,
 }
 
 /// The Import tab (`train/import.html`).
@@ -663,6 +696,8 @@ pub(in crate::server) struct AutolabelTab {
     gpu_choices: Vec<GpuChoice>,
     /// What a run may need over the large-download gate ([`ImportTab::import_large`]).
     autolabel_large: Option<String>,
+    /// The folder a run looks in (`collect.resolved_review_dir`, the Review tab's), for the bar.
+    review_dir: String,
 }
 
 /// The Train tab (`train/train.html`).
@@ -724,6 +759,8 @@ pub(in crate::server) struct TrainTab {
     /// The models folder (where a trained model goes by default).
     models_dir: String,
     training_dir: String,
+    /// The Dataset tab's exports under it, shown with the OS's one separator.
+    exports_dir: String,
     /// `training.dir` as configured (empty = the default folder).
     training_dir_setting: String,
     /// The default training folder (`<data root>/training`).
@@ -741,10 +778,87 @@ pub(in crate::server) struct ModelsTab {
     comparisons: Vec<CompareCard>,
     models: Vec<String>,
     default_model: String,
+    /// The card's first line: the default model and what serves it.
+    current: CurrentDefault,
     /// The last default switch, while it can be reverted.
     revert: Option<crate::training::switch::RevertView>,
     /// `{model: verifier}` as JSON: the Use card's confirm names the one replaced.
     verifiers: String,
+}
+
+/// `p` as shown on a page with one separator: a configured `D:/x/training` joined with `exports`
+/// would read `D:/x/training\exports` on Windows.
+fn one_separator(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s
+    }
+}
+
+/// The Models card's "Current default: ..." line: the model serving `/v1/vision/detection`
+/// (`Config::effective_default_index`), and the configured `default_model` when that is not it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct CurrentDefault {
+    /// The model that serves, empty when no model is enabled.
+    pub(super) name: String,
+    /// The configured `default_model` when it does not serve (disabled or not in the config),
+    /// else empty; `configured_state` says which ("disabled", "not in the config").
+    pub(super) configured: String,
+    pub(super) configured_state: &'static str,
+    /// No model is enabled and no `default_model` is set: nothing is served.
+    pub(super) idle: bool,
+    /// Its night model and verifier, empty when none.
+    pub(super) night: String,
+    pub(super) verifier: String,
+    /// Its results on the Benchmark page's Compare step, empty when it has none.
+    pub(super) bench_href: String,
+}
+
+impl CurrentDefault {
+    /// The default of `config`; `benchmarked` says whether a (normalized) name has results.
+    fn of(config: &crate::config::Config, benchmarked: impl Fn(&str) -> bool) -> Self {
+        // The configured default, when it is not what serves (raw name in, as every lookup).
+        let (configured, configured_state) = match config.default_model.as_deref() {
+            Some(d) => match config.model(d) {
+                Some(m) if m.enabled => (String::new(), ""),
+                Some(m) => (m.effective_name(), "disabled"),
+                None => (d.to_string(), "not in the config"),
+            },
+            None => (String::new(), ""),
+        };
+        let Some(m) = config
+            .effective_default_index()
+            .and_then(|i| config.models.get(i))
+        else {
+            return Self {
+                idle: configured.is_empty() && !config.models.is_empty(),
+                configured,
+                configured_state,
+                ..Self::default()
+            };
+        };
+        let name = m.effective_name();
+        Self {
+            configured,
+            configured_state,
+            idle: false,
+            night: m.night_model.clone().unwrap_or_default(),
+            verifier: crate::training::switch::verifiers(config)
+                .remove(&name)
+                .unwrap_or_default(),
+            bench_href: if benchmarked(&crate::model::name::normalize_name(&name)) {
+                format!(
+                    "/benchmark/compare?model={}",
+                    crate::server::config_page::encode_uri_component(&name)
+                )
+            } else {
+                String::new()
+            },
+            name,
+        }
+    }
 }
 
 /// A tab's template reads the shared fields (`base.html`, `train/training.html`,
@@ -759,7 +873,7 @@ macro_rules! shows_page {
         }
     )*};
 }
-shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab);
+shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab, JobsTab);
 
 /// Finish now applies to `r`: running or paused in its training stage, not stopped and not
 /// exporting yet ([`TrainingService::finish`] checks the same).
@@ -1117,16 +1231,38 @@ pub(in crate::server) fn flash(
     tab: &'static str,
     r: Result<String, String>,
 ) -> axum::response::Response {
+    flash_in(state, tab, HistoryFilter::default(), r)
+}
+
+/// [`flash`] with the Jobs tab's history under `filter` (a job action posts the filter it was
+/// shown under, so its answer keeps it).
+pub(in crate::server) fn flash_in(
+    state: &AppState,
+    tab: &'static str,
+    filter: HistoryFilter,
+    r: Result<String, String>,
+) -> axum::response::Response {
     match r {
-        Ok(m) => view(state, tab, Some(m), None),
-        Err(e) => view(state, tab, None, Some(e)),
+        Ok(m) => view_in(state, tab, filter, Some(m), None),
+        Err(e) => view_in(state, tab, filter, None, Some(e)),
     }
 }
 
-/// The page of `tab` (any other tab: the Jobs card alone, [`TrainPage`]).
+/// The page of `tab` (any other tab: the message alone, [`TrainPage`]).
 pub(in crate::server) fn view(
     state: &AppState,
     tab: &'static str,
+    message: Option<String>,
+    error: Option<String>,
+) -> axum::response::Response {
+    view_in(state, tab, HistoryFilter::default(), message, error)
+}
+
+/// [`view`] with the Jobs tab's history under `filter` (every other tab ignores it).
+pub(in crate::server) fn view_in(
+    state: &AppState,
+    tab: &'static str,
+    filter: HistoryFilter,
     message: Option<String>,
     error: Option<String>,
 ) -> axum::response::Response {
@@ -1136,6 +1272,7 @@ pub(in crate::server) fn view(
         message,
         error,
         runs(state),
+        filter,
         crate::training::capability_with_runs,
     ))
 }
@@ -1151,54 +1288,84 @@ pub(super) fn view_with(
     all: Vec<RunRecord>,
     cap: Capability,
 ) -> askama::Result<String> {
-    tab_view(state, tab, message, error, all, move |_| cap)
+    tab_view(
+        state,
+        tab,
+        message,
+        error,
+        all,
+        HistoryFilter::default(),
+        move |_| cap,
+    )
 }
 
 /// The shared part of the page, then only what `tab` shows; `cap` (what this machine can train,
-/// from `all`'s measured memory peaks) is asked for only by the tabs that show it.
-fn tab_view(
+/// from `all`'s measured memory peaks) is asked for only by the tabs that show it. `filter`: the
+/// Jobs tab's history (`GET /train/jobs?kind=...`, a job action's posted filter); every other tab
+/// ignores it.
+pub(super) fn tab_view(
     state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
     all: Vec<RunRecord>,
+    filter: HistoryFilter,
     cap: impl FnOnce(&[RunRecord]) -> Capability,
 ) -> askama::Result<String> {
     let config = state.config_read().clone();
-    let page = shared_page(state, tab, message, error, &all);
+    let tasks = tasks(state);
+    let page = shared_page(tab, message, error, &all, &tasks);
     match tab {
         IMPORT => import_tab(page, &config, &cap(&all)).render(),
         AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
         TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
-        MODELS => models_tab(page, &config, &all).render(),
+        MODELS => {
+            let ranks = crate::server::benchmark::model_ranks(state);
+            models_tab(page, &config, &all, |m| ranks.contains_key(m)).render()
+        }
+        JOBS => JobsTab {
+            shared: page,
+            history: history(&all, &tasks, filter),
+        }
+        .render(),
         _ => page.render(),
     }
 }
 
-/// What every tab shows of the run records `all` and the task queue.
+/// What every tab shows of the run records `all` and the task records `tasks`.
 fn shared_page(
-    state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
     all: &[RunRecord],
+    tasks: &[crate::training::task::TaskRecord],
 ) -> TrainPage {
-    let tasks = crate::server::train::tasks::task_rows(&tasks(state));
-    let tasks_busy = tasks.iter().any(|t| t.busy);
+    let last = match tab {
+        IMPORT => Some(HistoryKind::Task(TaskKind::Import)),
+        AUTOLABEL => Some(HistoryKind::Task(TaskKind::Autolabel)),
+        TRAIN => Some(HistoryKind::Training),
+        _ => None,
+    };
     TrainPage {
         page: Page::new(tab),
         tab,
         tab_title: tab_title(tab),
         message,
         error,
-        runs: run_rows(all),
-        jobs_busy: tasks_busy || all.iter().any(|r| r.state.is_busy()),
-        // The queue's rows and the Models tab's results ([`result_items`]).
-        charts: all
-            .iter()
-            .any(|r| r.state != RunState::Done || r.output.is_some()),
-        tasks,
-        tasks_busy,
+        // Auto-label's line also follows a busy overlap check (Review starts it; nothing else
+        // outside Jobs shows it).
+        last: last.map(|k| {
+            let also: &[HistoryKind] = if tab == AUTOLABEL {
+                &[HistoryKind::Task(TaskKind::Overlaps)]
+            } else {
+                &[]
+            };
+            last_line_with(k, also, all, tasks)
+        }),
+        jobs_busy: tasks.iter().any(|t| t.state.is_busy()) || all.iter().any(|r| r.state.is_busy()),
+        // The history's runs and the Models tab's results ([`result_items`]).
+        charts: (tab == JOBS && !all.is_empty())
+            || (tab == MODELS && all.iter().any(|r| r.output.is_some())),
     }
 }
 
@@ -1232,6 +1399,7 @@ fn autolabel_tab(
     let (_, autolabel_large) = large_downloads(cap, config.allow_large_downloads, &env, &paths);
     AutolabelTab {
         shared: page,
+        review_dir: one_separator(&config.collect.resolved_review_dir(&config.data_root())),
         labeler_device: cap.accelerator.as_ref().map_or_else(
             || "not available: needs an NVIDIA GPU or Apple silicon".to_string(),
             |a| format!("PyTorch on {}", a.torch_backend()),
@@ -1256,7 +1424,7 @@ fn train_tab(
     TrainTab {
         shared: page,
         available: cap.available,
-        summary: cap.summary(),
+        summary: crate::text::capitalized(&cap.summary()),
         reasons: cap.reasons.clone(),
         env_ready: env.ready,
         env_note: env.note,
@@ -1289,7 +1457,8 @@ fn train_tab(
         bench_devices,
         bench_auto,
         models_dir: paths.export.models.display().to_string(),
-        training_dir: crate::training::training_dir(config).display().to_string(),
+        training_dir: one_separator(&crate::training::training_dir(config)),
+        exports_dir: one_separator(&crate::training::training_dir(config).join("exports")),
         training_dir_setting: config
             .training
             .dir
@@ -1303,18 +1472,38 @@ fn train_tab(
     }
 }
 
-fn models_tab(page: TrainPage, config: &crate::config::Config, all: &[RunRecord]) -> ModelsTab {
+/// The Models tab; `benchmarked` says whether a model (by normalized name) has saved benchmark
+/// results.
+fn models_tab(
+    page: TrainPage,
+    config: &crate::config::Config,
+    all: &[RunRecord],
+    benchmarked: impl Fn(&str) -> bool,
+) -> ModelsTab {
     let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
     let current = crate::training::switch::current_default(config).unwrap_or_default();
+    let shown = CurrentDefault::of(config, benchmarked);
+    let disabled_default = if shown.configured_state == "disabled" {
+        shown.configured.as_str()
+    } else {
+        ""
+    };
     ModelsTab {
         shared: page,
-        results: result_groups(result_items(all, &names, &current)),
+        results: result_groups(result_items(
+            all,
+            &names,
+            &current,
+            disabled_default,
+            &roles_of(config),
+        )),
         comparisons: compare_cards(all),
         default_model: config
             .effective_default_index()
             .and_then(|i| config.models.get(i))
             .map(|m| m.effective_name())
             .unwrap_or_default(),
+        current: shown,
         models: names,
         revert: crate::training::switch::revert_view(config),
         verifiers: serde_json::to_string(&crate::training::switch::verifiers(config))
@@ -1594,60 +1783,122 @@ fn warnings_of(r: &RunRecord) -> Vec<String> {
         .map_or_else(Vec::new, |d| d.warnings.clone())
 }
 
-/// The run queue: every run of `all` not done, newest first.
-fn run_rows(all: &[RunRecord]) -> Vec<RunRow> {
-    all.iter()
-        .rev()
-        .filter(|r| r.state != RunState::Done)
-        .map(|r| {
-            let can_retry = retry::retry_checkpoint(r).is_ok();
-            RunRow {
-                warnings: warnings_of(r),
-                can_retry,
-                retry_note: if can_retry {
-                    retry::partial_note(r)
-                } else {
-                    String::new()
-                },
-                files: RunFiles::of(r),
-                id: r.id.clone(),
-                name: r.name.clone(),
-                model: r.request.recipe.label(),
-                state: r.state.as_str(),
-                busy: r.state.is_busy(),
-                can_finish: can_finish(r),
-                extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
-                extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
-                extend_no: extension(r).map_or(0, |n| n.extension),
-                percent: r.percent,
-                describe: r.describe(),
-                dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
-                    let mut t = format!(
-                        "{} train / {} val / {} held out",
-                        d.train_images, d.valid_images, d.heldout_images
-                    );
-                    if let Some(b) = &d.balance_summary {
-                        t.push_str(&format!(" \u{b7} balanced: {b}"));
-                    }
-                    t
-                }),
-                log_tail: r
-                    .log
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+/// The Jobs tab's row of run `r` ([`super::history`]).
+pub(super) fn run_row(r: &RunRecord) -> RunRow {
+    let can_retry = retry::retry_checkpoint(r).is_ok();
+    // Measured only where deleting the files is the row's question: a failed or cancelled run
+    // (a finished model's files are the Models tab's). The history lists up to 100 finished
+    // runs, and each measure walks the run's folder.
+    let files = if matches!(r.state, RunState::Failed | RunState::Cancelled) {
+        RunFiles::of(r)
+    } else {
+        RunFiles::none()
+    };
+    RunRow {
+        warnings: warnings_of(r),
+        can_retry,
+        retry_note: if can_retry {
+            retry::partial_note(r)
+        } else {
+            String::new()
+        },
+        // A model was made: the Models tab has its row (`#run-<id>`).
+        done: r.state == RunState::Done && r.output.is_some(),
+        confirm: files.confirm(r),
+        // A queued run has nothing to draw yet; one that runs, or wrote a history, has.
+        charts: matches!(r.state, RunState::Running | RunState::Paused)
+            || r.run_dir
+                .join(crate::training::service::history::HISTORY_FILE)
+                .is_file(),
+        files,
+        id: r.id.clone(),
+        name: r.name.clone(),
+        model: r.request.recipe.label(),
+        state: r.state.as_str(),
+        busy: r.state.is_busy(),
+        can_finish: can_finish(r),
+        extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
+        extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
+        extend_no: extension(r).map_or(0, |n| n.extension),
+        percent: r.percent,
+        describe: r.describe(),
+        outcome: match (r.state, &r.output) {
+            (s, _) if s.is_busy() => Outcome::default(),
+            (RunState::Failed, _) => outcome(
+                RunState::Failed,
+                r.stage.map(crate::training::job::TrainStage::label),
+                r.error.as_deref().unwrap_or("unknown error"),
+            ),
+            (RunState::Done, Some(o)) => Outcome {
+                head: format!("Made {}.", o.name),
+                more: o.onnx.display().to_string(),
+            },
+            (s, _) => outcome(s, None, &r.describe()),
+        },
+        dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
+            let mut t = format!(
+                "{} train / {} val / {} held out",
+                d.train_images, d.valid_images, d.heldout_images
+            );
+            if let Some(b) = &d.balance_summary {
+                t.push_str(&format!(" \u{b7} balanced: {b}"));
             }
-        })
-        .collect()
+            t
+        }),
+        log_tail: r
+            .log
+            .iter()
+            .rev()
+            .take(6)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// What each configured model serves for others, by [`normalize_name`] of the name it is set
+/// under (raw names in, as every config lookup): "night model of X",
+/// "verifier of X" (the Models tab's chips).
+fn roles_of(config: &crate::config::Config) -> BTreeMap<String, Vec<String>> {
+    use crate::model::name::normalize_name;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in config.models.iter().filter(|m| m.enabled) {
+        let name = m.effective_name();
+        if let Some(n) = &m.night_model {
+            out.entry(normalize_name(n))
+                .or_default()
+                .push(format!("night model of {name}"));
+        }
+        if let Some(v) = &m.verify {
+            out.entry(normalize_name(&v.model))
+                .or_default()
+                .push(format!("verifier of {name}"));
+        }
+    }
+    out
+}
+
+/// "12.3 ms · GPU" of a benchmark: its median time per image and device; a dash without one.
+fn speed_text(b: Option<&BenchSummary>) -> String {
+    match b.and_then(|b| b.ms_p50.map(|m| (m, b.device.as_deref()))) {
+        Some((m, Some(d))) => format!("{m:.1} ms \u{b7} {d}"),
+        Some((m, None)) => format!("{m:.1} ms"),
+        None => "\u{2014}".to_string(),
+    }
 }
 
 /// The finished runs of `all` that installed a model, newest first, for [`result_groups`]:
-/// `names` are the configured models, `current` the default model's name.
-fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<GroupItem> {
+/// `names` are the configured models, `current` the default model's name, `disabled_default`
+/// the configured default's entry when it is disabled (else empty), `roles` what each serves for
+/// others ([`roles_of`]).
+fn result_items(
+    all: &[RunRecord],
+    names: &[String],
+    current: &str,
+    disabled_default: &str,
+    roles: &BTreeMap<String, Vec<String>>,
+) -> Vec<GroupItem> {
     all.iter()
         .rev()
         .filter(|r| r.state == RunState::Done)
@@ -1673,20 +1924,33 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
                     benchmark: bench_text(r.benchmark.as_ref(), r.benchmark_error.as_deref()),
                     compare_href: compare_href(r.benchmark.as_ref()),
                     compare: bench::compare_text(r.benchmark.as_ref(), r.baseline.as_ref()),
+                    compared: r.benchmark.is_some()
+                        && r.baseline.as_ref().is_some_and(|b| b.summary.is_some()),
                     trained_on: r
                         .benchmark
                         .as_ref()
                         .and_then(|b| b.trained_on_share)
                         .and_then(bench::trained_chip)
                         .unwrap_or_default(),
-                    is_default: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name))
-                        && o.name.eq_ignore_ascii_case(current),
+                    is_default: names
+                        .iter()
+                        .any(|n| crate::model::name::same_model_name(n, &o.name))
+                        && crate::model::name::same_model_name(&o.name, current),
+                    default_disabled: !disabled_default.is_empty()
+                        && crate::model::name::same_model_name(&o.name, disabled_default),
+                    roles: roles
+                        .get(&crate::model::name::normalize_name(&o.name))
+                        .cloned()
+                        .unwrap_or_default(),
+                    speed: speed_text(r.benchmark.as_ref()),
                     finished: r
                         .finished
                         .as_deref()
                         .map(crate::clock::display_stored)
                         .unwrap_or_default(),
-                    in_config: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name)),
+                    in_config: names
+                        .iter()
+                        .any(|n| crate::model::name::same_model_name(n, &o.name)),
                     warnings: warnings_of(r),
                     confirm: files.confirm(r),
                     files,
@@ -1696,25 +1960,15 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
         .collect()
 }
 
-/// The Datasets list: `training.datasets` as saved, then the exports found under the training
-/// folder that are not saved.
+/// The Datasets list: [`crate::training::offered_exports`], the one list of exports.
 fn dataset_rows(config: &crate::config::Config) -> Vec<DatasetRow> {
-    let mut v: Vec<DatasetRow> = config
-        .training
-        .datasets
-        .iter()
-        .map(|d| {
-            let dir = config.data_path(d);
-            DatasetRow::of(d.display().to_string(), &dir, dir.is_dir(), true)
+    crate::training::offered_exports(config)
+        .into_iter()
+        .map(|o| {
+            let exists = !o.saved || o.dir.is_dir();
+            DatasetRow::of(o.path.display().to_string(), &o.dir, exists, o.saved)
         })
-        .collect();
-    for d in crate::training::discover_exports(config) {
-        let path = d.display().to_string();
-        if !v.iter().any(|r| r.path == path) {
-            v.push(DatasetRow::of(path, &d, true, false));
-        }
-    }
-    v
+        .collect()
 }
 
 /// An optional setting as its field shows it: blank when unset.
@@ -1851,6 +2105,36 @@ mod tests {
         ComputeCapability, CudaInfo, GpuAdapter, GpuVendor, HardwareInfo, apple_gpu,
     };
     use crate::training::capability::capability;
+
+    #[test]
+    fn a_shown_folder_has_one_separator() {
+        let p = std::path::Path::new("D:/x/training").join("exports");
+        let s = one_separator(&p);
+        if cfg!(windows) {
+            assert_eq!(s, r"D:\x\training\exports");
+        } else {
+            assert_eq!(s, "D:/x/training/exports");
+        }
+    }
+
+    #[test]
+    fn a_seed_spread_reads_mean_then_min_to_max() {
+        // A Comparison card's "mean of N seeds" row read "0.715 (0.713EN—0.717)".
+        let s = compare::Spread {
+            mean: 0.715,
+            min: 0.713,
+            max: 0.717,
+        };
+        assert_eq!(
+            spread_text(Some(&s), 3, 1.0, ""),
+            "0.715 (0.713\u{2013}0.717)"
+        );
+        assert_eq!(
+            spread_text(Some(&s), 1, 100.0, " %"),
+            "71.5 % (71.3\u{2013}71.7 %)"
+        );
+        assert_eq!(spread_text(None, 3, 1.0, ""), "\u{2014}");
+    }
 
     fn nvidia(name: &str, cc: (u32, u32), vram_mb: u64, ordinal: u32) -> GpuAdapter {
         GpuAdapter {
@@ -2034,7 +2318,146 @@ mod tests {
     }
 
     #[test]
-    fn run_rows_and_result_items_split_the_records_newest_first() {
+    fn a_models_row_names_what_it_serves_and_its_speed() {
+        let model = |name: &str, night: Option<&str>, verify: Option<&str>, enabled: bool| {
+            let mut m = crate::config::ModelConfig {
+                name: Some(name.into()),
+                enabled,
+                night_model: night.map(str::to_string),
+                ..Default::default()
+            };
+            m.verify = verify.map(|v| crate::verify::VerifyConfig {
+                model: v.into(),
+                ..Default::default()
+            });
+            m
+        };
+        let config = crate::config::Config {
+            models: vec![
+                // Any spelling a config lookup takes: case, a `.onnx` file name.
+                model("IPcam", Some("Night-Mine"), Some("night-mine.onnx"), true),
+                model("Other", Some("Night-Mine"), None, false),
+            ],
+            ..Default::default()
+        };
+        let roles = roles_of(&config);
+        assert_eq!(
+            roles["night-mine"],
+            ["night model of IPcam", "verifier of IPcam"],
+            "a disabled model is served by nothing"
+        );
+        assert_eq!(roles.len(), 1);
+        let b = BenchSummary {
+            ms_p50: Some(12.34),
+            device: Some("openvino:gpu".into()),
+            ..Default::default()
+        };
+        assert_eq!(speed_text(Some(&b)), "12.3 ms \u{b7} openvino:gpu");
+        assert_eq!(speed_text(None), "\u{2014}");
+    }
+
+    #[test]
+    fn the_current_default_line_names_what_serves_it_and_its_results() {
+        let config = crate::config::Config {
+            models: vec![
+                crate::config::ModelConfig {
+                    name: Some("Old".into()),
+                    enabled: false,
+                    ..Default::default()
+                },
+                crate::config::ModelConfig {
+                    name: Some("IPcam General".into()),
+                    enabled: true,
+                    night_model: Some("night-x".into()),
+                    verify: Some(crate::verify::VerifyConfig {
+                        enabled: true,
+                        model: "checker".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        // Results are looked up by the normalized name; the link encodes the configured one.
+        let c = CurrentDefault::of(&config, |m| m == "ipcam general");
+        assert_eq!(c.name, "IPcam General");
+        assert_eq!(
+            (c.night.as_str(), c.verifier.as_str()),
+            ("night-x", "checker")
+        );
+        assert_eq!(c.bench_href, "/benchmark/compare?model=IPcam%20General");
+        let none = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            none.bench_href, "",
+            "no results: the line links the Benchmark page"
+        );
+        let mut bare = config.clone();
+        bare.models[1].night_model = None;
+        bare.models[1].verify = None;
+        let c = CurrentDefault::of(&bare, |_| false);
+        assert_eq!((c.night.as_str(), c.verifier.as_str()), ("", ""));
+        assert_eq!(
+            CurrentDefault::of(&crate::config::Config::default(), |_| true),
+            CurrentDefault::default(),
+            "no model, no line"
+        );
+        assert_eq!(
+            (c.configured.as_str(), c.idle),
+            ("", false),
+            "the default serves"
+        );
+    }
+
+    #[test]
+    fn a_disabled_or_missing_default_is_said_with_what_serves_instead() {
+        let model = |name: &str, enabled: bool| crate::config::ModelConfig {
+            name: Some(name.into()),
+            enabled,
+            ..Default::default()
+        };
+        // The configured default is disabled and nothing else is enabled: nothing serves.
+        let mut config = crate::config::Config {
+            models: vec![
+                model("custom-rf-detr-nano-6", false),
+                model("IPcam-general", false),
+            ],
+            default_model: Some("custom-rf-detr-nano-6".into()),
+            ..Default::default()
+        };
+        let c = CurrentDefault::of(&config, |_| true);
+        assert_eq!(c.name, "", "nothing is served");
+        assert_eq!(
+            (c.configured.as_str(), c.configured_state, c.idle),
+            ("custom-rf-detr-nano-6", "disabled", false)
+        );
+        // Another model is enabled: it serves in the default's place, and the line names both.
+        config.models[1].enabled = true;
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(c.name, "IPcam-general");
+        assert_eq!(
+            (c.configured.as_str(), c.configured_state),
+            ("custom-rf-detr-nano-6", "disabled")
+        );
+        // A default the config does not list.
+        config.default_model = Some("gone".into());
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            (c.name.as_str(), c.configured.as_str(), c.configured_state),
+            ("IPcam-general", "gone", "not in the config")
+        );
+        // No default set and no model enabled.
+        config.default_model = None;
+        config.models[1].enabled = false;
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            (c.name.as_str(), c.configured.as_str(), c.idle),
+            ("", "", true)
+        );
+    }
+
+    #[test]
+    fn run_rows_and_result_items_read_the_records() {
         use crate::server::train::runs::tests::record;
         let mut done = record(
             "d1",
@@ -2060,16 +2483,36 @@ mod tests {
         failed.log = (1..=8).map(|i| format!("line {i}")).collect();
         let queued = record("q1", SceneFilter::DAY, None, RunState::Queued, None);
         let all = vec![done, failed, no_model, queued];
-        let rows = run_rows(&all);
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["q1", "f1"]);
-        assert_eq!(
-            rows[1].log_tail,
-            "line 3\nline 4\nline 5\nline 6\nline 7\nline 8"
-        );
-        assert!(rows[0].busy && !rows[1].busy);
+        let (q, f) = (run_row(&all[3]), run_row(&all[1]));
+        assert_eq!(f.log_tail, "line 3\nline 4\nline 5\nline 6\nline 7\nline 8");
+        assert!(q.busy && !f.busy);
+        // A running run shows its charts' row, a queued one not yet (nothing to draw), a finished
+        // one only with a history file.
+        assert!(!q.charts && !f.charts);
+        let mut running = all[3].clone();
+        running.state = RunState::Running;
+        assert!(run_row(&running).charts);
+        // Only a run that made a model links its Models row.
+        assert!(run_row(&all[0]).done && !run_row(&all[2]).done && !f.done);
+        // Disk use is measured for a failed or cancelled run only (Remove and delete files).
+        let dir = std::env::temp_dir().join(format!("bop-run-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("weights.bin"), vec![0u8; 4096]).unwrap();
+        for (st, measured) in [
+            (RunState::Failed, true),
+            (RunState::Cancelled, true),
+            (RunState::Done, false),
+        ] {
+            let mut r = all[1].clone();
+            r.state = st;
+            r.run_dir = dir.clone();
+            assert_eq!(!run_row(&r).files.size.is_empty(), measured, "{st:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         let names = vec!["mine".to_string(), "other".to_string()];
-        let items = result_items(&all, &names, "MINE");
+        let mut roles = BTreeMap::new();
+        roles.insert("mine".to_string(), vec!["night model of other".to_string()]);
+        let items = result_items(&all, &names, "MINE", "", &roles);
         assert_eq!(
             items.len(),
             1,
@@ -2081,10 +2524,19 @@ mod tests {
         assert!(row.in_config && row.is_default);
         // AP50-95 on every held-out frame (the `all` scene: (0.5 + 0.4 + 0.3) / 3).
         assert_eq!(row.ap, "0.400");
+        assert_eq!(row.roles, ["night model of other"]);
         assert!(items[0].benchmarked);
-        let not_default = result_items(&all, &names, "other");
+        let not_default = result_items(&all, &names, "other", "", &BTreeMap::new());
         assert!(not_default[0].row.in_config && !not_default[0].row.is_default);
-        assert!(!result_items(&all, &[], "Mine")[0].row.in_config);
+        assert!(!not_default[0].row.default_disabled);
+        // The configured default's entry is disabled: its row says so, and is not the default.
+        let disabled = result_items(&all, &names, "", "mine", &BTreeMap::new());
+        assert!(disabled[0].row.default_disabled && !disabled[0].row.is_default);
+        assert!(
+            !result_items(&all, &[], "Mine", "", &BTreeMap::new())[0]
+                .row
+                .in_config
+        );
     }
 
     #[test]
@@ -2141,24 +2593,33 @@ mod tests {
         let dir = root.to_path_buf();
         let state = crate::server::test_util::test_state_with(move |c| c.download_dir = Some(dir));
         let probed = std::cell::Cell::new(false);
-        let page = tab_view(&state, tab, Some("done".into()), None, all, |_| {
-            probed.set(true);
-            mac()
-        })
+        let page = tab_view(
+            &state,
+            tab,
+            Some("done".into()),
+            None,
+            all,
+            HistoryFilter::default(),
+            |_| {
+                probed.set(true);
+                mac()
+            },
+        )
         .unwrap();
         (page, probed.get())
     }
 
-    /// Each tab renders its own cards on the shared page (its tab marked, the message, the Jobs
-    /// card, its own script) and no other tab's, and only Import, Auto-label and Train ask for the
-    /// capability. A job action of the Refine tab gets the Jobs card alone, with the Models script.
+    /// Each tab renders its own cards on the shared page (its tab marked, the message, its own
+    /// script) and no other tab's, and only Import, Auto-label and Train ask for the capability;
+    /// those three show the line of their jobs (`id="jobs"`), whose rows are on the Jobs tab. A job
+    /// action of the Refine tab gets the message alone, with the Models script.
     #[test]
     fn each_tab_renders_only_its_own_cards() {
         use crate::server::train::REFINE;
         let root = crate::test_dirs::TempDir::new("train-view-tabs");
         // A comparison group of two installed models: the Models tab's results and Comparison.
         let all = || vec![installed("a", Some("g")), installed("b", Some("g"))];
-        let cards: [(&str, &[&str], &str); 5] = [
+        let cards: [(&str, &[&str], &str); 6] = [
             (
                 IMPORT,
                 &["id=\"import\"", "id=\"import-form\""],
@@ -2180,6 +2641,15 @@ mod tests {
                 "train-train.js",
             ),
             (MODELS, &["id=\"use\"", "id=\"compare\""], "train-models.js"),
+            (
+                JOBS,
+                &[
+                    "id=\"train-jobs\"",
+                    "id=\"history\"",
+                    "id=\"training-history\"",
+                ],
+                "train-jobs.js",
+            ),
             (REFINE, &[], "train-models.js"),
         ];
         for (tab, own, script) in cards {
@@ -2188,10 +2658,25 @@ mod tests {
             crate::server::page::assert_rail(&page, tab, tab);
             assert!(page.contains("<p class=\"notice\">done</p>"), "{tab}");
             assert_eq!(
-                page.matches("<div class=\"card\" id=\"jobs\">").count(),
-                1,
+                page.matches(" id=\"jobs\"").count(),
+                usize::from([IMPORT, AUTOLABEL, TRAIN].contains(&tab)),
                 "{tab}"
             );
+            if tab == TRAIN {
+                // Two installed runs and nothing busy: the newest one's end.
+                assert!(
+                    page.contains(
+                        "<p class=\"muted tr-last\" id=\"jobs\">Last training run: queued "
+                    ),
+                    "{page}"
+                );
+                assert!(
+                    page.contains(
+                        "<a href=\"/train/jobs?kind=training\">All training jobs &rsaquo;</a></p>"
+                    ),
+                    "{page}"
+                );
+            }
             assert!(page.contains(&format!("/static/{script}?v=")), "{tab}");
             for id in own {
                 assert!(page.contains(id), "{tab} lacks {id}");
@@ -2207,9 +2692,9 @@ mod tests {
         }
     }
 
-    /// The training charts' scripts load when a run is on the queue (its Jobs row, every tab) or
-    /// installed a model (the Models tab's results), and not without runs or for a finished run
-    /// without a model.
+    /// The training charts' scripts load on the Jobs tab with any run (its history's rows) and on
+    /// the Models tab with a run that installed a model (its results), never on the other tabs,
+    /// which show no run.
     #[test]
     fn chart_scripts_load_only_with_a_run_to_chart() {
         use crate::server::train::REFINE;
@@ -2236,10 +2721,14 @@ mod tests {
             None,
         );
         assert!(charts(MODELS, vec![installed("a", None)]));
-        assert!(!charts(MODELS, vec![no_model]));
-        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE] {
-            assert!(charts(tab, busy()), "{tab}");
+        assert!(!charts(MODELS, vec![no_model.clone()]));
+        assert!(!charts(MODELS, busy()));
+        assert!(charts(JOBS, busy()) && charts(JOBS, vec![no_model]));
+        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE, JOBS] {
             assert!(!charts(tab, Vec::new()), "{tab}");
+        }
+        for tab in [IMPORT, AUTOLABEL, TRAIN, REFINE] {
+            assert!(!charts(tab, busy()), "{tab}");
         }
     }
 }

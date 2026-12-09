@@ -1,8 +1,9 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/head.html" %}
-<p class="warn">The collector saves frames Blue Iris sends to this machine, with what the model saw, for review and training. They contain whatever your cameras see. They stay on this machine in the folder below and are never uploaded anywhere. Format: <code>docs/DATASET.md</code>.</p>
+<details class="more-line note-info" id="collect-privacy"><summary>Collected frames show whatever your cameras see; they stay on this machine and are never uploaded. <span class="more-word" aria-hidden="true">More</span></summary><p>The collector saves frames Blue Iris sends to this machine, for review and training, in the folder below. Each frame keeps the image as Blue Iris sent it and, in a small file beside it: the camera, the time, the model and device that looked at it, the scene (day, night or IR), the image's brightness and colour figures, its size, the confidence threshold, the boxes the model found (those below the threshold or filtered out too), the buckets that kept it, a picture fingerprint that spots near duplicates, and the address the image came from.</p><p>{% if max_gb == "0" && max_age_days == 0 %}No size or age limit is set: frames stay until you delete them.{% else if max_age_days == 0 %}Once the frames that can be deleted pass {{ max_gb }} GB, the oldest are deleted first; age alone deletes none.{% else if max_gb == "0" %}A frame is deleted once it is {{ max_age_days }} days old.{% else %}A frame is deleted once it is {{ max_age_days }} days old, and sooner, oldest first, once the frames that can be deleted pass {{ max_gb }} GB.{% endif %} Reviewed frames and frames with boxes waiting for a decision are never deleted. Nothing here sends a frame anywhere. The file layout is described in docs/DATASET.md of the documentation.</p></details>
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
 {% if let Some(d) = disabled %}
@@ -18,9 +19,9 @@
   <div class="facts">
     <div><span class="k">Collection</span> {% if enabled %}on{% else %}off{% endif %}</div>
     <div><span class="k">Folder</span> <code>{{ dir }}</code></div>
-    <div><span class="k">Frames</span> {{ frames }}</div>
+    <div><span class="k">Frames collected {% call ui::term("frames_collected", "frames collected") %}{% endcall %}</span> {{ frames }}</div>
     <div><span class="k">Disk used</span> {{ disk_line }}</div>
-    <div><span class="k">Review queue</span> {{ queued }} frame(s)</div>
+    <div id="collect-review"><span class="k">To review {% call ui::term("frames_to_review", "frames to review") %}{% endcall %}</span> {% if let Some(p) = review_problem %}<span class="error">{{ p }}</span>{% else if let Some(r) = review %}<a href="/train/review">{{ r.to_review }} in the Review list</a>{% if r.not_sent > 0 %} &middot; <a href="/train/review?source=all">{{ r.not_sent }} not sent to review</a> {% call ui::term("frames_not_sent", "not sent to review") %}{% endcall %}{% endif %}{% if let Some(f) = r.other_folder %} <span class="muted small">(in the folder under review, <code>{{ f }}</code>)</span>{% endif %}{% else %}<span class="muted">counting&hellip; reload in a moment</span>{% endif %}</div>
     <div><span class="k">Requests seen</span> {{ health.counts.requests_seen }} since this service started</div>
     <div><span class="k">Frames saved</span> {{ health.counts.frames_saved }} since this service started</div>
     <div><span class="k">Last frame</span> {% if let Some(t) = health.last_frame_when %}{{ t }}{% else %}none yet{% endif %}</div>
@@ -36,17 +37,16 @@
 </div>
 
 <div class="card">
-  <h2>Settings <span class="tag now">applies now</span></h2>
+  <h2>Settings <span class="chip info">applies when saved</span></h2>
   <form method="post" action="/train/collect/settings">
     <label class="check"><input type="checkbox" name="enabled"{% if enabled %} checked{% endif %}> Collect frames</label>
     <div class="fields">
       <label>Max size (GB) <input type="number" name="max_gb" min="0.1" step="0.1" value="{{ max_gb }}"></label>
       <label>Max age (days, 0 = keep) <input inputmode="numeric" type="number" name="max_age_days" min="0" step="1" value="{{ max_age_days }}"></label>
     </div>
-    <div class="actions"><button type="submit">Save</button></div>
     <details class="tr-more" id="collect-advanced">
       <summary>Advanced</summary>
-      <p class="muted">Which kinds of frame are kept, how often, and how alike two frames may be. Saved with the button above.</p>
+      <p class="muted">Which kinds of frame are kept, how often, and how alike two frames may be. Saved with the button below.</p>
       <div class="scroll">
       <table class="buckets rcards rgrid">
         <thead><tr><th>Bucket</th><th>Saved when</th><th>On</th><th>Rate (0..1)</th><th>Min interval per camera (s)</th><th class="num">Saved</th></tr></thead>
@@ -64,6 +64,7 @@
         </tbody>
       </table>
       </div>
+      <p class="muted small">Saved: the frames each bucket kept. A frame can be kept for more than one bucket, so the column can add up to more than the frames collected.</p>
       <div class="fields">
         <label>Near-threshold margin <input type="number" name="near_threshold.margin" min="0.01" max="0.5" step="0.01" value="{{ near_margin }}"></label>
         <label>Dedup distance (dHash bits) <input inputmode="numeric" type="number" name="dedup_hamming" min="0" max="32" step="1" value="{{ dedup_hamming }}"></label>
@@ -81,13 +82,14 @@
       </table>
       </div>
     </details>
+    <div class="actions"><button type="submit">Save</button></div>
   </form>
 </div>
 
 <div class="card">
   <h2>Frames by detected class</h2>
   <p class="muted">The labels the model reported when the frame was collected (a frame counts once per class). Reviewed labels are counted on the <a href="/train/dataset#coverage">Dataset</a> tab and in the export report.</p>
-  {% if labels.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
+  {% if labels.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
   <div class="scroll">
   <table data-sort="classes">
     <thead><tr><th>Class</th><th class="num">day</th><th class="num">night</th><th class="num">ir</th><th class="num">Total</th></tr></thead>
@@ -101,11 +103,11 @@
 
 <div class="card">
   <h2>Cameras</h2>
-  {% if cameras.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
+  {% if cameras.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
   <table class="rcards" data-sort="cameras">
-    <thead><tr><th>Camera</th><th class="num">Frames</th><th class="num">MB</th><th>Newest</th></tr></thead>
+    <thead><tr><th>Camera</th><th class="num">Frames</th><th class="num">Size</th><th>Newest</th></tr></thead>
     <tbody>
-    {% for c in cameras %}<tr><td class="rc-title">{{ c.name }}</td><td class="num" data-label="Frames">{{ c.frames }}</td><td class="num" data-label="MB">{{ c.mb }}</td><td data-label="Newest">{{ c.newest }}</td></tr>{% endfor %}
+    {% for c in cameras %}<tr><td class="rc-title">{{ c.name }}</td><td class="num" data-label="Frames">{{ c.frames }}</td><td class="num" data-label="Size">{{ c.size }}</td><td data-label="Newest">{{ c.newest }}</td></tr>{% endfor %}
     </tbody>
   </table>
   {% endif %}
@@ -113,8 +115,8 @@
 
 <div class="card">
   <h2>Imported footage</h2>
-  <p class="muted">Frames imported on the <a href="/train/import">Import</a> tab or with <code>train import</code> (videos, image folders, Blue Iris clips, URLs, pinned open footage) are stored here like collected frames, with no bucket, and queued for review. Their sidecars carry the source and licence.</p>
-  {% if imports.is_empty() %}<p class="muted">No imports yet.</p>{% else %}
+  <p class="muted">Frames imported on the <a href="/train/import">Import</a> tab or with <code>train import</code> are stored here like collected frames and queued for review, each with its source and licence.</p>
+  {% if imports.is_empty() %}<p class="muted">No imports yet: <a href="/train/import">import footage</a> from videos, image folders, Blue Iris clips or a URL.</p>{% else %}
   <div class="scroll"><table class="rcards" data-sort="imports">
     <thead><tr><th>Import</th><th>Source</th><th>Licence</th><th class="num">Frames</th><th>Scenes</th><th>Cameras</th></tr></thead>
     <tbody>{% for i in imports %}<tr><td class="rc-title-plain"><code>{{ i.id }}</code><br><span class="muted small">{{ i.created_shown() }}</span></td><td data-label="Source">{{ i.source }}</td><td data-label="Licence">{{ i.license }}</td><td class="num" data-label="Frames">{{ i.frames }}</td><td data-label="Scenes">{% for (k, v) in i.scenes %}{{ k }} {{ v }} {% endfor %}</td><td data-label="Cameras">{{ i.cameras.join(", ") }}</td></tr>{% endfor %}</tbody>
@@ -124,8 +126,8 @@
 
 <div class="card">
   <h2>Newest frames</h2>
-  {% if groups.is_empty() %}<p class="muted">No frames yet.</p>{% else %}
-  <form method="post" action="/train/collect/review">
+  {% if groups.is_empty() %}<p class="muted">No frames yet: {% if enabled %}they arrive as Blue Iris sends images{% else %}turn on <em>Collect frames</em> under Settings above{% endif %}, or <a href="/train/import">import footage</a>.</p>{% else %}
+  <form method="post" action="/train/collect/review" data-ticks="frame">
     {% for g in groups %}
     <h3><code>{{ g.key }}</code> <span class="muted">{{ g.describe }}</span></h3>
     <div class="thumbs">
@@ -137,7 +139,7 @@
       {% endfor %}
     </div>
     {% endfor %}
-    <p><button type="submit">Send to review</button> <span class="muted">appends the ticked frames to <code>review-queue.jsonl</code> in the dataset folder</span></p>
+    <p><button type="submit">Send to review</button> <span class="muted" data-ticks-note aria-live="polite">Adds the ticked frames to the Review list.</span></p>
   </form>
   {% endif %}
 </div>

@@ -2086,9 +2086,16 @@ pub struct Tally {
     /// Frames to review with no label file (only their sidecar's predictions): while this is above
     /// 0, `pending_boxes` undercounts the boxes to review.
     pub unfiled_to_review: u64,
+    /// Of `pending_boxes`, those on frames of `review-queue.jsonl` (the Review list): what the
+    /// Train area calls the boxes to review.
+    pub queued_pending_boxes: u64,
+    /// Of `unfiled_to_review`, frames of `review-queue.jsonl`.
+    pub queued_unfiled: u64,
     /// Frames to review that no auto-label run has looked at ([`AutoFilter::Never`]).
     pub never_auto_labelled: u64,
-    /// Training boxes of reviewed frames, per class.
+    /// Training boxes of reviewed frames, per label as written (the export's rule: accepted and
+    /// added boxes, unsure ones left out, [`super::LabelBox::is_ignore`]); a page maps the labels through
+    /// the wanted classes before it shows them (aliases merged, unwanted classes out).
     pub coverage: BTreeMap<String, ClassCoverage>,
     /// Frames left out: unreadable label file.
     pub unreadable: u64,
@@ -2127,6 +2134,8 @@ impl Tally {
             queued_to_review,
             pending_boxes,
             unfiled_to_review,
+            queued_pending_boxes,
+            queued_unfiled,
             never_auto_labelled,
             coverage,
             unreadable,
@@ -2139,6 +2148,8 @@ impl Tally {
         self.queued_to_review += queued_to_review;
         self.pending_boxes += pending_boxes;
         self.unfiled_to_review += unfiled_to_review;
+        self.queued_pending_boxes += queued_pending_boxes;
+        self.queued_unfiled += queued_unfiled;
         self.never_auto_labelled += never_auto_labelled;
         for (class, row) in coverage {
             self.coverage.entry(class).or_default().merge(row);
@@ -2168,18 +2179,25 @@ impl Tally {
                 self.never_auto_labelled += u64::from(AutoFilter::Never.matches(labels));
                 match labels {
                     Some(l) => {
-                        self.pending_boxes += l
+                        let n = l
                             .boxes
                             .iter()
                             .filter(|b| b.state == BoxState::Pending)
                             .count() as u64;
+                        self.pending_boxes += n;
+                        if c.queued {
+                            self.queued_pending_boxes += n;
+                        }
                     }
-                    None => self.unfiled_to_review += 1,
+                    None => {
+                        self.unfiled_to_review += 1;
+                        self.queued_unfiled += u64::from(c.queued);
+                    }
                 }
             }
         }
         if let Some(l) = labels.filter(|l| l.status == Status::Reviewed) {
-            for b in l.training() {
+            for b in l.training().filter(|b| !b.is_ignore()) {
                 let row = self.coverage.entry(b.label.clone()).or_default();
                 row.boxes += 1;
                 *row.by_scene.entry(c.scene.clone()).or_default() += 1;
@@ -4110,9 +4128,12 @@ mod tests {
         };
         let mut good = auto_box("person");
         good.state = BoxState::Accepted;
+        // An accepted box marked unsure is an ignore region: no training box, not counted.
+        let mut unsure = good.clone();
+        unsure.difficult = true;
         let reviewed = LabelFile {
             status: Status::Reviewed,
-            boxes: vec![good.clone(), good, auto_box("car")],
+            boxes: vec![good.clone(), good, unsure, auto_box("car")],
             ..LabelFile::default()
         };
         let labelled = LabelFile {
@@ -4133,6 +4154,18 @@ mod tests {
         t.add(&cand("ir", "back", true), Some(&labelled));
         t.add(&cand("day", "back", false), None);
         t.add(&cand("day", "back", false), Some(&skipped));
+        // Not in the Review list: its pending box counts in all, not in the list's.
+        t.add(&cand("night", "back", false), Some(&labelled));
+        t.add(&cand("night", "back", true), None);
+        assert_eq!((t.frames, t.reviewed, t.skipped, t.to_review), (6, 1, 1, 4));
+        assert_eq!(t.queued_to_review, 2);
+        assert_eq!((t.pending_boxes, t.queued_pending_boxes), (4, 2));
+        assert_eq!((t.unfiled_to_review, t.queued_unfiled), (2, 1));
+        let mut t = Tally::default();
+        t.add(&cand("day", "gate", true), Some(&reviewed));
+        t.add(&cand("ir", "back", true), Some(&labelled));
+        t.add(&cand("day", "back", false), None);
+        t.add(&cand("day", "back", false), Some(&skipped));
         assert_eq!((t.frames, t.reviewed, t.skipped, t.to_review), (4, 1, 1, 2));
         assert_eq!(
             t.queued_to_review, 1,
@@ -4141,7 +4174,7 @@ mod tests {
         assert_eq!(t.pending_boxes, 2, "pending boxes of frames to review only");
         assert_eq!(t.never_auto_labelled, 1);
         let person = &t.coverage["person"];
-        assert_eq!(person.boxes, 2);
+        assert_eq!(person.boxes, 2, "the unsure box is no training box");
         assert_eq!(person.by_scene["day"], 2);
         assert_eq!(person.by_camera["gate"], 2);
         assert!(!t.coverage.contains_key("car"), "a pending box is no label");
@@ -5093,6 +5126,34 @@ mod tests {
             assert_eq!(tally_on(&dir, Some(threads)), want, "{threads} threads");
         }
         assert_eq!(tally(&dir), want);
+        // The Train area's "frames to review" is the Review tab's default list: the same number as
+        // its Remaining, whatever the folder holds.
+        let page = Filters::from_query(&BTreeMap::from([
+            ("status".to_string(), "unreviewed".to_string()),
+            ("source".to_string(), "queue".to_string()),
+        ]))
+        .unwrap();
+        let shown = build(&dir, &page).counts;
+        assert!(
+            shown.remaining > 0 && want.to_review > shown.remaining,
+            "{shown:?}"
+        );
+        // The walk reads no sidecar: a frame to review whose sidecar is gone or does not read is
+        // one Review cannot show (it counts it as unreadable). The rest are the same frames.
+        let no_sidecar = candidates(&dir, QueueSource::Queue)
+            .iter()
+            .filter_map(|c| Frame::resolve(&dir, &c.rel))
+            .filter(|f| {
+                matches!(f.labels(), Ok(l) if l.as_ref().is_none_or(|l| l.status == Status::Unreviewed))
+                    && f.record().is_err()
+            })
+            .count() as u64;
+        assert!(no_sidecar > 0, "the folder has such frames");
+        assert_eq!(want.queued_to_review, shown.remaining + no_sidecar);
+        assert_eq!(
+            build(&dir, &Filters::default()).counts.remaining,
+            shown.remaining
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

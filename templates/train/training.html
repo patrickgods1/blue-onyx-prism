@@ -1,23 +1,24 @@
 {% extends "base.html" %}
-{# The page of the Import, Auto-label, Train and Models tabs: each tab's template extends this and fills `card`. Rendered alone (`TrainPage`), it answers a job action of another tab with only the Jobs card. #}
+{# The page of the Import, Auto-label, Train, Models and Jobs tabs: each tab's template extends this and fills `card`. Rendered alone (`TrainPage`), it answers a job action of another tab (Refine's, read by its fetch) with only the message. #}
 {% block title %}{{ tab_title }}{% endblock %}
 {% block content %}
 {% include "train/head.html" %}
 <div class="tr">
 {% if let Some(m) = message %}<p class="notice">{{ m }}</p>{% endif %}
 {% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
-{% if jobs_busy %}{% include "train/jobs.html" %}{% endif %}
+{# The tab's jobs in one line (`id="jobs"`; Auto-label's also names a busy overlap check, which Review starts); their rows and controls are on the Jobs tab. #}
+{% if let Some(l) = last %}<p class="muted tr-last" id="jobs"{% if let Some(id) = l.busy %} data-job="{{ id }}"{% endif %}>{{ l.text }} <a href="{{ l.link }}">{{ l.link_text }} &rsaquo;</a></p>{% endif %}
 {% block card %}{% endblock %}
-{% if !jobs_busy %}{% include "train/jobs.html" %}{% endif %}
 </div>
-{% if tab != "models" %}<script src="/static/class-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
+{% if tab != "models" && tab != "jobs" %}<script src="/static/class-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endif %}{% if tab == "autolabel" %}<script src="/static/model-picker.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endif %}{% if charts %}<script src="/static/bench-core.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/bench-charts.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/train-metrics.js?v={{ crate::server::pages::asset_tag() }}"></script>
-{% endif %}{# The tab's own script; every one ends with TrainArea.follow, the Jobs card. A job action of another tab answered with this page (Refine's Pause, read by its fetch) gets the Models one, as only its Jobs card shows. #}{% if tab == "import" %}<script src="/static/train-import.js?v={{ crate::server::pages::asset_tag() }}"></script>
+{% endif %}{# The tab's own script; every one ends with TrainArea.follow (the history's rows, the Models tab's results, the "Last" line). A job action of another tab answered with this page (Refine's Pause, read by its fetch) gets the Models one. #}{% if tab == "import" %}<script src="/static/train-import.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% else if tab == "autolabel" %}<script src="/static/train-autolabel.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% else if tab == "train" %}<script src="/static/train-train.js?v={{ crate::server::pages::asset_tag() }}"></script>
+{% else if tab == "jobs" %}<script src="/static/train-jobs.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% else %}<script src="/static/train-models.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endif %}{% if tab == "import" || tab == "train" %}{% include "train/browse_dialog.html" %}{% endif %}
 {% endblock %}

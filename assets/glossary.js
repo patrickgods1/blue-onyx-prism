@@ -31,9 +31,21 @@
     fold: "One part of a dataset check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
     epoch: "One pass of training over every training frame.",
     heldout: "Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw.",
+    // The Models tab's columns (a trained model's held-out benchmark).
+    person_r: "Share of the people on every held-out frame the model finds at the confidence it runs with (a box counting at IoU 0.5).",
+    vehicle_r: "Share of the cars, trucks and buses on every held-out frame the model finds at its confidence, a car found as a truck counting.",
+    speed_p50: "Median time per held-out image on the device its benchmark ran on.",
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",
+    // The Train area's counts: one definition per word, the same number wherever it shows
+    // (src/server/train/mod.rs Summary; the strip, the rail, Collect, Dataset, Refine).
+    frames_collected: "Frames listed in the dataset folder's index files (collected and imported), the count Home and the Collect tab show too.",
+    frames_to_review: "Unreviewed frames in the Review list, the Review tab's default list (unreviewed frames never sent to it count as not sent to review).",
+    frames_not_sent: "Unreviewed frames of the dataset folder that are not in the Review list (auto-label still looks at them, and Review lists them with source all).",
+    frames_reviewed: "Frames saved as reviewed in the folder under review, whether they came through the Review list or not: what an export takes.",
+    boxes_reviewed: "Accepted and drawn boxes on every reviewed frame, by class in your class list (spellings of one class merged, unsure boxes and unwanted classes left out); an export can train on fewer, as it leaves out reopened frames, frames it cannot read and boxes under the size floor.",
+    exports: "Export folders training is offered: the Dataset tab's exports in the training folder plus dataset folders saved on the Train tab.",
     // Review: the help line, the legend and the box chips (review.js termChip).
     hard_negative: "A rejected box kept as an example of what is not an object, so the model learns to stay quiet there.",
     label_rules: "A tight box around the visible part; parked cars are cars; a cyclist is a person box plus a bicycle box; a person in a vehicle, or an object cut by the frame's edge, only when you can still recognise it; dark frames brightened before you decide; and look over the whole frame for missed objects, the commonest error.",

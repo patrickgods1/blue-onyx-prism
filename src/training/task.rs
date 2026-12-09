@@ -260,14 +260,13 @@ impl TaskRecord {
                 &self.detail,
             ),
             RunState::Done => format!("done: {}", self.summary.as_deref().unwrap_or("")),
-            RunState::Failed => format!(
-                "failed{}: {}",
-                self.stage
-                    .as_ref()
-                    .map(|s| format!(" while {s}"))
-                    .unwrap_or_default(),
-                self.error.as_deref().unwrap_or("unknown error")
-            ),
+            RunState::Failed => {
+                let error = self.error.as_deref().unwrap_or("unknown error");
+                match self.stage.as_deref() {
+                    Some(s) => format!("failed while {s}: {}", after_stage(s, error)),
+                    None => format!("failed: {error}"),
+                }
+            }
             RunState::Cancelled => match self.summary.as_deref() {
                 Some(s) if !s.is_empty() => format!("cancelled: {s}"),
                 _ => "cancelled".into(),
@@ -277,6 +276,16 @@ impl TaskRecord {
 }
 
 /// `tasks.json` beside `runs.json`.
+/// A failed task's `error` without a leading "<words>: " its `stage` already ends with (a dataset
+/// check's "fold 3 of 4: ..." under the stage "checking fold 3 of 4"), so a line that says the
+/// stage first says it once. The error keeps it where no stage is shown (the CLI).
+pub fn after_stage<'a>(stage: &str, error: &'a str) -> &'a str {
+    match error.split_once(": ") {
+        Some((head, rest)) if !head.is_empty() && stage.ends_with(head) => rest,
+        _ => error,
+    }
+}
+
 pub fn tasks_file(runs_file: &Path) -> PathBuf {
     runs_file.with_file_name(TASKS_FILE)
 }
@@ -745,6 +754,15 @@ mod tests {
         r.state = RunState::Failed;
         r.error = Some("boom".into());
         assert_eq!(r.describe(), "failed while extracting frames: boom");
+        // An error that starts with what its stage already says says it once.
+        r.stage = Some("checking fold 3 of 4".into());
+        r.error = Some("fold 3 of 4: training failed".into());
+        assert_eq!(
+            r.describe(),
+            "failed while checking fold 3 of 4: training failed"
+        );
+        assert_eq!(after_stage("extracting frames", "frames: none"), "none");
+        assert_eq!(after_stage("checking fold 3 of 4", "boom: x"), "boom: x");
     }
 
     #[test]

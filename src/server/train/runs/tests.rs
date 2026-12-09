@@ -9,7 +9,7 @@ use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::train::{MODELS, TRAIN};
+use crate::server::train::{JOBS, MODELS, TRAIN};
 use crate::training::capability::Capability;
 use crate::training::compare;
 use crate::training::dataset::{Balance, BalanceAxis, Excluded, SceneFilter};
@@ -1098,14 +1098,29 @@ async fn the_page_and_json_render_and_bad_forms_say_why() {
             .display()
             .to_string(),
     );
-    assert!(html.contains("formaction=\"/train/train/datasets\" formnovalidate name=\"remove\""));
+    // Enter in a text field of the queue form submits its first submit button (HTML's implicit
+    // submission): Queue training, never a folder's Remove, which posts its own form. Where
+    // training is not available (no supported GPU, as on CI's Linux and Windows runners) the
+    // form only saves folders, so Enter saves the typed one.
+    let first = default_submit(&html, "id=\"train\"");
+    if html.contains("id=\"train-queue\"") {
+        assert_eq!(first, "Queue training", "{html}");
+    } else {
+        assert!(
+            html.contains("Training is not available on this machine"),
+            "{html}"
+        );
+        assert_eq!(first, "Save folder", "{html}");
+    }
+    assert!(
+        html.contains("form=\"train-datasets-form\" name=\"remove\""),
+        "{html}"
+    );
+    assert!(html.contains("<form method=\"post\" action=\"/train/train/datasets\" id=\"train-datasets-form\" hidden></form>"));
+    // The Remove button's own form posts nothing but the button.
     let (_, _, _) = call(
         &state,
-        post_form(
-            "/train/train/datasets",
-            &format!("dataset={enc}&dataset_path=&remove={enc}"),
-            true,
-        ),
+        post_form("/train/train/datasets", &format!("remove={enc}"), true),
     )
     .await;
     assert!(state.config_read().training.datasets.is_empty());
@@ -1329,7 +1344,7 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
     let (run, paused) = ("pause-test-running", "pause-test-paused");
     svc.put_task_record(rec(run, RunState::Running));
     svc.put_task_record(rec(paused, RunState::Paused));
-    let (s, page) = get_text(&state, "/train/train").await;
+    let (s, page) = get_text(&state, "/train/jobs").await;
     assert_eq!(s, StatusCode::OK);
     let row = |id: &str| {
         let i = page
@@ -2282,7 +2297,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     std::fs::write(dir.join("data/dataset.json"), "{}").unwrap();
     std::fs::write(dir.join("work/run/weights/best.pt"), vec![0u8; 3000]).unwrap();
     let cap = crate::training::capability::host_for_tests();
-    let page = view_with(&state, TRAIN, None, None, recs.clone(), cap.clone()).unwrap();
+    let page = view_with(&state, JOBS, None, None, recs.clone(), cap.clone()).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(
@@ -2291,6 +2306,21 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
         "{row}"
     );
     assert!(!row.contains("data-field=\"warnings\" hidden"), "{row}");
+    // A failed row: its state a red chip, its outcome a line plus More (no "failed while ...:"
+    // prefix the State column repeats); the history's filter box sits beside its label.
+    assert!(
+        row.contains("<span class=\"chip bad\" data-field=\"state\">failed</span>"),
+        "{row}"
+    );
+    assert!(!row.contains("data-field=\"describe\""), "{row}");
+    assert!(row.contains("data-field=\"outcome\""), "{row}");
+    assert!(!row.contains(">failed while"), "{row}");
+    assert!(
+        page.contains(
+            "<label class=\"check\"><input type=\"checkbox\" name=\"failed\" value=\"1\">"
+        ),
+        "the Failed only box and its label on one line"
+    );
     assert!(row.contains("action=\"/train/jobs/retry-export\""), "{row}");
     assert!(
         row.contains("Run files: 3.0 kB on disk, 3.0 kB of it checkpoints")
@@ -2306,7 +2336,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(row.contains("name=\"delete_files\""), "{row}");
     // The checkpoint gone: no button, the files line stays.
     std::fs::remove_dir_all(dir.join("work")).unwrap();
-    let page = view_with(&state, TRAIN, None, None, recs, cap).unwrap();
+    let page = view_with(&state, JOBS, None, None, recs, cap).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(!row.contains("/train/jobs/retry-export"), "{row}");
@@ -2341,6 +2371,7 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         if let Some(b) = r.benchmark.as_mut() {
             b.heldout_fingerprint = print.map(str::to_string);
         }
+        r.finished = Some("2026-12-01T17:09:00Z".into());
         r.output = Some(TrainOutput {
             name: r.name.clone(),
             onnx: root.join(format!("{id}.onnx")),
@@ -2379,9 +2410,7 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
     let i = page.find("id=\"use\"").expect("the Use card");
     let card = &page[i..page[i..].find("</table>").map_or(page.len(), |e| i + e)];
     assert!(
-        card.contains(
-            "data-sort=\"results\" data-sort-default=\"best\" data-sort-cols=\",,,,,,,,-\""
-        ),
+        card.contains("data-sort=\"results\" data-sort-default=\"best\" data-sort-cols=\",,,,,-\""),
         "{card}"
     );
     // The rows in page order: group heads and runs.
@@ -2389,9 +2418,9 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         .split("<tr")
         .skip(1)
         .filter_map(|t| {
-            if t.starts_with(" class=\"tr-group\" data-sort-group><td colspan=\"9\">") {
+            if t.starts_with(" class=\"tr-group\" data-sort-group><td colspan=\"6\">") {
                 let head = t
-                    .split("<td colspan=\"9\">")
+                    .split("<td colspan=\"6\">")
                     .nth(1)?
                     .split("</td>")
                     .next()?;
@@ -2408,19 +2437,19 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
     assert_eq!(
         order,
         [
-            "# Held-out set f1f1f1\u{2026}, 1 run, classes person (merged: truck \u{2192} car)",
+            "# 1 run scored on its held-out frames (set f1f1f1\u{2026}), classes person (merged: \
+             truck \u{2192} car)",
             "1 day-yolo26n-g3",
-            "# Held-out set f1f1f1\u{2026}, 3 runs, classes person \u{2014} scores compare only \
-             inside a group",
+            "# 3 runs scored on the same held-out frames (set f1f1f1\u{2026}), classes person",
             "1 day-yolo26n-g1b",
             "2 day-yolo26n-g1c",
             "3 day-yolo26n-g1a",
-            "# Not benchmarked",
+            "# Not benchmarked yet",
             "1 day-yolo26n-nob",
-            "# Held-out set not recorded (a run of an older version): its scores compare with \
-             no other run",
+            "# Scored before held-out sets were recorded (an older version): compares with no \
+             other run",
             "1 day-yolo26n-old",
-            "# Held-out set f2abcd\u{2026}, 1 run",
+            "# 1 run scored on its held-out frames (set f2abcd\u{2026})",
             "1 day-yolo26n-g2",
         ],
         "{card}"
@@ -2435,9 +2464,134 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         card.contains("<td class=\"num\" data-label=\"AP50-95\">0.333</td>"),
         "{card}"
     );
-    // The detail rows follow their run and span every column.
+    // The detail rows follow their run and span every column; Details is closed (its charts are
+    // drawn when it opens) and Remove asks first, from the row's menu.
     assert!(
-        card.contains("<tr class=\"tr-switch-row\" data-sort-follow hidden><td colspan=\"9\">")
+        card.contains("<tr class=\"tr-switch-row\" data-sort-follow hidden><td colspan=\"6\">")
+    );
+    assert!(
+        card.contains(
+            "<tr class=\"tr-details-row\" data-sort-follow><td colspan=\"6\"><details \
+             class=\"tr-charts\" data-run=\""
+        ),
+        "{card}"
+    );
+    assert!(
+        card.contains("<details class=\"row-menu\"><summary aria-label=\"More actions for "),
+        "{card}"
+    );
+    assert!(
+        card.contains("data-confirm=\"Remove run day-yolo26n-g3 from the list? Its files stay.\""),
+        "{card}"
+    );
+    // Every row's Use as default is a secondary button (the page's one primary action is none of
+    // sixteen equal ones), the family and date under the name, and a run never compared with the
+    // default points at the Benchmark page.
+    assert!(
+        card.contains(
+            "<button type=\"submit\" class=\"small secondary\">Use as default&hellip;</button>"
+        ),
+        "{card}"
+    );
+    assert!(!card.contains("class=\"small\">Use as default"), "{card}");
+    assert!(
+        card.contains("&middot; trained <span class=\"nowrap\">"),
+        "{card}"
+    );
+    assert!(
+        card.contains("Not compared with the default yet. <a href=\"/benchmark/compare"),
+        "{card}"
+    );
+    assert!(
+        card.contains("<td class=\"num tr-speed\" data-label=\"Speed\">"),
+        "{card}"
+    );
+    every_row_spans_the_header(card);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every full-width row of the Models table (`colspan`) spans exactly its header's columns: a
+/// column added or dropped in one place and not the other breaks this.
+fn every_row_spans_the_header(card: &str) {
+    let head = card
+        .split("<thead>")
+        .nth(1)
+        .and_then(|t| t.split("</thead>").next())
+        .expect("the header");
+    let columns = head.matches("<th").count();
+    let spans: Vec<&str> = card
+        .split("colspan=\"")
+        .skip(1)
+        .filter_map(|t| t.split('"').next())
+        .collect();
+    assert!(!spans.is_empty(), "{card}");
+    for s in spans {
+        assert_eq!(s, columns.to_string(), "{card}");
+    }
+}
+
+/// A configured default that is disabled: the card says nothing is served and links Config;
+/// the run's row says it is the default, disabled.
+#[test]
+fn a_disabled_default_is_said_on_the_models_tab() {
+    use crate::server::test_util::test_state_with;
+    let root = std::env::temp_dir().join(format!("bop-train-off-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut r = record(
+        "off",
+        SceneFilter::DAY,
+        None,
+        RunState::Done,
+        Some((0.5, 0.2, 0.1)),
+    );
+    r.finished = Some("2026-12-01T17:09:00Z".into());
+    let name = r.name.clone();
+    r.output = Some(TrainOutput {
+        name: name.clone(),
+        onnx: root.join("off.onnx"),
+        yaml: root.join("off.yaml"),
+        provenance: root.join("off.provenance.json"),
+        family: ModelFamilyKind::Yolo26,
+        classes: vec!["person".into()],
+        license: "AGPL-3.0".into(),
+        heldout: None,
+        device: "mps".into(),
+        train_seconds: 1.0,
+    });
+    let (r2, n2) = (root.clone(), name.clone());
+    let state = test_state_with(move |c| {
+        c.download_dir = Some(r2);
+        c.models = vec![crate::config::ModelConfig {
+            name: Some(n2.clone()),
+            enabled: false,
+            ..Default::default()
+        }];
+        c.default_model = Some(n2);
+    });
+    let page = view_with(
+        &state,
+        MODELS,
+        None,
+        None,
+        vec![r],
+        crate::training::capability::host_for_tests(),
+    )
+    .unwrap();
+    assert!(
+        page.contains(&format!(
+            "<p class=\"tr-current warn\">Default: <code>{name}</code>, disabled: nothing is \
+             being served. Enable a model on the <a href=\"/config#at-models\">Config</a> page.</p>"
+        )),
+        "{page}"
+    );
+    assert!(!page.contains("Current default:"), "{page}");
+    assert!(
+        page.contains("<span class=\"chip warn\">default (disabled)</span>"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("<span class=\"chip ok\">default</span>"),
+        "{page}"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2477,15 +2631,38 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         crate::training::capability::host_for_tests(),
     )
     .unwrap();
-    // The run's dataset line carries its balance summary.
-    let i = page.find("<tr data-run=\"r9\"").unwrap();
-    let j = i + page[i..].find("</tr>").unwrap();
+    // The run's dataset line carries its balance summary (its row on the Jobs tab).
+    let jobs = view_with(
+        &state,
+        JOBS,
+        None,
+        None,
+        recs.clone(),
+        crate::training::capability::host_for_tests(),
+    )
+    .unwrap();
+    let i = jobs.find("<tr data-run=\"r9\"").unwrap();
+    let j = i + jobs[i..].find("</tr>").unwrap();
     assert!(
-        page[i..j]
+        jobs[i..j]
             .contains("412 train / 0 val / 0 held out \u{b7} balanced: 209 → 412 images/epoch"),
         "{}",
-        &page[i..j]
+        &jobs[i..j]
     );
+    // No dataset listed: the bar says so. Queue training is served enabled (train-train.js
+    // makes it wait for a dataset and a model; the server refuses without them, so a page
+    // without JS can still send an Another folder path).
+    if page.contains("Nothing to train on yet") {
+        assert!(
+            page.contains(
+                "id=\"train-summary\" aria-live=\"polite\">No dataset yet: export your reviewed \
+                 frames first.</span><button type=\"submit\" id=\"train-queue\">"
+            ),
+            "{page}"
+        );
+    } else {
+        assert!(page.contains("id=\"train-queue\">Queue training"), "{page}");
+    }
     // The Balance fieldset (collapsed, off by default) and the preview's holder.
     assert!(page.contains("<details class=\"tr-more tr-balance\" id=\"train-balance\">"));
     for a in ["class", "scene", "camera", "camera-day"] {
@@ -2505,11 +2682,11 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     assert!(page.contains("id=\"train-balance-preview\""));
     // Finish now: shown for the running run in its training stage only.
     let row = |id: &str| {
-        let i = page
+        let i = jobs
             .find(&format!("<tr data-run=\"{id}\""))
             .unwrap_or_else(|| panic!("row {id}"));
-        let j = i + page[i..].find("</tr>").unwrap();
-        page[i..j].to_string()
+        let j = i + jobs[i..].find("</tr>").unwrap();
+        jobs[i..j].to_string()
     };
     let shown = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\">";
     let hidden = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\" hidden>";
@@ -2528,7 +2705,7 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     );
     let c = row("c");
     assert!(c.contains(hidden), "running but not training: {c}");
-    assert_eq!(page.matches(shown).count(), 1);
+    assert_eq!(jobs.matches(shown).count(), 1);
     // Past an early-stop point: the notice, Stop now (the finish action) and Continue.
     assert!(
         running.contains(
@@ -3293,4 +3470,29 @@ async fn remove_env_and_training_dir_routes_refuse_while_busy() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(state.config_read().training.dir, None);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The text of the button an Enter in a text field of the form marked `form_attr` submits: its
+/// first submit button in tree order that belongs to it (a button with `form="..."` belongs to
+/// another form; the Train form has no `<input type="submit">`).
+fn default_submit(html: &str, form_attr: &str) -> String {
+    let start = html
+        .find(&format!("{form_attr}>"))
+        .or_else(|| html.find(form_attr))
+        .expect("the form");
+    let body = &html[start..];
+    let body = &body[..body.find("</form>").expect("the form's end")];
+    let mut rest = body;
+    while let Some(i) = rest.find("<button") {
+        let tag_end = rest[i..].find('>').expect("a tag") + i;
+        let tag = &rest[i..tag_end];
+        let text_end = rest[tag_end..].find("</button>").expect("a button") + tag_end;
+        // A button without a type is a submit button too.
+        let submits = !tag.contains("type=\"button\"") && !tag.contains("type=\"reset\"");
+        if submits && !tag.contains(" form=\"") {
+            return rest[tag_end + 1..text_end].trim().to_string();
+        }
+        rest = &rest[text_end..];
+    }
+    panic!("no submit button in the form")
 }

@@ -511,15 +511,16 @@ fn finds_text(b: &BenchSummary) -> String {
     s
 }
 
-/// The line of the run row and the Use card: the new model and the current default on the same
-/// frames, or why they were not compared. Empty when no comparison was tried.
+/// The line of the Models tab's Details: the new model and the default it had when it trained
+/// (the baseline benchmarked then, which may no longer be the default) on the same frames, or why
+/// they were not compared. Empty when no comparison was tried.
 pub fn compare_text(new: Option<&BenchSummary>, baseline: Option<&Baseline>) -> String {
     let (Some(new), Some(b)) = (new, baseline) else {
         return String::new();
     };
     let Some(cur) = &b.summary else {
         let why = b.note.as_deref().unwrap_or("no result");
-        return format!("Not compared with the current default model: {why}.");
+        return format!("Not compared with the default model it had when it trained: {why}.");
     };
     let frames = if new.datasets.len() > 1 {
         format!("{} frames ({})", new.images, new.datasets.join(" + "))
@@ -527,7 +528,7 @@ pub fn compare_text(new: Option<&BenchSummary>, baseline: Option<&Baseline>) -> 
         format!("{} held-out frames", new.images)
     };
     let mut s = format!(
-        "On {frames}: new {}; current ({}) {}.",
+        "On {frames}: new {}; the default when it trained ({}) {}.",
         finds_text(new),
         b.model,
         finds_text(cur)
@@ -1134,8 +1135,8 @@ mod tests {
         assert_eq!(
             t,
             "On 251 held-out frames: new finds 91% of people, 80% of vehicles, false alerts 3 on \
-             120 empty frames (threshold 0.50); current (IPcam) finds 72% of people, 80% of \
-             vehicles, false alerts 9 on 120 empty frames (threshold 0.50)."
+             120 empty frames (threshold 0.50); the default when it trained (IPcam) finds 72% of \
+             people, 80% of vehicles, false alerts 9 on 120 empty frames (threshold 0.50)."
         );
         // A default that trained on these frames has a lead the reader must see.
         let mut unfair = base.clone();
@@ -1150,7 +1151,7 @@ mod tests {
         };
         assert_eq!(
             compare_text(Some(&new), Some(&skipped)),
-            "Not compared with the current default model: IPcam is not loaded."
+            "Not compared with the default model it had when it trained: IPcam is not loaded."
         );
         assert_eq!(compare_text(Some(&new), None), "");
         assert_eq!(compare_text(None, Some(&base)), "");

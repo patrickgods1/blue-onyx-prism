@@ -392,7 +392,9 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
     by score, by class or as a stacked duplicate.
   - A label file that cannot be read protects its frame, in case it holds a person's work.
   - The size cap applies to the frames that can be deleted. The Collect tab's *Disk used* line shows
-    the total, the part that counts toward the cap and the protected reviewed data. The protected
+    the total, the part that counts toward the cap and the protected reviewed data, in one unit (GB from
+    1024.0 MB on), the total the sum of the two parts as shown (both from the store's figures of one
+    moment); a part too small to show in GB is given in MB. The protected
     figure can lag a review until the next pass (a day at most).
 - **Low disk:** if free space under the folder drops below 1 GB (`retention::MIN_FREE_MB`, the same
   threshold as the low-space warning), or a write fails with a full disk or exhausted quota:

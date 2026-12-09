@@ -1,9 +1,11 @@
-//! The Jobs tab of the Train area (`GET /train/jobs`) and what fills it (`GET /v1/train/jobs`,
-//! drawn by `assets/train-area.js`): every job a person started that is still working, in one
-//! list, with its step, percent, time left and a link to where it lives:
+//! The live list at the top of the Jobs tab (`GET /v1/train/jobs`, drawn by
+//! `assets/train-area.js`; the tab's page and its history are `runs::history`): every job a person
+//! started that is still working, in one list, with its step, percent, time left and a link to
+//! where it lives:
 //!
-//! - the training queue: imports, auto-label runs, overlap checks, dataset checks and training
-//!   runs (their rows on their own tabs, `#job-<id>`);
+//! - the training queue: imports, auto-label runs, overlap checks and training runs (their rows in
+//!   the Jobs tab's history, `/train/jobs#job-<id>`) and dataset checks (the Refine tab's card,
+//!   `/train/refine#job-<id>`, which follows the check by that link);
 //! - side jobs beside it ([`crate::server::side_jobs`]): dataset exports and X-AnyLabeling imports of the
 //!   Dataset tab (`side-<n>`);
 //! - a benchmark run (`/benchmark/run`, id `benchmark`), from the benchmark runner's progress;
@@ -22,18 +24,16 @@
 
 use crate::benchmark::service::Running as BenchRunning;
 use crate::resources::export::{ExportState, ExportStatus};
-use crate::server::page::Page;
 use crate::server::side_jobs::SideView;
-use crate::server::train::{JOBS, TRAIN, tab_title, task_tab};
-use crate::server::{AppState, blocking, render, train::runs};
+use crate::server::train::{JOBS, REFINE, tab_title};
+use crate::server::{AppState, blocking, train::runs};
 use crate::text::capitalized;
 use crate::training::estimate::{format_duration, to_u64};
 use crate::training::eta::JobTiming;
 use crate::training::job::TrainStage;
 use crate::training::progress::TrainProgress;
 use crate::training::service::{RunRecord, RunState};
-use crate::training::task::TaskRecord;
-use askama::Template;
+use crate::training::task::{TaskKind, TaskRecord};
 use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -46,23 +46,6 @@ const SAME_ESTIMATE_S: f64 = 60.0;
 
 /// The time line of a queued job.
 const WAITING: &str = "waiting for its turn";
-
-#[derive(Template)]
-#[template(path = "train/running.html")]
-struct JobsTabTemplate {
-    page: Page,
-    tab: &'static str,
-    tab_title: &'static str,
-}
-
-/// `GET /train/jobs`.
-pub(in crate::server) async fn page() -> Response {
-    render(&JobsTabTemplate {
-        page: Page::new("jobs"),
-        tab: JOBS,
-        tab_title: tab_title(JOBS),
-    })
-}
 
 /// A job of the list: on the queue or beside it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,7 +70,8 @@ pub(in crate::server) struct JobLine {
     pub(in crate::server) time: String,
     /// The tab's (or page's) title, for the link.
     pub(in crate::server) tab: &'static str,
-    /// The job's row on its tab, or the card or page that shows it.
+    /// The job's row in the Jobs tab's history (a dataset check: its Refine card), or the card or
+    /// page that shows it.
     pub(in crate::server) link: String,
 }
 
@@ -152,14 +136,22 @@ fn step_text(step: usize, steps: usize) -> String {
     }
 }
 
-fn link(tab: &str, id: &str) -> String {
-    format!("/train/{tab}#job-{id}")
+/// Where a queue job lives: its row in the Jobs tab's history, except a dataset check, whose
+/// Refine card follows it by this link (`assets/train-refine.js`). (tab, link).
+fn row_of(kind: Option<TaskKind>, id: &str) -> (&'static str, String) {
+    let tab = if kind == Some(TaskKind::Refine) {
+        REFINE
+    } else {
+        JOBS
+    };
+    (tab_title(tab), format!("/train/{tab}#job-{id}"))
 }
 
 fn run_line(r: &RunRecord, timing: Option<JobTiming>) -> JobLine {
     // In the training stage only the epochs tell; its percent jumps at the export.
     let training =
         (r.stage == Some(TrainStage::Train)).then(|| r.progress.clone().unwrap_or_default());
+    let (tab, link) = row_of(None, &r.id);
     JobLine {
         id: r.id.clone(),
         kind: "Training",
@@ -183,13 +175,13 @@ fn run_line(r: &RunRecord, timing: Option<JobTiming>) -> JobLine {
                 training.as_ref(),
             )
         },
-        tab: tab_title(TRAIN),
-        link: link(TRAIN, &r.id),
+        tab,
+        link,
     }
 }
 
 fn task_line(t: &TaskRecord, timing: Option<JobTiming>, tasks: &[TaskRecord]) -> JobLine {
-    let tab = task_tab(t.kind);
+    let (tab, link) = row_of(Some(t.kind), &t.id);
     JobLine {
         id: t.id.clone(),
         kind: t.kind.label(),
@@ -211,8 +203,8 @@ fn task_line(t: &TaskRecord, timing: Option<JobTiming>, tasks: &[TaskRecord]) ->
         } else {
             time_text(t.state == RunState::Paused, t.step >= t.steps, timing, None)
         },
-        tab: tab_title(tab),
-        link: link(tab, &t.id),
+        tab,
+        link,
     }
 }
 
@@ -573,12 +565,12 @@ mod tests {
         assert_eq!(l.detail, "312 of 900 frames");
         assert_eq!(l.percent, 72);
         assert_eq!(l.time, "about 12 min left in this step");
-        assert_eq!(l.tab, "Auto-label");
-        assert_eq!(l.link, "/train/autolabel#job-t1");
+        assert_eq!(l.tab, "Jobs");
+        assert_eq!(l.link, "/train/jobs#job-t1");
     }
 
     #[test]
-    fn each_kind_links_to_its_own_tab() {
+    fn each_job_links_to_its_row_in_the_history_and_a_check_to_its_card() {
         let tasks = [
             task("i", TaskKind::Import, RunState::Running),
             task("o", TaskKind::Overlaps, RunState::Paused),
@@ -590,12 +582,15 @@ mod tests {
         assert_eq!(
             links,
             [
-                "/train/train#job-r",
-                "/train/import#job-i",
-                "/train/autolabel#job-o",
+                "/train/jobs#job-r",
+                "/train/jobs#job-i",
+                "/train/jobs#job-o",
                 "/train/refine#job-f"
             ]
         );
+        // The tab the link names: the Jobs tab's history, the Refine card for a dataset check.
+        let tabs: Vec<_> = v.active.iter().map(|l| l.tab).collect();
+        assert_eq!(tabs, ["Jobs", "Jobs", "Jobs", "Refine"]);
         assert!(v.active[2].paused);
     }
 
@@ -680,14 +675,14 @@ mod tests {
         assert_eq!(
             q,
             [
-                ("r1", WAITING, "/train/train#job-r1", true),
+                ("r1", WAITING, "/train/jobs#job-r1", true),
                 (
                     "a",
                     "starts after Label 900 frames",
-                    "/train/autolabel#job-a",
+                    "/train/jobs#job-a",
                     true
                 ),
-                ("c", WAITING, "/train/import#job-c", true),
+                ("c", WAITING, "/train/jobs#job-c", true),
             ]
         );
         assert_eq!(v.queued[1].step, "");

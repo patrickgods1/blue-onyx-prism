@@ -6,13 +6,14 @@
 <div class="tr" id="refine-tab">
 <div class="card" id="refine-check">
   <h2>Check the dataset</h2>
-  <p class="muted">Short throwaway models each learn from most of your reviewed camera days, then look at the days they never saw and say where they disagree with your labels: a box nobody drew, a label no model found, an object that looks like another class. The check changes no box. It only leaves suggestions on the frames for you to confirm on the <a href="/train/review">Review</a> tab. With 4 folds {% call ui::term("fold", "a fold") %}{% endcall %} of 8 epochs {% call ui::term("epoch", "an epoch") %}{% endcall %} it takes about an hour on a mid-range GPU, and the GPU is busy meanwhile: other jobs wait their turn.</p>
+  <details class="more-line muted"><summary>Finds labels that are likely wrong or missing, as suggestions you confirm on the Review tab; it changes no box. <span class="more-word" aria-hidden="true">More</span></summary><p>You answer them on the <a href="/train/review">Review</a> tab. Short throwaway models each learn from most of your reviewed camera days, then look at the days they never saw and say where they disagree with your labels: a box nobody drew, a label no model found, an object that looks like another class. With 4 folds of 8 epochs it takes about an hour on a mid-range GPU, and the GPU is busy meanwhile: other jobs wait their turn.</p></details>
   <form id="refine-form" class="tr-form">
     <fieldset id="refine-mode">
       <legend>How to check</legend>
       <label class="check"><input type="radio" name="check_mode" value="folds" checked> Full check (fold models, about an hour)</label>
       <label class="check"><input type="radio" name="check_mode" value="model" id="refine-mode-model"> Quick check with a model you trained (only frames it never saw)</label>
-      <p class="muted small">The quick check trains nothing: a model you trained here looks at the reviewed frames it neither trained nor validated on (frames reviewed since, and its held-out frames), in seconds to minutes. It says less than the full check: one model, and frames of camera days it trained on are near copies of what it learned. Its suggestions on the frames it trained on stay as they are.</p>
+      <p class="muted small">Full check: trains fold models {% call ui::term("fold", "fold models") %}{% endcall %} of a few epochs {% call ui::term("epoch", "epochs") %}{% endcall %} each, about an hour. The quick check trains nothing and takes minutes, but says less.</p>
+      <details class="more-line muted small"><summary>What the quick check looks at <span class="more-word" aria-hidden="true">More</span></summary><p>A model you trained here looks at the reviewed frames it neither trained nor validated on (frames reviewed since, and its held-out frames). It says less than the full check: one model, and frames of camera days it trained on are near copies of what it learned. Its suggestions on the frames it trained on stay as they are.</p></details>
     </fieldset>
     <div class="tr-grid">
       <div class="tr-field" id="refine-model-field" hidden>
@@ -49,7 +50,7 @@
     <p class="muted small">After the last fold (or the quick check's model), a larger model (RF-DETR L, the overlap check's) looks closer at each label a model found only partly covering its object; it needs an NVIDIA GPU or Apple silicon. Where both looks agree on another box, you get it as a suggestion; your label stays until you accept it. Adds a few minutes{% if !tighten_default %}, and downloads RF-DETR L (0.14 GB) the first time{% endif %}.</p>
     <label class="check tr-confirm"><input type="checkbox" name="allow_large"> Allow downloads over 500 MB (the training environment and the base weights, when they are not set up yet)</label>
     <label class="check tr-confirm" id="refine-memory-anyway" hidden><input type="checkbox" name="ignore_memory_check" value="1" disabled> <span data-memory-label></span></label>
-    <div class="actions"><button type="button" class="secondary" id="refine-preview-btn">Preview</button> <button type="submit" id="refine-start">Start</button></div>
+    <div class="actions action-bar"><span class="action-summary" id="refine-summary" aria-live="polite"></span><span class="action-buttons"><button type="button" class="secondary" id="refine-preview-btn">Preview</button> <button type="submit" id="refine-start">Start</button></span></div>
   </form>
   <p class="muted small" id="refine-why" role="status" hidden></p>
   <div id="refine-msg" class="form-msg" role="status"></div>
@@ -63,13 +64,13 @@
 
 <div class="card" id="refine-findings">
   <h2>Findings</h2>
-  <div id="refine-findings-body"><p class="muted">Loading&hellip;</p></div>
+  <div id="refine-findings-body"><p class="muted working">Reading the last check&rsquo;s report&hellip;</p></div>
 </div>
 
 <div class="card" id="refine-statics">
   <h2>Static objects</h2>
-  <p class="muted">A static spot is a place where the same parked object (a car in the driveway, a boat on its trailer) is labelled in most frames of one camera. A frame that shows nothing else there teaches the model little, so a training run keeps only a set number of such frames per spot (20 by default) and leaves the rest out. The same places are where the dataset check looks hardest for a box nobody drew.</p>
-  <div id="refine-statics-body"><p class="muted">Loading&hellip;</p></div>
+  <details class="more-line muted"><summary>Parked objects labelled in most frames of a camera; training keeps only some of those frames. <span class="more-word" aria-hidden="true">More</span></summary><p>A static spot is a place where the same parked object (a car in the driveway, a boat on its trailer) is labelled in most frames of one camera. A frame that shows nothing else there teaches the model little, so a training run keeps only a set number of such frames per spot (20 by default) and leaves the rest out. The same places are where the dataset check looks hardest for a box nobody drew.</p></details>
+  <div id="refine-statics-body"><p class="muted working">Looking for static spots in your reviewed frames&hellip;</p></div>
   <div id="refine-spot-confirm" class="warn" role="alert" hidden>
     <p id="refine-spot-confirm-text"></p>
     <div class="actions"><button type="button" id="refine-spot-confirm-go">Add them</button> <button type="button" class="secondary" id="refine-spot-confirm-cancel">Cancel</button></div>
@@ -87,7 +88,7 @@
 
 <div class="card" id="refine-floor">
   <h2>Too small</h2>
-  <p class="muted">Objects smaller than about one patch of the model's input cannot be learned. With a size floor they are left out of the labels at export (your accepted labels are never changed), and a detection on one counts neither for nor against a model on held-out frames. The one thing here that writes only hides pending proposals under the floor on unreviewed frames, and they can be restored.</p>
+  <details class="more-line muted"><summary>Objects too small to learn can be left out of exports; your accepted labels never change. <span class="more-word" aria-hidden="true">More</span></summary><p>Objects smaller than about one patch of the model's input cannot be learned. With a size floor they are left out of the labels at export (your accepted labels are never changed), and a detection on one counts neither for nor against a model on held-out frames. The one thing here that writes only hides pending proposals under the floor on unreviewed frames, and they can be restored.</p></details>
   <div id="refine-floor-recall"></div>
   <h3>Size floor</h3>
   <form id="refine-floor-form">
@@ -99,7 +100,7 @@
     <button type="submit" id="refine-floor-save">Save</button>
     <button type="button" class="secondary" id="refine-floor-off" hidden>Turn off</button>
   </form>
-  <p class="muted small" id="refine-floor-state">Loading&hellip;</p>
+  <p class="muted small" id="refine-floor-state">Counting the boxes under the floor&hellip;</p>
   <p class="muted small">Applies to the next export. Held-out scores from before and after a change do not compare, because the held-out labels change.</p>
   <div id="refine-floor-msg" class="form-msg" role="status"></div>
   <div id="refine-floor-counts" role="status" hidden></div>
@@ -126,10 +127,10 @@
 
 <div class="card" id="refine-coverage">
   <h2>Coverage</h2>
-  <div id="refine-coverage-body"><p class="muted">Loading&hellip;</p></div>
+  <div id="refine-coverage-body"><p class="muted working">Counting reviewed boxes by class and scene&hellip;</p></div>
   <h3>Where the data is thin</h3>
   <p class="muted small">One row per camera and scene of the folder under review: where the model has little to learn from, and where you can add to it. The last check's recall is where it is known.</p>
-  <div id="refine-thin-body"><p class="muted">Loading&hellip;</p></div>
+  <div id="refine-thin-body"><p class="muted working">Counting frames per camera and scene&hellip;</p></div>
 </div>
 </div>
 <script src="/static/train-refine.js?v={{ crate::server::pages::asset_tag() }}"></script>

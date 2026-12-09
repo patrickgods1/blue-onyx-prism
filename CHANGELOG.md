@@ -212,6 +212,81 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - The counts are one line, with the rest behind Counts.
   - Every button shows its key.
   - "Anything missing?" names its keys, and the card says when `s` first asks for that last look.
+- The Train area's counts mean one thing each, wherever they show, and each has a `?` that says
+  what it counts:
+  - *Frames collected* is the dataset folder's index count, as on Home and Collect (the strip used
+    to show a larger count from another walk).
+  - *To review* is the Review list, on the strip and the rail badge alike; frames whose details
+    file is missing or unreadable count too, and Review lists them as unreadable. Unreviewed frames never sent to that list are not lost: the strip and Collect show them
+    as *not sent to review*, with a link that lists them.
+  - Collect's "Review queue" line counted the lines of `review-queue.jsonl`, reviewed frames
+    included; it now shows the frames to review and the frames not sent, and says when the folder
+    under review is not available instead of counting 0.
+  - *Boxes reviewed* (Dataset's coverage table) counts the accepted and drawn boxes of every
+    reviewed frame: unsure boxes and classes off your list are left out, and spellings of one class
+    are merged (motorbike and motorcycle). An export can train on fewer (reopened frames, frames it
+    cannot read, boxes under the size floor).
+  - *Exports* are the folders the Train tab offers. The Dataset tab lists the saved ones too
+    (*Train on it* ticks a saved folder as saved; a missing one has no link) and says when more
+    than the 20 newest exist.
+  - Review's counts say *Reviewed in this view* and *Left in this view*.
+  - Collect's disk line is in GB and names the frames retention never deletes; its parts add up
+    to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
+- Jobs live on the Jobs tab: one history of imports, auto-label runs, checks and training runs,
+  the busy ones first with Pause, Resume, Finish now and Cancel, then the finished ones, newest
+  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`; the newest 100, *Show all*
+  for the rest). Pause, Cancel, Remove and the other row actions answer under the same filter.
+  - A finished row shows the first sentence of its outcome with the rest behind *More*, without the
+    "done:" its State already says; a failed row's State is red and its line the cause and what to
+    do, with the whole message behind *More*. The Last line is cut at a clause, never in a word.
+  - A training run's charts sit under its row (open while it trains, drawn when you open them).
+  - Remove is in each finished row's menu, and Delete files in a failed or cancelled run's, both
+    asking first, as on the Models tab.
+  - Import, Auto-label and Train show one line about their jobs (*Last import: ...*, *Training run
+    running: ...*) linking to them; the page reloads when that job ends. Auto-label's line also
+    names a running overlap check, which Review starts.
+  - The *Suggested next* line and the live list link a job to its row there (a dataset check keeps
+    its card on Refine). `GET /v1/train/summary`'s `job` gains `id`.
+- The Models tab is one row per model: the model (with its family, date and status chips: default,
+  night model or verifier of another model, not in config), the three held-out figures, speed and
+  *Use as default*; the benchmark
+  sentence, files, *Use as night model / verifier* and the training charts are under Details.
+  The comparison now names "the default when it trained", which may no longer be the default.
+  The card starts with *Current default: ...* (its night model and verifier, a link to its
+  benchmark results), or says that the configured default is disabled or missing and what serves
+  instead, if anything (that row: *default (disabled)*); a run never compared with the default
+  links to the Benchmark page; its dataset warnings fold behind *N warnings*. The table fits its
+  card, or becomes one card per run when the card is narrower than 40rem; it never scrolls sideways.
+  *Make it the default* lands on the run's row with its Details open.
+- Import, Auto-label, Refine and Train keep their main button in a bar at the bottom of the screen,
+  with one line saying what it will do (on Train, the runs it queues, in place of the line above). Auto-label's Advanced options sit above its button and its
+  class picker is the drop-down on every screen. Enter in a Train tab field still queues training,
+  now because the saved folders' Remove buttons post a form of their own (no hidden duplicate button).
+  A button that cannot act yet waits and its line says why: Import until a file, folder or URL and
+  the licence (stated, for a video, and confirmed) are given, Queue training until there is a
+  dataset and a model (*No dataset yet: export your reviewed frames first*), Collect's *Send to
+  review* until a frame is ticked; without JS the buttons send and the server refuses. The
+  Auto-label line names the folder and the order it takes frames in; the Refine line says how long
+  a full check takes and that it changes no box.
+- Collect and Refine: long explanations are one line with *More*; Refine's cards say what they are
+  reading or counting instead of *Loading...*; frames whose label file does not read are one line
+  (*1 label file could not be read*) with the errors under *Details*, without the `\\?\` path
+  prefix. Empty tables link to the step that fills them. Collect's privacy note is informational
+  and its *More* says what each frame keeps and when frames are deleted (and closes again). Collect's *Frames by detected class*
+  counts `motorbike` and `motorcycle` (and other spellings of one class) as one row. The dataset
+  check's report gains `left_out.unreadable_files`; those errors leave `warnings`.
+- *Suggested next* continues past training: a finished model nobody uses is first *Benchmark it*
+  (the Benchmark page), then *Make it the default* (its row on the Models tab).
+  `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
+  `benchmark_model` (with `tab` `benchmark`).
+- Train area fixes: a seed row of the Models tab's Comparison read *0.713EN—0.717* (now
+  *0.713–0.717*); a dataset check whose fold failed said it failed *while writing the report* (it
+  now names the fold, its cause first, then what was still saved); the Train tab's model grid no
+  longer cuts sizes off at desktop widths; licence and light / medium / heavy tags are chips; a
+  field's example text reads as a hint; Collect's Save sits under the Advanced settings it also
+  saves, with *applies when saved*; thumbnail captions and folder lists no longer break inside a
+  word; Auto-label's labeler list shows whole names; a shown folder uses one kind of separator;
+  *Training available on ...* starts with a capital.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

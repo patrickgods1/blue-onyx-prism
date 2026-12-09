@@ -20,7 +20,7 @@ pub(super) mod tasks;
 
 use super::{AppState, blocking, encode_uri_component, render};
 use crate::collect::CollectSettings;
-use crate::collect::labels::queue::{self, Tally};
+use crate::collect::labels::queue::{self, ClassCoverage, Tally};
 use crate::collect::layout::SCENES;
 use crate::server::Shared;
 use crate::server::page::Page;
@@ -48,6 +48,8 @@ pub(super) const DATASET: &str = "dataset";
 pub(super) const TRAIN: &str = "train";
 pub(super) const MODELS: &str = "models";
 pub(super) const JOBS: &str = "jobs";
+/// Not a tab of the area: the one [`NextStep`] that leads out of it (`/benchmark/run`).
+const BENCHMARK: &str = "benchmark";
 
 /// The tabs in nav order: id, title.
 pub(super) const TABS: [(&str, &str); 9] = [
@@ -62,10 +64,11 @@ pub(super) const TABS: [(&str, &str); 9] = [
     (JOBS, "Jobs"),
 ];
 
-/// The tab the Jobs card's forms came from (their hidden `tab` field), so their answer lands
-/// where they were pressed; `default` for anything else.
+/// The tab a job action's form came from (its hidden `tab` field: the Jobs tab's history, the
+/// Models tab's rows, Refine's check), so its answer lands where it was pressed; `default` for
+/// anything else.
 pub(super) fn jobs_tab(field: Option<&str>, default: &'static str) -> &'static str {
-    [IMPORT, AUTOLABEL, REFINE, TRAIN, MODELS]
+    [IMPORT, AUTOLABEL, REFINE, TRAIN, MODELS, JOBS]
         .into_iter()
         .find(|t| field == Some(*t))
         .unwrap_or(default)
@@ -119,9 +122,11 @@ impl JobState {
 /// A job on the queue, as the strip words it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Job {
+    /// The run's or task's id: its row on the Jobs tab is `#job-<id>`.
+    pub(crate) id: String,
     /// "Training", "An import", ...
     pub(crate) what: String,
-    /// The tab with its progress.
+    /// The tab the job belongs to (where it was started).
     pub(crate) tab: &'static str,
     pub(crate) state: JobState,
 }
@@ -140,17 +145,31 @@ pub(crate) struct JobCounts {
 pub(crate) struct Summary {
     /// `collect.enabled`.
     pub(crate) collecting: bool,
-    /// Frames in the dataset folder (the collector's own count).
+    /// Frames collected: the frames the dataset folder's index files list (the collector's own
+    /// count, `collect::global().brief_of`; what Home and the Collect tab show).
     pub(crate) frames_collected: u64,
     /// The review counts below are known; false while the first walk of a folder runs.
     pub(crate) counted: bool,
+    /// Every frame of the folder under review not reviewed or skipped yet, in the Review list or
+    /// not ([`Tally::to_review`]).
     pub(crate) frames_to_review: u64,
-    /// Of those, in the review queue (the Review tab's default list).
+    /// Of those, in the review queue (the Review tab's default list): what the strip and the
+    /// rail call "frames to review" ([`Tally::queued_to_review`]). The Review tab's Remaining
+    /// without filters plus the frames whose details file (sidecar) is missing or unreadable:
+    /// this walk reads no sidecar, and Review lists those frames as unreadable.
     pub(crate) frames_queued: u64,
+    /// Of `frames_to_review`, frames never sent to the Review list (`source=all` lists them).
+    pub(crate) frames_not_sent: u64,
+    /// Pending boxes of every frame to review (`frames_to_review`).
     pub(crate) boxes_to_review: u64,
+    /// Pending boxes of the frames in the Review list (`frames_queued`).
+    pub(crate) boxes_queued: u64,
+    /// Of `frames_queued`, frames with no label file: `boxes_queued` undercounts while above 0.
+    pub(crate) unfiled_queued: u64,
     pub(crate) never_auto_labelled: u64,
     pub(crate) frames_reviewed: u64,
-    /// Review export folders offered to training.
+    /// Review export folders offered to training ([`crate::training::offered_exports`]: the
+    /// Train tab's Datasets list and the Dataset tab's Exports card).
     pub(crate) exports: u64,
     /// Frames of the newest export.
     pub(crate) exported_frames: u64,
@@ -160,6 +179,10 @@ pub(crate) struct Summary {
     pub(crate) models: u64,
     /// The newest such model, when it is neither the default nor a night model or verifier.
     pub(crate) unused_model: Option<String>,
+    /// The run that made `unused_model` (its row on the Models tab is `#run-<id>`).
+    pub(crate) unused_run: Option<String>,
+    /// `unused_model` has results in `benchmark.json` (a speed on this machine's devices).
+    pub(crate) unused_benchmarked: bool,
     /// The newest run ended in failure.
     pub(crate) last_run_failed: bool,
     /// The queue's running job, else its paused one, else its first queued one.
@@ -204,7 +227,7 @@ pub(crate) struct NextStep {
     /// Where the action is: a tab, with a query or fragment when it helps.
     pub(crate) link: String,
     pub(crate) label: String,
-    /// The tab `link` opens.
+    /// The tab `link` opens ([`BENCHMARK`] for the Benchmark page).
     pub(crate) tab: &'static str,
 }
 
@@ -243,12 +266,12 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
         let verb = j.state.word();
         return step(
             "job",
-            j.tab,
+            JOBS,
             format!(
                 "{} is {verb}. You can keep working on the other tabs.",
                 j.what
             ),
-            format!("/train/{}#jobs", j.tab),
+            format!("/train/jobs#job-{}", j.id),
             "See its progress",
         );
     }
@@ -262,12 +285,31 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
         );
     }
     if let Some(m) = &s.unused_model {
+        if !s.unused_benchmarked {
+            return step(
+                "benchmark_model",
+                BENCHMARK,
+                format!(
+                    "{m} finished training without benchmark results. Benchmark it to compare it \
+                     with your other models on this machine's devices."
+                ),
+                "/benchmark/run".to_string(),
+                "Benchmark it",
+            );
+        }
         return step(
             "use_model",
             MODELS,
-            format!("{m} finished training. Check its results and decide whether to use it."),
-            "/train/models#use".to_string(),
-            "See the results",
+            format!(
+                "{m} finished training. Compare it with the default on its Models row and make \
+                 it the default if it does better."
+            ),
+            s.unused_run
+                .as_ref()
+                .map_or("/train/models".to_string(), |id| {
+                    format!("/train/models#run-{id}")
+                }),
+            "Make it the default",
         );
     }
     let none_yet = s.frames_collected == 0;
@@ -310,29 +352,47 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
                 "Auto-label",
             );
         }
+        // The Review list first: its frames are the ones the strip calls "to review".
+        if s.frames_queued == 0 {
+            return step(
+                "review",
+                REVIEW,
+                format!(
+                    "{} never sent to the Review list.",
+                    counted_noun(
+                        s.frames_not_sent,
+                        "unreviewed frame was",
+                        "unreviewed frames were"
+                    )
+                ),
+                "/train/review?source=all".to_string(),
+                "Review them",
+            );
+        }
         // Effort is boxes more than frames; the count is whole only when every frame to review
         // has a label file (a sidecar's boxes are not read by the walk).
-        let text = if s.boxes_to_review > 0 && s.unfiled_to_review == 0 {
+        let text = if s.boxes_queued > 0 && s.unfiled_queued == 0 {
             format!(
                 "{} on {} to review.",
-                counted_noun(s.boxes_to_review, "box", "boxes"),
-                frames(s.frames_to_review)
+                counted_noun(s.boxes_queued, "box", "boxes"),
+                frames(s.frames_queued)
             )
-        } else if s.boxes_to_review > 0 {
+        } else if s.boxes_queued > 0 {
             format!(
                 "{} ({} boxes) to review.",
-                frames(s.frames_to_review),
-                s.boxes_to_review
+                frames(s.frames_queued),
+                s.boxes_queued
             )
         } else {
-            format!("{} to review.", frames(s.frames_to_review))
+            format!("{} to review.", frames(s.frames_queued))
         };
-        let link = if s.frames_queued > 0 {
-            "/train/review".to_string()
-        } else {
-            "/train/review?source=all".to_string()
-        };
-        return step("review", REVIEW, text, link, "Review them");
+        return step(
+            "review",
+            REVIEW,
+            text,
+            "/train/review".to_string(),
+            "Review them",
+        );
     }
     if let Some(n) = run_check(s) {
         return n;
@@ -343,9 +403,9 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
     if s.last_run_failed {
         return step(
             "run_failed",
-            TRAIN,
+            JOBS,
             "The last training run failed. Its log says why.".to_string(),
-            "/train/train#jobs".to_string(),
+            "/train/jobs?kind=training&failed=1".to_string(),
             "See the run",
         );
     }
@@ -863,6 +923,10 @@ pub(super) struct ExportRow {
     pub(super) formats: String,
     /// The Train tab with this folder ticked.
     pub(super) train_link: String,
+    /// Saved on the Train tab (`training.datasets`), not found under the exports folder.
+    pub(super) saved: bool,
+    /// A saved folder that is not there any more.
+    pub(super) missing: bool,
 }
 
 /// An export folder's name as a time in the process-wide zone ([`export_when_in`]).
@@ -875,6 +939,14 @@ fn export_when(name: &str) -> String {
 /// time in `zone`; the folder's name for any other.
 fn export_when_in(zone: crate::clock::Zone, name: &str) -> String {
     crate::clock::parse_frame_stamp(name).map_or_else(|| name.to_string(), |t| zone.display(t))
+}
+
+/// The Train tab with dataset folder `path` ticked (`?dataset=`, the form's value).
+fn train_link(path: &Path) -> String {
+    format!(
+        "/train/train?dataset={}",
+        encode_uri_component(&path.display().to_string())
+    )
 }
 
 /// The row of export folder `dir`, its report read when it has one.
@@ -894,10 +966,9 @@ pub(super) fn export_row(dir: &Path) -> ExportRow {
         .unwrap_or_default();
     per.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ExportRow {
-        train_link: format!(
-            "/train/train?dataset={}",
-            encode_uri_component(&dir.display().to_string())
-        ),
+        saved: false,
+        missing: false,
+        train_link: train_link(dir),
         path: dir.display().to_string(),
         when: export_when(
             &dir.file_name()
@@ -952,7 +1023,8 @@ fn with_article(noun: &str) -> String {
 /// before the rest.
 fn current_job(runs: &[RunRecord], tasks: &[crate::training::task::TaskRecord]) -> Option<Job> {
     let run = |s: RunState, state: JobState| {
-        runs.iter().any(|r| r.state == s).then(|| Job {
+        runs.iter().find(|r| r.state == s).map(|r| Job {
+            id: r.id.clone(),
             what: "Training".to_string(),
             tab: TRAIN,
             state,
@@ -960,6 +1032,7 @@ fn current_job(runs: &[RunRecord], tasks: &[crate::training::task::TaskRecord]) 
     };
     let task = |s: RunState, state: JobState| {
         tasks.iter().find(|t| t.state == s).map(|t| Job {
+            id: t.id.clone(),
             what: with_article(t.kind.noun()),
             tab: task_tab(t.kind),
             state,
@@ -984,22 +1057,96 @@ fn job_counts(list: &jobs::Jobs) -> JobCounts {
     }
 }
 
-/// The newest model when nothing uses it: not the default, no night model or verifier.
-fn unused_model(cfg: &crate::config::Config, runs: &[RunRecord]) -> Option<String> {
-    let newest = runs
+/// The newest model when nothing uses it: not the default, no night model or verifier; with the
+/// id of the run that made it.
+fn unused_model(cfg: &crate::config::Config, runs: &[RunRecord]) -> Option<(String, String)> {
+    let (run, newest) = runs
         .iter()
         .rev()
         .filter(|r| r.state == RunState::Done)
-        .find_map(|r| r.output.as_ref())?;
+        .find_map(|r| Some((r, r.output.as_ref()?)))?;
     let name = newest.name.as_str();
-    let same = |other: &str| other.eq_ignore_ascii_case(name);
+    // Names compare as every config lookup does (`normalize_name` on each raw name).
+    let same = |other: &str| crate::model::name::same_model_name(other, name);
     let current = crate::training::switch::current_default(cfg).unwrap_or_default();
     let used = same(&current)
         || cfg.models.iter().any(|m| {
             m.night_model.as_deref().is_some_and(same)
                 || m.verify.as_ref().is_some_and(|v| same(&v.model))
         });
-    (!used).then(|| name.to_string())
+    (!used).then(|| (name.to_string(), run.id.clone()))
+}
+
+/// Whether `benchmark.json` beside the config holds results of model `name` (asked only while a
+/// model waits for a decision: [`next_step`] asks to benchmark it first). Only the model names
+/// are read, never the "Your cameras" snapshot, and nothing is logged, moved or written. The
+/// summary is polled (the rail's badges, every Train tab) and the file can be tens of MB, so the
+/// names are kept in [`BENCHMARKED`], read again only when the file's stamp (length, modified
+/// time) changes. A file that does not parse counts as no results.
+fn benchmarked(config_path: &Path, name: &str) -> bool {
+    benchmarked_in(&BENCHMARKED, config_path, name)
+}
+
+/// The normalized model names of a `benchmark.json`, keyed by its path and stamp.
+type BenchmarkedCache = crate::benchmark::search::IdleCache<
+    (PathBuf, crate::benchmark::search::FileStamp),
+    Arc<std::collections::BTreeSet<String>>,
+>;
+
+/// The process's [`benchmarked`] names (one file: the config's).
+static BENCHMARKED: BenchmarkedCache =
+    crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+
+/// [`benchmarked`] with the cache given (tests).
+fn benchmarked_in(cache: &'static BenchmarkedCache, config_path: &Path, name: &str) -> bool {
+    let path = crate::benchmark::results_path(config_path);
+    // The stamp taken before reading: a file replaced while it was read is read again next time
+    // instead of being kept under the new stamp.
+    let key = (path.clone(), crate::benchmark::search::file_stamp(&path));
+    let names = match cache.get(&key) {
+        Some(names) => names,
+        None => {
+            let names = Arc::new(benchmark_names(&path));
+            cache.put(key, names.clone());
+            names
+        }
+    };
+    names.contains(&crate::registry::normalize_name(name))
+}
+
+/// The normalized names of the models `benchmark.json` at `path` holds results of; empty when it
+/// is missing or does not parse. Streamed from the file (only the names are kept).
+fn benchmark_names(path: &Path) -> std::collections::BTreeSet<String> {
+    #[derive(serde::Deserialize)]
+    struct Names {
+        #[serde(default)]
+        models: Vec<Named>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        model: String,
+    }
+    #[cfg(test)]
+    BENCHMARK_READS.with(|n| n.set(n.get() + 1));
+    let Ok(file) = std::fs::File::open(path) else {
+        return Default::default();
+    };
+    serde_json::from_reader::<_, Names>(std::io::BufReader::new(file)).map_or_else(
+        |_| Default::default(),
+        |n| {
+            n.models
+                .iter()
+                .map(|m| crate::registry::normalize_name(&m.model))
+                .collect()
+        },
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a `benchmark.json` for [`benchmarked`] (tests).
+    static BENCHMARK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// When the newest auto-label run that finished was queued (seconds since the epoch); None when none
@@ -1028,17 +1175,21 @@ pub(super) fn summary_of(
     let brief = crate::collect::global().brief_of(&dataset_dir);
     let runs = crate::server::train::runs::records(state);
     let tasks = crate::server::train::runs::tasks(state);
+    // The exports folder is listed once, for the newest export's frames and the offered count.
     let exports = crate::training::discover_exports(&config);
+    let exported_frames = exports
+        .first()
+        .and_then(|d| export_row(d).frames)
+        .unwrap_or(0);
+    let offered = crate::training::offered_exports_of(&config, exports).len();
     let cap = crate::training::capability_now();
-    let saved = config
-        .training
-        .datasets
-        .iter()
-        .filter(|d| !exports.contains(d))
-        .count();
     let t = tally.as_deref();
     let g = gap.as_deref();
     let folder_problem = config.collect.review_folder_problem(&review_dir);
+    let unused = unused_model(&config, &runs);
+    let unused_benchmarked = unused
+        .as_ref()
+        .is_some_and(|(name, _)| benchmarked(&state.config_path, name));
     // Nothing is read from a folder that is not there; the counts never wait for a walk.
     let (open, covered) = if folder_problem.is_none() {
         (
@@ -1068,25 +1219,26 @@ pub(super) fn summary_of(
             quick_model: super::refine::quick_model_ready(&config, state.config.revision()),
             folder_problem,
             collecting: config.collect.enabled,
-            // A folder under review holds frames of its own, and imports count once indexed.
-            frames_collected: brief.summary.frames.max(t.map_or(0, |t| t.frames)),
+            frames_collected: brief.summary.frames,
             counted: t.is_some(),
             frames_to_review: t.map_or(0, |t| t.to_review),
             frames_queued: t.map_or(0, |t| t.queued_to_review),
+            frames_not_sent: t.map_or(0, |t| t.to_review.saturating_sub(t.queued_to_review)),
             boxes_to_review: t.map_or(0, |t| t.pending_boxes),
+            boxes_queued: t.map_or(0, |t| t.queued_pending_boxes),
+            unfiled_queued: t.map_or(0, |t| t.queued_unfiled),
             never_auto_labelled: t.map_or(0, |t| t.never_auto_labelled),
             frames_reviewed: t.map_or(0, |t| t.reviewed),
-            exported_frames: exports
-                .first()
-                .and_then(|d| export_row(d).frames)
-                .unwrap_or(0),
-            exports: (exports.len() + saved) as u64,
+            exported_frames,
+            exports: offered as u64,
             runs: runs.len() as u64,
             models: runs
                 .iter()
                 .filter(|r| r.state == RunState::Done && r.output.is_some())
                 .count() as u64,
-            unused_model: unused_model(&config, &runs),
+            unused_run: unused.as_ref().map(|u| u.1.clone()),
+            unused_model: unused.map(|u| u.0),
+            unused_benchmarked,
             last_run_failed: runs.last().is_some_and(|r| r.state == RunState::Failed),
             job: current_job(&runs, &tasks),
             jobs: job_counts(&jobs::view(&runs, &tasks, &|_| None, &jobs::beside(state))),
@@ -1119,17 +1271,27 @@ pub(super) async fn summary(
     .await
 }
 
-/// `GET /train`: the tab [`next_step`] points at. It never waits long: a folder still being
-/// counted opens Review, which counts for itself.
+/// `GET /train`: the tab [`next_step`] points at ([`entry_link`]). It never waits long: a folder
+/// still being counted opens Review, which counts for itself.
 pub(super) async fn entry(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
         let (s, _) = summary_of(&state, Duration::from_millis(400), Duration::ZERO);
-        let link = next_step(&s).link;
+        let link = entry_link(next_step(&s));
         // The server's redirect drops the fragment on some clients; the tab is what matters.
         let at = link.split('#').next().unwrap_or(&link).to_string();
         Redirect::temporary(&at).into_response()
     })
     .await
+}
+
+/// Where `GET /train` goes for `next`: its link, except the one step that leads out of the area
+/// (*Benchmark it*), which opens the Models tab: `/train` stays in the area.
+fn entry_link(next: NextStep) -> String {
+    if next.tab == BENCHMARK {
+        "/train/models".to_string()
+    } else {
+        next.link
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1149,11 +1311,35 @@ struct CoverageRow {
     other: u64,
 }
 
-/// The coverage table of `t`: classes with the most boxes first, the cameras with the most boxes
-/// as columns.
-fn coverage(t: &Tally) -> (Vec<CoverageRow>, Vec<String>, bool) {
+/// The boxes reviewed of `t` by wanted class: each label in the class list's spelling (aliases
+/// merged), unwanted and hidden classes left out, as an export trains on them (before the size
+/// floor) and as the Refine tab's Coverage card counts them.
+fn wanted_coverage(
+    t: &Tally,
+    wanted: &crate::collect::labels::bulk::Wanted<'_>,
+) -> BTreeMap<String, ClassCoverage> {
+    let mut out: BTreeMap<String, ClassCoverage> = BTreeMap::new();
+    for (label, row) in &t.coverage {
+        let Some(class) = wanted.class_of(label) else {
+            continue;
+        };
+        let to = out.entry(class.to_string()).or_default();
+        to.boxes += row.boxes;
+        for (k, n) in &row.by_scene {
+            *to.by_scene.entry(k.clone()).or_default() += n;
+        }
+        for (k, n) in &row.by_camera {
+            *to.by_camera.entry(k.clone()).or_default() += n;
+        }
+    }
+    out
+}
+
+/// The coverage table of `coverage` (per class, [`wanted_coverage`]): classes with the most boxes
+/// first, the cameras with the most boxes as columns.
+fn coverage(coverage: &BTreeMap<String, ClassCoverage>) -> (Vec<CoverageRow>, Vec<String>, bool) {
     let mut per_camera: BTreeMap<&str, u64> = BTreeMap::new();
-    for row in t.coverage.values() {
+    for row in coverage.values() {
         for (c, n) in &row.by_camera {
             *per_camera.entry(c).or_default() += n;
         }
@@ -1165,8 +1351,7 @@ fn coverage(t: &Tally) -> (Vec<CoverageRow>, Vec<String>, bool) {
         .take(COVERAGE_CAMERAS)
         .map(|c| c.0.to_string())
         .collect();
-    let mut rows: Vec<CoverageRow> = t
-        .coverage
+    let mut rows: Vec<CoverageRow> = coverage
         .iter()
         .map(|(class, row)| {
             let cams: Vec<u64> = shown
@@ -1200,7 +1385,12 @@ struct DatasetTabTemplate {
     classes_json: String,
     classes_text: String,
     exports_dir: String,
+    /// [`crate::training::offered_exports`].
     exports: Vec<ExportRow>,
+    /// Export folders under `exports_dir`, and how many of them are past the newest
+    /// [`crate::training::EXPORTS_LISTED`] (not listed).
+    exports_found: usize,
+    more_exports: usize,
     /// The folder the coverage counts describe.
     dir: String,
     /// Still counted: the coverage table says so instead of waiting.
@@ -1236,14 +1426,38 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
         let config = state.config_read().clone();
         let dir = config.collect.resolved_review_dir(&config.data_root());
         let tally = tally_of(&dir, Duration::from_millis(1000));
-        let exports = crate::training::discover_exports(&config)
+        let exports: Vec<ExportRow> = crate::training::offered_exports(&config)
             .iter()
-            .map(|d| export_row(d))
+            .map(|o| {
+                let missing = o.saved && !o.dir.is_dir();
+                ExportRow {
+                    saved: o.saved,
+                    missing,
+                    // The folder as saved (a relative one stays relative), so the Train tab
+                    // ticks its saved row instead of adding it again; none for a missing one.
+                    train_link: if missing {
+                        String::new()
+                    } else {
+                        train_link(&o.path)
+                    },
+                    ..export_row(&o.dir)
+                }
+            })
             .collect();
-        let classes = config.collect.classes;
-        let (rows, cameras, other) = tally
-            .as_deref()
-            .map_or_else(|| (Vec::new(), Vec::new(), false), coverage);
+        let found = crate::training::exports_found(&config);
+        let hidden = super::review::in_list_spelling(
+            &config.collect.hidden_classes,
+            &config.collect.classes,
+        );
+        let wanted = crate::collect::labels::bulk::Wanted {
+            classes: &config.collect.classes,
+            hidden: &hidden,
+        };
+        let (rows, cameras, other) = tally.as_deref().map_or_else(
+            || (Vec::new(), Vec::new(), false),
+            |t| coverage(&wanted_coverage(t, &wanted)),
+        );
+        let classes = config.collect.classes.clone();
         render(&DatasetTabTemplate {
             page: Page::new("dataset"),
             tab: DATASET,
@@ -1254,6 +1468,8 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
                 .join("exports")
                 .display()
                 .to_string(),
+            more_exports: found.saturating_sub(crate::training::EXPORTS_LISTED),
+            exports_found: found,
             exports,
             dir: dir.display().to_string(),
             counting: tally.is_none(),
@@ -1279,7 +1495,7 @@ pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/train/dataset", get(dataset_page)),
         ("/train/train", get(runs::train_tab)),
         ("/train/models", get(runs::models_tab)),
-        ("/train/jobs", get(jobs::page)),
+        ("/train/jobs", get(runs::jobs_page)),
         ("/v1/train/summary", get(summary)),
         ("/v1/train/jobs", get(jobs::jobs)),
         ("/train/collect/settings", post(collect::settings)),
@@ -1373,6 +1589,7 @@ mod tests {
         // A running job still comes first: it is what the user can act on.
         let busy = Summary {
             job: Some(Job {
+                id: "t1".to_string(),
                 tab: IMPORT,
                 what: "An import".to_string(),
                 state: JobState::Running,
@@ -1577,11 +1794,14 @@ mod tests {
 
     #[test]
     fn frames_to_review_say_how_many_and_open_the_list_that_holds_them() {
+        // 12 frames in the Review list, 20 more never sent to it: the list's count is said.
         let s = Summary {
             frames_collected: 40,
-            frames_to_review: 12,
+            frames_to_review: 32,
             frames_queued: 12,
-            boxes_to_review: 30,
+            frames_not_sent: 20,
+            boxes_to_review: 50,
+            boxes_queued: 30,
             ..counted()
         };
         let n = next_step(&s);
@@ -1589,28 +1809,41 @@ mod tests {
         // Every frame to review has a label file: the box count is whole, and effort is boxes.
         assert_eq!(n.text, "30 boxes on 12 frames to review.");
         let one = Summary {
-            frames_to_review: 1,
-            boxes_to_review: 1,
+            frames_queued: 1,
+            boxes_queued: 1,
             ..s.clone()
         };
         assert_eq!(next_step(&one).text, "1 box on 1 frame to review.");
         // Frames with only sidecar predictions: their boxes are not counted, so frames lead.
         let unfiled = Summary {
-            unfiled_to_review: 2,
+            unfiled_queued: 2,
             ..s.clone()
         };
         assert_eq!(next_step(&unfiled).text, "12 frames (30 boxes) to review.");
+        // Unfiled frames outside the list do not touch the list's count.
+        let outside = Summary {
+            unfiled_to_review: 2,
+            ..s.clone()
+        };
+        assert_eq!(next_step(&outside).text, n.text);
         let no_boxes = Summary {
-            boxes_to_review: 0,
+            boxes_queued: 0,
             ..s.clone()
         };
         assert_eq!(next_step(&no_boxes).text, "12 frames to review.");
-        // Collected but never sent to review: the default list would be empty.
+        // Collected but never sent to review: the default list would be empty, so the link opens
+        // every frame and the sentence says why.
         let n = next_step(&Summary {
             frames_queued: 0,
+            boxes_queued: 0,
+            frames_not_sent: 32,
             ..s
         });
         assert_eq!(n.link, "/train/review?source=all");
+        assert_eq!(
+            n.text,
+            "32 unreviewed frames were never sent to the Review list."
+        );
     }
 
     /// Reviewed frames, nothing left to review, few enough unexported that no export is due: what a
@@ -1686,7 +1919,7 @@ mod tests {
             unused_model: Some("m".into()),
             ..s.clone()
         };
-        assert_eq!(key(&model), "use_model");
+        assert_eq!(key(&model), "benchmark_model");
         let gone = Summary {
             folder_problem: Some("gone".into()),
             ..s
@@ -1862,10 +2095,84 @@ mod tests {
             unused_model: Some("custom-yolo26s".into()),
             ..counted()
         };
+        // Not benchmarked yet: benchmark it first (the one step that leads out of the area).
         let n = next_step(&s);
-        assert_eq!((n.key, n.tab), ("use_model", MODELS));
-        assert!(n.text.contains("custom-yolo26s"));
-        assert!(n.link.ends_with("#use"));
+        assert_eq!(
+            (n.key, n.tab, n.link.as_str()),
+            ("benchmark_model", BENCHMARK, "/benchmark/run")
+        );
+        assert!(n.text.contains("custom-yolo26s"), "{}", n.text);
+        assert_eq!(n.label, "Benchmark it");
+        // Benchmarked: make it the default, on its row of the Models tab.
+        let n = next_step(&Summary {
+            unused_benchmarked: true,
+            unused_run: Some("r7".into()),
+            ..s.clone()
+        });
+        assert_eq!(
+            (n.key, n.tab, n.link.as_str()),
+            ("use_model", MODELS, "/train/models#run-r7")
+        );
+        assert_eq!(n.label, "Make it the default");
+        // A run id is always known in practice; without one the tab itself.
+        let n = next_step(&Summary {
+            unused_benchmarked: true,
+            ..s.clone()
+        });
+        assert_eq!(n.link, "/train/models");
+        // `/train` stays in the area: the Models tab, not the Benchmark page.
+        assert_eq!(entry_link(next_step(&s)), "/train/models");
+        // No benchmark file: not benchmarked. A file listing the model: benchmarked (the names
+        // only, any spelling `normalize_name` folds).
+        assert!(!benchmarked(
+            std::path::Path::new("/no/such/config.json"),
+            "m"
+        ));
+        let dir = std::env::temp_dir().join(format!("bop-bench-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("blue_onyx_prism_config.json");
+        std::fs::write(
+            crate::benchmark::results_path(&cfg),
+            r#"{"format": 9, "models": [{"model": "Custom-YOLO26s", "devices": []}]}"#,
+        )
+        .unwrap();
+        assert!(benchmarked(&cfg, "custom-yolo26s"));
+        assert!(!benchmarked(&cfg, "custom-rfdetr"));
+        std::fs::write(crate::benchmark::results_path(&cfg), "{not json").unwrap();
+        assert!(
+            !benchmarked(&cfg, "custom-yolo26s"),
+            "a damaged file: no results"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_benchmark_names_are_read_again_only_when_the_file_changes() {
+        static CACHE: BenchmarkedCache =
+            crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+        let reads = || BENCHMARK_READS.with(|n| n.get());
+        let dir = std::env::temp_dir().join(format!("bop-bench-reads-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("blue_onyx_prism_config.json");
+        let results = crate::benchmark::results_path(&cfg);
+        std::fs::write(&results, r#"{"models": [{"model": "a"}]}"#).unwrap();
+        let before = reads();
+        assert!(benchmarked_in(&CACHE, &cfg, "a"));
+        assert_eq!(reads(), before + 1, "the first ask reads the file");
+        for name in ["a", "b", "A"] {
+            benchmarked_in(&CACHE, &cfg, name);
+        }
+        assert_eq!(reads(), before + 1, "an unchanged file is not read again");
+        // Another length: read again.
+        std::fs::write(&results, r#"{"models": [{"model": "a"}, {"model": "b"}]}"#).unwrap();
+        assert!(benchmarked_in(&CACHE, &cfg, "b"));
+        assert_eq!(reads(), before + 2);
+        // Gone: not benchmarked, and the missing file is kept as such too.
+        std::fs::remove_file(&results).unwrap();
+        assert!(!benchmarked_in(&CACHE, &cfg, "a"));
+        assert!(!benchmarked_in(&CACHE, &cfg, "a"));
+        assert_eq!(reads(), before + 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1874,6 +2181,7 @@ mod tests {
             frames_to_review: 5,
             unused_model: Some("m".into()),
             job: Some(Job {
+                id: "t2".to_string(),
                 what: "An import".to_string(),
                 tab: IMPORT,
                 state: JobState::Paused,
@@ -1881,7 +2189,8 @@ mod tests {
             ..counted()
         };
         let n = next_step(&s);
-        assert_eq!((n.key, n.link.as_str()), ("job", "/train/import#jobs"));
+        assert_eq!((n.key, n.link.as_str()), ("job", "/train/jobs#job-t2"));
+        assert_eq!(n.tab, JOBS);
         assert!(n.text.contains("An import is paused"), "{}", n.text);
     }
 
@@ -1994,8 +2303,23 @@ mod tests {
                 quick_model: true,
                 ..checkable()
             },
+            Summary {
+                unused_model: Some("m".into()),
+                ..counted()
+            },
+            Summary {
+                unused_model: Some("m".into()),
+                unused_run: Some("r1".into()),
+                unused_benchmarked: true,
+                ..counted()
+            },
         ] {
             let n = next_step(&s);
+            // The one step that leads out of the area: the Benchmark page.
+            if n.tab == BENCHMARK {
+                assert_eq!(n.link, "/benchmark/run");
+                continue;
+            }
             assert!(n.link.starts_with(&format!("/train/{}", n.tab)), "{n:?}");
             assert!(TABS.iter().any(|(t, _)| *t == n.tab));
         }
@@ -2006,6 +2330,7 @@ mod tests {
         assert_eq!(jobs_tab(Some("import"), TRAIN), IMPORT);
         assert_eq!(jobs_tab(Some("models"), TRAIN), MODELS);
         assert_eq!(jobs_tab(Some("refine"), TRAIN), REFINE);
+        assert_eq!(jobs_tab(Some("jobs"), TRAIN), JOBS);
         assert_eq!(jobs_tab(None, MODELS), MODELS);
         assert_eq!(jobs_tab(Some("../x"), TRAIN), TRAIN);
         assert_eq!(jobs_tab(Some("review"), TRAIN), TRAIN);
@@ -2017,9 +2342,10 @@ mod tests {
         assert_eq!(task_tab(TaskKind::Autolabel), AUTOLABEL);
         assert_eq!(task_tab(TaskKind::Overlaps), AUTOLABEL);
         assert_eq!(task_tab(TaskKind::Refine), REFINE);
-        // The strip's job link opens the tab with the progress row.
+        // The strip's job link opens the job's row in the Jobs tab's history.
         let s = Summary {
             job: Some(Job {
+                id: "c1".to_string(),
                 what: "A dataset check".to_string(),
                 tab: task_tab(TaskKind::Refine),
                 state: JobState::Running,
@@ -2027,7 +2353,7 @@ mod tests {
             ..counted()
         };
         let n = next_step(&s);
-        assert_eq!(n.link, "/train/refine#jobs");
+        assert_eq!(n.link, "/train/jobs#job-c1");
     }
 
     #[test]
@@ -2091,13 +2417,41 @@ mod tests {
                 by_camera: [("cam0".to_string(), 1)].into(),
             },
         );
-        let (rows, cameras, other) = coverage(&t);
+        let one = |n: u64, cam: &str| queue::ClassCoverage {
+            boxes: n,
+            by_scene: [("day".to_string(), n)].into(),
+            by_camera: [(cam.to_string(), n)].into(),
+        };
+        // Spellings of one class merge into the list's; classes off the list and hidden ones
+        // count nowhere, as an export and the Refine tab's Coverage card count them.
+        t.coverage.insert("motorbike".into(), one(2, "cam0"));
+        t.coverage.insert("motorcycle".into(), one(1, "cam1"));
+        t.coverage.insert("toilet".into(), one(5, "cam0"));
+        t.coverage.insert("dog".into(), one(4, "cam0"));
+        let classes: Vec<String> = ["person", "car", "motorcycle", "dog"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let hidden = vec!["dog".to_string()];
+        let wanted = crate::collect::labels::bulk::Wanted {
+            classes: &classes,
+            hidden: &hidden,
+        };
+        let merged = wanted_coverage(&t, &wanted);
+        assert_eq!(
+            merged.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["car", "motorcycle", "person"]
+        );
+        assert_eq!(merged["motorcycle"].boxes, 3);
+        assert_eq!(merged["motorcycle"].by_camera["cam0"], 2);
+        let (rows, cameras, other) = coverage(&merged);
         assert_eq!(rows[0].class, "person");
         assert_eq!(rows[0].scenes, vec![9, 0, 3], "{SCENES:?}");
         assert_eq!(cameras.len(), COVERAGE_CAMERAS);
         assert!(other);
         assert_eq!(rows[0].other, 2);
-        assert_eq!(rows[1].scenes, vec![0, 1, 0]);
+        assert_eq!(rows[1].class, "motorcycle");
+        assert_eq!(rows[2].scenes, vec![0, 1, 0]);
     }
 
     /// The tabs' URLs as a server sees them.
@@ -2230,6 +2584,29 @@ mod tests {
         ));
         assert!(html.contains("/static/train-dataset.js?v="));
     }
+
+    #[tokio::test]
+    async fn a_saved_folder_is_trained_on_as_saved_and_a_missing_one_not_at_all() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("mine")).unwrap();
+        let state = {
+            let dir = dir.clone();
+            test_state_with(move |c| {
+                c.download_dir = Some(dir.clone());
+                c.collect.dir = Some(dir.join("dataset"));
+                c.training.dir = Some(dir.join("training"));
+                c.training.datasets = vec!["mine".into(), "gone".into()];
+            })
+        };
+        let (_, html) = get_text(&state, "/train/dataset").await;
+        // The relative path as saved: the Train tab ticks that row, never a second spelling.
+        assert!(
+            html.contains("href=\"/train/train?dataset=mine\""),
+            "{html}"
+        );
+        assert_eq!(html.matches(">Train on it</a>").count(), 1, "{html}");
+        assert!(html.contains("folder missing"));
+    }
     async fn status_and_location(state: &Arc<AppState>, url: &str) -> (StatusCode, String) {
         let (s, h, _) = call(state, Request::get(url).body(Body::empty()).unwrap()).await;
         let at = h
@@ -2333,7 +2710,7 @@ mod tests {
     async fn each_tab_holds_its_own_content() {
         let dir = scratch();
         let state = state_in(&dir);
-        let cases: [(&str, &[&str], &[&str]); 8] = [
+        let cases: [(&str, &[&str], &[&str]); 9] = [
             (
                 "/train/collect",
                 &["action=\"/train/collect/settings\"", "name=\"enabled\""],
@@ -2391,8 +2768,13 @@ mod tests {
             ),
             (
                 "/train/models",
-                &["id=\"use\"", "id=\"jobs\""],
-                &["id=\"train\"", "id=\"autolabel-form\""],
+                &["id=\"use\""],
+                &["id=\"train\"", "id=\"autolabel-form\"", "id=\"jobs\""],
+            ),
+            (
+                "/train/jobs",
+                &["id=\"train-jobs\"", "id=\"history\""],
+                &["id=\"use\"", "id=\"train\"", "id=\"jobs\""],
             ),
         ];
         for (url, has, hasnt) in cases {

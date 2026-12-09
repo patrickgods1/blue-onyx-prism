@@ -1,59 +1,66 @@
-<div class="card" id="jobs">
-  <h2>Jobs</h2>
-  {% if runs.is_empty() && tasks.is_empty() %}<p class="muted">Nothing queued or running. Imports, auto-label runs and training runs show here with their progress.</p>{% endif %}
-  {% if !runs.is_empty() %}
-  <h3>Training runs</h3>
+{% extends "train/training.html" %}
+{# The Jobs tab: what works now (the live list, train-area.js, every kind of job), then the history of the queue's jobs (`runs/history.rs`): the busy ones first with their controls, then the finished ones with their log and row menu. A job action posted with `tab=jobs` answers with this page. #}
+{% macro outcome(o) %}{% if o.more.is_empty() %}<span data-field="outcome">{{ o.head }}</span>{% else %}<details class="more-line tr-outcome" data-field="outcome"><summary>{{ o.head }} <span class="more-word" aria-hidden="true">More</span></summary><p class="tr-outcome-more">{{ o.more }}</p></details>{% endif %}{% endmacro %}
+{% macro state(s) %}<td data-label="State">{% if s == "failed" %}<span class="chip bad" data-field="state">failed</span>{% else %}<span data-field="state">{{ s }}</span>{% endif %}</td>{% endmacro %}
+{% macro keep() %}{% for (k, v) in history.keep %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endmacro %}
+{% block card %}<div class="card">
+  <h2>Running and queued</h2>
+  <p class="muted" id="train-jobs-empty">Nothing running or queued. Imports, auto-label runs, overlap checks, dataset checks and training runs show here while they work, and so do dataset exports, X-AnyLabeling imports, benchmark runs and model exports.</p>
+  <div class="train-jobs" id="train-jobs" hidden></div>
+</div>
+<div class="card" id="history" data-query="{{ history.query }}">
+  <h2>History</h2>
+  <form method="get" action="/train/jobs" class="inline-row tr-history-filter">
+    <label>Kind <select name="kind"><option value="">Every kind</option>{% for k in history.kinds %}<option value="{{ k.key }}"{% if k.selected %} selected{% endif %}>{{ k.label }}</option>{% endfor %}</select></label>
+    <label class="check"><input type="checkbox" name="failed" value="1"{% if history.failed_only %} checked{% endif %}> Failed only</label>
+    <button type="submit" class="small secondary">Show</button>
+  </form>
+  {% if history.rows.is_empty() %}<p class="muted">{{ history.empty }}{% if history.nothing_yet %} Start with an <a href="/train/import">import</a> or an <a href="/train/autolabel">auto-label run</a>.{% endif %}</p>{% else %}
   <div class="scroll">
-  <table id="training-runs" class="rcards" data-sort="runs">
-    <thead><tr><th>Run</th><th>Model</th><th>State</th><th>Progress</th><th></th></tr></thead>
-    <tbody>
-    {% for r in runs %}
-    <tr data-run="{{ r.id }}" id="job-{{ r.id }}">
-      <td class="rc-title-plain"><code>{{ r.name }}</code><br><span class="muted small">{{ r.id }}</span></td>
-      <td data-label="Model">{{ r.model }}<br><span class="muted small">{{ r.dataset }}</span></td>
-      <td data-field="state" data-label="State">{{ r.state }}</td>
-      <td class="rc-block"><progress max="100" value="{{ r.percent }}" data-field="percent"></progress> <span data-field="describe">{{ r.describe }}</span><ul class="warn-list small" data-field="warnings"{% if r.warnings.is_empty() %} hidden{% endif %}>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% if !r.files.text.is_empty() %}<p class="muted small tr-files">{{ r.files.text }}{% if r.can_retry %}. A successful retry or Remove frees them{% endif %}.</p>{% endif %}{% if !r.retry_note.is_empty() %}<p class="muted small tr-files">Retry export: {{ r.retry_note }}.</p>{% endif %}<div class="tr-extend" data-field="extend" data-run="{{ r.id }}" data-ext="{{ r.extend_no }}"{% if r.extend.is_empty() %} hidden{% endif %}><span data-field="extend-text">{{ r.extend }}</span> <form method="post" action="/train/jobs/finish" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" data-field="extend-stop" title="Stop after this epoch and export the best epoch">Stop now and keep epoch {{ r.extend_keep }}</button></form> <button type="button" class="small" data-action="extend-continue" title="Hide this; training goes on to the next early-stop point">Continue</button></div><details class="tr-logbox" data-run="{{ r.id }}"{% if r.log_tail.is_empty() %} hidden{% endif %}><summary>Log</summary><pre class="small tr-log" data-field="log">{{ r.log_tail }}</pre></details></td>
-      <td class="rc-action">
-        {% if r.busy %}<div class="inline-row"><form method="post" action="/train/jobs/pause" class="inline" data-field="pause"{% if r.state != "running" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Suspend its processes where they are. Models stay loaded and GPU memory stays in use; nothing else on the queue starts until you resume or cancel it.">Pause</button></form>
-        <form method="post" action="/train/jobs/resume" class="inline" data-field="resume"{% if r.state != "paused" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Continue exactly where it was paused.">Resume</button></form>
-        <form method="post" action="/train/jobs/finish" class="inline" data-field="finish"{% if !r.can_finish %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Stop after this epoch and keep the best checkpoint">Finish now</button></form>
-        <form method="post" action="/train/jobs/cancel" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small danger">Cancel</button></form>
-        <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused. Finish now: it stops after this epoch and keeps the best checkpoint." aria-label="What Pause, Resume and Finish now do">?</button></div>
-        {% else %}{% if r.can_retry %}<form method="post" action="/train/jobs/retry-export" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Make the model from the best checkpoint this run left, without training again.">Retry export</button></form>
-        {% endif %}<form method="post" action="/train/jobs/remove" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">{% if r.files.size.is_empty() %}Remove{% else %}Remove from list{% endif %}</button></form>
-        {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" class="inline" data-confirm="Delete the files of run {{ r.name }} ({{ r.files.size }}) from this machine?"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}{% endif %}
-      </td>
-    </tr>
-    <tr class="tr-metrics-row" data-sort-follow hidden><td colspan="5"><div class="tr-metrics" data-run="{{ r.id }}"></div></td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
-  {% if !tasks.is_empty() %}
-  <details class="tr-tasks"{% if tasks_busy %} open{% endif %}>
-  <summary>Import and auto-label jobs ({{ tasks.len() }})</summary>
-  <div class="scroll">
-  <table id="training-tasks" class="rcards" data-sort="tasks">
+  <table id="training-history" class="rcards" data-sort="jobs">
     <thead><tr><th>Job</th><th>State</th><th>Progress</th><th></th></tr></thead>
     <tbody>
-    {% for r in tasks %}
-    <tr data-task="{{ r.id }}" id="job-{{ r.id }}">
-      <td class="rc-title-plain">{{ r.title }}<br><span class="muted small">{{ r.kind }} {{ r.id }} &middot; {{ r.created }}</span></td>
-      <td data-field="state" data-label="State">{{ r.state }}</td>
-      <td class="rc-block"><progress max="100" value="{{ r.percent }}" data-field="percent"></progress> <span data-field="describe">{{ r.describe }}</span>{% if !r.log_tail.is_empty() %}<pre class="small tr-log" data-field="log">{{ r.log_tail }}</pre>{% endif %}</td>
+    {% for h in history.rows %}
+    {% if let Some(r) = h.run %}
+    <tr data-run="{{ r.id }}" id="job-{{ r.id }}">
+      <td class="rc-title-plain tr-job">{{ h.kind }} <code>{{ r.name }}</code><br><span class="muted small">{{ r.model }}</span><br><span class="muted small tr-when"><span>queued {{ h.when }}</span>{% if !h.ended.is_empty() %} <span>ended {{ h.ended }}</span>{% endif %}</span>{% if !r.dataset.is_empty() %}<br><span class="muted small">{{ r.dataset }}</span>{% endif %}</td>
+      {% call state(r.state) %}{% endcall %}
+      <td class="rc-block">{% if r.busy %}<progress max="100" value="{{ r.percent }}" data-field="percent"></progress> <span data-field="describe">{{ r.describe }}</span>{% else %}{% call outcome(r.outcome) %}{% endcall %}{% endif %}{% if r.done %} <a class="small" href="/train/models#run-{{ r.id }}">On the Models tab</a>{% endif %}<ul class="warn-list small" data-field="warnings"{% if r.warnings.is_empty() %} hidden{% endif %}>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% if !r.files.text.is_empty() %}<p class="muted small tr-files">{{ r.files.text }}{% if r.can_retry %}. A successful retry or Remove frees them{% endif %}.</p>{% endif %}{% if !r.retry_note.is_empty() %}<p class="muted small tr-files">Retry export: {{ r.retry_note }}.</p>{% endif %}<div class="tr-extend" data-field="extend" data-run="{{ r.id }}" data-ext="{{ r.extend_no }}"{% if r.extend.is_empty() %} hidden{% endif %}><span data-field="extend-text">{{ r.extend }}</span> <form method="post" action="/train/jobs/finish" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" data-field="extend-stop" title="Stop after this epoch and export the best epoch">Stop now and keep epoch {{ r.extend_keep }}</button></form> <button type="button" class="small" data-action="extend-continue" title="Hide this; training goes on to the next early-stop point">Continue</button></div><details class="tr-logbox" data-run="{{ r.id }}"{% if r.log_tail.is_empty() %} hidden{% endif %}><summary>Log</summary><pre class="small tr-log" data-field="log">{{ r.log_tail }}</pre></details></td>
       <td class="rc-action">
-        {% if r.busy %}<div class="inline-row"><form method="post" action="/train/jobs/pause" class="inline" data-field="pause"{% if r.state != "running" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Suspend its processes where they are. Models stay loaded and GPU memory stays in use; nothing else on the queue starts until you resume or cancel it.">Pause</button></form>
-        <form method="post" action="/train/jobs/resume" class="inline" data-field="resume"{% if r.state != "paused" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small" title="Continue exactly where it was paused.">Resume</button></form>
-        <form method="post" action="/train/jobs/cancel" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small danger">Cancel</button></form>
-        <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused." aria-label="What Pause and Resume do">?</button></div>
-        {% else %}<form method="post" action="/train/jobs/remove" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove</button></form>{% endif %}
+        {% if r.busy %}<div class="inline-row"><form method="post" action="/train/jobs/pause" class="inline" data-field="pause"{% if r.state != "running" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Suspend its processes where they are. Models stay loaded and GPU memory stays in use; nothing else on the queue starts until you resume or cancel it.">Pause</button></form>
+        <form method="post" action="/train/jobs/resume" class="inline" data-field="resume"{% if r.state != "paused" %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Continue exactly where it was paused.">Resume</button></form>
+        <form method="post" action="/train/jobs/finish" class="inline" data-field="finish"{% if !r.can_finish %} hidden{% endif %}><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Stop after this epoch and keep the best checkpoint">Finish now</button></form>
+        <form method="post" action="/train/jobs/cancel" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small danger">Cancel</button></form>
+        <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused. Finish now: it stops after this epoch and keeps the best checkpoint." aria-label="What Pause, Resume and Finish now do">?</button></div>
+        {% else %}<div class="inline-row">{% if r.can_retry %}<form method="post" action="/train/jobs/retry-export" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Make the model from the best checkpoint this run left, without training again.">Retry export</button></form>{% endif %}
+        <details class="row-menu"><summary aria-label="More actions for run {{ r.name }}">&hellip;</summary><div class="row-menu-items">
+          <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small">Remove from list</button></form>
+          {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
+        </div></details></div>{% endif %}
       </td>
     </tr>
+    <tr class="tr-metrics-row" data-sort-follow{% if !r.charts %} hidden{% endif %}><td colspan="4"><details class="tr-charts" data-run="{{ r.id }}"{% if r.state == "running" || r.state == "paused" %} open{% endif %}><summary>Training charts of {{ r.name }}</summary><div class="tr-metrics" data-run="{{ r.id }}"></div></details></td></tr>
+    {% endif %}
+    {% if let Some(t) = h.task %}
+    <tr data-task="{{ t.id }}" id="job-{{ t.id }}">
+      <td class="rc-title-plain tr-job">{{ h.kind }}: {{ t.title }}<br><span class="muted small tr-when"><span>queued {{ h.when }}</span>{% if !h.ended.is_empty() %} <span>ended {{ h.ended }}</span>{% endif %} <span>{{ t.id }}</span></span></td>
+      {% call state(t.state) %}{% endcall %}
+      <td class="rc-block">{% if t.busy %}<progress max="100" value="{{ t.percent }}" data-field="percent"></progress> <span data-field="describe">{{ t.describe }}</span>{% else %}{% call outcome(t.outcome) %}{% endcall %}{% endif %}<details class="tr-logbox" data-run="{{ t.id }}"{% if t.log_tail.is_empty() %} hidden{% endif %}><summary>Log</summary><pre class="small tr-log" data-field="log">{{ t.log_tail }}</pre></details></td>
+      <td class="rc-action">
+        {% if t.busy %}<div class="inline-row"><form method="post" action="/train/jobs/pause" class="inline" data-field="pause"{% if t.state != "running" %} hidden{% endif %}><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Suspend its processes where they are. Models stay loaded and GPU memory stays in use; nothing else on the queue starts until you resume or cancel it.">Pause</button></form>
+        <form method="post" action="/train/jobs/resume" class="inline" data-field="resume"{% if t.state != "paused" %} hidden{% endif %}><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Continue exactly where it was paused.">Resume</button></form>
+        <form method="post" action="/train/jobs/cancel" class="inline"><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small danger">Cancel</button></form>
+        <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused." aria-label="What Pause and Resume do">?</button></div>
+        {% else %}<details class="row-menu"><summary aria-label="More actions for {{ t.title }}">&hellip;</summary><div class="row-menu-items">
+          <form method="post" action="/train/jobs/remove" data-confirm="Remove {{ t.title }} from the list?"><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small">Remove from list</button></form>
+        </div></details>{% endif %}
+      </td>
+    </tr>
+    {% endif %}
     {% endfor %}
     </tbody>
   </table>
   </div>
-  </details>
   {% endif %}
-</div>
+  {% if history.more > 0 %}<p class="muted small">The newest {{ history.finished - history.more }} of {{ history.finished }} finished jobs are listed. <a href="{{ history.all_href }}">Show all</a></p>{% endif %}
+</div>{% endblock %}
