@@ -989,6 +989,12 @@ mod tests {
         assert!(!js.contains("confirm("), "asked in the page");
         let template = include_str!("../../../templates/benchmark/run.html");
         assert!(template.contains("data-gpu=\"1\""));
+        // Why a device cannot run sits after its label (a <details> inside a label would toggle
+        // the box), one line plus More; Start stays at the window's foot.
+        assert!(template.contains(
+            "</span></span></label>\n      {% if let Some(r) = d.reason %}<details class=\"more-line muted small bn-why\">"
+        ));
+        assert!(template.contains("class=\"card primary bn-start action-bar\" id=\"run-start\""));
     }
 
     /// G1: a breadcrumb in the data root is shown on the page once, and the file goes with it.

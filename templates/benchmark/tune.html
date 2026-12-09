@@ -12,6 +12,8 @@
       <label for="t-set">Images <select id="t-set"></select></label>
     </div>
     <p class="bn-error" id="t-error" role="alert" hidden></p>
+    <p class="warn" id="t-off" role="status" hidden></p>
+    <div id="t-one">
     <div class="bn-grid2">
       <div class="card">
         <div class="bn-chart-box" id="t-chart"><span class="bn-skel tall"></span></div>
@@ -29,6 +31,12 @@
     <div class="bn-grid2">
       <div class="card bn-examples" id="t-examples"><h3>What you would miss and what would alert</h3><span class="bn-skel tall"></span></div>
       <div class="card primary bn-save" id="t-save"></div>
+    </div>
+    <div class="action-bar bn-save-bar" id="t-save-bar" hidden>
+      <p class="action-summary" id="t-save-line"></p>
+      <span class="action-buttons" id="t-save-btns"></span>
+      <div class="bn-confirm" id="t-save-confirm" role="alertdialog" hidden></div>
+    </div>
     </div>
     <h2>All models and devices</h2>
     <p class="muted">The saved confidence follows the device a model actually runs on. Pick that device under <strong>Run on</strong>.</p>

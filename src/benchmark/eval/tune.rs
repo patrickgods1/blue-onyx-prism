@@ -60,6 +60,12 @@ pub struct GridRow {
     pub f2: Option<f64>,
     pub f05: Option<f64>,
     pub fa100: Option<f64>,
+    /// Frames with a missed object (`fn` is their missed objects), the Misses strip's total.
+    pub miss_frames: usize,
+    /// Frames with a false positive (`fp` is their boxes), the False alerts strip's total.
+    pub fp_frames: usize,
+    /// Empty frames that alert (`fa100` x `emptyFrames` / 100, exactly).
+    pub empty_alerts: usize,
     pub tpr: Option<f64>,
     pub fpr: Option<f64>,
     /// The tuning objective's score (None where its target is not met on the bound).
@@ -375,10 +381,20 @@ pub fn build(
     let g = grid();
     let o = a.objective;
     let points = sum_all(&a.tallies, g.len());
+    // Frames with a miss and with a false positive per grid value, from the same per-image
+    // counts as `tp` / `fp` / `fn` (so the page's counts line never mixes sources).
+    let frames_with =
+        |k: usize, f: &dyn Fn(&super::tally::ImageTally, super::tally::Step) -> bool| {
+            a.tallies
+                .iter()
+                .filter(|img| f(img, img.steps.get(k).copied().unwrap_or_default()))
+                .count()
+        };
     let grid_rows: Vec<GridRow> = g
         .iter()
         .zip(&points)
-        .map(|(&t, x)| GridRow {
+        .enumerate()
+        .map(|(k, (&t, x))| GridRow {
             threshold: t,
             tp: x.tp,
             fp: x.fp,
@@ -389,6 +405,9 @@ pub fn build(
             f2: x.f_beta(2.0),
             f05: x.f_beta(0.5),
             fa100: x.fa100(),
+            miss_frames: frames_with(k, &|img, s| img.objects > s.tp),
+            fp_frames: frames_with(k, &|_, s| s.fp > 0),
+            empty_alerts: x.empty_alerts,
             tpr: x.tpr(),
             fpr: x.fpr(),
             score: score(o, x),

@@ -2211,6 +2211,16 @@ label.check.unavailable { opacity: 0.65; }
 .bench .actions button { margin: 0; }
 .bn-save label.check, .bn-classes label.check, .bn-cols label.check, dialog.bn-dialog label.check { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; margin: 0.2rem 0; color: var(--fg); font-size: var(--fs-md); }
 .bn-start .actions { margin: 0; }
+/* Run's Start card and Tune's Save bar stay at the window's foot while the form or the strips
+   scroll (`.action-bar`); Tune's bar is a box of its own under the two cards. */
+.bench .bn-start.action-bar { margin-bottom: 0; }
+.bench .bn-save-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-3) 0 0; padding: var(--sp-2) var(--sp-3) calc(var(--sp-2) + env(safe-area-inset-bottom)); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.bench .bn-save-bar > .action-summary { margin: 0; }
+.bench .bn-save-bar > .bn-confirm, .bench .bn-save-bar > .bn-result { flex-basis: 100%; }
+.bench .bn-save-bar button { margin: 0; }
+/* Run: why a device cannot run, under its check box and outside its label (a tap on the details
+   would otherwise toggle the box). */
+.bench details.bn-why { margin: 0 0 var(--sp-2) 1.75rem; }
 .bn-combos { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.35rem; }
 .bn-combos li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.3rem 1rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); overflow-wrap: anywhere; }
 .bn-combos li.now { border-color: var(--accent); }

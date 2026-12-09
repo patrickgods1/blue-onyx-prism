@@ -9,7 +9,10 @@
 // slider's value: POST /v1/benchmark/apply-profiles `profile=<device>|<value>|<model>` (and
 // `use=<device>|<model>` when Run on names another device); a low-confidence pick asks first, in
 // the page; a pick on another model's detections (relative) or on a flat curve, or a target not
-// met, cannot be saved (the server's `notSavable`).
+// met, cannot be saved (the server's `notSavable`). Save sits in a bar under the strips that stays
+// at the window's foot while they scroll (BenchCore.saveLine: what it replaces, where the model
+// runs); the side card's counts line is the grid's (BenchCore.countsLine, the strips' totals); a
+// model that is not enabled gets a note with a link to its Config row (BenchCore.configState).
 // All models and devices: the Compare view's rows of the same set (saved, suggested, the goal and
 // FA/100 at the saved and the suggested value: `atSaved` / `atSuggested`) with Run on radios;
 // Save all / Save confidences only post explicit values. Every save answers with Undo (the
@@ -240,10 +243,7 @@
       big("Precision (right)", fmt.n2(at && at.precision), delta(at && at.precision, sv0(function (r) { return r.precision; }), "up")),
       big("False alerts /100 empty", fmt.n1(at && at.fa100), delta(at && at.fa100, sv0(function (r) { return r.fa100; }), "down", 1))
     ]));
-    if (at) {
-      var objects = at.tp + at["fn"], alerts = BC.has(at.fa100) ? Math.round(at.fa100 * t.emptyFrames / 100) : null;
-      kids.push(el("p", {class: "small muted", text: fmt.int(at.tp) + " of " + fmt.int(objects) + " objects found · " + fmt.int(at["fn"]) + " missed · " + (BC.has(alerts) ? fmt.int(alerts) + " of " + fmt.int(t.emptyFrames) + " empty frames alert" : "no empty frames") + " · " + fmt.int(at.fp) + " wrong detections."}));
-    }
+    if (at) kids.push(el("p", {class: "small muted", id: "t-counts", text: BC.countsLine(at, t.emptyFrames)}));
     box.replaceChildren.apply(box, kids);
   }
 
@@ -264,7 +264,8 @@
         var j = js[i], name = k === "miss" ? "Misses" : "False alerts";
         if (!j.success) { kids.push(el("p", {class: "bn-error small", text: name + ": " + (j.message || "did not load") + "."})); return; }
         var ex = j.images, link = "/benchmark/images?model=" + encodeURIComponent(t.model) + "&device=" + encodeURIComponent(t.device) + "&set=" + encodeURIComponent(t.set) + "&threshold=" + thr.toFixed(2) + "&kind=" + k;
-        kids.push(el("p", {class: "small"}, [el("strong", {text: name + " (" + fmt.int(ex.total) + " frame" + (ex.total === 1 ? "" : "s") + ")"}), " ", ex.total ? el("a", {class: "bn-seeall", href: S.withGoal(link), text: "see all"}) : null]));
+        // The counts are the side card's line (one source: the grid), so the heading has none.
+        kids.push(el("p", {class: "small"}, [el("strong", {text: name}), " ", ex.total ? el("a", {class: "bn-seeall", href: S.withGoal(link), text: "see all"}) : null]));
         if (!ex.frames.length) kids.push(el("p", {class: "muted small", text: k === "miss" ? "Nothing missed at this confidence." : "No false alert at this confidence."}));
         else kids.push(el("div", {class: "bn-thumbs strip"}, ex.frames.map(function (f) { return F.thumb(f, {threshold: thr, model: t.model, device: t.device}); })));
       });
@@ -283,6 +284,12 @@
     return m ? (m.running && m.running.device) || m.resolvedDevice || null : null;
   }
   function runsOn(model) { return st.useDev[model] || configuredDevice(model); }
+  // Where the model serves, for the words "in use" and "runs on": nothing for a model the config
+  // has but does not enable (its note says so; it runs nowhere).
+  function servesOn(model) {
+    var c = BC.configState(st.cfg && st.cfg.models, model);
+    return c && !c.enabled ? null : runsOn(model);
+  }
   // The single save's answer: one node, kept through the card's re-renders.
   var resultBox = el("div", {class: "bn-result", role: "status", "aria-live": "polite"});
   function post(pairs, label, box, button) {
@@ -322,25 +329,38 @@
     c.appendChild(el("div", {class: "actions"}, [yes, no]));
     box.appendChild(c); yes.focus();
   }
+  // The selected model is in the config but not enabled: a saved threshold does nothing yet.
+  function noteDisabled() {
+    var box = $("t-off"), c = st.tune && BC.configState(st.cfg && st.cfg.models, st.tune.model);
+    if (!c || c.enabled) { box.hidden = true; return; }
+    box.replaceChildren(st.tune.model + " is not enabled: a saved threshold does nothing until you enable it on ",
+      el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "Config > Models"}), ".");
+    box.hidden = false;
+  }
+  // The card holds what is saved now and where the model runs; the bar under the strips (sticky
+  // while they scroll) holds Save, one line on what it replaces, and its confirmation.
   function renderSave() {
-    var t = st.tune, box = $("t-save"), kids = [el("h3", {text: "Save"})];
-    kids.push(el("p", {class: "small muted", text: "Saved now: " + (t.saved ? fmt.n2(t.saved.threshold) + " (" + t.saved.source + ")" : "nothing")}));
+    var t = st.tune, box = $("t-save"), kids = [el("h3", {text: "Saved now"})];
+    kids.push(el("p", {class: "small muted", text: t.saved ? fmt.n2(t.saved.threshold) + " (" + t.saved.source + ")" : "Nothing saved for this device."}));
     var btn = el("button", {type: "button", id: "t-save-one", text: "Save " + fmt.n2(st.t) + " for " + t.model + " on " + t.device});
-    var why = el("p", {class: "small warn", id: "t-why"});
-    if (!t.savable) { btn.disabled = true; why.textContent = t.notSavable || "This pick cannot be saved."; } else why.hidden = true;
-    var conf = el("div", {class: "bn-confirm", role: "alertdialog", hidden: true});
-    kids.push(el("div", {class: "actions"}, [btn]), why, conf);
+    btn.disabled = !t.savable;
+    var conf = $("t-save-confirm");
+    conf.hidden = true; conf.replaceChildren();
+    $("t-save-btns").replaceChildren(btn);
+    $("t-save-bar").appendChild(resultBox);
+    $("t-save-bar").hidden = false;
+    noteDisabled();
     if (t.confirm && t.savable) kids.push(el("p", {class: "small muted", text: "Low confidence: saving asks you to confirm first."}));
-    var devs = t.devices || [t.device], on = runsOn(t.model);
+    var devs = t.devices || [t.device], on = runsOn(t.model), serving = servesOn(t.model);
     var radios = el("div", {role: "radiogroup", "aria-label": "Run " + t.model + " on"});
     devs.forEach(function (d) {
       var r = el("input", {type: "radio", name: "t-runon", value: d}); r.checked = BC.sameDevice(d, on || t.device);
       r.addEventListener("change", function () { if (r.checked) { st.useDev[t.model] = d; renderAllTable(); } });
-      radios.appendChild(el("label", {class: "check"}, [r, " ", el("code", {text: d}), BC.has(on) && BC.sameDevice(d, on) && !st.useDev[t.model] ? el("span", {class: "muted small", text: " in use"}) : null]));
+      radios.appendChild(el("label", {class: "check"}, [r, " ", el("code", {text: d}), BC.has(serving) && BC.sameDevice(d, serving) && !st.useDev[t.model] ? el("span", {class: "muted small", text: " in use"}) : null]));
     });
+    radios.addEventListener("change", updateSave);
     kids.push(el("h3", {text: "Run " + t.model + " on"}), radios);
     kids.push(el("p", {class: "small muted", id: "t-bi"}));
-    kids.push(resultBox);
     box.replaceChildren.apply(box, kids);
     updateSave();
     btn.addEventListener("click", function () {
@@ -360,11 +380,12 @@
     });
   }
 
-  // What follows the slider on the card: the button's value and the Blue Iris line.
+  // What follows the slider: the button's value, the bar's line and the card's Blue Iris line.
   function updateSave() {
     var t = st.tune, btn = $("t-save-one"), bi = $("t-bi");
     if (!t || !btn) return;
     btn.textContent = "Save " + fmt.n2(st.t) + " for " + t.model + " on " + t.device;
+    PrismDom.say($("t-save-line"), t.savable ? "" : "alert", BC.saveLine(t, servesOn(t.model), st.t));
     bi.textContent = "Blue Iris: set the cameras that use " + t.model + " to a minimum confidence of " + Math.round(st.t * 100) + "% or lower.";
   }
 
@@ -400,7 +421,7 @@
         el("td", {class: "num", "data-label": "Suggested", text: BC.has(r.confidence) ? fmt.n2(r.confidence) + (BC.rangeText(r.plateau) ? " (" + BC.rangeText(r.plateau) + ")" : "") + (no ? " · not savable: " + no : "") : "-"}),
         el("td", {class: "num", "data-label": "Goal now → new", text: fmt.n2(a.value) + " → " + fmt.n2(b.value)}),
         el("td", {class: "num", "data-label": "FA/100 now → new", text: fmt.n1(a.fa100) + " → " + fmt.n1(b.fa100)}),
-        el("td", {"data-label": "Run on"}, [el("label", {class: "bn-radio-cell"}, [radio, el("span", {class: "sr-only", text: "Run " + r.model + " on " + r.device})])])
+        el("td", {"data-label": "Run on"}, [el("label", {class: "bn-radio-cell"}, [radio])])
       ]);
     }));
     tbl.replaceChildren(el("thead", {}, [head]), body);
@@ -463,6 +484,7 @@
   }
   PrismLive.onConfig(function (p) {
     var first = !st.cfg; st.cfg = p;
+    noteDisabled();
     if (!first) return;
     if (st.tune) renderSave();
     if (st.compare) renderAllTable();

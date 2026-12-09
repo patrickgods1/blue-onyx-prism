@@ -915,6 +915,12 @@ mod tests {
         let html = page_html(&st).await;
         assert!(html.contains("bo_only_folder_marker"), "{html}");
         assert!(html.contains("data-remove-folder"), "{html}");
+        // Off the list only (the folder stays): plain secondary, not red.
+        assert!(
+            html.contains("class=\"small secondary\" data-remove-folder=")
+                && html.contains(">Remove from list</button>"),
+            "{html}"
+        );
 
         let (s, v) = call(&st, remove_req(&folder.label())).await;
         assert_eq!(s, StatusCode::OK, "{v}");

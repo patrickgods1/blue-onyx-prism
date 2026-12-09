@@ -18,10 +18,10 @@
       {% for d in datasets %}
       <div class="bn-ds">
         <label class="check{% if !d.selectable %} unavailable{% endif %}"><input type="checkbox" name="dataset" value="{{ d.value }}" data-images="{{ d.images }}"{% if d.checked && d.selectable %} checked{% endif %}{% if !d.selectable %} disabled{% endif %}>
-          <span class="bn-main"><strong>{{ d.title }}</strong>{% if !d.tests.is_empty() %}<span class="bn-sub">{{ d.tests }}</span>{% endif %}{% if !d.size.is_empty() %}<span class="bn-sub">{{ d.size }}</span>{% endif %}</span></label>
+          <span class="bn-main"><strong>{{ d.title }}</strong>{% if !d.tests.is_empty() %}<span class="bn-sub">{{ d.tests }}{% if d.state_text == crate::server::benchmark::cameras::COUNTING %} (<a href="/benchmark/run">reload for the numbers</a>){% endif %}</span>{% endif %}{% if !d.size.is_empty() %}<span class="bn-sub">{{ d.size }}</span>{% endif %}</span></label>
         <span class="bn-side">{% if !d.state_text.is_empty() %}<span class="chip {{ d.chip }}">{{ d.state_text }}</span>{% endif %}
           {% if let Some(id) = d.download_id %}<button type="button" class="small secondary" data-download="{{ id }}" aria-label="Download {{ d.title }}">Download</button>{% endif %}
-          {% if d.folder %}<button type="button" class="small danger" data-remove-folder="{{ d.value }}" aria-label="Remove the folder {{ d.title }}">Remove</button>{% endif %}</span>
+          {% if d.folder %}<button type="button" class="small secondary" data-remove-folder="{{ d.value }}" aria-label="Remove the folder {{ d.title }} from the list">Remove from list</button>{% endif %}</span>
       </div>
       {% endfor %}
       <div class="bn-addfolder">
@@ -43,7 +43,8 @@
       <legend>Devices</legend>
       {% for d in devices %}
       <label class="check{% if !d.runnable %} unavailable{% endif %}"><input type="checkbox" name="device" value="{{ d.spec }}"{% if d.checked %} checked{% endif %}{% if !d.runnable %} disabled{% endif %}{% if d.gpu %} data-gpu="1"{% endif %}{% if d.cpu %} data-cpu="1"{% endif %}>
-        <span><code>{{ d.spec }}</code> <span class="muted small">{{ d.label }}{% if d.in_use %} &middot; in use{% endif %}{% if d.cpu %} &middot; CPU reference{% endif %}{% if let Some(r) = d.reason %} &middot; {{ r }}{% endif %}</span></span></label>
+        <span><code>{{ d.spec }}</code> <span class="muted small">{{ d.label }}{% if d.in_use %} &middot; in use{% endif %}{% if d.cpu %} &middot; CPU reference{% endif %}</span></span></label>
+      {% if let Some(r) = d.reason %}<details class="more-line muted small bn-why"><summary>Not available here <span class="more-word" aria-hidden="true">More</span></summary><p>{{ r }}</p></details>{% endif %}
       {% endfor %}
       <p class="muted small" id="cpu-note" role="status" hidden><span id="cpu-note-text"></span> <button type="button" class="small secondary" id="cpu-undo">Undo</button></p>
       <p class="warn small" id="gpu-warn" hidden>{{ gpu_warning }}</p>
@@ -76,7 +77,8 @@
       </div>
     </div>
   </details>
-  <div class="card primary bn-start" id="run-start">
+  <p class="muted small">{{ warning }}</p>
+  <div class="card primary bn-start action-bar" id="run-start">
     <div class="bn-row">
       <p id="run-estimate" aria-live="polite"><strong id="est">&nbsp;</strong> <span class="muted" id="est-detail"></span></p>
       <div class="actions"><button type="button" id="start">Start benchmark</button><button type="button" class="secondary" id="save-def">Save as default</button></div>
@@ -86,7 +88,6 @@
       <div class="actions"><button type="button" class="danger" id="gpu-yes">Run both GPU devices</button><button type="button" class="secondary" id="gpu-no">Back</button></div>
     </div>
     <p class="bn-msg" id="run-msg" role="status" aria-live="polite"></p>
-    <p class="muted small">{{ warning }}</p>
   </div>
 </section>
 </div>

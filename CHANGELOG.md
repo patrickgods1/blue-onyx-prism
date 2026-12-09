@@ -325,6 +325,15 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   a loaded runtime cannot be removed while *in use* (its fields are unchanged). The Server
   tab explains *Bind address*, *NMS IoU*, *Static-box suppression* and DNS rebinding with a `?`, and
   its long notes on allowed host names, folders and accounts are one line plus *More*.
+- Benchmark Run keeps Start benchmark and the estimate at the window's foot, makes Your cameras'
+  "reload for the numbers" a link while it counts, shows why a device cannot run under *More*, and
+  a folder's red *Remove* is now *Remove from list* (the folder stays).
+  Tune & save keeps Save in a bar at the window's foot with one line on what it replaces and where
+  the model runs, says when the model is not enabled (with a link to its Config row; such a model
+  is then never *in use* or said to run anywhere), counts misses and false alerts in one line from
+  one source (objects in frames, boxes in frames, empty frames alerting; `GET /v1/benchmark/tune`
+  grid points gain `missFrames`, `fpFrames` and `emptyAlerts`), and says how a pick was checked in
+  plain words ("Checked on frames the pick never saw (5 rounds over 230 camera days)").
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

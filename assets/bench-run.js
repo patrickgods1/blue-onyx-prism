@@ -84,7 +84,8 @@
     var e = BC.estimate({models: models.map(function (c) { return c.value; }), devices: devs.map(function (c) { return c.value; }), timing: timing, images: n,
       repeat: parseInt($("o-repeat").value, 10) || 1, warmup: parseInt($("o-warmup").value, 10) || 0, burst: burst});
     var what = models.length + " model" + (models.length === 1 ? "" : "s") + " × " + devs.length + " device" + (devs.length === 1 ? "" : "s") + " × " + fmt.int(n) + " images";
-    if (!e.pairs || !n) { $("est").textContent = "Tick images, models and devices"; $("est-detail").textContent = ""; return; }
+    var missing = BC.pickMissing(n, models.length, devs.length);
+    if (missing) { $("est").textContent = missing; $("est-detail").textContent = ""; return; }
     if (!BC.has(e.seconds)) { $("est").textContent = "Time unknown"; $("est-detail").textContent = "for " + what + " (no earlier run of these models on these devices)"; return; }
     $("est").textContent = "About " + fmt.duration(e.seconds);
     $("est-detail").textContent = "for " + what + (BC.has(e.burst) && e.burst > 0 ? ", burst test " + fmt.duration(e.burst) + " of it" : "") + (e.known < e.pairs ? " (" + e.known + " of " + e.pairs + " pairs ran before; the others add to it)" : "") + ". Downloads and the reference model add to it.";
