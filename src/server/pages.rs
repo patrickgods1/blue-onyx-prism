@@ -2602,6 +2602,49 @@ console.log('ok');
         assert_eq!(got[2], (vec![], "c".to_string()));
     }
 
+    /// Nothing inside a sideways scroller widens the page: `.scroll` is the containing block of a
+    /// header's absolute `.sr-only` text (it landed past the window's edge and scrolled the whole
+    /// Config page), and the Config Models table turns into cards by its box's width (container
+    /// `mc`), never by the window's, so it never needs a sideways scroll of its own.
+    #[test]
+    fn scrollers_hold_what_is_inside_them() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let body = |sel: &str| {
+            let i = css
+                .find(&format!("\n{sel} {{"))
+                .unwrap_or_else(|| panic!("{sel}"));
+            let rest = &css[i..];
+            rest[..rest.find('}').unwrap()].to_string()
+        };
+        assert!(body(".scroll").contains("position: relative"));
+        assert!(body(".scroll:has(> table.model-card)").contains("container: mc / inline-size"));
+        let cards: Vec<&Vec<String>> = rules
+            .iter()
+            .filter(|(_, sel)| sel == "table.model-card > thead")
+            .map(|(within, _)| within)
+            .collect();
+        assert!(
+            cards
+                .iter()
+                .any(|w| w.iter().any(|p| p.starts_with("@container mc (width <"))),
+            "{cards:?}"
+        );
+        assert!(
+            !cards
+                .iter()
+                .any(|w| w.iter().any(|p| p.contains("max-width: 900px"))),
+            "the window no longer decides: {cards:?}"
+        );
+        // An in-place row menu's items are as wide as their words: a narrow last column once
+        // squeezed them to one letter per line.
+        assert!(
+            body("details.row-menu.in-place .row-menu-items").contains("min-width: max-content")
+        );
+        assert!(!css.contains(".row-menu-items { min-width: 0; }"));
+        assert!(css.contains("table.model-card > tbody > tr > td:empty { display: none; }"));
+    }
+
     /// Phones and tablets: a tap leaves `:hover` set (iOS until the next tap elsewhere), so a
     /// hover fill such as `button.danger:hover` stayed red after a tap and a cancelled confirm.
     /// Every `:hover` rule is inside an `@media` whose condition has `hover: hover`; the

@@ -254,7 +254,9 @@ pre { background: var(--code-bg); padding: var(--sp-3) var(--sp-4); border-radiu
 .home-fix { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0 0; }
 details.home-fail { margin: 0; }
 details.home-fail .detail { white-space: normal; }
-.scroll { overflow-x: auto; }
+/* `position: relative`: the box is the containing block of what is absolute inside it (a header's
+   `.sr-only` text), so the scroller clips it and it never widens the page. */
+.scroll { overflow-x: auto; position: relative; }
 table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md); }
 th, td { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 th { font-weight: 600; font-size: var(--fs-sm); color: var(--muted); }
@@ -691,6 +693,11 @@ details.row-menu > summary::-webkit-details-marker { display: none; }
 .row-menu-items { position: absolute; top: calc(100% + var(--sp-1)); right: 0; z-index: 20; display: flex; flex-direction: column; gap: var(--sp-1); min-width: 12rem; padding: var(--sp-2); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); }
 .row-menu-items form { margin: 0; }
 .row-menu-items button { width: 100%; margin: 0; text-align: left; }
+/* `details.row-menu.in-place`: in a table that scrolls sideways in its box (`.scroll`), the menu
+   opens in the row's flow instead of over it, so the box never clips it (Config > Models,
+   Benchmark History). Its items are as wide as their words (never one letter per line in a
+   narrow last column); their cell grows while it is open. */
+details.row-menu.in-place .row-menu-items { position: static; margin-top: var(--sp-1); box-shadow: none; min-width: max-content; }
 
 .empty { color: var(--muted); padding: 1rem 0; }
 
@@ -1370,8 +1377,12 @@ table.stats td.state { white-space: nowrap; }
 table.model-card td.mc-name { min-width: 9rem; max-width: 14rem; overflow-wrap: anywhere; }
 table.model-card td.mc-name .sub { font-weight: normal; font-size: var(--fs-sm); }
 table.model-card .mc-file code { overflow-wrap: anywhere; }
-table.model-card .mc-remove { display: block; margin-top: 0.3rem; font-weight: normal; }
-table.model-card .mc-remove button { margin: 0; }
+/* Disabled models sit after the enabled ones, hidden until "Show N disabled models" is ticked
+   (a checkbox, so it works without JS; config.js keeps it across a card refresh). Their fields
+   still post. */
+#models:not(:has(#mc-show-off:checked)) tr.mc-off { display: none; }
+.mc-off-row { margin: var(--sp-2) 0 0; }
+table.model-card td.mc-menu { width: 1%; }
 table.model-card td.model-device select { max-width: 16rem; }
 /* Eight columns in 1280 px: the night select holds a model name, Load and Default are narrow. */
 @media (min-width: 901px) {
@@ -1776,9 +1787,11 @@ td.tr-bal-bars { vertical-align: middle; }
   input, select, textarea { font-size: 16px; }
 }
 
-/* Config: 11 columns fit no tablet: a card per model from 900 px down (one column under 700). */
-@media (max-width: 900px) {
-  .scroll:has(> table.model-card) { overflow-x: visible; }
+/* Config: the Models table only while its box holds all its columns (80rem: long names and every
+   select at its cap; 29 models measured 72rem), else a card per model (one column under 700 px),
+   so the table never scrolls sideways. */
+.scroll:has(> table.model-card) { container: mc / inline-size; }
+@container mc (width < 80rem) {
   table.model-card { display: block; background: none; border: 0; }
   table.model-card > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   table.model-card > tbody { display: block; }
@@ -1795,6 +1808,8 @@ td.tr-bal-bars { vertical-align: middle; }
   table.model-card td.running { max-width: none; }
   table.model-card .sub { white-space: normal; }
   td.model-thr input.thr-input, td.model-night input.night-thr { width: 100%; }
+  /* A label with nothing under it (a disabled model's Running) is left out. */
+  table.model-card > tbody > tr > td:empty { display: none; }
 }
 @media (min-width: 701px) and (max-width: 900px) {
   table.rcards th, table.rcards td { padding-left: 0.45rem; padding-right: 0.45rem; }

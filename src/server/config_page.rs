@@ -211,7 +211,8 @@ struct ModelSelectRow {
     threshold: String,
     /// The device the Threshold input is for (`threshold_key.<name>`; "" = not known).
     threshold_key: String,
-    /// The input's placeholder: what a device without a profile uses ("0.38 model default").
+    /// What an empty field means ("0.38 model default"): the hint and the label say it, the
+    /// placeholder holds the value alone ([`Self::threshold_fallback`]).
     threshold_placeholder: String,
     /// The fallback value alone ("0.38") and its source ("model default" / "global").
     threshold_fallback: String,
@@ -403,7 +404,7 @@ fn model_device_choices(
 /// each option resolves to for model `m` (`sel` = its selection; the selected option resolves to
 /// `running`, the device the model loaded on, when it is loaded), the confidence profile and the
 /// benchmark facts there, and labels with the benchmark's speed and best threshold
-/// ("ort:coreml — CoreML · 24 ms · best conf 0.30").
+/// ("ort:coreml — CoreML · 24 ms · threshold 0.30").
 fn annotate_model_devices(
     choices: &mut [DeviceChoice],
     c: &Config,
@@ -444,7 +445,7 @@ fn annotate_model_devices(
             }
             if let Some(t) = bench {
                 o.label
-                    .push_str(&format!(" \u{b7} best conf {}", live::fmt_thr(t)));
+                    .push_str(&format!(" \u{b7} threshold {}", live::fmt_thr(t)));
             }
         }
         o.key = key;
@@ -461,7 +462,8 @@ fn model_choices(
     let global = global_device_label(c, snap);
     let pending = crate::config_merge::pending(&state.running(), c);
     let thr = crate::config::round_threshold_f64;
-    c.models
+    let mut rows: Vec<ModelSelectRow> = c
+        .models
         .iter()
         .enumerate()
         .map(|(i, m)| {
@@ -576,8 +578,12 @@ fn model_choices(
                     .map(|(d, t)| (d.clone(), live::fmt_thr(*t)))
                     .collect(),
                 running_threshold: run.threshold.map(|t| format!("{t:.2}")).unwrap_or_default(),
-                running_detail: run.detail.clone().filter(|_| run.state_class == "fail"),
-                running: run.text,
+                // Running is said of enabled models only (a disabled one runs nowhere).
+                running_detail: run
+                    .detail
+                    .clone()
+                    .filter(|_| m.enabled && run.state_class == "fail"),
+                running: if m.enabled { run.text } else { String::new() },
                 running_class: run.state_class,
                 pending: pending.for_model(&name).to_vec(),
                 bench: hint,
@@ -585,7 +591,10 @@ fn model_choices(
                 name,
             }
         })
-        .collect()
+        .collect();
+    // Enabled models first, each group in config order (a stable sort).
+    rows.sort_by_key(|r| !r.enabled);
+    rows
 }
 
 pub(super) struct LevelChoice {
@@ -727,7 +736,11 @@ pub(super) struct ConfigTemplate {
     page: Page,
     config_path: String,
     c: ConfigView,
+    /// Enabled models first ([`model_choices`]).
     models: Vec<ModelSelectRow>,
+    /// Disabled models, hidden behind "Show N disabled models" while any model is enabled
+    /// (0 = nothing hidden; their fields still post, Save is unchanged).
+    models_off: usize,
     log_levels: Vec<LevelChoice>,
     timezones: Vec<TimezoneChoice>,
     device_choices: Vec<DeviceChoice>,
@@ -1029,7 +1042,14 @@ pub(super) fn config_template(
         all.extend(p.process.iter().cloned());
         all
     };
+    // Hidden only beside an enabled model: with none, every row shows.
+    let models_off = if models.iter().any(|m| m.enabled) {
+        models.iter().filter(|m| !m.enabled).count()
+    } else {
+        0
+    };
     ConfigTemplate {
+        models_off,
         bench_summary,
         resource_groups,
         local_models,
@@ -1707,7 +1727,7 @@ mod tests {
         assert_eq!((cpu.thr.as_str(), cpu.bench.as_str()), ("", "0.34"));
         assert_eq!(cpu.src, "model default 0.38");
         assert!(
-            cpu.label.ends_with(" \u{b7} 24 ms \u{b7} best conf 0.34"),
+            cpu.label.ends_with(" \u{b7} 24 ms \u{b7} threshold 0.34"),
             "{}",
             cpu.label
         );
@@ -1776,11 +1796,11 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(html.contains("best conf 0.34</option>"), "{html}");
+        assert!(html.contains("threshold 0.34</option>"), "{html}");
         // The field shows the profile of the selected device; the placeholder the fallback.
         assert!(
             html.contains(
-                "name=\"threshold.ipcam-general\" min=\"0\" max=\"1\" step=\"0.01\" value=\"0.30\" placeholder=\"0.38 model default\""
+                "name=\"threshold.ipcam-general\" min=\"0\" max=\"1\" step=\"0.01\" value=\"0.30\" placeholder=\"0.38\""
             ),
             "{html}"
         );
@@ -1791,7 +1811,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("for <code>openvino:cpu</code>"), "{html}");
-        assert!(html.contains("benchmark best 0.34"), "{html}");
+        assert!(html.contains("benchmark's threshold 0.34"), "{html}");
         assert!(html.contains("data-use-threshold=\"0.34\""), "{html}");
         // Every profile with a remove box, and the default for other devices.
         assert!(
@@ -1800,7 +1820,7 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(html.contains("Confidence per device (2)"), "{html}");
+        assert!(html.contains("Threshold per device (2)"), "{html}");
         assert!(
             html.contains("name=\"threshold_default.ipcam-general\" min=\"0\" max=\"1\" step=\"0.01\" value=\"0.38\""),
             "{html}"
@@ -1819,11 +1839,11 @@ mod tests {
         );
         assert_eq!(saved.models[0].confidence_threshold, Some(0.38));
         let (_, html) = get_text(&state, "/config").await;
-        assert!(html.contains("Confidence per device (1)"), "{html}");
+        assert!(html.contains("Threshold per device (1)"), "{html}");
         // The device's profile now equals the benchmark's best: no "use" button.
         assert!(!html.contains("data-use-threshold=\"0.34\""), "{html}");
         assert!(
-            html.contains("benchmark best 0.34</span> <span class=\"muted\">set</span>"),
+            html.contains("benchmark's threshold 0.34</span> <span class=\"muted\">set</span>"),
             "{html}"
         );
     }
@@ -1925,20 +1945,23 @@ mod tests {
             html.contains("action=\"/v1/models/remove#at-models\" id=\"model-remove\""),
             "{html}"
         );
-        // Enabled rows: a disabled button with the reason; the disabled row can be removed.
+        // Remove sits in each row's "…" menu (opening in the row's flow: the table scrolls in its
+        // box), as "Remove and delete files…" with its confirm; off for an enabled model, with
+        // the line saying why, which a disabled row does not show.
+        assert!(
+            html.contains(
+                "<td class=\"rc-action mc-menu\"><details class=\"row-menu in-place\"><summary \
+             aria-label=\"More actions for ipcam-general\">&hellip;</summary>"
+            ),
+            "{html}"
+        );
         assert!(html.contains(
-            "form=\"model-remove\" name=\"name\" value=\"ipcam-general\" data-confirm=\"Remove ipcam-general from the config and delete its files in the models folder? Files outside it and catalog models stay.\" disabled title=\"Enabled: disable it first"
+            "form=\"model-remove\" name=\"name\" value=\"ipcam-general\" data-confirm=\"Remove ipcam-general from the config and delete its files in the models folder? Files outside it and catalog models stay.\" disabled>Remove and delete files&hellip;</button>\n      <p class=\"muted small mc-remove-why\">Enabled: untick Load and save first.</p>"
         ), "{html}");
         assert!(html.contains(
-            "value=\"dfine-m\" data-confirm=\"Remove dfine-m from the config and delete its files in the models folder? Files outside it and catalog models stay.\" title=\"Remove this entry"
+            "value=\"dfine-m\" data-confirm=\"Remove dfine-m from the config and delete its files in the models folder? Files outside it and catalog models stay.\">Remove and delete files&hellip;</button>\n      <p class=\"muted small mc-remove-why\" hidden>"
         ), "{html}");
-        // The reason also opens on a tap (a disabled button's title shows on mouse hover only),
-        // only beside the disabled one; the full model path is a tap away too, and so are the
-        // reasons of a restart badge.
-        assert!(html.contains(
-            "class=\"term term-q mc-remove-why\" data-tip=\"Enabled: disable it first (untick Load and save), then remove it.\" aria-label=\"Why Remove is off for ipcam-general\">?</button>"
-        ), "{html}");
-        assert!(html.contains("aria-label=\"Why Remove is off for dfine-m\" hidden>?</button>"));
+        // The full model path is a tap away, and so are the reasons of a restart badge.
         assert!(html.contains("<button type=\"button\" class=\"term mc-path\" data-tip=\""));
         assert!(
             html.contains("<code>dfine-m.onnx</code></button>"),
@@ -2012,6 +2035,98 @@ mod tests {
             page.contains("class=\"error\">Not removed: no model named &#39;dfine-m&#39;"),
             "{page}"
         );
+    }
+
+    /// The Models card lists enabled models first (config order within each group), hides the
+    /// disabled ones behind "Show N disabled models" (a checkbox outside every posted field, so
+    /// their fields still post and Save is unchanged), says Running only of enabled models, and
+    /// shows every row when none is enabled.
+    #[tokio::test]
+    async fn the_models_card_lists_enabled_models_first_and_hides_the_others() {
+        let state = test_state_with(|c| {
+            c.models.insert(
+                0,
+                crate::config::ModelConfig {
+                    name: Some("dfine-m".into()),
+                    path: "models/dfine-m.onnx".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+            );
+        });
+        let (_, html) = get_text(&state, "/config").await;
+        let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        assert!(at("id=\"mrow-ipcam-general\"") < at("id=\"mrow-dfine-m\""));
+        assert!(at("id=\"mrow-&#60;b&#62;evil&#60;/b&#62;\"") < at("id=\"mrow-dfine-m\""));
+        assert!(
+            html.contains("<tr id=\"mrow-dfine-m\" data-model=\"dfine-m\" class=\"mc-off\">"),
+            "{html}"
+        );
+        assert!(html.contains("<tr id=\"mrow-ipcam-general\" data-model=\"ipcam-general\">"));
+        assert!(html.contains(
+            "<p class=\"mc-off-row\"><label class=\"check\"><input type=\"checkbox\" \
+             id=\"mc-show-off\"> Show 1 disabled model</label></p>"
+        ));
+        // The hidden row's fields are in the form, as before (they post with Save).
+        let row = &html[at("id=\"mrow-dfine-m\"")..];
+        let row = &row[..row.find("</tr>").unwrap()];
+        for name in [
+            "name=\"enabled\" value=\"dfine-m\"",
+            "name=\"device.dfine-m\"",
+            "name=\"threshold.dfine-m\"",
+            "name=\"night.dfine-m\"",
+            "name=\"object_filter.dfine-m\"",
+        ] {
+            assert!(row.contains(name), "{name}");
+        }
+        // Running is said of enabled models only.
+        assert!(row.contains("data-label=\"Running\"></td>"), "{row}");
+        let css = crate::server::pages::static_file("style.css").unwrap();
+        assert!(
+            css.contains("#models:not(:has(#mc-show-off:checked)) tr.mc-off { display: none; }")
+        );
+        // The placeholder is the value alone; the hint says what empty means.
+        assert!(html.contains("placeholder=\"0.50\" aria-label=\"Threshold of ipcam-general on the selected device (empty = 0.50 global)\""), "{html}");
+        assert!(
+            html.contains(
+                "<span class=\"thr-hint sub\"><span class=\"muted\">empty = 0.50 global</span>"
+            ),
+            "{html}"
+        );
+
+        // Nothing enabled: nothing hidden.
+        let none = test_state_with(|c| c.models.iter_mut().for_each(|m| m.enabled = false));
+        let (_, html) = get_text(&none, "/config").await;
+        assert!(!html.contains("mc-off") && !html.contains("mc-show-off"));
+    }
+
+    /// A Models row's id (`mrow-<key>`, the target of Home's, Compare's and Tune's links) is never
+    /// another element's: a model named `remove` or `sources` leaves the Remove form
+    /// (`model-remove`) and the sources section their ids, and every `mrow-` id is a row.
+    #[tokio::test]
+    async fn model_row_ids_never_collide_with_page_ids() {
+        let state = test_state_with(|c| {
+            for name in ["remove", "sources"] {
+                c.models.push(crate::config::ModelConfig {
+                    name: Some(name.into()),
+                    path: format!("models/{name}.onnx").into(),
+                    ..Default::default()
+                });
+            }
+        });
+        let (_, html) = get_text(&state, "/config").await;
+        let mut seen = std::collections::HashSet::new();
+        for (i, _) in html.match_indices(" id=\"") {
+            let rest = &html[i + 5..];
+            let id = &rest[..rest.find('"').unwrap()];
+            assert!(seen.insert(id), "id {id} twice");
+            if id.starts_with("mrow-") {
+                let tag = &html[html[..i].rfind('<').unwrap()..i];
+                assert_eq!(tag, "<tr", "{id} is on a row");
+            }
+        }
+        assert!(seen.contains("mrow-remove") && seen.contains("mrow-sources"));
+        assert!(html.contains("<form method=\"post\" action=\"/v1/models/remove#at-models\" id=\"model-remove\" hidden>"));
     }
 
     #[tokio::test]

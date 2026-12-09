@@ -306,6 +306,12 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   it; its *Min confidence* field is now *Threshold*. Logs sets the server's log level apart from the
   view's filters, which act on the page only, counts *N of M events* while they hide some, and says
   *No warnings or errors in the last N events* when they hide all.
+- Config > Models lists the enabled models first and the disabled ones behind *Show N disabled
+  models* (their settings still save); *Running* shows for enabled models only; *Remove* moved into
+  each row's "…" menu as *Remove and delete files…* with its confirm; the Threshold field's
+  placeholder is the value alone, and the line under it says what empty means (*empty = 0.15 model
+  default*); *Confidence per device* reads *Threshold per device*, the Device options' *best conf*
+  reads *threshold*. A link to `/config#mrow-<name>` opens a disabled model's row.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

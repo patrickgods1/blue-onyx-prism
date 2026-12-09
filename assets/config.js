@@ -139,15 +139,17 @@ document.addEventListener("click", function (e) {
   }
   function selectedOption(sel) { return sel && sel.selectedOptions && sel.selectedOptions[0]; }
   function fallbackOf(r) { return {value: r.cell.dataset.fallback || "", src: r.cell.dataset.fallbackSrc || ""}; }
-  // The hint under the field: "for openvino:cpu · benchmark best 0.34 [use]".
+  // The hint under the field: "empty = 0.38 model default · for openvino:cpu · benchmark's
+  // threshold 0.34 [use]" (the placeholder holds the value alone).
   function thrHint(tr, prefilled) {
     var r = thrParts(tr), o = selectedOption(r.sel);
     if (!r.hint || !o) return;
     var key = r.key.value, bench = o.dataset.bench || "", thr = o.dataset.thr || "", fb = fallbackOf(r);
     r.hint.replaceChildren();
-    if (key) { var f = el("span", "muted", "for "); f.append(el("code", null, key)); r.hint.append(f); }
+    if (fb.value) r.hint.append(el("span", "muted", "empty = " + fb.value + " " + fb.src));
+    if (key) { var f = el("span", "muted", "for "); f.append(el("code", null, key)); r.hint.append(fb.value ? " · " : "", f); }
     if (!key || !bench) return;
-    r.hint.append(" · ", el("span", "muted", "benchmark best " + bench), " ");
+    r.hint.append(" · ", el("span", "muted", "benchmark's threshold " + bench), " ");
     var effective = thr !== "" ? thr : fb.value;
     if (prefilled) r.hint.append(el("span", "muted", "for this device; Save to keep"));
     else if (effective !== "" && parseFloat(effective) === parseFloat(bench)) {
@@ -181,7 +183,7 @@ document.addEventListener("click", function (e) {
     else if (mem !== undefined) r.input.value = mem;
     else if (prefill && key && thr === "" && bench !== "") { r.input.value = bench; prefilled = true; }
     else r.input.value = base;
-    r.input.placeholder = fb.value ? fb.value + " " + fb.src : "";
+    r.input.placeholder = fb.value;
     r.input.classList.toggle("edited", U.edited(r.input));
     if (r.def) r.def.disabled = !key;
     // A profile marked for removal on this device empties the field.
@@ -189,7 +191,7 @@ document.addEventListener("click", function (e) {
     if (rm && rm.checked && !keepValue) { r.input.value = ""; r.input.classList.toggle("edited", U.edited(r.input)); }
     thrHint(tr, prefilled);
   }
-  // The profiles list under "Confidence per device" (rebuilt when the saved profiles changed;
+  // The profiles list under "Threshold per device" (rebuilt when the saved profiles changed;
   // boxes still listed keep their state unless `force`).
   function refreshProfiles(tr, m, force) {
     var list = tr.querySelector(".thr-profile-list"), none = tr.querySelector(".thr-profile-none"), sum = tr.querySelector(".thr-profiles summary");
@@ -210,7 +212,7 @@ document.addEventListener("click", function (e) {
       list.dataset.sig = sig;
     }
     if (none) none.hidden = keys.length > 0;
-    if (sum) sum.textContent = "Confidence per device" + (keys.length ? " (" + keys.length + ")" : "");
+    if (sum) sum.textContent = "Threshold per device" + (keys.length ? " (" + keys.length + ")" : "");
   }
   // One row's threshold controls from the /v1/config model `m`.
   function refreshThreshold(tr, m, j, force) {
@@ -259,6 +261,8 @@ document.addEventListener("click", function (e) {
     var t = e.target, tr = t.closest && t.closest("tr[data-model]");
     if (!tr) return;
     if (t.matches("td.model-device select")) applyDevice(tr, true, false);
+    // A disabled model ticked to load stays in view whatever "Show disabled models" says.
+    else if (t.matches("input[name=enabled]") && t.checked) tr.classList.remove("mc-off");
     else if (t.matches("td.model-night select")) nightThr(tr, true);
     else if (t.matches('input[name^="profile_remove."]')) {
       var r = thrParts(tr);
@@ -286,18 +290,21 @@ document.addEventListener("click", function (e) {
     j.models.forEach(function (m) {
       var tr = byKey[m.key];
       upd(tr.querySelector("input[name=enabled]"), m.enabled);
+      // An enabled model is never behind "Show disabled models".
+      if (m.enabled) tr.classList.remove("mc-off");
+      // The row menu's Remove: off while enabled, with the line saying why (in the menu).
       var rm = tr.querySelector("button.model-remove");
-      if (rm) { rm.disabled = m.enabled; rm.title = m.enabled ? "Enabled: disable it first (untick Load and save), then remove it" : "Remove this entry from the config and delete its model files in the models folder"; }
-      // Why Remove is off, for a finger and a screen reader too (a disabled button's title shows on hover only).
-      var why = tr.querySelector("button.mc-remove-why"); if (why) why.hidden = !m.enabled;
+      if (rm) rm.disabled = m.enabled;
+      var why = tr.querySelector(".mc-remove-why"); if (why) why.hidden = !m.enabled;
       var sel = tr.querySelector("td.model-device select");
       upd(sel, m.device || "");
       refreshThreshold(tr, m, j, force);
       var run = tr.querySelector("td.running"); run.className = "running rc-block st-" + m.running.stateClass;
       // "Failed" and its reason on one truncated line (opens to the full text; kept open across refreshes).
-      var fail = m.running.stateClass === "fail" && m.running.detail ? m.running.detail : null, old = run.querySelector("details.run-detail");
+      // Running is said of enabled models only.
+      var fail = m.enabled && m.running.stateClass === "fail" && m.running.detail ? m.running.detail : null, old = run.querySelector("details.run-detail");
       var keepOpen = !!(old && old.open && fail && old.querySelector("summary").textContent === fail);
-      run.replaceChildren(el("span", "run-text", m.running.text));
+      if (m.enabled) run.replaceChildren(el("span", "run-text", m.running.text)); else run.replaceChildren();
       if (fail) { var dt = el("details", "run-detail"), sm = el("summary", null, fail); sm.title = fail; dt.appendChild(sm); dt.open = keepOpen; run.appendChild(dt); }
       var badge = tr.querySelector(".pending-badge"); badge.hidden = !m.restartNeeded; badge.dataset.tip = m.reasons.join("; ");
       tr.classList.toggle("pending", m.restartNeeded);
@@ -340,11 +347,17 @@ document.addEventListener("click", function (e) {
         if (c.type === "checkbox" || c.type === "radio") target.checked = c.checked; else target.value = c.value;
         target.classList.add("edited");
       });
-      var st = L.view.capture(card);
+      var st = L.view.capture(card), showOff = $("mc-show-off"), shown = !!(showOff && showOff.checked);
       card.replaceChildren.apply(card, Array.prototype.slice.call(document.adoptNode(fresh).childNodes));
       L.view.restore(card, st);
+      // "Show N disabled models" stays as the user left it.
+      if ($("mc-show-off")) $("mc-show-off").checked = shown;
       card.querySelectorAll("tbody tr[data-model]").forEach(function (r) {
         if (!oldRows[r.dataset.model]) U.flash(r);
+        // A row the server lists as disabled whose Load box carries an unsaved tick stays with the
+        // enabled ones: unticking Show must not hide an edit.
+        var load = r.querySelector('input[name="enabled"]');
+        if (load && load.checked) r.classList.remove("mc-off");
         // A carried-over device choice: point the threshold field at that device again.
         var sel = r.querySelector("td.model-device select");
         if (sel && U.edited(sel)) applyDevice(r, false, true);
@@ -638,10 +651,14 @@ document.addEventListener("click", function (e) {
   if (window.MutationObserver) new MutationObserver(function (list) {
     if (list.some(function (m) { return m.target === box; })) wire();
   }).observe(box, {childList: true});
-  // A link or #fragment to a row or group inside a closed group opens it.
+  // A link or #fragment to a row or group inside a closed group opens it; to a Models row behind
+  // "Show N disabled models", it shows them (Home, Compare and Tune link `#mrow-<key>`; the
+  // prefix is no other id's on the page).
   function reveal(hash) {
     var id = hash && hash.charAt(0) === "#" ? decodeURIComponent(hash.slice(1)) : "";
     var t = id && document.getElementById(id);
+    var showOff = document.getElementById("mc-show-off");
+    if (t && showOff && t.classList.contains("mc-off")) showOff.checked = true;
     for (var d = t && t.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
   }
   document.addEventListener("click", function (e) {
