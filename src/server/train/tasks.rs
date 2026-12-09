@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::resources::catalog;
 use crate::server::answer::json_fail;
 use crate::server::form::{all, checked, field, num};
-use crate::server::train::runs::{flash, service};
+use crate::server::train::runs::{Outcome, flash, outcome, service};
 use crate::server::train::{AUTOLABEL, IMPORT};
 use crate::server::{Shared, blocking};
 use crate::training::autolabel::models::{self as al_models, ConfigWriter};
@@ -34,15 +34,14 @@ use std::sync::Arc;
 /// A job of the queue as the page lists it.
 pub(in crate::server) struct TaskRow {
     pub id: String,
-    /// [`TaskKind::label`] in lower case: it follows the title in a muted line.
-    pub kind: String,
     pub title: String,
     pub state: &'static str,
     pub busy: bool,
     pub percent: u8,
     pub describe: String,
+    /// A finished job's line and More (empty while busy).
+    pub outcome: Outcome,
     pub log_tail: String,
-    pub created: String,
 }
 
 /// Pinned footage offered by the import form.
@@ -80,32 +79,34 @@ fn describe_row(r: &TaskRecord, tasks: &[TaskRecord]) -> String {
     }
 }
 
-/// The newest jobs first, at most 30.
-pub(in crate::server) fn task_rows(tasks: &[TaskRecord]) -> Vec<TaskRow> {
-    tasks
-        .iter()
-        .rev()
-        .take(30)
-        .map(|r| TaskRow {
-            id: r.id.clone(),
-            kind: r.kind.label().to_ascii_lowercase(),
-            title: r.title.clone(),
-            state: r.state.as_str(),
-            busy: r.state.is_busy(),
-            percent: r.percent,
-            describe: describe_row(r, tasks),
-            log_tail: r
-                .log
-                .iter()
-                .rev()
-                .take(4)
-                .rev()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n"),
-            created: crate::clock::display_stored(&r.created),
-        })
-        .collect()
+/// The Jobs tab's row of task `r` of `tasks` (`runs::history`).
+pub(in crate::server) fn task_row(r: &TaskRecord, tasks: &[TaskRecord]) -> TaskRow {
+    TaskRow {
+        id: r.id.clone(),
+        title: r.title.clone(),
+        state: r.state.as_str(),
+        busy: r.state.is_busy(),
+        percent: r.percent,
+        describe: describe_row(r, tasks),
+        outcome: match r.state {
+            s if s.is_busy() => Outcome::default(),
+            RunState::Failed => outcome(
+                RunState::Failed,
+                r.stage.as_deref(),
+                r.error.as_deref().unwrap_or("unknown error"),
+            ),
+            s => outcome(s, None, &r.describe()),
+        },
+        log_tail: r
+            .log
+            .iter()
+            .rev()
+            .take(4)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 /// The import of a form: `source` = `path | url | dataset` and its field, the options and the
@@ -1671,13 +1672,7 @@ mod tests {
             rec("al3", TaskKind::Autolabel, RunState::Queued, Some("gone")),
             rec("al4", TaskKind::Autolabel, RunState::Done, Some("imp")),
         ];
-        let rows = task_rows(&tasks);
-        let by = |id: &str| {
-            rows.iter()
-                .find(|r| r.id == id)
-                .map(|r| r.describe.clone())
-                .unwrap()
-        };
+        let by = |id: &str| task_row(tasks.iter().find(|t| t.id == id).unwrap(), &tasks).describe;
         assert_eq!(by("al"), "queued (after import imp)");
         assert_eq!(by("al2"), "queued (after al)");
         assert_eq!(by("al3"), "queued (after gone)");

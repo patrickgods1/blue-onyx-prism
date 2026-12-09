@@ -1,9 +1,10 @@
-//! The Import, Auto-label, Train and Models tabs' scripts on a stub DOM, run in `node` with a fake
-//! clock and a fake `fetch`: the Jobs card every one of them shows (`TrainArea.follow` in
-//! `assets/train-area.js`: a busy run's state, step text and settings line kept current from
-//! `GET /v1/train?poll=1`, Finish now and the early-stop notice, and the page moving on once
-//! the run ends), the Train tab's runs line (`assets/train-train.js`) and the shared `TrainArea`
-//! helpers (`jobs(query)`, the auto-label options kept for an import, the form toggles).
+//! The Train area tabs' scripts on a stub DOM, run in `node` with a fake clock and a fake `fetch`:
+//! the Jobs tab's history (`TrainArea.follow` in `assets/train-area.js`: a busy run's state, step
+//! text and settings line kept current from `GET /v1/train?poll=1`, Finish now and the early-stop
+//! notice, the page moving on once the run ends, charts drawn when their `<details>` opens), the
+//! "Last <kind>" line of Import, Auto-label and Train, the Train tab's runs line
+//! (`assets/train-train.js`) and the shared `TrainArea` helpers (`jobs(query)`, the auto-label
+//! options kept for an import, the form toggles).
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI).
 
@@ -164,14 +165,19 @@ function page(o) {
 /// a history on these pages, so no train-metrics.js).
 const TRAIN_TAB: &str = "['train-area.js', 'train-train.js']";
 
+/// The Jobs tab's scripts (`templates/train/training.html`, without the chart scripts).
+const JOBS_TAB: &str = "['train-area.js', 'train-jobs.js']";
+
 /// Run `KIT` + `driver` (it asserts and prints `ok` at the end).
 fn run(driver: &str) {
     let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let driver = driver.replace("TRAIN_TAB", TRAIN_TAB);
+    let driver = driver
+        .replace("TRAIN_TAB", TRAIN_TAB)
+        .replace("JOBS_TAB", JOBS_TAB);
     run_node_ok(&format!("{KIT}\n{driver}\n"), &[assets.as_os_str()]);
 }
 
-/// The Jobs card of a tab: a busy run's row follows the 3 s poll (state, the step text, the
+/// The Jobs tab's history: a busy run's row follows the 3 s poll (state, the step text, the
 /// settings line under it, Pause / Resume, Finish now, the early-stop notice), and once the run
 /// has ended the page goes to its own address (not a reload, which would post the form again).
 #[test]
@@ -191,7 +197,7 @@ fn a_busy_run_is_followed_until_it_ends_and_the_page_moves_on() {
       h('details', {'class': 'tr-logbox', 'data-run': 'r1', hidden: true}, [h('pre', {'data-field': 'log'})])]),
     h('td', {}, [h('form', {'data-field': 'pause'}), h('form', {'data-field': 'resume', hidden: true}),
       h('form', {'data-field': 'finish', hidden: true})])]);
-  const body = h('body', {}, [h('table', {id: 'training-runs'}, [row])]);
+  const body = h('body', {}, [h('table', {id: 'training-history'}, [row])]);
   let answer = null;
   const run1 = (state, extra) => Object.assign({id: 'r1', state, percent: 40, stage: 'train', step: 3, steps: 6, detail: 'epoch 12/50',
     device: 'cuda:0', progress: {batch_size: 8, imgsz: 640, settings: {batch: 16, lr: 0.001, lr_schedule: 'cosine', lr_min_factor: 0.01,
@@ -199,7 +205,7 @@ fn a_busy_run_is_followed_until_it_ends_and_the_page_moves_on() {
       extension: {extension: 2, text: 'Validation still improves.', keep_epoch: 11}},
     dataset: {warnings: ['few night frames']}, log: ['a', 'b']}, extra || {});
   answer = {runs: [run1('running')], tasks: []};
-  const W = page({path: '/train/train', body, scripts: TRAIN_TAB, route: req => /^\/v1\/train\?poll=1/.test(req.url) && answer ? {json: answer} : null});
+  const W = page({path: '/train/jobs', body, scripts: JOBS_TAB, route: req => /^\/v1\/train\?poll=1/.test(req.url) && answer ? {json: answer} : null});
   await W.advance(0);
   const polls = () => W.reqs.filter(r => /^\/v1\/train\?poll=1/.test(r.url)).length;
   assert.strictEqual(polls(), 1, 'asks at once: ' + W.reqs.map(r => r.url).join(' '));
@@ -236,7 +242,7 @@ fn a_busy_run_is_followed_until_it_ends_and_the_page_moves_on() {
   // It ended: the page goes to its own address, and the loop stops.
   answer = {runs: [run1('done', {stage: null, progress: {}})], tasks: []};
   await W.advance(3000);
-  assert.deepStrictEqual(W.assigned, ['/train/train']);
+  assert.deepStrictEqual(W.assigned, ['/train/jobs']);
   const n = polls();
   await W.advance(30000);
   assert.strictEqual(polls(), n, 'no poll after the page moved on');
@@ -254,7 +260,7 @@ fn an_idle_jobs_card_does_not_poll_and_remove_asks_first() {
     run(r##"
 (async () => {
   const del = h('form', {'data-confirm': 'Delete the files of run x (1 GB) from this machine?'});
-  const body = h('body', {}, [h('table', {id: 'training-runs'}, [
+  const body = h('body', {}, [h('table', {id: 'training-history'}, [
     h('tr', {'data-run': 'r1'}, [h('td', {'data-field': 'state'}, ['done']), h('td', {}, [del])])])]);
   const W = page({path: '/train/models', body, scripts: TRAIN_TAB});
   const asked = [];
@@ -265,6 +271,144 @@ fn an_idle_jobs_card_does_not_poll_and_remove_asks_first() {
   (del.listeners.submit || []).forEach(fn => fn({preventDefault() { prevented = true; }}));
   assert.deepStrictEqual(asked, ['Delete the files of run x (1 GB) from this machine?']);
   assert.ok(prevented, 'Cancel keeps the files');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// The "Last <kind>" line of Import, Auto-label and Train naming a busy job: the cheap job list
+/// is asked every 3 s, and once the job has left it the page goes to its own address (the tab's
+/// results show); nothing is asked after that.
+#[test]
+fn a_last_line_naming_a_busy_job_moves_on_once_it_ends() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const line = h('p', {'class': 'muted tr-last', id: 'jobs', 'data-job': 't1'}, [h('a', {href: '/train/jobs?kind=import#job-t1'}, ['Import running: step 2 of 5.'])]);
+  let listed = true;
+  const W = page({path: '/train/import', body: h('body', {}, [line]), scripts: JOBS_TAB,
+    route: req => /^\/v1\/train\/jobs/.test(req.url) ? {json: {jobs: {active: listed ? [{id: 't1'}] : [{id: 'other'}], queued: []}}} : null});
+  await W.advance(0);
+  const asks = () => W.reqs.filter(r => /^\/v1\/train\/jobs/.test(r.url)).length;
+  assert.strictEqual(asks(), 1, W.reqs.map(r => r.url).join(' '));
+  await W.advance(3000);
+  assert.strictEqual(asks(), 2);
+  assert.deepStrictEqual(W.assigned, [], 'still listed');
+  listed = false;
+  await W.advance(3000);
+  assert.deepStrictEqual(W.assigned, ['/train/import']);
+  const n = asks();
+  await W.advance(30000);
+  assert.strictEqual(asks(), n, 'no ask after the page moved on');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// The Jobs tab while its history follows a busy job: the live list rides that 3 s chain (one
+/// chain on the page, each tick asking both), a queued run's hidden charts row shows once it runs,
+/// and when the job ends the page goes to its own address with the history's filter kept.
+#[test]
+fn the_jobs_tab_runs_one_chain_and_keeps_its_filter() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const strip = h('div', {id: 'train-strip', 'data-tab': 'jobs', hidden: true}, [h('ul', {id: 'train-counts'}),
+    h('p', {'class': 'train-next'}, [h('span', {id: 'train-next-text'}), h('a', {id: 'train-next-link'})])]);
+  const row = h('tr', {'data-run': 'r1'}, [h('td', {'data-field': 'state'}, ['queued'])]);
+  const charts = h('tr', {'class': 'tr-metrics-row', hidden: true}, [h('td', {}, [h('details', {'class': 'tr-charts', 'data-run': 'r1'})])]);
+  const body = h('body', {}, [strip, h('p', {id: 'train-jobs-empty'}), h('div', {id: 'train-jobs', hidden: true}),
+    h('div', {id: 'history', 'data-query': '?kind=training'}, [h('table', {id: 'training-history'}, [row, charts])])]);
+  let state = 'queued', hold = false, held = null;
+  const W = page({path: '/train/jobs', search: '?kind=training', body, route: req => {
+    if (/^\/v1\/train\?poll=1/.test(req.url) && hold) { held = req; return null; }
+    if (/^\/v1\/train\?poll=1/.test(req.url)) return {json: {runs: [{id: 'r1', state, percent: 0, progress: {}}], tasks: []}};
+    if (/^\/v1\/train\/jobs/.test(req.url)) return {json: {jobs: {active: [], queued: []}}};
+    if (/^\/v1\/train\/summary/.test(req.url)) return {json: {summary: {counted: true}, next: {text: '', label: '', link: '/train/jobs', tab: 'jobs', key: 'job'}}};
+    return null;
+  }});
+  // tr.nextElementSibling, which the stub DOM spells nextSibling.
+  Object.defineProperty(row, 'nextElementSibling', {get: () => row.nextSibling});
+  const loaded = [];
+  W.doc.addEventListener = (t, f) => { if (t === 'DOMContentLoaded') loaded.push(f); };
+  JOBS_TAB.forEach(W.load);
+  loaded.forEach(f => f());
+  await W.advance(0);
+  const count = re => W.reqs.filter(r => re.test(r.url)).length;
+  const polls = () => count(/^\/v1\/train\?poll=1/), lists = () => count(/^\/v1\/train\/jobs/);
+  assert.ok(lists() >= 1, 'the live list is asked at once: ' + W.reqs.map(r => r.url).join(' '));
+  for (let i = 0; i < 3; i++) {
+    const [p, l] = [polls(), lists()];
+    await W.advance(3000);
+    assert.deepStrictEqual([polls() - p, lists() - l], [1, 1], 'one tick asks both, once: ' + W.reqs.map(r => r.url).join(' '));
+  }
+  // One chain: while the history's answer is out, the list is not asked either.
+  hold = true;
+  await W.advance(3000);
+  const l0 = lists();
+  await W.advance(9000);
+  assert.strictEqual(lists(), l0, 'no second chain asks the list meanwhile');
+  hold = false;
+  held.respond({runs: [{id: 'r1', state, percent: 0, progress: {}}], tasks: []});
+  await W.advance(0);
+  await W.advance(3000);
+  assert.strictEqual(lists(), l0 + 1, 'the chain goes on once answered');
+  assert.strictEqual(charts.hidden, true, 'queued: nothing to draw');
+  state = 'running';
+  await W.advance(3000);
+  assert.strictEqual(charts.hidden, false, 'running: its charts row shows');
+  assert.strictEqual(charts.querySelector('details').open, true);
+  state = 'done';
+  await W.advance(3000);
+  assert.deepStrictEqual(W.assigned, ['/train/jobs?kind=training'], 'the filter is kept');
+  const [p, l] = [polls(), lists()];
+  await W.advance(30000);
+  assert.deepStrictEqual([polls(), lists()], [p, l], 'nothing asked after the page moved on');
+  // here(): a tab keeps its query, a form's POST address never does.
+  const T = W.ctx.TrainArea;
+  assert.strictEqual(T.here({pathname: '/train/jobs', search: '?failed=1', hash: '#job-a'}), '/train/jobs?failed=1#job-a');
+  assert.strictEqual(T.here({pathname: '/train/jobs/cancel', search: '?x=1', hash: ''}), '/train/jobs/cancel');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// A finished run's charts in the history wait in a closed `<details class="tr-charts">`:
+/// nothing is asked or drawn until it opens; opening it asks once and draws, and opening it again
+/// draws from that answer.
+#[test]
+fn closed_charts_are_drawn_when_they_first_open() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const host = h('div', {'class': 'tr-metrics', 'data-run': 'r1'});
+  const det = h('details', {'class': 'tr-charts', 'data-run': 'r1'}, [h('summary', {}, ['Training charts']), host]);
+  const charts = h('tr', {'class': 'tr-metrics-row', 'data-sort-follow': ''}, [h('td', {}, [det])]);
+  const row = h('tr', {'data-run': 'r1'}, [h('td', {'data-field': 'state'}, ['done'])]);
+  const body = h('body', {}, [h('table', {id: 'training-history'}, [row, charts])]);
+  const W = page({path: '/train/jobs', body, route: req => /^\/v1\/train\?poll=1/.test(req.url)
+    ? {json: {runs: [{id: 'r1', state: 'done', progress: {history: [{epoch: 1}]}}], tasks: [], metrics: []}} : null});
+  const drawn = [];
+  W.ctx.TrainMetrics = {keysOf: () => [], signature: () => 'same', refresh() {},
+    render: el => { drawn.push(el.dataset.run); el.appendChild(h('svg')); }};
+  JOBS_TAB.forEach(W.load);
+  await W.advance(0);
+  assert.deepStrictEqual(W.reqs.map(r => r.url), [], 'closed: nothing asked');
+  det.open = true; det.dispatch('toggle');
+  await W.advance(0);
+  assert.deepStrictEqual(W.reqs.map(r => r.url), ['/v1/train?poll=1']);
+  assert.deepStrictEqual(drawn, ['r1']);
+  assert.strictEqual(charts.hidden, false);
+  det.open = false; det.dispatch('toggle'); det.open = true; det.dispatch('toggle');
+  await W.advance(0);
+  assert.strictEqual(W.reqs.length, 1, 'drawn from the last answer');
+  assert.deepStrictEqual(drawn, ['r1'], 'the same history is not drawn again');
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##);

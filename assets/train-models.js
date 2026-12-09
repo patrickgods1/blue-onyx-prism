@@ -1,8 +1,8 @@
 // The Models tab of the Train area, Use card: "Use as default" draws the default switch's preview
 // (what changes, the copied settings, the suggested threshold; GET /v1/train/switch-preview)
 // in the row under the model and asks before a low-confidence threshold is saved, and "Use as
-// verifier" asks before replacing the verifier it names. The Jobs card and the runs' metrics are
-// TrainArea.follow (train-area.js).
+// verifier" asks before replacing the verifier it names. Remove's confirmations and the runs'
+// metrics are TrainArea.follow (train-area.js).
 (function () {
   "use strict";
   var TA = TrainArea;

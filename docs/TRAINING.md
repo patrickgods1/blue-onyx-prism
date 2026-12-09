@@ -1195,8 +1195,8 @@ kills the process tree. Run records are kept in `<training dir>/runs.json` (stat
 stopped service is shown as failed. On Unix the trainer exits when the service process is gone; on
 Windows the job object does it.
 
-**Pause and resume.** A running training run, import or auto-label job has a **Pause** button on the
-Jobs card (Resume while paused, Cancel in both). Pause suspends the job's helper processes (Python,
+**Pause and resume.** A running training run, import or auto-label job has a **Pause** button in its
+row of the Jobs tab's history (Resume while paused, Cancel in both). Pause suspends the job's helper processes (Python,
 ffmpeg and what they started) where they are: Unix sends `SIGSTOP` to the process group, Windows
 suspends every thread of the job object's processes. Resume continues exactly where it stopped. While
 paused, the models stay loaded and the GPU memory stays in use (pause frees CPU and GPU time, not
@@ -1338,7 +1338,8 @@ else `map`, else `map50`, else the lowest `val_loss`), which the stage text show
 also has `metrics` (label, short label, `higher_better`, `format` of every id) and `metric_columns`.
 Records written before this keep loading (no `history`: the page shows no metrics block).
 
-**The metrics view** (Jobs card and Models tab, every run with a history, running or finished): KPI tiles
+**The metrics view** (the Jobs tab's history and the Models tab, every run with a history, running or
+finished; under the run's *Training charts*, open while it trains and drawn when first opened otherwise): KPI tiles
 (epoch, ETA, the convergence countdown with what it follows, "by F2 over car, person", best of the selected key with its epoch, latest loss, validation loss and mean IoU with the
 change from the previous epoch), curves of the losses and of the quality metrics with the best epoch marked,
 a per-epoch table, newest first (led by the selected key when it is a `_sup` average no chosen column
@@ -3045,7 +3046,7 @@ web UI and shows its results; the check itself is the one above and changes no b
   start over open suggestions asks first (409 `needs_confirm`, the inline *Start and replace N open
   suggestions* button; see "What a rerun replaces" above). While
   it runs the card shows the check's progress row (step, percent, time left, Pause / Resume / Cancel; the
-  Jobs tab links to it as `#job-<id>`).
+  Jobs tab's live list links to it as `/train/refine#job-<id>`, and its history row has the same controls).
 - **Findings**: the open suggestions per kind, in the Review tab's order (*Other class suggested* = `relabel`,
   *Missing boxes* = `add`, *Labels no model found* = `verify`, *Loose boxes* = `tighten`; `GET /v1/refine` `open`), counted over the label files of the folder under review
   (`refine::live`: answered and stale ones are not counted; kept 60 s, dropped when a check starts or ends,
@@ -3326,15 +3327,29 @@ room).
 
 ### Jobs tab
 
-The Jobs tab (`/train/jobs`, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
+The Jobs tab (`/train/jobs`) is where the queue's jobs live: their controls, logs and charts. Import,
+Auto-label and Train show one line of their own jobs at the top (*Import running: ...*, *Last training
+run: queued <time>, done: made <model>.*, *No import yet.*), linking to the Jobs tab filtered to that kind
+(`?kind=import`, at the job's row while one is busy); Auto-label's line also names a busy overlap check,
+which Review starts (`?kind=overlaps`). The line holds the outcome's first sentence, a long one cut at a
+clause boundary (or a space) with "…", never inside a word (`history::first_line`). A task record has no
+field for the dataset or review folder it ran on (only a finished import's summary names its folder in
+words and a finished dataset check's result its report's path; auto-label, overlap checks and failed
+jobs say nothing), so a job of another folder is not marked as such. While that line names a busy job the tab asks the job list every
+3 s (memory only on the server; the strip's summary does not poll while a job runs, and costs more) and
+reloads once the job has left it, so an import's new frames show.
+
+**Running and queued** (top, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
 started that is still working, with its step, percent, time left and a link to where it lives. The
 side rail's Jobs badge, on every signed-in page, says whether any of them runs, is paused or waits
 (`jobs` of `GET /v1/train/summary`, counted from the same list). Everything is read from memory (the
-page asks every 3 s):
+page asks every 3 s; while the history follows a busy job, in the same 3 s tick, `TrainArea.ride`, so
+the tab runs one poll):
 
 | Kind | Source | Link |
 |---|---|---|
-| Import, Auto-label, Overlap check, Dataset check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row on its tab, `#job-<id>` |
+| Import, Auto-label, Overlap check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row in the history below, `/train/jobs#job-<id>` |
+| Dataset check | the same queue | the Refine tab's check card, `/train/refine#job-<id>` (the card follows the check by this link) |
 | Dataset export, X-AnyLabeling import | side jobs (`server/side_jobs.rs`): the Dataset tab's `POST /v1/review/export` and `/import`, registered while they work | the Dataset tab's Export or Import card |
 | Benchmark | the benchmark runner's progress (`GET /v1/benchmark`): run *n* of *m* (model x device), the runner's own estimate | `/benchmark` |
 | Model export | the exporter's state (Config page, Resources), queued or running | `/config#res-models-export` |
@@ -3345,6 +3360,26 @@ it then, also after an error). An export moves through *selecting frames* (label
 files* (every image placed and per-frame label file written) and *publishing*; an import counts its
 files. While it waits, the Dataset tab shows the same line under its form. A training run's own
 benchmark step uses the benchmark runner, so it also shows as a Benchmark line with its progress.
+
+**History** (`server/train/runs/history.rs`) is one table of the queue's jobs, runs and tasks alike, read
+from the records the queue holds (`runs.json`, `tasks.json`): the busy ones first (running and paused,
+then queued, each in queue order) with Pause / Resume / Finish now / Cancel, then the finished ones,
+newest end first. Every row names the kind, what it is, when it was queued and ended; a training run
+also its model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued
+run has none yet, and its row shows once it starts). A finished row keeps its Log, *Retry export* for a
+failed run with a checkpoint, and a row menu (**...**) with *Remove from list* (asks first: *Remove run X
+from the list? Its files stay.*) and, for a failed or cancelled run with files, *Remove and delete files*
+(asks first, naming the size; only those runs' folders are measured, a finished model's files are the
+Models tab's). A run that made a model links to its row on the Models tab. A finished row's Progress is
+the outcome's first sentence with the rest behind *More* (`history::outcome`), without the "done:" the
+State column already says; a failed row's State is a red chip and its line the cause: the trainer's last
+output line when the message joins its lines with " | ", else the first sentence, followed by the next
+sentence (the messages say what happened, then what to do), with the whole message, one output line per
+line and the stage it failed in, behind *More*.
+`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only; the
+newest 100 finished jobs are listed (`HISTORY_SHOWN`), `?all=1` (*Show all*) lists every one. The rows'
+forms post `tab=jobs` and the filter, so their answer is this tab under the same filter (the address bar
+keeps it, and so does the reload when a job ends).
 
 ### Review pace in boxes
 

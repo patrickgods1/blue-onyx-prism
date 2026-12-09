@@ -1,4 +1,4 @@
-//! The handlers of the Import, Auto-label, Train and Models tabs (`GET /train/...`), the run
+//! The handlers of the Import, Auto-label, Train, Models and Jobs tabs (`GET /train/...`), the run
 //! queue's actions (`POST /train/{train,jobs,models}/*`: queue, cancel, finish, pause, resume,
 //! retry export, remove, use as, datasets, training folder, remove environment) and the page's JSON
 //! (`GET /v1/train`, the class list, the balance preview, the comparison, the metric
@@ -9,13 +9,14 @@ use super::fields::{
     DatasetEdit, allow_in, checked_datasets, checked_folder, checked_training_dir, data_fields,
     dataset_edit, offered_datasets, rename_of, requests_from_form, unique_name,
 };
-use super::view::{SCENE_CHOICES, flash, group_comparison, view};
+use super::history::HistoryFilter;
+use super::view::{SCENE_CHOICES, flash, flash_in, group_comparison, tab_view, view, view_in};
 use super::{poll, records, runs, service, shown, started_queue, sync_store, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
-use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, jobs_tab};
+use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
 use crate::server::{AppState, Shared, blocking, save_config};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
@@ -47,6 +48,28 @@ pub(in crate::server) async fn train_tab(State(state): State<Arc<AppState>>) -> 
 /// `GET /train/models`.
 pub(in crate::server) async fn models_tab(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || view(&state, MODELS, None, None)).await
+}
+
+/// `GET /train/jobs` (`?kind=<kind>&failed=1&all=1`: [`HistoryFilter`]).
+pub(in crate::server) async fn jobs_page(
+    State(state): State<Arc<AppState>>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let filter = HistoryFilter::of(&crate::server::form::parse(
+        query.unwrap_or_default().as_bytes(),
+    ));
+    blocking(move || {
+        crate::server::html(tab_view(
+            &state,
+            JOBS,
+            None,
+            None,
+            runs(&state),
+            filter,
+            crate::training::capability_with_runs,
+        ))
+    })
+    .await
 }
 
 /// Query of `GET /v1/train`: `poll=1` asks for the light answer of the page's tick, `have`
@@ -694,14 +717,22 @@ pub(in crate::server) async fn cancel(
     blocking(move || {
         let f = crate::server::form::parse(&body);
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
+        let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| s.cancel(&id));
         if ok {
-            view(&state, tab, Some(format!("Cancelling run {id}.")), None)
-        } else {
-            view(
+            view_in(
                 &state,
                 tab,
+                filter,
+                Some(format!("Cancelling run {id}.")),
+                None,
+            )
+        } else {
+            view_in(
+                &state,
+                tab,
+                filter,
                 None,
                 Some(format!("No queued or running run {id}.")),
             )
@@ -719,11 +750,17 @@ pub(in crate::server) async fn finish(
     blocking(move || {
         let f = crate::server::form::parse(&body);
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
+        let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let r = started_queue()
             .ok_or_else(|| format!("no run {id}"))
             .and_then(|s| s.finish(&id));
-        flash(&state, tab, r.map_err(|e| format!("Not finished: {e}.")))
+        flash_in(
+            &state,
+            tab,
+            filter,
+            r.map_err(|e| format!("Not finished: {e}.")),
+        )
     })
     .await
 }
@@ -749,21 +786,35 @@ async fn pause_or_resume(state: Arc<AppState>, body: axum::body::Bytes, pause: b
     blocking(move || {
         let f = crate::server::form::parse(&body);
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
+        let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let ok = started_queue().is_some_and(|s| if pause { s.pause(&id) } else { s.resume(&id) });
         match (ok, pause) {
-            (true, true) => view(
+            (true, true) => view_in(
                 &state,
                 tab,
+                filter,
                 Some(format!(
                     "Paused {id}: its processes are suspended (models stay loaded and GPU memory \
                      stays in use); nothing else starts until you resume or cancel it."
                 )),
                 None,
             ),
-            (true, false) => view(&state, tab, Some(format!("Resumed {id}.")), None),
-            (false, true) => view(&state, tab, None, Some(format!("No running job {id}."))),
-            (false, false) => view(&state, tab, None, Some(format!("No paused job {id}."))),
+            (true, false) => view_in(&state, tab, filter, Some(format!("Resumed {id}.")), None),
+            (false, true) => view_in(
+                &state,
+                tab,
+                filter,
+                None,
+                Some(format!("No running job {id}.")),
+            ),
+            (false, false) => view_in(
+                &state,
+                tab,
+                filter,
+                None,
+                Some(format!("No paused job {id}.")),
+            ),
         }
     })
     .await
@@ -779,6 +830,7 @@ pub(in crate::server) async fn retry_export(
         let state = shared.current();
         let f = crate::server::form::parse(&body);
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
+        let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         let result = (|| -> anyhow::Result<String> {
             let svc = service(&shared);
@@ -793,9 +845,10 @@ pub(in crate::server) async fn retry_export(
                 rec.name
             ))
         })();
-        flash(
+        flash_in(
             &state,
             tab,
+            filter,
             result.map_err(|e| format!("Not queued: {e:#}.")),
         )
     })
@@ -812,6 +865,7 @@ pub(in crate::server) async fn remove(
         let state = shared.current();
         let f = crate::server::form::parse(&body);
         let tab = jobs_tab(field(&f, "tab"), TRAIN);
+        let filter = HistoryFilter::of(&f);
         let id = field(&f, "id").unwrap_or_default().to_string();
         if checked(&f, "delete_files") {
             let config = state.config_read().clone();
@@ -827,12 +881,12 @@ pub(in crate::server) async fn remove(
                     catalog::format_size(size)
                 )
             });
-            return flash(&state, tab, done);
+            return flash_in(&state, tab, filter, done);
         }
         let removed = service(&shared)
             .remove(&id)
             .map(|()| format!("Removed run {id} from the list."));
-        flash(&state, tab, removed)
+        flash_in(&state, tab, filter, removed)
     })
     .await
 }

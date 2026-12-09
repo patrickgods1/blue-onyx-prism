@@ -13,7 +13,7 @@
     {% for g in results %}
     <tr class="tr-group" data-sort-group><td colspan="9">{{ g.head }}</td></tr>
     {% for r in g.rows %}
-    <tr data-best="{{ r.best }}">
+    <tr data-best="{{ r.best }}" id="run-{{ r.id }}">
       <td class="rc-title-plain"><code>{{ r.name }}</code>{% if !r.in_config %} <span class="muted">(not in config)</span>{% endif %}<br><span class="muted small">{{ r.finished }}</span></td>
       <td data-label="Family">{{ r.family }}</td>
       <td data-label="Licence">{{ r.license }}</td>
@@ -30,7 +30,7 @@
           <select name="target" aria-label="target">{% for m in models %}{% if m != &r.name %}<option value="{{ m }}"{% if m == &default_model %} selected{% endif %}>{{ m }}</option>{% endif %}{% endfor %}</select>
           <button type="submit" class="small">Apply</button>
         </form>
-        <form method="post" action="/train/jobs/remove" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove from list</button></form>
+        <form method="post" action="/train/jobs/remove" class="inline" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove from list</button></form>
         {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" class="inline" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
       </td>
     </tr>

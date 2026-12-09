@@ -9,9 +9,9 @@
 // #fragment inside a closed section opens it.
 //
 // TrainArea (first part, nothing done at load, so node loads it; tests/it/js_training.rs): what the
-// tab scripts share. The Import, Auto-label, Train and Models tabs each have their own script
-// (train-import.js, train-autolabel.js, train-train.js, train-models.js), loaded at the end of the
-// page; they call:
+// tab scripts share. The Import, Auto-label, Train, Models and Jobs tabs each have their own script
+// (train-import.js, train-autolabel.js, train-train.js, train-models.js, train-jobs.js), loaded at
+// the end of the page; they call:
 // - asJson(a): the JSON body of a PrismFetch.send answer (an error answer keeps the server's own
 //   words); a body that is not JSON (a proxy's HTML 502) rejects with "HTTP <status>" instead of
 //   the parser's message. checked(form, name): the value of a checked radio. toggle(form, name, attr): shows
@@ -33,12 +33,17 @@
 // - latest(delay): "latest request wins" (PrismPoll.latest: begin, stop, busy) plus `later(fn)`,
 //   which runs `fn` once `delay` ms after the last call (a field's typing settles first): the
 //   Import, Auto-label and Train tabs' previews.
-// - follow(): the Jobs card of the four tabs (the Models list shares parts): Remove with files
-//   asks first, each run's Log box keeps its open state, the run metrics (train-metrics.js) and
-//   settings lines, the early-stop notice's Continue, and live progress of the queued and running
-//   runs and import / auto-label jobs: GET /v1/train?poll=1 every 3 s while one is busy and the
-//   tab shows (a PrismPoll chain), then the page goes to its own address once one finishes, so the
-//   results show.
+// - follow(): the Jobs tab's history (#training-history; the Models list shares parts): Remove
+//   asks first, each run's Log box keeps its open state, the run metrics (train-metrics.js; a run's
+//   charts inside a closed <details class="tr-charts"> are drawn when it first opens) and settings
+//   lines, the early-stop notice's Continue, and live progress of the queued and running runs and
+//   jobs: GET /v1/train?poll=1 every 3 s while one is busy and the tab shows (a PrismPoll chain),
+//   then the page goes to its own address (here(): with the Jobs tab's filter) once one
+//   finishes, so the results show. ride(fn): the Jobs tab's live list runs inside that chain's
+//   tick while it runs, so the tab has one 3 s chain, never two. On Import,
+//   Auto-label and Train the "Last <kind>" line (`.tr-last[data-job]`) names a busy job: the
+//   cheap job list (jobs()) is asked every 3 s, and the page goes to its own address once that job
+//   has left it.
 (function (root) {
   "use strict";
 
@@ -187,25 +192,25 @@
   }
 
   function follow() {
-    // Deleting a run's files asks first, naming the size (the form's data-confirm).
+    // Removing a job from the list, or a run's files, asks first (the form's data-confirm).
     document.querySelectorAll("form[data-confirm]").forEach(function (f) {
       f.addEventListener("submit", function (e) {
         if (!window.confirm(f.dataset.confirm)) e.preventDefault();
       });
     });
 
-    // Live progress.
-    var runs = document.getElementById("training-runs");
-    var tasks = document.getElementById("training-tasks");
+    // Live progress: runs (`data-run`) and the other jobs (`data-task`) share the one table.
+    var table = document.getElementById("training-history");
     var busy = {};
     var isBusy = function (s) { return s === "queued" || s === "running" || s === "paused"; };
-    [[runs, "run"], [tasks, "task"]].forEach(function (p) {
-      if (!p[0]) return;
-      p[0].querySelectorAll("tr[data-" + p[1] + "]").forEach(function (tr) {
+    ["run", "task"].forEach(function (attr) {
+      if (!table) return;
+      table.querySelectorAll("tr[data-" + attr + "]").forEach(function (tr) {
         var st = tr.querySelector('[data-field="state"]');
-        if (st && isBusy(st.textContent)) busy[tr.dataset[p[1]]] = true;
+        if (st && isBusy(st.textContent)) busy[tr.dataset[attr]] = true;
       });
     });
+    lastLine();
 
     // Metrics (curves, per-epoch table, columns) of the runs that report a history: rendered on
     // load for every run (finished ones too) and again when the history, batch or columns change.
@@ -247,6 +252,12 @@
         return { ok: true };
       });
     }
+    // A run's charts inside a closed <details class="tr-charts"> wait until it opens (a long
+    // history draws nothing nobody looks at); the rest draw at once.
+    function shown(host) {
+      var d = host.closest("details.tr-charts");
+      return !d || d.open;
+    }
     function renderMetrics(data, force) {
       if (!data || !window.TrainMetrics) return;
       metricsState.data = data;
@@ -256,6 +267,7 @@
       var byId = {};
       (data.runs || []).forEach(function (r) { byId[r.id] = r; });
       document.querySelectorAll(".tr-metrics[data-run]").forEach(function (host) {
+        if (!shown(host)) return;
         var r = byId[host.dataset.run];
         var sig = r ? window.TrainMetrics.signature(r.progress, metricsState.columns) + "|" + r.state + "|" + avail.length : "";
         var row = host.closest("tr");
@@ -274,7 +286,12 @@
         } else {
           host.replaceChildren();
         }
-        if (row && row.classList.contains("tr-metrics-row")) row.hidden = host.childNodes.length === 0;
+        // A row of charts shows once it holds some; one the server showed (the run has a
+        // history) stays while it is open, so the <details> never vanishes under the pointer.
+        if (row && row.classList.contains("tr-metrics-row")) {
+          var empty = host.childNodes.length === 0;
+          if (!host.closest("details.tr-charts")) row.hidden = empty; else if (!empty) row.hidden = false;
+        }
       });
     }
     // The run's settings under its progress text, joined with " · ": device, batch (and the OOM
@@ -328,7 +345,8 @@
       return out;
     }
     function settingsLine(tr, r) {
-      var desc = tr.querySelector('[data-field="describe"]');
+      // After the busy row's progress, or a finished row's outcome (jobs.html `outcome`).
+      var desc = tr.querySelector('[data-field="describe"]') || tr.querySelector('[data-field="outcome"]');
       if (!desc) return;
       var line = tr.querySelector(".tr-settings");
       var text = settingsParts(r).join(" · ");
@@ -342,7 +360,7 @@
       line.hidden = !text;
     }
     function renderSettings(data) {
-      var t = document.getElementById("training-runs");
+      var t = table;
       if (!t || !data) return;
       (data.runs || []).forEach(function (r) {
         var tr = t.querySelector('tr[data-run="' + r.id + '"]');
@@ -372,11 +390,19 @@
         });
     }
     function loadMetrics() {
-      if (!document.querySelector(".tr-metrics[data-run]")) return;
+      var hosts = Array.prototype.slice.call(document.querySelectorAll(".tr-metrics[data-run]"));
+      if (!hosts.filter(shown).length) return;
       fetchTraining()
         .then(function (data) { renderSettings(data); renderMetrics(data, false); })
         .catch(function () {});
     }
+    // Opening a run's charts draws them: from the last answer, else one is asked for.
+    document.querySelectorAll("details.tr-charts").forEach(function (d) {
+      d.addEventListener("toggle", function () {
+        if (!d.open) return;
+        if (metricsState.data) renderMetrics(metricsState.data, false); else loadMetrics();
+      });
+    });
 
     // Continue hides the notice of that early-stop point (the run goes on by itself; a later
     // point shows again).
@@ -421,6 +447,14 @@
         set("describe", describe(r, list));
         // The actual batch / input size arrive with the trainer's start event: kept current.
         if (attr === "run") settingsLine(tr, r);
+        // A queued run's charts row is hidden (nothing to draw): shown, open, once it runs.
+        var chartsRow = attr === "run" ? tr.nextElementSibling : null;
+        if (chartsRow && chartsRow.classList.contains("tr-metrics-row") && chartsRow.hidden &&
+            (r.state === "running" || r.state === "paused")) {
+          chartsRow.hidden = false;
+          var charts = chartsRow.querySelector("details.tr-charts");
+          if (charts) charts.open = true;
+        }
         // The dataset's warnings arrive once the dataset is assembled.
         var warnList = attr === "run" ? tr.querySelector('[data-field="warnings"]') : null;
         if (warnList) {
@@ -473,20 +507,63 @@
     // answered, none while the tab is hidden, and one at once when it shows again, so a run that
     // finished meanwhile still navigates.
     function tick() {
-      return fetchTraining().then(function (data) {
-        var a = update(runs, "run", data.runs);
-        var b = update(tasks, "task", data.tasks);
+      // The Jobs tab's live list rides this tick (ride()): one 3 s chain on the page.
+      var also = riders.map(function (fn) { return fn(); });
+      return Promise.all([fetchTraining()].concat(also)).then(function (out) {
+        var data = out[0];
+        var a = update(table, "run", data.runs);
+        var b = update(table, "task", data.tasks);
         renderMetrics(data, false);
         // States and progress changed in place: the user's sort (sort.js) again.
-        [runs, tasks].forEach(function (t) { if (t) PrismSort.apply(t); });
+        if (table) PrismSort.apply(table);
         if (!(a || b)) return true;
         // Not reload(): the page may be the answer to a POST, and reloading it would ask to
         // resubmit (and queue the job again). The poll navigates, not the user: no activity.
-        PrismPoll.navigate(window.location.pathname + window.location.hash);
+        PrismPoll.navigate(here(window.location));
         return false;
       });
     }
-    PrismPoll.create({ run: tick, period: 3000, more: function (go) { return go !== false; } }).start();
+    followPoll = PrismPoll.create({ run: tick, period: 3000, more: function (go) { return go !== false; } });
+    followPoll.start();
+  }
+
+  // Another reader of follow()'s 3 s tick (the Jobs tab's live list, below): while follow() runs
+  // its chain, `fn` (a promise; its rejection backs the chain off) runs in each of its ticks, so
+  // the tab polls once, never twice. Returns that chain (kick, state), or null when follow() runs
+  // none (nothing busy in the history): the reader then polls on its own.
+  var riders = [], followPoll = null;
+  function ride(fn) {
+    if (!followPoll) return null;
+    riders.push(fn);
+    followPoll.kick();
+    return followPoll;
+  }
+
+  // The address a page goes to when a job it follows ends: its own, with the Jobs tab's filter
+  // (`?kind=`, `?failed=1`) kept on a tab's address; a form's POST address never keeps a query.
+  function here(loc) {
+    var tab = /^\/train\/[a-z]+$/.test(loc.pathname);
+    return loc.pathname + (tab ? loc.search : "") + loc.hash;
+  }
+
+  // The "Last <kind>" line of Import, Auto-label and Train while it names a busy job: once the job
+  // has left the list of jobs still working, the page goes to its own address (the tab's results,
+  // an import's new frames, show). The list is memory only on the server, so 3 s is cheap.
+  function lastLine() {
+    var line = document.querySelector(".tr-last[data-job]");
+    if (!line) return;
+    var id = line.dataset.job;
+    PrismPoll.create({
+      run: function () {
+        return jobs().then(function (j) {
+          if (j.all.some(function (x) { return x.id === id; })) return true;
+          PrismPoll.navigate(here(window.location));
+          return false;
+        });
+      },
+      period: 3000,
+      more: function (go) { return go !== false; }
+    }).start();
   }
 
   // The "Suggested next" line, only where it leads somewhere: not on the page it links to (a
@@ -572,7 +649,7 @@
   var nextText = document.getElementById("train-next-text");
   var nextLink = document.getElementById("train-next-link");
   var nextLine = nextText.closest(".train-next");
-  // This script runs above the tab's content: the Jobs card's list is looked up once it exists.
+  // This script runs above the tab's content: the Jobs tab's live list is looked up once it exists.
   var jobsBox = null, jobsEmpty = null;
 
   // A count: the number links to its tab, the word's "?" opens its definition (PrismTip).
@@ -639,7 +716,9 @@
     var state = j.queued ? "Queued" : j.paused ? "Paused" : "Running";
     f.a.href = j.link;
     f.a.dataset.state = state.toLowerCase();
-    f.a.setAttribute("aria-label", j.kind + " " + j.title + ", " + state + ", " + (j.queued ? "" : j.percent + "%, ") + j.time + ". Open the " + j.tab + " tab");
+    // A job whose row is on this page (the Jobs tab's history) points down to it.
+    var here = j.link.split("#")[0] === window.location.pathname;
+    f.a.setAttribute("aria-label", j.kind + " " + j.title + ", " + state + ", " + (j.queued ? "" : j.percent + "%, ") + j.time + ". " + (here ? "Go to its row in the history" : "Open the " + j.tab + " tab"));
     f.kind.textContent = j.kind;
     f.title.textContent = j.title;
     f.title.title = j.title;
@@ -651,7 +730,7 @@
     var text = [where, j.detail].filter(Boolean).join(" · ");
     f.step.textContent = text;
     f.step.hidden = !text;
-    f.open.textContent = j.tab + " ›";
+    f.open.textContent = here ? "Details ↓" : j.tab + " ›";
   }
   function drawJobs(all) {
     var seen = {};
@@ -700,6 +779,7 @@
       });
   }
   // The Jobs tab follows the list (started once its card is there); the other tabs do not read it.
+  // While the history follows busy jobs (TrainArea.follow), the list rides that chain instead.
   var jobsPoller = PrismPoll.create({
     run: loadJobs, period: 3000,
     onError: function () { jobsOutage("The server is not answering; this list may be out of date. Trying again shortly."); }
@@ -722,7 +802,16 @@
   document.addEventListener("DOMContentLoaded", function () {
     jobsBox = document.getElementById("train-jobs");
     jobsEmpty = document.getElementById("train-jobs-empty");
-    if (jobsBox) { polls.push(jobsPoller); jobsPoller.kick(); }
+    if (!jobsBox) return;
+    var rode = TrainArea.ride(function () {
+      return loadJobs().catch(function (e) {
+        jobsOutage("The server is not answering; this list may be out of date. Trying again shortly.");
+        throw e;
+      });
+    });
+    if (rode) { polls.push(rode); return; }
+    polls.push(jobsPoller);
+    jobsPoller.kick();
   });
   loadAll();
   // Pages that change the counts say so.

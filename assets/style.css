@@ -1282,8 +1282,13 @@ pre.tr-log { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.4rem 0 0;
 .tr-browse input { flex: 1 1 14rem; }
 .tr-browse button { margin: 0; }
 details.tr-more { margin: 0.5rem 0; }
+/* The Jobs history: the Job column keeps room for its title, each time unbroken; a finished job's
+   line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. */
+@media (min-width: 701px) { #training-history td.tr-job { min-width: 15rem; } }
+.tr-when > span { display: inline-block; white-space: nowrap; margin-right: var(--sp-2); }
+details.tr-outcome { margin: 0; }
+.tr-outcome-more { white-space: pre-line; overflow-wrap: break-word; }
 details.tr-more > summary { margin: 0.3rem 0; }
-details.tr-tasks > summary { color: var(--fg); font-weight: 600; }
 .tr-confirm { margin: 0.75rem 0 0 !important; }
 .tr-form .actions { margin-top: 0.6rem; }
 .tr-default-submit { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
@@ -1464,7 +1469,10 @@ dialog#class-dialog .actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; p
 /* Training page: an early-stop point passed while validation still improves (Stop now / Continue). */
 .tr-extend { margin: 0.4rem 0 0; padding: 0.4rem 0.6rem; border-radius: var(--r-md); background: var(--warn-bg); color: var(--warn-fg); font-size: var(--fs-sm); }
 .tr-extend form, .tr-extend button { margin-top: 0.3rem; }
-.tr-logbox > summary { margin: 0.2rem 0; font-size: var(--fs-sm); color: var(--muted); }
+.tr-logbox > summary, .tr-charts > summary { margin: 0.2rem 0; font-size: var(--fs-sm); color: var(--muted); }
+/* The Jobs tab's history filter and the "Last <kind>" line of Import, Auto-label and Train. */
+.tr-history-filter { margin: 0 0 var(--sp-3); }
+.tr-last { margin: 0 0 var(--sp-3); }
 .tr-kpis { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.3rem 0 0.6rem; }
 .tr-kpi { flex: 1 1 8rem; min-width: 7rem; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-md); padding: 0.4rem 0.6rem; }
 .tr-kpi-k { font-size: var(--fs-xs); color: var(--muted); }

@@ -1,25 +1,31 @@
-//! The Import, Auto-label, Train and Models tabs' pages: [`view`] reads the run records and the
-//! config, builds the part every tab shows ([`TrainPage`], `train/training.html`: the tab strip,
-//! the message line, the Jobs card from [`run_rows`]), then only what the asked tab shows, each tab
-//! its own template extending that page: [`ImportTab`], [`AutolabelTab`], [`TrainTab`],
-//! [`ModelsTab`]. What this machine can train ([`Capability`]) is probed only for the first three.
+//! The Import, Auto-label, Train, Models and Jobs tabs' pages: [`view`] reads the run records and
+//! the config, builds the part every tab shows ([`TrainPage`], `train/training.html`: the tab
+//! strip, the message line, the "Last <kind>" line of Import, Auto-label and Train), then only what
+//! the asked tab shows, each tab its own template extending that page: [`ImportTab`],
+//! [`AutolabelTab`], [`TrainTab`], [`ModelsTab`], [`JobsTab`] (the history of the queue's jobs,
+//! [`super::history`], one row per job from [`run_row`] and the task rows). What this machine can
+//! train ([`Capability`]) is probed only for Import, Auto-label and Train.
 //! The stages are pure, one per card: the environment line and GPU choices ([`env_view`]), the
 //! family / size grid ([`family_rows`]), the large-download confirmations ([`large_downloads`]),
 //! the finished runs in comparable groups ([`result_items`], [`result_groups`]), the Comparison
 //! cards ([`compare_cards`]) and the dataset list ([`dataset_rows`]).
 
+use super::history::{
+    History, HistoryFilter, HistoryKind, LastLine, Outcome, history, last_line_with, outcome,
+};
 use super::{EXTRA_SETS, runs, tasks};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::AppState;
 use crate::server::page::Page;
-use crate::server::train::{AUTOLABEL, IMPORT, MODELS, TRAIN, tab_title};
+use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, tab_title};
 use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
 use crate::training::dataset::{Balance, BalanceAxis, SceneFilter};
 use crate::training::job::BenchSummary;
 use crate::training::recipe;
 use crate::training::service::{RunRecord, RunState};
+use crate::training::task::TaskKind;
 use crate::training::{bench, estimate, retry};
 use askama::Template;
 use std::collections::BTreeMap;
@@ -97,6 +103,8 @@ pub(super) struct RunRow {
     pub(super) extend_no: u32,
     pub(super) percent: u8,
     pub(super) describe: String,
+    /// A finished run's line and More (empty while busy).
+    pub(super) outcome: Outcome,
     pub(super) dataset: String,
     /// The dataset's warnings, shown on the row.
     pub(super) warnings: Vec<String>,
@@ -105,6 +113,12 @@ pub(super) struct RunRow {
     /// What the retry exports when training did not end, else empty.
     pub(super) retry_note: String,
     pub(super) files: RunFiles,
+    /// Remove and delete files' confirmation ([`RunFiles::confirm`]).
+    pub(super) confirm: String,
+    /// It ended with its model made: its row links to the Models tab.
+    pub(super) done: bool,
+    /// Its charts' row shows: the run is busy or wrote a history (`history.jsonl`).
+    pub(super) charts: bool,
     pub(super) log_tail: String,
 }
 
@@ -117,6 +131,14 @@ pub(super) struct RunFiles {
 }
 
 impl RunFiles {
+    /// Nothing to show (not measured).
+    fn none() -> Self {
+        Self {
+            size: String::new(),
+            text: String::new(),
+        }
+    }
+
     /// The files of `r`; nothing is measured while it is busy.
     fn of(r: &RunRecord) -> Self {
         let total = if r.state.is_busy() {
@@ -125,10 +147,7 @@ impl RunFiles {
             retry::disk_use(&r.run_dir)
         };
         if total == 0 {
-            return Self {
-                size: String::new(),
-                text: String::new(),
-            };
+            return Self::none();
         }
         let size = catalog::format_size(total);
         let work = retry::disk_use(&retry::work_dir(&r.run_dir));
@@ -609,8 +628,9 @@ impl DatasetRow {
 }
 
 /// What every tab of the page shows (`train/training.html`, which each tab's template extends):
-/// the tab strip, the message line and the Jobs card. Rendered alone it answers a job action of
-/// a tab without a page of its own here (the Refine tab's).
+/// the tab strip, the message line and, on Import, Auto-label and Train, the line of the tab's
+/// jobs. Rendered alone it answers a job action of a tab without a page of its own here (the
+/// Refine tab's, read by its fetch).
 #[derive(Template)]
 #[template(path = "train/training.html")]
 pub(in crate::server) struct TrainPage {
@@ -620,17 +640,22 @@ pub(in crate::server) struct TrainPage {
     tab_title: &'static str,
     message: Option<String>,
     error: Option<String>,
-    /// The run queue ([`run_rows`]).
-    runs: Vec<RunRow>,
-    /// Import and auto-label jobs.
-    tasks: Vec<crate::server::train::tasks::TaskRow>,
-    /// A job is queued or running (its table starts open).
-    tasks_busy: bool,
-    /// A run or task is queued or running (the Jobs card comes first, and the training folder
-    /// cannot change).
+    /// "Last import: ..." / "Training run running: ..." ([`last_line`]), on Import, Auto-label
+    /// and Train; the Jobs tab holds the jobs themselves.
+    last: Option<LastLine>,
+    /// A run or task is queued or running (the training folder cannot change).
     jobs_busy: bool,
-    /// A run is on the queue or installed a model: the training charts' scripts load.
+    /// The Jobs or Models tab with a run that may have charts: the training charts' scripts load.
     charts: bool,
+}
+
+/// The Jobs tab (`train/jobs.html`): the live list of every job still working (drawn by
+/// `train-area.js`) and the history of the queue's jobs ([`history`]).
+#[derive(Template)]
+#[template(path = "train/jobs.html")]
+pub(in crate::server) struct JobsTab {
+    shared: TrainPage,
+    history: History,
 }
 
 /// The Import tab (`train/import.html`).
@@ -759,7 +784,7 @@ macro_rules! shows_page {
         }
     )*};
 }
-shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab);
+shows_page!(ImportTab, AutolabelTab, TrainTab, ModelsTab, JobsTab);
 
 /// Finish now applies to `r`: running or paused in its training stage, not stopped and not
 /// exporting yet ([`TrainingService::finish`] checks the same).
@@ -1117,16 +1142,38 @@ pub(in crate::server) fn flash(
     tab: &'static str,
     r: Result<String, String>,
 ) -> axum::response::Response {
+    flash_in(state, tab, HistoryFilter::default(), r)
+}
+
+/// [`flash`] with the Jobs tab's history under `filter` (a job action posts the filter it was
+/// shown under, so its answer keeps it).
+pub(in crate::server) fn flash_in(
+    state: &AppState,
+    tab: &'static str,
+    filter: HistoryFilter,
+    r: Result<String, String>,
+) -> axum::response::Response {
     match r {
-        Ok(m) => view(state, tab, Some(m), None),
-        Err(e) => view(state, tab, None, Some(e)),
+        Ok(m) => view_in(state, tab, filter, Some(m), None),
+        Err(e) => view_in(state, tab, filter, None, Some(e)),
     }
 }
 
-/// The page of `tab` (any other tab: the Jobs card alone, [`TrainPage`]).
+/// The page of `tab` (any other tab: the message alone, [`TrainPage`]).
 pub(in crate::server) fn view(
     state: &AppState,
     tab: &'static str,
+    message: Option<String>,
+    error: Option<String>,
+) -> axum::response::Response {
+    view_in(state, tab, HistoryFilter::default(), message, error)
+}
+
+/// [`view`] with the Jobs tab's history under `filter` (every other tab ignores it).
+pub(in crate::server) fn view_in(
+    state: &AppState,
+    tab: &'static str,
+    filter: HistoryFilter,
     message: Option<String>,
     error: Option<String>,
 ) -> axum::response::Response {
@@ -1136,6 +1183,7 @@ pub(in crate::server) fn view(
         message,
         error,
         runs(state),
+        filter,
         crate::training::capability_with_runs,
     ))
 }
@@ -1151,54 +1199,81 @@ pub(super) fn view_with(
     all: Vec<RunRecord>,
     cap: Capability,
 ) -> askama::Result<String> {
-    tab_view(state, tab, message, error, all, move |_| cap)
+    tab_view(
+        state,
+        tab,
+        message,
+        error,
+        all,
+        HistoryFilter::default(),
+        move |_| cap,
+    )
 }
 
 /// The shared part of the page, then only what `tab` shows; `cap` (what this machine can train,
-/// from `all`'s measured memory peaks) is asked for only by the tabs that show it.
-fn tab_view(
+/// from `all`'s measured memory peaks) is asked for only by the tabs that show it. `filter`: the
+/// Jobs tab's history (`GET /train/jobs?kind=...`, a job action's posted filter); every other tab
+/// ignores it.
+pub(super) fn tab_view(
     state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
     all: Vec<RunRecord>,
+    filter: HistoryFilter,
     cap: impl FnOnce(&[RunRecord]) -> Capability,
 ) -> askama::Result<String> {
     let config = state.config_read().clone();
-    let page = shared_page(state, tab, message, error, &all);
+    let tasks = tasks(state);
+    let page = shared_page(tab, message, error, &all, &tasks);
     match tab {
         IMPORT => import_tab(page, &config, &cap(&all)).render(),
         AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
         TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
         MODELS => models_tab(page, &config, &all).render(),
+        JOBS => JobsTab {
+            shared: page,
+            history: history(&all, &tasks, filter),
+        }
+        .render(),
         _ => page.render(),
     }
 }
 
-/// What every tab shows of the run records `all` and the task queue.
+/// What every tab shows of the run records `all` and the task records `tasks`.
 fn shared_page(
-    state: &AppState,
     tab: &'static str,
     message: Option<String>,
     error: Option<String>,
     all: &[RunRecord],
+    tasks: &[crate::training::task::TaskRecord],
 ) -> TrainPage {
-    let tasks = crate::server::train::tasks::task_rows(&tasks(state));
-    let tasks_busy = tasks.iter().any(|t| t.busy);
+    let last = match tab {
+        IMPORT => Some(HistoryKind::Task(TaskKind::Import)),
+        AUTOLABEL => Some(HistoryKind::Task(TaskKind::Autolabel)),
+        TRAIN => Some(HistoryKind::Training),
+        _ => None,
+    };
     TrainPage {
         page: Page::new(tab),
         tab,
         tab_title: tab_title(tab),
         message,
         error,
-        runs: run_rows(all),
-        jobs_busy: tasks_busy || all.iter().any(|r| r.state.is_busy()),
-        // The queue's rows and the Models tab's results ([`result_items`]).
-        charts: all
-            .iter()
-            .any(|r| r.state != RunState::Done || r.output.is_some()),
-        tasks,
-        tasks_busy,
+        // Auto-label's line also follows a busy overlap check (Review starts it; nothing else
+        // outside Jobs shows it).
+        last: last.map(|k| {
+            let also: &[HistoryKind] = if tab == AUTOLABEL {
+                &[HistoryKind::Task(TaskKind::Overlaps)]
+            } else {
+                &[]
+            };
+            last_line_with(k, also, all, tasks)
+        }),
+        jobs_busy: tasks.iter().any(|t| t.state.is_busy()) || all.iter().any(|r| r.state.is_busy()),
+        // The history's runs and the Models tab's results ([`result_items`]).
+        charts: (tab == JOBS && !all.is_empty())
+            || (tab == MODELS && all.iter().any(|r| r.output.is_some())),
     }
 }
 
@@ -1594,55 +1669,78 @@ fn warnings_of(r: &RunRecord) -> Vec<String> {
         .map_or_else(Vec::new, |d| d.warnings.clone())
 }
 
-/// The run queue: every run of `all` not done, newest first.
-fn run_rows(all: &[RunRecord]) -> Vec<RunRow> {
-    all.iter()
-        .rev()
-        .filter(|r| r.state != RunState::Done)
-        .map(|r| {
-            let can_retry = retry::retry_checkpoint(r).is_ok();
-            RunRow {
-                warnings: warnings_of(r),
-                can_retry,
-                retry_note: if can_retry {
-                    retry::partial_note(r)
-                } else {
-                    String::new()
-                },
-                files: RunFiles::of(r),
-                id: r.id.clone(),
-                name: r.name.clone(),
-                model: r.request.recipe.label(),
-                state: r.state.as_str(),
-                busy: r.state.is_busy(),
-                can_finish: can_finish(r),
-                extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
-                extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
-                extend_no: extension(r).map_or(0, |n| n.extension),
-                percent: r.percent,
-                describe: r.describe(),
-                dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
-                    let mut t = format!(
-                        "{} train / {} val / {} held out",
-                        d.train_images, d.valid_images, d.heldout_images
-                    );
-                    if let Some(b) = &d.balance_summary {
-                        t.push_str(&format!(" \u{b7} balanced: {b}"));
-                    }
-                    t
-                }),
-                log_tail: r
-                    .log
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+/// The Jobs tab's row of run `r` ([`super::history`]).
+pub(super) fn run_row(r: &RunRecord) -> RunRow {
+    let can_retry = retry::retry_checkpoint(r).is_ok();
+    // Measured only where deleting the files is the row's question: a failed or cancelled run
+    // (a finished model's files are the Models tab's). The history lists up to 100 finished
+    // runs, and each measure walks the run's folder.
+    let files = if matches!(r.state, RunState::Failed | RunState::Cancelled) {
+        RunFiles::of(r)
+    } else {
+        RunFiles::none()
+    };
+    RunRow {
+        warnings: warnings_of(r),
+        can_retry,
+        retry_note: if can_retry {
+            retry::partial_note(r)
+        } else {
+            String::new()
+        },
+        // A model was made: the Models tab has its row (`#run-<id>`).
+        done: r.state == RunState::Done && r.output.is_some(),
+        confirm: files.confirm(r),
+        // A queued run has nothing to draw yet; one that runs, or wrote a history, has.
+        charts: matches!(r.state, RunState::Running | RunState::Paused)
+            || r.run_dir
+                .join(crate::training::service::history::HISTORY_FILE)
+                .is_file(),
+        files,
+        id: r.id.clone(),
+        name: r.name.clone(),
+        model: r.request.recipe.label(),
+        state: r.state.as_str(),
+        busy: r.state.is_busy(),
+        can_finish: can_finish(r),
+        extend: extension(r).map_or_else(String::new, |n| n.text.clone()),
+        extend_keep: extension(r).map_or(0, |n| n.keep_epoch),
+        extend_no: extension(r).map_or(0, |n| n.extension),
+        percent: r.percent,
+        describe: r.describe(),
+        outcome: match (r.state, &r.output) {
+            (s, _) if s.is_busy() => Outcome::default(),
+            (RunState::Failed, _) => outcome(
+                RunState::Failed,
+                r.stage.map(crate::training::job::TrainStage::label),
+                r.error.as_deref().unwrap_or("unknown error"),
+            ),
+            (RunState::Done, Some(o)) => Outcome {
+                head: format!("Made {}.", o.name),
+                more: o.onnx.display().to_string(),
+            },
+            (s, _) => outcome(s, None, &r.describe()),
+        },
+        dataset: r.dataset.as_ref().map_or_else(String::new, |d| {
+            let mut t = format!(
+                "{} train / {} val / {} held out",
+                d.train_images, d.valid_images, d.heldout_images
+            );
+            if let Some(b) = &d.balance_summary {
+                t.push_str(&format!(" \u{b7} balanced: {b}"));
             }
-        })
-        .collect()
+            t
+        }),
+        log_tail: r
+            .log
+            .iter()
+            .rev()
+            .take(6)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 /// The finished runs of `all` that installed a model, newest first, for [`result_groups`]:
@@ -2024,7 +2122,7 @@ mod tests {
     }
 
     #[test]
-    fn run_rows_and_result_items_split_the_records_newest_first() {
+    fn run_rows_and_result_items_read_the_records() {
         use crate::server::train::runs::tests::record;
         let mut done = record(
             "d1",
@@ -2050,14 +2148,32 @@ mod tests {
         failed.log = (1..=8).map(|i| format!("line {i}")).collect();
         let queued = record("q1", SceneFilter::DAY, None, RunState::Queued, None);
         let all = vec![done, failed, no_model, queued];
-        let rows = run_rows(&all);
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["q1", "f1"]);
-        assert_eq!(
-            rows[1].log_tail,
-            "line 3\nline 4\nline 5\nline 6\nline 7\nline 8"
-        );
-        assert!(rows[0].busy && !rows[1].busy);
+        let (q, f) = (run_row(&all[3]), run_row(&all[1]));
+        assert_eq!(f.log_tail, "line 3\nline 4\nline 5\nline 6\nline 7\nline 8");
+        assert!(q.busy && !f.busy);
+        // A running run shows its charts' row, a queued one not yet (nothing to draw), a finished
+        // one only with a history file.
+        assert!(!q.charts && !f.charts);
+        let mut running = all[3].clone();
+        running.state = RunState::Running;
+        assert!(run_row(&running).charts);
+        // Only a run that made a model links its Models row.
+        assert!(run_row(&all[0]).done && !run_row(&all[2]).done && !f.done);
+        // Disk use is measured for a failed or cancelled run only (Remove and delete files).
+        let dir = std::env::temp_dir().join(format!("bop-run-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("weights.bin"), vec![0u8; 4096]).unwrap();
+        for (st, measured) in [
+            (RunState::Failed, true),
+            (RunState::Cancelled, true),
+            (RunState::Done, false),
+        ] {
+            let mut r = all[1].clone();
+            r.state = st;
+            r.run_dir = dir.clone();
+            assert_eq!(!run_row(&r).files.size.is_empty(), measured, "{st:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         let names = vec!["mine".to_string(), "other".to_string()];
         let items = result_items(&all, &names, "MINE");
         assert_eq!(
@@ -2131,24 +2247,33 @@ mod tests {
         let dir = root.to_path_buf();
         let state = crate::server::test_util::test_state_with(move |c| c.download_dir = Some(dir));
         let probed = std::cell::Cell::new(false);
-        let page = tab_view(&state, tab, Some("done".into()), None, all, |_| {
-            probed.set(true);
-            mac()
-        })
+        let page = tab_view(
+            &state,
+            tab,
+            Some("done".into()),
+            None,
+            all,
+            HistoryFilter::default(),
+            |_| {
+                probed.set(true);
+                mac()
+            },
+        )
         .unwrap();
         (page, probed.get())
     }
 
-    /// Each tab renders its own cards on the shared page (its tab marked, the message, the Jobs
-    /// card, its own script) and no other tab's, and only Import, Auto-label and Train ask for the
-    /// capability. A job action of the Refine tab gets the Jobs card alone, with the Models script.
+    /// Each tab renders its own cards on the shared page (its tab marked, the message, its own
+    /// script) and no other tab's, and only Import, Auto-label and Train ask for the capability;
+    /// those three show the line of their jobs (`id="jobs"`), whose rows are on the Jobs tab. A job
+    /// action of the Refine tab gets the message alone, with the Models script.
     #[test]
     fn each_tab_renders_only_its_own_cards() {
         use crate::server::train::REFINE;
         let root = crate::test_dirs::TempDir::new("train-view-tabs");
         // A comparison group of two installed models: the Models tab's results and Comparison.
         let all = || vec![installed("a", Some("g")), installed("b", Some("g"))];
-        let cards: [(&str, &[&str], &str); 5] = [
+        let cards: [(&str, &[&str], &str); 6] = [
             (
                 IMPORT,
                 &["id=\"import\"", "id=\"import-form\""],
@@ -2170,6 +2295,15 @@ mod tests {
                 "train-train.js",
             ),
             (MODELS, &["id=\"use\"", "id=\"compare\""], "train-models.js"),
+            (
+                JOBS,
+                &[
+                    "id=\"train-jobs\"",
+                    "id=\"history\"",
+                    "id=\"training-history\"",
+                ],
+                "train-jobs.js",
+            ),
             (REFINE, &[], "train-models.js"),
         ];
         for (tab, own, script) in cards {
@@ -2178,10 +2312,18 @@ mod tests {
             crate::server::page::assert_rail(&page, tab, tab);
             assert!(page.contains("<p class=\"notice\">done</p>"), "{tab}");
             assert_eq!(
-                page.matches("<div class=\"card\" id=\"jobs\">").count(),
-                1,
+                page.matches(" id=\"jobs\"").count(),
+                usize::from([IMPORT, AUTOLABEL, TRAIN].contains(&tab)),
                 "{tab}"
             );
+            if tab == TRAIN {
+                // Two installed runs and nothing busy: the newest one's end.
+                assert!(
+                    page.contains("<p class=\"muted tr-last\" id=\"jobs\">Last training run: queued "),
+                    "{page}"
+                );
+                assert!(page.contains("<a href=\"/train/jobs?kind=training\">All training jobs &rsaquo;</a></p>"), "{page}");
+            }
             assert!(page.contains(&format!("/static/{script}?v=")), "{tab}");
             for id in own {
                 assert!(page.contains(id), "{tab} lacks {id}");
@@ -2197,9 +2339,9 @@ mod tests {
         }
     }
 
-    /// The training charts' scripts load when a run is on the queue (its Jobs row, every tab) or
-    /// installed a model (the Models tab's results), and not without runs or for a finished run
-    /// without a model.
+    /// The training charts' scripts load on the Jobs tab with any run (its history's rows) and on
+    /// the Models tab with a run that installed a model (its results), never on the other tabs,
+    /// which show no run.
     #[test]
     fn chart_scripts_load_only_with_a_run_to_chart() {
         use crate::server::train::REFINE;
@@ -2226,10 +2368,14 @@ mod tests {
             None,
         );
         assert!(charts(MODELS, vec![installed("a", None)]));
-        assert!(!charts(MODELS, vec![no_model]));
-        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE] {
-            assert!(charts(tab, busy()), "{tab}");
+        assert!(!charts(MODELS, vec![no_model.clone()]));
+        assert!(!charts(MODELS, busy()));
+        assert!(charts(JOBS, busy()) && charts(JOBS, vec![no_model]));
+        for tab in [IMPORT, AUTOLABEL, TRAIN, MODELS, REFINE, JOBS] {
             assert!(!charts(tab, Vec::new()), "{tab}");
+        }
+        for tab in [IMPORT, AUTOLABEL, TRAIN, REFINE] {
+            assert!(!charts(tab, busy()), "{tab}");
         }
     }
 }

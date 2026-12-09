@@ -1,6 +1,6 @@
-//! The Import, Auto-label, Train and Models tabs (`/train/...`, admin only, docs/TRAINING.md): what this machine can train
+//! The Import, Auto-label, Train, Models and Jobs tabs (`/train/...`, admin only, docs/TRAINING.md): what this machine can train
 //! (capability, environment state), the dataset picker (review export folders), the family /
-//! size picker with estimates and hardware fit, the run queue with live progress
+//! size picker with estimates and hardware fit, the history of the queue's jobs with live progress
 //! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/train`), finished runs with their benchmark and the
 //! "Use as default / night model / verify model" actions (written with [`save_config`]).
 //!
@@ -22,7 +22,8 @@
 //! The module is split by concern (QA-134): this file holds the process's queue slot and the
 //! record readers every other route shares; `hooks` what the queue acts on (its [`Hooks`], the
 //! run it follows, its downloads); `view` the page (one template per tab over the shared
-//! `TrainPage`, built from pure stages); `fields` the queue form's readers; `routes` the
+//! `TrainPage`, built from pure stages); `history` the Jobs tab's history and the tabs' "Last
+//! <kind>" line; `fields` the queue form's readers; `routes` the
 //! `/train/*` handlers (the tabs and the `/train/{train,jobs,models}/*` actions) and the
 //! `/v1/train*` ones; `poll` the page tick's light answer.
 //!
@@ -36,6 +37,7 @@ use hooks::{RunFetcher, ServerHooks, Target};
 use std::sync::Arc;
 
 mod fields;
+mod history;
 mod hooks;
 mod poll;
 mod routes;
@@ -43,10 +45,11 @@ mod routes;
 pub(in crate::server) mod tests;
 mod view;
 
+pub(in crate::server) use history::{Outcome, outcome};
 pub(in crate::server) use routes::{
     autolabel_tab, balance_preview, cancel, compare_json, dataset_classes, datasets, finish,
-    import_tab, json, metric_columns, models_tab, pause, queue, remove, remove_env, resume,
-    retry_export, set_dir, train_tab, use_model,
+    import_tab, jobs_page, json, metric_columns, models_tab, pause, queue, remove, remove_env,
+    resume, retry_export, set_dir, train_tab, use_model,
 };
 pub(in crate::server) use view::flash;
 

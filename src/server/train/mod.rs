@@ -62,10 +62,11 @@ pub(super) const TABS: [(&str, &str); 9] = [
     (JOBS, "Jobs"),
 ];
 
-/// The tab the Jobs card's forms came from (their hidden `tab` field), so their answer lands
-/// where they were pressed; `default` for anything else.
+/// The tab a job action's form came from (its hidden `tab` field: the Jobs tab's history, the
+/// Models tab's rows, Refine's check), so its answer lands where it was pressed; `default` for
+/// anything else.
 pub(super) fn jobs_tab(field: Option<&str>, default: &'static str) -> &'static str {
-    [IMPORT, AUTOLABEL, REFINE, TRAIN, MODELS]
+    [IMPORT, AUTOLABEL, REFINE, TRAIN, MODELS, JOBS]
         .into_iter()
         .find(|t| field == Some(*t))
         .unwrap_or(default)
@@ -119,9 +120,11 @@ impl JobState {
 /// A job on the queue, as the strip words it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Job {
+    /// The run's or task's id: its row on the Jobs tab is `#job-<id>`.
+    pub(crate) id: String,
     /// "Training", "An import", ...
     pub(crate) what: String,
-    /// The tab with its progress.
+    /// The tab the job belongs to (where it was started).
     pub(crate) tab: &'static str,
     pub(crate) state: JobState,
 }
@@ -257,12 +260,12 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
         let verb = j.state.word();
         return step(
             "job",
-            j.tab,
+            JOBS,
             format!(
                 "{} is {verb}. You can keep working on the other tabs.",
                 j.what
             ),
-            format!("/train/{}#jobs", j.tab),
+            format!("/train/jobs#job-{}", j.id),
             "See its progress",
         );
     }
@@ -375,9 +378,9 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
     if s.last_run_failed {
         return step(
             "run_failed",
-            TRAIN,
+            JOBS,
             "The last training run failed. Its log says why.".to_string(),
-            "/train/train#jobs".to_string(),
+            "/train/jobs?kind=training&failed=1".to_string(),
             "See the run",
         );
     }
@@ -995,7 +998,8 @@ fn with_article(noun: &str) -> String {
 /// before the rest.
 fn current_job(runs: &[RunRecord], tasks: &[crate::training::task::TaskRecord]) -> Option<Job> {
     let run = |s: RunState, state: JobState| {
-        runs.iter().any(|r| r.state == s).then(|| Job {
+        runs.iter().find(|r| r.state == s).map(|r| Job {
+            id: r.id.clone(),
             what: "Training".to_string(),
             tab: TRAIN,
             state,
@@ -1003,6 +1007,7 @@ fn current_job(runs: &[RunRecord], tasks: &[crate::training::task::TaskRecord]) 
     };
     let task = |s: RunState, state: JobState| {
         tasks.iter().find(|t| t.state == s).map(|t| Job {
+            id: t.id.clone(),
             what: with_article(t.kind.noun()),
             tab: task_tab(t.kind),
             state,
@@ -1375,7 +1380,7 @@ pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
         ("/train/dataset", get(dataset_page)),
         ("/train/train", get(runs::train_tab)),
         ("/train/models", get(runs::models_tab)),
-        ("/train/jobs", get(jobs::page)),
+        ("/train/jobs", get(runs::jobs_page)),
         ("/v1/train/summary", get(summary)),
         ("/v1/train/jobs", get(jobs::jobs)),
         ("/train/collect/settings", post(collect::settings)),
@@ -1469,6 +1474,7 @@ mod tests {
         // A running job still comes first: it is what the user can act on.
         let busy = Summary {
             job: Some(Job {
+                id: "t1".to_string(),
                 tab: IMPORT,
                 what: "An import".to_string(),
                 state: JobState::Running,
@@ -1986,6 +1992,7 @@ mod tests {
             frames_to_review: 5,
             unused_model: Some("m".into()),
             job: Some(Job {
+                id: "t2".to_string(),
                 what: "An import".to_string(),
                 tab: IMPORT,
                 state: JobState::Paused,
@@ -1993,7 +2000,8 @@ mod tests {
             ..counted()
         };
         let n = next_step(&s);
-        assert_eq!((n.key, n.link.as_str()), ("job", "/train/import#jobs"));
+        assert_eq!((n.key, n.link.as_str()), ("job", "/train/jobs#job-t2"));
+        assert_eq!(n.tab, JOBS);
         assert!(n.text.contains("An import is paused"), "{}", n.text);
     }
 
@@ -2118,6 +2126,7 @@ mod tests {
         assert_eq!(jobs_tab(Some("import"), TRAIN), IMPORT);
         assert_eq!(jobs_tab(Some("models"), TRAIN), MODELS);
         assert_eq!(jobs_tab(Some("refine"), TRAIN), REFINE);
+        assert_eq!(jobs_tab(Some("jobs"), TRAIN), JOBS);
         assert_eq!(jobs_tab(None, MODELS), MODELS);
         assert_eq!(jobs_tab(Some("../x"), TRAIN), TRAIN);
         assert_eq!(jobs_tab(Some("review"), TRAIN), TRAIN);
@@ -2129,9 +2138,10 @@ mod tests {
         assert_eq!(task_tab(TaskKind::Autolabel), AUTOLABEL);
         assert_eq!(task_tab(TaskKind::Overlaps), AUTOLABEL);
         assert_eq!(task_tab(TaskKind::Refine), REFINE);
-        // The strip's job link opens the tab with the progress row.
+        // The strip's job link opens the job's row in the Jobs tab's history.
         let s = Summary {
             job: Some(Job {
+                id: "c1".to_string(),
                 what: "A dataset check".to_string(),
                 tab: task_tab(TaskKind::Refine),
                 state: JobState::Running,
@@ -2139,7 +2149,7 @@ mod tests {
             ..counted()
         };
         let n = next_step(&s);
-        assert_eq!(n.link, "/train/refine#jobs");
+        assert_eq!(n.link, "/train/jobs#job-c1");
     }
 
     #[test]
@@ -2496,7 +2506,7 @@ mod tests {
     async fn each_tab_holds_its_own_content() {
         let dir = scratch();
         let state = state_in(&dir);
-        let cases: [(&str, &[&str], &[&str]); 8] = [
+        let cases: [(&str, &[&str], &[&str]); 9] = [
             (
                 "/train/collect",
                 &["action=\"/train/collect/settings\"", "name=\"enabled\""],
@@ -2554,8 +2564,13 @@ mod tests {
             ),
             (
                 "/train/models",
-                &["id=\"use\"", "id=\"jobs\""],
-                &["id=\"train\"", "id=\"autolabel-form\""],
+                &["id=\"use\""],
+                &["id=\"train\"", "id=\"autolabel-form\"", "id=\"jobs\""],
+            ),
+            (
+                "/train/jobs",
+                &["id=\"train-jobs\"", "id=\"history\""],
+                &["id=\"use\"", "id=\"train\"", "id=\"jobs\""],
             ),
         ];
         for (url, has, hasnt) in cases {

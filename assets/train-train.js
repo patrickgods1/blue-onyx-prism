@@ -3,9 +3,9 @@
 // augmentation fields, the class picker of the ticked folders (counts per scene, warnings, class
 // merges; GET /v1/train/dataset-classes, the latest answer wins), the balance preview (what the
 // Balance fieldset does to each run's training frames) and the pre-flight report above Queue
-// training. A link to /train/train?dataset=<folder> ticks that export. The Jobs card (Finish now
-// while training, the Stop now / Continue notice of an early-stop point passed while validation
-// still improves, each run's settings line) is TrainArea.follow (train-area.js).
+// training. A link to /train/train?dataset=<folder> ticks that export. The line of its runs is
+// TrainArea.follow (train-area.js); the runs themselves (Finish now, the Stop now / Continue
+// notice, each run's settings line) are on the Jobs tab.
 (function () {
   "use strict";
   var TA = TrainArea;

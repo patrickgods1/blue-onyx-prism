@@ -10,7 +10,7 @@
 // fields as before); Custom shows them. Preview frames posts the form to
 // POST /v1/autolabel/preview on a click (it reads every sidecar; the latest answer wins) and
 // draws the answer. Each run's settings are kept (TrainArea.keepAlOptions) for the run an import
-// chains on the Import tab. The Jobs card is TrainArea.follow (train-area.js).
+// chains on the Import tab. The line of its jobs is TrainArea.follow (train-area.js).
 (function () {
   "use strict";
   var TA = TrainArea;

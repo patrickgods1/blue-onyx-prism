@@ -9,7 +9,7 @@ use crate::backend::detect::{HardwareInfo, apple_gpu};
 use crate::config::Config;
 use crate::model::ModelFamilyKind;
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::server::train::{MODELS, TRAIN};
+use crate::server::train::{JOBS, MODELS, TRAIN};
 use crate::training::capability::Capability;
 use crate::training::compare;
 use crate::training::dataset::{Balance, BalanceAxis, Excluded, SceneFilter};
@@ -1329,7 +1329,7 @@ async fn busy_jobs_show_pause_resume_and_cancel() {
     let (run, paused) = ("pause-test-running", "pause-test-paused");
     svc.put_task_record(rec(run, RunState::Running));
     svc.put_task_record(rec(paused, RunState::Paused));
-    let (s, page) = get_text(&state, "/train/train").await;
+    let (s, page) = get_text(&state, "/train/jobs").await;
     assert_eq!(s, StatusCode::OK);
     let row = |id: &str| {
         let i = page
@@ -2282,7 +2282,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     std::fs::write(dir.join("data/dataset.json"), "{}").unwrap();
     std::fs::write(dir.join("work/run/weights/best.pt"), vec![0u8; 3000]).unwrap();
     let cap = crate::training::capability::host_for_tests();
-    let page = view_with(&state, TRAIN, None, None, recs.clone(), cap.clone()).unwrap();
+    let page = view_with(&state, JOBS, None, None, recs.clone(), cap.clone()).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(
@@ -2291,6 +2291,21 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
         "{row}"
     );
     assert!(!row.contains("data-field=\"warnings\" hidden"), "{row}");
+    // A failed row: its state a red chip, its outcome a line plus More (no "failed while ...:"
+    // prefix the State column repeats); the history's filter box sits beside its label.
+    assert!(
+        row.contains("<span class=\"chip bad\" data-field=\"state\">failed</span>"),
+        "{row}"
+    );
+    assert!(!row.contains("data-field=\"describe\""), "{row}");
+    assert!(row.contains("data-field=\"outcome\""), "{row}");
+    assert!(!row.contains(">failed while"), "{row}");
+    assert!(
+        page.contains(
+            "<label class=\"check\"><input type=\"checkbox\" name=\"failed\" value=\"1\">"
+        ),
+        "the Failed only box and its label on one line"
+    );
     assert!(row.contains("action=\"/train/jobs/retry-export\""), "{row}");
     assert!(
         row.contains("Run files: 3.0 kB on disk, 3.0 kB of it checkpoints")
@@ -2306,7 +2321,7 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(row.contains("name=\"delete_files\""), "{row}");
     // The checkpoint gone: no button, the files line stays.
     std::fs::remove_dir_all(dir.join("work")).unwrap();
-    let page = view_with(&state, TRAIN, None, None, recs, cap).unwrap();
+    let page = view_with(&state, JOBS, None, None, recs, cap).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
     assert!(!row.contains("/train/jobs/retry-export"), "{row}");
@@ -2477,14 +2492,23 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
         crate::training::capability::host_for_tests(),
     )
     .unwrap();
-    // The run's dataset line carries its balance summary.
-    let i = page.find("<tr data-run=\"r9\"").unwrap();
-    let j = i + page[i..].find("</tr>").unwrap();
+    // The run's dataset line carries its balance summary (its row on the Jobs tab).
+    let jobs = view_with(
+        &state,
+        JOBS,
+        None,
+        None,
+        recs.clone(),
+        crate::training::capability::host_for_tests(),
+    )
+    .unwrap();
+    let i = jobs.find("<tr data-run=\"r9\"").unwrap();
+    let j = i + jobs[i..].find("</tr>").unwrap();
     assert!(
-        page[i..j]
+        jobs[i..j]
             .contains("412 train / 0 val / 0 held out \u{b7} balanced: 209 → 412 images/epoch"),
         "{}",
-        &page[i..j]
+        &jobs[i..j]
     );
     // The Balance fieldset (collapsed, off by default) and the preview's holder.
     assert!(page.contains("<details class=\"tr-more tr-balance\" id=\"train-balance\">"));
@@ -2505,11 +2529,11 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     assert!(page.contains("id=\"train-balance-preview\""));
     // Finish now: shown for the running run in its training stage only.
     let row = |id: &str| {
-        let i = page
+        let i = jobs
             .find(&format!("<tr data-run=\"{id}\""))
             .unwrap_or_else(|| panic!("row {id}"));
-        let j = i + page[i..].find("</tr>").unwrap();
-        page[i..j].to_string()
+        let j = i + jobs[i..].find("</tr>").unwrap();
+        jobs[i..j].to_string()
     };
     let shown = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\">";
     let hidden = "action=\"/train/jobs/finish\" class=\"inline\" data-field=\"finish\" hidden>";
@@ -2528,7 +2552,7 @@ async fn the_page_shows_runs_comparisons_finish_and_the_new_fields() {
     );
     let c = row("c");
     assert!(c.contains(hidden), "running but not training: {c}");
-    assert_eq!(page.matches(shown).count(), 1);
+    assert_eq!(jobs.matches(shown).count(), 1);
     // Past an early-stop point: the notice, Stop now (the finish action) and Continue.
     assert!(
         running.contains(

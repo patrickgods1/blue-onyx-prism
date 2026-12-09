@@ -3,8 +3,8 @@
 // /v1/import/preview, debounced, the latest answer wins), and the auto-label run an
 // import chains: a ticked "Auto-label after import" posts the settings of the last Auto-label run
 // (TrainArea.alOptions, else the form's defaults) as `al.<name>` hidden inputs, with the classes
-// picked here; the box and its follow-up options are remembered in localStorage. The Jobs card
-// is TrainArea.follow (train-area.js).
+// picked here; the box and its follow-up options are remembered in localStorage. The line of
+// its jobs is TrainArea.follow (train-area.js).
 (function () {
   "use strict";
   var TA = TrainArea;

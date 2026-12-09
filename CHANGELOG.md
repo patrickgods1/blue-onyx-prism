@@ -232,6 +232,21 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - Review's counts say *Reviewed in this view* and *Left in this view*.
   - Collect's disk line is in GB and names the frames retention never deletes; its parts add up
     to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
+- Jobs live on the Jobs tab: one history of imports, auto-label runs, checks and training runs,
+  the busy ones first with Pause, Resume, Finish now and Cancel, then the finished ones, newest
+  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`; the newest 100, *Show all*
+  for the rest). Pause, Cancel, Remove and the other row actions answer under the same filter.
+  - A finished row shows the first sentence of its outcome with the rest behind *More*, without the
+    "done:" its State already says; a failed row's State is red and its line the cause and what to
+    do, with the whole message behind *More*. The Last line is cut at a clause, never in a word.
+  - A training run's charts sit under its row (open while it trains, drawn when you open them).
+  - Remove is in each finished row's menu, and Delete files in a failed or cancelled run's, both
+    asking first, as on the Models tab.
+  - Import, Auto-label and Train show one line about their jobs (*Last import: ...*, *Training run
+    running: ...*) linking to them; the page reloads when that job ends. Auto-label's line also
+    names a running overlap check, which Review starts.
+  - The *Suggested next* line and the live list link a job to its row there (a dataset check keeps
+    its card on Refine). `GET /v1/train/summary`'s `job` gains `id`.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.
