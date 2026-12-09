@@ -407,7 +407,10 @@ pub(in crate::server) fn outcome(state: RunState, stage: Option<&str>, text: &st
         };
         let mut more = text.replace(" | ", "\n");
         if let Some(s) = stage {
-            more = format!("It failed while {s}:\n{more}");
+            more = format!(
+                "It failed while {s}:\n{}",
+                crate::training::task::after_stage(s, &more)
+            );
         }
         if more == head {
             more.clear();
@@ -872,7 +875,7 @@ mod tests {
         );
         assert!(
             o.more
-                .starts_with("It failed while checking fold 3 of 4:\nfold 3 of 4"),
+                .starts_with("It failed while checking fold 3 of 4:\ntraining its model failed"),
             "{}",
             o.more
         );

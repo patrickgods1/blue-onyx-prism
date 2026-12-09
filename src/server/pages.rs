@@ -1754,6 +1754,47 @@ mod tests {
         }
     }
 
+    /// The keyboard focus ring: buttons, links, summaries and fields share the one rule that
+    /// draws it, and no other rule was pasted into that selector list (a `::placeholder` rule
+    /// once was, which took the ring off buttons, links and summaries).
+    #[test]
+    fn the_focus_ring_rule_keeps_its_whole_selector_list() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let (within, list) = rules
+            .iter()
+            .find(|(_, s)| s.split(", ").any(|p| p == "button:focus-visible"))
+            .expect("the focus ring rule");
+        assert!(within.is_empty(), "{within:?}");
+        let parts: Vec<&str> = list.split(", ").collect();
+        for want in [
+            "button:focus-visible",
+            "a:focus-visible",
+            "summary:focus-visible",
+            "input:focus-visible",
+            "select:focus-visible",
+            "textarea:focus-visible",
+        ] {
+            assert!(parts.contains(&want), "{want} in {list}");
+        }
+        assert!(
+            parts.iter().all(|p| p.ends_with(":focus-visible")),
+            "{list}"
+        );
+        let at = css.find("button:focus-visible,").unwrap();
+        let body = &css[at..];
+        let body = &body[body.find('{').unwrap()..body.find('}').unwrap()];
+        assert!(body.contains("outline: 2px solid var(--accent)"), "{body}");
+        // Example text has its own rule.
+        assert!(
+            rules
+                .iter()
+                .filter(|(_, s)| s.contains("::placeholder"))
+                .all(|(_, s)| s == "::placeholder"),
+            "::placeholder joined to another selector"
+        );
+    }
+
     /// The Models tab's table (`table.tr-results`): a fixed table from a 40rem card, one card per
     /// run below that, chosen by the card's width (a container query on its box), never a table
     /// that scrolls sideways. The set columns leave the Model column at least 6.5rem.

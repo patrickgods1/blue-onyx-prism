@@ -279,6 +279,14 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   (the Benchmark page), then *Make it the default* (its row on the Models tab).
   `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
   `benchmark_model` (with `tab` `benchmark`).
+- Train area fixes: a seed row of the Models tab's Comparison read *0.713EN—0.717* (now
+  *0.713–0.717*); a dataset check whose fold failed said it failed *while writing the report* (it
+  now names the fold, its cause first, then what was still saved); the Train tab's model grid no
+  longer cuts sizes off at desktop widths; licence and light / medium / heavy tags are chips; a
+  field's example text reads as a hint; Collect's Save sits under the Advanced settings it also
+  saves, with *applies when saved*; thumbnail captions and folder lists no longer break inside a
+  word; Auto-label's labeler list shows whole names; a shown folder uses one kind of separator;
+  *Training available on ...* starts with a capital.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

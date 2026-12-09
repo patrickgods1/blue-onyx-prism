@@ -1,4 +1,6 @@
 {% extends "train/training.html" %}
+{# A size's weight (light / medium / heavy) as a chip of its tone. #}
+{% macro weight(w) %}<span class="chip{% if w == "light" %} ok{% else if w == "medium" %} warn{% else if w == "heavy" %} bad{% endif %}">{{ w }}</span>{% endmacro %}
 {% block card %}<div class="card tr-wrap" id="machine">
   <h2>This machine</h2>
   <p{% if !available %} class="error"{% endif %}>{{ summary }}</p>
@@ -102,13 +104,13 @@
       <tbody>
       {% for f in families %}
       <tr>
-        <th scope="row">{{ f.title }}<br><span class="tag">{{ f.license }}</span>{% if f.available %}<br><span class="muted small tr-rec" title="Recommended: what blank Epochs, Patience and Learning rate fields use (epochs is a cap: the run stops once it converges)">{{ f.recommended }}</span>{% endif %}</th>
+        <th scope="row">{{ f.title }} <span class="chip">{{ f.license }}</span>{% if f.available %} <span class="muted small tr-rec" title="Recommended: what blank Epochs, Patience and Learning rate fields use (epochs is a cap: the run stops once it converges)">{{ f.recommended }}</span>{% endif %}</th>
         {% if !f.available %}
         <td colspan="{{ size_cols }}" class="muted small">{{ f.why }}</td>
         {% else %}
         {% for s in f.sizes %}
         <td class="tr-size{% if !s.fits %} tr-unfit{% endif %}"{% if s.fits %} title="{{ s.estimate }}; {{ s.latency }}"{% else %} title="{{ s.why }}"{% endif %}>
-          <label class="check"><input type="checkbox" name="model" value="{{ s.label }}" aria-label="{{ s.label }}" data-default-lr="{{ f.default_lr }}"{% if !s.fits %} disabled{% endif %}> <code>{{ s.size }}</code> <span class="tr-weight tr-{{ s.weight }}">{{ s.weight }}</span></label>
+          <label class="check"><input type="checkbox" name="model" value="{{ s.label }}" aria-label="{{ s.label }}" data-default-lr="{{ f.default_lr }}"{% if !s.fits %} disabled{% endif %}> <code>{{ s.size }}</code> {% call weight(s.weight) %}{% endcall %}</label>
           {% if s.fits %}<span class="muted small">{{ s.short }}</span>{% else %}<span class="muted small">{{ s.why }}</span>{% endif %}
         </td>
         {% endfor %}
@@ -120,7 +122,7 @@
     </table>
     </div>
     <ul class="tr-legend small">
-      {% for l in latencies %}<li><span class="tr-weight tr-{{ l.weight }}">{{ l.weight }}</span> {{ l.text }}</li>{% endfor %}
+      {% for l in latencies %}<li>{% call weight(l.weight) %}{% endcall %} {{ l.text }}</li>{% endfor %}
     </ul>
     {% for n in notices %}<p class="muted small"><strong>{{ n.families }}:</strong> {{ n.notice }}</p>{% endfor %}
   </fieldset>
@@ -134,7 +136,7 @@
   {% endif %}
   <details class="tr-more" id="train-advanced">
     <summary>Advanced</summary>
-    <p class="muted small">Datasets are review export folders (YOLO layout: <code>classes.txt</code>, <code>images/</code>, <code>labels/</code>): the saved ones and the Dataset tab's exports under <code>{{ training_dir }}/exports</code>. The export's validation split (whole camera days) becomes the benchmark set; an export of one camera day has none, so a share of its frames is held out instead. Frames that several ticked exports share are used once.</p>
+    <p class="muted small">Datasets are review export folders (YOLO layout: <code>classes.txt</code>, <code>images/</code>, <code>labels/</code>): the saved ones and the Dataset tab's exports under <code>{{ exports_dir }}</code>. The export's validation split (whole camera days) becomes the benchmark set; an export of one camera day has none, so a share of its frames is held out instead. Frames that several ticked exports share are used once.</p>
     <div class="tr-field">
       <label for="train-folder">Another folder</label>
       <div class="with-browse tr-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" id="train-folder" name="dataset_path" autocomplete="off" placeholder="C:\BlueOnyx\exports\review-2026-10"><button type="button" class="browse secondary" data-browse="folder" data-target="dataset_path" data-title="Choose a review export folder" hidden>Folder&hellip;</button><button type="submit" class="secondary" formaction="/train/train/datasets" formnovalidate name="save" value="1">Save folder</button></div>

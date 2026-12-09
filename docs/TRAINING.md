@@ -2911,8 +2911,9 @@ counts loose labels only.
 check's). A Cancel during it keeps the crops that finished: their boxes are written, the report is
 `cancelled` and the summary says *stopped by Cancel during the closer look ... after N of M crops*. A Cancel
 during the folds skips it (Cancel means stop; the report says the look did not run). After a failed fold it
-still runs on what the finished folds found, and the task's error says what it did (*... and the closer
-look at their loose labels then answered N of M and saved K better-fitting boxes*, or that it failed). A failure of the look (the environment, the download, the
+still runs on what the finished folds found, and the task's error names the failed fold and its cause first,
+then what was still saved (*... and the closer look at their loose labels then answered N of M and saved K
+better-fitting boxes*, or that it failed); the job's stage stays that fold, never the report step after it. A failure of the look (the environment, the download, the
 memory check, the script) keeps every fold's suggestions: the check ends as usual with the failure in its
 summary and in the report's warnings.
 

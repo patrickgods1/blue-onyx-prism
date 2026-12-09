@@ -845,13 +845,25 @@ fn a_failed_fold_keeps_the_earlier_folds_and_names_itself() {
         fail_on: Some(3),
         ..trainer()
     };
-    let e = run(&job, &fake).unwrap_err();
+    let (out, shown) = run_shown(&job, &fake);
+    let e = out.unwrap_err();
     let text = format!("{e:#}");
-    assert!(text.contains("fold 3 of 4"), "{text}");
+    // The cause first, then what was still saved; the task's last stage is the fold that failed
+    // (a Jobs row read "failed while writing the report: ... the report was written to ...").
+    assert!(text.starts_with("fold 3 of 4"), "{text}");
     assert!(text.contains("the export broke"), "{text}");
     assert!(
-        text.contains("suggestions of the 2 finished fold(s) were saved"),
+        text.contains("suggestions of the 2 finished fold(s) were still saved"),
         "{text}"
+    );
+    assert!(
+        text.find("the export broke") < text.find("were still saved"),
+        "{text}"
+    );
+    let last = shown.last().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.4.as_str()),
+        ("checking fold 3 of 4", "failed")
     );
     assert!(text.contains("nothing to retry"), "{text}");
     // No advice to retry the export of a run that does not exist.
@@ -2377,7 +2389,7 @@ fn after_a_failed_fold_the_look_still_runs_on_the_finished_folds() {
     assert!(looked > 0);
     assert!(
         format!("{e:#}").contains(&format!(
-            "the suggestions of the 2 finished fold(s) were saved, and the closer look at their \
+            "The suggestions of the 2 finished fold(s) were still saved, and the closer look at their \
              loose labels then answered {looked} of {looked} and saved {looked} better-fitting \
              boxes; the report was written to"
         )),
@@ -2395,7 +2407,7 @@ fn after_a_failed_fold_the_look_still_runs_on_the_finished_folds() {
     let e = run(&plan_look(&t.0, &predictor, Some(true)), &fake).unwrap_err();
     assert!(
         format!("{e:#}").contains(
-            "were saved, and the closer look at their loose labels then failed (see the \
+            "were still saved, and the closer look at their loose labels then failed (see the \
              report's warnings); the report"
         ),
         "{e:#}"

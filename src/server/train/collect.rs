@@ -739,6 +739,13 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("docs/DATASET.md of the documentation"));
+        assert!(body.contains("<span class=\"chip info\">applies when saved</span>"));
+        let advanced = body.find("id=\"collect-advanced\"").unwrap();
+        let save = body.find("<button type=\"submit\">Save</button>").unwrap();
+        assert!(
+            advanced < save,
+            "Save under the Advanced settings it also saves"
+        );
         let (_, _, bytes) = call(
             &state,
             Request::get("/v1/dataset").body(Body::empty()).unwrap(),

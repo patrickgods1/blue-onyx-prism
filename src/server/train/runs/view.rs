@@ -438,13 +438,14 @@ pub(super) struct SeedSummaryView {
     pub(super) cells: Vec<String>,
 }
 
-/// `0.412 (0.398-0.431)` of a [`compare::Spread`] with `decimals` places (`scale` 100 = percent).
+/// `0.412 (0.398–0.431)` of a [`compare::Spread`] with `decimals` places (`scale` 100 = percent):
+/// mean, then min to max joined by an en dash.
 fn spread_text(s: Option<&compare::Spread>, decimals: usize, scale: f64, unit: &str) -> String {
     s.map_or_else(
         || "\u{2014}".into(),
         |s| {
             format!(
-                "{:.d$}{unit} ({:.d$}EN\u{2014}{:.d$}{unit})",
+                "{:.d$}{unit} ({:.d$}\u{2013}{:.d$}{unit})",
                 s.mean * scale,
                 s.min * scale,
                 s.max * scale,
@@ -758,6 +759,8 @@ pub(in crate::server) struct TrainTab {
     /// The models folder (where a trained model goes by default).
     models_dir: String,
     training_dir: String,
+    /// The Dataset tab's exports under it, shown with the OS's one separator.
+    exports_dir: String,
     /// `training.dir` as configured (empty = the default folder).
     training_dir_setting: String,
     /// The default training folder (`<data root>/training`).
@@ -1421,7 +1424,7 @@ fn train_tab(
     TrainTab {
         shared: page,
         available: cap.available,
-        summary: cap.summary(),
+        summary: crate::text::capitalized(&cap.summary()),
         reasons: cap.reasons.clone(),
         env_ready: env.ready,
         env_note: env.note,
@@ -1454,7 +1457,8 @@ fn train_tab(
         bench_devices,
         bench_auto,
         models_dir: paths.export.models.display().to_string(),
-        training_dir: crate::training::training_dir(config).display().to_string(),
+        training_dir: one_separator(&crate::training::training_dir(config)),
+        exports_dir: one_separator(&crate::training::training_dir(config).join("exports")),
         training_dir_setting: config
             .training
             .dir
@@ -1928,8 +1932,10 @@ fn result_items(
                         .and_then(|b| b.trained_on_share)
                         .and_then(bench::trained_chip)
                         .unwrap_or_default(),
-                    is_default: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name))
-                        && o.name.eq_ignore_ascii_case(current),
+                    is_default: names
+                        .iter()
+                        .any(|n| crate::model::name::same_model_name(n, &o.name))
+                        && crate::model::name::same_model_name(&o.name, current),
                     default_disabled: !disabled_default.is_empty()
                         && crate::model::name::same_model_name(&o.name, disabled_default),
                     roles: roles
@@ -1942,7 +1948,9 @@ fn result_items(
                         .as_deref()
                         .map(crate::clock::display_stored)
                         .unwrap_or_default(),
-                    in_config: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name)),
+                    in_config: names
+                        .iter()
+                        .any(|n| crate::model::name::same_model_name(n, &o.name)),
                     warnings: warnings_of(r),
                     confirm: files.confirm(r),
                     files,
@@ -2107,6 +2115,25 @@ mod tests {
         } else {
             assert_eq!(s, "D:/x/training/exports");
         }
+    }
+
+    #[test]
+    fn a_seed_spread_reads_mean_then_min_to_max() {
+        // A Comparison card's "mean of N seeds" row read "0.715 (0.713EN—0.717)".
+        let s = compare::Spread {
+            mean: 0.715,
+            min: 0.713,
+            max: 0.717,
+        };
+        assert_eq!(
+            spread_text(Some(&s), 3, 1.0, ""),
+            "0.715 (0.713\u{2013}0.717)"
+        );
+        assert_eq!(
+            spread_text(Some(&s), 1, 100.0, " %"),
+            "71.5 % (71.3\u{2013}71.7 %)"
+        );
+        assert_eq!(spread_text(None, 3, 1.0, ""), "\u{2014}");
     }
 
     fn nvidia(name: &str, cc: (u32, u32), vram_mb: u64, ordinal: u32) -> GpuAdapter {
