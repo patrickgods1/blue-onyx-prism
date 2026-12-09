@@ -24,6 +24,25 @@
     c.appendChild(sub);
     return c;
   }
+  function stateCell(m) {
+    var word = String(m.stateShort || m.stateText || "").replace(/:$/, "");
+    var c = td(word, "state");
+    if (m.stateShort && m.stateDetail) {
+      var q = document.createElement("button");
+      q.type = "button"; q.className = "term term-q"; q.textContent = "?";
+      q.setAttribute("data-tip", m.stateDetail);
+      // A stable id: a pinned reason follows its rebuilt button across polls (PrismTip.refresh).
+      q.setAttribute("data-tip-id", "state-" + m.name);
+      q.setAttribute("aria-label", "Why " + m.name + " is " + word);
+      c.appendChild(document.createTextNode(" ")); c.appendChild(q);
+    }
+    if (m.stateClass === "fail") {
+      var a = document.createElement("a");
+      a.href = "/"; a.textContent = "fix on Home";
+      c.appendChild(document.createTextNode(" ")); c.appendChild(a);
+    }
+    return c;
+  }
   function update() {
     return fetch("/v1/stats", {cache: "no-store"}).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -43,14 +62,9 @@
           name.appendChild(document.createTextNode(" ")); name.appendChild(t);
         }
         tr.appendChild(name);
-        // Short state, then the failure / download / compile detail on its own line (as Home).
-        var st = td(m.stateShort || m.stateText, "state");
-        if (m.stateShort && m.stateDetail) {
-          var d = document.createElement("span");
-          d.className = "detail"; d.textContent = m.stateDetail;
-          st.appendChild(document.createElement("br")); st.appendChild(d);
-        }
-        tr.appendChild(st);
+        // One line (as the template): the short state, its failure / download / compile detail
+        // behind a tap-to-pin "?" (PrismTip, data-tip), and a failed model's way to its fix.
+        tr.appendChild(stateCell(m));
         tr.appendChild(td(m.runtime, null, null, "Runtime"));
         // The provider, the device spec under it (as the template; visible, not only a title).
         var dev = td(m.executionProvider, "trunc", m.executionProvider, "Device"), spec = document.createElement("span");
@@ -84,6 +98,9 @@
         }
       });
       if (table) PrismSort.apply(table);
+      if (window.PrismTip) PrismTip.refresh();
+      var empty = document.getElementById("stats-empty");
+      if (empty) empty.hidden = j.models.length > 0;
       live.textContent = "updated " + PrismTime.clock(Date.now());
     }).catch(function (e) {
       live.textContent = "server not answering" + (e && /^HTTP /.test(e.message) ? " (" + e.message + ")" : "");

@@ -27,6 +27,10 @@
     burst: "p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included.",
     last_answer: "Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers.",
     low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide.",
+    // Stats
+    fell_back: "Yes when the model runs on another device than the one configured, because the model failed to load or warm up on that device; the Device column names the one it uses.",
+    dropped: "Requests answered without detections because the model had failed, its queue was full, the request timed out or its worker stopped; answers while it was still loading are not counted.",
+    queue: "Requests waiting for this model now, out of the most its queue holds; a request that finds it full is answered at once without detections.",
     // Training and labels
     fold: "One part of a dataset check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
     epoch: "One pass of training over every training frame.",

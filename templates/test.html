@@ -13,11 +13,13 @@
   <label>Model
     <select name="model" id="model" data-thresholds="{{ thresholds }}">
     {% for m in models %}
-      <option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.value }}{% if m.is_default %} (default){% endif %}</option>
+      <option value="{{ m.value }}"{% if m.selected %} selected{% endif %}{% if !m.warning.is_empty() %} data-warn="{{ m.warning }}"{% endif %}>{{ m.value }}{% if m.is_default %} (default){% endif %}{% if !m.note.is_empty() %} &mdash; {{ m.note }}{% endif %}</option>
     {% endfor %}
     </select>
   </label>
-  <label>Min confidence <input type="number" name="min_confidence" min="0" max="1" step="0.01" value="{{ min_confidence }}" placeholder="model default"></label>
+  <p class="warn" id="test-no-model"{% if !models.is_empty() %} hidden{% endif %}>No model is enabled: enable one on <a href="/config#tab-models">Config &gt; Models</a>.</p>
+  <p class="warn" id="model-warn" role="status"{% if warning.is_empty() %} hidden{% endif %}>{{ warning }}</p>
+  <label>Threshold <input type="number" name="min_confidence" min="0" max="1" step="0.01" value="{{ min_confidence }}" placeholder="model default"></label>
   <div class="actions"><button type="submit" id="detect">Detect</button> <span class="muted" id="busy" hidden>Detecting&hellip;</span></div>
 </form>
 <p class="error" id="client-error" hidden></p>

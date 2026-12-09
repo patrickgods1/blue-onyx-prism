@@ -13,7 +13,7 @@
   }
   function fmtT(t) { return t.toFixed(3).replace(/0$/, ""); }
   // Twin of `no_objects_line` (src/server/pages.rs): what an answer with no predictions says,
-  // [sentence, hint], for the Min confidence field's text and the model's thresholds `m`
+  // [sentence, hint], for the Threshold field's text and the model's thresholds `m`
   // ({t, night?}, the select's data-thresholds entry; none = unknown model).
   function noneLine(askedText, m) {
     var asked = parseFloat(askedText), t, night = null;
@@ -21,10 +21,10 @@
     else if (m && typeof m.t === "number") {
       t = effective(0, m.t);
       if (typeof m.night === "number") night = effective(0, m.night);
-    } else return ["No objects found.", "Lower Min confidence to see weaker detections."];
+    } else return ["No objects found.", "Lower the threshold to see weaker detections."];
     if (night !== null && fmtT(night) === fmtT(t)) night = null;
     var line = "No objects at or above " + fmtT(t) + (night !== null ? " (" + fmtT(night) + " on night and IR frames)" : "") + ".";
-    return [line, Math.min(t, night === null ? t : night) > FLOOR ? "Lower Min confidence to see weaker detections." : ""];
+    return [line, Math.min(t, night === null ? t : night) > FLOOR ? "Lower the threshold to see weaker detections." : ""];
   }
   globalThis.PrismTestPage = {FLOOR: FLOOR, effective: effective, fmtT: fmtT, noneLine: noneLine};
 })();
@@ -38,6 +38,17 @@
   var COLORS = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#46f0f0", "#f032e6", "#bcf60c", "#fabebe", "#008080"];
   var PREVIEW_MAX = 4096; // long side of the preview canvas; the upload keeps its size
   var pickError = document.getElementById("pick-error");
+  // The chosen model's warning (not loaded, loading, failed: the server's sentence on its option).
+  var modelSel = document.getElementById("model"), modelWarn = document.getElementById("model-warn");
+  function warnModel() {
+    var o = modelSel.selectedOptions && modelSel.selectedOptions[0], w = o ? o.getAttribute("data-warn") || "" : "";
+    modelWarn.textContent = w; modelWarn.hidden = !w;
+  }
+  modelSel.addEventListener("change", warnModel);
+  warnModel();
+  // No model to choose (none enabled; the page says so): Detect has nothing to ask. The server
+  // still refuses such a request on its own.
+  if (!modelSel.options.length) document.getElementById("detect").disabled = true;
   if (window.matchMedia && matchMedia("(pointer: coarse)").matches) {
     document.getElementById("hint-fine").hidden = true;
     document.getElementById("hint-touch").hidden = false;

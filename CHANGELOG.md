@@ -300,6 +300,12 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   reviewed with the Train area's
   definitions and `?` terms. A stopped collection links the Storage card, as does *Disk use* under
   the hardware's *More*; the hardware line reads *auto would pick <device>*.
+- Stats keeps each model's state to one line (its detail behind a `?`; a failed model links Home),
+  explains *Fell back*, *Dropped* and *Queue* with a `?`, and says so when no model is enabled. Test
+  marks the models that are not loaded and says what Detect gets from the chosen one before you press
+  it; its *Min confidence* field is now *Threshold*. Logs sets the server's log level apart from the
+  view's filters, which act on the page only, counts *N of M events* while they hide some, and says
+  *No warnings or errors in the last N events* when they hide all.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

@@ -5,7 +5,7 @@
 {% if !available %}<p class="error">Log capture is not available in this process.</p>{% endif %}
 {% if file_capped %}<p class="error">Today's log file reached its size cap: until tomorrow only errors are written to it. Something logs far more than usual; the lines below show what.</p>{% endif %}
 <div class="card logbar">
-  <form method="post" action="/v1/logs/level" class="inline" id="level-form">
+  <form method="post" action="/v1/logs/level" class="inline log-level" id="level-form">
     <label class="inline-label">Server log level
       <select name="level" id="server-level">
       {% for l in log_levels %}<option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.value }}</option>{% endfor %}
@@ -13,9 +13,11 @@
     </label>
     <button type="submit" id="level-apply">Apply</button>
     <span class="tag now">applies now</span>
+    <span class="muted small">What the server logs; saved in the config.</span>
     <span class="muted" id="level-msg"></span>
   </form>
-  <div class="inline">
+  <div class="inline log-view" role="group" aria-label="View (this page only)">
+    <span class="muted small log-view-k">This page only:</span>
     <label class="inline-label">Show
       <select id="show-level">
         <option value="trace">all</option>
@@ -34,6 +36,7 @@
   </div>
 </div>
 <p class="muted">The last {{ capacity }} events this process logged at the server log level (newest last). Live JSON: <a href="/v1/logs"><code>/v1/logs?after=&lt;seq&gt;&amp;level=&lt;min&gt;</code></a>.</p>
+<p class="muted" id="log-empty" role="status" hidden></p>
 <div class="logview" id="logview" data-capacity="{{ capacity }}" role="log" aria-live="polite" aria-label="Log" tabindex="0"><noscript><p class="muted">The log view needs JavaScript; see <a href="/v1/logs">/v1/logs</a>.</p></noscript></div>
 <script src="/static/logs.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% endblock %}

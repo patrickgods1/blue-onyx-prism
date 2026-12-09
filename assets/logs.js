@@ -5,6 +5,9 @@
   var follow = document.getElementById("follow"), followNote = document.getElementById("follow-note"), pauseBtn = document.getElementById("pause");
   var RANK = {ERROR: 1, WARN: 2, INFO: 3, DEBUG: 4, TRACE: 5};
   var entries = [], cursor = 0, paused = false, MAX = parseInt(view.dataset.capacity, 10) || 2000;
+  var empty = document.getElementById("log-empty"), answered = false, truncated = false;
+  // What the Show filter keeps, for "No <these> in the last N events".
+  var KEPT = {trace: "events", debug: "debug, info, warnings or errors", info: "info, warnings or errors", warn: "warnings or errors", error: "errors"};
   function line(e) {
     return e.ts + " " + e.level.padStart(5) + " " + e.target + ": " + e.message;
   }
@@ -12,6 +15,15 @@
     if (RANK[e.level] > RANK[showLevel.value.toUpperCase()]) return false;
     var q = search.value.trim().toLowerCase();
     return !q || line(e).toLowerCase().indexOf(q) >= 0;
+  }
+  // The count ("N of M events" while the filter hides some) and, when it hides all, why the view
+  // is empty, worded from the filter.
+  function counted() {
+    var shown = entries.filter(visible).length, q = search.value.trim();
+    var none = entries.length > 0 && shown === 0;
+    empty.hidden = !none;
+    if (none) empty.textContent = "No " + (KEPT[showLevel.value] || "events") + (q ? " matching \u201c" + q + "\u201d" : "") + " in the last " + PrismFmt.plural(entries.length, "event") + ".";
+    return (shown < entries.length ? shown + " of " : "") + PrismFmt.plural(entries.length, "event") + (truncated ? " (older events were dropped)" : "");
   }
   function row(e) {
     var d = document.createElement("div");
@@ -42,6 +54,7 @@
     var frag = document.createDocumentFragment();
     entries.filter(visible).forEach(function (e) { frag.appendChild(row(e)); });
     view.replaceChildren(frag);
+    if (answered) status.textContent = counted();
     if (follow.checked) toBottom();
   }
   function append(list) {
@@ -63,7 +76,8 @@
         append(j.entries);
       }
       cursor = j.last;
-      status.textContent = (j.success ? entries.length + " events" : j.message) + (j.truncated ? " (older events were dropped)" : "");
+      answered = !!j.success; truncated = !!j.truncated;
+      status.textContent = j.success ? counted() : j.message + (j.truncated ? " (older events were dropped)" : "");
     }).catch(function (e) {
       status.textContent = "server not answering" + (e && /^HTTP /.test(e.message) ? " (" + e.message + ")" : "");
       throw e; // the poller backs off

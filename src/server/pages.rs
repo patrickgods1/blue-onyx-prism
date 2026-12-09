@@ -494,8 +494,8 @@ impl TimingCells {
 struct StatsRow {
     name: String,
     is_default: bool,
-    /// Short state ("Ready", "Failed:", "Loading"), as on the Home page.
-    state: String,
+    /// Short state ("Ready", "Failed", "Loading"): one word, the detail behind a `?` tip.
+    state_word: String,
     state_class: &'static str,
     /// The failure, download or compile detail under the short state.
     state_detail: Option<String>,
@@ -576,7 +576,7 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
                     .copied(),
                 name: w.name.clone(),
                 is_default: w.name == default,
-                state,
+                state_word: state.trim_end_matches(':').to_string(),
                 state_class,
                 state_detail,
                 runtime: runtime_text(reg, &ortv, dev.as_ref()),
@@ -704,6 +704,38 @@ struct ModelChoice {
     value: String,
     selected: bool,
     is_default: bool,
+    /// After the name in the option: "not loaded", "still loading", ... ("" when ready).
+    note: &'static str,
+    /// What Detect does with it now ([`model_warning`]; "" when it answers).
+    warning: String,
+}
+
+/// The Test page's note and warning for a served model of [`super::status::Kind`] `kind`: what a
+/// Detect gets while it is not ready (a lazy model's first request starts its load and is
+/// answered without detections, as a loading one's; a failed one is refused).
+fn model_warning(name: &str, kind: super::status::Kind) -> (&'static str, String) {
+    use super::status::Kind;
+    match kind {
+        Kind::Ready => ("", String::new()),
+        Kind::Lazy => (
+            "not loaded yet",
+            format!(
+                "{name} is not loaded yet: the first Detect starts loading it and gets no \
+                 detections; press Detect again once it is loaded."
+            ),
+        ),
+        Kind::Initializing => (
+            "still loading",
+            format!("{name} is still loading: Detect gets no detections until it is loaded."),
+        ),
+        Kind::Failed => (
+            "not loaded",
+            format!(
+                "{name} is not loaded: it failed, so Detect is refused. Home says why and how to \
+                 fix it."
+            ),
+        ),
+    }
 }
 
 struct TestResult {
@@ -724,8 +756,8 @@ fn fmt_threshold(t: f32) -> String {
 }
 
 /// The Test page's sentence for a detection that found nothing: the threshold it ran at, as the
-/// worker reads it ([`crate::worker::effective_threshold`]: the form's Min confidence when it
-/// is set, a value over 1 being a percentage, else the model's `model` threshold, with its
+/// worker reads it ([`crate::worker::effective_threshold`]: the form's Threshold field
+/// (`min_confidence`) when it is set, a value over 1 being a percentage, else the model's `model` threshold, with its
 /// `night` threshold named when it differs), and how to see weaker boxes ([`LOWER_HINT`],
 /// unless the threshold is already the floor). `assets/test.js` `noneLine` is its twin.
 fn no_objects_line(min_confidence: &str, model: f32, night: Option<f32>) -> (String, &'static str) {
@@ -751,13 +783,15 @@ fn no_objects_line(min_confidence: &str, model: f32, night: Option<f32>) -> (Str
 }
 
 /// The hint under "No objects at or above ..." (also in `assets/test.js`).
-const LOWER_HINT: &str = "Lower Min confidence to see weaker detections.";
+const LOWER_HINT: &str = "Lower the threshold to see weaker detections.";
 
 #[derive(Template)]
 #[template(path = "test.html")]
 struct TestTemplate {
     page: Page,
     models: Vec<ModelChoice>,
+    /// The selected model's [`ModelChoice::warning`] (test.js follows the select).
+    warning: String,
     /// `{"<model>": {"t": <threshold now>, "night": <night_threshold>|null}}`: what test.js
     /// names when a detection finds nothing (the select's `data-thresholds`).
     thresholds: String,
@@ -781,15 +815,25 @@ fn test_template(
     };
     let models = state
         .registry
-        .names()
-        .into_iter()
-        .map(|n| ModelChoice {
-            selected: crate::registry::normalize_name(&n)
-                == crate::registry::normalize_name(selected),
-            is_default: n == default,
-            value: n,
+        .workers()
+        .iter()
+        .map(|w| {
+            let (note, warning) = model_warning(&w.name, super::status::kind_of(w));
+            ModelChoice {
+                selected: crate::registry::normalize_name(&w.name)
+                    == crate::registry::normalize_name(selected),
+                is_default: w.name == default,
+                note,
+                warning,
+                value: w.name.clone(),
+            }
         })
         .collect::<Vec<_>>();
+    let warning = models
+        .iter()
+        .find(|m| m.selected)
+        .map(|m| m.warning.clone())
+        .unwrap_or_default();
     let thresholds: serde_json::Map<String, serde_json::Value> = models
         .iter()
         .filter_map(|m| {
@@ -805,6 +849,7 @@ fn test_template(
         .collect();
     TestTemplate {
         page: Page::new("test"),
+        warning,
         models,
         thresholds: serde_json::Value::Object(thresholds).to_string(),
         min_confidence,
@@ -1300,11 +1345,20 @@ mod tests {
             "{stats}"
         );
         assert!(!stats.contains("<b>evil</b>"));
-        // Short state, the reason on its own line (as on Home).
+        // One line: the short state, the reason behind a tap-to-pin "?", the way to its fix.
         assert!(
-            stats.contains("<td class=\"state\">Failed:<br><span class=\"detail\">"),
+            stats.contains(
+                "<td class=\"state\">Failed <button type=\"button\" class=\"term term-q\" \
+                 data-tip=\"model file not found: x.onnx\" data-tip-id=\"state-ipcam-general\" \
+                 aria-label=\"Why ipcam-general is \
+                 Failed\">?</button> <a href=\"/\">fix on Home</a></td>"
+            ),
             "{stats}"
         );
+        for key in ["fell_back", "dropped", "queue"] {
+            assert!(stats.contains(&format!("data-term=\"{key}\"")), "{key}");
+        }
+        assert!(stats.contains("<p class=\"muted\" id=\"stats-empty\" hidden>"));
 
         let (s, json) = get_text(&state, "/v1/stats").await;
         assert_eq!(s, StatusCode::OK);
@@ -1329,8 +1383,30 @@ mod tests {
 
         let (s, test) = get_text(&state, "/test").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(test.contains("<option value=\"ipcam-general\" selected>ipcam-general (default)"));
+        // A failed model is marked in the select, and the page warns before Detect.
+        assert!(test.contains(
+            "<option value=\"ipcam-general\" selected data-warn=\"ipcam-general is not loaded: it \
+             failed, so Detect is refused. Home says why and how to fix it.\">ipcam-general \
+             (default) &mdash; not loaded</option>"
+        ), "{test}");
+        assert!(test.contains(
+            "<p class=\"warn\" id=\"model-warn\" role=\"status\">ipcam-general is not loaded"
+        ));
         assert!(test.contains("enctype=\"multipart/form-data\""));
+        assert!(test.contains("<p class=\"warn\" id=\"test-no-model\" hidden>"));
+        // No model enabled: the page says so, and test.js turns Detect off with an empty select.
+        let none = crate::server::test_util::test_state_no_models();
+        let (_, test) = get_text(&none, "/test").await;
+        assert!(
+            test.contains(
+                "<p class=\"warn\" id=\"test-no-model\">No model is enabled: enable one on \
+                 <a href=\"/config#tab-models\">Config &gt; Models</a>.</p>"
+            ),
+            "{test}"
+        );
+        assert!(static_file("test.js").is_some_and(|js| js.contains(
+            "if (!modelSel.options.length) document.getElementById(\"detect\").disabled = true;"
+        )));
 
         let (s, cfg) = get_text(&state, "/config").await;
         assert_eq!(s, StatusCode::OK);
@@ -1797,6 +1873,8 @@ mod tests {
         assert_csp_clean("/test (POST)", &html);
         let (_, html) = get_text(&logs_state(), "/logs").await;
         assert!(html.contains("data-capacity=\"2000\""), "{html}");
+        // logs.js says there when the Show filter hides every event.
+        assert!(html.contains("<p class=\"muted\" id=\"log-empty\" role=\"status\" hidden></p>"));
         assert_csp_clean("/logs", &html);
 
         // The restart page passes its values as data attributes, HTML-escaped (SV-16).
@@ -1965,6 +2043,31 @@ mod tests {
         assert!(!models.contains("sticky"), "{models}");
     }
 
+    /// The Test page marks every model that would not answer Detect now, and says what Detect
+    /// gets; a ready model has neither.
+    #[test]
+    fn the_test_page_warns_for_every_model_that_does_not_answer() {
+        use crate::server::status::Kind;
+        assert_eq!(model_warning("m", Kind::Ready), ("", String::new()));
+        for (kind, note, says) in [
+            (
+                Kind::Lazy,
+                "not loaded yet",
+                "the first Detect starts loading it",
+            ),
+            (
+                Kind::Initializing,
+                "still loading",
+                "gets no detections until it is loaded",
+            ),
+            (Kind::Failed, "not loaded", "Detect is refused"),
+        ] {
+            let (n, w) = model_warning("m", kind);
+            assert_eq!(n, note);
+            assert!(w.starts_with("m is ") && w.contains(says), "{w}");
+        }
+    }
+
     #[tokio::test]
     async fn test_page_uses_dispatch_path() {
         let state = test_state();
@@ -2045,7 +2148,7 @@ mod tests {
     }
 
     /// QA-114: `assets/test.js` `PrismTestPage.noneLine` / `effective` print what
-    /// `no_objects_line` / `worker::effective_threshold` do, over a grid of Min confidence texts,
+    /// `no_objects_line` / `worker::effective_threshold` do, over a grid of Threshold field texts,
     /// model thresholds and night thresholds. Needs `node` (skipped without it, unless
     /// `BOP_REQUIRE_NODE=1`).
     #[test]
@@ -2131,7 +2234,7 @@ console.log('ok');
             .unwrap();
         assert!(
             html.contains(
-                "<p class=\"zero-state\">No objects at or above 0.50. <span class=\"muted\">Lower Min confidence to see weaker detections.</span></p>"
+                "<p class=\"zero-state\">No objects at or above 0.50. <span class=\"muted\">Lower the threshold to see weaker detections.</span></p>"
             ),
             "{html}"
         );
@@ -2177,6 +2280,12 @@ console.log('ok');
         let (s, page) = get_text(&state, "/logs").await;
         assert_eq!(s, StatusCode::OK);
         assert!(page.contains("id=\"logview\""));
+        // The server's log level (it writes the config) is a form of its own; the view's
+        // controls say they act on this page only.
+        assert!(page.contains("<form method=\"post\" action=\"/v1/logs/level\" class=\"inline log-level\" id=\"level-form\">"));
+        assert!(page.contains("aria-label=\"View (this page only)\""));
+        let view = &page[page.find("log-view").unwrap()..];
+        assert!(view.contains("id=\"show-level\"") && !view.contains("level-apply"));
         // No log file in tests, so never capped; the notice shows only when it is.
         assert!(!page.contains("reached its size cap"), "{page}");
         let capped = render(&LogsTemplate {

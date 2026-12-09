@@ -412,6 +412,8 @@ canvas.result { width: min(100%, calc(80svh * var(--ar, 1.78)), var(--nw, 100%))
 /* Logs page */
 .logbar { display: flex; flex-direction: column; gap: 0.5rem; }
 .logbar .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+/* The server's log level (it writes the config) apart from what this page shows. */
+.logbar .log-level { padding-bottom: var(--sp-2); border-bottom: 1px solid var(--border); }
 label.inline-label { flex-direction: row; align-items: center; gap: 0.4rem; margin: 0; }
 .logview {
   background: var(--log-bg);
@@ -1360,8 +1362,8 @@ table.buckets input[type="number"] { width: 6rem; }
 table.buckets td:first-child code { overflow-wrap: normal; white-space: nowrap; }
 
 /* Stats: the state cell wraps (short state, then its detail). */
-table.stats td.state { white-space: normal; min-width: 10rem; max-width: 26rem; overflow-wrap: anywhere; }
-table.stats td.state .detail { font-weight: normal; color: var(--muted); font-size: var(--fs-sm); }
+/* The State column is one line (its detail behind a "?" tip), so the table fits a desktop window. */
+table.stats td.state { white-space: nowrap; }
 
 /* Config Models card: the name, then its family + licence and file (in full, path in the
    tooltip) and Remove under it; a failure on one line. */
