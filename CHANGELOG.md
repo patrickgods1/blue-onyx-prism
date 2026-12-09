@@ -287,6 +287,19 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   saves, with *applies when saved*; thumbnail captions and folder lists no longer break inside a
   word; Auto-label's labeler list shows whole names; a shown folder uses one kind of separator;
   *Training available on ...* starts with a capital.
+- Home starts with *Ready*, or *Not ready* and why. It follows the default model, which alone
+  answers Blue Iris's `/v1/vision/detection`, so it says *Not ready* while the default failed or still
+  loads even when another model serves (`GET /v1/status` is unchanged). Then a banner says Blue Iris
+  gets no detections and links the fix: the download the model waits for (Config > Resources) and
+  *Auto download* when it is off, else the log and the model's row on Config > Models. A line under it
+  (and the Usage text) says which Blue Iris it answers (`detection_clients`: this machine only and how
+  to allow another, the local network, or the listed addresses), with the refused-callers banner
+  beside it. A failed model's row is one line (*Failed: a download it needs is missing*) with its
+  message and fix under *More*; *Running on* says how many models are loaded or why none is; the
+  hardware and runtime details are behind *More*; the dataset line shows collected, to review and
+  reviewed with the Train area's
+  definitions and `?` terms. A stopped collection links the Storage card, as does *Disk use* under
+  the hardware's *More*; the hardware line reads *auto would pick <device>*.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

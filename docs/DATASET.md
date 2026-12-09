@@ -422,8 +422,9 @@ does not look like a quiet camera. Counts start from zero when the service start
   since this service started" with no requests at all; otherwise how many images arrived and the likely
   reason.
 
-Home shows one line: collecting or not, the frames so far, a link to this page, and the stop reason
-while collection is stopped.
+Home shows one Dataset line: collecting, stopped or not collecting, the frames collected, the frames
+to review and reviewed (the Train area's counts, the same words and definitions as its strip), and a
+link to the Collect tab; while collection is stopped, the stop reason below it.
 
 **Test page uploads** are never collected, so a test image `dog.jpg` does not become a camera `dog`. The
 page's script sends the header `x-prism-no-collect` to the API routes, and the form path `POST /test`

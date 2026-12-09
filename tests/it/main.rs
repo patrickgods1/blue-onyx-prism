@@ -24,6 +24,7 @@ mod js_charts;
 mod js_dom;
 mod js_glossary;
 mod js_harness;
+mod js_home;
 mod js_pickers;
 mod js_poll;
 mod js_review_bulk;

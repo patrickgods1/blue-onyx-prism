@@ -624,6 +624,15 @@ impl Provision {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the download manager has installed `b` since this generation listed it (the
+    /// blocks are listed once, at the generation's start).
+    pub fn block_installed(&self, b: &Block) -> bool {
+        self.manager
+            .as_ref()
+            .and_then(|m| m.status(&b.key))
+            .is_some_and(|s| matches!(s.state, State::Installed))
+    }
+
     /// Something is missing (downloading, or to be fetched by hand).
     pub fn has_needs(&self) -> bool {
         !self.resolution.needs.is_empty()

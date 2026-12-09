@@ -254,6 +254,8 @@ struct ModelRow {
     state_class: &'static str,
     /// Download progress, failure reason, ...
     state_detail: Option<String>,
+    /// A failed model's one-line reason and its fix ([`super::home::failure`]).
+    fail: Option<super::home::Failure>,
     provider: String,
     requests: u64,
     queue: String,
@@ -282,6 +284,36 @@ fn providers_in_use(reg: &ModelRegistry) -> Vec<String> {
     out
 }
 
+/// What Home's first lines need of a served model: its [`super::status::Kind`] and, failed,
+/// why ([`super::home::Why`]: from what this generation's provision lists it waiting for, never
+/// from its message).
+fn home_facts(
+    w: &WorkerHandle,
+    provision: Option<&crate::resources::provision::Provision>,
+) -> super::home::Facts {
+    let kind = super::status::kind_of(w);
+    let why = (kind == super::status::Kind::Failed).then(|| {
+        let waits: Vec<super::home::Waiting> = provision.map_or_else(Vec::new, |p| {
+            p.blocks(&w.name)
+                .iter()
+                .map(|b| super::home::Waiting {
+                    id: b.resource.id.to_string(),
+                    title: b.resource.title.to_string(),
+                    installed: p.block_installed(b),
+                })
+                .collect()
+        });
+        let auto_download_off = provision.is_some_and(|p| !p.auto_download);
+        super::home::why_failed(w.is_stuck(), waits, auto_download_off)
+    });
+    super::home::Facts {
+        name: w.name.clone(),
+        key: crate::registry::normalize_name(&w.name),
+        kind,
+        why,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "welcome.html")]
 struct WelcomeTemplate {
@@ -294,8 +326,8 @@ struct WelcomeTemplate {
     auto_pick: String,
     /// The hardware profile line ("low-spec: 6 logical cores, ...").
     profile: String,
-    /// Distinct execution providers of the loaded models.
-    in_use: String,
+    /// The first line, the banner and the "Running on" value ([`super::home::view`]).
+    status: super::home::View,
     force_cpu_note: Option<String>,
     /// `openvino_dir` / bundled `./openvino` overridden by `OPENVINO_INSTALL_DIR` (BE-08).
     openvino_note: Option<String>,
@@ -305,8 +337,10 @@ struct WelcomeTemplate {
     models: Vec<ModelRow>,
     /// The last default switch, while it can be reverted.
     revert: Option<crate::training::switch::RevertView>,
-    /// The dataset collector: collecting or not, and the frames so far.
-    dataset_line: String,
+    /// The dataset collector: `collecting`, `stopped` or `not collecting`.
+    dataset_state: &'static str,
+    /// Frames collected (the collector's own count, as the Train area's `frames_collected`).
+    dataset_frames: u64,
     /// Why collection stopped on its own, while it is stopped.
     dataset_stopped: Option<String>,
     /// `collect.enabled`: off, Home suggests it in one line.
@@ -314,6 +348,9 @@ struct WelcomeTemplate {
     /// Detection requests refused by `detection_clients` that it still refuses, with the line
     /// that lets them in ([`super::network::clients::home_banner`]). Signed-in Home only.
     detection_refused: Vec<String>,
+    /// Who the detection API answers ([`super::home::clients_line`]), under the status line and
+    /// in Usage.
+    clients_line: String,
 }
 
 pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
@@ -323,12 +360,19 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         let default = default_name(reg);
         let pending = crate::config_merge::pending(&state.running(), &state.config_read());
         let ranks = super::benchmark::model_ranks(&state);
-        let models = reg
-            .workers()
+        let provision = state.resources.as_ref().map(|r| r.provision.clone());
+        let workers = reg.workers();
+        let facts: Vec<super::home::Facts> = workers
             .iter()
-            .map(|w| {
+            .map(|w| home_facts(w, provision.as_deref()))
+            .collect();
+        let models = workers
+            .iter()
+            .zip(&facts)
+            .map(|(w, f)| {
                 let (state, state_class, state_detail) = state_view(w);
                 ModelRow {
+                    fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),
                     best: ranks
                         .get(&crate::registry::normalize_name(&w.name))
                         .copied(),
@@ -345,7 +389,11 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 }
             })
             .collect();
-        let in_use = providers_in_use(reg);
+        let status = super::home::view(
+            &facts,
+            workers.iter().position(|w| w.name == default),
+            &providers_in_use(reg),
+        );
         let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
         let (collecting, dataset_dir) = {
             let cfg = state.config_read();
@@ -371,30 +419,35 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 reg.runtime_info.available_devices.join(", ")
             },
             gpus: snap.hardware.gpus.iter().map(|g| g.to_string()).collect(),
-            auto_pick: snap.auto_pick_label(),
+            // The device spec `auto` resolves to now ("auto device ..." read as a device's name).
+            auto_pick: if snap.selection.auto_pick().is_some() {
+                format!("auto would pick {}", snap.auto_pick_label())
+            } else {
+                "auto finds no device that can run".to_string()
+            },
             profile: {
                 let (p, n) = profile_view(&state);
                 p.summary(n)
             },
-            in_use: if in_use.is_empty() {
-                "nothing loaded yet".to_string()
-            } else {
-                in_use.join("; ")
-            },
+            status,
             force_cpu_note,
             uptime: format_uptime(state.started.elapsed()),
             port: state.config_read().port,
             default_model: default,
             models,
             revert: crate::training::switch::revert_view(&state.config_read()),
-            dataset_line: crate::collect::health::home_line(
+            dataset_state: crate::collect::health::state_word(
                 collecting,
                 dataset.disabled.is_some(),
-                dataset.summary.frames,
             ),
+            dataset_frames: dataset.summary.frames,
             dataset_stopped: dataset.disabled,
             collecting,
             detection_refused: super::network::clients::home_banner(&state),
+            clients_line: super::home::clients_line(&crate::config::DetectionClients::effective(
+                state.config_read().detection_clients.as_ref(),
+                state.network.snapshot().container,
+            )),
         })
     })
     .await
@@ -1120,6 +1173,51 @@ mod tests {
         assert!(static_file("stats.js").is_some_and(|js| js.contains("\"data-best\"")));
     }
 
+    /// Home's first line follows the default model (built in test states, never the machine's
+    /// devices): Ready with no banner while it serves, even beside a failed model; a lazy
+    /// default serves too; a loading default is not ready, with the info banner.
+    #[tokio::test]
+    async fn home_ready_follows_the_default_model() {
+        use crate::startup::ModelState;
+        let state = test_state();
+        let workers = state.registry.workers();
+        workers[0].state.set(ModelState::Ready);
+        let (_, home) = get_text(&state, "/").await;
+        assert!(
+            home.contains(
+                "<p class=\"home-status is-ready\" id=\"home-status\">Ready (1 other model did \
+                 not load; see Models below).</p>"
+            ),
+            "{home}"
+        );
+        assert!(!home.contains("id=\"home-banner\""), "{home}");
+        assert!(
+            home.contains("<td>Ready</td>"),
+            "the HTTP tests poll for it"
+        );
+        workers[0].state.set_initializing("compiling on CPU");
+        let (_, home) = get_text(&state, "/").await;
+        assert!(home.contains("Not ready: the default model ipcam-general is still loading."));
+        assert!(
+            home.contains(
+                "<div class=\"note-info home-banner\" id=\"home-banner\" role=\"status\">"
+            )
+        );
+        assert!(home.contains("nothing yet: 1 model loading"), "{home}");
+
+        // No model enabled: a sentence instead of a table of bare headers.
+        let none = crate::server::test_util::test_state_no_models();
+        let (_, home) = get_text(&none, "/").await;
+        assert!(
+            home.contains(
+                "<p class=\"muted\" id=\"home-models-empty\">No model is enabled: enable one \
+                 on <a href=\"/config#tab-models\">Config &gt; Models</a>.</p>"
+            ),
+            "{home}"
+        );
+        assert!(!home.contains("<table class=\"models rcards\""), "{home}");
+    }
+
     #[tokio::test]
     async fn pages_render_and_escape() {
         let state = test_state();
@@ -1135,18 +1233,51 @@ mod tests {
             "{home}"
         );
         assert!(home.contains("<td>ipcam-general</td>"));
-        // The HTTP integration tests poll for `<td>Ready</td>` / `Failed:` in this page.
+        // The HTTP integration tests poll for `<td>Ready</td>` / `Failed:` in this page. A
+        // failed row is one line plus More: the reason, then the message and its fix.
+        assert!(
+            home.contains(
+                "<td><details class=\"more-line home-fail\"><summary>Failed: it did not load \
+                 <span class=\"more-word\" aria-hidden=\"true\">More</span></summary>\
+                 <p class=\"detail\">model file not found: x.onnx</p><p class=\"home-fix\">\
+                 <a href=\"/logs\">See the log</a>"
+            ),
+            "{home}"
+        );
+        // The default failed: not ready, and the banner says Blue Iris gets nothing.
         assert!(home.contains(
-            "<td>Failed:<br><span class=\"detail\">model file not found: x.onnx</span></td>"
+            "<p class=\"home-status not-ready\" id=\"home-status\">Not ready: the default \
+             model ipcam-general failed to load.</p>"
         ));
+        assert!(
+            home.contains("<div class=\"error home-banner\" id=\"home-banner\" role=\"alert\">")
+        );
+        assert!(home.contains("href=\"/config#mrow-ipcam-general\""));
         assert!(home.contains("<tr class=\"st-fail\" data-model=\"ipcam-general\">"));
         // A restart badge's reasons open on a tap (live.js PrismTip), not only as a title.
         assert!(
             home.contains("<button type=\"button\" class=\"term tag restart pending-badge\" data-model=\"ipcam-general\" data-key=\"ipcam-general\" data-tip=\""), // QA-116
             "{home}"
         );
-        assert!(home.contains("Running on") && home.contains("nothing loaded yet"));
+        assert!(home.contains("Running on") && home.contains("nothing: no enabled model loaded"));
+        // Who the detection API answers (the test state's `lan`), under the status line and
+        // again in Usage, with the refused-peer list (none here) beside the first.
+        let clients = "Answers Blue Iris from the local network (detection_clients &#34;lan&#34;).";
+        assert!(home.contains(&format!("<p class=\"muted\" id=\"home-clients\">{clients}</p>")));
+        assert_eq!(home.matches(clients).count(), 2, "{home}");
+        // The hardware's More links the Storage card (what uses the disk).
+        assert!(home.contains(
+            "<div id=\"home-disk\"><span class=\"k\">Disk use</span> <span class=\"v\"><a href=\"/config#storage\">Config &gt; Resources &gt; Storage</a>"
+        ));
+        // The specs are one line plus More.
+        assert!(home.contains("<details class=\"more-line\" id=\"home-hardware\">"));
         assert!(home.contains("OpenVINO devices"));
+        // The dataset counts carry the Train area's terms; the review counts fill in from the
+        // summary poll (welcome.js).
+        for key in ["frames_collected", "frames_to_review", "frames_reviewed"] {
+            assert!(home.contains(&format!("data-term=\"{key}\"")), "{key}");
+        }
+        assert!(home.contains("<span data-home=\"to-review\">&hellip;</span> to review"));
         assert!(!home.contains("Force CPU is on"));
         // Prometheus moved to the footer, Logs is in the rail.
         assert!(home.contains("<a href=\"/logs\"><svg"));

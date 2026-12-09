@@ -244,6 +244,16 @@ pre { background: var(--code-bg); padding: var(--sp-3) var(--sp-4); border-radiu
 .tag { font-size: var(--fs-xs); background: var(--accent); color: var(--accent-fg); padding: 0 0.4rem; border-radius: var(--r-sm); }
 .facts { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-6); }
 .facts .k { color: var(--muted); }
+/* Home's first line (Ready / Not ready: why) and the banner under it when the default model
+   cannot serve, with its fix links (src/server/home.rs). */
+.home-status { font-size: var(--fs-lg); font-weight: 600; margin: 0 0 var(--sp-3); }
+.home-status.is-ready { color: var(--ok-fg); }
+.home-status.not-ready { color: var(--err-fg); }
+.home-banner { white-space: normal; margin: 0 0 var(--sp-4); }
+.home-banner > p { margin: 0; }
+.home-fix { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0 0; }
+details.home-fail { margin: 0; }
+details.home-fail .detail { white-space: normal; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md); }
 th, td { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
@@ -363,6 +373,10 @@ table.models tr > td:nth-child(3)::before, table.stats tr > td:nth-child(2)::bef
 }
 table.stats tr > td:nth-child(2)::before { vertical-align: baseline; }
 table.models tr > td:nth-child(3) .detail { font-weight: normal; color: var(--muted); font-size: var(--fs-sm); }
+/* Home: a long model name (custom-rf-detr-nano-6-s1) wraps at most once on a desktop. */
+@media (min-width: 901px) {
+  table.models > tbody > tr > td:first-child { min-width: 13rem; }
+}
 
 /* Truncated device names keep a tooltip */
 td.trunc { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

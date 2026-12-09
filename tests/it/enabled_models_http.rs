@@ -148,7 +148,7 @@ async fn disabled_models_are_not_served() {
     assert!(run.registry().names().is_empty());
     assert!(run.registry().default_model().is_none());
     let home = get_text(&admin, &format!("{}/", run.https_base)).await;
-    assert!(home.contains("No models are enabled"), "{home}");
+    assert!(home.contains("Not ready: no model is enabled."), "{home}");
     let cfg = get_text(&admin, &format!("{}/config", run.https_base)).await;
     assert!(cfg.contains("action=\"/config/models#at-models\""));
     let r = post_image(
@@ -466,7 +466,7 @@ async fn restart_into_zero_enabled_models_keeps_http_up() {
         || async {
             home(&client, &base)
                 .await
-                .is_some_and(|b| b.contains("No models are enabled"))
+                .is_some_and(|b| b.contains("Not ready: no model is enabled."))
         },
     )
     .await;

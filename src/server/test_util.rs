@@ -19,6 +19,18 @@ pub(super) fn test_state_with(edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
     Arc::new(test_state_value(edit))
 }
 
+/// No model enabled: both config entries off and no worker (Home's and Test's "No model is
+/// enabled").
+pub(super) fn test_state_no_models() -> Arc<AppState> {
+    let mut state = test_state_value(|c| c.models.iter_mut().for_each(|m| m.enabled = false));
+    state.registry = Arc::new(ModelRegistry::from_handles(
+        Vec::new(),
+        None,
+        RuntimeInfo::default(),
+    ));
+    Arc::new(state)
+}
+
 /// [`test_state_with`] on the network table `lan` instead of `network::Lan::for_tests`.
 pub(super) fn test_state_on(lan: network::Lan, edit: impl FnOnce(&mut Config)) -> Arc<AppState> {
     test_state_networked(network::lan::NetworkState::fixed(lan), edit)
