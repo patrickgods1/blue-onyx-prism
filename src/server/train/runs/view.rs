@@ -190,10 +190,21 @@ pub(super) struct ResultRow {
     pub(super) compare_href: String,
     /// The new model and the current default on the same frames, in words.
     pub(super) compare: String,
+    /// It was compared with the default it had when it trained (else Details points at the
+    /// Benchmark page).
+    pub(super) compared: bool,
     /// The share of the benchmark that is its own training frames, in words (empty: none).
     pub(super) trained_on: String,
     /// It is the default model now.
     pub(super) is_default: bool,
+    /// The configured `default_model` names this model's entry, which is disabled (nothing
+    /// serves as it: "default (disabled)").
+    pub(super) default_disabled: bool,
+    /// What else it serves: "night model of IPcam", "verifier of IPcam" (the row's chips).
+    pub(super) roles: Vec<String>,
+    /// "12.3 ms · GPU": its benchmark's median time per image and the device it ran on (a dash
+    /// without a benchmark).
+    pub(super) speed: String,
     pub(super) finished: String,
     pub(super) in_config: bool,
     pub(super) warnings: Vec<String>,
@@ -224,7 +235,7 @@ fn heldout_key(r: &RunRecord) -> Option<HeldoutKey> {
 /// One group of the Models tab's results list: the runs of one [`HeldoutKey`] (or one run
 /// that compares with nothing), best first.
 pub(super) struct ResultGroup {
-    /// The group's header row ("Held-out set 3f2a1c..., 4 runs ...").
+    /// The group's header row ("3 runs scored on the same held-out frames (set 3f2a1c...)").
     pub(super) head: String,
     pub(super) rows: Vec<ResultRow>,
 }
@@ -262,10 +273,11 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
             Some((fp, classes, rename)) => {
                 let short: String = fp.chars().take(6).collect();
                 let n = items.len();
-                let mut head = format!(
-                    "Held-out set {short}\u{2026}, {n} run{}",
-                    if n == 1 { "" } else { "s" }
-                );
+                let mut head = if n == 1 {
+                    format!("1 run scored on its held-out frames (set {short}\u{2026})")
+                } else {
+                    format!("{n} runs scored on the same held-out frames (set {short}\u{2026})")
+                };
                 if shared(fp) {
                     head.push_str(&format!(", classes {}", classes.join(", ")));
                     let merges = merges_text(rename);
@@ -273,17 +285,12 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
                         head.push_str(&format!(" ({merges})"));
                     }
                 }
-                if n > 1 {
-                    head.push_str(" \u{2014} scores compare only inside a group");
-                }
                 head
             }
-            None if *benchmarked => {
-                "Held-out set not recorded (a run of an older version): its scores compare with \
-                 no other run"
-                    .to_string()
-            }
-            None => "Not benchmarked".to_string(),
+            None if *benchmarked => "Scored before held-out sets were recorded (an older \
+                                     version): compares with no other run"
+                .to_string(),
+            None => "Not benchmarked yet".to_string(),
         })
         .collect();
     groups
@@ -766,10 +773,76 @@ pub(in crate::server) struct ModelsTab {
     comparisons: Vec<CompareCard>,
     models: Vec<String>,
     default_model: String,
+    /// The card's first line: the default model and what serves it.
+    current: CurrentDefault,
     /// The last default switch, while it can be reverted.
     revert: Option<crate::training::switch::RevertView>,
     /// `{model: verifier}` as JSON: the Use card's confirm names the one replaced.
     verifiers: String,
+}
+
+/// The Models card's "Current default: ..." line: the model serving `/v1/vision/detection`
+/// (`Config::effective_default_index`), and the configured `default_model` when that is not it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct CurrentDefault {
+    /// The model that serves, empty when no model is enabled.
+    pub(super) name: String,
+    /// The configured `default_model` when it does not serve (disabled or not in the config),
+    /// else empty; `configured_state` says which ("disabled", "not in the config").
+    pub(super) configured: String,
+    pub(super) configured_state: &'static str,
+    /// No model is enabled and no `default_model` is set: nothing is served.
+    pub(super) idle: bool,
+    /// Its night model and verifier, empty when none.
+    pub(super) night: String,
+    pub(super) verifier: String,
+    /// Its results on the Benchmark page's Compare step, empty when it has none.
+    pub(super) bench_href: String,
+}
+
+impl CurrentDefault {
+    /// The default of `config`; `benchmarked` says whether a (normalized) name has results.
+    fn of(config: &crate::config::Config, benchmarked: impl Fn(&str) -> bool) -> Self {
+        // The configured default, when it is not what serves (raw name in, as every lookup).
+        let (configured, configured_state) = match config.default_model.as_deref() {
+            Some(d) => match config.model(d) {
+                Some(m) if m.enabled => (String::new(), ""),
+                Some(m) => (m.effective_name(), "disabled"),
+                None => (d.to_string(), "not in the config"),
+            },
+            None => (String::new(), ""),
+        };
+        let Some(m) = config
+            .effective_default_index()
+            .and_then(|i| config.models.get(i))
+        else {
+            return Self {
+                idle: configured.is_empty() && !config.models.is_empty(),
+                configured,
+                configured_state,
+                ..Self::default()
+            };
+        };
+        let name = m.effective_name();
+        Self {
+            configured,
+            configured_state,
+            idle: false,
+            night: m.night_model.clone().unwrap_or_default(),
+            verifier: crate::training::switch::verifiers(config)
+                .remove(&name)
+                .unwrap_or_default(),
+            bench_href: if benchmarked(&crate::model::name::normalize_name(&name)) {
+                format!(
+                    "/benchmark/compare?model={}",
+                    crate::server::config_page::encode_uri_component(&name)
+                )
+            } else {
+                String::new()
+            },
+            name,
+        }
+    }
 }
 
 /// A tab's template reads the shared fields (`base.html`, `train/training.html`,
@@ -1230,7 +1303,10 @@ pub(super) fn tab_view(
         IMPORT => import_tab(page, &config, &cap(&all)).render(),
         AUTOLABEL => autolabel_tab(page, &config, &cap(&all)).render(),
         TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
-        MODELS => models_tab(page, &config, &all).render(),
+        MODELS => {
+            let ranks = crate::server::benchmark::model_ranks(state);
+            models_tab(page, &config, &all, |m| ranks.contains_key(m)).render()
+        }
         JOBS => JobsTab {
             shared: page,
             history: history(&all, &tasks, filter),
@@ -1378,18 +1454,38 @@ fn train_tab(
     }
 }
 
-fn models_tab(page: TrainPage, config: &crate::config::Config, all: &[RunRecord]) -> ModelsTab {
+/// The Models tab; `benchmarked` says whether a model (by normalized name) has saved benchmark
+/// results.
+fn models_tab(
+    page: TrainPage,
+    config: &crate::config::Config,
+    all: &[RunRecord],
+    benchmarked: impl Fn(&str) -> bool,
+) -> ModelsTab {
     let names: Vec<String> = config.models.iter().map(|m| m.effective_name()).collect();
     let current = crate::training::switch::current_default(config).unwrap_or_default();
+    let shown = CurrentDefault::of(config, benchmarked);
+    let disabled_default = if shown.configured_state == "disabled" {
+        shown.configured.as_str()
+    } else {
+        ""
+    };
     ModelsTab {
         shared: page,
-        results: result_groups(result_items(all, &names, &current)),
+        results: result_groups(result_items(
+            all,
+            &names,
+            &current,
+            disabled_default,
+            &roles_of(config),
+        )),
         comparisons: compare_cards(all),
         default_model: config
             .effective_default_index()
             .and_then(|i| config.models.get(i))
             .map(|m| m.effective_name())
             .unwrap_or_default(),
+        current: shown,
         models: names,
         revert: crate::training::switch::revert_view(config),
         verifiers: serde_json::to_string(&crate::training::switch::verifiers(config))
@@ -1743,9 +1839,48 @@ pub(super) fn run_row(r: &RunRecord) -> RunRow {
     }
 }
 
+/// What each configured model serves for others, by [`normalize_name`] of the name it is set
+/// under (raw names in, as every config lookup): "night model of X",
+/// "verifier of X" (the Models tab's chips).
+fn roles_of(config: &crate::config::Config) -> BTreeMap<String, Vec<String>> {
+    use crate::model::name::normalize_name;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in config.models.iter().filter(|m| m.enabled) {
+        let name = m.effective_name();
+        if let Some(n) = &m.night_model {
+            out.entry(normalize_name(n))
+                .or_default()
+                .push(format!("night model of {name}"));
+        }
+        if let Some(v) = &m.verify {
+            out.entry(normalize_name(&v.model))
+                .or_default()
+                .push(format!("verifier of {name}"));
+        }
+    }
+    out
+}
+
+/// "12.3 ms · GPU" of a benchmark: its median time per image and device; a dash without one.
+fn speed_text(b: Option<&BenchSummary>) -> String {
+    match b.and_then(|b| b.ms_p50.map(|m| (m, b.device.as_deref()))) {
+        Some((m, Some(d))) => format!("{m:.1} ms \u{b7} {d}"),
+        Some((m, None)) => format!("{m:.1} ms"),
+        None => "\u{2014}".to_string(),
+    }
+}
+
 /// The finished runs of `all` that installed a model, newest first, for [`result_groups`]:
-/// `names` are the configured models, `current` the default model's name.
-fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<GroupItem> {
+/// `names` are the configured models, `current` the default model's name, `disabled_default`
+/// the configured default's entry when it is disabled (else empty), `roles` what each serves for
+/// others ([`roles_of`]).
+fn result_items(
+    all: &[RunRecord],
+    names: &[String],
+    current: &str,
+    disabled_default: &str,
+    roles: &BTreeMap<String, Vec<String>>,
+) -> Vec<GroupItem> {
     all.iter()
         .rev()
         .filter(|r| r.state == RunState::Done)
@@ -1771,6 +1906,8 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
                     benchmark: bench_text(r.benchmark.as_ref(), r.benchmark_error.as_deref()),
                     compare_href: compare_href(r.benchmark.as_ref()),
                     compare: bench::compare_text(r.benchmark.as_ref(), r.baseline.as_ref()),
+                    compared: r.benchmark.is_some()
+                        && r.baseline.as_ref().is_some_and(|b| b.summary.is_some()),
                     trained_on: r
                         .benchmark
                         .as_ref()
@@ -1779,6 +1916,13 @@ fn result_items(all: &[RunRecord], names: &[String], current: &str) -> Vec<Group
                         .unwrap_or_default(),
                     is_default: names.iter().any(|n| n.eq_ignore_ascii_case(&o.name))
                         && o.name.eq_ignore_ascii_case(current),
+                    default_disabled: !disabled_default.is_empty()
+                        && crate::model::name::same_model_name(&o.name, disabled_default),
+                    roles: roles
+                        .get(&crate::model::name::normalize_name(&o.name))
+                        .cloned()
+                        .unwrap_or_default(),
+                    speed: speed_text(r.benchmark.as_ref()),
                     finished: r
                         .finished
                         .as_deref()
@@ -2122,6 +2266,145 @@ mod tests {
     }
 
     #[test]
+    fn a_models_row_names_what_it_serves_and_its_speed() {
+        let model = |name: &str, night: Option<&str>, verify: Option<&str>, enabled: bool| {
+            let mut m = crate::config::ModelConfig {
+                name: Some(name.into()),
+                enabled,
+                night_model: night.map(str::to_string),
+                ..Default::default()
+            };
+            m.verify = verify.map(|v| crate::verify::VerifyConfig {
+                model: v.into(),
+                ..Default::default()
+            });
+            m
+        };
+        let config = crate::config::Config {
+            models: vec![
+                // Any spelling a config lookup takes: case, a `.onnx` file name.
+                model("IPcam", Some("Night-Mine"), Some("night-mine.onnx"), true),
+                model("Other", Some("Night-Mine"), None, false),
+            ],
+            ..Default::default()
+        };
+        let roles = roles_of(&config);
+        assert_eq!(
+            roles["night-mine"],
+            ["night model of IPcam", "verifier of IPcam"],
+            "a disabled model is served by nothing"
+        );
+        assert_eq!(roles.len(), 1);
+        let b = BenchSummary {
+            ms_p50: Some(12.34),
+            device: Some("openvino:gpu".into()),
+            ..Default::default()
+        };
+        assert_eq!(speed_text(Some(&b)), "12.3 ms \u{b7} openvino:gpu");
+        assert_eq!(speed_text(None), "\u{2014}");
+    }
+
+    #[test]
+    fn the_current_default_line_names_what_serves_it_and_its_results() {
+        let config = crate::config::Config {
+            models: vec![
+                crate::config::ModelConfig {
+                    name: Some("Old".into()),
+                    enabled: false,
+                    ..Default::default()
+                },
+                crate::config::ModelConfig {
+                    name: Some("IPcam General".into()),
+                    enabled: true,
+                    night_model: Some("night-x".into()),
+                    verify: Some(crate::verify::VerifyConfig {
+                        enabled: true,
+                        model: "checker".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        // Results are looked up by the normalized name; the link encodes the configured one.
+        let c = CurrentDefault::of(&config, |m| m == "ipcam general");
+        assert_eq!(c.name, "IPcam General");
+        assert_eq!(
+            (c.night.as_str(), c.verifier.as_str()),
+            ("night-x", "checker")
+        );
+        assert_eq!(c.bench_href, "/benchmark/compare?model=IPcam%20General");
+        let none = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            none.bench_href, "",
+            "no results: the line links the Benchmark page"
+        );
+        let mut bare = config.clone();
+        bare.models[1].night_model = None;
+        bare.models[1].verify = None;
+        let c = CurrentDefault::of(&bare, |_| false);
+        assert_eq!((c.night.as_str(), c.verifier.as_str()), ("", ""));
+        assert_eq!(
+            CurrentDefault::of(&crate::config::Config::default(), |_| true),
+            CurrentDefault::default(),
+            "no model, no line"
+        );
+        assert_eq!(
+            (c.configured.as_str(), c.idle),
+            ("", false),
+            "the default serves"
+        );
+    }
+
+    #[test]
+    fn a_disabled_or_missing_default_is_said_with_what_serves_instead() {
+        let model = |name: &str, enabled: bool| crate::config::ModelConfig {
+            name: Some(name.into()),
+            enabled,
+            ..Default::default()
+        };
+        // The configured default is disabled and nothing else is enabled: nothing serves.
+        let mut config = crate::config::Config {
+            models: vec![
+                model("custom-rf-detr-nano-6", false),
+                model("IPcam-general", false),
+            ],
+            default_model: Some("custom-rf-detr-nano-6".into()),
+            ..Default::default()
+        };
+        let c = CurrentDefault::of(&config, |_| true);
+        assert_eq!(c.name, "", "nothing is served");
+        assert_eq!(
+            (c.configured.as_str(), c.configured_state, c.idle),
+            ("custom-rf-detr-nano-6", "disabled", false)
+        );
+        // Another model is enabled: it serves in the default's place, and the line names both.
+        config.models[1].enabled = true;
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(c.name, "IPcam-general");
+        assert_eq!(
+            (c.configured.as_str(), c.configured_state),
+            ("custom-rf-detr-nano-6", "disabled")
+        );
+        // A default the config does not list.
+        config.default_model = Some("gone".into());
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            (c.name.as_str(), c.configured.as_str(), c.configured_state),
+            ("IPcam-general", "gone", "not in the config")
+        );
+        // No default set and no model enabled.
+        config.default_model = None;
+        config.models[1].enabled = false;
+        let c = CurrentDefault::of(&config, |_| false);
+        assert_eq!(
+            (c.name.as_str(), c.configured.as_str(), c.idle),
+            ("", "", true)
+        );
+    }
+
+    #[test]
     fn run_rows_and_result_items_read_the_records() {
         use crate::server::train::runs::tests::record;
         let mut done = record(
@@ -2175,7 +2458,9 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         let names = vec!["mine".to_string(), "other".to_string()];
-        let items = result_items(&all, &names, "MINE");
+        let mut roles = BTreeMap::new();
+        roles.insert("mine".to_string(), vec!["night model of other".to_string()]);
+        let items = result_items(&all, &names, "MINE", "", &roles);
         assert_eq!(
             items.len(),
             1,
@@ -2187,10 +2472,19 @@ mod tests {
         assert!(row.in_config && row.is_default);
         // AP50-95 on every held-out frame (the `all` scene: (0.5 + 0.4 + 0.3) / 3).
         assert_eq!(row.ap, "0.400");
+        assert_eq!(row.roles, ["night model of other"]);
         assert!(items[0].benchmarked);
-        let not_default = result_items(&all, &names, "other");
+        let not_default = result_items(&all, &names, "other", "", &BTreeMap::new());
         assert!(not_default[0].row.in_config && !not_default[0].row.is_default);
-        assert!(!result_items(&all, &[], "Mine")[0].row.in_config);
+        assert!(!not_default[0].row.default_disabled);
+        // The configured default's entry is disabled: its row says so, and is not the default.
+        let disabled = result_items(&all, &names, "", "mine", &BTreeMap::new());
+        assert!(disabled[0].row.default_disabled && !disabled[0].row.is_default);
+        assert!(
+            !result_items(&all, &[], "Mine", "", &BTreeMap::new())[0]
+                .row
+                .in_config
+        );
     }
 
     #[test]
@@ -2319,10 +2613,17 @@ mod tests {
             if tab == TRAIN {
                 // Two installed runs and nothing busy: the newest one's end.
                 assert!(
-                    page.contains("<p class=\"muted tr-last\" id=\"jobs\">Last training run: queued "),
+                    page.contains(
+                        "<p class=\"muted tr-last\" id=\"jobs\">Last training run: queued "
+                    ),
                     "{page}"
                 );
-                assert!(page.contains("<a href=\"/train/jobs?kind=training\">All training jobs &rsaquo;</a></p>"), "{page}");
+                assert!(
+                    page.contains(
+                        "<a href=\"/train/jobs?kind=training\">All training jobs &rsaquo;</a></p>"
+                    ),
+                    "{page}"
+                );
             }
             assert!(page.contains(&format!("/static/{script}?v=")), "{tab}");
             for id in own {

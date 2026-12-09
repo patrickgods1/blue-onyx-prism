@@ -31,6 +31,10 @@
     fold: "One part of a dataset check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
     epoch: "One pass of training over every training frame.",
     heldout: "Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw.",
+    // The Models tab's columns (a trained model's held-out benchmark).
+    person_r: "Share of the people on every held-out frame the model finds at the confidence it runs with (a box counting at IoU 0.5).",
+    vehicle_r: "Share of the cars, trucks and buses on every held-out frame the model finds at its confidence, a car found as a truck counting.",
+    speed_p50: "Median time per held-out image on the device its benchmark ran on.",
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",
     gdino: "The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR.",
     vlm: "A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it.",

@@ -1,8 +1,8 @@
 // The Models tab of the Train area, Use card: "Use as default" draws the default switch's preview
 // (what changes, the copied settings, the suggested threshold; GET /v1/train/switch-preview)
 // in the row under the model and asks before a low-confidence threshold is saved, and "Use as
-// verifier" asks before replacing the verifier it names. Remove's confirmations and the runs'
-// metrics are TrainArea.follow (train-area.js).
+// verifier" asks before replacing the verifier it names; a link to a run's row opens its Details
+// (`land`). Remove's confirmations and the runs' metrics are TrainArea.follow (train-area.js).
 (function () {
   "use strict";
   var TA = TrainArea;
@@ -177,6 +177,23 @@
       });
     });
   })();
+
+  // A link to a run's row (`/train/models#run-<id>`: the strip's "Make it the default"): its
+  // Details open and the row comes to the middle of the window with its Use as default button
+  // (style.css marks the row, `:target`). Again when the hash changes on the page.
+  function land() {
+    var m = /^#run-(.+)$/.exec(window.location.hash || "");
+    if (!m) return;
+    var id = decodeURIComponent(m[1]);
+    var row = document.getElementById("run-" + id);
+    if (!row) return;
+    var details = document.querySelector('details.tr-charts[data-run="' + CSS.escape(id) + '"]');
+    if (details) details.open = true;
+    var use = row.querySelector("form[data-switch] button");
+    (use || row).scrollIntoView({ block: "center" });
+  }
+  land();
+  window.addEventListener("hashchange", land);
 
   TA.follow();
 })();

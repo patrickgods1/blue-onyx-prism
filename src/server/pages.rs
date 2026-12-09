@@ -1754,6 +1754,45 @@ mod tests {
         }
     }
 
+    /// The Models tab's table (`table.tr-results`): a fixed table from a 40rem card, one card per
+    /// run below that, chosen by the card's width (a container query on its box), never a table
+    /// that scrolls sideways. The set columns leave the Model column at least 6.5rem.
+    #[test]
+    fn the_models_table_is_cards_below_the_width_its_columns_need() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let wide = ["@container tr-results (width >= 40rem)".to_string()];
+        let narrow = ["@container tr-results (width < 40rem)".to_string()];
+        assert!(css.contains(
+            ".scroll:has(> table.tr-results) { container: tr-results / inline-size; overflow-x: \
+             visible; }"
+        ));
+        let under =
+            |within: &[String], sel: &str| rules.iter().any(|(w, s)| w == within && s == sel);
+        assert!(under(&wide, "table.tr-results"), "the fixed table");
+        assert!(under(&narrow, "table.tr-results"), "the cards");
+        assert!(under(
+            &narrow,
+            "table.tr-results > tbody > tr > td[data-label]::before"
+        ));
+        // The set columns, three figures, Speed and the buttons, leave Model 6.5rem of 40.
+        let width = |sel: &str| -> f64 {
+            let at = css
+                .find(&format!("{sel} {{ width: "))
+                .unwrap_or_else(|| panic!("{sel}"));
+            let rest = &css[at + sel.len() + " { width: ".len()..];
+            rest[..rest.find("rem").unwrap()].parse().unwrap()
+        };
+        let set = 3.0 * width("table.tr-results th.tr-c-num")
+            + width("table.tr-results th.tr-c-speed")
+            + width("table.tr-results th.tr-c-use");
+        assert!(set + 6.5 <= 40.0, "{set}rem of set columns");
+        // Nothing of it sticks to an edge: it never scrolls.
+        let models = &css[css.find("/* The Models tab. Six columns").unwrap()..];
+        let models = &models[..models.find("table.tr-results tr[id^=").unwrap()];
+        assert!(!models.contains("sticky"), "{models}");
+    }
+
     #[tokio::test]
     async fn test_page_uses_dispatch_path() {
         let state = test_state();

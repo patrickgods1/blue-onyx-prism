@@ -1219,20 +1219,43 @@ The dataset folders a run uses are checked too: a ticked folder is used as is on
 offered it (`training.datasets` or an export under `<training dir>/exports`); any other value, the typed
 *Another folder* and its *Save folder* must be a browsable folder or one picked in the native dialog.
 
-**The results list** (Models tab, *Use a trained model*) groups the finished runs by what makes their
+**The results list** (Models tab, *Use a trained model*) starts with one line naming the current default
+(*Current default: IPcam-general*, its night model and verifier when set, and a link to its results on the
+Benchmark page's Compare step, or to the Benchmark page when it has none). When the configured
+`default_model` does not serve, the line says so: another enabled model serves in its place
+(*Current default: IPcam-general (in place of X, the configured default, which is disabled)*), or
+nothing is served (*Default: X, disabled: nothing is being served.*, or *No model is enabled*), with a
+link to the Config page's models; that run's row carries *default (disabled)*. It groups the finished runs by what makes their
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
-their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("Held-out
-set 3f2a1c…, 4 runs — scores compare only inside a group"; a held-out set two groups share names their
-classes and merges); a run without a benchmark is its own group ("Not benchmarked"), and so is a run
-of an older version without a fingerprint. Groups come newest first (by their newest run); inside a
+their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("4
+runs scored on the same held-out frames (set 3f2a1c…)"; a held-out set two groups share names their
+classes and merges); a run without a benchmark is its own group ("Not benchmarked yet"), and so is a run
+of an older version without a fingerprint ("Scored before held-out sets were recorded"). Groups come newest first (by their newest run); inside a
 group the runs come best first by the Comparison's rule (`training::compare::best_order_by`: person
 recall, then vehicle recall, then AP50-95 on every held-out frame, each highest first, a missing value
-last; equal runs newest first). Person R, Vehicle R and AP50-95 are columns beside the benchmark
-sentence (a dash without a benchmark); a click on a header sorts the runs inside each group
-(`data-sort-group` in `assets/sort.js`), never across groups, and **Best first** goes back. The
-Comparison card's runs start in the same best-first order, its routed and seed rows at the bottom.
+last; equal runs newest first). A row holds the model (its name, then its family and when it
+trained, then its status chips: *default*, *default (disabled)*, *night model of X*, *verifier of X*
+for an enabled model it serves, *not in config*, the share of the benchmark it trained on), Person R,
+Vehicle R, AP50-95 and Speed (median ms per held-out image and the device; a dash without a
+benchmark), *Use as default* and a row menu (**...**: *Remove from list*,
+asking *Remove run X from the list? Its files stay.*, and *Remove and delete files*). A click on a header
+sorts the runs inside each group (`data-sort-group` in `assets/sort.js`), never across groups, and
+**Best first** goes back. The card's width picks the layout (a container query, so the side rail
+coming and going does not matter): from 40rem it is a table exactly as wide as the card (fixed
+columns: the figures 5rem, Speed 6.5rem, the buttons 12rem, Model the rest), narrower it is one card
+per run, as on a phone. It never scrolls sideways, so an open Details row is never cut; every cell
+wraps (a name after a hyphen first). **Details**
+under each row (closed; its charts are drawn when it opens) holds the comparison with the default it had
+when it trained (or that there was none, with a link to compare on the Benchmark page), the full
+benchmark line with *Compare on these images*, the dataset warnings behind their own *N warnings*
+toggle, family, licence, classes and merges, the run files, the *Use as night model of / verifier of*
+form and the training charts. A link to a run's row (`/train/models#run-<id>`, the strip's *Make it the
+default*) opens its Details, marks the row and brings its *Use as default* button into view
+(`train-models.js`). The Comparison card's runs start in the same best-first order, its routed and seed
+rows at the bottom (a seed row reads *mean (min–max)*); a table wider than the card scrolls sideways
+with its Run column kept and a shadow at the edge that has more.
 
-**Use as** (Trained models card): *Use as default* first shows what changes (`GET
+**Use as** (Models tab): *Use as default* first shows what changes (`GET
 /v1/train/switch-preview`, `training/switch.rs`): thresholds, classes (a class reported today and
 not after the switch is called out, since Blue Iris may filter on labels), night model, filters,
 verifier, static suppression, device. *Copy settings from <current>* (default on) copies the per-model
@@ -1248,7 +1271,7 @@ different verifier unless the confirm names it (`replace_verifier`). All go thro
 save path and apply at once. A camera that names a custom model in Blue Iris keeps using that model.
 
 After a run's benchmark the current default runs on the same sets and devices (`Hooks::baseline`,
-Train tab only; `train run` and `train retry-export` print one line saying so), so the Models tab's Use card can say "On N held-out frames: new finds ...; current finds ...".
+Train tab only; `train run` and `train retry-export` print one line saying so), so the Models tab's Details can say "On N held-out frames: new finds ...; the default when it trained (X) finds ..." (the baseline is the default of that time, which may since have changed).
 Its results stay in `<run>/baseline/`, removed afterwards: they never touch `benchmark.json`, the
 history or the `auto` order. It is skipped, with the reason in the row, when the default is the new
 model, is not loaded, or reports none of its classes. A run of a comparison group (seeds, scene filters)

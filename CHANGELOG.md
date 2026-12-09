@@ -247,6 +247,17 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     names a running overlap check, which Review starts.
   - The *Suggested next* line and the live list link a job to its row there (a dataset check keeps
     its card on Refine). `GET /v1/train/summary`'s `job` gains `id`.
+- The Models tab is one row per model: the model (with its family, date and status chips: default,
+  night model or verifier of another model, not in config), the three held-out figures, speed and
+  *Use as default*; the benchmark
+  sentence, files, *Use as night model / verifier* and the training charts are under Details.
+  The comparison now names "the default when it trained", which may no longer be the default.
+  The card starts with *Current default: ...* (its night model and verifier, a link to its
+  benchmark results), or says that the configured default is disabled or missing and what serves
+  instead, if anything (that row: *default (disabled)*); a run never compared with the default
+  links to the Benchmark page; its dataset warnings fold behind *N warnings*. The table fits its
+  card, or becomes one card per run when the card is narrower than 40rem; it never scrolls sideways.
+  *Make it the default* lands on the run's row with its Details open.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

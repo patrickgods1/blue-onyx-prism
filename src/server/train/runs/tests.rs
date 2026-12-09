@@ -2356,6 +2356,7 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         if let Some(b) = r.benchmark.as_mut() {
             b.heldout_fingerprint = print.map(str::to_string);
         }
+        r.finished = Some("2026-12-01T17:09:00Z".into());
         r.output = Some(TrainOutput {
             name: r.name.clone(),
             onnx: root.join(format!("{id}.onnx")),
@@ -2394,9 +2395,7 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
     let i = page.find("id=\"use\"").expect("the Use card");
     let card = &page[i..page[i..].find("</table>").map_or(page.len(), |e| i + e)];
     assert!(
-        card.contains(
-            "data-sort=\"results\" data-sort-default=\"best\" data-sort-cols=\",,,,,,,,-\""
-        ),
+        card.contains("data-sort=\"results\" data-sort-default=\"best\" data-sort-cols=\",,,,,-\""),
         "{card}"
     );
     // The rows in page order: group heads and runs.
@@ -2404,9 +2403,9 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         .split("<tr")
         .skip(1)
         .filter_map(|t| {
-            if t.starts_with(" class=\"tr-group\" data-sort-group><td colspan=\"9\">") {
+            if t.starts_with(" class=\"tr-group\" data-sort-group><td colspan=\"6\">") {
                 let head = t
-                    .split("<td colspan=\"9\">")
+                    .split("<td colspan=\"6\">")
                     .nth(1)?
                     .split("</td>")
                     .next()?;
@@ -2423,19 +2422,19 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
     assert_eq!(
         order,
         [
-            "# Held-out set f1f1f1\u{2026}, 1 run, classes person (merged: truck \u{2192} car)",
+            "# 1 run scored on its held-out frames (set f1f1f1\u{2026}), classes person (merged: \
+             truck \u{2192} car)",
             "1 day-yolo26n-g3",
-            "# Held-out set f1f1f1\u{2026}, 3 runs, classes person \u{2014} scores compare only \
-             inside a group",
+            "# 3 runs scored on the same held-out frames (set f1f1f1\u{2026}), classes person",
             "1 day-yolo26n-g1b",
             "2 day-yolo26n-g1c",
             "3 day-yolo26n-g1a",
-            "# Not benchmarked",
+            "# Not benchmarked yet",
             "1 day-yolo26n-nob",
-            "# Held-out set not recorded (a run of an older version): its scores compare with \
-             no other run",
+            "# Scored before held-out sets were recorded (an older version): compares with no \
+             other run",
             "1 day-yolo26n-old",
-            "# Held-out set f2abcd\u{2026}, 1 run",
+            "# 1 run scored on its held-out frames (set f2abcd\u{2026})",
             "1 day-yolo26n-g2",
         ],
         "{card}"
@@ -2450,9 +2449,134 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         card.contains("<td class=\"num\" data-label=\"AP50-95\">0.333</td>"),
         "{card}"
     );
-    // The detail rows follow their run and span every column.
+    // The detail rows follow their run and span every column; Details is closed (its charts are
+    // drawn when it opens) and Remove asks first, from the row's menu.
     assert!(
-        card.contains("<tr class=\"tr-switch-row\" data-sort-follow hidden><td colspan=\"9\">")
+        card.contains("<tr class=\"tr-switch-row\" data-sort-follow hidden><td colspan=\"6\">")
+    );
+    assert!(
+        card.contains(
+            "<tr class=\"tr-details-row\" data-sort-follow><td colspan=\"6\"><details \
+             class=\"tr-charts\" data-run=\""
+        ),
+        "{card}"
+    );
+    assert!(
+        card.contains("<details class=\"row-menu\"><summary aria-label=\"More actions for "),
+        "{card}"
+    );
+    assert!(
+        card.contains("data-confirm=\"Remove run day-yolo26n-g3 from the list? Its files stay.\""),
+        "{card}"
+    );
+    // Every row's Use as default is a secondary button (the page's one primary action is none of
+    // sixteen equal ones), the family and date under the name, and a run never compared with the
+    // default points at the Benchmark page.
+    assert!(
+        card.contains(
+            "<button type=\"submit\" class=\"small secondary\">Use as default&hellip;</button>"
+        ),
+        "{card}"
+    );
+    assert!(!card.contains("class=\"small\">Use as default"), "{card}");
+    assert!(
+        card.contains("&middot; trained <span class=\"nowrap\">"),
+        "{card}"
+    );
+    assert!(
+        card.contains("Not compared with the default yet. <a href=\"/benchmark/compare"),
+        "{card}"
+    );
+    assert!(
+        card.contains("<td class=\"num tr-speed\" data-label=\"Speed\">"),
+        "{card}"
+    );
+    every_row_spans_the_header(card);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every full-width row of the Models table (`colspan`) spans exactly its header's columns: a
+/// column added or dropped in one place and not the other breaks this.
+fn every_row_spans_the_header(card: &str) {
+    let head = card
+        .split("<thead>")
+        .nth(1)
+        .and_then(|t| t.split("</thead>").next())
+        .expect("the header");
+    let columns = head.matches("<th").count();
+    let spans: Vec<&str> = card
+        .split("colspan=\"")
+        .skip(1)
+        .filter_map(|t| t.split('"').next())
+        .collect();
+    assert!(!spans.is_empty(), "{card}");
+    for s in spans {
+        assert_eq!(s, columns.to_string(), "{card}");
+    }
+}
+
+/// A configured default that is disabled: the card says nothing is served and links Config;
+/// the run's row says it is the default, disabled.
+#[test]
+fn a_disabled_default_is_said_on_the_models_tab() {
+    use crate::server::test_util::test_state_with;
+    let root = std::env::temp_dir().join(format!("bop-train-off-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut r = record(
+        "off",
+        SceneFilter::DAY,
+        None,
+        RunState::Done,
+        Some((0.5, 0.2, 0.1)),
+    );
+    r.finished = Some("2026-12-01T17:09:00Z".into());
+    let name = r.name.clone();
+    r.output = Some(TrainOutput {
+        name: name.clone(),
+        onnx: root.join("off.onnx"),
+        yaml: root.join("off.yaml"),
+        provenance: root.join("off.provenance.json"),
+        family: ModelFamilyKind::Yolo26,
+        classes: vec!["person".into()],
+        license: "AGPL-3.0".into(),
+        heldout: None,
+        device: "mps".into(),
+        train_seconds: 1.0,
+    });
+    let (r2, n2) = (root.clone(), name.clone());
+    let state = test_state_with(move |c| {
+        c.download_dir = Some(r2);
+        c.models = vec![crate::config::ModelConfig {
+            name: Some(n2.clone()),
+            enabled: false,
+            ..Default::default()
+        }];
+        c.default_model = Some(n2);
+    });
+    let page = view_with(
+        &state,
+        MODELS,
+        None,
+        None,
+        vec![r],
+        crate::training::capability::host_for_tests(),
+    )
+    .unwrap();
+    assert!(
+        page.contains(&format!(
+            "<p class=\"tr-current warn\">Default: <code>{name}</code>, disabled: nothing is \
+             being served. Enable a model on the <a href=\"/config#at-models\">Config</a> page.</p>"
+        )),
+        "{page}"
+    );
+    assert!(!page.contains("Current default:"), "{page}");
+    assert!(
+        page.contains("<span class=\"chip warn\">default (disabled)</span>"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("<span class=\"chip ok\">default</span>"),
+        "{page}"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

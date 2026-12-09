@@ -1464,12 +1464,71 @@ dialog#class-dialog .actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; p
 /* Sticky and capped to the visible part of the runs table's scroll box (page gutter + card and cell padding). */
 .tr-metrics { margin: 0.4rem 0; position: sticky; left: 0; max-width: calc(100vw - var(--rail-w, 0px) - 6.5rem); }
 .tr-metrics svg { max-width: 100%; height: auto; }
-.tr-metrics-row > td { padding-top: 0; }
+.tr-metrics-row > td, .tr-details-row > td { padding-top: 0; }
+/* The Models tab. Six columns: Model (name, then family and date, then the status chips), the
+   three held-out figures, Speed and the row's buttons. Which layout depends on the card's width,
+   not the window's (the side rail comes and goes), so the scroll box is a container:
+   - 40rem or wider: a fixed table exactly the card's width, nothing in a row can widen it: the
+     figures 5rem each, Speed 6.5rem, the buttons 12rem (Use as default... and the menu side by
+     side; the menu drops under the button if a font is wider), Model the rest (6.5rem or more).
+     Every cell wraps: a name after a hyphen first, chips and the device anywhere.
+   - narrower: one card per run, as `table.rcards` under 700 px (a 40rem table squeezed the name
+     into pieces and hid Speed under the buttons). Either way the table never scrolls sideways, so
+     an open Details row is never cut and nothing needs to stick to an edge.
+   A row a link lands on (`#run-<id>`, train-models.js `land`) is marked. */
+table.tr-results td.tr-model code, #training-history td.tr-job code { overflow-wrap: break-word; }
+table.tr-results .tr-sub, table.tr-results .tr-chips { display: block; }
+table.tr-results .tr-chips { margin-top: var(--sp-1); line-height: 1.6; }
+table.tr-results .tr-chips .chip { white-space: normal; overflow-wrap: anywhere; }
+table.tr-results td.tr-speed { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+table.tr-results th .th-sort-glue { white-space: nowrap; }
+table.tr-results td.tr-use .inline-row { gap: var(--sp-1); }
+table.tr-results td.tr-use button.small { margin: 0; }
+.scroll:has(> table.tr-results) { container: tr-results / inline-size; overflow-x: visible; }
+@container tr-results (width >= 40rem) {
+  table.tr-results { table-layout: fixed; }
+  table.tr-results th, table.tr-results td { padding-left: var(--sp-2); padding-right: var(--sp-2); overflow-wrap: anywhere; }
+  table.tr-results th.tr-c-num { width: 5rem; }
+  table.tr-results th.tr-c-speed { width: 6.5rem; }
+  table.tr-results th.tr-c-use { width: 12rem; }
+}
+@container tr-results (width < 40rem) {
+  table.tr-results { display: block; width: 100%; background: none; border: 0; border-radius: 0; }
+  table.tr-results > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  table.tr-results > tbody { display: block; width: 100%; }
+  table.tr-results > tbody > tr { display: block; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 0.5rem 0.75rem; margin: 0 0 0.6rem; }
+  table.tr-results > tbody > tr[hidden] { display: none; }
+  table.tr-results > tbody > tr > td { display: block; width: auto; max-width: none; border: 0; padding: 0.12rem 0; text-align: left; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  table.tr-results > tbody > tr > td:empty { display: none; }
+  table.tr-results > tbody > tr > td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 6.2rem; margin-right: 0.4rem; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
+  table.tr-results > tbody > tr > td.rc-title-plain { padding-bottom: 0.25rem; }
+  table.tr-results > tbody > tr > td.rc-action { padding-top: 0.35rem; }
+  table.tr-results td .inline-row, table.tr-results td form.inline { gap: 0.4rem; }
+  table.tr-results td form.inline { margin: 0.2rem 0; }
+  table.tr-results td form.inline select { max-width: 100%; }
+  table.tr-results > tbody > tr.tr-switch-row, table.tr-results > tbody > tr.tr-details-row { padding: 0.4rem 0.5rem; }
+  table.tr-results > tbody > tr.tr-group { background: none; border: 0; padding: 0.4rem 0 0.1rem; margin: 0.8rem 0 0.3rem; }
+  table.tr-results > tbody > tr.tr-group > td { background: none; padding: 0; }
+}
+table.tr-results tr[id^="run-"] { scroll-margin-top: 6rem; }
+table.tr-results tr:target > td { background: var(--info-bg); }
+table.tr-results tr:target > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.tr-current { margin: 0 0 var(--sp-3); }
+/* A table wider than its card (the Comparison cards): shadows at the edge that has more. */
+.scroll.tr-wide {
+  background:
+    linear-gradient(to right, var(--card) 30%, transparent) left / 2rem 100% no-repeat local,
+    linear-gradient(to left, var(--card) 30%, transparent) right / 2rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--fg) 22%, transparent), transparent) left / 0.75rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--fg) 22%, transparent), transparent) right / 0.75rem 100% no-repeat scroll;
+}
+.scroll.tr-wide > table { background: transparent; }
 .tr-logbox { margin: 0.3rem 0 0; }
 /* Training page: an early-stop point passed while validation still improves (Stop now / Continue). */
 .tr-extend { margin: 0.4rem 0 0; padding: 0.4rem 0.6rem; border-radius: var(--r-md); background: var(--warn-bg); color: var(--warn-fg); font-size: var(--fs-sm); }
 .tr-extend form, .tr-extend button { margin-top: 0.3rem; }
-.tr-logbox > summary, .tr-charts > summary { margin: 0.2rem 0; font-size: var(--fs-sm); color: var(--muted); }
+.tr-logbox > summary, .tr-charts > summary, .tr-warnings > summary { margin: 0.2rem 0; font-size: var(--fs-sm); color: var(--muted); }
+.tr-warnings > summary { color: var(--warn-fg); }
 /* The Jobs tab's history filter and the "Last <kind>" line of Import, Auto-label and Train. */
 .tr-history-filter { margin: 0 0 var(--sp-3); }
 .tr-last { margin: 0 0 var(--sp-3); }
@@ -1484,7 +1543,9 @@ dialog#class-dialog .actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; p
 .tr-delta.neutral, .tr-delta.same { color: var(--muted); }
 /* Every chart in a cell of the same size, at most its viewBox width (560), so the SVG text stays
    11-12 px whatever the window; a lone chart does not stretch across a wide row. */
-.tr-charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: 0.5rem 1rem; }
+/* The charts' own grid (train-metrics.js); a run's `details.tr-charts` around them is a plain
+   block, so its report spans the row. */
+div.tr-charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: 0.5rem 1rem; }
 .tr-chart-wrap { min-width: 0; max-width: 560px; }
 .tr-chart-title { margin: 0.2rem 0; font-size: var(--fs-sm); }
 .tr-chart-wrap svg.thr-chart { max-width: 560px; height: auto; }
@@ -1724,7 +1785,7 @@ td.tr-bal-bars { vertical-align: middle; }
   table.rcards td form.inline select { max-width: 100%; }
   table.rcards td .detail { display: block; overflow-wrap: anywhere; }
   table.rcards > tbody > tr[hidden] { display: none; }
-  table.rcards > tbody > tr.tr-metrics-row, table.rcards > tbody > tr.tr-switch-row { padding: 0.4rem 0.5rem; }
+  table.rcards > tbody > tr.tr-metrics-row, table.rcards > tbody > tr.tr-switch-row, table.rcards > tbody > tr.tr-details-row { padding: 0.4rem 0.5rem; }
   table.rcards > tbody > tr.tr-group { background: none; border: 0; padding: 0.4rem 0 0.1rem; margin: 0.8rem 0 0.3rem; }
   table.rcards > tbody > tr.tr-group > td { background: none; padding: 0; }
   .tr-metrics { max-width: 100%; }
