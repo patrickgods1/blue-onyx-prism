@@ -49,6 +49,7 @@ mod form;
 #[cfg(test)]
 mod gate_tests;
 mod guard;
+mod home;
 mod listen;
 mod live;
 mod network;

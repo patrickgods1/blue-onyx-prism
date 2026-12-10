@@ -1,6 +1,6 @@
 //! What the Dataset and Home pages and `GET /v1/dataset` say about the collector, so an
 //! unwritable folder never looks like a quiet camera: counts since this process started, the last
-//! frame and the last error in [`Health`], and the sentences of [`note`] and [`home_line`]. Pure
+//! frame and the last error in [`Health`], and the sentence of [`note`] and Home's [`state_word`]. Pure
 //! but for [`Counts::now`], which reads [`METRICS`].
 
 use super::Status;
@@ -110,15 +110,14 @@ pub fn note(
     ))
 }
 
-/// Home's status line: collecting or not, and the frames so far.
-pub fn home_line(enabled: bool, stopped: bool, frames: u64) -> String {
-    let state = match (enabled, stopped) {
+/// Home's word for the collector: `collecting`, `stopped` (by itself, the disk guard) or
+/// `not collecting`.
+pub fn state_word(enabled: bool, stopped: bool) -> &'static str {
+    match (enabled, stopped) {
         (true, true) => "stopped",
         (true, false) => "collecting",
         (false, _) => "not collecting",
-    };
-    let unit = if frames == 1 { "frame" } else { "frames" };
-    format!("{state}, {frames} {unit} so far")
+    }
 }
 
 /// The newest frame's time: the last one saved by this process, else the newest in the folder.
@@ -252,10 +251,11 @@ mod tests {
     }
 
     #[test]
-    fn home_line_states() {
-        assert_eq!(home_line(true, false, 12), "collecting, 12 frames so far");
-        assert_eq!(home_line(false, false, 1), "not collecting, 1 frame so far");
-        assert_eq!(home_line(true, true, 0), "stopped, 0 frames so far");
+    fn home_state_words() {
+        assert_eq!(state_word(true, false), "collecting");
+        assert_eq!(state_word(false, false), "not collecting");
+        assert_eq!(state_word(false, true), "not collecting");
+        assert_eq!(state_word(true, true), "stopped");
     }
 
     #[test]

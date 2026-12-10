@@ -113,7 +113,7 @@ fn copy_lists_what_carried_over_and_what_stayed() {
     }
     let no = |x: &str| r.not_copied.iter().find(|n| n.label == x);
     assert!(no("Classes").is_some() && no("Device").is_some());
-    assert!(no("Confidence per device").unwrap().why.contains("old"));
+    assert!(no("Threshold per device").unwrap().why.contains("old"));
     assert!(no("Object filter entries").unwrap().why.contains("truck"));
     assert!(no("Label thresholds").unwrap().why.contains("truck"));
     assert!(no("Overlap rules").is_some());

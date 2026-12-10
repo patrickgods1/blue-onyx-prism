@@ -289,7 +289,9 @@ mod tests {
         assert!(cfg.contains("currently:"));
         let (_, home) = get_text(&state, "/").await;
         assert!(
-            home.contains("ONNX Runtime") && home.contains("GPUs") && home.contains("Auto device")
+            home.contains("ONNX Runtime")
+                && home.contains("GPUs")
+                && home.contains("auto would pick")
         );
     }
 

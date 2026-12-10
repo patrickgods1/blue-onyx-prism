@@ -6,7 +6,9 @@
 //! `benchmark.json` (in memory for reads, written by the first edit). Admin routes; file I/O
 //! runs in `server::blocking`.
 
-use crate::benchmark::history::{self, History, HistoryEntry, comparable, history_path};
+use crate::benchmark::history::{
+    self, History, HistoryEntry, comparable, default_pair, history_path,
+};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::server::AppState;
 use crate::server::form::{self, field};
@@ -55,7 +57,10 @@ fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
 
 /// `GET /v1/benchmark/history[?model=NAME]`: `models` = model -> entries newest first (only
 /// NAME when given), `comparability` = model -> per entry whether it is comparable with the
-/// model's newest entry, and why not.
+/// model's newest entry, and why not; `pairs` = model -> `{a, b}`, the A / B pair the page opens
+/// on (later, earlier; [`default_pair`]; absent when no pair compares); `defaultModel` = the
+/// history's name of the model that serves `/v1/vision/detection` when it has runs (else null),
+/// which the page opens first.
 pub(in crate::server) async fn history_get(
     State(state): State<Arc<AppState>>,
     query: Result<Query<HashMap<String, String>>, QueryRejection>,
@@ -71,14 +76,25 @@ pub(in crate::server) async fn history_get(
         let (_, h, _) = load(&state);
         let only = form::field_in(&q, "model");
         let key = crate::registry::normalize_name;
+        let default_model = {
+            let c = state.config_read();
+            c.effective_default_index()
+                .and_then(|i| c.models.get(i))
+                .map(|m| key(&m.effective_name()))
+                .and_then(|d| h.models.keys().find(|n| key(n) == d).cloned())
+        };
         let mut models = serde_json::Map::new();
         let mut comp = serde_json::Map::new();
+        let mut pairs = serde_json::Map::new();
         for (name, list) in &h.models {
             if only.is_some_and(|o| key(o) != key(name)) {
                 continue;
             }
             let newest: Vec<&HistoryEntry> = list.iter().rev().collect();
             comp.insert(name.clone(), comparability(&newest).into());
+            if let Some((a, b)) = default_pair(&newest) {
+                pairs.insert(name.clone(), serde_json::json!({"a": a, "b": b}));
+            }
             models.insert(
                 name.clone(),
                 serde_json::to_value(&newest).unwrap_or_default(),
@@ -88,6 +104,8 @@ pub(in crate::server) async fn history_get(
             "success": true,
             "models": models,
             "comparability": comp,
+            "pairs": pairs,
+            "defaultModel": default_model,
             "max_entries_per_model": history::MAX_ENTRIES_PER_MODEL,
         }))
         .into_response()
@@ -401,6 +419,10 @@ mod tests {
         let (s, v) = call(&st, get("/v1/benchmark/history")).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         assert_eq!(v["models"], serde_json::json!({}));
+        assert!(
+            v["defaultModel"].is_null(),
+            "no runs of the default yet: {v}"
+        );
 
         // Saved results without a history file: seeded in memory, nothing written.
         let first = results_with(T1, 40.0);
@@ -409,6 +431,8 @@ mod tests {
         let list = v["models"]["ipcam-general"].as_array().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["run_id"], T1);
+        // The default model (IPcam-general in the config) has runs: the page opens on it.
+        assert_eq!(v["defaultModel"], "ipcam-general", "{v}");
         assert!(!hist.exists());
 
         // A second run, recorded like a benchmark save does.
@@ -430,6 +454,11 @@ mod tests {
         assert_eq!(list[0]["devices"][0]["runtime"], "openvino");
         let comp = v["comparability"]["ipcam-general"].as_array().unwrap();
         assert!(comp.iter().all(|c| c["comparable"] == true), "{v}");
+        assert_eq!(
+            v["pairs"]["ipcam-general"],
+            serde_json::json!({"a": T2, "b": T1}),
+            "{v}"
+        );
         let (_, v) = call(&st, get("/v1/benchmark/history?model=other")).await;
         assert_eq!(v["models"], serde_json::json!({}));
 

@@ -254,6 +254,8 @@ struct ModelRow {
     state_class: &'static str,
     /// Download progress, failure reason, ...
     state_detail: Option<String>,
+    /// A failed model's one-line reason and its fix ([`super::home::failure`]).
+    fail: Option<super::home::Failure>,
     provider: String,
     requests: u64,
     queue: String,
@@ -282,6 +284,36 @@ fn providers_in_use(reg: &ModelRegistry) -> Vec<String> {
     out
 }
 
+/// What Home's first lines need of a served model: its [`super::status::Kind`] and, failed,
+/// why ([`super::home::Why`]: from what this generation's provision lists it waiting for, never
+/// from its message).
+fn home_facts(
+    w: &WorkerHandle,
+    provision: Option<&crate::resources::provision::Provision>,
+) -> super::home::Facts {
+    let kind = super::status::kind_of(w);
+    let why = (kind == super::status::Kind::Failed).then(|| {
+        let waits: Vec<super::home::Waiting> = provision.map_or_else(Vec::new, |p| {
+            p.blocks(&w.name)
+                .iter()
+                .map(|b| super::home::Waiting {
+                    id: b.resource.id.to_string(),
+                    title: b.resource.title.to_string(),
+                    installed: p.block_installed(b),
+                })
+                .collect()
+        });
+        let auto_download_off = provision.is_some_and(|p| !p.auto_download);
+        super::home::why_failed(w.is_stuck(), waits, auto_download_off)
+    });
+    super::home::Facts {
+        name: w.name.clone(),
+        key: crate::registry::normalize_name(&w.name),
+        kind,
+        why,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "welcome.html")]
 struct WelcomeTemplate {
@@ -294,8 +326,8 @@ struct WelcomeTemplate {
     auto_pick: String,
     /// The hardware profile line ("low-spec: 6 logical cores, ...").
     profile: String,
-    /// Distinct execution providers of the loaded models.
-    in_use: String,
+    /// The first line, the banner and the "Running on" value ([`super::home::view`]).
+    status: super::home::View,
     force_cpu_note: Option<String>,
     /// `openvino_dir` / bundled `./openvino` overridden by `OPENVINO_INSTALL_DIR` (BE-08).
     openvino_note: Option<String>,
@@ -305,8 +337,10 @@ struct WelcomeTemplate {
     models: Vec<ModelRow>,
     /// The last default switch, while it can be reverted.
     revert: Option<crate::training::switch::RevertView>,
-    /// The dataset collector: collecting or not, and the frames so far.
-    dataset_line: String,
+    /// The dataset collector: `collecting`, `stopped` or `not collecting`.
+    dataset_state: &'static str,
+    /// Frames collected (the collector's own count, as the Train area's `frames_collected`).
+    dataset_frames: u64,
     /// Why collection stopped on its own, while it is stopped.
     dataset_stopped: Option<String>,
     /// `collect.enabled`: off, Home suggests it in one line.
@@ -314,6 +348,9 @@ struct WelcomeTemplate {
     /// Detection requests refused by `detection_clients` that it still refuses, with the line
     /// that lets them in ([`super::network::clients::home_banner`]). Signed-in Home only.
     detection_refused: Vec<String>,
+    /// Who the detection API answers ([`super::home::clients_line`]), under the status line and
+    /// in Usage.
+    clients_line: String,
 }
 
 pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
@@ -323,12 +360,19 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         let default = default_name(reg);
         let pending = crate::config_merge::pending(&state.running(), &state.config_read());
         let ranks = super::benchmark::model_ranks(&state);
-        let models = reg
-            .workers()
+        let provision = state.resources.as_ref().map(|r| r.provision.clone());
+        let workers = reg.workers();
+        let facts: Vec<super::home::Facts> = workers
             .iter()
-            .map(|w| {
+            .map(|w| home_facts(w, provision.as_deref()))
+            .collect();
+        let models = workers
+            .iter()
+            .zip(&facts)
+            .map(|(w, f)| {
                 let (state, state_class, state_detail) = state_view(w);
                 ModelRow {
+                    fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),
                     best: ranks
                         .get(&crate::registry::normalize_name(&w.name))
                         .copied(),
@@ -345,7 +389,11 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 }
             })
             .collect();
-        let in_use = providers_in_use(reg);
+        let status = super::home::view(
+            &facts,
+            workers.iter().position(|w| w.name == default),
+            &providers_in_use(reg),
+        );
         let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
         let (collecting, dataset_dir) = {
             let cfg = state.config_read();
@@ -371,30 +419,35 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 reg.runtime_info.available_devices.join(", ")
             },
             gpus: snap.hardware.gpus.iter().map(|g| g.to_string()).collect(),
-            auto_pick: snap.auto_pick_label(),
+            // The device spec `auto` resolves to now ("auto device ..." read as a device's name).
+            auto_pick: if snap.selection.auto_pick().is_some() {
+                format!("auto would pick {}", snap.auto_pick_label())
+            } else {
+                "auto finds no device that can run".to_string()
+            },
             profile: {
                 let (p, n) = profile_view(&state);
                 p.summary(n)
             },
-            in_use: if in_use.is_empty() {
-                "nothing loaded yet".to_string()
-            } else {
-                in_use.join("; ")
-            },
+            status,
             force_cpu_note,
             uptime: format_uptime(state.started.elapsed()),
             port: state.config_read().port,
             default_model: default,
             models,
             revert: crate::training::switch::revert_view(&state.config_read()),
-            dataset_line: crate::collect::health::home_line(
+            dataset_state: crate::collect::health::state_word(
                 collecting,
                 dataset.disabled.is_some(),
-                dataset.summary.frames,
             ),
+            dataset_frames: dataset.summary.frames,
             dataset_stopped: dataset.disabled,
             collecting,
             detection_refused: super::network::clients::home_banner(&state),
+            clients_line: super::home::clients_line(&crate::config::DetectionClients::effective(
+                state.config_read().detection_clients.as_ref(),
+                state.network.snapshot().container,
+            )),
         })
     })
     .await
@@ -441,8 +494,8 @@ impl TimingCells {
 struct StatsRow {
     name: String,
     is_default: bool,
-    /// Short state ("Ready", "Failed:", "Loading"), as on the Home page.
-    state: String,
+    /// Short state ("Ready", "Failed", "Loading"): one word, the detail behind a `?` tip.
+    state_word: String,
     state_class: &'static str,
     /// The failure, download or compile detail under the short state.
     state_detail: Option<String>,
@@ -523,7 +576,7 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
                     .copied(),
                 name: w.name.clone(),
                 is_default: w.name == default,
-                state,
+                state_word: state.trim_end_matches(':').to_string(),
                 state_class,
                 state_detail,
                 runtime: runtime_text(reg, &ortv, dev.as_ref()),
@@ -651,6 +704,38 @@ struct ModelChoice {
     value: String,
     selected: bool,
     is_default: bool,
+    /// After the name in the option: "not loaded", "still loading", ... ("" when ready).
+    note: &'static str,
+    /// What Detect does with it now ([`model_warning`]; "" when it answers).
+    warning: String,
+}
+
+/// The Test page's note and warning for a served model of [`super::status::Kind`] `kind`: what a
+/// Detect gets while it is not ready (a lazy model's first request starts its load and is
+/// answered without detections, as a loading one's; a failed one is refused).
+fn model_warning(name: &str, kind: super::status::Kind) -> (&'static str, String) {
+    use super::status::Kind;
+    match kind {
+        Kind::Ready => ("", String::new()),
+        Kind::Lazy => (
+            "not loaded yet",
+            format!(
+                "{name} is not loaded yet: the first Detect starts loading it and gets no \
+                 detections; press Detect again once it is loaded."
+            ),
+        ),
+        Kind::Initializing => (
+            "still loading",
+            format!("{name} is still loading: Detect gets no detections until it is loaded."),
+        ),
+        Kind::Failed => (
+            "not loaded",
+            format!(
+                "{name} is not loaded: it failed, so Detect is refused. Home says why and how to \
+                 fix it."
+            ),
+        ),
+    }
 }
 
 struct TestResult {
@@ -671,8 +756,8 @@ fn fmt_threshold(t: f32) -> String {
 }
 
 /// The Test page's sentence for a detection that found nothing: the threshold it ran at, as the
-/// worker reads it ([`crate::worker::effective_threshold`]: the form's Min confidence when it
-/// is set, a value over 1 being a percentage, else the model's `model` threshold, with its
+/// worker reads it ([`crate::worker::effective_threshold`]: the form's Threshold field
+/// (`min_confidence`) when it is set, a value over 1 being a percentage, else the model's `model` threshold, with its
 /// `night` threshold named when it differs), and how to see weaker boxes ([`LOWER_HINT`],
 /// unless the threshold is already the floor). `assets/test.js` `noneLine` is its twin.
 fn no_objects_line(min_confidence: &str, model: f32, night: Option<f32>) -> (String, &'static str) {
@@ -698,13 +783,15 @@ fn no_objects_line(min_confidence: &str, model: f32, night: Option<f32>) -> (Str
 }
 
 /// The hint under "No objects at or above ..." (also in `assets/test.js`).
-const LOWER_HINT: &str = "Lower Min confidence to see weaker detections.";
+const LOWER_HINT: &str = "Lower the threshold to see weaker detections.";
 
 #[derive(Template)]
 #[template(path = "test.html")]
 struct TestTemplate {
     page: Page,
     models: Vec<ModelChoice>,
+    /// The selected model's [`ModelChoice::warning`] (test.js follows the select).
+    warning: String,
     /// `{"<model>": {"t": <threshold now>, "night": <night_threshold>|null}}`: what test.js
     /// names when a detection finds nothing (the select's `data-thresholds`).
     thresholds: String,
@@ -728,15 +815,25 @@ fn test_template(
     };
     let models = state
         .registry
-        .names()
-        .into_iter()
-        .map(|n| ModelChoice {
-            selected: crate::registry::normalize_name(&n)
-                == crate::registry::normalize_name(selected),
-            is_default: n == default,
-            value: n,
+        .workers()
+        .iter()
+        .map(|w| {
+            let (note, warning) = model_warning(&w.name, super::status::kind_of(w));
+            ModelChoice {
+                selected: crate::registry::normalize_name(&w.name)
+                    == crate::registry::normalize_name(selected),
+                is_default: w.name == default,
+                note,
+                warning,
+                value: w.name.clone(),
+            }
         })
         .collect::<Vec<_>>();
+    let warning = models
+        .iter()
+        .find(|m| m.selected)
+        .map(|m| m.warning.clone())
+        .unwrap_or_default();
     let thresholds: serde_json::Map<String, serde_json::Value> = models
         .iter()
         .filter_map(|m| {
@@ -752,6 +849,7 @@ fn test_template(
         .collect();
     TestTemplate {
         page: Page::new("test"),
+        warning,
         models,
         thresholds: serde_json::Value::Object(thresholds).to_string(),
         min_confidence,
@@ -1120,6 +1218,51 @@ mod tests {
         assert!(static_file("stats.js").is_some_and(|js| js.contains("\"data-best\"")));
     }
 
+    /// Home's first line follows the default model (built in test states, never the machine's
+    /// devices): Ready with no banner while it serves, even beside a failed model; a lazy
+    /// default serves too; a loading default is not ready, with the info banner.
+    #[tokio::test]
+    async fn home_ready_follows_the_default_model() {
+        use crate::startup::ModelState;
+        let state = test_state();
+        let workers = state.registry.workers();
+        workers[0].state.set(ModelState::Ready);
+        let (_, home) = get_text(&state, "/").await;
+        assert!(
+            home.contains(
+                "<p class=\"home-status is-ready\" id=\"home-status\">Ready (1 other model did \
+                 not load; see Models below).</p>"
+            ),
+            "{home}"
+        );
+        assert!(!home.contains("id=\"home-banner\""), "{home}");
+        assert!(
+            home.contains("<td>Ready</td>"),
+            "the HTTP tests poll for it"
+        );
+        workers[0].state.set_initializing("compiling on CPU");
+        let (_, home) = get_text(&state, "/").await;
+        assert!(home.contains("Not ready: the default model ipcam-general is still loading."));
+        assert!(
+            home.contains(
+                "<div class=\"note-info home-banner\" id=\"home-banner\" role=\"status\">"
+            )
+        );
+        assert!(home.contains("nothing yet: 1 model loading"), "{home}");
+
+        // No model enabled: a sentence instead of a table of bare headers.
+        let none = crate::server::test_util::test_state_no_models();
+        let (_, home) = get_text(&none, "/").await;
+        assert!(
+            home.contains(
+                "<p class=\"muted\" id=\"home-models-empty\">No model is enabled: enable one \
+                 on <a href=\"/config#tab-models\">Config &gt; Models</a>.</p>"
+            ),
+            "{home}"
+        );
+        assert!(!home.contains("<table class=\"models rcards\""), "{home}");
+    }
+
     #[tokio::test]
     async fn pages_render_and_escape() {
         let state = test_state();
@@ -1135,18 +1278,53 @@ mod tests {
             "{home}"
         );
         assert!(home.contains("<td>ipcam-general</td>"));
-        // The HTTP integration tests poll for `<td>Ready</td>` / `Failed:` in this page.
+        // The HTTP integration tests poll for `<td>Ready</td>` / `Failed:` in this page. A
+        // failed row is one line plus More: the reason, then the message and its fix.
+        assert!(
+            home.contains(
+                "<td><details class=\"more-line home-fail\"><summary>Failed: it did not load \
+                 <span class=\"more-word\" aria-hidden=\"true\">More</span></summary>\
+                 <p class=\"detail\">model file not found: x.onnx</p><p class=\"home-fix\">\
+                 <a href=\"/logs\">See the log</a>"
+            ),
+            "{home}"
+        );
+        // The default failed: not ready, and the banner says Blue Iris gets nothing.
         assert!(home.contains(
-            "<td>Failed:<br><span class=\"detail\">model file not found: x.onnx</span></td>"
+            "<p class=\"home-status not-ready\" id=\"home-status\">Not ready: the default \
+             model ipcam-general failed to load.</p>"
         ));
+        assert!(
+            home.contains("<div class=\"error home-banner\" id=\"home-banner\" role=\"alert\">")
+        );
+        assert!(home.contains("href=\"/config#mrow-ipcam-general\""));
         assert!(home.contains("<tr class=\"st-fail\" data-model=\"ipcam-general\">"));
         // A restart badge's reasons open on a tap (live.js PrismTip), not only as a title.
         assert!(
             home.contains("<button type=\"button\" class=\"term tag restart pending-badge\" data-model=\"ipcam-general\" data-key=\"ipcam-general\" data-tip=\""), // QA-116
             "{home}"
         );
-        assert!(home.contains("Running on") && home.contains("nothing loaded yet"));
+        assert!(home.contains("Running on") && home.contains("nothing: no enabled model loaded"));
+        // Who the detection API answers (the test state's `lan`), under the status line and
+        // again in Usage, with the refused-peer list (none here) beside the first.
+        let clients = "Answers Blue Iris from the local network (detection_clients &#34;lan&#34;).";
+        assert!(home.contains(&format!(
+            "<p class=\"muted\" id=\"home-clients\">{clients}</p>"
+        )));
+        assert_eq!(home.matches(clients).count(), 2, "{home}");
+        // The hardware's More links the Storage card (what uses the disk).
+        assert!(home.contains(
+            "<div id=\"home-disk\"><span class=\"k\">Disk use</span> <span class=\"v\"><a href=\"/config#storage\">Config &gt; Resources &gt; Storage</a>"
+        ));
+        // The specs are one line plus More.
+        assert!(home.contains("<details class=\"more-line\" id=\"home-hardware\">"));
         assert!(home.contains("OpenVINO devices"));
+        // The dataset counts carry the Train area's terms; the review counts fill in from the
+        // summary poll (welcome.js).
+        for key in ["frames_collected", "frames_to_review", "frames_reviewed"] {
+            assert!(home.contains(&format!("data-term=\"{key}\"")), "{key}");
+        }
+        assert!(home.contains("<span data-home=\"to-review\">&hellip;</span> to review"));
         assert!(!home.contains("Force CPU is on"));
         // Prometheus moved to the footer, Logs is in the rail.
         assert!(home.contains("<a href=\"/logs\"><svg"));
@@ -1162,18 +1340,29 @@ mod tests {
         assert!(static_file("stats.js").is_some_and(|js| js.contains("fetch(\"/v1/stats\"")));
         assert!(stats.contains("class=\"stats sticky-first rcards rgrid\""));
         // The device spec shows under the provider (it was a title only, which a finger cannot
-        // open).
+        // open); the provider wraps rather than being cut, so it needs no title.
         assert!(
             stats.contains("ipcam-general")
-                && stats.contains("data-label=\"Device\" title=\"not loaded\">not loaded<span class=\"sub\">CPU</span></td>"),
+                && stats.contains(
+                    "<td class=\"dev\" data-label=\"Device\">not loaded<span class=\"sub\">CPU</span></td>"
+                ),
             "{stats}"
         );
         assert!(!stats.contains("<b>evil</b>"));
-        // Short state, the reason on its own line (as on Home).
+        // One line: the short state, the reason behind a tap-to-pin "?", the way to its fix.
         assert!(
-            stats.contains("<td class=\"state\">Failed:<br><span class=\"detail\">"),
+            stats.contains(
+                "<td class=\"state\">Failed <button type=\"button\" class=\"term term-q\" \
+                 data-tip=\"model file not found: x.onnx\" data-tip-id=\"state-ipcam-general\" \
+                 aria-label=\"Why ipcam-general is \
+                 Failed\">?</button> <a href=\"/\">fix on Home</a></td>"
+            ),
             "{stats}"
         );
+        for key in ["fell_back", "dropped", "queue"] {
+            assert!(stats.contains(&format!("data-term=\"{key}\"")), "{key}");
+        }
+        assert!(stats.contains("<p class=\"muted\" id=\"stats-empty\" hidden>"));
 
         let (s, json) = get_text(&state, "/v1/stats").await;
         assert_eq!(s, StatusCode::OK);
@@ -1198,8 +1387,30 @@ mod tests {
 
         let (s, test) = get_text(&state, "/test").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(test.contains("<option value=\"ipcam-general\" selected>ipcam-general (default)"));
+        // A failed model is marked in the select, and the page warns before Detect.
+        assert!(test.contains(
+            "<option value=\"ipcam-general\" selected data-warn=\"ipcam-general is not loaded: it \
+             failed, so Detect is refused. Home says why and how to fix it.\">ipcam-general \
+             (default) &mdash; not loaded</option>"
+        ), "{test}");
+        assert!(test.contains(
+            "<p class=\"warn\" id=\"model-warn\" role=\"status\">ipcam-general is not loaded"
+        ));
         assert!(test.contains("enctype=\"multipart/form-data\""));
+        assert!(test.contains("<p class=\"warn\" id=\"test-no-model\" hidden>"));
+        // No model enabled: the page says so, and test.js turns Detect off with an empty select.
+        let none = crate::server::test_util::test_state_no_models();
+        let (_, test) = get_text(&none, "/test").await;
+        assert!(
+            test.contains(
+                "<p class=\"warn\" id=\"test-no-model\">No model is enabled: enable one on \
+                 <a href=\"/config#tab-models\">Config &gt; Models</a>.</p>"
+            ),
+            "{test}"
+        );
+        assert!(static_file("test.js").is_some_and(|js| js.contains(
+            "if (!modelSel.options.length) document.getElementById(\"detect\").disabled = true;"
+        )));
 
         let (s, cfg) = get_text(&state, "/config").await;
         assert_eq!(s, StatusCode::OK);
@@ -1227,9 +1438,35 @@ mod tests {
             "custom-model",
             "models-json",
             "pending-box",
+            "downloads",
+            "tab-accounts",
+            "accounts",
+            "admin-token",
         ] {
             assert!(cfg.contains(&format!("id=\"{id}\"")), "missing #{id}");
         }
+        // Four tabs; the Accounts and API token cards are on the Accounts tab, after the Server
+        // form (whose Save bar then covers everything on the Server tab).
+        assert!(cfg.contains("<a role=\"tab\" href=\"#tab-accounts\">Accounts</a>"));
+        let at = |needle: &str| cfg.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        assert!(at("<section class=\"panel\" id=\"tab-server\">") < at("id=\"server\""));
+        assert!(at("id=\"server\"") < at("<section class=\"panel\" id=\"tab-accounts\">"));
+        assert!(at("<section class=\"panel\" id=\"tab-accounts\">") < at("id=\"accounts\""));
+        assert!(at("id=\"accounts\"") < at("id=\"admin-token\""));
+        // Server fields with a glossary term keep the term out of their <label>.
+        for (input, term) in [
+            ("cfg-bind-address", "bind_address"),
+            ("cfg-nms-iou", "nms_iou"),
+        ] {
+            let field =
+                &cfg[at(&format!("<label for=\"{input}\">"))..at(&format!("id=\"{input}\""))];
+            assert!(
+                field.contains("</label> ") && field.contains(&format!("data-term=\"{term}\"")),
+                "{field}"
+            );
+        }
+        assert!(cfg.contains("data-term=\"dns_rebinding\""));
+        assert!(cfg.contains("Static-box suppression</label> <button type=\"button\" class=\"term term-q\" data-term=\"static_suppression\""));
         // The models JSON has its own form; the Server form carries the checkbox markers.
         assert!(cfg.contains("id=\"models-json-form\""));
         assert!(cfg.contains("name=\"inference_settings\""));
@@ -1666,6 +1903,8 @@ mod tests {
         assert_csp_clean("/test (POST)", &html);
         let (_, html) = get_text(&logs_state(), "/logs").await;
         assert!(html.contains("data-capacity=\"2000\""), "{html}");
+        // logs.js says there when the Show filter hides every event.
+        assert!(html.contains("<p class=\"muted\" id=\"log-empty\" role=\"status\" hidden></p>"));
         assert_csp_clean("/logs", &html);
 
         // The restart page passes its values as data attributes, HTML-escaped (SV-16).
@@ -1834,6 +2073,31 @@ mod tests {
         assert!(!models.contains("sticky"), "{models}");
     }
 
+    /// The Test page marks every model that would not answer Detect now, and says what Detect
+    /// gets; a ready model has neither.
+    #[test]
+    fn the_test_page_warns_for_every_model_that_does_not_answer() {
+        use crate::server::status::Kind;
+        assert_eq!(model_warning("m", Kind::Ready), ("", String::new()));
+        for (kind, note, says) in [
+            (
+                Kind::Lazy,
+                "not loaded yet",
+                "the first Detect starts loading it",
+            ),
+            (
+                Kind::Initializing,
+                "still loading",
+                "gets no detections until it is loaded",
+            ),
+            (Kind::Failed, "not loaded", "Detect is refused"),
+        ] {
+            let (n, w) = model_warning("m", kind);
+            assert_eq!(n, note);
+            assert!(w.starts_with("m is ") && w.contains(says), "{w}");
+        }
+    }
+
     #[tokio::test]
     async fn test_page_uses_dispatch_path() {
         let state = test_state();
@@ -1914,7 +2178,7 @@ mod tests {
     }
 
     /// QA-114: `assets/test.js` `PrismTestPage.noneLine` / `effective` print what
-    /// `no_objects_line` / `worker::effective_threshold` do, over a grid of Min confidence texts,
+    /// `no_objects_line` / `worker::effective_threshold` do, over a grid of Threshold field texts,
     /// model thresholds and night thresholds. Needs `node` (skipped without it, unless
     /// `BOP_REQUIRE_NODE=1`).
     #[test]
@@ -2000,7 +2264,7 @@ console.log('ok');
             .unwrap();
         assert!(
             html.contains(
-                "<p class=\"zero-state\">No objects at or above 0.50. <span class=\"muted\">Lower Min confidence to see weaker detections.</span></p>"
+                "<p class=\"zero-state\">No objects at or above 0.50. <span class=\"muted\">Lower the threshold to see weaker detections.</span></p>"
             ),
             "{html}"
         );
@@ -2046,6 +2310,12 @@ console.log('ok');
         let (s, page) = get_text(&state, "/logs").await;
         assert_eq!(s, StatusCode::OK);
         assert!(page.contains("id=\"logview\""));
+        // The server's log level (it writes the config) is a form of its own; the view's
+        // controls say they act on this page only.
+        assert!(page.contains("<form method=\"post\" action=\"/v1/logs/level\" class=\"inline log-level\" id=\"level-form\">"));
+        assert!(page.contains("aria-label=\"View (this page only)\""));
+        let view = &page[page.find("log-view").unwrap()..];
+        assert!(view.contains("id=\"show-level\"") && !view.contains("level-apply"));
         // No log file in tests, so never capped; the notice shows only when it is.
         assert!(!page.contains("reached its size cap"), "{page}");
         let capped = render(&LogsTemplate {
@@ -2360,6 +2630,79 @@ console.log('ok');
         assert_eq!(got[0], (vec![], "a:hover".to_string()));
         assert_eq!(got[1].0, vec!["@media (hover: hover)".to_string()]);
         assert_eq!(got[2], (vec![], "c".to_string()));
+    }
+
+    /// Nothing inside a sideways scroller widens the page: `.scroll` is the containing block of a
+    /// header's absolute `.sr-only` text (it landed past the window's edge and scrolled the whole
+    /// Config page), and the Config Models table turns into cards by its box's width (container
+    /// `mc`), never by the window's, so it never needs a sideways scroll of its own.
+    #[test]
+    fn scrollers_hold_what_is_inside_them() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let body = |sel: &str| {
+            let i = css
+                .find(&format!("\n{sel} {{"))
+                .unwrap_or_else(|| panic!("{sel}"));
+            let rest = &css[i..];
+            rest[..rest.find('}').unwrap()].to_string()
+        };
+        assert!(body(".scroll").contains("position: relative"));
+        assert!(body(".scroll:has(> table.model-card)").contains("container: mc / inline-size"));
+        let cards: Vec<&Vec<String>> = rules
+            .iter()
+            .filter(|(_, sel)| sel == "table.model-card > thead")
+            .map(|(within, _)| within)
+            .collect();
+        assert!(
+            cards
+                .iter()
+                .any(|w| w.iter().any(|p| p.starts_with("@container mc (width <"))),
+            "{cards:?}"
+        );
+        assert!(
+            !cards
+                .iter()
+                .any(|w| w.iter().any(|p| p.contains("max-width: 900px"))),
+            "the window no longer decides: {cards:?}"
+        );
+        // An in-place row menu's items are as wide as their words: a narrow last column once
+        // squeezed them to one letter per line.
+        assert!(
+            body("details.row-menu.in-place .row-menu-items").contains("min-width: max-content")
+        );
+        assert!(!css.contains(".row-menu-items { min-width: 0; }"));
+        assert!(css.contains("table.model-card > tbody > tr > td:empty { display: none; }"));
+        // Home's Models and Stats: cards while their box is narrower than the table needs, the
+        // phones' Sort by with them; the device wraps instead of being cut.
+        assert!(body(".cq-cards").contains("container: cq-cards / inline-size"));
+        assert!(body(".cq-cards.cq-wide").contains("container-name: cq-cards-wide"));
+        for name in ["cq-cards", "cq-cards-wide"] {
+            let within = |sel: &str| {
+                rules.iter().any(|(w, s)| {
+                    s == sel
+                        && w.iter()
+                            .any(|p| p.starts_with(&format!("@container {name} (width <")))
+                })
+            };
+            for sel in [
+                "table.rcards > thead",
+                ".sort-tools .sort-by",
+                ".scroll:has(> table.rcards)",
+                "table.stats.rcards td:first-child",
+            ] {
+                assert!(within(sel), "{name}: {sel}");
+            }
+        }
+        let home = include_str!("../../templates/welcome.html");
+        let stats = include_str!("../../templates/stats.html");
+        assert!(home.contains(
+            "<div class=\"cq-cards\"><div class=\"scroll\">\n<table class=\"models rcards\""
+        ));
+        assert!(stats.contains("<div class=\"cq-cards cq-wide\"><div class=\"scroll\""));
+        assert!(css.contains("table.models td.dev, table.stats td.dev { white-space: normal;"));
+        assert!(!css.contains("td.trunc"));
+        assert!(!home.contains("class=\"trunc\"") && !stats.contains("class=\"trunc\""));
     }
 
     /// Phones and tablets: a tap leaves `:hover` set (iOS until the next tap elsewhere), so a

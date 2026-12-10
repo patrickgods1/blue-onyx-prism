@@ -1,40 +1,49 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}Home{% endblock %}
 {% block content %}
 <h1>Blue Onyx Prism {{ version }}</h1>
+<p class="home-status {% if status.ready %}is-ready{% else %}not-ready{% endif %}" id="home-status">{{ status.line }}</p>
+{% if let Some(b) = status.banner %}<div class="{{ b.tone }} home-banner" id="home-banner" role="{% if b.tone == "error" %}alert{% else %}status{% endif %}"><p>{{ b.text }}</p>{% if !b.links.is_empty() %}<p class="home-fix">{% for l in b.links %}<a class="btn small secondary" href="{{ l.href }}">{{ l.label }}</a>{% endfor %}</p>{% endif %}</div>{% endif %}
+<p class="muted" id="home-clients">{{ clients_line }}</p>
+{% if !detection_refused.is_empty() %}<div id="detection-refused"><p class="error">Detection requests were refused, so a Blue Iris there gets no detections and misses alerts. Allow only the addresses you know, in the config file on the server (it applies at once; <code>detection_clients</code>, README "Detection clients"):</p>
+<ul>{% for line in detection_refused %}<li>{{ line }}</li>{% endfor %}</ul></div>{% endif %}
 <p id="update-hint" class="notice" hidden></p>
 <section class="facts">
-  <div><span class="k">Running on</span> <span class="v">{{ in_use }}</span></div>
-  <div><span class="k">Auto device</span> <span class="v">{{ auto_pick }}</span></div>
+  <div><span class="k">Running on</span> <span class="v">{{ status.running }}</span></div>
+  <div><span class="k">Uptime</span> <span class="v">{{ uptime }}</span></div>
+  <div id="home-dataset"><span class="k">Dataset</span> <span class="v">{{ dataset_state }} &middot; {{ dataset_frames }} collected {% call ui::term("frames_collected", "frames collected") %}{% endcall %}<span data-home="counts"> &middot; <span data-home="to-review">&hellip;</span> to review {% call ui::term("frames_to_review", "frames to review") %}{% endcall %} &middot; <span data-home="reviewed">&hellip;</span> reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}</span><span data-home="problem" class="error-text" hidden></span> (<a href="/train/collect">Collect</a>)</span></div>
+</section>
+<details class="more-line" id="home-hardware"><summary>Hardware and runtimes: {{ auto_pick }} <span class="more-word" aria-hidden="true">More</span></summary>
+<section class="facts">
   <div><span class="k">Hardware profile</span> <span class="v">{{ profile }}</span></div>
   <div><span class="k">OpenVINO</span> <span class="v">{{ openvino_version }}</span></div>
   <div><span class="k">ONNX Runtime</span> <span class="v">{{ onnxruntime }}</span></div>
   <div><span class="k">OpenVINO devices</span> <span class="v">{{ devices }}</span></div>
   <div><span class="k">GPUs</span> <span class="v">{% if gpus.is_empty() %}none detected{% else %}{% for g in gpus %}{% if !loop.first %}; {% endif %}{{ g }}{% endfor %}{% endif %}</span></div>
-  <div><span class="k">Uptime</span> <span class="v">{{ uptime }}</span></div>
-  <div><span class="k">Dataset</span> <span class="v">{{ dataset_line }} (<a href="/train/collect">Collect</a>)</span></div>
+  <div id="home-disk"><span class="k">Disk use</span> <span class="v"><a href="/config#storage">Config &gt; Resources &gt; Storage</a></span></div>
 </section>
-{% if let Some(d) = dataset_stopped %}<p class="error">Dataset collection stopped: {{ d }}. It starts again by itself once space is free; see the <a href="/train/collect">Collect</a> tab.</p>{% endif %}
+</details>
+{% if let Some(d) = dataset_stopped %}<p class="error">Dataset collection stopped: {{ d }}. It starts again by itself once space is free; see the <a href="/train/collect">Collect</a> tab, and what uses the disk on <a href="/config#storage">Config &gt; Resources &gt; Storage</a>.</p>{% endif %}
 {% if !collecting %}<p class="muted">Want a model trained on your own cameras? <a href="/train/collect">Turn on collecting</a> to start gathering frames.</p>{% endif %}
 {% if let Some(n) = force_cpu_note %}<p class="warn">{{ n }} <a href="/config#inference">Change</a></p>{% endif %}
 {% if let Some(n) = openvino_note %}<p class="warn">{{ n }}</p>{% endif %}
-{% if !detection_refused.is_empty() %}<div id="detection-refused"><p class="error">Detection requests were refused, so a Blue Iris there gets no detections and misses alerts. Allow only the addresses you know, in the config file on the server (it applies at once; <code>detection_clients</code>, README "Detection clients"):</p>
-<ul>{% for line in detection_refused %}<li>{{ line }}</li>{% endfor %}</ul></div>{% endif %}
 {% include "revert.html" %}
 <h2>Models</h2>
-<div class="scroll">
+{% if models.is_empty() %}<p class="muted" id="home-models-empty">No model is enabled: enable one on <a href="/config#tab-models">Config &gt; Models</a>.</p>{% else %}
+<div class="cq-cards"><div class="scroll">
 <table class="models rcards" data-sort="models" data-sort-default="best">
 <thead><tr><th>Model</th><th>Default</th><th>State</th><th>Device</th><th class="num">Requests</th><th class="num">Queue</th><th data-sort-off><span class="sr-only">Pending</span></th></tr></thead>
 <tbody>
 {% for m in models %}
-<tr class="st-{{ m.state_class }}" data-model="{{ m.name }}"{% if let Some(b) = m.best %} data-best="{{ b }}"{% endif %}><td>{{ m.name }}</td><td data-label="Default">{% if m.is_default %}yes{% endif %}</td><td>{{ m.state }}{% if let Some(d) = m.state_detail %}<br><span class="detail">{{ d }}</span>{% endif %}</td><td class="trunc" data-label="Device" title="{{ m.provider }}">{{ m.provider }}</td><td class="num" data-label="Requests">{{ m.requests }}</td><td class="num" data-label="Queue">{{ m.queue }}</td><td class="rc-badge"><button type="button" class="term tag restart pending-badge" data-model="{{ m.name }}" data-key="{{ m.key }}" data-tip="{{ m.pending }}"{% if m.pending.is_empty() %} hidden{% endif %}>restart needed</button></td></tr>
+<tr class="st-{{ m.state_class }}" data-model="{{ m.name }}"{% if let Some(b) = m.best %} data-best="{{ b }}"{% endif %}><td>{{ m.name }}</td><td data-label="Default">{% if m.is_default %}yes{% endif %}</td><td>{% if let Some(f) = m.fail %}<details class="more-line home-fail"><summary>{{ m.state }} {{ f.short }} <span class="more-word" aria-hidden="true">More</span></summary>{% if let Some(d) = m.state_detail %}<p class="detail">{{ d }}</p>{% endif %}{% if !f.links.is_empty() %}<p class="home-fix">{% for l in f.links %}<a href="{{ l.href }}">{{ l.label }}</a>{% endfor %}</p>{% endif %}</details>{% else %}{{ m.state }}{% if let Some(d) = m.state_detail %}<br><span class="detail">{{ d }}</span>{% endif %}{% endif %}</td><td class="dev" data-label="Device">{{ m.provider }}</td><td class="num" data-label="Requests">{{ m.requests }}</td><td class="num" data-label="Queue">{{ m.queue }}</td><td class="rc-badge"><button type="button" class="term tag restart pending-badge" data-model="{{ m.name }}" data-key="{{ m.key }}" data-tip="{{ m.pending }}"{% if m.pending.is_empty() %} hidden{% endif %}>restart needed</button></td></tr>
 {% endfor %}
 </tbody>
 </table>
-</div>
-{% if models.is_empty() %}<p class="error">No models are enabled. Enable one on the <a href="/config">Config</a> page and restart.</p>{% endif %}
+</div></div>
+{% endif %}
 <h2>Usage</h2>
-<p>Point Blue Iris (Settings &rarr; AI) at this server's address and port {{ port }}: plain HTTP, <code>http://&lt;this server's IP address&gt;:{{ port }}</code>, not the HTTPS address of this page (Blue Iris neither signs in nor speaks HTTPS, and needs no account).</p>
+<p>Point Blue Iris (Settings &rarr; AI) at this server's address and port {{ port }}: plain HTTP, <code>http://&lt;this server's IP address&gt;:{{ port }}</code>, not the HTTPS address of this page (Blue Iris neither signs in nor speaks HTTPS, and needs no account). {{ clients_line }}</p>
 <ul>
   <li><code>POST /v1/vision/detection</code> &mdash; multipart field <code>image</code>, optional <code>min_confidence</code>; served by the default model{% if !default_model.is_empty() %} (<code>{{ default_model }}</code>){% endif %}.</li>
   <li><code>POST /v1/vision/custom/&lt;model&gt;</code> &mdash; same, served by a named model.</li>

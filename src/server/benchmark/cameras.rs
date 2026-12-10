@@ -20,6 +20,10 @@ use serde_json::value::RawValue;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The row's state while the first walk of the folder runs: the Run page then links "reload for
+/// the numbers" (no route answers the count alone, and asking for the whole page again is heavy).
+pub(super) const COUNTING: &str = "counting";
+
 /// How long the page waits for the first walk of the folder before it shows "counting".
 const PAGE_WAIT: Duration = Duration::from_millis(1500);
 
@@ -81,11 +85,8 @@ pub(super) fn dataset_row(c: &Config, checked: bool) -> DatasetRow {
             ..base
         },
         None => DatasetRow {
-            tests: format!(
-                "Counting the reviewed frames of {} (reload for the numbers)",
-                src.dir.display()
-            ),
-            state_text: "counting".into(),
+            tests: format!("Counting the reviewed frames of {}", src.dir.display()),
+            state_text: COUNTING.into(),
             ..base
         },
     }
@@ -457,6 +458,8 @@ mod tests {
             html.contains("2 frames \u{b7} 1 camera \u{b7} 2 camera days"),
             "the line"
         );
+        // Counted: no reload link.
+        assert!(!html.contains("reload for the numbers"), "{html}");
         // No reviewed frame: shown, not selectable, with what to do.
         let st = state();
         let (_, v) = call(&st, get("/benchmark/run")).await;

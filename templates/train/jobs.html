@@ -34,7 +34,7 @@
         <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused. Finish now: it stops after this epoch and keeps the best checkpoint." aria-label="What Pause, Resume and Finish now do">?</button></div>
         {% else %}<div class="inline-row">{% if r.can_retry %}<form method="post" action="/train/jobs/retry-export" class="inline"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small" title="Make the model from the best checkpoint this run left, without training again.">Retry export</button></form>{% endif %}
         <details class="row-menu"><summary aria-label="More actions for run {{ r.name }}">&hellip;</summary><div class="row-menu-items">
-          <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small">Remove from list</button></form>
+          <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small secondary">Remove from list</button></form>
           {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
         </div></details></div>{% endif %}
       </td>
@@ -52,7 +52,7 @@
         <form method="post" action="/train/jobs/cancel" class="inline"><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small danger">Cancel</button></form>
         <button type="button" class="term term-q" data-tip="Pause: its processes stop where they are; models stay loaded and GPU memory stays in use, and nothing else on the queue starts until you resume or cancel it. Resume: it goes on exactly where it was paused." aria-label="What Pause and Resume do">?</button></div>
         {% else %}<details class="row-menu"><summary aria-label="More actions for {{ t.title }}">&hellip;</summary><div class="row-menu-items">
-          <form method="post" action="/train/jobs/remove" data-confirm="Remove {{ t.title }} from the list?"><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small">Remove from list</button></form>
+          <form method="post" action="/train/jobs/remove" data-confirm="Remove {{ t.title }} from the list?"><input type="hidden" name="id" value="{{ t.id }}"><input type="hidden" name="tab" value="{{ tab }}">{% call keep() %}{% endcall %}<button type="submit" class="small secondary">Remove from list</button></form>
         </div></details>{% endif %}
       </td>
     </tr>

@@ -293,6 +293,14 @@ fn compare_ranks_groups_budget_and_headline() {
     assert!(good.flags.low_confidence.is_none());
     assert_eq!(good.folds, 5);
     assert!(v.headline.contains("has the best F1"), "{}", v.headline);
+    let j = serde_json::to_value(&v).unwrap();
+    assert_eq!(
+        j["headlineParts"]["best"]["model"],
+        v.rows[0].model.as_str()
+    );
+    assert!(
+        j["headlineParts"]["sameDevice"].is_string() || j["headlineParts"]["sameDevice"].is_null()
+    );
     assert!(
         v.headline.contains("not clearly different"),
         "{}",
@@ -480,6 +488,32 @@ fn tune_lists_the_grid_the_pick_and_the_examples() {
         assert!(j.get(k).is_some(), "{k}");
     }
     assert!(j["grid"][0].get("fn").is_some() && j["grid"][0].get("fa100").is_some());
+    for k in ["missFrames", "fpFrames", "emptyAlerts"] {
+        assert!(j["grid"][0][k].is_u64(), "{k}");
+    }
+    // Frames per grid value: never more than the objects or boxes they hold, none exactly when
+    // there are none, and the empty frames alerting give FA/100 exactly.
+    for r in &t.grid {
+        assert!(r.miss_frames <= r.fn_ && r.fp_frames <= r.fp, "{r:?}");
+        assert!(
+            r.empty_alerts <= r.fp_frames && r.empty_alerts <= t.empty_frames,
+            "{r:?}"
+        );
+        assert_eq!(
+            (r.miss_frames == 0, r.fp_frames == 0),
+            (r.fn_ == 0, r.fp == 0),
+            "{r:?}"
+        );
+        let fa100 = 100.0 * r.empty_alerts as f64 / t.empty_frames as f64;
+        assert!((r.fa100.unwrap() - fa100).abs() < 1e-9, "{r:?}");
+    }
+    assert!(t.grid.iter().any(|r| r.miss_frames > 0 && r.fp_frames > 0));
+    let at_saved = t
+        .grid
+        .iter()
+        .find(|r| (r.threshold - 0.5).abs() < 1e-6)
+        .cloned()
+        .unwrap();
     // A precision target it cannot reach is reported and not savable.
     let strict = Goal {
         optimize_for: Optimize::Threshold(Objective::Precision(0.99)),
@@ -521,6 +555,23 @@ fn tune_lists_the_grid_the_pick_and_the_examples() {
     assert_eq!(ex.frames[0].camera.as_deref(), Some("a"));
     let fa = tune::images(&w.results, &w.preds, req(tune::Kind::Fa, 0, 200)).unwrap();
     assert!(fa.frames.iter().all(|f| f.top_false == Some(0.7)));
+    // The grid's frame counts at the saved threshold are the strips' totals there.
+    assert_eq!(
+        (at_saved.miss_frames, at_saved.fp_frames),
+        (ex.total, fa.total)
+    );
+    let misses = tune::images(&w.results, &w.preds, req(tune::Kind::Miss, 0, 1000)).unwrap();
+    assert_eq!(
+        (misses.frames.len(), fa.frames.len()),
+        (misses.total, fa.total)
+    );
+    assert_eq!(
+        (at_saved.fn_, at_saved.fp),
+        (
+            misses.frames.iter().map(|f| f.missed).sum::<usize>(),
+            fa.frames.iter().map(|f| f.false_positives).sum::<usize>()
+        )
+    );
     // Every frame, the most errors first, in pages; one camera; the boxes' space.
     let all = tune::images(&w.results, &w.preds, req(tune::Kind::All, 0, 200)).unwrap();
     assert!(all.total >= ex.total.max(fa.total), "every frame");
@@ -880,6 +931,36 @@ fn the_headline_names_the_rows_not_clearly_below_the_best() {
         "{h}"
     );
     assert!(!h.contains(&second), "{h}");
+    // The page's parts name the same rows: the best and exactly the third.
+    let p = compare::headline_parts(&rows, &Goal::default()).unwrap();
+    assert_eq!(
+        (p.best.model.as_str(), p.best.device.as_str()),
+        (rows[0].model.as_str(), rows[0].device.as_str())
+    );
+    let ties: Vec<String> = p
+        .ties
+        .iter()
+        .map(|c| format!("{} on {}", c.model, c.device))
+        .collect();
+    assert_eq!(ties, [third]);
+    assert!(!p.others_worse);
+    assert_eq!(p.metric, "F1");
+    let values = [&rows[0], &rows[2]].map(|r| r.metric.as_ref().unwrap().value);
+    assert_eq!(
+        p.range,
+        Some([values[0].min(values[1]), values[0].max(values[1])])
+    );
+    assert_eq!(
+        p.same_device,
+        (rows[2].device == rows[0].device).then(|| rows[0].device.clone())
+    );
+    // Every other row clearly below: no ties, the others are worse; no ok best: no parts.
+    rows[2].vs_best = Some(below);
+    let p = compare::headline_parts(&rows, &Goal::default()).unwrap();
+    assert!(p.ties.is_empty() && p.others_worse, "{p:?}");
+    assert_eq!(p.same_device.as_deref(), Some(rows[0].device.as_str()));
+    rows[0].block = Block::TooSlow;
+    assert!(compare::headline_parts(&rows, &Goal::default()).is_none());
 }
 
 /// S3: a fold whose other folds hold no counted object borrows the pick on every frame: its

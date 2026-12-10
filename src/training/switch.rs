@@ -186,7 +186,7 @@ pub fn copy_settings(
     );
     if !from.device_thresholds.is_empty() {
         r.no(
-            "Confidence per device",
+            "Threshold per device",
             format!("measured for {source}, not for this model; use the suggestion instead"),
         );
     }

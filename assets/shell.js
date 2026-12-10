@@ -15,6 +15,8 @@
 // - Row menus: `details.row-menu` (a row's "…" with its destructive actions, each opening the
 //   form's own confirm) closes on a click outside it, on Esc (the focus back on its summary) and
 //   when another opens.
+// - Listeners: S.onSummary(fn) gets every summary the page shows (Home's dataset counts), the last
+//   one at once when there is one.
 // Pure part (globalThis.PrismShell, node-tested in tests/it/js_shell.rs): badges(summary) -> the
 // text and spoken label of each badge, or null for none; short(n) the count a badge shows.
 (function (root) {
@@ -52,7 +54,13 @@
   if (typeof document === "undefined") return; // a node test: the pure part only
 
   // ---- badges ------------------------------------------------------------------------------------
+  // Every summary this page gets (the rail's poll or train-area.js's) also goes to the listeners
+  // of S.onSummary (Home's dataset counts): one poll per page, never a second one.
+  var listeners = [], last = null;
+  S.onSummary = function (fn) { listeners.push(fn); if (last) fn(last); };
   S.show = function (summary) {
+    last = summary;
+    listeners.forEach(function (fn) { fn(summary); });
     var b = badges(summary);
     Object.keys(b).forEach(function (key) {
       var slot = document.querySelector('[data-badge="' + key + '"]');

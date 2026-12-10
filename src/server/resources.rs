@@ -641,7 +641,7 @@ mod tests {
             "available"
         );
 
-        // A loaded runtime is not removed: restart required.
+        // A loaded runtime is not removed: in use.
         std::fs::create_dir_all(root.join("openvino")).unwrap();
         std::fs::write(
             root.join("openvino/.installed.json"),
@@ -651,7 +651,10 @@ mod tests {
         let (s, b) = post_action(&state, "/v1/resources/remove", "id=openvino-runtime").await;
         assert_eq!(s, StatusCode::CONFLICT, "{b}");
         assert!(
-            b["message"].as_str().unwrap().contains("restart required"),
+            b["message"]
+                .as_str()
+                .unwrap()
+                .contains("in use: loaded by this server"),
             "{b}"
         );
         assert!(root.join("openvino/.installed.json").exists());
@@ -1197,7 +1200,7 @@ mod tests {
         assert!(!root.join("models/yolo26n.onnx").exists());
         let (_, html) = get_text(&state, "/config").await;
         assert!(
-            html.contains("Remove the leftover YOLO26 nano files?"),
+            html.contains("Delete the leftover YOLO26 nano files?"),
             "{html}"
         );
         // The page renders the Export button with the AGPL confirm.

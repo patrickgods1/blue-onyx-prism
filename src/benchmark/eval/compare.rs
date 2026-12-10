@@ -417,7 +417,10 @@ pub struct CompareView {
     pub goal: GoalView,
     pub sets: Vec<SetOption>,
     pub set: Option<SetInfo>,
+    /// One sentence (the CLI prints it; the page words [`Self::headline_parts`]).
     pub headline: String,
+    /// The headline's facts (None when no row meets the goal: `headline` says why).
+    pub headline_parts: Option<HeadlineParts>,
     /// Best first.
     pub rows: Vec<Row>,
     pub missing: Vec<Missing>,
@@ -720,6 +723,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         sets: options,
         set: None,
         headline: String::new(),
+        headline_parts: None,
         rows: Vec::new(),
         missing: Vec::new(),
         notes: Vec::new(),
@@ -925,6 +929,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         .filter_map(|&i| by_index.get_mut(i).and_then(Option::take))
         .collect();
     view.headline = headline(&view.rows, goal);
+    view.headline_parts = headline_parts(&view.rows, goal);
     let (objects, empty, groups) = first_frames.unwrap_or_default();
     if !classes.is_empty() && view.rows.iter().all(|r| r.metric.is_none()) {
         view.notes.push(format!(
@@ -934,14 +939,14 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
     }
     if goal.optimize_for.rank_only() {
         view.notes.push(format!(
-            "{} needs no confidence; each row's confidence is picked for {}.",
+            "{} needs no threshold; each row's threshold is picked for {}.",
             goal.optimize_for.short(),
             objective_short(goal.tune_for)
         ));
     }
     view.notes.push(
         "Figures are cross-validated over camera days (single images on public sets): the \
-         confidence is picked on the other folds and counted on each fold; \u{b1} is the 95% \
+         threshold is picked on the other folds and counted on each fold; \u{b1} is the 95% \
          interval of a cluster bootstrap. Rows sharing a rank are not clearly different."
             .to_string(),
     );
@@ -992,6 +997,82 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
     view
 }
 
+/// One combo of the headline with its goal metric.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeadlineCombo {
+    pub model: String,
+    pub device: String,
+    pub value: Option<f64>,
+}
+
+impl HeadlineCombo {
+    fn of(r: &Row) -> Self {
+        Self {
+            model: r.model.clone(),
+            device: r.device.clone(),
+            value: r.metric.as_ref().map(|m| m.value),
+        }
+    }
+}
+
+/// The facts of [`headline`] for the page to word: the best ok row, exactly the ok rows the
+/// sentence calls not clearly different ([`ties_of`]), the goal metric's range over them, and the
+/// device they all run on when they share one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadlineParts {
+    pub best: HeadlineCombo,
+    pub ties: Vec<HeadlineCombo>,
+    /// The goal metric's short name ("F2").
+    pub metric: String,
+    pub within_budget: bool,
+    /// Other ok rows exist and every one is clearly below the best.
+    pub others_worse: bool,
+    pub low_confidence: bool,
+    /// The lowest and highest goal metric of the best and its ties (None without values).
+    pub range: Option<[f64; 2]>,
+    /// The device of the best and every tie, when they share one.
+    pub same_device: Option<String>,
+}
+
+/// The ok rows after the best whose paired difference from it is not clearly below 0, whatever
+/// rank group a row landed in: the headline's "not clearly different" ones (S4).
+fn ties_of(rows: &[Row]) -> impl Iterator<Item = &Row> {
+    rows.iter()
+        .skip(1)
+        .filter(|r| r.block == Block::Ok && !r.vs_best.is_some_and(|d| d.clearly_below()))
+}
+
+/// [`HeadlineParts`] of `rows` (best first); None when the first row does not meet the goal.
+pub fn headline_parts(rows: &[Row], goal: &Goal) -> Option<HeadlineParts> {
+    let best = rows.first().filter(|r| r.block == Block::Ok)?;
+    let ties: Vec<&Row> = ties_of(rows).collect();
+    let values: Vec<f64> = std::iter::once(best)
+        .chain(ties.iter().copied())
+        .filter_map(|r| r.metric.as_ref().map(|m| m.value))
+        .collect();
+    let range = values
+        .iter()
+        .copied()
+        .reduce(f64::min)
+        .zip(values.iter().copied().reduce(f64::max))
+        .map(|(lo, hi)| [lo, hi]);
+    let same_device = ties
+        .iter()
+        .all(|r| r.device == best.device)
+        .then(|| best.device.clone());
+    Some(HeadlineParts {
+        best: HeadlineCombo::of(best),
+        ties: ties.iter().map(|r| HeadlineCombo::of(r)).collect(),
+        metric: goal.optimize_for.short(),
+        within_budget: goal.speed_budget_ms.is_some(),
+        others_worse: ties.is_empty() && rows.iter().filter(|r| r.block == Block::Ok).count() > 1,
+        low_confidence: best.flags.low_confidence.is_some(),
+        range,
+        same_device,
+    })
+}
+
 /// One sentence: the best combo, the ok rows not clearly different from it ([`Row::vs_best`]),
 /// or why nothing meets the goal.
 pub fn headline(rows: &[Row], goal: &Goal) -> String {
@@ -1023,12 +1104,7 @@ pub fn headline(rows: &[Row], goal: &Goal) -> String {
             why.join(", ")
         );
     };
-    // Exactly the ok rows whose paired difference from the best row is not clearly below 0
-    // (whatever rank group a row landed in).
-    let ties: Vec<String> = rows
-        .iter()
-        .skip(1)
-        .filter(|r| r.block == Block::Ok && !r.vs_best.is_some_and(|d| d.clearly_below()))
+    let ties: Vec<String> = ties_of(rows)
         .map(|r| format!("{} on {}", r.model, r.device))
         .collect();
     let mut s = format!(

@@ -67,11 +67,23 @@ pub struct Part {
     pub note: String,
 }
 
+/// A path as the card writes it: without Windows' verbatim prefix (`\\?\`, which
+/// `canonicalize` adds) and, on Windows, with backslashes only (a configured `D:/data` joined
+/// with `cache` would read `D:/data\cache`).
+fn path_text(p: &Path) -> String {
+    let s = crate::config::strip_verbatim(&p.display().to_string());
+    if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s
+    }
+}
+
 impl Part {
     fn new(title: impl Into<String>, path: &Path, bytes: u64) -> Self {
         Self {
             title: title.into(),
-            path: path.display().to_string(),
+            path: path_text(path),
             bytes,
             size: format_size(bytes),
             note: String::new(),
@@ -84,7 +96,7 @@ impl Item {
         Self {
             id: id.into(),
             title: title.into(),
-            path: path.display().to_string(),
+            path: path_text(path),
             bytes,
             size: format_size(bytes),
             note: String::new(),
@@ -230,7 +242,7 @@ fn staging_item(
         let elsewhere: Vec<String> = staging
             .iter()
             .filter(|p| p.parent() != Some(models))
-            .map(|p| p.display().to_string())
+            .map(|p| path_text(p))
             .collect();
         let mut n = format!(
             "{} folder(s) of training runs that stopped before installing their model",
@@ -251,7 +263,7 @@ fn staging_item(
             crashed_exports
                 .iter()
                 .take(5)
-                .map(|x| x.path.display().to_string())
+                .map(|x| path_text(&x.path))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -263,7 +275,7 @@ fn staging_item(
             model_exports
                 .iter()
                 .take(5)
-                .map(|p| p.display().to_string())
+                .map(|p| path_text(p))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -334,7 +346,7 @@ fn unfinished_item(
             shown
                 .iter()
                 .take(5)
-                .map(|p| p.display().to_string())
+                .map(|p| path_text(p))
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -372,7 +384,7 @@ fn compiled_parts(entries: &[caches::CompiledUse]) -> Vec<Part> {
             } else {
                 e.model
                     .as_ref()
-                    .map(|m| format!("compiled from {}", m.display()))
+                    .map(|m| format!("compiled from {}", path_text(m)))
                     .unwrap_or_default()
             };
             part
@@ -573,7 +585,7 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>) -> Vec<Item> {
     let in_use = library.and_then(Path::parent);
     let loads = in_use.map_or_else(
         || "no ONNX Runtime library is found to load".to_string(),
-        |d| format!("it loads the one in {}", d.display()),
+        |d| format!("it loads the one in {}", path_text(d)),
     );
     let remove = "kept so switching back needs no download; Remove it on the Resources card \
                   (runtimes), refused while a running process has it loaded";
@@ -843,7 +855,7 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
                 kept.len(),
                 kept.iter()
                     .take(5)
-                    .map(|w| w.dir.display().to_string())
+                    .map(|w| path_text(&w.dir))
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
@@ -1576,5 +1588,25 @@ mod tests {
         assert!(note.contains("1 superseded compiled model(s)"), "{note}");
         assert_eq!(superseded_note(&entries[..1]), "");
         assert!(compiled_parts(&[]).is_empty());
+    }
+
+    /// The card writes a path one way: no verbatim prefix, and on Windows no forward slash.
+    #[test]
+    fn paths_are_written_one_way() {
+        if cfg!(windows) {
+            assert_eq!(path_text(Path::new(r"\\?\D:\data\cache")), r"D:\data\cache");
+            assert_eq!(
+                path_text(&Path::new("D:/data").join("cache")),
+                r"D:\data\cache"
+            );
+            assert_eq!(
+                path_text(Path::new(r"\\?\UNC\nas\share/x")),
+                r"\\nas\share\x"
+            );
+        } else {
+            assert_eq!(path_text(Path::new("/srv/data/cache")), "/srv/data/cache");
+        }
+        let p = Part::new("t", Path::new(r"\\?\C:\x"), 1);
+        assert!(!p.path.starts_with(r"\\?\"), "{}", p.path);
     }
 }

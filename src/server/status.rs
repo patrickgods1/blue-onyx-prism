@@ -87,6 +87,22 @@ pub(super) fn overall(kinds: &[Kind]) -> Overall {
     }
 }
 
+/// A worker's [`Kind`]: what `/v1/status` reports for it and what Home's first line reads
+/// ([`super::home`]). A lazy model not loaded yet is [`Kind::Lazy`] (it serves).
+pub(super) fn kind_of(w: &crate::worker::WorkerHandle) -> Kind {
+    kind_in(&w.state.get(), w)
+}
+
+/// [`kind_of`] for a state already read (one read gives the kind and its detail).
+fn kind_in(state: &ModelState, w: &crate::worker::WorkerHandle) -> Kind {
+    match state {
+        ModelState::Ready => Kind::Ready,
+        ModelState::Failed(_) => Kind::Failed,
+        ModelState::Initializing if w.accepts_while_initializing() => Kind::Lazy,
+        ModelState::Initializing => Kind::Initializing,
+    }
+}
+
 #[allow(clippy::unused_async, reason = "axum handlers are async")]
 pub(super) async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let workers = state.registry.workers();
@@ -94,11 +110,13 @@ pub(super) async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let mut models = Vec::with_capacity(workers.len());
     let mut loading = Vec::new();
     for w in &workers {
-        let (kind, detail) = match w.state.get() {
-            ModelState::Ready => (Kind::Ready, None),
-            ModelState::Failed(m) => (Kind::Failed, Some(m)),
-            ModelState::Initializing if w.accepts_while_initializing() => (Kind::Lazy, None),
-            ModelState::Initializing => (Kind::Initializing, state_view(w).2),
+        // One read of the state gives both the kind and its detail.
+        let st = w.state.get();
+        let kind = kind_in(&st, w);
+        let detail = match st {
+            ModelState::Failed(m) => Some(m),
+            _ if kind == Kind::Initializing => state_view(w).2,
+            _ => None,
         };
         kinds.push(kind);
         if kind == Kind::Initializing {

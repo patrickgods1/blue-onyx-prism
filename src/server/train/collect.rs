@@ -813,7 +813,10 @@ mod tests {
         let (state, dir) = dataset_state();
         put_frame(&dir, "ir/cam/2026-10-22", "20261022T010203004Z_a");
         let (_, body) = get_text(&state, "/").await;
-        assert!(body.contains("not collecting, 1 frame so far"), "{body}");
+        assert!(
+            body.contains("not collecting &middot; 1 collected"),
+            "{body}"
+        );
         assert!(body.contains("href=\"/train/collect\""));
         assert!(
             body.contains("Turn on collecting"),
@@ -821,7 +824,7 @@ mod tests {
         );
         let (state, _) = collecting_state(Some(dir.clone()));
         let (_, body) = get_text(&state, "/").await;
-        assert!(body.contains(">collecting, 1 frame so far"), "{body}");
+        assert!(body.contains(">collecting &middot; 1 collected"), "{body}");
         assert!(!body.contains("Turn on collecting"), "{body}");
         let _ = std::fs::remove_dir_all(dir);
     }

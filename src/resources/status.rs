@@ -8,7 +8,7 @@
 //!   holds nothing else: `manager::exclusively_ours`; an install merged into a folder with other
 //!   files is left for the user to tidy by hand). It refuses
 //!   while the resource downloads, when this process has the runtime loaded (OpenVINO, the
-//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "restart required"), and when an
+//!   loaded ONNX Runtime flavor, preloaded CUDA libraries: "in use"), and when an
 //!   enabled model of the config uses the model files. Disabled config entries using them are
 //!   dropped with them (`actions::Removed::config_entries`, saved by the server's config writer).
 //!   A runtime's downloaded update waiting for the next start that loads it (`.<name>.pending`)
@@ -709,7 +709,7 @@ pub(super) fn remove_blocked(
     if status.is_some_and(|s| !s.state.is_final()) {
         return Some("downloading; wait until it finishes".into());
     }
-    let restart = "loaded by this process; restart required (stop the service, then remove it)";
+    let restart = "in use: loaded by this server; stop the service, then remove it";
     let exporting = ctx
         .and_then(|c| c.provisioner.exporter())
         .is_some_and(|e| e.busy());
@@ -919,7 +919,7 @@ fn download_row(
         ),
         (_, RowState::Installed) if staged => format!(
             "installed {}; {} is downloaded ({}) and replaces it at the next start that \
-             loads it (restart the service to use it; Remove deletes both)",
+             loads it (restart the service to use it; Delete files… deletes both)",
             installed.installed_version(r.id).unwrap_or("?"),
             r.version,
             catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b))
@@ -982,12 +982,12 @@ fn with_pending(
     match pending {
         Some((p, bytes)) if !on_disk => format!(
             "{state_text}; a downloaded update ({}) waits in {} for an install that is gone; \
-             Remove deletes it",
+             Delete files… deletes it",
             catalog::format_size(*bytes),
             p.display()
         ),
         Some((p, bytes)) if !staged => format!(
-            "{state_text}; an earlier downloaded update ({}) waits in {} (Remove deletes both)",
+            "{state_text}; an earlier downloaded update ({}) waits in {} (Delete files… deletes both)",
             catalog::format_size(*bytes),
             p.display()
         ),
@@ -1009,7 +1009,7 @@ fn update_tail(r: &Resource, need: Option<&resolve::Need>, loaded: bool) -> Stri
     let when = if r.kind == ResourceKind::Model {
         "used the next time the model loads"
     } else {
-        "used after a restart"
+        "used at the next start"
     };
     let later = loaded || need.is_some_and(|n| n.after_restart);
     match need.map(|n| n.blocking_models.as_slice()) {
@@ -1202,7 +1202,7 @@ fn export_row(
             row.removable = blocked.is_none();
             row.remove_blocked = blocked;
             row.state_text.push_str(&format!(
-                "; {} leftover file(s) of an earlier export on disk (Remove deletes them)",
+                "; {} leftover file(s) of an earlier export on disk (Delete files… deletes them)",
                 left.len()
             ));
         }
@@ -1338,7 +1338,7 @@ mod tests {
             "{alone}"
         );
         assert!(
-            alone.contains("install that is gone; Remove deletes it"),
+            alone.contains("install that is gone; Delete files… deletes it"),
             "{alone}"
         );
         let beside = with_pending("installed".into(), Some(&p), true, false);
@@ -1462,9 +1462,9 @@ mod tests {
         };
         assert_eq!(
             update_note(ov, Some(&need(ov, &[], true)), false),
-            "; used after a restart"
+            "; used at the next start"
         );
-        assert_eq!(update_note(ov, None, true), "; used after a restart");
+        assert_eq!(update_note(ov, None, true), "; used at the next start");
         assert_eq!(update_note(ov, None, false), "");
         assert_eq!(
             update_note(model, Some(&need(model, &[], true)), false),
@@ -1473,7 +1473,7 @@ mod tests {
         // An ONNX Runtime flavor a model waits for (the CUDA build without its GPU's kernels).
         assert_eq!(
             update_note(ov, Some(&need(ov, &["a"], true)), true),
-            "; needed by a, used after a restart"
+            "; needed by a, used at the next start"
         );
         assert_eq!(
             update_note(ov, Some(&need(ov, &["a"], false)), false),
@@ -1484,7 +1484,7 @@ mod tests {
         cannot.unusable = Some("no kernels for 6.1".into());
         assert_eq!(
             update_note(ov, Some(&cannot), false),
-            "; cannot run here: no kernels for 6.1; needed by a, used after a restart"
+            "; cannot run here: no kernels for 6.1; needed by a, used at the next start"
         );
     }
 

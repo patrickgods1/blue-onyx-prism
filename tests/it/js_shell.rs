@@ -82,7 +82,7 @@ const inside = d => ({target: {closest: sel => (sel === 'details.row-menu' ? d :
 
 /// Off the Train tabs the rail polls on its own, asking `?rail=1` (the server spaces its walks);
 /// while the review folder is first counted it asks again 5 s later, six times at most, and
-/// again after a counted answer.
+/// again after a counted answer. `onSummary` listeners share that one poll.
 #[test]
 fn the_rail_poll_asks_sooner_only_while_counting() {
     if !have_node() {
@@ -106,6 +106,12 @@ fn the_rail_poll_asks_sooner_only_while_counting() {
   answer = {counted: false};
   await made.run();
   assert.strictEqual(timers.length, 7, 'a counted answer resets the sooner asks');
+  // A listener (Home's counts) gets the last summary at once, then every new one.
+  const got = [];
+  ctx.PrismShell.onSummary(s => got.push(s.counted));
+  answer = {counted: true};
+  await made.run();
+  assert.deepStrictEqual(got, [false, true]);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "#

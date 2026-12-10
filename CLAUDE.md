@@ -200,7 +200,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     only waits (doubling to 15 min from 20 in a row; never disabled, a deliberate departure from SP 800-63B-4; a legacy
     `disabled` loads as a wait); the stored count stops at `lockout::MAX_STORED_FAILURES` (99) so earlier builds never
     disable; a trusted device skips the wait until `DEVICE_FAILURE_BUDGET` (10) failures, in-flight included
-    (`Attempts`). The Config page's Accounts card
+    (`Attempts`). The Config page's Accounts tab
     (`server/accounts.rs`) re-checks the current password through the same path (`server::accounts::reauth`; wrong =
     403, never 401; the API token is refused).
   - Accounts (`src/accounts/`): `auth/users.json` fails closed (only a missing file is setup mode), Argon2id behind a
@@ -557,6 +557,12 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Profiles: `POST /v1/benchmark/apply-profiles` / `--apply-threshold` save `device_thresholds`. Re-ranking saved
     results: `benchmark/rescore.rs`. Pages: `/benchmark/{run,compare,tune,history,images}` (`server/benchmark/pages.rs`,
     `templates/benchmark/`, `assets/bench-*.js`; pure logic in `bench-core.js`, node-tested in `tests/it/js_bench.rs`).
+    Compare's headline is `eval::compare::headline_parts` worded by `BenchCore.headlineText` (`headline` is the CLI's;
+    both name the same ties). Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind
+    tp/fp/fn, so the counts line and the strips agree; Run and Tune have sticky bars (`pickMissing`, `saveLine`).
+    History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`), and its A/B on
+    `pairs` (`history::default_pair`: the newest run against the pinned baseline when they compare, else the newest
+    comparable pair).
   - A benchmark runs each model's own device by default; a sweep over two or more GPU devices needs `--confirm-gpus` / `confirm_gpus=1` (a sweep has hung a machine; a
     queue job refuses it); `benchmark-breadcrumb.json` names the last device after a hang.
 
@@ -583,8 +589,26 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Shared components: `.action-bar` (sticky bottom, fixed on Review on a short screen; Config Save rows, Review
     phone dock, the Train tabs' long forms, whose `.action-summary` line says what the main button will do or what it
     still needs; live.js lifts the banner above sticky or fixed ones), `details.row-menu` (destructive row actions,
-    each opening its form's confirm), `details.more-line` (one line, the rest behind More / Less) and `.working` (a
-    spinner before a line naming what runs).
+    each opening its form's confirm; `.in-place` inside a `.scroll` table: its items open in the row's flow, at
+    their text's width, inside the scroller), `details.more-line` (one line, the rest behind More / Less), `.working` (a
+    spinner before a line naming what runs) and `.field-label` (a label with its `?` beside it, the term outside the
+    `<label>`). `.scroll` is `position: relative`, the containing block of a header's absolute `.sr-only` text, so
+    nothing in a scroller widens the page (`scrollers_hold_what_is_inside_them`).
+  - Words on every page: *threshold* is the score cut (config `confidence_threshold` / `device_thresholds` and API
+    `min_confidence` keep their names), *confidence* only a detection's own score; runtimes are *in use* / *next
+    start*; *Remove and delete files…* (Config Models), *Delete files…* (Resources), *Delete run…* (History) destroy,
+    *Remove from list* keeps files.
+  - Home (`server/home.rs`, pure `view` / `why_failed`): the Ready line follows the default model (the one
+    `/v1/vision/detection` uses), never `/v1/status`' readiness; `server::status::kind_of` is the one per-model state
+    rule for `/v1/status`, Stats and Home. A failed model's fix comes from provision state (`Provision::blocks` the
+    manager has not installed since, `Provision::block_installed`), never from its message text. Dataset counts come
+    from the shell's one summary poll (`PrismShell.onSummary`), with the Train area's definitions.
+  - Config: four tabs, Models / Resources / Server / Accounts (Accounts and the API token; `#accounts` /
+    `#admin-token` open it). Models lists enabled entries first, disabled ones hidden behind "Show N disabled" (still
+    in the form, so Save posts them), row ids `mrow-<key>` (the link target from Home, Compare and Tune); the table
+    shows while its box is at least 80rem wide (container query `mc`), cards below; Home's Models table and Stats
+    likewise (`.cq-cards`: 46rem, `.cq-wide` 62rem). Buttons name what they save ("Save models", "Save server
+    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a

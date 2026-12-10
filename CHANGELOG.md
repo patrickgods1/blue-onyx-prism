@@ -287,6 +287,80 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   saves, with *applies when saved*; thumbnail captions and folder lists no longer break inside a
   word; Auto-label's labeler list shows whole names; a shown folder uses one kind of separator;
   *Training available on ...* starts with a capital.
+- Home starts with *Ready*, or *Not ready* and why. It follows the default model, which alone
+  answers Blue Iris's `/v1/vision/detection`, so it says *Not ready* while the default failed or still
+  loads even when another model serves (`GET /v1/status` is unchanged). Then a banner says Blue Iris
+  gets no detections and links the fix: the download the model waits for (Config > Resources) and
+  *Auto download* when it is off, else the log and the model's row on Config > Models. A line under it
+  (and the Usage text) says which Blue Iris it answers (`detection_clients`: this machine only and how
+  to allow another, the local network, or the listed addresses), with the refused-callers banner
+  beside it. A failed model's row is one line (*Failed: a download it needs is missing*) with its
+  message and fix under *More*; *Running on* says how many models are loaded or why none is; the
+  hardware and runtime details are behind *More*; the dataset line shows collected, to review and
+  reviewed with the Train area's
+  definitions and `?` terms. A stopped collection links the Storage card, as does *Disk use* under
+  the hardware's *More*; the hardware line reads *auto would pick <device>*.
+- Stats keeps each model's state to one line (its detail behind a `?`; a failed model links Home),
+  explains *Fell back*, *Dropped* and *Queue* with a `?`, and says so when no model is enabled. Stats
+  and Home's Models table become cards (with *Sort by*) when their box is narrower than the table, so
+  neither scrolls sideways in a page with room, and the device name wraps instead of being cut. Test
+  marks the models that are not loaded and says what Detect gets from the chosen one before you press
+  it; its *Min confidence* field is now *Threshold*. Logs sets the server's log level apart from the
+  view's filters, which act on the page only, counts *N of M events* while they hide some, and says
+  *No warnings or errors in the last N events* when they hide all.
+- Config > Models lists the enabled models first and the disabled ones behind *Show N disabled
+  models* (their settings still save); *Running* shows for enabled models only; *Remove* moved into
+  each row's "…" menu as *Remove and delete files…* with its confirm; the Threshold field's
+  placeholder is the value alone, and the line under it says what empty means (*empty = 0.15 model
+  default*); *Confidence per device* reads *Threshold per device*, the Device options' *best conf*
+  reads *threshold*. A link to `/config#mrow-<name>` opens a disabled model's row. Its buttons read
+  *Save models* and *Save models and restart* (the Server tab's *Save server settings*); a row menu
+  is as wide as its words, and a card leaves out a label with nothing under it.
+- Config has a fourth tab, *Accounts*, with the Accounts and API token cards (links to `#accounts`
+  and `#admin-token` open it), so the Server tab's Save bar covers everything on its tab. Resources
+  says *in use* for a runtime this server loaded and *next start* for the ONNX Runtime flavor the next
+  start loads (instead of *installed active loaded*); a resource's *Remove* moved into the row's "…"
+  menu as *Delete files…* (the export toolchain's keeps its name) with its confirm; the benchmark image
+  sets' long descriptions show one line plus *More*; the Storage card writes every path one way (no
+  `\\?\` prefix, one kind of slash). The same words reach `GET /v1/resources`' `state_text` /
+  `remove_blocked` and `list-resources`: an update of a loaded runtime is *used at the next start*,
+  a loaded runtime cannot be removed while *in use* (its fields are unchanged). The Server
+  tab explains *Bind address*, *NMS IoU*, *Static-box suppression* and DNS rebinding with a `?`, and
+  its long notes on allowed host names, folders and accounts are one line plus *More*.
+- Benchmark Run keeps Start benchmark and the estimate at the window's foot, makes Your cameras'
+  "reload for the numbers" a link while it counts, shows why a device cannot run under *More*, and
+  a folder's red *Remove* is now *Remove from list* (the folder stays).
+  Tune & save keeps Save in a bar at the window's foot with one line on what it replaces and where
+  the model runs, says when the model is not enabled (with a link to its Config row; such a model
+  is then never *in use* or said to run anywhere), counts misses and false alerts in one line from
+  one source (objects in frames, boxes in frames, empty frames alerting; `GET /v1/benchmark/tune`
+  grid points gain `missFrames`, `fpFrames` and `emptyAlerts`), and says how a pick was checked in
+  plain words ("Checked on frames the pick never saw (5 rounds over 230 camera days)").
+- Benchmark Compare words its headline from the server's new `headlineParts` (the best combo, exactly
+  the ones not clearly different from it, the goal metric's range over them, their shared device):
+  "m has the best F2 on openvino:gpu.0; 6 other models there are not clearly different (0.83 to
+  0.87)", the ties listed under *Which ones* (`headline` stays the CLI's sentence). Column heads are
+  short with a `?` (*F2*, *FA/100*, *Suggested threshold*), a shade marks columns past the table's
+  edge, the step names wrap on phones instead of being cut, a best model that is not enabled gets a
+  note linking its Config row, the default model with no row on the chosen images gets a note with
+  *Run it*, the scatter's legend names devices by their spec (`openvino:gpu.0`, not `ov:gpu.0`), and
+  a long *Not run on these images* list folds away.
+- Benchmark History opens on the default model (else the model run last; `GET /v1/benchmark/history`
+  gains `defaultModel`) and on its newest comparable pair of runs (`pairs`: the newest run against a
+  comparable pinned baseline, else the newest two that compare), leaves out a column no run has a
+  value in, names each run in the A / B lists by its devices first, then when and its images, says
+  in one line why two runs do not compare (with no empty table under it), marks runs that do not
+  compare with the newest *not comparable* (it was *other images*, also for a hardware or runtime
+  change), says why the trend is empty and what to do (run the model on that device, or show p95),
+  moves *Delete* into the row's "…" menu as *Delete run…* with its question, and calls the third
+  trend *Saved threshold*.
+- One word per thing on the pages: *threshold* is the score cut below which detections are dropped
+  (Tune's slider, curve and table, *Save thresholds only*, the Benchmark step line *Threshold per
+  device*, the Goal dialog, Images, the glossary, the flat-curve and cross-validation notes, a
+  trained model's *Threshold per device* row), *confidence* stays a detection's own score. The Train
+  runs preset *Night + IR* reads *Night and IR*. The notes in `GET /v1/benchmark/compare` and the
+  flat-curve text of `GET /v1/benchmark/tune` change wording only; config keys, API fields and query
+  values are unchanged.
 
 ### Security
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.

@@ -6,6 +6,10 @@
 // combos not run on these images (with Run on these images), the scatter (goal metric against
 // p95, log scale) and the breakdown tabs (Day / Night / IR, Classes, Cameras, Speed).
 // The address keeps `set` and `scene` (history.replaceState); `?model=` opens that model's rows.
+// The headline is worded from the server's `headlineParts` (BenchCore.headlineText; two or more
+// ties listed under "Which ones"); a best combo whose model is not enabled gets a note linking its
+// Config row; the default model with no row gets a note with Run it; a long "Not run on these
+// images" list folds away.
 (function () {
   "use strict";
   var BC = window.BenchCore, PB = window.PrismBench, S = window.BenchShell, C = PB.charts, el = PB.el, fmt = BC.fmt;
@@ -55,10 +59,12 @@
   // ---- the table ---------------------------------------------------------------------------------
   function renderTable(v) {
     var goal = v.goal, rows = v.rows, color = colors(rows);
-    var metricName = goal.metric + (goal.rankOnly ? "" : " (cross-validated)");
+    // Short heads (a "?" explains each), so they do not wrap to several lines; the phone cards'
+    // labels keep the long names.
+    var metricName = goal.metric;
     var head = el("tr", {}, [th("#", "rank", true, null, "rank"), th("Model", "model"), th("Device", "device"), th(metricName, "metric", true, "desc", goal.rankOnly ? null : "oof"),
-      th("Recall", "recall", true, "desc", "recall"), th("Precision", "precision", true, "desc", "precision"), th("False alerts /100 empty", "fa100", true, "asc", "fa100"),
-      th("Confidence", "conf", true, null, "confidence"), th(rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "p95 (burst when run)" : "p95", "p95", true, "asc", "p95")]);
+      th("Recall", "recall", true, "desc", "recall"), th("Precision", "precision", true, "desc", "precision"), th("FA/100", "fa100", true, "asc", "fa100"),
+      th("Suggested threshold", "conf", true, null, "confidence"), th(rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "p95 (burst when run)" : "p95", "p95", true, "asc", "p95")]);
     columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(c.label, "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
     var det = el("th", {scope: "col", "data-sort-off": ""}); det.appendChild(el("span", {class: "sr-only", text: "Details"})); head.appendChild(det);
     var tbody = el("tbody");
@@ -70,11 +76,11 @@
       tr.appendChild(td("Rank", el("span", {class: "bn-rank", text: ok ? String(r.rank) : "–"}), "num", ok ? r.rank : null));
       tr.appendChild(td("Model", name, "bn-lead rc-title", r.model));
       tr.appendChild(td("Device", el("code", {text: r.device, title: r.deviceLabel || null}), null, r.device));
-      tr.appendChild(td(metricName, metricCell(r, goal), "num", r.metric ? r.metric.value : null));
+      tr.appendChild(td(metricName + (goal.rankOnly ? "" : " (cross-validated)"), metricCell(r, goal), "num", r.metric ? r.metric.value : null));
       tr.appendChild(td("Recall", fmt.n2(r.recall), "num", r.recall));
       tr.appendChild(td("Precision", fmt.n2(r.precision), "num", r.precision));
       tr.appendChild(td("False alerts /100 empty", fmt.n1(r.fa100), "num", r.fa100));
-      tr.appendChild(td("Confidence", fmt.n2(r.confidence), "num", r.confidence));
+      tr.appendChild(td("Suggested threshold", fmt.n2(r.confidence), "num", r.confidence));
       tr.appendChild(td(BC.has(s.burstP95Ms) ? "p95 (burst)" : "p95", fmt.ms(speedOf(r)), "num", speedOf(r)));
       columns.forEach(function (key) {
         var c = BC.COLUMNS.filter(function (x) { return x.key === key; })[0];
@@ -113,7 +119,7 @@
       fact("Burst p95", BC.has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : s.burst ? "no answer" : "not run"),
       fact("First load", BC.firstLoadText(s.firstLoad)),
       fact("CPU check", BC.agreementText(r.agreement)),
-      fact("Saved confidence", BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "none"),
+      fact("Saved threshold", BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "none"),
       fact("Equally good range", BC.rangeText(r.plateau) || (r.plateau ? "only " + fmt.n2(r.plateau[0]) : "-")),
       fact("Cross-validation", BC.cvFact(r.folds, f.lowConfidence))
     ];
@@ -159,17 +165,51 @@
     });
   }
 
+  // ---- the best row's model is not enabled ------------------------------------------------------------
+  // From GET /v1/config (PrismLive.onConfig): a best combo whose model is in the config but not
+  // enabled gets a note with a link to its Config row (which opens the disabled rows).
+  var cfg = null;
+  function noteBest() {
+    var box = $("c-off"), v = state.view, best = v && v.rows && v.rows[0];
+    var c = best && best.block === "ok" && cfg ? BC.configState(cfg.models, best.model) : null;
+    if (!c || c.enabled) { box.hidden = true; return; }
+    box.replaceChildren(c.name + " is not enabled, so Blue Iris never gets its detections: ",
+      el("a", {href: "/config#mrow-" + encodeURIComponent(c.key), text: "enable it on Config > Models"}), ".");
+    box.hidden = false;
+  }
+  // The default model (the one Blue Iris's /v1/vision/detection uses) with no row here
+  // (BenchCore.defaultNotRun): Run it starts it on these images as the "Not run on these images"
+  // list does when it is listed there and can run, else links the Run step.
+  function noteDefault() {
+    var box = $("c-default"), v = state.view;
+    var name = v && cfg ? BC.defaultNotRun(cfg.models, v.rows) : null;
+    if (!name) { box.hidden = true; box.replaceChildren(); return; }
+    var low = name.toLowerCase();
+    var m = (v.missing || []).filter(function (x) { return String(x.model).toLowerCase() === low && !x.blocked; })[0];
+    var act;
+    if (m) {
+      act = el("button", {type: "button", class: "small secondary", text: "Run it"});
+      act.addEventListener("click", function () { runOn(m, v, act); });
+    } else act = el("a", {href: "/benchmark/run", text: "Run it"});
+    box.replaceChildren(name + " (default) was not run on these images: ", act);
+    box.hidden = false;
+  }
+  PrismLive.onConfig(function (p) { cfg = p; noteBest(); noteDefault(); });
+
   // ---- not run here -------------------------------------------------------------------------------
+  var MISSING_OPEN = 3;
   function renderMissing(v) {
     var box = $("c-missing"), list = v.missing || [];
     box.hidden = !list.length;
     if (!list.length) { box.replaceChildren(); return; }
-    var kids = [el("h3", {text: "Not run on these images"})];
+    // A long list folds away (open when it is short).
+    var fold = el("details", {open: list.length <= MISSING_OPEN}, [el("summary", {}, [el("strong", {text: "Not run on these images (" + list.length + ")"})])]);
+    var kids = [fold];
     list.forEach(function (m) {
       var b = el("button", {type: "button", class: "small secondary", text: "Run on these images"});
       if (m.blocked) { b.disabled = true; b.title = m.blocked; }
       b.addEventListener("click", function () { runOn(m, v, b); });
-      kids.push(el("div", {class: "bn-row between"}, [el("span", {}, [el("strong", {text: m.model}), " ", el("span", {class: "muted small", text: m.why + (m.blocked ? " " + m.blocked : "")})]), b]));
+      fold.appendChild(el("div", {class: "bn-row between"}, [el("span", {}, [el("strong", {text: m.model}), " ", el("span", {class: "muted small", text: m.why + (m.blocked ? " " + m.blocked : "")})]), b]));
     });
     box.replaceChildren.apply(box, kids);
   }
@@ -194,7 +234,7 @@
     v.rows.forEach(function (r, i) {
       var x = speedOf(r), y = r.metric && r.metric.value;
       var n = i + 1, label = r.model + " on " + r.device;
-      items.push(el("li", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), n + ". " + r.model + " · " + r.device.replace(/^openvino:/, "ov:") + (BC.has(y) && BC.has(x) ? "" : " (no point)")]));
+      items.push(el("li", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), n + ". " + r.model + " · " + r.device + (BC.has(y) && BC.has(x) ? "" : " (no point)")]));
       if (BC.has(x) && BC.has(y)) pts.push({key: keyOf(r), n: n, x: x, y: y, low: r.metric.low, high: r.metric.high, color: color[r.model], hollow: isCpu(r.device), label: label});
     });
     items.push(el("li", {class: "muted", text: "filled = GPU or accelerator, hollow = CPU; bars = 95% interval"}));
@@ -245,7 +285,7 @@
     var cellLow = function (label, text, low, n) { var c = el("td", {class: "num" + (low ? " cell-low" : ""), "data-label": label, text: text}); if (low) c.title = n + " labelled objects: too few to judge"; return c; };
     if (state.tab === "scenes") {
       var scenes = ["day", "night", "ir"], names = {day: "Day", night: "Night", ir: "IR"};
-      kids.push(el("p", {class: "muted small", text: "Each pair at its confidence for your goal. Grey cells rest on fewer than 50 labelled objects: too few to judge."}));
+      kids.push(el("p", {class: "muted small", text: "Each pair at its threshold for your goal. Grey cells rest on fewer than 50 labelled objects: too few to judge."}));
       var head = ["Model · device"];
       scenes.forEach(function (s) { head.push(names[s] + " " + goal.metric, names[s] + " FA/100"); });
       var rows = v.rows.map(function (r) {
@@ -338,7 +378,14 @@
         PB.term("Why", "Scores on a model's own training frames say little about new frames, so every model here is compared on the frames none of them trained on."));
       left.hidden = false;
     } else left.hidden = true;
-    $("c-headline").textContent = v.headline || "";
+    // The headline from the server's parts (BenchCore.headlineText), its ties under "Which ones"
+    // when there are two or more; the server's sentence when nothing meets the goal.
+    var hl = BC.headlineText(v.headlineParts);
+    $("c-headline").textContent = hl ? hl.text : v.headline || "";
+    $("c-ties").hidden = !(hl && hl.list.length);
+    $("c-ties-list").replaceChildren.apply($("c-ties-list"), (hl ? hl.list : []).map(function (t) { return el("li", {text: t}); }));
+    noteBest();
+    noteDefault();
     if (set && set.relative) $("c-headline").appendChild(el("span", {class: "muted small", text: " These images have no labels: scored against " + (set.reference || "the reference model") + "'s detections (relative)."}));
     if (set && set.ignoredClasses && set.ignoredClasses.length) $("c-headline").appendChild(el("span", {class: "muted small", text: " Not scored here: " + set.ignoredClasses.join(", ") + "."}));
     if (!v.rows.length) {

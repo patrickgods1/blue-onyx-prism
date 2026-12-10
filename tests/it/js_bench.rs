@@ -384,6 +384,29 @@ fn the_cpu_reference_and_the_estimate() {
 /// The burst test's time per combo (`burstSeconds`, the twin of `src/benchmark/burst.rs`'s
 /// schedule: 3 bursts, the next one K x I + 2 s after the one before and 2 s after its last
 /// answer, the worker's load 3 s) and the Run estimate with it.
+/// The Run bar names only what is missing before a run can start.
+#[test]
+fn the_run_bar_names_what_is_missing() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"[BC.pickMissing(0, 14, 1), BC.pickMissing(120, 0, 1), BC.pickMissing(120, 2, 0),
+            BC.pickMissing(0, 0, 0), BC.pickMissing(0, 3, 0), BC.pickMissing(120, 2, 1)]"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            "Tick at least one image set",
+            "Tick at least one model",
+            "Tick at least one device",
+            "Tick at least one image set, one model and one device",
+            "Tick at least one image set and one device",
+            null
+        ])
+    );
+}
+
 #[test]
 fn the_burst_test_estimate() {
     if !have_node() {
@@ -779,6 +802,8 @@ function page(o) {
     createDocumentFragment: () => new El('#fragment'), addEventListener() {}, removeEventListener() {}
   };
   W.at = (ms, f) => { const t = {id: ++W.seq, at: W.now + (ms || 0), f}; W.timers.push(t); return t.id; };
+  W.configFns = [];
+  W.config = p => W.configFns.forEach(f => f(p));
   const ctx = vm.createContext({console, URL, URLSearchParams, AbortController});
   ctx.setTimeout = (f, ms) => W.at(ms, f);
   ctx.clearTimeout = id => { W.timers = W.timers.filter(t => t.id !== id); };
@@ -793,7 +818,8 @@ function page(o) {
     localStorage: {getItem: () => null, setItem() {}}, matchMedia: () => ({matches: false}),
     addEventListener() {}, scrollTo() {}, CSS: {escape: s => String(s)}, Blob: function () {},
     PrismSort: {attach() {}, apply() {}},  // sort.js, the page's table sorter
-    PrismLive: {onConfig() {}}             // live.js's page part (loaded here before `document`)
+    // live.js's page part (loaded here before `document`): W.config(p) answers GET /v1/config.
+    PrismLive: {onConfig(f) { W.configFns.push(f); }}
   });
   // fetch: each request is kept in W.reqs; `route` answers it (now or after `delay` ms of the fake
   // clock) or leaves it held: req.respond(json, status) answers it, req.headers(status) sends
@@ -1068,6 +1094,25 @@ fn tune_saves_only_the_set_it_shows() {
   oldTune.respond(tune('d')); await flush();
   cmps()[cmps().length - 1].respond(cmp('e', 0.55)); await flush();
   assert.strictEqual(q(tunes()[tunes().length - 1], 'set'), 'e', 'the tune after set e asks for e');
+  { // A model the config has but does not enable: its note, and neither "in use" nor "runs on"
+    // beside it (it runs nowhere); enabled, both come back.
+    const T = benchPage({path: '/benchmark/tune', step: 'tune', route: req => /tune\/images/.test(req.url) ? {json: {success: true, images: {total: 0, frames: []}}} : {hold: true}}, ['bench-frames.js', 'bench-tune.js']);
+    await flush();
+    T.reqs.filter(r => /\/v1\/benchmark\/compare/.test(r.url))[0].respond(cmp('a', 0.5)); await flush();
+    T.reqs.filter(r => /\/v1\/benchmark\/tune\?/.test(r.url))[0].respond(tune('a')); await flush();
+    T.config({models: [{name: 'm1', key: 'm1', enabled: false, resolvedDevice: 'ort:cpu'}]}); await flush();
+    assert.ok(!T.$('t-off').hidden && /not enabled/.test(T.$('t-off').textContent), T.$('t-off').textContent);
+    assert.ok(!/in use/.test(T.$('t-save').textContent), T.$('t-save').textContent);
+    assert.ok(!/runs on/.test(T.$('t-save-line').textContent), T.$('t-save-line').textContent);
+    const U = benchPage({path: '/benchmark/tune', step: 'tune', route: req => /tune\/images/.test(req.url) ? {json: {success: true, images: {total: 0, frames: []}}} : {hold: true}}, ['bench-frames.js', 'bench-tune.js']);
+    await flush();
+    U.reqs.filter(r => /\/v1\/benchmark\/compare/.test(r.url))[0].respond(cmp('a', 0.5)); await flush();
+    U.reqs.filter(r => /\/v1\/benchmark\/tune\?/.test(r.url))[0].respond(tune('a')); await flush();
+    U.config({models: [{name: 'm1', key: 'm1', enabled: true, resolvedDevice: 'ort:cpu', running: {device: 'ort:cpu'}}]}); await flush();
+    assert.ok(U.$('t-off').hidden);
+    assert.ok(/in use/.test(U.$('t-save').textContent), U.$('t-save').textContent);
+    assert.ok(/m1 runs on ort:cpu/.test(U.$('t-save-line').textContent), U.$('t-save-line').textContent);
+  }
   { // F7: the first load fails: the error, and no skeleton left.
     const V = benchPage({path: '/benchmark/tune', step: 'tune', route: req => /\/v1\/benchmark\/compare/.test(req.url) ? {json: {success: false, message: 'The results file is damaged.'}, status: 500} : {hold: true}}, ['bench-frames.js', 'bench-tune.js']);
     V.skel('t-chart', true); V.skel('t-side'); V.skel('t-examples', true); V.skel('t-all');
@@ -1159,7 +1204,15 @@ fn history_delete_asks_about_one_run() {
   }}, ['bench-history.js']);
   await flush();
   const deletes = () => W.reqs.filter(r => /history\/delete/.test(r.url));
-  const delButton = ts => W.created.filter(e => e.tagName === 'BUTTON' && e.textContent === 'Delete' && e.isConnected && (e.getAttribute('aria-label') || '').indexOf(ts) >= 0).pop();
+  // Delete sits in the row's menu (the summary names the run).
+  const delButton = ts => { const s = W.created.filter(e => e.tagName === 'SUMMARY' && (e.getAttribute('aria-label') || '').indexOf(ts) >= 0).pop(); return s.parentNode.querySelector('button'); };
+  assert.strictEqual(delButton('2026-11-02').textContent, 'Delete run…');
+  assert.ok(delButton('2026-11-02').parentNode.parentNode.className.indexOf('in-place') >= 0, 'the menu opens in place');
+  // No run has a goal value: that column is left out; p95 stays.
+  const heads = W.created.filter(e => e.tagName === 'TH' && e.isConnected && e.parentNode && e.parentNode.parentNode && e.parentNode.parentNode.parentNode === W.$('h-runs')).map(e => e.textContent);
+  assert.ok(!heads.some(h => /Goal/.test(h)) && heads.indexOf('p95') >= 0, 'columns: ' + JSON.stringify(heads));
+  // The A / B options name the devices first, then the images.
+  assert.ok(W.$('h-a').children.some(o => /^ort:cpu · .* · coco \(10 images\)$/.test(o.textContent)), 'A options: ' + W.$('h-a').children.map(o => o.textContent).join(' | '));
   // F2: Delete A's r2, then switch to model B before answering: the box goes, and its yes still
   // means A's r2 (never B's run with the same id).
   delButton('2026-11-02').click();
@@ -1190,6 +1243,27 @@ fn history_delete_asks_about_one_run() {
     assert.ok(!V.$('h-runs').has('bn-skel'), 'no skeleton after a failed load');
     fail = false; V.ctx.BenchShell.viewChanged('run'); await flush();
     assert.ok(V.$('h-error').hidden, 'a later success hides the error');
+    // No `?model=` and no default with runs: the model with the newest run (B's 2026-11-03).
+    assert.strictEqual(V.$('h-model').children.filter(o => o.selected).map(o => o.textContent).join(), 'B');
+  }
+  { // The default model when the answer names one, over the newest run.
+    const D = benchPage({path: '/benchmark/history', step: 'history', route: req => /\/v1\/benchmark\/history$/.test(req.url) ? {json: Object.assign({defaultModel: 'A'}, hist)} : {hold: true}}, ['bench-history.js']);
+    await flush();
+    assert.strictEqual(D.$('h-model').children.filter(o => o.selected).map(o => o.textContent).join(), 'A');
+  }
+  { // A / B open on the server's pair (the newest that compares), not the two newest runs; two
+    // runs that do not compare say why with no empty table under it.
+    const C = Object.assign({}, hist, {models: {C: [run('r3', '2026-11-03T10:00:00Z'), run('r2', '2026-11-02T10:00:00Z'), run('r1', '2026-11-01T10:00:00Z')]}, pairs: {C: {a: 'r2', b: 'r1'}}});
+    const P = benchPage({path: '/benchmark/history', search: '?model=C', step: 'history', route: req => /history\/compare/.test(req.url) ? {hold: true} : /\/v1\/benchmark\/history$/.test(req.url) ? {json: C} : {hold: true}}, ['bench-history.js']);
+    await flush();
+    const picked = id => P.$(id).children.filter(o => o.selected).map(o => o.textContent).join();
+    assert.ok(/2026-11-02/.test(picked('h-a')) && /2026-11-01/.test(picked('h-b')), 'A / B: ' + picked('h-a') + ' / ' + picked('h-b'));
+    const asks = P.reqs.filter(r => /history\/compare/.test(r.url));
+    assert.ok(/a=r1&b=r2/.test(asks[asks.length - 1].url), asks[asks.length - 1].url);
+    asks[asks.length - 1].respond({success: true, changes: {comparable: false, reasons: ['different datasets: coco -> bmd'], metrics: []}}); await flush();
+    assert.ok(/Not comparable with the earlier run: different datasets/.test(P.$('h-ab-summary').textContent), P.$('h-ab-summary').textContent);
+    assert.strictEqual(P.$('h-ab').children.length, 0, 'no empty table');
+    assert.strictEqual(P.$('h-ab').hidden, true, 'nor its frame');
   }
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
@@ -1402,6 +1476,165 @@ fn the_use_form_confirms_a_low_confidence_threshold() {
     );
 }
 
+/// Compare's headline from the server's parts: no tie (the others clearly worse), one tie named,
+/// several ties on one device (models listed) or on several (combos listed), the range of the
+/// goal metric over them, low confidence; no parts = null (the server's sentence is shown).
+#[test]
+fn compare_headline_from_its_parts() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var b = {model: "m", device: "openvino:gpu.0", value: 0.87};
+          var t = function (model, device, value) { return {model: model, device: device, value: value}; };
+          return [
+            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85)], metric: "F2", withinBudget: true, range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", range: [0.83, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85), t("o", "openvino:gpu.0", null)], metric: "F2", range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: false, range: null, sameDevice: "openvino:gpu.0"}),
+            BC.headlineText(null)
+          ];
+        })()"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            {"text": "m on openvino:gpu.0 has the best F2; every other combo is clearly worse.", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2 within budget; n on ort:cpu is not clearly different (0.85 to 0.87).", "list": []},
+            {"text": "m has the best F2 on openvino:gpu.0; 2 other models there are not clearly different (0.83 to 0.87); low confidence.", "list": ["n 0.85", "o 0.83"]},
+            {"text": "m on openvino:gpu.0 has the best F2; 2 other combos are not clearly different (0.85 to 0.87).", "list": ["n on ort:cpu 0.85", "o on openvino:gpu.0"]},
+            {"text": "m on openvino:gpu.0 has the best F2.", "list": []},
+            null
+        ])
+    );
+}
+
+/// History: the model it opens on (`?model=`, the default model, the newest run), a column with
+/// no value, why the trend is empty (and what to do) and the A / B option text (devices first, a
+/// phone cuts the end of a long option).
+#[test]
+fn history_model_columns_and_empty_trend() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var run = function (ts, devs, extra) { var e = {timestamp: ts, devices: devs.map(function (d) { return {device: d}; })}; for (var k in extra || {}) e[k] = extra[k]; return e; };
+          var by = {A: [run("2026-11-02T10:00:00Z", ["ort:cpu"])], B: [run("2026-11-03T10:00:00Z", ["openvino:gpu.0"])]};
+          var models = ["A", "B"];
+          return [
+            BC.historyModel(models, by, "a", "B"),
+            BC.historyModel(models, by, "gone", "A"),
+            BC.historyModel(models, by, "", null),
+            BC.historyModel(models, by, "", "notinhistory"),
+            BC.historyModel([], {}, "x", "y"),
+            BC.blankColumn([null, undefined, NaN]),
+            BC.blankColumn([null, 0]),
+            BC.blankColumn([]),
+            BC.trendEmpty("goal", by.A, "openvino:gpu.0", "A"),
+            BC.trendEmpty("goal", by.A, "", "A"),
+            BC.trendEmpty("goal", by.A, "ort:cpu", "A"),
+            BC.trendEmpty("conf", by.A, "ort:cpu", "A"),
+            BC.trendEmpty("p95", by.A, "ort:cpu", "A"),
+            BC.runLabel(run("x", ["ort:cpu", "openvino:gpu.0"], {settings: {datasets: ["coco-cctv"], images: 1200}, pinned: true}), "Dec 1 10:00"),
+            BC.runLabel(run("x", [], {}), "Dec 1 10:00")
+          ];
+        })()"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            "A", "A", "B", "B", "", true, false, true,
+            {"text": "No run of A on openvino:gpu.0 yet.", "action": "run"},
+            {"text": "No run of A on any device yet.", "action": "run"},
+            {"text": "Its runs on ort:cpu had no labelled images, so there is no goal metric to draw.", "action": "p95"},
+            {"text": "No saved threshold was recorded with its runs.", "action": "p95"},
+            {"text": "Its runs on ort:cpu recorded no p95.", "action": null},
+            "ort:cpu, openvino:gpu.0 · Dec 1 10:00 (pinned) · coco-cctv (1,200 images)",
+            "Dec 1 10:00"
+        ])
+    );
+}
+
+/// Tune's counts line (objects and boxes with the frames they are in, the empty frames alerting),
+/// its Save bar line (what Save replaces, where the model runs and whether the value applies
+/// there) and a model's config entry for the "not enabled" notes (`+served` names its model).
+#[test]
+fn tune_counts_save_line_and_config_state() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"({
+          counts: [BC.countsLine({tp: 120, fn: 23, fp: 77, missFrames: 19, fpFrames: 57, emptyAlerts: 19}, 629),
+            BC.countsLine({tp: 5, fn: 1, fp: 1, missFrames: 1, fpFrames: 1, emptyAlerts: 1}, 1),
+            BC.countsLine({tp: 4, fn: 0, fp: 0, missFrames: 0, fpFrames: 0, emptyAlerts: 0}, 0),
+            BC.countsLine(null, 10)],
+          save: [BC.saveLine({savable: false, notSavable: "target not met"}, null),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: {threshold: 0.3, source: "profile"}}, "ort:cpu"),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, "openvino:gpu.0"),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: null}, null),
+            BC.saveLine({savable: true, model: "m", device: "openvino:gpu.0", saved: {threshold: 0.25, source: "profile for openvino:gpu.0"}}, "openvino:gpu.0", 0.25),
+            BC.saveLine({savable: true, model: "m", device: "ort:cpu", saved: {threshold: 0.3, source: "profile"}}, "ort:cpu", 0.35)],
+          cfg: [BC.configState([{name: "IPcam-general", key: "ipcam-general", enabled: false}], "ipcam-general+served"),
+            BC.configState([{name: "a", key: "a", enabled: true}], "A"), BC.configState([{name: "a"}], "b"), BC.configState(null, "a")]
+        })"#,
+    );
+    assert_eq!(
+        v["counts"],
+        json!([
+            "Misses: 23 objects in 19 frames · False alerts: 77 boxes in 57 frames (19 of the 629 empty frames).",
+            "Misses: 1 object in 1 frame · False alerts: 1 box in 1 frame (1 of the 1 empty frame).",
+            "Misses: none of 4 objects · False alerts: none.",
+            ""
+        ])
+    );
+    assert_eq!(
+        v["save"],
+        json!([
+            "target not met",
+            "Replaces 0.30 (profile); m runs on ort:cpu.",
+            "Nothing saved for ort:cpu yet; m runs on openvino:gpu.0, so it applies only once it runs on ort:cpu.",
+            "Nothing saved for ort:cpu yet.",
+            "0.25 is already saved (profile for openvino:gpu.0); m runs on openvino:gpu.0.",
+            "Replaces 0.30 (profile); m runs on ort:cpu."
+        ])
+    );
+    assert_eq!(
+        v["cfg"],
+        json!([
+            {"name": "IPcam-general", "key": "ipcam-general", "enabled": false},
+            {"name": "a", "key": "a", "enabled": true},
+            null,
+            null
+        ])
+    );
+}
+
+/// Compare's note for the default model with no row: named when the table has rows and none is
+/// the default (a `+served` row counts as the model, case ignored); nothing without a config, a
+/// default or rows.
+#[test]
+fn compare_names_the_default_model_it_did_not_run() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"(function () {
+          var models = [{name: "yolo26s", default: false}, {name: "IPcam-general", default: true}];
+          return [BC.defaultNotRun(models, [{model: "yolo26s"}]),
+            BC.defaultNotRun(models, [{model: "yolo26s"}, {model: "ipcam-general"}]),
+            BC.defaultNotRun(models, [{model: "IPcam-general+served"}]),
+            BC.defaultNotRun(models, []),
+            BC.defaultNotRun([{name: "a"}], [{model: "b"}]),
+            BC.defaultNotRun(null, [{model: "b"}])];
+        })()"#,
+    );
+    assert_eq!(v, json!(["IPcam-general", null, null, null, null, null]));
+}
+
 /// The texts of the server's newer fields: the shell's "labels changed" banner (frames that
 /// differ, the frames it could not read, the server's message when results and labels were saved
 /// apart; hidden when nothing differs or it is not known yet), the Re-score result (unreadable
@@ -1420,7 +1653,8 @@ fn texts_of_labels_rescore_best_and_validation() {
           rescored: [BC.rescoredText({frames: 50, runs: 2, needRun: 3, unknown: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], notRescored: ["m on ort:cpu"]}), BC.rescoredText({frames: 1, runs: 1, unknown: []})],
           best: [null, {value: -0.05, low: -0.08, high: -0.02}, {value: -0.01, low: -0.04, high: 0.02}, {value: -0.03, low: null, high: null}].map(BC.vsBestText),
           cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, set: "cameras", lowConfidence: "low confidence: a fold borrowed", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
-            {folds: 5, groups: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, set: "coco", suggested: {}}].map(BC.cvText),
+            {folds: 5, groups: 20, frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
+            {folds: 3, groups: 1, frames: 9, set: "cameras", suggested: {}}].map(BC.cvText),
           facts: [BC.cvFact(0, null), BC.cvFact(5, "x"), BC.cvFact(5, null)]
         })"#,
     );
@@ -1457,9 +1691,10 @@ fn texts_of_labels_rescore_best_and_validation() {
         v["cv"],
         json!([
             "In-sample pick: counted on the frames it was picked on.",
-            "Cross-validated over 20 camera days (5 folds), partly in-sample: F1 0.44 ±0.09.",
-            "Cross-validated over 20 groups (5 folds): F1 0.44 ±0.09 on frames the pick never saw.",
-            "Cross-validated over 20 groups (5 folds)."
+            "Checked partly on frames the pick saw (5 rounds over 20 camera days): F1 0.44 ±0.09.",
+            "Checked on frames the pick never saw (5 rounds over 20 images): F1 0.44 ±0.09.",
+            "Checked on frames the pick never saw (5 rounds over 20 groups of frames).",
+            "Checked on frames the pick never saw (3 rounds over 1 camera day)."
         ])
     );
     assert_eq!(
