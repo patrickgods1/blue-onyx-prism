@@ -24,7 +24,7 @@
       <td class="rc-action tr-use"><div class="inline-row">
         <form method="post" action="/train/models/use" class="inline" data-switch="{{ r.id }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="role" value="default"><input type="hidden" name="copy" value="1"><button type="submit" class="small secondary">{% if r.is_default %}Threshold&hellip;{% else %}Use as default&hellip;{% endif %}</button></form>
         <details class="row-menu"><summary aria-label="More actions for {{ r.name }}">&hellip;</summary><div class="row-menu-items">
-          <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small">Remove from list</button></form>
+          <form method="post" action="/train/jobs/remove" data-confirm="Remove run {{ r.name }} from the list? Its files stay."><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><button type="submit" class="small secondary">Remove from list</button></form>
           {% if !r.files.size.is_empty() %}<form method="post" action="/train/jobs/remove" data-confirm="{{ r.confirm }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="delete_files" value="1"><button type="submit" class="small danger">Remove and delete files ({{ r.files.size }})</button></form>{% endif %}
         </div></details></div>
       </td>

@@ -2484,6 +2484,14 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
         card.contains("data-confirm=\"Remove run day-yolo26n-g3 from the list? Its files stay.\""),
         "{card}"
     );
+    // Remove from list in the menu is a secondary button, as everywhere (it keeps the files).
+    assert!(
+        card.contains(
+            "<button type=\"submit\" class=\"small secondary\">Remove from list</button>"
+        ),
+        "{card}"
+    );
+    assert!(!card.contains("class=\"small\">Remove from list"), "{card}");
     // Every row's Use as default is a secondary button (the page's one primary action is none of
     // sixteen equal ones), the family and date under the name, and a run never compared with the
     // default points at the Benchmark page.
