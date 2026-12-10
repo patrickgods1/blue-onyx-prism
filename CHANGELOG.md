@@ -231,6 +231,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     than the 20 newest exist.
   - Review's counts say *Reviewed, these filters* and *Left, these filters*; its Counts details
     add *Reviewed in the folder* (the strip's number, whatever the filters).
+  - One set of apply words on every page, from one place (`ApplyWhen::tag` and the `ui::applies`
+    macro): *applies on save*, *applies after restart*, *applies after a process restart* (Config's
+    Server and Models cards, Collect's settings, the Dataset tab's classes, Logs), each beside the
+    name it belongs to instead of on a line of its own. Config's Models card loses its accent
+    border.
   - Names with their scope: the rail's and tab's *Models* of the Train area is *Trained models*
     (*Trained* on Review's narrow rail; Config keeps its Models tab); the refine job is named
     *Refine check* on Jobs (its filter and rows), in Last lines and on the strip (Review's

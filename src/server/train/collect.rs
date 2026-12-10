@@ -748,7 +748,7 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("docs/DATASET.md of the documentation"));
-        assert!(body.contains("<span class=\"chip info\">applies when saved</span>"));
+        assert!(body.contains("<h2>Settings <span class=\"tag now\">applies on save</span></h2>"));
         let advanced = body.find("id=\"collect-advanced\"").unwrap();
         let save = body.find("<button type=\"submit\">Save</button>").unwrap();
         assert!(

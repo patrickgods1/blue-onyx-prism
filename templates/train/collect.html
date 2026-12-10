@@ -37,7 +37,7 @@
 </div>
 
 <div class="card">
-  <h2>Settings <span class="chip info">applies when saved</span></h2>
+  <h2>Settings {% call ui::applies("now") %}{% endcall %}</h2>
   <form method="post" action="/train/collect/settings">
     <label class="check"><input type="checkbox" name="enabled"{% if enabled %} checked{% endif %}> Collect frames</label>
     <div class="fields">
