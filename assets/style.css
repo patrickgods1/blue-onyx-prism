@@ -397,7 +397,7 @@ table.stats td, table.stats th { white-space: nowrap; }
 table.stats th { white-space: normal; vertical-align: bottom; }
 table.stats th, table.stats td { padding-left: 0.5rem; padding-right: 0.5rem; }
 /* A timing's min-max, under its average. */
-table.stats td .sub { display: block; font-size: var(--fs-xs); color: var(--muted); }
+table.stats td .sub, table.models td .sub { display: block; font-size: var(--fs-xs); color: var(--muted); }
 
 /* Test page */
 .drop { border: 2px dashed var(--border); border-radius: var(--r-lg); padding: 0.6rem 0.9rem; }

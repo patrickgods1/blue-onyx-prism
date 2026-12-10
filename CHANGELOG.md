@@ -306,7 +306,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - Stats keeps each model's state to one line (its detail behind a `?`; a failed model links Home),
   explains *Fell back*, *Dropped* and *Queue* with a `?`, and says so when no model is enabled. Stats
   and Home's Models table become cards (with *Sort by*) when their box is narrower than the table, so
-  neither scrolls sideways in a page with room, and the device name wraps instead of being cut. Test
+  neither scrolls sideways in a page with room, and the device name wraps instead of being cut.
+  Home and Stats write a device as its spec with its index (`openvino:gpu.0`, `ort:cuda:0`), the
+  adapter's name under it, as Config and the Benchmark do; *Running on* and Home's *OpenVINO
+  devices* too. `/v1/stats` gains `deviceSpec` and `deviceDetail` (`device` stays the runtime's
+  `GPU.0`, `executionProvider` the Blue Iris answer's). Test
   marks the models that are not loaded and says what Detect gets from the chosen one before you press
   it; its *Min confidence* field is now *Threshold*. Logs sets the server's log level apart from the
   view's filters, which act on the page only, counts *N of M events* while they hide some, and says
