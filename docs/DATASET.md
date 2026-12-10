@@ -391,10 +391,14 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
     run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects
     by score, by class or as a stacked duplicate.
   - A label file that cannot be read protects its frame, in case it holds a person's work.
-  - The size cap applies to the frames that can be deleted. The Collect tab's *Disk used* line shows
-    the total, the part that counts toward the cap and the protected reviewed data, in one unit (GB from
-    1024.0 MB on), the total the sum of the two parts as shown (both from the store's figures of one
-    moment); a part too small to show in GB is given in MB. The protected
+  - The size cap applies to the frames that can be deleted. The Collect tab's *Disk used (frames and
+    their details files)* line shows the total, the part that counts toward the cap and the protected
+    reviewed data, in SI units by the pages' one byte rule (GB from 1 GB on, whole MB from 10 MB), all in
+    the total's unit, the total the sum of the two parts as shown (both from the store's figures of one
+    moment); a part too small to show in that unit is written on its own ("12 MB" beside GB). The cap
+    itself is binary, `max_gb` GiB (the field reads *Max size (GiB)*); the line names it and its SI size
+    (*the 5 GiB limit (5.4 GB)*). The Storage card's *Dataset folder* row is larger: it measures the
+    whole folder (labels, indexes and review files too). The protected
     figure can lag a review until the next pass (a day at most).
 - **Low disk:** if free space under the folder drops below 1 GB (`retention::MIN_FREE_MB`, the same
   threshold as the low-space warning), or a write fails with a full disk or exhausted quota:

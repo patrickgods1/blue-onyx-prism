@@ -230,8 +230,16 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     (*Train on it* ticks a saved folder as saved; a missing one has no link) and says when more
     than the 20 newest exist.
   - Review's counts say *Reviewed in this view* and *Left in this view*.
-  - Collect's disk line is in GB and names the frames retention never deletes; its parts add up
-    to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
+  - Collect's disk line (*Disk used (frames and their details files)*) names the frames retention
+    never deletes; its parts add up to its total, in one unit. Collect, the Storage card, downloads
+    and the logs write sizes by the pages' one byte rule (SI: Collect's 387.9 MB is now 407 MB,
+    as Storage counts); the cap stays binary and reads *Max size (GiB)*, the line naming it and its
+    SI size (*the 5 GiB limit (5.4 GB)*).
+  - The Storage card's *Your data* total leaves out the export toolchain, the training environment
+    and the runtimes this config does not load (each marked *rebuilt when needed*) and names their
+    size beside it; `/v1/storage` gains `rebuilt_bytes` and a row's `rebuilt` (`data_bytes` is
+    unchanged). Its rows sort by size, largest first, and the dataset row says it measures the
+    whole folder. The bucket table says a frame can be kept for more than one bucket.
 - Jobs live on the Jobs tab: one history of imports, auto-label runs, checks and training runs,
   the busy ones first with Pause, Resume, Finish now and Cancel, then the finished ones, newest
   first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`, applied as you change them;

@@ -23,9 +23,6 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const MB: f64 = 1024.0 * 1024.0;
-const GB: f64 = 1024.0 * MB;
-
 /// Apply the page's settings form to `c`: checkboxes are on when present; a number field that
 /// is missing or empty keeps its value ([`field`]); the night interval and the folder read
 /// present-and-empty as unset ([`value`]). Errors name the field.
@@ -72,7 +69,7 @@ pub(in crate::server) fn apply_form(
     if let Some(v) = field(fields, "max_gb") {
         c.max_gb = v
             .parse()
-            .with_context(|| format!("max size: '{v}' is not a number of GB"))?;
+            .with_context(|| format!("max size: '{v}' is not a number of GiB"))?;
     }
     if let Some(v) = field(fields, "max_age_days") {
         c.max_age_days = v
@@ -232,60 +229,53 @@ fn clean(x: f32) -> String {
     crate::config::clean_f32(x).to_string()
 }
 
-/// A size as the Collect tab shows it: GB from 1 GB on (the cap's unit), else MB (binary units,
-/// as the cap counts).
+/// A size as the Collect tab shows it: the one byte rule ([`crate::text::bytes`], SI units).
 fn size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.1} GB", b / GB)
-    } else {
-        format!("{:.1} MB", b / MB)
-    }
+    crate::text::bytes(bytes)
 }
 
-/// Two sizes (bytes) and their total for the disk line, each rounded to 0.1 (half up, in
-/// integers) in one unit: GB once the total would read 1024.0 MB or more, else MB. The total is
-/// the sum of the rounded parts, so the line adds up as read. A part above zero that would read
-/// 0.0 in that unit is given in MB, or as "under 0.1 MB" (never "0.0 GB" beside a real size).
-/// Returns (total, first, second).
+/// Two sizes (bytes) and their total for the disk line, in the one unit the byte rule
+/// ([`crate::text::bytes_unit`]) gives the total, each part rounded as the byte rule rounds
+/// ([`crate::text::shown_steps`]: a part in the total's unit reads as [`crate::text::bytes`]
+/// writes it). The total is the sum of the rounded parts, so the line adds up as read. A part
+/// above zero that would read zero in that unit is written by the byte rule on its own ("12 MB"
+/// beside GB, never "0.0 GB" beside a real size). Returns (total, first, second).
 fn sizes_adding_up(a: u64, b: u64) -> (String, String, String) {
-    const MIB: u128 = 1024 * 1024;
-    let tenths = |bytes: u64, scale: u128| (u128::from(bytes) * 20 + scale) / (2 * scale);
-    let gb = tenths(a, MIB) + tenths(b, MIB) >= 10_240;
-    let (unit, scale) = if gb { ("GB", 1024 * MIB) } else { ("MB", MIB) };
-    let shown = |t: u128, unit: &str| format!("{}.{} {unit}", t / 10, t % 10);
-    let part = |bytes: u64| {
-        let t = tenths(bytes, scale);
-        if t > 0 || bytes == 0 {
-            shown(t, unit)
-        } else if gb && tenths(bytes, MIB) > 0 {
-            shown(tenths(bytes, MIB), "MB")
+    use crate::text::{shown_steps, steps_text};
+    let (div, decimals, unit) = crate::text::bytes_unit(a.saturating_add(b));
+    let part = |x: u64| {
+        let t = shown_steps(x, div, decimals);
+        if t > 0 || x == 0 {
+            steps_text(t, decimals, unit)
         } else {
-            "under 0.1 MB".to_string()
+            crate::text::bytes(x)
         }
     };
-    (
-        shown(tenths(a, scale) + tenths(b, scale), unit),
-        part(a),
-        part(b),
-    )
+    let total = shown_steps(a, div, decimals).saturating_add(shown_steps(b, div, decimals));
+    (steps_text(total, decimals, unit), part(a), part(b))
 }
 
 /// The Status card's disk line: the total, what counts toward the cap, and the frames retention
 /// never deletes (`labels::is_protected`: reviewed, or with boxes waiting for a decision; not the
 /// Train area's "frames to review"). With protected frames the total is the two parts' sum (the
 /// store's figures of one moment, [`sizes_adding_up`]), not the last walk's folder size.
-fn disk_line(s: &Status, max_gb: f32) -> String {
-    let cap = clean(max_gb);
+fn disk_line(s: &Status, c: &CollectConfig) -> String {
+    // The cap is binary (GiB, as retention counts it: [`CollectConfig::max_bytes`]); every size
+    // is written by the byte rule.
+    let cap = format!(
+        "the {} GiB limit ({})",
+        clean(c.max_gb),
+        size(c.max_bytes())
+    );
     if s.usage.protected_frames == 0 {
-        return format!("{} of {cap} GB", size(s.summary.bytes));
+        return format!("{} of {cap}", size(s.summary.bytes));
     }
     let kept = s.usage.protected_frames;
     let unit = if kept == 1 { "frame" } else { "frames" };
     let (used, prunable, protected) =
         sizes_adding_up(s.usage.prunable_bytes, s.usage.protected_bytes);
     format!(
-        "{used} in all: {prunable} toward the {cap} GB limit, plus {protected} in {kept} {unit} \
+        "{used} in all: {prunable} toward {cap}, plus {protected} in {kept} {unit} \
          that are never deleted (reviewed, or with boxes waiting for a decision)"
     )
 }
@@ -324,7 +314,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         })
     };
     let health = Health::of(c.enabled, &status, Counts::now());
-    let disk_line = disk_line(&status, c.max_gb);
+    let disk_line = disk_line(&status, &c);
     let Status {
         summary, disabled, ..
     } = status;
@@ -665,50 +655,69 @@ mod tests {
 
     #[test]
     fn the_disk_line_says_how_much_is_protected() {
+        // Sizes by the one byte rule (SI); the cap is binary GiB, written as itself and in SI.
+        let cap = CollectConfig {
+            max_gb: 5.0,
+            ..CollectConfig::default()
+        };
         let mut s = Status::default();
-        s.summary.bytes = 3 * 1024 * 1024;
-        assert_eq!(disk_line(&s, 5.0), "3.0 MB of 5 GB");
-        s.summary.bytes = 7_808 * 1024 * 1024;
-        assert_eq!(disk_line(&s, 5.0), "7.6 GB of 5 GB", "large sizes in GB");
-        s.summary.bytes = 3 * 1024 * 1024;
+        s.summary.bytes = 3_000_000;
+        assert_eq!(disk_line(&s, &cap), "3.0 MB of the 5 GiB limit (5.4 GB)");
+        s.summary.bytes = 7_600_000_000;
+        assert_eq!(
+            disk_line(&s, &cap),
+            "7.6 GB of the 5 GiB limit (5.4 GB)",
+            "large sizes in GB"
+        );
+        s.summary.bytes = 3_000_000;
         s.usage = crate::retention::DatasetUsage {
-            prunable_bytes: 1024 * 1024,
-            protected_bytes: 2 * 1024 * 1024,
+            prunable_bytes: 1_000_000,
+            protected_bytes: 2_000_000,
             protected_frames: 7,
         };
-        let l = disk_line(&s, 5.0);
+        let l = disk_line(&s, &cap);
         assert!(
-            l.starts_with("3.0 MB in all: 1.0 MB toward the 5 GB limit"),
+            l.starts_with("3.0 MB in all: 1.0 MB toward the 5 GiB limit (5.4 GB)"),
             "{l}"
         );
-        // The parts add up to the total as read (a walk's 384.0 MB beside 240.6 + 147.3 did not),
-        // in one unit, after rounding.
-        s.summary.bytes = 384 * 1024 * 1024;
-        s.usage.prunable_bytes = (240.64 * MB) as u64;
-        s.usage.protected_bytes = (147.34 * MB) as u64;
-        assert!(disk_line(&s, 5.0).starts_with("387.9 MB in all: 240.6 MB toward"));
-        s.usage.prunable_bytes = (0.64 * GB) as u64;
-        s.usage.protected_bytes = (0.44 * GB) as u64;
-        let g = disk_line(&s, 5.0);
+        // The parts add up to the total as read (388.0 MB beside 241 + 148 would not), in one
+        // unit, after rounding.
+        s.usage.prunable_bytes = 240_500_000;
+        s.usage.protected_bytes = 147_500_000;
+        let m = disk_line(&s, &cap);
+        assert!(m.starts_with("389 MB in all: 241 MB toward"), "{m}");
+        assert!(m.contains("plus 148 MB in 7 frames"), "{m}");
+        s.usage.prunable_bytes = 640_000_000;
+        s.usage.protected_bytes = 440_000_000;
+        let g = disk_line(&s, &cap);
         assert!(
-            g.starts_with("1.0 GB in all: 0.6 GB toward the 5 GB limit, plus 0.4 GB"),
+            g.starts_with("1.0 GB in all: 0.6 GB toward the 5 GiB limit (5.4 GB), plus 0.4 GB"),
             "{g}"
         );
         // A small part beside a GB total keeps its own unit, never "0.0 GB".
         assert_eq!(
-            sizes_adding_up((5.0 * GB) as u64, 12 * 1024 * 1024),
-            ("5.0 GB".into(), "5.0 GB".into(), "12.0 MB".into())
+            sizes_adding_up(5_000_000_000, 12_000_000),
+            ("5.0 GB".into(), "5.0 GB".into(), "12 MB".into())
         );
         assert_eq!(
-            sizes_adding_up((5.0 * GB) as u64, 1024),
-            ("5.0 GB".into(), "5.0 GB".into(), "under 0.1 MB".into())
+            sizes_adding_up(5_000_000_000, 1024),
+            ("5.0 GB".into(), "5.0 GB".into(), "1 kB".into())
         );
-        // Just under 1 GiB never reads 1024.0 MB: it is 1.0 GB.
+        // Each part rounds as the byte rule does: 9,950,000 B is "9.9 MB" there (the float is
+        // just under the tie), never "10.0 MB" by a rounding of its own.
         assert_eq!(
-            sizes_adding_up((1023.96 * MB) as u64, 0),
-            ("1.0 GB".into(), "1.0 GB".into(), "0.0 GB".into())
+            sizes_adding_up(9_950_000, 0),
+            (
+                "9.9 MB".into(),
+                crate::text::bytes(9_950_000),
+                "0.0 MB".into()
+            )
         );
-        assert_eq!(sizes_adding_up((1023.9 * MB) as u64, 0).0, "1023.9 MB");
+        // The total's unit is the byte rule's: just under 1 GB reads 1000 MB, as on the page.
+        assert_eq!(
+            sizes_adding_up(999_960_000, 0),
+            ("1000 MB".into(), "1000 MB".into(), "0 MB".into())
+        );
         assert!(
             l.contains(
                 "plus 2.0 MB in 7 frames that are never deleted (reviewed, or with boxes \
