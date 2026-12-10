@@ -380,8 +380,8 @@ table.models tr > td:nth-child(3) .detail { font-weight: normal; color: var(--mu
   table.models > tbody > tr > td:first-child { min-width: 13rem; }
 }
 
-/* Truncated device names keep a tooltip */
-td.trunc { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Home and Stats: the device name wraps (a cut name hid which GPU it was). */
+table.models td.dev, table.stats td.dev { white-space: normal; min-width: 8rem; max-width: 18rem; overflow-wrap: break-word; }
 
 /* Stats: sticky first column while scrolling sideways */
 table.sticky-first { border-collapse: separate; border-spacing: 0; }
@@ -393,7 +393,6 @@ table.sticky-first td:first-child, table.sticky-first thead tr:first-child th:fi
   box-shadow: 1px 0 0 var(--border);
 }
 table.stats td, table.stats th { white-space: nowrap; }
-table.stats td.trunc { max-width: 16rem; }
 /* Eleven columns in the page width: headings wrap ("Round trip / ms"), padding a little tighter. */
 table.stats th { white-space: normal; vertical-align: bottom; }
 table.stats th, table.stats td { padding-left: 0.5rem; padding-right: 0.5rem; }
@@ -1825,6 +1824,49 @@ td.tr-bal-bars { vertical-align: middle; }
   td.model-thr input.thr-input, td.model-night input.night-thr { width: 100%; }
   /* A label with nothing under it (a disabled model's Running) is left out. */
   table.model-card > tbody > tr > td:empty { display: none; }
+}
+
+/* Home's Models and Stats: a table while its box holds every column, else a card per model (each
+   value under its column's name, as many to a row as fit), so neither scrolls sideways in a page
+   with room. The box decides, not the window (the side rail comes and goes): Home's table needs
+   about 54rem (a 13rem name, the device wrapping), Stats' eleven columns about 62rem
+   (`cq-wide`). The cards bring the phones' "Sort by" select (sort.js puts it just before the
+   scroll box, inside the container). Under 700 px the `table.rcards` rules below apply as well. */
+.cq-cards { container: cq-cards / inline-size; }
+.cq-cards.cq-wide { container-name: cq-cards-wide; }
+@container cq-cards (width < 54rem) {
+  .scroll:has(> table.rcards) { overflow-x: visible; }
+  .sort-tools { justify-content: flex-start; margin: 0.3rem 0; }
+  .sort-tools .sort-by { display: inline-flex; max-width: 100%; }
+  table.rcards { display: block; width: 100%; background: none; border: 0; border-radius: 0; }
+  table.rcards > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  table.rcards > tbody { display: block; width: 100%; }
+  table.rcards > tbody > tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.2rem 0.8rem; align-items: start; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 0.5rem 0.75rem; margin: 0 0 0.6rem; }
+  table.rcards > tbody > tr[hidden] { display: none; }
+  table.rcards > tbody > tr > td { display: block; width: auto; max-width: none; min-width: 0; border: 0; padding: 0.12rem 0; text-align: left; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  table.rcards > tbody > tr > td:empty, table.rcards > tbody > tr > td.rc-badge:not(:has(> :not([hidden]))) { display: none; }
+  table.rcards > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
+  table.rcards > tbody > tr > td:first-child, table.models > tbody > tr > td:nth-child(3), table.stats > tbody > tr > td.state { grid-column: 1 / -1; }
+  table.rcards > tbody > tr > td:first-child { font-weight: 600; font-size: var(--fs-md); }
+  table.stats.rcards td:first-child { position: static; box-shadow: none; background: none; }
+  table.sticky-first.rcards { border-collapse: collapse; }
+}
+@container cq-cards-wide (width < 62rem) {
+  .scroll:has(> table.rcards) { overflow-x: visible; }
+  .sort-tools { justify-content: flex-start; margin: 0.3rem 0; }
+  .sort-tools .sort-by { display: inline-flex; max-width: 100%; }
+  table.rcards { display: block; width: 100%; background: none; border: 0; border-radius: 0; }
+  table.rcards > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  table.rcards > tbody { display: block; width: 100%; }
+  table.rcards > tbody > tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.2rem 0.8rem; align-items: start; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 0.5rem 0.75rem; margin: 0 0 0.6rem; }
+  table.rcards > tbody > tr[hidden] { display: none; }
+  table.rcards > tbody > tr > td { display: block; width: auto; max-width: none; min-width: 0; border: 0; padding: 0.12rem 0; text-align: left; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  table.rcards > tbody > tr > td:empty, table.rcards > tbody > tr > td.rc-badge:not(:has(> :not([hidden]))) { display: none; }
+  table.rcards > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
+  table.rcards > tbody > tr > td:first-child, table.models > tbody > tr > td:nth-child(3), table.stats > tbody > tr > td.state { grid-column: 1 / -1; }
+  table.rcards > tbody > tr > td:first-child { font-weight: 600; font-size: var(--fs-md); }
+  table.stats.rcards td:first-child { position: static; box-shadow: none; background: none; }
+  table.sticky-first.rcards { border-collapse: collapse; }
 }
 @media (min-width: 701px) and (max-width: 900px) {
   table.rcards th, table.rcards td { padding-left: 0.45rem; padding-right: 0.45rem; }

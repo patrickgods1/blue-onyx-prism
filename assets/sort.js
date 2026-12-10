@@ -2,9 +2,9 @@
 // base.html after live.js; no inline scripts under the CSP; ES5, no build step).
 // Click a column header to sort by it (again: the other direction); Shift-click adds the column
 // as the next key (or flips it when it is one already), with rank numbers in the headers. Phones
-// (max-width: 700px, where `table.rcards` and `table.bench.stack` hide their headers) get a
-// "Sort by" select above the table. "Default order" (or "Best first" when the table's default
-// starts with `best`) goes back to the table's own order.
+// (max-width: 700px, where `table.rcards` and `table.bench.stack` hide their headers; also Home's
+// and Stats' cards, style.css `cq-cards`) get a "Sort by" select above the table. "Default order"
+// (or "Best first" when the table's default starts with `best`) goes back to the table's own order.
 // Two parts, like live.js: a pure first part (no DOM; tested in node by tests/it/js_sort.rs) and
 // the page part below `if (typeof document === "undefined") return;`.
 //

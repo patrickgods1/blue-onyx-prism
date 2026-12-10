@@ -67,7 +67,7 @@
         tr.appendChild(stateCell(m));
         tr.appendChild(td(m.runtime, null, null, "Runtime"));
         // The provider, the device spec under it (as the template; visible, not only a title).
-        var dev = td(m.executionProvider, "trunc", m.executionProvider, "Device"), spec = document.createElement("span");
+        var dev = td(m.executionProvider, "dev", null, "Device"), spec = document.createElement("span");
         spec.className = "sub"; spec.textContent = m.device || m.requestedDevice || "";
         dev.appendChild(spec); tr.appendChild(dev);
         tr.appendChild(td(m.fellBack === null || m.fellBack === undefined ? "-" : (m.fellBack ? "yes" : "no"), null, null, "Fell back"));

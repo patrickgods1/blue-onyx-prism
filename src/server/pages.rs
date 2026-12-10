@@ -1308,7 +1308,9 @@ mod tests {
         // Who the detection API answers (the test state's `lan`), under the status line and
         // again in Usage, with the refused-peer list (none here) beside the first.
         let clients = "Answers Blue Iris from the local network (detection_clients &#34;lan&#34;).";
-        assert!(home.contains(&format!("<p class=\"muted\" id=\"home-clients\">{clients}</p>")));
+        assert!(home.contains(&format!(
+            "<p class=\"muted\" id=\"home-clients\">{clients}</p>"
+        )));
         assert_eq!(home.matches(clients).count(), 2, "{home}");
         // The hardware's More links the Storage card (what uses the disk).
         assert!(home.contains(
@@ -1338,10 +1340,12 @@ mod tests {
         assert!(static_file("stats.js").is_some_and(|js| js.contains("fetch(\"/v1/stats\"")));
         assert!(stats.contains("class=\"stats sticky-first rcards rgrid\""));
         // The device spec shows under the provider (it was a title only, which a finger cannot
-        // open).
+        // open); the provider wraps rather than being cut, so it needs no title.
         assert!(
             stats.contains("ipcam-general")
-                && stats.contains("data-label=\"Device\" title=\"not loaded\">not loaded<span class=\"sub\">CPU</span></td>"),
+                && stats.contains(
+                    "<td class=\"dev\" data-label=\"Device\">not loaded<span class=\"sub\">CPU</span></td>"
+                ),
             "{stats}"
         );
         assert!(!stats.contains("<b>evil</b>"));
@@ -2669,6 +2673,36 @@ console.log('ok');
         );
         assert!(!css.contains(".row-menu-items { min-width: 0; }"));
         assert!(css.contains("table.model-card > tbody > tr > td:empty { display: none; }"));
+        // Home's Models and Stats: cards while their box is narrower than the table needs, the
+        // phones' Sort by with them; the device wraps instead of being cut.
+        assert!(body(".cq-cards").contains("container: cq-cards / inline-size"));
+        assert!(body(".cq-cards.cq-wide").contains("container-name: cq-cards-wide"));
+        for name in ["cq-cards", "cq-cards-wide"] {
+            let within = |sel: &str| {
+                rules.iter().any(|(w, s)| {
+                    s == sel
+                        && w.iter()
+                            .any(|p| p.starts_with(&format!("@container {name} (width <")))
+                })
+            };
+            for sel in [
+                "table.rcards > thead",
+                ".sort-tools .sort-by",
+                ".scroll:has(> table.rcards)",
+                "table.stats.rcards td:first-child",
+            ] {
+                assert!(within(sel), "{name}: {sel}");
+            }
+        }
+        let home = include_str!("../../templates/welcome.html");
+        let stats = include_str!("../../templates/stats.html");
+        assert!(home.contains(
+            "<div class=\"cq-cards\"><div class=\"scroll\">\n<table class=\"models rcards\""
+        ));
+        assert!(stats.contains("<div class=\"cq-cards cq-wide\"><div class=\"scroll\""));
+        assert!(css.contains("table.models td.dev, table.stats td.dev { white-space: normal;"));
+        assert!(!css.contains("td.trunc"));
+        assert!(!home.contains("class=\"trunc\"") && !stats.contains("class=\"trunc\""));
     }
 
     /// Phones and tablets: a tap leaves `:hover` set (iOS until the next tap elsewhere), so a
