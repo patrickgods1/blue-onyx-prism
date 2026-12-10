@@ -1,0 +1,63 @@
+# DIAGNOSTIC, temporary (S1d, draft PR never merged): the service-cycle stress test for the lost
+# hosted runners. Uninstalls and installs this branch's MSI again and again with the next install
+# right after the uninstall, with and without the uninstall's wait for the service's process
+# (BopWaitServiceExitOnRemove), and reports through commit statuses (context s1d-stress/<variant>-<n>)
+# so a lost runner still says where it was. The MSI comes from a packaging run of the PR-1 branch.
+name: s1d-diag
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: stress (${{ matrix.variant }} ${{ matrix.n }})
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [with, without]
+        n: [1, 2]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Two commits: this branch is one commit on PR-1, whose head (HEAD^) built the MSI.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR's own head, not the merge commit pull_request checks out, so HEAD^ is PR-1's head.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+      # The MSI of the successful packaging run of exactly the PR-1 commit this branch sits on (an
+      # older or failed run's MSI is not the one under test). packaging.yml runs on push only for main,
+      # so this is PR-1's pull_request run; the exact head SHA pins the code and the workflow that built it.
+      - name: Download the MSI
+        shell: bash
+        run: |
+          base="$(git rev-parse HEAD^)"
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow packaging.yml --branch sec/s1d-runner --event pull_request --commit "$base" --status success --limit 1 --json databaseId,headSha --jq '.[] | select(.headSha == "'"$base"'") | .databaseId')"
+          if [ -z "$run" ] || [ "$run" = "null" ]; then echo "no successful pull_request run of packaging.yml on sec/s1d-runner at $base (push PR-1 and let it pass first)" >&2; exit 1; fi
+          echo "MSI from packaging run $run ($base)"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n installers-windows-x86_64 -D art
+          mkdir -p msi
+          mv art/*.msi msi/
+          ls -la msi
+      - name: Stress (${{ matrix.variant }})
+        shell: pwsh
+        timeout-minutes: 60
+        run: |
+          $msi = (Get-ChildItem msi\*.msi).FullName
+          & .github\diag\stress.ps1 -Msi $msi -Variant '${{ matrix.variant }}' -LogDir (Join-Path (Get-Location) 'stress-logs') `
+            -Repo $env:GITHUB_REPOSITORY -Sha '${{ github.event.pull_request.head.sha }}' -Context 's1d-stress/${{ matrix.variant }}-${{ matrix.n }}' -Minutes 35
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: stress-${{ matrix.variant }}-${{ matrix.n }}
+          path: stress-logs/*
+          if-no-files-found: ignore
