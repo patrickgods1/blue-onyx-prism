@@ -623,6 +623,17 @@ assert.strictEqual(shown(n('train', '/train/train', 'job'), 'jobs', ''), false, 
 assert.strictEqual(shown(n('train', '/train/train', 'job'), 'models', ''), true);
 assert.strictEqual(shown(n('autolabel', '/train/autolabel'), 'review', ''), false, 'never on Review');
 assert.strictEqual(shown(n('review', '/train/review?auto=refine'), 'review', ''), false);
+// A model decision shows on the model tabs only, never on the data tabs.
+for (const key of ['benchmark_model', 'use_model']) {
+  for (const tab of ['collect', 'import', 'autolabel', 'refine']) {
+    assert.strictEqual(shown(n('models', '/train/models#run-r1', key), tab, ''), false, key + ' on ' + tab);
+  }
+  for (const tab of ['dataset', 'train', 'jobs']) {
+    assert.strictEqual(shown(n('models', '/train/models#run-r1', key), tab, ''), true, key + ' on ' + tab);
+  }
+}
+assert.strictEqual(shown(n('benchmark', '/benchmark/run', 'benchmark_model'), 'models', ''), true);
+assert.strictEqual(shown(n('dataset', '/train/dataset', 'export'), 'collect', ''), true, 'a data step still shows');
 console.log('ok');
 "##);
 }

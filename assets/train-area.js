@@ -573,10 +573,13 @@
 
   // The "Suggested next" line, only where it leads somewhere: not on the page it links to (a
   // link that asks for a list or a card the page is not on, Review's `?auto=refine` or Refine's
-  // `#quick-check`, still leads somewhere), not on Jobs for a job (the tab shows the job), and
+  // `#quick-check`, still leads somewhere), not on Jobs for a job (the tab shows the job), not a
+  // model decision (benchmark it, use it) on the data tabs, whose work it does not continue, and
   // never on Review (the frame keeps the room).
+  var MODEL_STEPS = ["benchmark_model", "use_model"], DATA_TABS = ["collect", "import", "autolabel", "refine"];
   function nextShown(n, tab, here) {
     if (tab === "review" || (n.key === "job" && tab === "jobs")) return false;
+    if (MODEL_STEPS.indexOf(n.key) >= 0 && DATA_TABS.indexOf(tab) >= 0) return false;
     var at = n.link.search(/[?#]/), more = at < 0 ? "" : n.link.slice(at);
     return !(n.tab === tab && (!more || more === here));
   }

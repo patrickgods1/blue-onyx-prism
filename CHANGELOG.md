@@ -309,7 +309,8 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - *Suggested next* continues past training: a finished model nobody uses is first *Benchmark it*
   (the Benchmark page), then *Make it the default* (its row on the Models tab).
   `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
-  `benchmark_model` (with `tab` `benchmark`).
+  `benchmark_model` (with `tab` `benchmark`). Those two show on Dataset, Train, Trained models and
+  Jobs only; Collect, Import, Auto-label and Refine show no line for them.
 - Train area fixes: a seed row of the Models tab's Comparison read *0.713EN—0.717* (now
   *0.713–0.717*); a refine check whose fold failed said it failed *while writing the report* (it
   now names the fold, its cause first, then what was still saved); the Train tab's model grid no

@@ -3391,8 +3391,9 @@ when it was turned off, failed or was cancelled), then *Make it the default* (`u
 
 The *Suggested next* line shows only where it leads somewhere (`TrainArea.nextShown`): not on the tab it
 links to unless it asks for a list or card the page is not on (Review's `?auto=refine`, Refine's
-`#quick-check`), not on the Jobs tab for a job (the tab shows it) and never on Review (the frame keeps the
-room).
+`#quick-check`), not on the Jobs tab for a job (the tab shows it), not a model decision (*benchmark it*,
+*make it the default*) on Collect, Import, Auto-label or Refine, whose work it does not continue, and
+never on Review (the frame keeps the room).
 
 ### Jobs tab
 
