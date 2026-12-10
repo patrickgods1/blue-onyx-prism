@@ -1149,6 +1149,82 @@ thread_local! {
     static BENCHMARK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Model `name`'s runs in `benchmark-history.json` beside the config: the name the file keys it
+/// by and how many runs it keeps; None when it has none. History keeps runs that `benchmark.json`
+/// no longer holds (a save after a hardware or runtime change keeps only the new run's models),
+/// so the Models tab's current-default line can point there instead of saying "not benchmarked".
+/// Counted by History's own loader ([`crate::benchmark::history::History::load_with_warnings`]),
+/// so the link names runs History shows. Cached like [`benchmarked`] in [`HISTORY_RUNS`], read
+/// again only when the file's stamp changes; a file that does not load counts as no runs.
+/// Nothing is moved or written.
+pub(super) fn history_runs(config_path: &Path, name: &str) -> Option<(String, usize)> {
+    history_runs_in(&HISTORY_RUNS, config_path, name)
+}
+
+/// The models of a `benchmark-history.json` (normalized name -> the file's key, runs), keyed by
+/// its path and stamp.
+type HistoryRunsCache = crate::benchmark::search::IdleCache<
+    (PathBuf, crate::benchmark::search::FileStamp),
+    Arc<std::collections::BTreeMap<String, (String, usize)>>,
+>;
+
+/// The process's [`history_runs`] (one file: the config's).
+static HISTORY_RUNS: HistoryRunsCache =
+    crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+
+/// [`history_runs`] with the cache given (tests).
+fn history_runs_in(
+    cache: &'static HistoryRunsCache,
+    config_path: &Path,
+    name: &str,
+) -> Option<(String, usize)> {
+    let path =
+        crate::benchmark::history::history_path(&crate::benchmark::results_path(config_path));
+    // The stamp taken before reading, as in `benchmarked_in`.
+    let key = (path.clone(), crate::benchmark::search::file_stamp(&path));
+    let models = match cache.get(&key) {
+        Some(models) => models,
+        None => {
+            let models = Arc::new(history_models(&path));
+            cache.put(key, models.clone());
+            models
+        }
+    };
+    models
+        .get(&crate::registry::normalize_name(name))
+        .filter(|(_, runs)| *runs > 0)
+        .cloned()
+}
+
+/// The models `benchmark-history.json` at `path` keeps runs of: normalized name -> (its key in
+/// the file, how many runs), with History's rules: an entry that does not load (no `run_id` or
+/// `model`) is not counted, a model whose history is not a list drops only that model, and a
+/// file of a later format, or one that does not load, has none. Only the names and counts are
+/// kept; the loader's warnings are History's to show.
+fn history_models(path: &Path) -> std::collections::BTreeMap<String, (String, usize)> {
+    #[cfg(test)]
+    HISTORY_READS.with(|n| n.set(n.get() + 1));
+    let Ok((Some(history), _warnings)) =
+        crate::benchmark::history::History::load_with_warnings(path)
+    else {
+        return Default::default();
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (key, runs) in history.models {
+        let entry = out
+            .entry(crate::registry::normalize_name(&key))
+            .or_insert_with(|| (key.clone(), 0));
+        entry.1 += runs.len();
+    }
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a `benchmark-history.json` for [`history_runs`] (tests).
+    static HISTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// When the newest auto-label run that finished was queued (seconds since the epoch); None when none
 /// has finished.
 fn last_autolabel(tasks: &[crate::training::task::TaskRecord]) -> Option<i64> {
@@ -2172,6 +2248,78 @@ mod tests {
         assert!(!benchmarked_in(&CACHE, &cfg, "a"));
         assert!(!benchmarked_in(&CACHE, &cfg, "a"));
         assert_eq!(reads(), before + 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_runs_are_counted_per_model_and_read_again_only_when_the_file_changes() {
+        static CACHE: HistoryRunsCache =
+            crate::benchmark::search::IdleCache::new(crate::benchmark::search::CACHE_IDLE);
+        let reads = || HISTORY_READS.with(|n| n.get());
+        let dir = std::env::temp_dir().join(format!("bop-hist-runs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("blue_onyx_prism_config.json");
+        let history =
+            crate::benchmark::history::history_path(&crate::benchmark::results_path(&cfg));
+        assert_eq!(
+            history_runs_in(&CACHE, &cfg, "IPcam-general"),
+            None,
+            "no file"
+        );
+        let run = |id: &str, model: &str| format!(r#"{{"run_id": "{id}", "model": "{model}"}}"#);
+        std::fs::write(
+            &history,
+            format!(
+                r#"{{"version": 1, "models": {{"IPcam-general": [{}, {}, {}], "Empty": []}}}}"#,
+                run("a", "IPcam-general"),
+                run("b", "IPcam-general"),
+                run("c", "IPcam-general")
+            ),
+        )
+        .unwrap();
+        let before = reads();
+        // Any spelling `normalize_name` folds; the answer names the file's own key.
+        assert_eq!(
+            history_runs_in(&CACHE, &cfg, "ipcam-general.onnx"),
+            Some(("IPcam-general".to_string(), 3))
+        );
+        assert_eq!(history_runs_in(&CACHE, &cfg, "empty"), None, "no runs kept");
+        assert_eq!(history_runs_in(&CACHE, &cfg, "other"), None);
+        assert_eq!(reads(), before + 1, "an unchanged file is read once");
+        std::fs::write(&history, "{not json").unwrap();
+        assert_eq!(
+            history_runs_in(&CACHE, &cfg, "IPcam-general"),
+            None,
+            "a damaged file: no runs"
+        );
+        assert_eq!(reads(), before + 2);
+        // History's rules: entries without `run_id` / `model` are dropped, a model whose history
+        // is not a list drops only that model.
+        std::fs::write(
+            &history,
+            format!(
+                r#"{{"version": 1, "models": {{"a": [{{}}, {{}}], "b": [{}, {{}}], "c": "x"}}}}"#,
+                run("r1", "b")
+            ),
+        )
+        .unwrap();
+        assert_eq!(history_runs_in(&CACHE, &cfg, "a"), None, "no entry loads");
+        assert_eq!(
+            history_runs_in(&CACHE, &cfg, "b"),
+            Some(("b".to_string(), 1)),
+            "the entry that loads"
+        );
+        assert_eq!(history_runs_in(&CACHE, &cfg, "c"), None, "not a list");
+        // A later format is no history this build reads (History ignores it too).
+        std::fs::write(
+            &history,
+            format!(
+                r#"{{"version": 99, "models": {{"b": [{}]}}}}"#,
+                run("r1", "b")
+            ),
+        )
+        .unwrap();
+        assert_eq!(history_runs_in(&CACHE, &cfg, "b"), None, "a newer format");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

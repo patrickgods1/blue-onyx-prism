@@ -266,7 +266,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   The card starts with *Current default: ...* (its night model and verifier, a link to its
   benchmark results), or says that the configured default is disabled or missing and what serves
   instead, if anything (that row: *default (disabled)*); a run never compared with the default
-  links to the Benchmark page; its dataset warnings fold behind *N warnings*. The table fits its
+  links to the Benchmark page; its dataset warnings fold behind *N warnings*. A default whose
+  results `benchmark.json` no longer holds but History still keeps links *N earlier runs on
+  History* instead of saying it was never benchmarked; a run without a held-out benchmark says
+  *No held-out score yet* (its group) and *no held-out score* (Details). The table fits its
   card, or becomes one card per run when the card is narrower than 40rem; it never scrolls sideways.
   *Make it the default* lands on the run's row with its Details open.
 - Import, Auto-label, Refine and Train keep their main button in a bar at the bottom of the screen,

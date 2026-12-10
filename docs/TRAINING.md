@@ -1221,7 +1221,10 @@ offered it (`training.datasets` or an export under `<training dir>/exports`); an
 
 **The results list** (Models tab, *Use a trained model*) starts with one line naming the current default
 (*Current default: IPcam-general*, its night model and verifier when set, and a link to its results on the
-Benchmark page's Compare step, or to the Benchmark page when it has none). When the configured
+Benchmark page's Compare step; without results in `benchmark.json` but with runs `benchmark-history.json`
+still keeps, *no current benchmark results: N earlier runs on History* (a save after a hardware or
+runtime change keeps only the new run's models; the link opens History on the model); else *not
+benchmarked yet* and the Benchmark page). When the configured
 `default_model` does not serve, the line says so: another enabled model serves in its place
 (*Current default: IPcam-general (in place of X, the configured default, which is disabled)*), or
 nothing is served (*Default: X, disabled: nothing is being served.*, or *No model is enabled*), with a
@@ -1229,7 +1232,8 @@ link to the Config page's models; that run's row carries *default (disabled)*. I
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
 their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("4
 runs scored on the same held-out frames (set 3f2a1c…)"; a held-out set two groups share names their
-classes and merges); a run without a benchmark is its own group ("Not benchmarked yet"), and so is a run
+classes and merges); a run without a held-out benchmark is its own group ("No held-out score yet"; its Details say
+*no held-out score*), and so is a run
 of an older version without a fingerprint ("Scored before held-out sets were recorded"). Groups come newest first (by their newest run); inside a
 group the runs come best first by the Comparison's rule (`training::compare::best_order_by`: person
 recall, then vehicle recall, then AP50-95 on every held-out frame, each highest first, a missing value

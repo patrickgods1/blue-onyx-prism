@@ -2444,7 +2444,7 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
             "1 day-yolo26n-g1b",
             "2 day-yolo26n-g1c",
             "3 day-yolo26n-g1a",
-            "# Not benchmarked yet",
+            "# No held-out score yet",
             "1 day-yolo26n-nob",
             "# Scored before held-out sets were recorded (an older version): compares with no \
              other run",
@@ -2602,6 +2602,59 @@ fn a_disabled_default_is_said_on_the_models_tab() {
         "{page}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_default_with_runs_only_in_history_links_them() {
+    use crate::server::test_util::test_state_with;
+    let state = test_state_with(|c| {
+        c.models = vec![crate::config::ModelConfig {
+            name: Some("IPcam-general".into()),
+            ..Default::default()
+        }];
+        c.default_model = Some("IPcam-general".into());
+    });
+    let render = || {
+        view_with(
+            &state,
+            MODELS,
+            None,
+            None,
+            Vec::new(),
+            crate::training::capability::host_for_tests(),
+        )
+        .unwrap()
+    };
+    let never = render();
+    assert!(
+        never.contains(
+            "<span class=\"muted\">not benchmarked yet:</span> <a href=\"/benchmark/run\">\
+             Benchmark</a>"
+        ),
+        "{never}"
+    );
+    // benchmark.json lost the model (a save after a hardware change) while history keeps it:
+    // two runs History shows (an entry without `run_id` / `model` is not one).
+    let history = crate::benchmark::history::history_path(&crate::benchmark::results_path(
+        &state.config_path,
+    ));
+    std::fs::write(
+        &history,
+        r#"{"version": 1, "models": {"IPcam-general": [
+            {"run_id": "r1", "model": "IPcam-general"},
+            {"run_id": "r2", "model": "IPcam-general"}, {}]}}"#,
+    )
+    .unwrap();
+    let kept = render();
+    assert!(
+        kept.contains(
+            "<span class=\"muted\">no current benchmark results:</span> <a \
+             href=\"/benchmark/history?model=IPcam-general\">2 earlier runs on History</a> \
+             &middot; <a href=\"/benchmark/run\">Benchmark</a>"
+        ),
+        "{kept}"
+    );
+    assert!(!kept.contains("not benchmarked yet"), "{kept}");
 }
 
 #[tokio::test]
