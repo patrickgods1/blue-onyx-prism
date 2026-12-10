@@ -4008,6 +4008,27 @@
   // the rest in the Counts details beside it (only its body is filled, so it stays open across
   // refreshes and is not read out with each).
   var statsBody = $('rv-stats-body');
+  // The line's counts are of these filters; the strip's "reviewed" is of the whole folder
+  // (`frames_reviewed` of GET /v1/train/summary, which the strip's poll hands PrismShell), so
+  // Counts names that one too. Null until a summary with counts arrives.
+  var folderReviewed = null;
+  function showFolderReviewed() {
+    var at = $('rv-folder-reviewed');
+    if (folderReviewed == null) { if (at) at.remove(); return; }
+    var text = folderReviewed + ' (whatever the filters)';
+    if (at) { at.lastChild.textContent = text; return; }
+    at = el('span');
+    at.id = 'rv-folder-reviewed';
+    at.appendChild(el('span', 'k', 'Reviewed in the folder '));
+    at.appendChild(document.createTextNode(text));
+    statsBody.insertBefore(at, statsBody.firstChild);
+  }
+  if (window.PrismShell && window.PrismShell.onSummary) {
+    window.PrismShell.onSummary(function (s) {
+      folderReviewed = s && s.counted && s.frames_reviewed != null ? s.frames_reviewed : null;
+      showFolderReviewed();
+    });
+  }
   function showCounts(j) {
     var c = j.counts || {};
     var box = $('rv-counts');
@@ -4020,8 +4041,8 @@
       (into || statsBody).appendChild(s);
       return s;
     };
-    add('Reviewed in this view', c.reviewed || 0, box);
-    add('Left in this view', c.remaining || 0, box);
+    add('Reviewed, these filters', c.reviewed || 0, box);
+    add('Left, these filters', c.remaining || 0, box);
     add('Matching', j.position ? (j.position + ' of ' + j.total) : (j.total || 0), box);
     if (j.unreadable) add('Unreadable', j.unreadable, box);
     // A big folder's index still filling in: the counts and the order are of the frames so far
@@ -4031,6 +4052,7 @@
       add('Indexing', ix.total ? Math.floor(100 * (ix.done || 0) / ix.total) + '%' : '…', box).id = 'rv-indexing';
       add('Indexing', indexingRest(ix));
     }
+    showFolderReviewed();
     add('Skipped', c.skipped || 0);
     add('Confirmed empty', c.empty_confirmed || 0);
     add('Rejected boxes', c.rejected_boxes || 0);

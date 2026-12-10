@@ -229,7 +229,14 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - *Exports* are the folders the Train tab offers. The Dataset tab lists the saved ones too
     (*Train on it* ticks a saved folder as saved; a missing one has no link) and says when more
     than the 20 newest exist.
-  - Review's counts say *Reviewed in this view* and *Left in this view*.
+  - Review's counts say *Reviewed, these filters* and *Left, these filters*; its Counts details
+    add *Reviewed in the folder* (the strip's number, whatever the filters).
+  - Names with their scope: the rail's and tab's *Models* of the Train area is *Trained models*
+    (*Trained* on Review's narrow rail; Config keeps its Models tab); the refine job is named
+    *Refine check* on Jobs (its filter and rows), in Last lines and on the strip (Review's
+    *Dataset check suggestions* keep the feature's name); the Trained models table's heads say
+    *Person R (held-out)* and *Vehicle R (held-out)*, and their `?` and the Benchmark's Recall `?`
+    say how the two differ (one class on held-out frames; every scored class on the set's images).
   - Collect's disk line (*Disk used (frames and their details files)*) names the frames retention
     never deletes; its parts add up to its total, in one unit. Collect, the Storage card, downloads
     and the logs write sizes by the pages' one byte rule (SI: Collect's 387.9 MB is now 407 MB,
@@ -256,7 +263,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - Import, Auto-label and Train show one line about their jobs (*Last import: ...*, *Training run
     running: ...*) linking to them; the page reloads when that job ends. Auto-label's line also
     names a running overlap check, which Review starts.
-  - The *Suggested next* line and the live list link a job to its row there (a dataset check keeps
+  - The *Suggested next* line and the live list link a job to its row there (a refine check keeps
     its card on Refine). `GET /v1/train/summary`'s `job` gains `id`.
 - The Models tab is one row per model: the model (with its family, date and status chips: default,
   night model or verifier of another model, not in config), the three held-out figures, speed and
@@ -294,7 +301,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
   `benchmark_model` (with `tab` `benchmark`).
 - Train area fixes: a seed row of the Models tab's Comparison read *0.713EN—0.717* (now
-  *0.713–0.717*); a dataset check whose fold failed said it failed *while writing the report* (it
+  *0.713–0.717*); a refine check whose fold failed said it failed *while writing the report* (it
   now names the fold, its cause first, then what was still saved); the Train tab's model grid no
   longer cuts sizes off at desktop widths; licence and light / medium / heavy tags are chips; a
   field's example text reads as a hint; Collect's Save sits under the Advanced settings it also

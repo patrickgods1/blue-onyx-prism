@@ -1177,7 +1177,7 @@ impl RefineJob {
                 )
             })?;
         // The fold model was compiled, run and dropped: give the freed heap back.
-        crate::backend::memory::trim_soon("dataset check fold finished");
+        crate::backend::memory::trim_soon("refine check fold finished");
         if found.cancelled || cancel.load(Ordering::Relaxed) {
             return Err(anyhow!(Cancelled));
         }
@@ -1208,7 +1208,7 @@ impl RefineJob {
         // (g) The fold's export, dataset, checkpoints and model go.
         if let Err(e) = manager::remove_any(&fold_dir) {
             tracing::warn!(
-                "dataset check: could not remove {}: {e:#}",
+                "refine check: could not remove {}: {e:#}",
                 fold_dir.display()
             );
         }
@@ -1225,7 +1225,7 @@ impl RefineJob {
             return self.stages_quick(q, ctx, report, cancel);
         }
         let Some(train_job) = &self.train else {
-            bail!("this dataset check was planned without its fold training run");
+            bail!("this refine check was planned without its fold training run");
         };
         let started = Instant::now();
         // 1. One label snapshot for every fold.
@@ -1699,7 +1699,7 @@ impl Task for RefineJob {
     fn title(&self) -> String {
         if let Some(q) = &self.quick {
             return format!(
-                "quick dataset check with {} ({} {} it never saw, {})",
+                "quick refine check with {} ({} {} it never saw, {})",
                 q.judge.name,
                 crate::training::text::thousands(q.unseen),
                 if q.unseen == 1 { "frame" } else { "frames" },
@@ -1707,7 +1707,7 @@ impl Task for RefineJob {
             );
         }
         format!(
-            "dataset check ({} folds x {} {}, {})",
+            "refine check ({} folds x {} {}, {})",
             self.request.folds,
             self.request.epochs,
             if self.request.epochs == 1 {

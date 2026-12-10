@@ -663,7 +663,7 @@ fn the_preview_counts_only_the_frames_it_would_check() {
     assert!(p.warnings.contains(&tighten::skipped_warning()));
     let text = preview_text(&p);
     for want in [
-        "quick dataset check of all reviewed frames in",
+        "quick refine check of all reviewed frames in",
         "with mine: 4 frames it never saw on 3 camera days",
         "model: mine (rfdetr-nano at 384 px, training run 20261111-020504-cad6, runs on \
          openvino:cpu); skipped: 2 frames it trained on, 1 it validated on",
@@ -850,7 +850,7 @@ fn a_quick_check_writes_only_the_frames_it_never_saw_and_nothing_else() {
     assert_eq!(job.steps(), 3);
     assert_eq!(
         job.title(),
-        "quick dataset check with mine (4 frames it never saw, all reviewed frames)"
+        "quick refine check with mine (4 frames it never saw, all reviewed frames)"
     );
     let out = run(&job, &AtomicBool::new(false)).unwrap();
     assert!(

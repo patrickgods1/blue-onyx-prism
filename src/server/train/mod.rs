@@ -60,7 +60,7 @@ pub(super) const TABS: [(&str, &str); 9] = [
     (REFINE, "Refine"),
     (DATASET, "Dataset"),
     (TRAIN, "Train"),
-    (MODELS, "Models"),
+    (MODELS, "Trained models"),
     (JOBS, "Jobs"),
 ];
 
@@ -556,7 +556,7 @@ fn answer_check(s: &Summary) -> Option<NextStep> {
         "answer_check",
         REVIEW,
         format!(
-            "The dataset check found {} ({}). Answer them before you export: {why}.",
+            "The refine check found {} ({}). Answer them before you export: {why}.",
             counted_noun(total, "likely fix", "likely fixes"),
             parts.join(", ")
         ),
@@ -583,7 +583,7 @@ fn run_check(s: &Summary) -> Option<NextStep> {
     }
     let since = match s.check_covered {
         Some(c) => format!(
-            "{} the last dataset check did not judge.",
+            "{} the last refine check did not judge.",
             counted_noun(
                 reviewed.saturating_sub(c),
                 "reviewed frame",
@@ -591,7 +591,7 @@ fn run_check(s: &Summary) -> Option<NextStep> {
             )
         ),
         None => format!(
-            "{} and no dataset check yet.",
+            "{} and no refine check yet.",
             counted_noun(reviewed, "reviewed frame", "reviewed frames")
         ),
     };
@@ -1949,7 +1949,7 @@ mod tests {
         assert_eq!((n.key, n.tab), ("answer_check", REVIEW));
         assert_eq!(
             n.text,
-            "The dataset check found 5 likely fixes (2 wrong classes, 3 missing boxes). Answer them \
+            "The refine check found 5 likely fixes (2 wrong classes, 3 missing boxes). Answer them \
              before you export: wrong classes hurt a model most."
         );
         assert_eq!(
@@ -1963,7 +1963,7 @@ mod tests {
         };
         assert_eq!(
             next_step(&one).text,
-            "The dataset check found 1 likely fix (1 wrong class). Answer them before you export: \
+            "The refine check found 1 likely fix (1 wrong class). Answer them before you export: \
              wrong classes hurt a model most."
         );
         let adds = Summary {
@@ -1972,7 +1972,7 @@ mod tests {
         };
         let t = next_step(&adds).text;
         assert!(
-            t.starts_with("The dataset check found 1 likely fix (1 missing box)."),
+            t.starts_with("The refine check found 1 likely fix (1 missing box)."),
             "{t}"
         );
         assert!(!t.contains("wrong class"), "{t}");
@@ -2009,7 +2009,7 @@ mod tests {
         assert_eq!((n.key, n.tab), ("run_check", REFINE));
         assert_eq!(
             n.text,
-            "60 reviewed frames and no dataset check yet. A check finds some wrong labels before \
+            "60 reviewed frames and no refine check yet. A check finds some wrong labels before \
              you train."
         );
         assert_eq!(
@@ -2025,7 +2025,7 @@ mod tests {
         assert_eq!(n.key, "run_check");
         assert!(
             n.text
-                .starts_with("16 reviewed frames the last dataset check did not judge. A check"),
+                .starts_with("16 reviewed frames the last refine check did not judge. A check"),
             "{}",
             n.text
         );
@@ -2494,7 +2494,7 @@ mod tests {
         let s = Summary {
             job: Some(Job {
                 id: "c1".to_string(),
-                what: "A dataset check".to_string(),
+                what: "A refine check".to_string(),
                 tab: task_tab(TaskKind::Refine),
                 state: JobState::Running,
             }),
@@ -2664,7 +2664,7 @@ mod tests {
                 "An import",
                 "An auto-label run",
                 "An overlap check",
-                "A dataset check"
+                "A refine check"
             ]
         );
     }

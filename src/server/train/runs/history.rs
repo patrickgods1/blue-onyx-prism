@@ -285,7 +285,7 @@ pub(in crate::server) fn history(
         .kind
         .map_or("jobs".to_string(), |k| format!("{}s", k.noun()));
     let empty = match (filter.kind.is_some() || filter.failed, filter.failed) {
-        (false, _) => "Nothing has run yet. Imports, auto-label runs, overlap checks, dataset \
+        (false, _) => "Nothing has run yet. Imports, auto-label runs, overlap checks, refine \
                        checks and training runs are listed here from the moment they are queued."
             .to_string(),
         (true, true) => format!("No failed {what}."),
@@ -704,7 +704,7 @@ mod tests {
         assert!(history(&[], &[], HistoryFilter::default()).nothing_yet);
         assert_eq!(
             history(&[], &[], HistoryFilter::default()).empty,
-            "Nothing has run yet. Imports, auto-label runs, overlap checks, dataset checks and \
+            "Nothing has run yet. Imports, auto-label runs, overlap checks, refine checks and \
              training runs are listed here from the moment they are queued."
         );
         assert!(h.kinds.iter().all(|k| !k.selected));

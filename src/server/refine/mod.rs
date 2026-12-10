@@ -342,7 +342,7 @@ fn open_cached_in(
                 open_counts_in(store, &dir, &classes, &hidden, &stamp);
             });
         if let Err(e) = spawned {
-            tracing::warn!("could not start counting the dataset check's open suggestions: {e}");
+            tracing::warn!("could not start counting the refine check's open suggestions: {e}");
         }
     }
     kept.map(|(open, _)| open)
@@ -956,7 +956,7 @@ fn busy_message(tasks: &[TaskRecord]) -> Option<String> {
         .iter()
         .find(|t| t.kind == TaskKind::Refine && t.state.is_busy())?;
     Some(format!(
-        "Not queued: a dataset check is already {} ({}). Wait for it, or cancel it first.",
+        "Not queued: a refine check is already {} ({}). Wait for it, or cancel it first.",
         if t.state == RunState::Queued {
             "queued"
         } else {
@@ -2122,7 +2122,7 @@ mod tests {
         assert_eq!(v["id"], "now");
         assert_eq!(v["state"], "running");
         assert_eq!(v["link"], "/train/refine#job-now");
-        assert_eq!(v["kind"], "Dataset check");
+        assert_eq!(v["kind"], "Refine check");
         assert_eq!(v["percent"], 30);
         assert!(job_of(&[], &tasks[..1], &|_| None).is_none());
         let last = last_of(&tasks[..1]).unwrap();
@@ -2440,7 +2440,7 @@ mod tests {
         assert!(
             refused[0]
                 .message
-                .starts_with("Not queued: a dataset check is already queued"),
+                .starts_with("Not queued: a refine check is already queued"),
             "{}",
             refused[0].message
         );
@@ -2466,7 +2466,7 @@ mod tests {
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
         assert!(
             e.message
-                .starts_with("Not queued: the dataset check needs at least 40"),
+                .starts_with("Not queued: the refine check needs at least 40"),
             "{}",
             e.message
         );
@@ -2890,7 +2890,7 @@ mod tests {
             start_check(&config, req.clone(), true, &none, &[], None, &enqueue).unwrap();
         assert_eq!(
             title,
-            "quick dataset check with mine (4 frames it never saw, all reviewed frames)"
+            "quick refine check with mine (4 frames it never saw, all reviewed frames)"
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
         // A model without a training record is refused before anything is queued.

@@ -2456,10 +2456,10 @@ fn the_results_list_groups_runs_by_comparable_heldout_set() {
     );
     // The figures beside the sentence; a dash without a benchmark.
     assert!(
-        card.contains("<td class=\"num\" data-label=\"Person R\">0.70</td>"),
+        card.contains("<td class=\"num\" data-label=\"Person R (held-out)\">0.70</td>"),
         "{card}"
     );
-    assert!(card.contains("<td class=\"num\" data-label=\"Vehicle R\">\u{2014}</td>"));
+    assert!(card.contains("<td class=\"num\" data-label=\"Vehicle R (held-out)\">\u{2014}</td>"));
     assert!(
         card.contains("<td class=\"num\" data-label=\"AP50-95\">0.333</td>"),
         "{card}"

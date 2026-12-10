@@ -10,15 +10,15 @@
   <p class="muted">Runs scored on the same held-out frames {% call ui::term("heldout", "held-out frames") %}{% endcall %} share a group, best first; scores compare only inside a group. Details holds each run's full benchmark, files, night model and verifier choices and training charts; every device and class is on the <a href="/benchmark/compare">Benchmark</a> page.</p>
   <div class="scroll">
   <table class="rcards tr-results" data-sort="results" data-sort-default="best" data-sort-cols=",,,,,-">
-    <thead><tr><th>Model</th><th class="num tr-c-num">Person R {% call ui::term("person_r", "Person R") %}{% endcall %}</th><th class="num tr-c-num">Vehicle R {% call ui::term("vehicle_r", "Vehicle R") %}{% endcall %}</th><th class="num tr-c-num">AP50-95 {% call ui::term("ap50_95", "AP50-95") %}{% endcall %}</th><th class="num tr-c-speed">Speed {% call ui::term("speed_p50", "Speed") %}{% endcall %}</th><th class="tr-c-use"></th></tr></thead>
+    <thead><tr><th>Model</th><th class="num tr-c-num">Person R (held-out) {% call ui::term("person_r", "Person R (held-out)") %}{% endcall %}</th><th class="num tr-c-num">Vehicle R (held-out) {% call ui::term("vehicle_r", "Vehicle R (held-out)") %}{% endcall %}</th><th class="num tr-c-num">AP50-95 {% call ui::term("ap50_95", "AP50-95") %}{% endcall %}</th><th class="num tr-c-speed">Speed {% call ui::term("speed_p50", "Speed") %}{% endcall %}</th><th class="tr-c-use"></th></tr></thead>
     <tbody>
     {% for g in results %}
     <tr class="tr-group" data-sort-group><td colspan="6">{{ g.head }}</td></tr>
     {% for r in g.rows %}
     <tr data-best="{{ r.best }}" id="run-{{ r.id }}">
       <td class="rc-title-plain tr-model"><code>{{ r.name }}</code><span class="muted small tr-sub">{{ r.family }} &middot; trained {% if let Some((day, time)) = r.finished.split_once(' ') %}<span class="nowrap">{{ day }}</span> <span class="nowrap">{{ time }}</span>{% else %}{{ r.finished }}{% endif %}</span>{% if r.is_default || r.default_disabled || !r.roles.is_empty() || !r.in_config || !r.trained_on.is_empty() %}<span class="tr-chips">{% if r.is_default %}<span class="chip ok">default</span> {% endif %}{% if r.default_disabled %}<span class="chip warn">default (disabled)</span> {% endif %}{% for c in r.roles %}<span class="chip info">{{ c }}</span> {% endfor %}{% if !r.in_config %}<span class="chip">not in config</span> {% endif %}{% if !r.trained_on.is_empty() %}<button type="button" class="term chip warn" data-tip="A score on frames a model trained on says little about the frames it will see next.">{{ r.trained_on }}</button>{% endif %}</span>{% endif %}</td>
-      <td class="num" data-label="Person R">{{ r.person_r }}</td>
-      <td class="num" data-label="Vehicle R">{{ r.vehicle_r }}</td>
+      <td class="num" data-label="Person R (held-out)">{{ r.person_r }}</td>
+      <td class="num" data-label="Vehicle R (held-out)">{{ r.vehicle_r }}</td>
       <td class="num" data-label="AP50-95">{{ r.ap }}</td>
       <td class="num tr-speed" data-label="Speed">{{ r.speed }}</td>
       <td class="rc-action tr-use"><div class="inline-row">

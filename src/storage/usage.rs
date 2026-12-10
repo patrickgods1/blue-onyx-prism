@@ -199,7 +199,7 @@ fn run_items(runs: &[RunRecord], out: &mut Vec<Item>, training_dir: &Path) {
     out.push(
         Item::new("runs", "Training runs", training_dir, total).note(format!(
             "{counted} finished run folder(s) (datasets, logs, checkpoints); remove a run on the \
-             Train area's Models tab"
+             Train area's Trained models tab"
         )),
     );
     if failed > 0 {
