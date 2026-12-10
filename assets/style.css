@@ -1829,12 +1829,13 @@ td.tr-bal-bars { vertical-align: middle; }
 /* Home's Models and Stats: a table while its box holds every column, else a card per model (each
    value under its column's name, as many to a row as fit), so neither scrolls sideways in a page
    with room. The box decides, not the window (the side rail comes and goes): Home's table needs
-   about 54rem (a 13rem name, the device wrapping), Stats' eleven columns about 62rem
+   about 41rem (a 13rem name, the device wrapping; 46rem leaves room for a failed row's state
+   line), Stats' eleven columns about 61rem
    (`cq-wide`). The cards bring the phones' "Sort by" select (sort.js puts it just before the
    scroll box, inside the container). Under 700 px the `table.rcards` rules below apply as well. */
 .cq-cards { container: cq-cards / inline-size; }
 .cq-cards.cq-wide { container-name: cq-cards-wide; }
-@container cq-cards (width < 54rem) {
+@container cq-cards (width < 46rem) {
   .scroll:has(> table.rcards) { overflow-x: visible; }
   .sort-tools { justify-content: flex-start; margin: 0.3rem 0; }
   .sort-tools .sort-by { display: inline-flex; max-width: 100%; }
