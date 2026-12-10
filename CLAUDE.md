@@ -560,7 +560,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     Compare's headline is `eval::compare::headline_parts` worded by `BenchCore.headlineText` (`headline` is the CLI's;
     both name the same ties). Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind
     tp/fp/fn, so the counts line and the strips agree; Run and Tune have sticky bars (`pickMissing`, `saveLine`).
-    History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`).
+    History opens on `?model=`, then `defaultModel`, then the newest run (`BenchCore.historyModel`), and its A/B on
+    `pairs` (`history::default_pair`: the newest run against the pinned baseline when they compare, else the newest
+    comparable pair).
   - A benchmark runs each model's own device by default; a sweep over two or more GPU devices needs `--confirm-gpus` / `confirm_gpus=1` (a sweep has hung a machine; a
     queue job refuses it); `benchmark-breadcrumb.json` names the last device after a hang.
 
@@ -587,8 +589,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Shared components: `.action-bar` (sticky bottom, fixed on Review on a short screen; Config Save rows, Review
     phone dock, the Train tabs' long forms, whose `.action-summary` line says what the main button will do or what it
     still needs; live.js lifts the banner above sticky or fixed ones), `details.row-menu` (destructive row actions,
-    each opening its form's confirm; `.in-place` inside a `.scroll` table: its items open in the row's flow, so the
-    table's overflow never changes), `details.more-line` (one line, the rest behind More / Less), `.working` (a
+    each opening its form's confirm; `.in-place` inside a `.scroll` table: its items open in the row's flow, at
+    their text's width, inside the scroller), `details.more-line` (one line, the rest behind More / Less), `.working` (a
     spinner before a line naming what runs) and `.field-label` (a label with its `?` beside it, the term outside the
     `<label>`). `.scroll` is `position: relative`, the containing block of a header's absolute `.sr-only` text, so
     nothing in a scroller widens the page (`scrollers_hold_what_is_inside_them`).
@@ -604,7 +606,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Config: four tabs, Models / Resources / Server / Accounts (Accounts and the API token; `#accounts` /
     `#admin-token` open it). Models lists enabled entries first, disabled ones hidden behind "Show N disabled" (still
     in the form, so Save posts them), row ids `mrow-<key>` (the link target from Home, Compare and Tune); the table
-    shows while its box is at least 80rem wide (container query `mc`), cards below.
+    shows while its box is at least 80rem wide (container query `mc`), cards below; Home's Models table and Stats
+    likewise (`.cq-cards`: 46rem, `.cq-wide` 62rem). Buttons name what they save ("Save models", "Save server
+    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
