@@ -241,6 +241,16 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     gets a 44 px hit box on term chips, a table head's sort button (not one beside a `?`) and the
     brand. A card that starts with a smaller heading (Benchmark History's *Compare two runs*,
     *Trend*) has no blank band above it.
+  - Review: a drawn box's line names its class and how to change it (*Box 9 drawn as person (1-9,
+    0 or It's a… changes its class; z undoes)*); the card says *Box 6*, not *Box 6 of 8*;
+    *Accept proposals* and *Reject the rest* (both copies) are disabled while they would do
+    nothing; *Real, parked* is offered only for classes that park (the labels answer's
+    `parkable`), and `POST /v1/review/spots/parked` refuses a person, an animal or a class this
+    build cannot place (400; it accepted them before). A parked spot of a person or an animal
+    saved before still accepts boxes in auto-label runs until it is retired: *Forget this spot* on
+    the card of a box accepted there, or *Camera moved: forget spots* for the whole camera.
+    Benchmark History's *not comparable* line
+    says *no reason recorded* when a run gave none.
   - Names with their scope: the rail's and tab's *Models* of the Train area is *Trained models*
     (*Trained* on Review's narrow rail; Config keeps its Models tab); the refine job is named
     *Refine check* on Jobs (its filter and rows), in Last lines and on the strip (Review's

@@ -1289,7 +1289,7 @@ with both kinds is in [docs/TRAINING.md](TRAINING.md#spot-memory-of-fixed-camera
 | `Shift+X` | Every stack on the frame: keep the best box, reject the others as duplicates. |
 | `Shift+G` | Back to the previous frame of this session. |
 | `Shift+E` | Confirmed empty (rejects every box). |
-| `Shift+T` | Real, parked: accept the selected box and remember its spot. Not on drawn boxes. |
+| `Shift+T` | Real, parked: accept the selected box and remember its spot. Not on drawn boxes, people, animals or classes this build cannot place. |
 | `Shift+Q` | While *Anything missing?* asks: look at each quarter of the frame in turn. |
 | `Delete`, `Backspace` | Delete a drawn box, reject a model box. |
 | `Esc` | No box selected (during the quarter look: the whole frame first). |

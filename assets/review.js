@@ -62,6 +62,11 @@
   var CP = window.ClassPicker || null;
   var CU = CP ? CP.util : null;
   var hiddenClasses = [];  // collect.hidden_classes: not offered by the pickers and shortcuts
+  // The labels "Real, parked" may mark (the labels answer's `parkable`: the server's
+  // `statics::may_be_static`, never a person or an animal; the route refuses the others). Null
+  // from a server that does not send it: every label, as before.
+  var parkable = null;
+  function canPark(label) { return !parkable || parkable.indexOf(label) >= 0; }
   var sizeFloor = null;    // collect.size_floor {px, input} of the labels answer; null = off
   var catalog = null;      // GET /v1/review/class-catalog
   var shownLabels = [];    // "Show boxes of": empty = every box
@@ -1932,6 +1937,8 @@
     boxList.textContent = '';
     var bs = boxes();
     dups = dupGroups();
+    // Every change of the boxes (an edit, an undo, a new frame) redraws the list here.
+    markBulkButtons(dups);
     suggestions = liveSuggestions();
     refineCur = currentRefine();
     // Likely boxes first, then the other flagged ones, the dismissed ones last; each keeps its
@@ -2277,7 +2284,7 @@
       var hold = function () { var h = el('span', 'rv-q-ph'); h.setAttribute('aria-hidden', 'true'); return h; };
       answers.appendChild(decideButton(yes, 'accept', 'ok' + (rp && rp.verdict === 'accepted' ? ' suggest' : ''), acceptSelected));
       answers.appendChild(decideButton(no, 'reject', 'bad' + (rp && rp.verdict === 'rejected' ? ' suggest' : ''), rejectSelected));
-      if (b.source !== 'human') {
+      if (b.source !== 'human' && canPark(b.label)) {
         var parked = decideButton('Real, parked', 'park', 'ok', parkSelected);
         parked.title = 'A real object that stays put: accept it and remember the spot, so that auto-label runs accept it there (same class, a close match) unless the VLM sees nothing';
         answers.appendChild(parked);
@@ -2550,8 +2557,9 @@
       return;
     }
     if (b) {
-      var putAway = boxes().some(isPutAway);
-      q.appendChild(document.createTextNode('Box ' + (selected + 1) + (putAway ? '' : ' of ' + boxes().length) + ' · '));
+      // The box's number (as on the canvas and in the list), never "of N": that read as progress;
+      // the bar's count says what is left to decide.
+      q.appendChild(document.createTextNode('Box ' + (selected + 1) + ' · '));
       // A hidden box was set aside, not rejected by anyone: it is asked about by its tier.
       var hidden = isDismissed(b);
       var state = b.source === 'human' ? 'drawn ' : (hidden ? 'hidden ' : (b.state === 'accepted' ? 'accepted '
@@ -3033,6 +3041,7 @@
     var i = selected, b = boxes()[i];
     if (!cur || !b) { say('Select a box first: t marks the selected box as real and parked.'); return; }
     if (b.source === 'human') { say('A box you drew needs no spot: auto-label runs only look for their own boxes.'); return; }
+    if (!canPark(b.label)) { say('Parked is for objects that stay put, not ' + b.label + ': people, animals and classes outside the vehicle and COCO lists never get a spot. {accept} accepts it.'); return; }
     var cam = camOf(cur.frame), label = b.label;
     postJson('/v1/review/spots/parked', { frame: cur.frame, label: label, bbox: b.bbox }).then(function (j) {
       reloadSpots(cam);
@@ -3162,12 +3171,36 @@
 
   // {accept-proposals}: accept the pending non-human boxes saving would accept anyway; hints stay
   // pending, and a box stacked on a better one is rejected as a duplicate instead (z undoes both).
+  // What {accept-proposals} would accept (and the stacked duplicates it would reject), and what
+  // {reject-rest} would reject: one rule for the action and for its buttons' disabled state.
+  function proposalTodo(drop) {
+    return boxes().filter(function (b, i) {
+      return drop.indexOf(i) < 0 && b.state === 'pending' && b.source !== 'human' && !isUnwanted(b) && !isReview(b) && resolved(b) === 'accepted';
+    });
+  }
+  function restTodo() {
+    return boxes().filter(function (b) { return b.state === 'pending' && b.source !== 'human' && !isUnwanted(b); });
+  }
+
+  // Accept proposals and Reject the rest (the dock's and the one-column copies) are disabled while
+  // they would do nothing; their keys still answer with why.
+  function markBulkButtons(groups) {
+    var acc = !!cur && (proposalTodo(pendingDupDrops(groups)).length > 0 || pendingDupDrops(groups).length > 0);
+    var rej = !!cur && restTodo().length > 0;
+    var set = function (sel, on, why) {
+      Array.prototype.forEach.call(document.querySelectorAll(sel), function (b) {
+        b.disabled = !on;
+        if (on) b.removeAttribute('title'); else b.title = why;
+      });
+    };
+    set('#rv-accept-all, .rv-flow-acts button[data-act="accept-all"]', acc, 'Nothing left to accept');
+    set('#rv-reject-rest, .rv-flow-acts button[data-act="reject-rest"]', rej, 'Nothing left to reject');
+  }
+
   function acceptProposals() {
     if (!cur) return;
     var drop = pendingDupDrops(dupGroups());
-    var todo = boxes().filter(function (b, i) {
-      return drop.indexOf(i) < 0 && b.state === 'pending' && b.source !== 'human' && !isUnwanted(b) && !isReview(b) && resolved(b) === 'accepted';
-    });
+    var todo = proposalTodo(drop);
     var flagged = boxes().filter(function (b, i) { return drop.indexOf(i) < 0 && mustDecide(b); }).length;
     var left = flagged ? ' ' + flagged + ' flagged box(es) (marked ?) still need a decision.' : '';
     var hints = boxes().filter(function (b, i) { return drop.indexOf(i) < 0 && isHint(b) && !isUnwanted(b); }).length;
@@ -3220,7 +3253,7 @@
   // Counts for the repeats history and spot memory like a rejection by hand (z undoes).
   function rejectRest() {
     if (!cur) return;
-    var todo = boxes().filter(function (b) { return b.state === 'pending' && b.source !== 'human' && !isUnwanted(b); });
+    var todo = restTodo();
     if (!todo.length) { say('No undecided box.'); return; }
     snapshot();
     todo.forEach(function (b) { markRejected(b); b.reason = 'rest_rejected'; });
@@ -3534,7 +3567,15 @@
     }
     addDrawn(r);
     refresh();
-    say('Box ' + (selected + 1) + ' drawn ({undo} undoes). Tap two more corners for another.');
+    say(drawnLine() + ' Tap two more corners for another.');
+  }
+
+  // What a new box became: its class is the "Class for new boxes" choice, easy to miss, so the
+  // line names it and how to change it.
+  function drawnLine() {
+    var b = boxes()[selected];
+    return 'Box ' + (selected + 1) + ' drawn as ' + (b ? b.label : 'object') +
+      ' ({class} or It\'s a\u2026 changes its class; {undo} undoes).';
   }
 
   // A drawn box (a drag or two taps), selected.
@@ -3657,10 +3698,12 @@
     if (g.mode === 'pan' && (g.moved || !g.finger)) { hoverCursor(ev); draw(); return; }
     if (g.mode === 'none' && g.moved) { draw(); return; }
     if (g.moved) {
+      var drawn = false;
       if (g.mode === 'draw') {
         var r = norm(g);
         if (r[2] - r[0] >= MIN_BOX && r[3] - r[1] >= MIN_BOX) {
           addDrawn(r);
+          drawn = true;
           // A drag-drawn box replaces a first corner tapped before it.
           if (taps && taps.kind === 'draw') taps = null;
         }
@@ -3670,6 +3713,7 @@
       }
       lastNudge = null;
       refresh();
+      if (drawn) say(drawnLine());
       hoverCursor(ev);
       return;
     }
@@ -4399,6 +4443,7 @@
       loadSpots(camOf(j.frame));
       if (Array.isArray(j.classes)) classes = j.classes;
       if (Array.isArray(j.hidden)) hiddenClasses = j.hidden;
+      parkable = Array.isArray(j.parkable) ? j.parkable : null;
       sizeFloor = j.size_floor || null;
       undo = []; dirty = false; guard = null; lastNudge = null; gesture = null; taps = null;
       emptyBackup = null; missingAsked = null; quarter = -1; frameStart = Date.now();

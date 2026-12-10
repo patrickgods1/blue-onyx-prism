@@ -1948,8 +1948,13 @@ the page says *hidden: you rejected this spot N times*.
 - A box below 0.15 is hidden by the score first, so it reads as `auto_dismissed`.
 
 **Parked spots.** *Real, parked* (`Shift+T` on the decision card) accepts the box and adds a spot to
-`<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). This store exists because the
-repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
+`<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). It is offered only for classes that
+park (`statics::may_be_static`: vehicles and other known inanimate COCO classes; never a person, an animal or
+a class this build cannot place, the labels answer's `parkable`), and `POST /v1/review/spots/parked` refuses
+the others with a 400 (retiring a spot takes any label). A spot of a person or an animal saved by an
+earlier build is still read and still accepts boxes until it is retired: *Forget this spot* on the card of a
+box accepted there (*Parked here since ...*), or *Camera moved: forget spots* for every spot of the camera.
+This store exists because the repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
 accepted with `reason: "parked_spot"` and keeps its evidence; its frame stays unreviewed. If the VLM said
 no to the yes/no question, the box stays flagged instead, so a car that left is not labelled. A box the
 VLM was not asked about is accepted. *Accept repeat-only frames* follows the same rule: it does not save
