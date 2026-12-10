@@ -2692,6 +2692,47 @@ mod tests {
         }
     }
 
+    /// The Jobs history: a finished run is one line (kind, name, when, outcome) whose More holds
+    /// the rest (model, queued time, warnings, files, log); a busy run keeps its lines and
+    /// controls; the filters apply on change, Show is the no-script fallback.
+    #[test]
+    fn a_finished_job_is_one_line_until_its_more_opens() {
+        let root = crate::test_dirs::TempDir::new("train-view-jobs-line");
+        let mut busy = installed("busy", None);
+        busy.state = RunState::Running;
+        busy.output = None;
+        let (page, _) = page_of(&root, JOBS, vec![installed("a", Some("g")), busy]);
+        let row = |id: &str| -> String {
+            let at = page.find(&format!("id=\"job-{id}\"")).expect(id);
+            let end = page[at..].find("</tr>").unwrap() + at;
+            page[at..end].to_string()
+        };
+        let done = row("a");
+        let job = &done[done.find("tr-job").unwrap()..];
+        let job = &job[..job.find("</td>").unwrap()];
+        assert!(!job.contains("<br>"), "one line: {job}");
+        assert!(job.contains("tr-when"), "{job}");
+        assert_eq!(
+            done.matches("<details class=\"more-line tr-done\"").count(),
+            1,
+            "{done}"
+        );
+        let more = &done[done.find("tr-done").unwrap()..];
+        assert!(more.contains("tr-done-facts"), "{more}");
+        assert!(
+            more.contains("class=\"tr-logbox\""),
+            "the log is inside More: {more}"
+        );
+        let busy = row("busy");
+        assert!(!busy.contains("tr-done"), "{busy}");
+        assert!(busy.contains("<progress"), "{busy}");
+        assert!(busy.contains("/train/jobs/pause"), "{busy}");
+        assert!(
+            page.contains("data-no-js-only>Show</button>"),
+            "the no-script Show stays"
+        );
+    }
+
     /// The training charts' scripts load on the Jobs tab with any run (its history's rows) and on
     /// the Models tab with a run that installed a model (its results), never on the other tabs,
     /// which show no run.

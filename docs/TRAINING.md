@@ -3428,9 +3428,12 @@ benchmark step uses the benchmark runner, so it also shows as a Benchmark line w
 **History** (`server/train/runs/history.rs`) is one table of the queue's jobs, runs and tasks alike, read
 from the records the queue holds (`runs.json`, `tasks.json`): the busy ones first (running and paused,
 then queued, each in queue order) with Pause / Resume / Finish now / Cancel, then the finished ones,
-newest end first. Every row names the kind, what it is, when it was queued and ended; a training run
-also its model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued
-run has none yet, and its row shows once it starts). A finished row keeps its Log, *Retry export* for a
+newest end first. A busy row names the kind, what it is and when it was queued; a training run also its
+model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued run has none
+yet, and its row shows once it starts). A finished row is one line (kind, what, when it ended, the
+outcome's first sentence and a chip counting its warnings) until its *More* opens the rest: the outcome,
+model, dataset split, queued time, id, warnings, run files and Log (a training run's charts row shows only
+while it is open). A finished row keeps its Log, *Retry export* for a
 failed run with a checkpoint, and a row menu (**...**) with *Remove from list* (asks first: *Remove run X
 from the list? Its files stay.*) and, for a failed or cancelled run with files, *Remove and delete files*
 (asks first, naming the size; only those runs' folders are measured, a finished model's files are the
@@ -3440,9 +3443,10 @@ State column already says; a failed row's State is a red chip and its line the c
 output line when the message joins its lines with " | ", else the first sentence, followed by the next
 sentence (the messages say what happened, then what to do), with the whole message, one output line per
 line and the stage it failed in, behind *More*.
-`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only; the
-newest 100 finished jobs are listed (`HISTORY_SHOWN`), `?all=1` (*Show all*) lists every one. The rows'
-forms post `tab=jobs` and the filter, so their answer is this tab under the same filter (the address bar
+`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only (the
+Kind and Failed only fields apply on change; *Show* is there for a browser without scripts); the newest
+25 finished jobs are listed (`HISTORY_SHOWN`), *Show 25 more* adds the next 25 (`?shown=50`, ...), `?all=1`
+(*Show all*) lists every one. The rows' forms post `tab=jobs` and the filter (`shown` too), so their answer is this tab under the same filter (the address bar
 keeps it, and so does the reload when a job ends).
 
 ### Review pace in boxes

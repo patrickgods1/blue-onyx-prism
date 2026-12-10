@@ -3,8 +3,9 @@
 //!
 //! The history is one table of the queue's jobs, runs and tasks alike: the busy ones first (running
 //! and paused, then queued, each in queue order) with their controls and, for a run, its charts
-//! open; then the finished ones, newest end first, the newest [`HISTORY_SHOWN`] unless `all=1`.
-//! `kind=` keeps one kind, `failed=1` the failed jobs only. Everything comes from the records the
+//! open; then the finished ones, newest end first, the newest [`HISTORY_SHOWN`] (`shown=<n>`: the
+//! newest n, *Show N more*) unless `all=1`. `kind=` keeps one kind, `failed=1` the failed jobs
+//! only. A finished row is one line until its outcome's More opens the rest (`train/jobs.html`). Everything comes from the records the
 //! queue already holds (`runs.json`, `tasks.json`): nothing is walked for it but a finished run's
 //! folder size, as the Models tab measures it.
 
@@ -60,7 +61,7 @@ impl HistoryKind {
     }
 }
 
-/// What the history shows (`GET /train/jobs?kind=<kind>&failed=1&all=1`).
+/// What the history shows (`GET /train/jobs?kind=<kind>&failed=1&shown=<n>&all=1`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::server) struct HistoryFilter {
     pub(in crate::server) kind: Option<HistoryKind>,
@@ -68,6 +69,9 @@ pub(in crate::server) struct HistoryFilter {
     pub(in crate::server) failed: bool,
     /// Every finished job, not only the newest [`HISTORY_SHOWN`].
     pub(in crate::server) all: bool,
+    /// The newest this many finished jobs (*Show N more*); None (or fewer than
+    /// [`HISTORY_SHOWN`]) is [`HISTORY_SHOWN`]. `all` wins.
+    pub(in crate::server) shown: Option<usize>,
 }
 
 impl HistoryFilter {
@@ -78,7 +82,15 @@ impl HistoryFilter {
             kind: field(fields, "kind").and_then(HistoryKind::parse),
             failed: checked(fields, "failed"),
             all: checked(fields, "all"),
+            shown: field(fields, "shown")
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&n| n > HISTORY_SHOWN),
         }
+    }
+
+    /// How many finished jobs it lists before *Show N more* (`all` aside).
+    fn cap(self) -> usize {
+        self.shown.unwrap_or(HISTORY_SHOWN).max(HISTORY_SHOWN)
     }
 
     /// The query of this filter, `?` included; empty for the default.
@@ -96,16 +108,18 @@ impl HistoryFilter {
     }
 
     /// The filter's fields (name, value), in query order; none for the default.
-    pub(in crate::server) fn fields(self) -> Vec<(&'static str, &'static str)> {
+    pub(in crate::server) fn fields(self) -> Vec<(&'static str, String)> {
         let mut out = Vec::new();
         if let Some(k) = self.kind {
-            out.push(("kind", k.key()));
+            out.push(("kind", k.key().to_string()));
         }
         if self.failed {
-            out.push(("failed", "1"));
+            out.push(("failed", "1".to_string()));
         }
         if self.all {
-            out.push(("all", "1"));
+            out.push(("all", "1".to_string()));
+        } else if let Some(n) = self.shown.filter(|&n| n > HISTORY_SHOWN) {
+            out.push(("shown", n.to_string()));
         }
         out
     }
@@ -121,9 +135,10 @@ impl HistoryFilter {
     }
 }
 
-/// Finished jobs the history lists before *Show all*: a year of daily auto-label runs would
-/// otherwise measure every old run's folder and fill the page.
-pub(in crate::server) const HISTORY_SHOWN: usize = 100;
+/// Finished jobs the history lists before *Show N more* / *Show all* (and the step of *Show N
+/// more*): a year of daily auto-label runs would otherwise measure every old run's folder and fill
+/// the page.
+pub(in crate::server) const HISTORY_SHOWN: usize = 25;
 
 /// One job of the history, a run or a task, with what every row shows.
 pub(in crate::server) struct HistoryRow {
@@ -149,11 +164,15 @@ pub(in crate::server) struct History {
     pub(in crate::server) rows: Vec<HistoryRow>,
     /// Finished jobs the filter keeps, listed or not.
     pub(in crate::server) finished: usize,
-    /// Finished jobs left out by the [`HISTORY_SHOWN`] cap (0 with `all`).
+    /// Finished jobs left out by the cap (0 with `all`).
     pub(in crate::server) more: usize,
+    /// The *Show N more* link (the next [`HISTORY_SHOWN`], or what is left; to the History
+    /// card, `#history`) and its N; empty / 0 when nothing more is left out.
+    pub(in crate::server) more_href: String,
+    pub(in crate::server) more_step: usize,
     pub(in crate::server) kinds: Vec<KindChoice>,
     pub(in crate::server) failed_only: bool,
-    /// The same filter with `all=1` (the *Show all* link).
+    /// The same filter with `all=1` (the *Show all* link, to the History card).
     pub(in crate::server) all_href: String,
     /// What an empty table says.
     pub(in crate::server) empty: String,
@@ -163,7 +182,7 @@ pub(in crate::server) struct History {
     /// after a job action answers with the page (`train-jobs.js`).
     pub(in crate::server) query: String,
     /// The filter as form fields: every job action posts them, so its answer keeps the filter.
-    pub(in crate::server) keep: Vec<(&'static str, &'static str)>,
+    pub(in crate::server) keep: Vec<(&'static str, String)>,
 }
 
 /// Seconds since the epoch of a stored time, 0 when it does not parse (sorts first: oldest).
@@ -254,8 +273,9 @@ pub(in crate::server) fn history(
     let keep = if filter.all {
         finished
     } else {
-        finished.min(HISTORY_SHOWN)
+        finished.min(filter.cap())
     };
+    let more_step = (finished - keep).min(HISTORY_SHOWN);
     let rows = busy
         .iter()
         .chain(done.iter().take(keep))
@@ -275,6 +295,19 @@ pub(in crate::server) fn history(
         rows,
         finished,
         more: finished - keep,
+        more_step,
+        more_href: if more_step == 0 {
+            String::new()
+        } else {
+            format!(
+                "/train/jobs{}#history",
+                HistoryFilter {
+                    shown: Some(keep + more_step),
+                    ..filter
+                }
+                .query()
+            )
+        },
         kinds: HistoryKind::ALL
             .into_iter()
             .map(|k| KindChoice {
@@ -285,9 +318,10 @@ pub(in crate::server) fn history(
             .collect(),
         failed_only: filter.failed,
         all_href: format!(
-            "/train/jobs{}",
+            "/train/jobs{}#history",
             HistoryFilter {
                 all: true,
+                shown: None,
                 ..filter
             }
             .query()
@@ -639,7 +673,7 @@ mod tests {
                 HistoryFilter {
                     kind,
                     failed,
-                    all: false,
+                    ..HistoryFilter::default()
                 },
             ))
         };
@@ -659,7 +693,7 @@ mod tests {
             HistoryFilter {
                 kind: Some(HistoryKind::Training),
                 failed: true,
-                all: false,
+                ..HistoryFilter::default()
             },
         );
         assert_eq!(none.empty, "No failed training runs.");
@@ -674,7 +708,7 @@ mod tests {
              training runs are listed here from the moment they are queued."
         );
         assert!(h.kinds.iter().all(|k| !k.selected));
-        assert_eq!(h.all_href, "/train/jobs?all=1");
+        assert_eq!(h.all_href, "/train/jobs?all=1#history");
     }
 
     #[test]
@@ -698,7 +732,8 @@ mod tests {
         let h = history(&[], &tasks, HistoryFilter::default());
         assert_eq!(h.rows.len(), HISTORY_SHOWN + 1, "the busy one is never cut");
         assert_eq!((h.finished, h.more), (HISTORY_SHOWN + 5, 5));
-        assert_eq!(ids(&h)[..2], ["busy", "t104"]);
+        let newest = format!("t{:03}", HISTORY_SHOWN + 4);
+        assert_eq!(ids(&h)[..2], ["busy", newest.as_str()]);
         let all = history(
             &[],
             &tasks,
@@ -708,6 +743,81 @@ mod tests {
             },
         );
         assert_eq!((all.rows.len(), all.more), (HISTORY_SHOWN + 6, 0));
+        assert_eq!(all.more_href, "");
+    }
+
+    #[test]
+    fn show_more_lists_the_next_step_and_every_link_keeps_the_filter() {
+        let n = 2 * HISTORY_SHOWN + 10;
+        let tasks: Vec<TaskRecord> = (0..n)
+            .map(|i| {
+                task(
+                    &format!("t{i:03}"),
+                    TaskKind::Import,
+                    RunState::Done,
+                    &format!("2026-01-01T10:{:02}:{:02}Z", i / 60, i % 60),
+                )
+            })
+            .collect();
+        let base = HistoryFilter {
+            kind: Some(HistoryKind::Task(TaskKind::Import)),
+            ..HistoryFilter::default()
+        };
+        let h = history(&[], &tasks, base);
+        assert_eq!(
+            (h.rows.len(), h.more, h.more_step),
+            (HISTORY_SHOWN, n - HISTORY_SHOWN, HISTORY_SHOWN)
+        );
+        let next = 2 * HISTORY_SHOWN;
+        assert_eq!(
+            h.more_href,
+            format!("/train/jobs?kind=import&shown={next}#history")
+        );
+        assert_eq!(h.all_href, "/train/jobs?kind=import&all=1#history");
+        // The next page: the step is what is left.
+        let f = HistoryFilter::of(&[
+            ("kind".to_string(), "import".to_string()),
+            ("shown".to_string(), next.to_string()),
+        ]);
+        assert_eq!(f.shown, Some(next));
+        let h2 = history(&[], &tasks, f);
+        assert_eq!((h2.rows.len(), h2.more, h2.more_step), (next, 10, 10));
+        assert_eq!(
+            h2.more_href,
+            format!("/train/jobs?kind=import&shown={n}#history")
+        );
+        // Job actions post the filter's fields: `shown` is one of them.
+        assert_eq!(
+            h2.keep,
+            [("kind", "import".to_string()), ("shown", next.to_string())]
+        );
+        assert_eq!(h2.query, format!("?kind=import&shown={next}"));
+        // Everything listed: no more link. `all` wins over `shown` and drops it.
+        let h3 = history(
+            &[],
+            &tasks,
+            HistoryFilter {
+                shown: Some(n),
+                ..base
+            },
+        );
+        assert_eq!((h3.rows.len(), h3.more, h3.more_href.as_str()), (n, 0, ""));
+        let all = HistoryFilter {
+            all: true,
+            shown: Some(next),
+            ..base
+        };
+        assert_eq!(all.query(), "?kind=import&all=1");
+        // Nonsense or the default size is the default.
+        for v in [
+            "abc".to_string(),
+            "-3".into(),
+            "0".into(),
+            HISTORY_SHOWN.to_string(),
+        ] {
+            let f = HistoryFilter::of(&[("shown".to_string(), v.clone())]);
+            assert_eq!(f.shown, None, "{v}");
+        }
     }
 
     #[test]
@@ -893,5 +1003,78 @@ mod tests {
         );
         let o = outcome(RunState::Failed, None, "boom");
         assert_eq!((o.head.as_str(), o.more.as_str()), ("Boom", ""));
+    }
+
+    /// A finished job is one line while its More is closed: the outcome's text (a job's progress
+    /// text can run to a thousand characters) sits in its own span, cut to one line with an
+    /// ellipsis, and the warnings chip and More are outside it, never cut; open, nothing clamps
+    /// it. A training run's charts row still hides with the closed row.
+    #[test]
+    fn a_finished_jobs_closed_line_is_one_line() {
+        let css = crate::server::pages::static_file("style.css").unwrap();
+        let body = |sel: &str| {
+            let i = css
+                .find(&format!("\n{sel} {{"))
+                .unwrap_or_else(|| panic!("no rule {sel}"));
+            let rest = &css[i..];
+            rest[..rest.find('}').unwrap()].to_string()
+        };
+        let closed = "details.tr-done:not([open]) > summary";
+        assert!(body(closed).contains("display: flex"));
+        let head = body(&format!("{closed} > .tr-done-head"));
+        for d in [
+            "min-width: 0",
+            "overflow: hidden",
+            "white-space: nowrap",
+            "text-overflow: ellipsis",
+        ] {
+            assert!(head.contains(d), "{d}: {head}");
+        }
+        assert!(body(&format!("{closed} > :not(.tr-done-head)")).contains("flex: none"));
+        // As a table, the Progress cells' text never sets their column's width (a nowrap line of
+        // a thousand characters made the table 7,500 px wide, its ellipsis and More off screen):
+        // the column takes what the others leave. Only on wide screens: cards keep their own.
+        let wide = css
+            .find("@media (min-width: 701px) {\n  #training-history td.tr-job")
+            .expect("the Jobs table's wide-screen block");
+        let block = &css[wide..wide + css[wide..].find("\n}").unwrap()];
+        assert!(
+            block.contains(
+                "#training-history > tbody > tr > td.rc-block { width: 100%; max-width: 0; }"
+            ),
+            "{block}"
+        );
+        assert!(
+            block.contains("#training-history td.tr-job { min-width: 20rem; }"),
+            "{block}"
+        );
+        // Only the closed line is cut.
+        assert_eq!(css.matches(".tr-done-head {").count(), 1);
+        assert!(css.contains(
+            "#training-history tr:has(details.tr-done:not([open])) + tr.tr-metrics-row { display: none; }"
+        ));
+        // Both kinds of rows (runs, tasks): the head alone in the span, More after it.
+        let jobs = include_str!("../../../../templates/train/jobs.html");
+        let opens: Vec<usize> = jobs
+            .match_indices("<details class=\"more-line tr-done\"")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(opens.len(), 2, "a run's row and a task's");
+        for at in opens {
+            let summary = &jobs[at..at + jobs[at..].find("</summary>").unwrap()];
+            let open = summary
+                .find("><summary><span class=\"tr-done-head\">")
+                .unwrap_or_else(|| panic!("{summary}"));
+            let inner = &summary[open..];
+            let inner = &inner[inner.find("\">").unwrap() + 2..];
+            let text = &inner[..inner.find("</span>").unwrap()];
+            assert!(
+                text.starts_with("{{ ")
+                    && text.ends_with(".outcome.head }}")
+                    && !text.contains('<'),
+                "{text}"
+            );
+            assert!(inner.contains("<span class=\"more-word\""), "{summary}");
+        }
     }
 }

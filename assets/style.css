@@ -1334,10 +1334,28 @@ details.more-line[open] .more-word { display: none; }
 details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
 details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
 /* The Jobs history: the Job column keeps room for its title, each time unbroken; a finished job's
-   line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. */
-@media (min-width: 701px) { #training-history td.tr-job { min-width: 15rem; } }
+   line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. As a table
+   (wide screens) the Progress column takes what the others leave and its text never sets its
+   width (width: 100% with max-width: 0, the table-cell idiom): a closed line's one-line text, which
+   can run to a thousand characters, ends in its ellipsis inside the box, and More and the row's
+   menu stay in view. The other columns get their least width, so the Job column's is set to hold
+   a kind and name on a line or two and the time under them; a busy row's progress text wraps in
+   the width it gets. Cards (narrow) keep their own widths. */
+@media (min-width: 701px) {
+  #training-history td.tr-job { min-width: 20rem; }
+  #training-history > tbody > tr > td.rc-block { width: 100%; max-width: 0; }
+}
 .tr-when > span { display: inline-block; white-space: nowrap; margin-right: var(--sp-2); }
-details.tr-outcome { margin: 0; }
+details.tr-outcome, details.tr-done { margin: 0; }
+/* A finished job is one line (kind, what, when, outcome) until its More opens the rest; its
+   charts row (a training run's) shows only while it is open. */
+.tr-done-facts > span { display: inline-block; margin-right: var(--sp-2); }
+#training-history tr:has(details.tr-done:not([open])) + tr.tr-metrics-row { display: none; }
+/* Closed, the outcome's text is one line cut with an ellipsis (a job's progress text can run to a
+   thousand characters), its warnings chip and More beside it, never cut; open, all of it wraps. */
+details.tr-done:not([open]) > summary { display: flex; align-items: baseline; gap: 0.3em; }
+details.tr-done:not([open]) > summary > .tr-done-head { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+details.tr-done:not([open]) > summary > :not(.tr-done-head) { flex: none; }
 .tr-outcome-more { white-space: pre-line; overflow-wrap: break-word; }
 /* Still reading or counting (Refine's cards): a small spinner before the line. */
 .working::before { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-right: var(--sp-2); border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -0.1em; animation: working-spin 0.9s linear infinite; }

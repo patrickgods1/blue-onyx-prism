@@ -345,8 +345,13 @@
       return out;
     }
     function settingsLine(tr, r) {
-      // After the busy row's progress, or a finished row's outcome (jobs.html `outcome`).
-      var desc = tr.querySelector('[data-field="describe"]') || tr.querySelector('[data-field="outcome"]');
+      // After the busy row's progress; in a finished row inside its More (jobs.html `outcome`,
+      // a details.tr-done), after the facts line: its closed line stays one line.
+      var desc = tr.querySelector('[data-field="describe"]');
+      if (!desc) {
+        var done = tr.querySelector('[data-field="outcome"]');
+        desc = done && (done.querySelector(".tr-done-facts") || done.querySelector("summary"));
+      }
       if (!desc) return;
       var line = tr.querySelector(".tr-settings");
       var text = settingsParts(r).join(" · ");

@@ -234,12 +234,15 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
 - Jobs live on the Jobs tab: one history of imports, auto-label runs, checks and training runs,
   the busy ones first with Pause, Resume, Finish now and Cancel, then the finished ones, newest
-  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`; the newest 100, *Show all*
-  for the rest). Pause, Cancel, Remove and the other row actions answer under the same filter.
-  - A finished row shows the first sentence of its outcome with the rest behind *More*, without the
-    "done:" its State already says; a failed row's State is red and its line the cause and what to
-    do, with the whole message behind *More*. The Last line is cut at a clause, never in a word.
-  - A training run's charts sit under its row (open while it trains, drawn when you open them).
+  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`, applied as you change them;
+  the newest 25, then *Show 25 more* (`?shown=50`) or *Show all*). Pause, Cancel, Remove and the
+  other row actions answer under the same filter.
+  - A finished row is one line (kind, what, when it ended, the first sentence of its outcome and a
+    warnings chip) with the rest of the outcome, its model, dataset, queued time, files and Log
+    behind *More*, without the "done:" its State already says; a failed row's State is red and its
+    line the cause and what to do. The Last line is cut at a clause, never in a word.
+  - A training run's charts sit under its row (open while it trains, drawn when you open them; a
+    finished run's show while its *More* is open).
   - Remove is in each finished row's menu, and Delete files in a failed or cancelled run's, both
     asking first, as on the Models tab.
   - Import, Auto-label and Train show one line about their jobs (*Last import: ...*, *Training run
