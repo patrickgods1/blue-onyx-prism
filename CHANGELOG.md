@@ -236,6 +236,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     Server and Models cards, Collect's settings, the Dataset tab's classes, Logs), each beside the
     name it belongs to instead of on a line of its own. Config's Models card loses its accent
     border.
+  - Review's narrow rail puts a badge right of its icon instead of over it and fits a window about
+    760 px tall (the theme's legend for screen readers only; tighter items with a mouse). A finger
+    gets a 44 px hit box on term chips, a table head's sort button (not one beside a `?`) and the
+    brand. A card that starts with a smaller heading (Benchmark History's *Compare two runs*,
+    *Trend*) has no blank band above it.
   - Names with their scope: the rail's and tab's *Models* of the Train area is *Trained models*
     (*Trained* on Review's narrow rail; Config keeps its Models tab); the refine job is named
     *Refine check* on Jobs (its filter and rows), in Last lines and on the strip (Review's

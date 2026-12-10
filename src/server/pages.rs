@@ -2695,6 +2695,55 @@ console.log('ok');
         assert_eq!(got[2], (vec![], "c".to_string()));
     }
 
+    /// The shell's small fixes: a finger gets a 44 px hit box on the term chips, the table heads'
+    /// sort buttons (not beside a "?", whose box would overlap) and the brand links; Review's
+    /// narrow rail puts a badge right of its icon and fits a short window; a card that starts with
+    /// an h3 opens without a blank band.
+    #[test]
+    fn shell_hit_boxes_narrow_rail_and_card_heads() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let within = |media: &str, sel: &str| {
+            rules.iter().any(|(w, s)| {
+                w.iter().any(|m| m.contains(media)) && s.split(',').any(|x| x.trim() == sel)
+            })
+        };
+        for sel in [
+            "button.term.chip::before",
+            "th:not(:has(.term-q)) .th-sort::before",
+            ".topbar .brand::before",
+            ".rail .brand::before",
+        ] {
+            assert!(within("pointer: coarse", sel), "{sel}");
+        }
+        assert!(
+            !rules
+                .iter()
+                .any(|(_, s)| s.split(',').any(|x| x.trim() == "th .th-sort::before")),
+            "a sort button beside a ? gets no hit box"
+        );
+        // Room for "132" or "9.5k" (cut to "1…" once): from just past the icon's middle out to
+        // the rail's own right padding, 3 px sides.
+        assert!(css.contains(
+            ".shell[data-page=\"review\"] .rail-slot .rail-badge { position: absolute; top: -2px; \
+             left: calc(50% + 0.5rem); max-width: calc(50% - 0.5rem + var(--sp-1));"
+        ));
+        assert!(css.contains(".rail-slot .rail { padding-left: max(var(--sp-1), env(safe-area-inset-left)); padding-right: var(--sp-1); }"));
+        assert!(css.contains(
+            ".shell[data-page=\"review\"] .rail-slot .theme-switch legend { position: absolute; \
+             width: 1px; height: 1px;"
+        ));
+        assert!(within(
+            "pointer: fine",
+            ".shell[data-page=\"review\"] .rail-slot nav a"
+        ));
+        assert!(
+            rules
+                .iter()
+                .any(|(w, s)| w.is_empty() && s.starts_with(".card > :is(h2, h3):nth-child(1 of "))
+        );
+    }
+
     /// Nothing inside a sideways scroller widens the page: `.scroll` is the containing block of a
     /// header's absolute `.sr-only` text (it landed past the window's edge and scrolled the whole
     /// Config page), and the Config Models table turns into cards by its box's width (container
