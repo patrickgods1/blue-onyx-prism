@@ -20,9 +20,10 @@
 # killed.
 # BopProcess: a process opened only to wait for it and read its times (SYNCHRONIZE and
 # PROCESS_QUERY_LIMITED_INFORMATION); while it is held, Windows gives its id to no other process.
-# Whether an administrator may open the service's process so is up to that process's DACL (from
-# its account's token), not something these tests can assume: Get-ServiceProcess fails loudly
-# when the open is refused, so a run where it is shows that it is allowed.
+# Whether an administrator may open the service's process so (as LocalService or as its virtual
+# account) is up to that process's DACL (from its account's token), not something these tests can
+# assume: Get-ServiceProcess fails loudly when the open is refused, so a run where it is shows that
+# it is allowed.
 # The kill-on-close job this process entered (Enter-BopJob), set once; read under StrictMode by
 # every test that dot-sources this file, so it exists from here on (a second dot-source keeps it).
 if (-not (Get-Variable -Name BopSelfJob -Scope Script -ErrorAction SilentlyContinue)) { $script:BopSelfJob = $null }

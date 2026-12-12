@@ -10,6 +10,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **Windows MSI: the service runs as its own virtual account.** `BlueOnyxPrismService` now runs as
+  `NT SERVICE\BlueOnyxPrismService` instead of Local Service, so no other service running as Local
+  Service shares its account or logon session (another one could open the service's process and
+  read its memory: the HTTPS key, sessions). The upgrade switches the account and keeps the data
+  folder, the HTTPS certificate and your accounts; the folder's permissions already named this
+  account. Nothing to do, unless the GPU is no longer used after the upgrade (Home shows a CPU
+  device): then report it, with the service log.
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now

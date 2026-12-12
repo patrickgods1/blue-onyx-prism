@@ -605,8 +605,13 @@ mod tests {
             owner: owner.to_string(),
             entries: base().into_iter().chain(extra).collect(),
         };
-        // The installer's layout, owned by LocalService (what the service creates): private.
+        // The installer's layout, owned by LocalService (what an older MSI's service created):
+        // private.
         assert!(only_trusted(&with("S-1-5-19", vec![]), ME, SVC));
+        // ... and owned by the service's virtual account (what it creates from S1d on), whether
+        // this process is the service or an administrator's command.
+        assert!(only_trusted(&with(SVC, vec![]), SVC, SVC));
+        assert!(only_trusted(&with(SVC, vec![]), ME, SVC));
         assert!(only_trusted(
             &with(ME, vec![allow(ME, 0x03, FULL)]),
             ME,

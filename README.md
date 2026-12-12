@@ -206,7 +206,9 @@ setup-code --config <the service's config>` prints ([Signing in](#signing-in)); 
 port 32168. The installers are not code-signed yet:
 
 - **Windows:** SmartScreen may show "Windows protected your PC". Click *More info*, then *Run anyway*.
-  The MSI installs the `BlueOnyxPrismService` service (runs as Local Service, starts automatically),
+  The MSI installs the `BlueOnyxPrismService` service (runs as its own virtual account
+  `NT SERVICE\BlueOnyxPrismService`, starts automatically; versions up to 0.2.x ran it as Local Service, and an
+  upgrade switches it),
   firewall rules for TCP 32168 and 32169 (`msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>` for other ports' rules; local subnet
   on Domain and Private networks only, so Blue Iris on another subnet or a PC on a Public network needs
   the manual rule in [packaging/windows/README.md](packaging/windows/README.md)), and a

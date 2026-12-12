@@ -5,15 +5,16 @@
 //! folder `tools\hf` ([`crate::resources::hf_token`], read: the service never writes the token).
 //!
 //! The service is named by its own SID, `NT SERVICE\BlueOnyxPrismService` ([`SERVICE_SID`]),
-//! when its token holds it: the archive install's virtual account, and the MSI's LocalService
-//! service once it has its own SID (`sc qsidtype`, audit S1c M2). LocalService is shared by every
-//! service running as it, so it is named only for a service `sc` says has no SID of its own (an
-//! older MSI's); when that cannot be told, nothing is changed (audit S1c N1, [`protect`]). The
-//! SID is defence in depth: the MSI's service still runs in LocalService's logon session, where
-//! another LocalService process can reach it. Modify for the service's SID is the installers' layout
+//! when its token holds it: the virtual account the archive install and, from S1d, the MSI run it
+//! as (the token's user is that SID), and an older MSI's LocalService service once it has its own
+//! SID (`sc qsidtype`, audit S1c M2). LocalService is shared by every service running as it, so
+//! it is named only for a service `sc` says has no SID of its own (an older MSI's); when that
+//! cannot be told, nothing is changed (audit S1c N1, [`protect`]). Under LocalService the SID was
+//! defence in depth only: that service ran in LocalService's logon session, where another
+//! LocalService process could reach it. Modify for the service's SID is the installers' layout
 //! (`scripts/data_folder.ps1`, `Get-BopModifyAces`): modify on what is inside, inherit-only, the
 //! same without DELETE on the folder itself, and OWNER RIGHTS read-permissions only, so what the
-//! service creates (owned by LocalService) gives no other LocalService process the owner's
+//! service creates (owned by its account; LocalService under an older MSI) gives no owner the
 //! implicit right to rewrite its DACL. That also means the service cannot give a folder it made
 //! itself this DACL (it has no WRITE_DAC there): such a folder keeps the data root's inherited
 //! permissions, which name the same accounts, and the start logs that at debug only (see
@@ -604,6 +605,45 @@ mod tests {
         let calls = calls.borrow();
         assert!(calls.iter().all(|(tool, _)| tool != "sc.exe"));
         assert!(calls[2].1.contains(&format!("{SERVICE_SID}:(OI)(CI)RX")));
+    }
+
+    /// Run as the service's virtual account (the MSI's from S1d, an archive install's): `whoami`
+    /// names the service's SID, which is the service; no `sc` is asked and this process gets no
+    /// full control entry of its own, only the service's split modify.
+    #[test]
+    fn as_the_virtual_account_the_service_gets_only_its_grant() {
+        let calls = Calls::default();
+        let run = |tool: &str, args: &[OsString]| {
+            calls.borrow_mut().push((tool.to_string(), strings(args)));
+            match tool {
+                "whoami.exe" => Ok(format!(
+                    "\"NT SERVICE\\BlueOnyxPrismService\",\"{}\"\r\n",
+                    SERVICE_SID.trim_start_matches('*')
+                )),
+                "sc.exe" => Err("sc must not be asked".to_string()),
+                _ => Ok(String::new()),
+            }
+        };
+        let service = Ok(Some("NT SERVICE\\BlueOnyxPrismService".to_string()));
+        protect(Path::new("auth"), service, &run, ServiceAccess::Modify).unwrap();
+        let calls = calls.borrow();
+        let tools: Vec<_> = calls.iter().map(|(tool, _)| tool.as_str()).collect();
+        assert_eq!(tools, ["whoami.exe", "icacls.exe", "icacls.exe"]);
+        let args = &calls[2].1;
+        assert!(
+            args.contains(&format!("{SERVICE_SID}:(OI)(CI)(IO)M")),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&format!("{SERVICE_SID}:{MODIFY_HERE}")),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&"*S-1-3-4:(OI)(CI)(RC)".to_string()),
+            "{args:?}"
+        );
+        assert!(!args.contains(&format!("{SERVICE_SID}:{FULL}")), "{args:?}");
+        assert!(!args.iter().any(|a| a.starts_with("*S-1-5-19")), "{args:?}");
     }
 
     /// Run as LocalService: the token's groups decide first. Holding the service's SID, this is
