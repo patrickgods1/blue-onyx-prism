@@ -47,6 +47,13 @@ The security model (README, *Signing in*, *HTTPS* and *Local network only*):
 - **Secrets** (password hashes, sessions, devices, the setup code, the API token, the metrics
   token, the TLS key) live in `<data root>/auth/`, readable by the service's account and
   administrators only; nothing logs or returns them.
+- **Commands run as administrator or root** never load a runtime library or start a tool (uv,
+  Python) from a folder anyone but administrators and this account can change, the service's
+  account included: such a run refuses (README, *Commands run as administrator or root*). That
+  covers the console server run elevated too; the Windows service executable is not checked, and
+  a service running as its own account is not elevated. Commands that load nothing (accounts,
+  tokens, certificates, `service`, downloads) run anywhere. What a command run without
+  administrator rights loads is that account's own business: run it as the service's account.
 - **Known limits:** Docker Desktop, rootless Docker and the userland proxy hide client addresses
   (bind the published ports to loopback or a LAN address); a reverse proxy's clients share its
   address for the limits; cookies are per host, not per port, so another HTTPS service on the same

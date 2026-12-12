@@ -10,6 +10,22 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **Behaviour change (command line, run as administrator or root): commands that load the
+  runtimes or run the tools check their folders first.** The console server (`blue-onyx-prism`
+  with no command), `list-devices`, `benchmark` (and `blue-onyx-prism-benchmark`), `fetch
+  --resource model:<name>` and the `train` jobs, run elevated (Windows: an elevated prompt or
+  SYSTEM; Linux and macOS: root), refuse when a folder they would use (OpenVINO, ONNX Runtime,
+  `cuda-libs`, `tools`; for `train` the training folder) can be changed by anyone but
+  administrators and this account, which includes the service's account in every installed
+  layout. A folder that does not exist yet is judged by the folder it would be made in, so an
+  elevated `fetch --resource model:<name>` on an installed layout is refused up front. The message
+  names the folder and who else can change it, and the ways around it: the web UI (device
+  dropdown, Benchmark, Train), the command without administrator rights (Linux and macOS: `sudo -u
+  blueonyx ...`), or a runtime in an admin-only folder (`openvino_dir` / `onnxruntime_dir`).
+  Commands that load nothing (`admin-token`, `user`, `setup-code`, `tls-*`, `hf-*`, `service`,
+  `download-models`, `setup-*`, `list-resources`, `diagnostics`, ...) are unchanged, and the
+  Windows service and services running as their own account are never refused. README "Commands
+  run as administrator or root".
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now
@@ -363,6 +379,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   values are unchanged.
 
 ### Security
+- Command line runs as administrator or root no longer load runtime libraries or start tools from a folder the service's account (or anyone but administrators and this account) can change: such a run refuses with the folder and the alternatives (S1d). Every command is classed by what it may load or start (an exhaustive `match`, so a new command has to choose), and a command that loads nothing stops with an "internal error" if it ever reaches a runtime load or tool start. An elevated run loads OpenVINO from exactly the folder it checked (the library the runtime finder picks), puts `cuda-libs` on the DLL search path only after it passed, and finds a system CUDA install by its files when the command loads nothing. On Windows the working folder also leaves the DLL search orders that do not follow the default (`SetDllDirectoryW("")`).
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.
 - Accounts card on the Config page (Server tab): list the accounts, add, remove or unlock one, change your password (the account's other sessions end, this browser gets a new session id) and sign out everywhere; each asks for your current password, checked and limited like a sign-in, and a wrong one is counted against your account. The API token cannot change accounts.
 - Web UI accounts: Argon2id passwords (15 to 128 characters, a common-password blocklist), server-side sessions in `__Host-` cookies (1 h idle, 12 h at most, ended on the server by Sign out), five wrong attempts a minute per address, a doubling per-account wait after 10 that reaches 15 minutes at 20 in a row (96 guesses a day while the count stays there; the owner's successful sign-in resets it, which gives a guesser about 20 quicker guesses again) and never disables the account, a deliberate departure from NIST SP 800-63B-4's disabling at 100 so that a guesser cannot lock the owner out (`user unlock` clears the wait; a `users.json` of a build that disabled at 100 loads as a plain wait and the next write drops `disabled`; the count stops at 99, so going back to such a build never finds an account disabled), device cookies so a guesser cannot lock out the account's owner: a browser that signed in before skips the wait until it has 10 wrong passwords of its own (attempts in flight included), so one stolen device cookie buys at most 10 guesses past the wait. A damaged accounts file closes sign-in and never reopens setup.
