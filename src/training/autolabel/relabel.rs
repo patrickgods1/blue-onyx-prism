@@ -97,7 +97,8 @@ impl LocalDetector {
 
 /// Runtimes of this process's own, from `c` (the CLI, or nothing to share).
 pub(crate) fn own_runtimes(c: &Config) -> Result<Arc<Mutex<Runtimes>>> {
-    crate::backend::libs::prepare_environment(c.openvino_dir_effective().as_deref());
+    crate::backend::libs::prepare_environment(c.openvino_dir_effective().as_deref())
+        .map_err(anyhow::Error::msg)?;
     let rt = Runtimes::new_with(
         &CoreOptions {
             cache_dir: c.cache_dir_path(),

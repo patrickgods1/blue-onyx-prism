@@ -1,0 +1,609 @@
+use super::*;
+use crate::test_dirs::TempDir;
+
+const CMD: &str = "blue-onyx-prism admin-token";
+
+fn open_verdict() -> Verdict {
+    Verdict::Open {
+        path: PathBuf::from("/data/openvino"),
+        who: "S-1-5-19".to_string(),
+    }
+}
+
+fn unreadable_verdict() -> Verdict {
+    Verdict::Unreadable {
+        path: PathBuf::from("/x"),
+        error: "denied".to_string(),
+    }
+}
+
+/// The whole rule, row by row: a command that loads nothing is latched whatever the folder (no
+/// verdict read); any other one not elevated goes ahead (no verdict read); elevated, only from an
+/// admin-only or absent path.
+#[test]
+fn decision_table() {
+    use Class::*;
+    use Decision::{Allow, Latch, Refuse};
+    let rows: Vec<(Class, bool, Verdict, Decision, bool)> = vec![
+        // class, elevated, verdict, decision, verdict read
+        (NoRuntime, false, Verdict::AdminOnly, Latch, false),
+        (NoRuntime, true, Verdict::AdminOnly, Latch, false),
+        (NoRuntime, true, open_verdict(), Latch, false),
+        (LoadsRuntime, false, open_verdict(), Allow, false),
+        (LoadsRuntime, false, unreadable_verdict(), Allow, false),
+        (LoadsRuntime, true, Verdict::AdminOnly, Allow, true),
+        (LoadsRuntime, true, Verdict::Absent, Allow, true),
+        (
+            LoadsRuntime,
+            true,
+            open_verdict(),
+            Refuse(open_verdict()),
+            true,
+        ),
+        (
+            LoadsRuntime,
+            true,
+            unreadable_verdict(),
+            Refuse(unreadable_verdict()),
+            true,
+        ),
+        (RunsTools, false, open_verdict(), Allow, false),
+        (RunsTools, true, Verdict::AdminOnly, Allow, true),
+        (RunsTools, true, Verdict::Absent, Allow, true),
+        (
+            RunsTools,
+            true,
+            open_verdict(),
+            Refuse(open_verdict()),
+            true,
+        ),
+        (
+            LoadsRuntimeAndRunsTools,
+            false,
+            open_verdict(),
+            Allow,
+            false,
+        ),
+        (
+            LoadsRuntimeAndRunsTools,
+            true,
+            Verdict::AdminOnly,
+            Allow,
+            true,
+        ),
+        (
+            LoadsRuntimeAndRunsTools,
+            true,
+            open_verdict(),
+            Refuse(open_verdict()),
+            true,
+        ),
+        (
+            LoadsRuntimeAndRunsTools,
+            true,
+            unreadable_verdict(),
+            Refuse(unreadable_verdict()),
+            true,
+        ),
+    ];
+    for (class, elevated, v, want, read) in rows {
+        let mut asked = false;
+        let got = decide(class, elevated, || {
+            asked = true;
+            v.clone()
+        });
+        assert_eq!(got, want, "{class:?} elevated={elevated} {v:?}");
+        assert_eq!(asked, read, "verdict read: {class:?} elevated={elevated}");
+    }
+}
+
+#[test]
+fn classes_from_flags() {
+    assert_eq!(Class::of(false, false), Class::NoRuntime);
+    assert_eq!(Class::of(true, false), Class::LoadsRuntime);
+    assert_eq!(Class::of(false, true), Class::RunsTools);
+    assert_eq!(Class::of(true, true), Class::LoadsRuntimeAndRunsTools);
+    assert!(!Class::NoRuntime.allows(Use::Runtime) && !Class::NoRuntime.allows(Use::Tools));
+    assert!(Class::LoadsRuntime.allows(Use::Runtime) && !Class::LoadsRuntime.allows(Use::Tools));
+    assert!(!Class::RunsTools.allows(Use::Runtime) && Class::RunsTools.allows(Use::Tools));
+}
+
+/// A folder holding junk named like the runtime libraries: nothing in it can load, so an error
+/// that is not the guard's would come from the loader, and the guard's must come first.
+fn junk_runtime(dir: &Path) -> PathBuf {
+    for name in [
+        "openvino_c.dll",
+        "libopenvino_c.so",
+        "libopenvino_c.dylib",
+        "onnxruntime.dll",
+        "libonnxruntime.so",
+        "libonnxruntime.dylib",
+        "cudart64_12.dll",
+        "cublas64_12.dll",
+        "cudnn64_9.dll",
+        "libcudart.so.12",
+        "libcublas.so.12",
+        "libcudnn.so.9",
+        "uv.exe",
+        "uv",
+    ] {
+        std::fs::write(dir.join(name), b"not a library").unwrap();
+    }
+    dir.join(if cfg!(windows) {
+        "onnxruntime.dll"
+    } else {
+        "libonnxruntime.so"
+    })
+}
+
+fn is_latch(e: &str, command: &str) -> bool {
+    e.contains("internal error") && e.contains(&format!("`{command}` must never"))
+}
+
+fn is_refusal(e: &str, command: &str) -> bool {
+    e.starts_with(&format!("refused: `{command}`"))
+}
+
+/// Let every account change `dir` and what is made in it, as a folder the service's account can
+/// write would be: Windows grants Everyone modify (inherited by what is made inside), Unix sets
+/// mode 0777. False on a volume that keeps no permissions (FAT, exFAT): every folder there is
+/// open already, so the test proves nothing.
+fn open_up(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if !crate::backend::acl::keeps_acls(dir).unwrap() {
+            return false;
+        }
+        let out = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)M", "/Q"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        true
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        true
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// The latch trips at every choke point when a command that loads nothing reaches one: the error
+/// names the command and comes before anything is loaded or started.
+#[test]
+fn the_latch_trips_at_every_choke_point() {
+    let dir = TempDir::new("guard-latch");
+    let lib = junk_runtime(&dir);
+    with_test_policy(CMD, Class::NoRuntime, Elevation::None, || {
+        // A library opened by path (ONNX Runtime's version read).
+        // SAFETY: the guard refuses before anything is loaded (asserted).
+        let e = unsafe { crate::backend::libs::open_path(&lib) }.unwrap_err();
+        assert!(is_latch(&e, CMD), "{e}");
+        // OpenVINO, before anything is set or loaded.
+        let e = crate::backend::libs::prepare_environment(Some(&dir)).unwrap_err();
+        assert!(is_latch(&e, CMD), "{e}");
+        let e = crate::backend::OvCore::new(&crate::backend::CoreOptions {
+            openvino_dir: Some(dir.to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(is_latch(&format!("{e:#}"), CMD), "{e:#}");
+        // The CUDA probe (by absolute path in `cuda-libs` and the system dirs) and preload.
+        let name = if cfg!(windows) {
+            "cudart64_12.dll"
+        } else {
+            "libcudart.so.12"
+        };
+        let e = crate::backend::libs::probe_cuda_library(name, &[&dir]).unwrap_err();
+        assert!(is_latch(&e, CMD), "{e}");
+        let e = crate::backend::libs::preload_cuda_libs(&dir).unwrap_err();
+        assert!(is_latch(&e, CMD), "{e}");
+        // ONNX Runtime.
+        #[cfg(feature = "onnxruntime")]
+        {
+            let e = crate::backend::ort::OrtRuntime::new(
+                &lib,
+                &crate::backend::CoreOptions::default(),
+                &crate::backend::detect::HardwareInfo::default(),
+                None,
+            )
+            .unwrap_err();
+            assert!(is_latch(&format!("{e:#}"), CMD), "{e:#}");
+        }
+        // A tool: the one spawn path of uv and Python.
+        let e = run_tool(&dir).unwrap_err();
+        assert!(is_latch(&format!("{e:#}"), CMD), "{e:#}");
+    });
+}
+
+/// A command allowed to load, not elevated: the guard lets the load through (it then fails on
+/// the junk, with the loader's error, not the guard's).
+#[test]
+fn an_allowed_load_reaches_the_loader() {
+    let dir = TempDir::new("guard-allow");
+    let lib = junk_runtime(&dir);
+    with_test_policy(
+        "blue-onyx-prism list-devices",
+        Class::LoadsRuntime,
+        Elevation::None,
+        || {
+            // SAFETY: a junk file that is no library: the loader refuses it, nothing runs.
+            let e = unsafe { crate::backend::libs::open_path(&lib) }.unwrap_err();
+            assert!(
+                !e.contains("internal error") && !e.contains("refused:"),
+                "{e}"
+            );
+        },
+    );
+}
+
+fn run_tool(dir: &Path) -> anyhow::Result<()> {
+    use crate::resources::export::{Cmd, CommandRunner, Stage, SystemRunner};
+    let tools = dir.join("tools").join("uv");
+    std::fs::create_dir_all(&tools).unwrap();
+    let program = tools.join(if cfg!(windows) { "uv.exe" } else { "uv" });
+    std::fs::write(&program, b"not a program").unwrap();
+    SystemRunner.run(
+        &Cmd {
+            stage: Stage::Uv,
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: dir.to_path_buf(),
+            timeout: std::time::Duration::from_secs(5),
+            low_priority: false,
+        },
+        &mut |_| {},
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+/// The refusal says what happened (the command, the rights, what and from where), why (who else
+/// can change it), and what to do instead; the latch names the command and calls itself a bug.
+#[test]
+fn messages_say_what_why_and_what_instead() {
+    let t = refusal_text(
+        "blue-onyx-prism list-devices",
+        Elevation::Administrator,
+        Use::Runtime,
+        "the OpenVINO runtime",
+        Path::new("/data/openvino"),
+        &open_verdict(),
+    );
+    assert!(t.starts_with("refused: `blue-onyx-prism list-devices` runs with administrator"));
+    assert!(
+        t.contains("the OpenVINO runtime from /data/openvino"),
+        "{t}"
+    );
+    assert!(t.contains("can also be changed by LocalService"), "{t}");
+    assert!(t.contains("web UI") && t.contains("openvino_dir"), "{t}");
+    let t = refusal_text(
+        "blue-onyx-prism fetch",
+        Elevation::Root,
+        Use::Tools,
+        "uv",
+        Path::new("/data/tools"),
+        &Verdict::Open {
+            path: PathBuf::from("/data/tools/uv"),
+            who: "its group (mode 0775)".to_string(),
+        },
+    );
+    assert!(
+        t.contains("runs as root and would run uv from /data/tools"),
+        "{t}"
+    );
+    assert!(
+        t.contains("Train area") && t.contains("download_dir"),
+        "{t}"
+    );
+    let t = latch_text(CMD, Use::Tools, "uv");
+    assert!(is_latch(&t, CMD) && t.contains("bug"), "{t}");
+    assert_eq!(account_name("owner S-1-5-19"), "its owner, LocalService");
+    assert_eq!(
+        account_name("S-1-5-80-1-2-3-4-5"),
+        "a service account (S-1-5-80-1-2-3-4-5)"
+    );
+    assert_eq!(account_name("S-1-5-32-545"), "Users");
+}
+
+/// Unix rules (pure, tested everywhere): owner root or this user; no group / other write inside;
+/// above, sticky folders may be world-writable and the user `sudo` ran for may own them.
+#[test]
+fn unix_rules() {
+    const ME: u32 = 1000;
+    assert_eq!(unix_entry_offender(0, 0o40755, false, ME), None);
+    assert_eq!(unix_entry_offender(ME, 0o100644, false, ME), None);
+    assert_eq!(
+        unix_entry_offender(999, 0o100644, false, ME).as_deref(),
+        Some("its owner (uid 999)")
+    );
+    assert_eq!(
+        unix_entry_offender(0, 0o40775, false, ME).as_deref(),
+        Some("its group (mode 0775)")
+    );
+    assert_eq!(
+        unix_entry_offender(0, 0o100666, false, ME).as_deref(),
+        Some("its group and others (mode 0666)")
+    );
+    assert_eq!(
+        unix_entry_offender(0, 0o41777, false, ME).as_deref(),
+        Some("its group and others (mode 1777)"),
+        "sticky counts only above"
+    );
+    // A link's own mode means nothing; its owner still counts.
+    assert_eq!(unix_entry_offender(0, 0o120777, true, ME), None);
+    assert!(unix_entry_offender(999, 0o120777, true, ME).is_some());
+    assert_eq!(unix_ancestor_offender(0, 0o41777, ME, None), None, "/tmp");
+    assert_eq!(unix_ancestor_offender(ME, 0o40700, ME, None), None);
+    assert!(unix_ancestor_offender(0, 0o40777, ME, None).is_some());
+    assert!(unix_ancestor_offender(0, 0o40775, ME, None).is_some());
+    assert!(unix_ancestor_offender(999, 0o40755, ME, None).is_some());
+    // Run by `sudo` for uid 1001: their folders above count as this account's; not inside.
+    assert_eq!(unix_ancestor_offender(1001, 0o40755, 0, Some(1001)), None);
+    assert!(unix_ancestor_offender(1001, 0o40775, 0, Some(1001)).is_some());
+    assert!(unix_ancestor_offender(1002, 0o40755, 0, Some(1001)).is_some());
+    assert!(unix_entry_offender(1001, 0o40755, false, 0).is_some());
+    // A link naming a folder above: its own owner counts.
+    assert_eq!(unix_link_offender(0, ME, None), None);
+    assert_eq!(unix_link_offender(1001, 0, Some(1001)), None);
+    assert_eq!(
+        unix_link_offender(999, ME, None).as_deref(),
+        Some("its owner (uid 999)")
+    );
+    // `SUDO_UID` counts only for root, and never names root itself.
+    assert_eq!(sudo_uid(0, Some("1001")), Some(1001));
+    assert_eq!(sudo_uid(0, Some(" 1001\n")), Some(1001));
+    assert_eq!(sudo_uid(1000, Some("1001")), None);
+    assert_eq!(sudo_uid(0, Some("0")), None);
+    assert_eq!(sudo_uid(0, Some("me")), None);
+    assert_eq!(sudo_uid(0, None), None);
+}
+
+/// A missing folder in a private one is absent (nothing loads from it, and what is made there is
+/// private too); the same goes for one a few levels down.
+#[test]
+fn a_missing_folder_in_a_private_one_is_absent() {
+    let root = TempDir::new("guard-missing");
+    assert_eq!(folder_verdict(&root.join("tools")), Verdict::Absent);
+    assert_eq!(
+        verdict(&root.join("a").join("b"), Depth::Shallow),
+        Verdict::Absent
+    );
+}
+
+/// B1: a folder missing at the preflight and made afterwards (it inherits the data root's
+/// permissions) is read again where it is used: a missing folder is never remembered.
+#[test]
+fn a_folder_made_after_the_preflight_is_read_again() {
+    let root = TempDir::new("guard-made-later");
+    let tools = root.join("tools");
+    with_test_policy(
+        "blue-onyx-prism fetch",
+        Class::RunsTools,
+        Elevation::Administrator,
+        || {
+            preflight(&[Folder::new(Use::Tools, "uv", tools.clone(), Depth::Tree)]).unwrap();
+            std::fs::create_dir_all(&tools).unwrap();
+            if !open_up(&tools) {
+                return;
+            }
+            let e = admit(Use::Tools, "uv", Some((&tools, Depth::Tree))).unwrap_err();
+            assert!(is_refusal(&e, "blue-onyx-prism fetch"), "{e}");
+        },
+    );
+}
+
+/// B1: a missing folder is judged by the folder it would be made in: when what is made there can
+/// be changed by others (the installer's data root lets the service's account modify what is
+/// made in it), the elevated command is refused before it starts.
+#[test]
+fn a_missing_folder_in_an_open_one_is_refused_up_front() {
+    let root = TempDir::new("guard-open-parent");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    if !open_up(&data) {
+        return;
+    }
+    let tools = data.join("tools");
+    match verdict(&tools, Depth::Tree) {
+        Verdict::Open { path, .. } => {
+            assert_eq!(path.canonicalize().unwrap(), data.canonicalize().unwrap())
+        }
+        v => panic!("{v:?}"),
+    }
+    with_test_policy(
+        "blue-onyx-prism fetch",
+        Class::RunsTools,
+        Elevation::Administrator,
+        || {
+            let e = preflight(&[Folder::new(Use::Tools, "uv", tools.clone(), Depth::Tree)])
+                .unwrap_err();
+            assert!(is_refusal(&e, "blue-onyx-prism fetch"), "{e}");
+        },
+    );
+}
+
+/// A folder of ours that others can change is refused to an elevated command at the choke
+/// point; the same folder private passes (checked first, so the refusal is the grant's doing).
+#[test]
+fn an_elevated_load_from_an_open_folder_is_refused() {
+    let dir = TempDir::new("guard-elevated");
+    let lib = junk_runtime(&dir);
+    assert_eq!(folder_verdict(&dir), Verdict::AdminOnly);
+    if !open_up(&dir) {
+        return;
+    }
+    match folder_verdict(&dir) {
+        Verdict::Open { who, .. } => {
+            assert!(who == "S-1-1-0" || who.contains("others"), "{who}")
+        }
+        v => panic!("{v:?}"),
+    }
+    with_test_policy(
+        "blue-onyx-prism list-devices",
+        Class::LoadsRuntime,
+        Elevation::Administrator,
+        || {
+            // SAFETY: the guard refuses before anything is loaded (asserted).
+            let e = unsafe { crate::backend::libs::open_path(&lib) }.unwrap_err();
+            assert!(is_refusal(&e, "blue-onyx-prism list-devices"), "{e}");
+        },
+    );
+}
+
+/// S1: a refused `cuda-libs` folder is never registered for DLL loading or added to `PATH`: the
+/// guard decides before anything touches it.
+#[test]
+fn a_refused_cuda_folder_is_never_put_on_the_search_path() {
+    let dir = TempDir::new("guard-cuda-order");
+    junk_runtime(&dir);
+    if !open_up(&dir) {
+        return;
+    }
+    with_test_policy(
+        "blue-onyx-prism list-devices",
+        Class::LoadsRuntime,
+        Elevation::Administrator,
+        || {
+            let e = crate::backend::libs::preload_from(&dir).unwrap_err();
+            assert!(is_refusal(&e, "blue-onyx-prism list-devices"), "{e}");
+        },
+    );
+    let same = |d: &PathBuf| {
+        d.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&dir.as_os_str().to_string_lossy())
+    };
+    assert!(
+        !crate::backend::libs::registered_dll_dirs().iter().any(same),
+        "{} was registered",
+        dir.display()
+    );
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    assert!(
+        !std::env::split_paths(&path).any(|d| same(&d)),
+        "{} was added to PATH",
+        dir.display()
+    );
+}
+
+/// B2: a command that loads nothing (`list-resources`, `diagnostics`) still learns whether a
+/// system CUDA install is there, from its files, and never reaches the CUDA loader (which would
+/// latch and fail the command on an NVIDIA machine).
+#[test]
+fn a_command_that_loads_nothing_finds_system_cuda_by_its_files() {
+    let dir = TempDir::new("guard-system-cuda");
+    junk_runtime(&dir);
+    let marker = dir.display().to_string();
+    with_test_policy(
+        "blue-onyx-prism list-resources",
+        Class::NoRuntime,
+        Elevation::None,
+        || {
+            assert!(crate::resources::resolve::system_cuda(true, &[&dir]));
+            assert!(!crate::resources::resolve::system_cuda(false, &[&dir]));
+        },
+    );
+    assert!(
+        !refusals().iter().any(|r| r.contains(&marker)),
+        "{:?}",
+        refusals()
+    );
+}
+
+/// A shallow check reads the entry itself and the folders above, never what is in it.
+#[test]
+fn a_shallow_check_reads_the_entry_not_its_contents() {
+    let root = TempDir::new("guard-shallow");
+    let inner = root.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    if !open_up(&inner) {
+        return;
+    }
+    assert_eq!(verdict(&root, Depth::Shallow), Verdict::AdminOnly);
+    assert!(matches!(verdict(&root, Depth::Tree), Verdict::Open { .. }));
+}
+
+/// Unix on the real file system: a private tree passes; a file others may write, a folder its
+/// group may write, a link out to an open folder or a dangling link into one does not.
+#[cfg(unix)]
+#[test]
+fn unix_folder_verdicts() {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |p: &Path, mode: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    // Reported paths may be named through a link above (macOS: /var -> /private/var).
+    let real = |p: &Path| p.canonicalize().unwrap();
+    let open_at = |v: Verdict| match v {
+        Verdict::Open { path, .. } => real(&path),
+        v => panic!("{v:?}"),
+    };
+    let root = TempDir::new("guard-unix");
+    set(&root, 0o700);
+    let rt = root.join("openvino");
+    std::fs::create_dir_all(rt.join("lib")).unwrap();
+    set(&rt, 0o755);
+    set(&rt.join("lib"), 0o755);
+    let lib = rt.join("lib").join("libopenvino_c.so");
+    std::fs::write(&lib, b"x").unwrap();
+    set(&lib, 0o644);
+    assert_eq!(folder_verdict(&rt), Verdict::AdminOnly);
+    set(&lib, 0o666);
+    assert_eq!(open_at(folder_verdict(&rt)), real(&lib));
+    set(&lib, 0o644);
+    set(&rt.join("lib"), 0o775);
+    assert!(matches!(folder_verdict(&rt), Verdict::Open { .. }));
+    set(&rt.join("lib"), 0o755);
+    // A link out of the tree is checked where it leads.
+    let open = root.join("open");
+    std::fs::create_dir_all(&open).unwrap();
+    set(&open, 0o777);
+    std::os::unix::fs::symlink(&open, rt.join("lib").join("plugins")).unwrap();
+    assert_eq!(open_at(folder_verdict(&rt)), real(&open));
+    std::fs::remove_file(rt.join("lib").join("plugins")).unwrap();
+    assert_eq!(folder_verdict(&rt), Verdict::AdminOnly);
+    // A dangling link: judged by the folder its target would be made in.
+    std::os::unix::fs::symlink(open.join("missing"), rt.join("lib").join("dangling")).unwrap();
+    assert_eq!(open_at(folder_verdict(&rt)), real(&open));
+    std::fs::remove_file(rt.join("lib").join("dangling")).unwrap();
+    std::os::unix::fs::symlink(root.join("missing"), rt.join("lib").join("dangling")).unwrap();
+    assert_eq!(folder_verdict(&rt), Verdict::AdminOnly);
+    // The folder above counts: a world-writable (not sticky) parent.
+    let inner = open.join("rt");
+    std::fs::create_dir_all(&inner).unwrap();
+    set(&inner, 0o755);
+    assert_eq!(open_at(folder_verdict(&inner)), real(&open));
+}
+
+/// Windows on the real system, read only: `C:\Program Files` itself and the folders above it
+/// pass (Users may only read it; TrustedInstaller owns it; Authenticated Users may only add at
+/// the volume root). Catches a wrong TrustedInstaller SID or a rule too strict for any
+/// admin-only folder to pass.
+#[cfg(windows)]
+#[test]
+fn program_files_passes_on_windows() {
+    let pf = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    assert_eq!(
+        verdict(&pf, Depth::Shallow),
+        Verdict::AdminOnly,
+        "{}",
+        pf.display()
+    );
+}
+
+/// Windows: this process's elevation reads without error (whatever it is).
+#[cfg(windows)]
+#[test]
+fn elevation_reads() {
+    windows_token_elevated().unwrap();
+}

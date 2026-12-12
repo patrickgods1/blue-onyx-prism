@@ -253,7 +253,18 @@ impl OrtRuntime {
         hw: &HardwareInfo,
         cuda_libs: Option<&Path>,
     ) -> Result<Self> {
+        use super::load_guard::{Depth, Use, admit};
+        // A command that never loads a runtime stops here, before the folder is touched (S1d).
+        admit(Use::Runtime, "the ONNX Runtime library", None).map_err(anyhow::Error::msg)?;
         let path = &before_first_load(path);
+        // After a staged update is swapped in: the folder as it will be loaded; covers the
+        // providers and `DirectML.dll` loaded from it too.
+        admit(
+            Use::Runtime,
+            &path.display().to_string(),
+            path.parent().map(|d| (d, Depth::Tree)),
+        )
+        .map_err(anyhow::Error::msg)?;
         // The flavor dir holds the library's own imports (`onnxruntime_providers_shared`,
         // `DirectML.dll`): make it part of the DLL search (Windows; a no-op elsewhere) since
         // `PATH` and the working directory are not searched (BE-01).
@@ -268,7 +279,8 @@ impl OrtRuntime {
             && hw.has_vendor(GpuVendor::Nvidia)
             && ort_dir.join(dep_names::CUDA_PROVIDER).is_file()
         {
-            let r = libs::preload_cuda_libs(dir);
+            // A refused `cuda-libs` ends this runtime (the refusal fails the command).
+            let r = libs::preload_cuda_libs(dir).map_err(anyhow::Error::msg)?;
             tracing::info!(
                 "preloaded {} CUDA libraries from {}",
                 r.loaded.len(),

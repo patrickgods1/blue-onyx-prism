@@ -499,7 +499,7 @@ pub fn run(args: BenchArgs) -> Result<bool> {
         || args.threshold_search
         || args.report.is_some();
     let openvino_dir = config.openvino_dir_effective();
-    libs::prepare_environment(openvino_dir.as_deref());
+    libs::prepare_environment(openvino_dir.as_deref()).map_err(anyhow::Error::msg)?;
 
     // `--repeat` is 1..=MAX_REPEAT by its parser (`args::parse_repeat_arg`).
     let mut errors = Vec::new();

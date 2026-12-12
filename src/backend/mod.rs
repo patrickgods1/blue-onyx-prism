@@ -4,7 +4,9 @@
 //! on by default). [`Backend`] and [`Compiled`] have one variant per runtime (docs/PLAN.md,
 //! "Multi-runtime backend"). [`detect`] finds the GPUs without any runtime library, [`select`]
 //! ranks the device options for `auto`, and [`Runtimes`] initializes each runtime once at startup
-//! (a runtime that fails to initialize only marks its options unavailable).
+//! (a runtime that fails to initialize only marks its options unavailable). [`load_guard`] decides
+//! what a command line run may load or start (a command that loads nothing never does; an
+//! elevated one only from folders administrators alone can change).
 //!
 //! Usage (from `registry`/`worker`/benchmark):
 //!
@@ -37,6 +39,7 @@ pub mod fake;
 #[cfg(windows)]
 pub mod job;
 pub mod libs;
+pub mod load_guard;
 pub mod memory;
 pub mod onnx_rewrite;
 #[cfg(feature = "onnxruntime")]
@@ -180,7 +183,7 @@ impl fmt::Debug for OvCore {
 
 impl OvCore {
     pub fn new(opts: &CoreOptions) -> Result<Self> {
-        libs::prepare_environment(opts.openvino_dir.as_deref());
+        libs::prepare_environment(opts.openvino_dir.as_deref()).map_err(anyhow::Error::msg)?;
         let core = openvino::Core::new().map_err(|e| {
             anyhow::anyhow!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics())
         })?;

@@ -208,6 +208,8 @@ pub(super) fn loaded_here(dir: &Path) -> bool {
 pub fn before_load(dir: &Path) {
     if std::fs::symlink_metadata(dir).is_err() {
         recover_missing_runtime(dir);
+        // S1d: what was found for that folder no longer speaks for it.
+        crate::backend::load_guard::forget(dir);
     }
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return;
@@ -217,6 +219,7 @@ pub fn before_load(dir: &Path) {
         return;
     }
     apply_if_staged(&id, dir);
+    crate::backend::load_guard::forget(dir);
     match shared_lock(dir) {
         Ok(Some(file)) => held.push((dir.to_path_buf(), file)),
         Ok(None) => tracing::warn!(
@@ -239,7 +242,11 @@ pub(crate) fn apply_pending(dir: &Path) -> bool {
     if held.iter().any(|(d, _)| d == dir) {
         return false;
     }
-    apply_if_staged(&id, dir)
+    let applied = apply_if_staged(&id, dir);
+    if applied {
+        crate::backend::load_guard::forget(dir);
+    }
+    applied
 }
 
 /// Swap the staged update of `dir` in when there is one and no process has `dir` loaded (the

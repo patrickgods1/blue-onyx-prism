@@ -254,6 +254,141 @@ pub enum ServiceCommand {
     Status,
 }
 
+/// What a command line run may load or start (S1d, [`crate::backend::load_guard`]): its name
+/// for messages (`blue-onyx-prism list-devices`) and its class. Exhaustive on purpose, with no
+/// wildcard arm, so a new command (or `train` subcommand) has to choose. `None` is the console
+/// server (the service exe installs no class).
+///
+/// - Runtimes (OpenVINO, ONNX Runtime, CUDA from the data root): the console server,
+///   `list-devices`, `benchmark` (not `--list-datasets`), `train run` / `retry-export` unless
+///   `--no-register` / `--no-benchmark` (the benchmark hook), `train refine` (its fold models
+///   predict in this process), `train autolabel --with-model`.
+/// - Tools (`uv` and Python from `<data root>/tools`): the console server, `fetch` naming a
+///   model export ([`crate::resources::commands::runs_exporter`]), the `train` jobs (run,
+///   retry-export, import, autolabel, overlaps, refine).
+/// - Neither: everything else. System libraries the OS loader finds (the NVIDIA driver, NVML,
+///   DXGI: `diagnostics`, `list-resources`, `setup-onnxruntime`, `train capability`) pass.
+///
+/// Dry runs keep their command's class (a preview may still read what a run would).
+pub fn command_class(cmd: Option<&Command>) -> (String, crate::backend::load_guard::Class) {
+    use crate::backend::load_guard::Class;
+    use crate::training::cli::TrainCommand as T;
+    let Some(cmd) = cmd else {
+        return (
+            "blue-onyx-prism (the server)".to_string(),
+            Class::LoadsRuntimeAndRunsTools,
+        );
+    };
+    let (name, class) = match cmd {
+        Command::SetupOpenvino { .. } => ("setup-openvino", Class::NoRuntime),
+        Command::SetupOnnxruntime { .. } => ("setup-onnxruntime", Class::NoRuntime),
+        Command::DownloadModels { .. } => ("download-models", Class::NoRuntime),
+        Command::AddModel { .. } => ("add-model", Class::NoRuntime),
+        Command::ListModels { .. } => ("list-models", Class::NoRuntime),
+        Command::Fetch {
+            for_config,
+            resource,
+            all_for_platform,
+            allow_large,
+        } => {
+            let req = crate::resources::commands::FetchRequest {
+                for_config: *for_config,
+                resources: resource.clone(),
+                all_for_platform: *all_for_platform,
+                allow_large: *allow_large,
+            };
+            let exports = crate::resources::commands::requested_exports(
+                &req,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            );
+            let runs = exports
+                .iter()
+                .any(|r| crate::resources::commands::runs_exporter(r));
+            ("fetch", Class::of(false, runs))
+        }
+        Command::ListResources { .. } => ("list-resources", Class::NoRuntime),
+        Command::Benchmark(a) => ("benchmark", Class::of(!a.list_datasets, false)),
+        Command::Train(args) => match &args.command {
+            T::Capability { .. } => ("train capability", Class::NoRuntime),
+            T::Estimate { .. } => ("train estimate", Class::NoRuntime),
+            T::Prepare { .. } => ("train prepare", Class::NoRuntime),
+            T::Classes(_) => ("train classes", Class::NoRuntime),
+            T::List => ("train list", Class::NoRuntime),
+            T::RemoveEnv => ("train remove-env", Class::NoRuntime),
+            T::Run(a) => (
+                "train run",
+                Class::of(!a.no_register && !a.no_benchmark, true),
+            ),
+            T::RetryExport {
+                no_register,
+                no_benchmark,
+                ..
+            } => (
+                "train retry-export",
+                Class::of(!no_register && !no_benchmark, true),
+            ),
+            T::Import(_) => ("train import", Class::RunsTools),
+            T::Autolabel(a) => ("train autolabel", Class::of(a.with_model.is_some(), true)),
+            T::Overlaps(_) => ("train overlaps", Class::RunsTools),
+            // The fold models (and a quick check's model) predict in this process.
+            T::Refine(_) => ("train refine", Class::LoadsRuntimeAndRunsTools),
+        },
+        Command::ListDevices { .. } => ("list-devices", Class::LoadsRuntime),
+        Command::Service { .. } => ("service", Class::NoRuntime),
+        Command::HfLogin => ("hf-login", Class::NoRuntime),
+        Command::HfLogout => ("hf-logout", Class::NoRuntime),
+        Command::AdminToken { .. } => ("admin-token", Class::NoRuntime),
+        Command::User { .. } => ("user", Class::NoRuntime),
+        Command::SetupCode { .. } => ("setup-code", Class::NoRuntime),
+        Command::TlsFingerprint { .. } => ("tls-fingerprint", Class::NoRuntime),
+        Command::TlsRegenerate { .. } => ("tls-regenerate", Class::NoRuntime),
+        Command::Diagnostics { .. } => ("diagnostics", Class::NoRuntime),
+        Command::RepairIndex { .. } => ("repair-index", Class::NoRuntime),
+    };
+    (format!("blue-onyx-prism {name}"), class)
+}
+
+/// Before an elevated command of `class` starts (S1d): the folders it would load runtimes from
+/// (`openvino_dir` when given, else the config's) or run tools in (`<data root>/tools`, and for a
+/// `train` job (`training`) the training folder its trainer works in, checked itself and above)
+/// must be changeable by administrators and this account only
+/// ([`crate::backend::load_guard::preflight`]). The error is the refusal text. The choke points
+/// check again where they load.
+pub fn guard_preflight(
+    config: &Config,
+    class: crate::backend::load_guard::Class,
+    openvino_dir: Option<&Path>,
+    training: bool,
+) -> Result<(), String> {
+    use crate::backend::load_guard::{self as guard, Depth, Folder, Use};
+    let mut folders = Vec::new();
+    if class.allows(Use::Runtime) {
+        let ov = openvino_dir
+            .map(Path::to_path_buf)
+            .or_else(|| config.openvino_dir_effective());
+        folders.extend(guard::runtime_folders(ov.as_deref(), &config.ort_options()));
+    }
+    if class.allows(Use::Tools) {
+        let tools = config.data_root().join(crate::resources::export::TOOLS_DIR);
+        folders.extend(guard::with_staged(vec![Folder::new(
+            Use::Tools,
+            "uv and the Python environments",
+            tools,
+            Depth::Tree,
+        )]));
+        if training {
+            folders.push(Folder::new(
+                Use::Tools,
+                "the trainer (it works in the training folder)",
+                crate::training::training_dir(config),
+                Depth::Shallow,
+            ));
+        }
+    }
+    guard::preflight(&folders)
+}
+
 /// [`crate::long_version`] as a `&'static str` for clap's `version` (every binary's
 /// `--version`): version, git sha and build date.
 pub fn long_version_str() -> &'static str {
@@ -1579,6 +1714,106 @@ pub fn init_logging_opts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S1d: what each command may load or start. The `match` in [`command_class`] has no
+    /// wildcard, so a new command fails to build until it chooses; this pins the choices.
+    #[test]
+    fn every_command_has_its_load_class() {
+        use crate::backend::load_guard::Class::{self, *};
+        let class = |argv: &[&str]| -> (String, Class) {
+            let mut v = vec!["blue-onyx-prism"];
+            v.extend_from_slice(argv);
+            let cli = Cli::try_parse_from(v).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            command_class(cli.command.as_ref())
+        };
+        assert_eq!(
+            class(&[]),
+            (
+                "blue-onyx-prism (the server)".to_string(),
+                LoadsRuntimeAndRunsTools
+            )
+        );
+        let cases: &[(&[&str], Class)] = &[
+            (&["setup-openvino"], NoRuntime),
+            (&["setup-onnxruntime"], NoRuntime),
+            (&["download-models", "--all"], NoRuntime),
+            (&["add-model", "--path", "m.onnx"], NoRuntime),
+            (&["list-models"], NoRuntime),
+            (&["fetch"], NoRuntime),
+            (&["fetch", "--for-config", "--all-for-platform"], NoRuntime),
+            (&["fetch", "--resource", "model:IPcam-general"], NoRuntime),
+            (&["fetch", "--resource", "tool:uv"], NoRuntime),
+            (&["fetch", "--resource", "model:yolo26s"], RunsTools),
+            (
+                &["fetch", "--resource", "train-base:rfdetr-large"],
+                NoRuntime,
+            ),
+            (&["list-resources"], NoRuntime),
+            (&["list-resources", "--check-urls"], NoRuntime),
+            (&["benchmark"], LoadsRuntime),
+            (&["benchmark", "--list-datasets"], NoRuntime),
+            (&["list-devices"], LoadsRuntime),
+            (&["service", "status"], NoRuntime),
+            (&["hf-login"], NoRuntime),
+            (&["hf-logout"], NoRuntime),
+            (&["admin-token"], NoRuntime),
+            (&["admin-token", "--metrics", "--rotate"], NoRuntime),
+            (&["user", "list"], NoRuntime),
+            (&["setup-code"], NoRuntime),
+            (&["tls-fingerprint"], NoRuntime),
+            (&["tls-regenerate"], NoRuntime),
+            (&["diagnostics"], NoRuntime),
+            (&["repair-index"], NoRuntime),
+            (&["train", "capability"], NoRuntime),
+            (
+                &["train", "estimate", "--model", "yolo26n", "--images", "10"],
+                NoRuntime,
+            ),
+            (&["train", "prepare", "--out", "o"], NoRuntime),
+            (&["train", "classes"], NoRuntime),
+            (&["train", "list"], NoRuntime),
+            (&["train", "remove-env"], NoRuntime),
+            (
+                &["train", "run", "--model", "yolo26n"],
+                LoadsRuntimeAndRunsTools,
+            ),
+            (
+                &["train", "run", "--model", "yolo26n", "--no-benchmark"],
+                RunsTools,
+            ),
+            (
+                &["train", "run", "--model", "yolo26n", "--no-register"],
+                RunsTools,
+            ),
+            (&["train", "retry-export", "r1"], LoadsRuntimeAndRunsTools),
+            (
+                &["train", "retry-export", "r1", "--no-benchmark"],
+                RunsTools,
+            ),
+            (&["train", "import", "--path", "clips"], RunsTools),
+            (&["train", "autolabel"], RunsTools),
+            (
+                &["train", "autolabel", "--with-model", "m"],
+                LoadsRuntimeAndRunsTools,
+            ),
+            (&["train", "overlaps"], RunsTools),
+            (&["train", "refine"], LoadsRuntimeAndRunsTools),
+            (
+                &["train", "refine", "--with-model", "m"],
+                LoadsRuntimeAndRunsTools,
+            ),
+        ];
+        for (argv, want) in cases {
+            let (name, got) = class(argv);
+            assert_eq!(got, *want, "{argv:?}");
+            assert!(name.starts_with("blue-onyx-prism "), "{name}");
+        }
+        assert_eq!(class(&["user", "list"]).0, "blue-onyx-prism user");
+        assert_eq!(
+            class(&["train", "run", "--model", "x"]).0,
+            "blue-onyx-prism train run"
+        );
+    }
 
     /// `--config` goes before the subcommand, and a token has no way in through argv (`Cmd`
     /// logs argv, shells keep history).
