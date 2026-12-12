@@ -216,32 +216,23 @@ fn sweep_orphans(cli: &Cli) {
     }
 }
 
-/// [`cli::guard_preflight`] for this run: the config the command reads (`benchmark --config`,
-/// else the global one) and `--openvino-dir` (`list-devices`, the console server). Nothing for a
-/// command that loads and starts nothing. The console server checks its runtime folders before
-/// it starts (its tools only when a job starts one: the choke point refuses that job).
+/// [`cli::guard_preflight`] for this run, over [`cli::preflight_config`] (the config the command
+/// reads, with the server's `--openvino-dir` / `--onnxruntime-dir`). Nothing for a command that
+/// loads and starts nothing. The console server checks its runtime folders before it starts (its
+/// tools only when a job starts one: the choke point refuses that job).
 fn guard_preflight(cli: &Cli, class: load_guard::Class) -> Result<()> {
     use load_guard::{Class, Use};
     if !(class.allows(Use::Runtime) || class.allows(Use::Tools)) {
         return Ok(());
     }
-    let file = match &cli.command {
-        Some(Command::Benchmark(a)) => a.config.clone().or_else(|| cli.config.clone()),
-        _ => cli.config.clone(),
-    }
-    .unwrap_or_else(Config::default_config_path);
-    let config = Config::load_or_default(&file)?;
-    let openvino_dir = match &cli.command {
-        Some(Command::ListDevices { .. }) | None => cli.openvino_dir.as_deref(),
-        _ => None,
-    };
+    let config = cli::preflight_config(cli)?;
     let class = if cli.command.is_none() {
         Class::LoadsRuntime
     } else {
         class
     };
     let training = matches!(cli.command, Some(Command::Train(_)));
-    cli::guard_preflight(&config, class, openvino_dir, training).map_err(anyhow::Error::msg)
+    cli::guard_preflight(&config, class, training).map_err(anyhow::Error::msg)
 }
 
 /// `--config` or the default config path.

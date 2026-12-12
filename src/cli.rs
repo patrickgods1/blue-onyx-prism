@@ -349,24 +349,45 @@ pub fn command_class(cmd: Option<&Command>) -> (String, crate::backend::load_gua
     (format!("blue-onyx-prism {name}"), class)
 }
 
+/// The config an elevated run's preflight ([`guard_preflight`]) reads: the file the command reads
+/// (`benchmark --config`, else the global one), with the console server's `--openvino-dir` and
+/// `--onnxruntime-dir` on top, as its run merges them ([`resolve_config`]; nothing is written),
+/// and `--openvino-dir` for `list-devices`, its only runtime flag. So the preflight checks the
+/// folders the run loads from, never the config file's or the exe dir's instead.
+pub fn preflight_config(cli: &Cli) -> Result<Config> {
+    let file = match &cli.command {
+        Some(Command::Benchmark(a)) => a.config.clone().or_else(|| cli.config.clone()),
+        _ => cli.config.clone(),
+    }
+    .unwrap_or_else(Config::default_config_path);
+    let mut config = Config::load_or_default(&file)?;
+    match &cli.command {
+        None => merge_runtime_dirs(&mut config, cli),
+        Some(Command::ListDevices { .. }) => {
+            if let Some(v) = &cli.openvino_dir {
+                config.openvino_dir = Some(v.clone());
+            }
+        }
+        Some(_) => {}
+    }
+    Ok(config)
+}
+
 /// Before an elevated command of `class` starts (S1d): the folders it would load runtimes from
-/// (`openvino_dir` when given, else the config's) or run tools in (`<data root>/tools`, and for a
-/// `train` job (`training`) the training folder its trainer works in, checked itself and above)
-/// must be changeable by administrators and this account only
-/// ([`crate::backend::load_guard::preflight`]). The error is the refusal text. The choke points
-/// check again where they load.
+/// (the config's `openvino_dir` / `onnxruntime_dir`, else the defaults; [`preflight_config`]) or
+/// run tools in (`<data root>/tools`, and for a `train` job (`training`) the training folder its
+/// trainer works in, checked itself and above) must be changeable by administrators and this
+/// account only ([`crate::backend::load_guard::preflight`]). The error is the refusal text. The
+/// choke points check again where they load.
 pub fn guard_preflight(
     config: &Config,
     class: crate::backend::load_guard::Class,
-    openvino_dir: Option<&Path>,
     training: bool,
 ) -> Result<(), String> {
     use crate::backend::load_guard::{self as guard, Depth, Folder, Use};
     let mut folders = Vec::new();
     if class.allows(Use::Runtime) {
-        let ov = openvino_dir
-            .map(Path::to_path_buf)
-            .or_else(|| config.openvino_dir_effective());
+        let ov = config.openvino_dir_effective();
         folders.extend(guard::runtime_folders(ov.as_deref(), &config.ort_options()));
     }
     if class.allows(Use::Tools) {
@@ -829,6 +850,17 @@ fn parse_device_arg(s: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// `--openvino-dir` and `--onnxruntime-dir` onto `config` (the server's run, [`merge_cli`], and
+/// its preflight, [`preflight_config`]).
+fn merge_runtime_dirs(config: &mut Config, cli: &Cli) {
+    if let Some(v) = &cli.openvino_dir {
+        config.openvino_dir = Some(v.clone());
+    }
+    if let Some(v) = &cli.onnxruntime_dir {
+        config.onnxruntime_dir = Some(v.clone());
+    }
+}
+
 fn merge_cli(config: &mut Config, cli: &Cli) {
     if let Some(v) = cli.port {
         config.port = v;
@@ -878,12 +910,7 @@ fn merge_cli(config: &mut Config, cli: &Cli) {
     if let Some(v) = &cli.cache_dir {
         config.cache_dir = v.clone();
     }
-    if let Some(v) = &cli.openvino_dir {
-        config.openvino_dir = Some(v.clone());
-    }
-    if let Some(v) = &cli.onnxruntime_dir {
-        config.onnxruntime_dir = Some(v.clone());
-    }
+    merge_runtime_dirs(config, cli);
     if let Some(model) = &cli.model {
         // `--model` always loads that model: enable the entries whose resolved path (relative
         // config paths resolve under `download_dir`, as the registry does) is that file, else
@@ -1715,6 +1742,38 @@ pub fn init_logging_opts(
 mod tests {
     use super::*;
 
+    /// S1d: the console server's preflight reads the runtime folders its run loads from: the
+    /// command line's `--openvino-dir` / `--onnxruntime-dir` over the config file's (CI's elevated
+    /// smoke loads them from Program Files while the exe dir holds other copies). `list-devices`
+    /// takes `--openvino-dir` only; other commands read the file alone.
+    #[test]
+    fn the_server_preflight_reads_the_command_line_runtime_dirs() {
+        let root = std::env::temp_dir().join(format!("bo_cli_pre_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("c.json");
+        let (file_ov, file_ort) = (root.join("file-ov"), root.join("file-ort"));
+        Config {
+            openvino_dir: Some(file_ov.clone()),
+            onnxruntime_dir: Some(file_ort.clone()),
+            ..Default::default()
+        }
+        .save(&file)
+        .unwrap();
+        let (ov, ort) = (root.join("cli-ov"), root.join("cli-ort"));
+        let read = |sub: &[&str]| {
+            let mut argv = vec!["blue-onyx-prism", "--config", file.to_str().unwrap()];
+            argv.extend(["--openvino-dir", ov.to_str().unwrap()]);
+            argv.extend(["--onnxruntime-dir", ort.to_str().unwrap()]);
+            argv.extend_from_slice(sub);
+            let c = preflight_config(&Cli::try_parse_from(argv).unwrap()).unwrap();
+            (c.openvino_dir.unwrap(), c.onnxruntime_dir.unwrap())
+        };
+        assert_eq!(read(&[]), (ov.clone(), ort.clone()));
+        assert_eq!(read(&["list-devices"]), (ov.clone(), file_ort.clone()));
+        assert_eq!(read(&["benchmark"]), (file_ov, file_ort));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// S1d: what each command may load or start. The `match` in [`command_class`] has no
     /// wildcard, so a new command fails to build until it chooses; this pins the choices.
     #[test]
@@ -1743,6 +1802,7 @@ mod tests {
             (&["fetch", "--for-config", "--all-for-platform"], NoRuntime),
             (&["fetch", "--resource", "model:IPcam-general"], NoRuntime),
             (&["fetch", "--resource", "tool:uv"], NoRuntime),
+            (&["fetch", "--resource", "tool:vc-runtime"], NoRuntime),
             (&["fetch", "--resource", "model:yolo26s"], RunsTools),
             (
                 &["fetch", "--resource", "train-base:rfdetr-large"],

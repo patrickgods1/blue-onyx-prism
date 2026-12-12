@@ -57,7 +57,7 @@ fn main() -> ExitCode {
             .unwrap_or_else(blue_onyx_prism::config::Config::default_config_path);
         let checked = blue_onyx_prism::config::Config::load_or_default(&file)
             .map_err(|e| format!("{e:#}"))
-            .and_then(|c| blue_onyx_prism::cli::guard_preflight(&c, class, None, false));
+            .and_then(|c| blue_onyx_prism::cli::guard_preflight(&c, class, false));
         if let Err(e) = checked {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
