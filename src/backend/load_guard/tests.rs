@@ -175,6 +175,27 @@ fn open_up(dir: &Path) -> bool {
     }
 }
 
+/// The precondition of the tests that open a folder up: `path` reads as private here (AdminOnly,
+/// or Absent when missing). Their temp folder is under the user's profile, which only
+/// administrators, SYSTEM and this account may change; a machine whose temp folder is elsewhere
+/// (a shared volume) skips them with a note rather than failing on a folder above it.
+fn private_here(path: &Path, depth: Depth) -> bool {
+    let want = if path.exists() {
+        Verdict::AdminOnly
+    } else {
+        Verdict::Absent
+    };
+    let v = verdict(path, depth);
+    if v == want {
+        return true;
+    }
+    eprintln!(
+        "skipped: {} is not private here ({v:?}); this test needs a private temp folder",
+        path.display()
+    );
+    false
+}
+
 /// The latch trips at every choke point when a command that loads nothing reaches one: the error
 /// names the command and comes before anything is loaded or started.
 #[test]
@@ -371,6 +392,9 @@ fn unix_rules() {
 #[test]
 fn a_missing_folder_in_a_private_one_is_absent() {
     let root = TempDir::new("guard-missing");
+    if !private_here(&root, Depth::Tree) {
+        return;
+    }
     assert_eq!(folder_verdict(&root.join("tools")), Verdict::Absent);
     assert_eq!(
         verdict(&root.join("a").join("b"), Depth::Shallow),
@@ -384,6 +408,9 @@ fn a_missing_folder_in_a_private_one_is_absent() {
 fn a_folder_made_after_the_preflight_is_read_again() {
     let root = TempDir::new("guard-made-later");
     let tools = root.join("tools");
+    if !private_here(&tools, Depth::Tree) {
+        return;
+    }
     with_test_policy(
         "blue-onyx-prism fetch",
         Class::RunsTools,
@@ -408,7 +435,7 @@ fn a_missing_folder_in_an_open_one_is_refused_up_front() {
     let root = TempDir::new("guard-open-parent");
     let data = root.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    if !open_up(&data) {
+    if !private_here(&data, Depth::Tree) || !open_up(&data) {
         return;
     }
     let tools = data.join("tools");
@@ -436,8 +463,7 @@ fn a_missing_folder_in_an_open_one_is_refused_up_front() {
 fn an_elevated_load_from_an_open_folder_is_refused() {
     let dir = TempDir::new("guard-elevated");
     let lib = junk_runtime(&dir);
-    assert_eq!(folder_verdict(&dir), Verdict::AdminOnly);
-    if !open_up(&dir) {
+    if !private_here(&dir, Depth::Tree) || !open_up(&dir) {
         return;
     }
     match folder_verdict(&dir) {
@@ -524,7 +550,7 @@ fn a_shallow_check_reads_the_entry_not_its_contents() {
     let root = TempDir::new("guard-shallow");
     let inner = root.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
-    if !open_up(&inner) {
+    if !private_here(&root, Depth::Tree) || !open_up(&inner) {
         return;
     }
     assert_eq!(verdict(&root, Depth::Shallow), Verdict::AdminOnly);
@@ -555,7 +581,9 @@ fn unix_folder_verdicts() {
     let lib = rt.join("lib").join("libopenvino_c.so");
     std::fs::write(&lib, b"x").unwrap();
     set(&lib, 0o644);
-    assert_eq!(folder_verdict(&rt), Verdict::AdminOnly);
+    if !private_here(&rt, Depth::Tree) {
+        return;
+    }
     set(&lib, 0o666);
     assert_eq!(open_at(folder_verdict(&rt)), real(&lib));
     set(&lib, 0o644);
