@@ -1660,9 +1660,10 @@ that account could have changed. Each command line command is therefore one of t
   `list-resources`, `diagnostics`, `benchmark --list-datasets`,
   `train capability|estimate|prepare|classes|list|remove-env`): runs anywhere, elevated or not. It
   loads no runtime and starts no tool; of the system libraries it loads only the GPU drivers'
-  (the NVIDIA driver and NVML, DXGI), and it looks for a CUDA toolkit by its files only. Such a
-  command that ever reached a runtime load or a tool start stops with an "internal error ... must
-  never" message: that is a bug, please report it.
+  (the NVIDIA driver and NVML, DXGI), and it looks for a CUDA toolkit by its files only (so does a
+  command that only runs tools, such as `fetch --resource model:<name>`). Such a command that ever
+  reached a runtime load or a tool start stops with an "internal error ... must never" message:
+  that is a bug, please report it.
 - **Loads the runtimes or runs the tools**: the console server (`blue-onyx-prism` with no command),
   `list-devices`, `benchmark` and `blue-onyx-prism-benchmark`, `fetch --resource model:<name>`,
   and the `train` jobs (`run`, `retry-export`, `import`, `autolabel`, `overlaps`, `refine`). Run
@@ -1670,15 +1671,25 @@ that account could have changed. Each command line command is therefore one of t
   the folders it would load from or run in, and each must be changeable by administrators and this
   account only (Windows: Administrators, SYSTEM, TrustedInstaller and your own account; Linux and
   macOS: owned by root or you and writable by neither group nor others). The runtime folders and
-  `tools` are checked whole: the folder, everything in it and every folder above it. The training
-  folder (`train` jobs; it holds data) and a system CUDA folder (only the CUDA libraries are loaded
-  from it) are checked themselves and above, not walked. Above the checked folder, sticky folders
-  such as `/tmp` may be writable by all, and under `sudo` your own folders count as yours. A folder
-  that does not exist yet is judged by the folder it would be made in. Otherwise it refuses before
-  it starts, naming the folder and who else can change it; each load checks the folder it actually
-  loads from (the OpenVINO library the runtime finder picks included), after a downloaded update is
-  swapped in. The console server checks its runtime folders before it starts; a job of its that
+  `tools` are checked whole: the folder, everything in it and every folder above it; so is a
+  failed run's `work` folder before `train retry-export` (the exporter unpickles the checkpoint
+  kept there). A system CUDA folder is checked with the files directly in it, and the training
+  folder (`train` jobs; it holds data) itself, both with the folders above. Above the checked
+  folder, sticky folders such as `/tmp` may be writable by all, and under `sudo` folders owned by
+  the user who ran `sudo` count as yours; a folder above that is a link (a junction or symbolic
+  link) must also be one only those accounts can change. A folder that does not exist yet is
+  judged by the folder it would be made in, which no one else may write (a sticky `/tmp` too).
+  Otherwise it refuses before it starts, naming the folder and who else can change it; each load
+  checks the folder it actually loads from (the OpenVINO library the runtime finder picks
+  included). The console server checks its runtime folders before it starts; a job of its that
   would run the tools from a folder others can change is refused when it starts.
+
+  Such a run also leaves a downloaded update waiting beside a runtime, and an install a crash set
+  aside, for the next start of the service or of a command run without those rights; reads no
+  compiled-model cache (OpenVINO's model cache, TensorRT engines: it compiles each model again);
+  and on Windows searches only the system's own folders (System32, the Windows folder, `Wbem`,
+  Windows PowerShell) and the runtime folders it checked for programs and libraries named without
+  a folder, and gives a tool it starts the system folders alone.
 
 When an elevated command is refused, use one of these instead:
 
@@ -1698,7 +1709,18 @@ When an elevated command is refused, use one of these instead:
 
 The Windows service and a service running as its own account (systemd, launchd, Docker's default
 user) are never refused: they are not elevated, or (the Windows service executable) are not
-checked.
+checked. A container run as user 0 (`--user 0`, `user: "0"`) is root and is checked: the image's
+OpenVINO (`/opt/intel/openvino`, installed by the base image as root) and `/app/onnxruntime` (made
+by the image build as root) pass while root owns them and neither group nor others may write them;
+`/app/data` and what the service put there belong to the image user, so `/app/data/onnxruntime/
+cuda-libs`, if there, and any job's tools in `/app/data/tools` are refused. Run the container as its
+image user, the default.
+
+What the check cannot see: on macOS, ACL entries (`chmod +a`) can let other accounts write a folder
+whose mode bits say otherwise, and only the mode bits and owner are read. Under `sudo`, folders
+above the runtime that belong to the user who ran it are trusted as yours, so a person allowed only
+a narrow `sudo` rule who owns a folder above a runtime could change what root loads from it; give
+such accounts no folder above the runtimes, or run the command as root itself.
 
 ### Using it from a phone
 
