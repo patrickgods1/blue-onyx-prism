@@ -413,7 +413,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `INDEX_CEILING_BYTES`, then walking. Walks use `layout::Walker` and `crate::parallel::map_all`; label writes stay on
     one thread. Its row sizes are asserted in tests (keep them compact).
   - Repeats (`repeats.rs`), rejected spots (`spots.rs`, `triage::apply_spots`) and parked spots (`<review_dir>/spots/`,
-    own mutex, never under the label write lock): docs/TRAINING.md "Spot memory of fixed cameras".
+    own mutex, never under the label write lock): docs/TRAINING.md "Spot memory of fixed cameras". Parking a spot
+    (`POST /v1/review/spots/parked`) refuses a label that never parks (`statics::may_be_static`, 400); the labels
+    answer lists `parkable` (wanted classes plus this frame's box labels) for the page's Real, parked. Spots parked
+    before that rule still apply until retired.
   - Server routes: `server/review.rs` (page, `next`, labels) and `server/review/` (bulk, spots, folder, export);
     handlers return `Answer` (`Refused` via `?`). The review folder is `collect.review_dir` (default `collect.dir`);
     auto-label runs follow it.
@@ -454,8 +457,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 - **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
   nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`, each a side-rail item; a tab's
   form posts are under it (`/train/<tab>/<action>`). Every tab includes `templates/train/head.html` (sr-only h1, the
-  strip, train-area.js). The strip shows counts and one "Suggested next" line, hidden on the page it links to, on Jobs
-  for a job, and on Review (`TrainArea.nextShown`). `GET /v1/train/summary` + `train::next_step` fill the strip and
+  strip, train-area.js). The rail names `/train/models` "Trained models" (Review's narrow rail "Trained",
+  `page::shortened`). The strip shows counts and one "Suggested next" line, hidden on the page it links to, on Jobs
+  for a job, on Review, and for the model steps (`benchmark_model`, `use_model`) on Collect, Import, Auto-label and
+  Refine (`TrainArea.nextShown`). `GET /v1/train/summary` + `train::next_step` fill the strip and
   the rail's badges and never wait for a walk (`queue::tally` on its own thread, a stale answer served while it walks;
   the rail's `?rail=1` ask off the Train tabs starts a walk at most every `RAIL_GAP` (5 min), also past `keep_for` or a
   rescan; `job.state` running|paused|queued, `jobs` counted from the Jobs tab's own list (`jobs::view`, memory only);
@@ -466,7 +471,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   training: `benchmark_model` (the only step that leaves the area; `benchmark.json` names cached per file stamp,
   `BENCHMARKED`), then `use_model` (`/train/models#run-<id>`, which opens that run's Details); GET /train never leaves the
   area (`entry_link`). Jobs tab: `server/train/jobs.rs`, `runs/history.rs` (`HistoryFilter` from `?kind=&failed=`,
-  kept through job actions; `LastLine` / `last_line_with`: the one Last line Import, Auto-label and Train show; disk use
+  kept through job actions, applied on change; busy jobs first, never cut, then the newest `HISTORY_SHOWN` (25)
+  finished ones, `shown=<n>` / `all=1` for more; a finished job is one line (`span.tr-done-head`, ellipsis) until its
+  More opens; `LastLine` / `last_line_with`: the one Last line Import, Auto-label and Train show; disk use
   measured for failed or cancelled runs only), `training/eta.rs` (`JobClock`, memory only). The Jobs list is polled on
   the Jobs tab (riding the history's chain through `TrainArea.ride` while it follows a job) and, off it, only by a Last
   line naming a busy job. Import / Auto-label / Train / Models / Jobs have one template struct each over the shared
@@ -474,7 +481,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (`assets/train-{import,autolabel,train,models,jobs}.js`) over `TrainArea` (`train-area.js`: form helpers,
   `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll, `here(loc)` (a reload keeps a
   tab's own query, never a POST address), pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars;
-  `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default),
+  `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default and, for
+  a default with no `benchmark.json` result, its earlier runs in History: `HISTORY_RUNS`, counted by History's loader),
   a fixed-layout table while its box is at least 40rem wide (container query `tr-results`), cards below; it never
   scrolls sideways, so an open Details row is never cut.
 
@@ -597,7 +605,11 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Words on every page: *threshold* is the score cut (config `confidence_threshold` / `device_thresholds` and API
     `min_confidence` keep their names), *confidence* only a detection's own score; runtimes are *in use* / *next
     start*; *Remove and delete files…* (Config Models), *Delete files…* (Resources), *Delete run…* (History) destroy,
-    *Remove from list* keeps files.
+    *Remove from list* keeps files. A refine job is a *Refine check* (`TaskKind::noun`), the feature the *Dataset
+    check*. Sizes are SI (`text::bytes`, the twin of `PrismFmt.bytes`, parity-tested), except the Collect cap, in GiB.
+    A device is written as its spec (`DeviceInfo::shown_spec`) with the adapter's name under it (`/v1/stats`
+    `deviceSpec` / `deviceDetail`). When a setting applies is said only by `ui::applies("now"|"restart"|"process")`,
+    beside its name in the `.field-label`.
   - Home (`server/home.rs`, pure `view` / `why_failed`): the Ready line follows the default model (the one
     `/v1/vision/detection` uses), never `/v1/status`' readiness; `server::status::kind_of` is the one per-model state
     rule for `/v1/status`, Stats and Home. A failed model's fix comes from provision state (`Provision::blocks` the
@@ -608,7 +620,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     in the form, so Save posts them), row ids `mrow-<key>` (the link target from Home, Compare and Tune); the table
     shows while its box is at least 80rem wide (container query `mc`), cards below; Home's Models table and Stats
     likewise (`.cq-cards`: 46rem, `.cq-wide` 62rem). Buttons name what they save ("Save models", "Save server
-    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`).
+    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`). The
+    Storage card marks what is rebuilt when needed (`/v1/storage` items `rebuilt`, report `rebuilt_bytes`; `data_bytes`
+    unchanged).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
@@ -673,7 +687,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Phones (`assets/style.css`, *Phones and tablets*): every `vh` height is followed by `dvh`/`svh` and every `:hover`
     rule sits in `@media (hover: hover)` (pages.rs tests check both; iOS keeps `:hover` after a tap);
     `viewport-fit=cover`, never `maximum-scale` / `user-scalable`; side paddings `max(<pad>, env(safe-area-inset-*))`.
-    Wide tables become cards under 700 px with `table.rcards` + `data-label`. Selects clip their text on touch widths
+    Wide tables become cards under 700 px with `table.rcards` + `data-label`. Coarse pointers get 44 px hit boxes on `?`
+    terms, `button.term.chip`, sortable headers and the brand. Selects clip their text on touch widths
     (WebKit otherwise widens the page). The
     Browse dialog is `templates/file_browser.html`, not `browse_dialog.html` (askama would include
     `train/browse_dialog.html` into itself). Page tests assert `<td>name</td>`, `<td class="state">` and the Stats
