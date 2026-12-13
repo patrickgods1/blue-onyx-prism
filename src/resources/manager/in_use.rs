@@ -263,7 +263,8 @@ pub(crate) fn apply_pending(dir: &Path) -> bool {
     applied
 }
 
-/// An elevated run leaves a staged update of `dir` where it is ([`before_load`]); said once.
+/// An elevated run leaves a staged update of `dir` where it is ([`before_load`]); said at each
+/// ask (a load, a generation's prepare), at most a few times a run.
 fn left_for_next_start(dir: &Path) {
     if pending_dir(dir).is_some_and(|p| p.is_dir()) {
         tracing::info!(

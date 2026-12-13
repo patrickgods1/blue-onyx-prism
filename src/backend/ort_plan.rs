@@ -71,11 +71,17 @@ pub(crate) fn missing_deps_reason_with(
     let fix = match download_hint {
         Some(h) if missing.iter().any(|d| d.cuda_lib) => h.to_string(),
         _ => format!(
-            "install it or add its directory to {}",
+            "install it or add its directory to {}{}",
             if cfg!(windows) {
                 "PATH"
             } else {
                 "LD_LIBRARY_PATH"
+            },
+            if super::load_guard::checks_folders() {
+                " (run as administrator or root, that folder and the files in it must be \
+                 changeable by administrators and this account only)"
+            } else {
+                ""
             }
         ),
     };

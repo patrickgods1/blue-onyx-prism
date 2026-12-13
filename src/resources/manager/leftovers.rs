@@ -263,9 +263,11 @@ fn intact(dir: &Path) -> Option<Manifest> {
 }
 
 /// Deal with the set-aside install `old` (`.<stem>.old-<pid>`) of `<parent>/<stem>`; the caller
-/// holds the download lock (see the module docs).
+/// holds the download lock (see the module docs). Nothing in a run whose folders are checked
+/// (S1d, an elevated command: `recover_missing`, the manager's and the sweep's `clean`): the
+/// folder above may let others plant one after the preflight; the next ordinary start settles it.
 fn settle_set_aside(old: &Path, stem: &str, pid: u32, out: &mut Vec<Removed>) {
-    if pid == std::process::id() {
+    if pid == std::process::id() || crate::backend::load_guard::checks_folders() {
         return;
     }
     let target = old.with_file_name(stem);
@@ -804,6 +806,36 @@ mod tests {
         assert!(recover_missing(&t.0, &target));
         assert_eq!(version(&target), "1");
         assert!(recover_missing(&t.0, &target));
+    }
+
+    /// S1d S2: an elevated run (`recover_missing`, the manager's and the sweep's `clean`) neither
+    /// restores nor removes a set-aside install; an ordinary run then settles it.
+    #[test]
+    fn an_elevated_run_leaves_set_aside_installs() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let t = tmp("elevated");
+        let target = t.0.join("openvino");
+        let old = t.0.join(".openvino.old-4242");
+        install(&old, "openvino-runtime", "1");
+        let other = t.0.join("onnxruntime");
+        let superseded = other.join(".x.old-9");
+        install(&other.join("x"), "id", "2");
+        install(&superseded, "id", "1");
+        with_test_policy(
+            "blue-onyx-prism list-devices",
+            Class::LoadsRuntime,
+            Elevation::Administrator,
+            || {
+                assert!(!recover_missing(&t.0, &target));
+                assert!(run(&t.0, &[]).is_empty());
+            },
+        );
+        assert!(old.exists() && !target.exists());
+        assert!(superseded.exists());
+        assert!(recover_missing(&t.0, &target));
+        assert_eq!(version(&target), "1");
+        assert_eq!(run(&t.0, &[]).len(), 1);
+        assert!(!superseded.exists());
     }
 
     #[test]

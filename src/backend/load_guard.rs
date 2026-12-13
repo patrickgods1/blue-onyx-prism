@@ -245,6 +245,11 @@ pub fn loads_nothing() -> bool {
     current().is_some_and(|p| !p.class.allows(Use::Runtime))
 }
 
+/// Whether this process's command loads no runtime and starts no tool ([`Class::NoRuntime`]).
+pub fn starts_nothing() -> bool {
+    current().is_some_and(|p| p.class == Class::NoRuntime)
+}
+
 /// Whether this run's folders are checked: a command is installed and runs elevated.
 pub fn checks_folders() -> bool {
     current().is_some_and(|p| p.elevation.is_elevated())
@@ -838,7 +843,8 @@ fn files(root: &Path, me: &Me, seen: &mut Vec<PathBuf>, links: usize) -> Verdict
             let Some(target) = target else {
                 return unreadable(&p, "a link whose target cannot be read");
             };
-            if target.starts_with(root) {
+            // An entry of this folder is read above; one deeper inside it is not, so judge it.
+            if target.parent() == Some(root) {
                 continue;
             }
             match verdict_at(&target, Depth::Shallow, me, seen, links + 1) {
@@ -910,7 +916,8 @@ fn entry_finding(p: &Path, me: &Me, link: bool) -> Option<Verdict> {
         Ok(d) => d,
         Err(e) => return Some(unreadable(p, format!("{e:#}"))),
     };
-    super::acl::admin_only_writers(&dacl, &me.sid, super::acl::WRITE_BITS, false).map(|who| {
+    // A link's own inherit-only entries give no right to re-point it (N3).
+    super::acl::admin_only_writers(&dacl, &me.sid, super::acl::WRITE_BITS, link).map(|who| {
         Verdict::Open {
             path: p.to_path_buf(),
             who,

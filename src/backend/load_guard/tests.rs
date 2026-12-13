@@ -178,7 +178,8 @@ fn open_up(dir: &Path) -> bool {
 /// The precondition of the tests that open a folder up: `path` reads as private here (AdminOnly,
 /// or Absent when missing). Their temp folder is under the user's profile, which only
 /// administrators, SYSTEM and this account may change; a machine whose temp folder is elsewhere
-/// (a shared volume) skips them with a note rather than failing on a folder above it.
+/// (a shared volume) skips them with a note rather than failing on a folder above it. Under `CI`
+/// it fails instead: there a skip could hide a rule that refuses every private folder.
 fn private_here(path: &Path, depth: Depth) -> bool {
     let want = if path.exists() {
         Verdict::AdminOnly
@@ -189,11 +190,40 @@ fn private_here(path: &Path, depth: Depth) -> bool {
     if v == want {
         return true;
     }
-    eprintln!(
-        "skipped: {} is not private here ({v:?}); this test needs a private temp folder",
+    let note = format!(
+        "{} is not private here ({v:?}); this test needs a private temp folder",
         path.display()
     );
+    assert!(std::env::var_os("CI").is_none(), "{note} (CI is set)");
+    eprintln!("skipped: {note}");
     false
+}
+
+/// A folder link (Windows: a junction, which needs no privilege; Unix: a symbolic link).
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(not(any(windows, unix)))]
+    let _ = (link, target);
+}
+
+/// Remove a folder link made by [`link_dir`] (the link only).
+fn unlink_dir(link: &Path) {
+    if cfg!(windows) {
+        std::fs::remove_dir(link).unwrap();
+    } else {
+        std::fs::remove_file(link).unwrap();
+    }
 }
 
 /// The latch trips at every choke point when a command that loads nothing reaches one: the error
@@ -734,13 +764,7 @@ fn a_link_above_is_judged_by_who_may_re_point_it() {
     let target = root.join("target");
     std::fs::create_dir_all(target.join("inner")).unwrap();
     let link = root.join("link");
-    let out = std::process::Command::new("cmd")
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&target)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    link_dir(&link, &target);
     let inner = link.join("inner");
     if !private_here(&inner, Depth::Shallow) {
         return;
@@ -779,6 +803,16 @@ fn a_files_check_reads_the_entries_directly_in_the_folder() {
     }
     assert_eq!(verdict(&root, Depth::Files), Verdict::AdminOnly);
     assert!(matches!(verdict(&root, Depth::Tree), Verdict::Open { .. }));
+    // S3: a link among the entries that leads deeper inside the folder is judged where it leads.
+    let link = root.join("deeper-link");
+    link_dir(&link, &deeper);
+    match verdict(&root, Depth::Files) {
+        Verdict::Open { path, .. } => {
+            assert_eq!(path.canonicalize().unwrap(), deeper.canonicalize().unwrap())
+        }
+        v => panic!("{v:?}"),
+    }
+    unlink_dir(&link);
     assert!(open_up(&direct));
     match verdict(&root, Depth::Files) {
         Verdict::Open { path, .. } => {
@@ -787,4 +821,64 @@ fn a_files_check_reads_the_entries_directly_in_the_folder() {
         v => panic!("{v:?}"),
     }
     assert_eq!(verdict(&root, Depth::Shallow), Verdict::AdminOnly);
+}
+
+/// S1: an elevated run puts a CUDA folder on its `PATH` once the folder passed (the CUDA provider
+/// loads the libraries beside it by name), never one that was refused; System32 and the Windows
+/// folder are left out of its CUDA search.
+#[cfg(windows)]
+#[test]
+fn an_admitted_cuda_folder_joins_the_path_and_a_refused_one_does_not() {
+    use crate::backend::libs::{probe_cuda_library, registered_dll_dirs, without_system_folders};
+    let win = Path::new(r"C:\Windows");
+    let dirs = vec![
+        win.join("System32"),
+        PathBuf::from(r"c:\windows\"),
+        PathBuf::from(r"C:\CUDA\bin"),
+    ];
+    assert_eq!(
+        without_system_folders(dirs, win),
+        [PathBuf::from(r"C:\CUDA\bin")]
+    );
+    let name = "bop-guard-test-cuda.dll";
+    let ok = TempDir::new("guard-cuda-ok");
+    std::fs::write(ok.join(name), b"not a library").unwrap();
+    let open = TempDir::new("guard-cuda-refused");
+    std::fs::write(open.join(name), b"not a library").unwrap();
+    if !private_here(&ok, Depth::Tree) || !open_up(&open) {
+        return;
+    }
+    let cmd = "blue-onyx-prism list-devices";
+    with_test_policy(cmd, Class::LoadsRuntime, Elevation::Administrator, || {
+        // Admitted, put on the PATH, then the loader refuses the junk.
+        let e = probe_cuda_library(name, &[&ok]).unwrap_err();
+        assert!(!e.contains("refused:"), "{e}");
+        let e = probe_cuda_library(name, &[&open]).unwrap_err();
+        assert!(e.contains("refused:"), "{e}");
+    });
+    let on = |d: &Path| {
+        let same = |p: &PathBuf| {
+            p.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&d.as_os_str().to_string_lossy())
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        (
+            registered_dll_dirs().iter().any(same),
+            std::env::split_paths(&path).any(|p| same(&p)),
+        )
+    };
+    assert_eq!(on(&ok), (true, true));
+    assert_eq!(on(&open), (false, false));
+}
+
+/// Unix on the real system, read only: `/usr` and the folders above it pass (root owns them,
+/// nobody else may write them). An unconditional check that the rule lets a private folder pass.
+#[cfg(unix)]
+#[test]
+fn usr_passes_on_unix() {
+    assert_eq!(
+        verdict(Path::new("/usr"), Depth::Shallow),
+        Verdict::AdminOnly
+    );
 }

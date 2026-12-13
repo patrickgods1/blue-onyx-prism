@@ -158,7 +158,7 @@ pub(crate) fn apply_core_properties(
     if has_device(available, "GPU") {
         devices.push(DeviceType::GPU);
     }
-    if let Some(dir) = &opts.cache_dir {
+    if let Some(dir) = cache_dir {
         prune_legacy_blobs(dir);
     }
     for dev in &devices {

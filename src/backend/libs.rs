@@ -579,6 +579,11 @@ pub(crate) fn child_path() -> Option<std::ffi::OsString> {
     original_path()
 }
 
+/// The `PATH` this process started with, kept by [`confine_path`]: where an elevated run still
+/// looks for a system CUDA, cuDNN or TensorRT install ([`cuda_search_dirs_here`]).
+#[cfg(windows)]
+static PATH_BEFORE_CONFINING: OnceLock<std::ffi::OsString> = OnceLock::new();
+
 /// S1d (Windows): in a run whose folders are checked, this process's `PATH` becomes
 /// [`confined_path`]; folders added later are admitted ones ([`prepend_to_path`]). A library
 /// loaded with `LOAD_WITH_ALTERED_SEARCH_PATH` (ONNX Runtime's CUDA and TensorRT providers load
@@ -588,7 +593,8 @@ pub(crate) fn child_path() -> Option<std::ffi::OsString> {
 pub(crate) fn confine_path() {
     #[cfg(windows)]
     {
-        if !super::load_guard::checks_folders() {
+        // A command that loads and starts nothing keeps its PATH (N2): it has no use for one.
+        if !super::load_guard::checks_folders() || super::load_guard::starts_nothing() {
             return;
         }
         static CONFINED: OnceLock<()> = OnceLock::new();
@@ -596,6 +602,7 @@ pub(crate) fn confine_path() {
             let Ok(joined) = std::env::join_paths(confined_path(&system_root())) else {
                 return;
             };
+            PATH_BEFORE_CONFINING.get_or_init(|| std::env::var_os("PATH").unwrap_or_default());
             ORIGINAL_PATH.get_or_init(|| joined.clone());
             // SAFETY: called from `load_guard::install`, the first thing a command does on its
             // thread, before it starts any thread of its own that could read the environment
@@ -1353,6 +1360,14 @@ fn open_cuda_lib(path: &Path) -> Result<(), String> {
         &path.display().to_string(),
         Some((path, Depth::Shallow)),
     )?;
+    // S1d: an elevated run's PATH holds admitted folders only; this one just passed. The CUDA
+    // provider loads cuFFT, cuBLASLt, the cuDNN parts and TensorRT's plugins by name from here.
+    #[cfg(windows)]
+    if super::load_guard::checks_folders()
+        && let Some(dir) = path.parent()
+    {
+        prepend_to_path(&[dir.to_path_buf()]);
+    }
     #[cfg(unix)]
     {
         use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
@@ -1423,16 +1438,51 @@ pub(crate) fn cuda_search_dirs(
     out
 }
 
-/// [`cuda_search_dirs`] for this process and platform.
+/// [`cuda_search_dirs`] for this process and platform. An elevated run on Windows (S1d) reads the
+/// `PATH` it started with, not the confined one ([`confine_path`]), and leaves out System32 and
+/// the Windows folder ([`without_system_folders`]): a CUDA library is never loaded from there, and
+/// a folder it is loaded from is admitted with every file in it, then put on the `PATH`
+/// ([`open_cuda_lib`]).
 fn cuda_search_dirs_here(extra: &[&Path]) -> Vec<PathBuf> {
     let home = std::env::var_os("CUDA_PATH").or_else(|| std::env::var_os("CUDA_HOME"));
+    let elevated = cfg!(windows) && super::load_guard::checks_folders();
+    #[cfg(windows)]
+    let lp = if elevated {
+        PATH_BEFORE_CONFINING
+            .get()
+            .cloned()
+            .or_else(|| std::env::var_os(ENV_LIBRARY_PATH))
+    } else {
+        std::env::var_os(ENV_LIBRARY_PATH)
+    };
+    #[cfg(not(windows))]
     let lp = std::env::var_os(ENV_LIBRARY_PATH);
-    cuda_search_dirs(
+    let dirs = cuda_search_dirs(
         extra,
         (home.as_deref(), lp.as_deref()),
         cfg!(windows),
         cfg!(target_os = "linux"),
-    )
+    );
+    if elevated {
+        without_system_folders(dirs, &system_root())
+    } else {
+        dirs
+    }
+}
+
+/// `dirs` without the Windows folder `system_root` and its System32 (pure, compared without
+/// case or a trailing separator).
+pub(crate) fn without_system_folders(dirs: Vec<PathBuf>, system_root: &Path) -> Vec<PathBuf> {
+    let key = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+    };
+    let skip = [key(system_root), key(&system_root.join("System32"))];
+    dirs.into_iter()
+        .filter(|d| !skip.contains(&key(d)))
+        .collect()
 }
 
 /// Find and load the CUDA library `name` (`cudart64_12.dll`, `libcudnn.so.9`) by absolute
