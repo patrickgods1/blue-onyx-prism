@@ -410,6 +410,20 @@ fn frame_param(q: &BTreeMap<String, String>) -> Result<String, Problem> {
         })
 }
 
+/// The labels of `classes` and of `file`'s boxes that "Real, parked" may mark
+/// ([`labels::statics::may_be_static`]: vehicles and other known inanimate classes; never a
+/// person, an animal or a class this build cannot place), each once, as spelled. The page offers
+/// the answer for these only; `POST /v1/review/spots/parked` refuses the others.
+fn parkable(classes: &[String], file: &LabelFile) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in classes.iter().chain(file.boxes.iter().map(|b| &b.label)) {
+        if labels::statics::may_be_static(l) && !out.contains(l) {
+            out.push(l.clone());
+        }
+    }
+    out
+}
+
 /// The labels answer for `frame` (saved, else pre-filled), with the label file's revision
 /// (`""` = not saved yet) to send back with a save.
 fn labels_answer(
@@ -441,6 +455,7 @@ fn labels_answer(
         .map(|l| serde_json::json!({"index": l.index, "a": l.a, "b": l.b}))
         .collect();
     let refine_live = refine_live(&file, &wanted);
+    let parkable = parkable(classes, &file);
     let q = encode_uri_component(&frame.rel.jpg());
     Json(serde_json::json!({
         "success": true,
@@ -459,6 +474,7 @@ fn labels_answer(
         "labels": file,
         "classes": classes,
         "hidden": hidden,
+        "parkable": parkable,
         "size_floor": size_floor,
         "classes_version": version,
         "record": {
@@ -2005,6 +2021,22 @@ mod tests {
         );
     }
 
+    /// "Real, parked" is offered for the labels that park: the classes and the frame's own box
+    /// labels, each once, never a person, an animal or a class this build cannot place.
+    #[test]
+    fn parkable_lists_the_classes_and_box_labels_that_park() {
+        let file: LabelFile = serde_json::from_value(serde_json::json!({
+            "boxes": [
+                {"label": "truck", "bbox": [0, 0, 9, 9], "source": "model", "state": "pending"},
+                {"label": "fox", "bbox": [0, 0, 9, 9], "source": "model", "state": "pending"},
+                {"label": "car", "bbox": [0, 0, 9, 9], "source": "model", "state": "pending"},
+            ]
+        }))
+        .unwrap();
+        let classes = ["person", "car", "bench", "dog", "groundhog"].map(String::from);
+        assert_eq!(parkable(&classes, &file), ["car", "bench", "truck"]);
+    }
+
     /// QA-090: each key a body leaves out takes the stored value; one present, `[]` included (and
     /// `null` for `review_pick`), is the client's.
     #[test]
@@ -3259,6 +3291,23 @@ mod tests {
             let (s, v) = json(&d.state, post_json("/v1/review/spots/parked", body)).await;
             assert_eq!(s, status, "{body}: {v}");
         }
+        // Refused: what never parks (a person, an animal, a class this build cannot place), so
+        // a page that offered it anyway writes nothing; nothing was added to the store.
+        for label in ["person", "dog", "groundhog"] {
+            let body = serde_json::json!({"frame": frame, "label": label, "bbox": [1, 1, 20, 20]})
+                .to_string();
+            let (s, v) = json(&d.state, post_json("/v1/review/spots/parked", &body)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{label}: {v}");
+            assert!(
+                v["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not a class that parks"),
+                "{v}"
+            );
+        }
+        let (_, v) = json(&d.state, get("/v1/review/spots?camera=cam")).await;
+        assert_eq!(v["parked"]["64x48"].as_array().unwrap().len(), 1, "{v}");
 
         // Retire one; again it is gone.
         let body = r#"{"camera":"cam","width":64,"height":48,"label":"car","bbox":[40,4,64,40]}"#;

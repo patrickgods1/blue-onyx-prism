@@ -25,7 +25,7 @@ pub fn assign(
 ) -> Result<BTreeMap<Group, usize>> {
     if groups.len() < 2 {
         bail!(
-            "the dataset check needs reviewed frames of at least 2 camera days (one is held out \
+            "the refine check needs reviewed frames of at least 2 camera days (one is held out \
              while the others train), and there {}: review frames of another camera or day first",
             if groups.len() == 1 {
                 "is 1".to_string()
@@ -35,7 +35,7 @@ pub fn assign(
         );
     }
     if k < 2 {
-        bail!("the dataset check needs at least 2 folds, got {k}");
+        bail!("the refine check needs at least 2 folds, got {k}");
     }
     let k = effective_folds(k, groups.len());
     let mut order: Vec<(&Group, usize, u64)> = groups

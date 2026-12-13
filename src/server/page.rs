@@ -10,6 +10,9 @@ pub(crate) struct Item {
     /// The [`Page`] key that marks it current.
     pub(crate) key: &'static str,
     pub(crate) label: &'static str,
+    /// The label under the icon on Review's narrow rail when `label` would wrap there; empty =
+    /// `label` (the full one stays for screen readers).
+    pub(crate) short: &'static str,
     pub(crate) href: &'static str,
     /// Its icon: the `d` of one stroked SVG path on a 24 x 24 grid.
     pub(crate) icon: &'static str,
@@ -33,6 +36,7 @@ const fn item(
     Item {
         key,
         label,
+        short: "",
         href,
         icon,
         badge: "",
@@ -41,6 +45,10 @@ const fn item(
 
 const fn badged(item: Item, badge: &'static str) -> Item {
     Item { badge, ..item }
+}
+
+const fn shortened(item: Item, short: &'static str) -> Item {
+    Item { short, ..item }
 }
 
 /// The rail, top to bottom. Jobs sits with Home and Test: its jobs come from every group (imports,
@@ -124,11 +132,14 @@ pub(crate) const RAIL: &[Group] = &[
                 "/train/train",
                 "M3 17l6-6 4 4 8-8M15 7h6v6",
             ),
-            item(
-                "models",
-                "Models",
-                "/train/models",
-                "M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5zM3.5 7.25L12 12l8.5-4.75M12 12v9.5",
+            shortened(
+                item(
+                    "models",
+                    "Trained models",
+                    "/train/models",
+                    "M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5zM3.5 7.25L12 12l8.5-4.75M12 12v9.5",
+                ),
+                "Trained",
             ),
             item(
                 "benchmark",
@@ -203,6 +214,19 @@ pub(crate) fn assert_rail(html: &str, key: &str, what: &str) {
     assert_eq!(nav.matches("<li><a href=").count(), items.len(), "{what}");
     assert_eq!(nav.matches("aria-current=").count(), 1, "{what}: {nav}");
     let href = items.iter().find(|i| i.key == key).expect(key).href;
+    // Every label; a short one beside its full one, which stays for screen readers.
+    for i in &items {
+        let label = if i.short.is_empty() {
+            format!("<span>{}</span>", i.label)
+        } else {
+            format!(
+                "<span class=\"rail-full\">{}</span><span class=\"rail-short\" \
+                 aria-hidden=\"true\">{}</span>",
+                i.label, i.short
+            )
+        };
+        assert!(nav.contains(&label), "{what}: {label}");
+    }
     assert!(
         nav.contains(&format!("<a href=\"{href}\" aria-current=\"page\">")),
         "{what}: {nav}"
@@ -245,6 +269,17 @@ mod tests {
             }
         }
         assert_eq!(items.len(), 15);
+        // The Train area's trained runs, apart from Config's Models; "Trained" on Review's rail.
+        let models = items.iter().find(|i| i.key == "models").unwrap();
+        assert_eq!((models.label, models.short), ("Trained models", "Trained"));
+        let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/style.css"))
+            .unwrap();
+        assert!(css.contains(".rail-short { display: none; }"));
+        assert!(
+            css.contains(
+                ".shell[data-page=\"review\"] .rail-slot .rail-short { display: inline; }"
+            )
+        );
         assert!(RAIL[0].title.is_empty() && RAIL[1..].iter().all(|g| !g.title.is_empty()));
         assert!(!Page::SIGNED_OUT.signed_in() && Page::new("home").signed_in());
     }

@@ -419,3 +419,56 @@ for (const t of ['', null, undefined, 'a', 'labels changed', 'Ok', 3]) assert.st
 console.log('ok');
 "#);
 }
+
+/// One byte rule: `PrismFmt.bytes` and the Rust twin `text::bytes` (Collect, Storage rows,
+/// downloads, logs) write the same text for the same count, ties (half up) and unit edges included.
+#[test]
+fn the_byte_format_is_the_same_in_rust_and_on_the_page() {
+    if !have_node() {
+        return;
+    }
+    let counts: [u64; 30] = [
+        0,
+        1,
+        52,
+        999,
+        1_000,
+        1_499,
+        1_500,
+        999_499,
+        999_500,
+        999_999,
+        1_000_000,
+        1_049_999,
+        1_050_000,
+        1_234_567,
+        9_949_999,
+        9_950_000,
+        9_999_999,
+        10_000_000,
+        10_499_999,
+        10_500_000,
+        45_300_000,
+        406_738_534,
+        408_000_000,
+        999_499_999,
+        999_999_999,
+        1_000_000_000,
+        1_250_000_000,
+        1_249_999_999,
+        5_368_709_120,
+        7_900_000_000_000,
+    ];
+    let cases: Vec<String> = counts
+        .iter()
+        .map(|&n| format!("[{n}, {:?}]", blue_onyx_prism::text::bytes(n)))
+        .collect();
+    run(&format!(
+        r#"
+const cases = [{}];
+for (const [n, rust] of cases) assert.strictEqual(M.bytes(n), rust, String(n));
+console.log('ok');
+"#,
+        cases.join(", ")
+    ));
+}

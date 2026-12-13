@@ -1211,7 +1211,7 @@ mod tests {
             (TaskKind::Import, "Import '900 frames'"),
             (TaskKind::Autolabel, "Auto-label run '900 frames'"),
             (TaskKind::Overlaps, "Overlap check '900 frames'"),
-            (TaskKind::Refine, "Dataset check '900 frames'"),
+            (TaskKind::Refine, "Refine check '900 frames'"),
         ] {
             assert_eq!(
                 running_job(&[], &[task(kind, RunState::Running)]).as_deref(),
