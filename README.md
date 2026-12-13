@@ -1739,8 +1739,17 @@ folder above and holds files, such as `C:\inetpub\wwwroot`, is refused: name a n
 missing one is made with Administrators, SYSTEM and the service only). None of them may be the
 install dir or the data root, or a folder above them. One inside the install dir or the data root
 follows that folder's rule, and no folder from there down to it may be a junction or link. Every
-path must be a plain drive path (`D:\...`): no `\\?\`, `\\.\` or `\??\` prefix, no network path and
-no `:` after the drive letter.
+path must be a plain drive path (`D:\...`): no `\\?\`, `\\.\` or `\??\` prefix, no network path, no
+`:` after the drive letter and no leading `\` or `/` without one (`\ProgramData\x` names a folder on
+the drive of whichever program reads it, so the script could check one folder and the service use
+another), no space at either end and no control character. `blue_onyx_prism_config_service.json`, `benchmark.json`, `.installed.json` and
+`.downloads.lock` beside the exe, which the service gets Modify on, must be plain files with one
+name (no link, no hard link: every name of a file shares its permissions).
+A reinstall needs the service stopped first (`net stop BlueOnyxPrismService`): the script refuses
+while it runs, then waits up to 60 s for every process of the service to end (any process running
+as `NT SERVICE\BlueOnyxPrismService`, and `blue-onyx-prism-service.exe` running as the account the
+service runs or ran as) and refuses while one is left, so nothing of the service changes the
+folders while they are checked and their permissions written.
 A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be
 removed: fix the cause and run the script again.
 

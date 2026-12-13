@@ -292,6 +292,49 @@ function Get-BopSddl([string]$Path) {
     return $sec.GetSecurityDescriptorSddlForm($sections)
 }
 
+# Whether the file $Path has more than one name (hard links). Every name of a file shares one
+# security descriptor, so a permission written through a name in the data folder would change
+# the file under its other names too, wherever they are. Read by path (Get-Item's LinkType), as
+# the link checks are.
+function Test-BopHardLinked([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    $type = $item.PSObject.Properties['LinkType']
+    return [bool]($type -and $type.Value -eq 'HardLink')
+}
+
+# Every name of the file $Path (hard links) as full paths, through fsutil hardlink list (names
+# relative to the volume: every name of a file is on its volume, so $Path's drive is theirs). A
+# name the console code page cannot spell comes back with a ? and so names no folder in a
+# comparison: such a file counts as having a name elsewhere (left alone, never reset). Throws when
+# fsutil fails.
+function Get-BopHardLinkNames([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $drive = [System.IO.Path]::GetPathRoot($full).TrimEnd('\')
+    $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'System32\fsutil.exe')
+    $psi.Arguments = 'hardlink list "' + $full + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $err = $proc.StandardError.ReadToEndAsync()
+    $out = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { throw "fsutil hardlink list could not list the names of $full (exit $($proc.ExitCode)): $(Get-BopOneLine ($out + ' ' + $err.Result))" }
+    return @($out -split "`r?`n" | Where-Object { $_.StartsWith('\') } | ForEach-Object { $drive + $_.TrimEnd() })
+}
+
+# The names of the file $Path outside the folder $Root: its other names when it has any (hard
+# links) and one of them is not in $Root; empty for a file with one name. Every name shares the
+# file's one security descriptor, so a permission written through the name in $Root would change
+# the file under a name elsewhere too. By path, best effort, as the link checks are.
+function Get-BopNamesOutside([string]$Root, [string]$Path) {
+    if (-not (Test-BopHardLinked $Path)) { return @() }
+    $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    return @(Get-BopHardLinkNames $Path | Where-Object { -not $_.StartsWith($top, [System.StringComparison]::OrdinalIgnoreCase) })
+}
+
 function Test-BopLink([System.IO.FileAttributes]$Attributes) {
     return ($Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
 }
@@ -451,6 +494,12 @@ function Reset-BopLocalServiceEntry([string]$Root, [string]$Path, [bool]$IsDir) 
         Assert-BopNoLink $Root ([System.IO.Path]::GetDirectoryName($Path))
         $a = Get-BopAttributes $Path
         if ($null -eq $a -or (Test-BopLink $a) -or ($a -band [System.IO.FileAttributes]::Directory) -ne 0) { throw "$Path changed while setup read it" }
+        $elsewhere = @(Get-BopNamesOutside $Root $Path)
+        if ($elsewhere.Count -gt 0) {
+            $ex = New-Object System.InvalidOperationException("it has another name outside $Root ($($elsewhere[0])), a hard link sharing its permissions: left as it is")
+            $ex.Data['BopOutside'] = $elsewhere[0]
+            throw $ex
+        }
     }
     if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($item, $new) } else { $item.SetAccessControl($new) }
     return $true
@@ -462,6 +511,7 @@ function Reset-BopLocalServiceBelow([string]$Root) {
     $changed = 0
     $links = 0
     $failed = New-Object System.Collections.Generic.List[string]
+    $outside = New-Object System.Collections.Generic.List[string]
     $stack = New-Object System.Collections.Generic.Stack[string]
     $stack.Push($top)
     while ($stack.Count -gt 0) {
@@ -480,10 +530,17 @@ function Reset-BopLocalServiceBelow([string]$Root) {
                 if (Test-BopLink $a) { $links++; continue }
                 $isDir = ($a -band [System.IO.FileAttributes]::Directory) -ne 0
                 if ($isDir) { $stack.Push($e) }
+                # A file with names elsewhere is looked at only when it needs a reset (in
+                # Reset-BopLocalServiceEntry): the app makes hard links inside the data folder
+                # itself (training runs, review exports), which inherit and need none.
                 if ($own -contains $e) { continue }
                 if (Reset-BopLocalServiceEntry $top $e $isDir) { $changed++ }
             } catch {
-                $failed.Add("$e ($(Get-BopOneLine $_.Exception.Message))")
+                if ($_.Exception.Data.Contains('BopOutside')) {
+                    $outside.Add("$e (also $($_.Exception.Data['BopOutside']))")
+                } else {
+                    $failed.Add("$e ($(Get-BopOneLine $_.Exception.Message))")
+                }
             }
         }
     }
@@ -494,6 +551,13 @@ function Reset-BopLocalServiceBelow([string]$Root) {
         foreach ($f in $failed) {
             Write-BopLine "Blue Onyx Prism data folder WARNING: could not reset the permissions of $f; it may still let LocalService or another account in. Reset it as administrator: icacls `"<path>`" /reset"
         }
+    }
+    if ($outside.Count -gt 0) {
+        # One line for all of them (smoke-test.ps1 fails on any WARNING line): a reset would have
+        # changed each file under its name outside the data folder too.
+        $shown = @($outside | Select-Object -First 5) -join '; '
+        $more = if ($outside.Count -gt 5) { "; and $($outside.Count - 5) more" } else { '' }
+        Write-BopLine "Blue Onyx Prism data folder WARNING: left the permissions of $($outside.Count) files in $top as they are: each also has a name outside it (a hard link sharing its permissions, which a reset would change there too): $shown$more. Replace each with a plain copy (copy it elsewhere, delete it, copy it back), then run setup again."
     }
 }
 
@@ -517,12 +581,24 @@ function Get-BopServiceSid([string]$Name) {
 # so a name rule cannot see what they name), \??\ (the NT object namespace), UNC paths, and a ':'
 # after the drive (an NTFS stream such as C:\ProgramData::$INDEX_ALLOCATION\Vendor opens the
 # folder C:\ProgramData\Vendor, while its text is not "in" ProgramData; PowerShell 7's
-# GetFullPath accepts it). A path GetFullPath cannot read is refused too.
+# GetFullPath accepts it). A path GetFullPath cannot read is refused too, and so is one that
+# starts with a single \ or / (\ProgramData\x): it names a folder on the drive of whichever
+# program reads it (this script resolves it against its own process's drive, the service
+# against its exe's), so a check here could pass one folder while the service uses another.
 function Get-BopPathProblem([string]$Path) {
     if (-not $Path) { return 'is empty' }
-    foreach ($prefix in @('\\?\', '\\.\', '\??\', '//?/', '//./')) {
-        if ($Path.StartsWith($prefix)) { return "is a device or object path ($prefix...); name the folder as a plain drive path such as D:\BlueOnyxPrism" }
+    # A space at either end is trimmed by some readers and kept by others; a control character
+    # is no part of a folder name anyone means.
+    if ($Path -match '[\x00-\x1f\x7f]') { return 'has a control character (a tab, a line break or another unprintable character); name the folder as a plain drive path such as D:\BlueOnyxPrism' }
+    if ($Path -ne $Path.Trim()) { return 'starts or ends with a space; name the folder without it, such as D:\BlueOnyxPrism' }
+    # Windows reads / as \: the prefixes are compared on that spelling, so a mixed one such as
+    # /\?\ is named for what it is.
+    $slashed = $Path.Replace('/', '\')
+    foreach ($prefix in @('\\?\', '\\.\', '\??\')) {
+        if ($slashed.StartsWith($prefix)) { return "is a device or object path ($prefix...); name the folder as a plain drive path such as D:\BlueOnyxPrism" }
     }
+    # \name and /name are relative to the current drive, which differs between processes.
+    if ($slashed -match '^\\(?!\\)') { return "is relative to the current drive (a leading \ or / without a drive letter names a folder on the drive of whichever program reads it); name the full path with its drive, such as D:\BlueOnyxPrism" }
     # C:name is relative to the drive's current folder, which differs between processes.
     if ($Path -match '^[A-Za-z]:(?![\\/])') { return "is relative to a drive's current folder; name the full path, such as D:\BlueOnyxPrism" }
     # Checked on the text as given: Windows PowerShell's GetFullPath throws on it, PowerShell 7's keeps it.

@@ -57,7 +57,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   and folder with explicit permissions, a protected DACL or a NULL DACL (a `training` folder with
   its own DACL, the config, anything another LocalService process could have re-permissioned) is
   reset to inherit the data folder's, never following a link; one it cannot reset is named in a
-  WARNING line of the MSI log. `scripts\install_service.ps1` gives a separate `download_dir` the
+  WARNING line of the MSI log. A file that needs a reset and also has a name outside the data
+  folder (a hard link) is left as it is, since its one set of permissions would change under that
+  name too: all such files are named on one WARNING line with their count. Hard links whose names
+  are all inside the data folder (training runs and review exports make them) are reset like any
+  other file (names read with `fsutil hardlink list`, by path, best effort). `scripts\install_service.ps1` gives a separate `download_dir` the
   same split.
 - Windows MSI: setup checks that the data folder the service uses (`DATADIR`) and the program
   folder are `C:\ProgramData\BlueOnyxPrism` and `C:\Program Files\Blue Onyx Prism`, and its
@@ -79,7 +83,14 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   administrator with nobody else able to write to it, with a protected DACL or empty (a new or empty
   one gets those permissions). One inside the install dir or the data root may have no junction or
   link on its way down, and every path must be a plain drive path (no `\\?\`, `\\.\`, `\??\`,
-  network path or `:` after the drive letter). It no
+  network path or `:` after the drive letter, no leading `\` or `/` without a drive, which names
+  a folder on whichever drive the reading program runs from, and no space at either end or control
+  character). A reinstall needs the service stopped:
+  the script refuses while it runs, then waits up to 60 s for every process of the service and
+  refuses while one is left, so nothing of it changes the folders between the checks and the
+  permission writes; the last wait comes before the old service is deleted, so a refusal leaves
+  it registered. A process of that name whose owner cannot be read counts as the service's while
+  it runs. A file it grants the service Modify on must have one name (no hard link). It no
   longer resets the ACLs below the install dir (`auth` and `tools\hf` keep their own), and
   `-CheckOnly` runs just the checks.
 - Windows: an `auth` (or `auth\tls`) folder that is any reparse point is refused, not only a junction
@@ -412,7 +423,12 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   replaces the program's files (up to 30 s for the stop and 60 s for the process; either one
   still going fails setup and leaves the installed version running). Only processes running as
   the service's account count, so another account's program of the same name cannot hold setup
-  up. Without the wait, a repair
+  up: processes named `blue-onyx-prism-service.exe` whose token user is LocalService or the
+  service's own SID (or cannot be read), and every process of `NT SERVICE\BlueOnyxPrismService`
+  (an install stops when those cannot be listed). A limit that stays
+  while the service runs as LocalService: any other LocalService process of that name can hold an
+  upgrade or repair for 60 s and then fail it (once the service runs as its own virtual account,
+  only its own processes count). Without the wait, a repair
   with the service running replaced the files while the service was still exiting and took the CI
   machine down.
 - An uninstall of the Windows MSI, from this version on, waits up to 60 s for the service's

@@ -367,13 +367,28 @@ fn the_msi_waits_for_the_service_process_to_end() {
     let owner = "$owner = 'S-1-5-19'; ";
     let limit = "$limit = 60; ";
     let deadline = "$deadline = 90; ";
+    // S1d: every process of the service's own SID too, whatever its name: the SID data_folder.ps1
+    // grants the data folder to.
+    let rule = std::fs::read_to_string(repo.join("scripts/data_folder.ps1")).unwrap();
+    let bop_svc = rule
+        .lines()
+        .find_map(|l| l.strip_prefix("$BopSvc = '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("$BopSvc in data_folder.ps1");
+    let svc = format!("$svc = '{bop_svc}'; ");
     for part in [
         owner,
+        &svc,
         limit,
         deadline,
         remove,
         "Wait-Process -Timeout $limit ",
         "WaitOne($deadline * 1000)",
+        // An owner that cannot be read counts, while the process runs.
+        "(-not $sid -or $sid -eq $owner -or $sid -eq $svc)",
+        "Get-Process -IncludeUserName -ErrorAction Stop | Where-Object { $_.UserName -eq $name ",
+        // A process id reused between the list and the open is not the one listed.
+        "($s - $c.CreationDate).Duration().TotalSeconds -lt 1 ",
     ] {
         assert_eq!(script.matches(part).count(), 1, "{part} in {script}");
     }
@@ -515,6 +530,32 @@ fn the_msi_waits_for_the_service_process_to_end() {
             ),
             "{text}"
         );
+    }
+
+    // The virtual account's processes that cannot be listed (here a parameter that does not
+    // exist, with this account standing in for the virtual one so its name resolves): an install
+    // stops with the error named, an uninstall goes on and says so.
+    let include = "Get-Process -IncludeUserName ";
+    assert_eq!(script.matches(include).count(), 1, "{script}");
+    for (remove_value, want) in [(0, 1), (1, 0)] {
+        let unlisted = line
+            .replace(&svc, &format!("$svc = '{me}'; "))
+            .replace(include, "Get-Process -NoSuchParameter ")
+            .replace(remove, &format!("$remove = {remove_value}; "));
+        let (code, text) = run_line(&unlisted);
+        assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");
+        if remove_value == 0 {
+            assert!(
+                text.starts_with("Blue Onyx Prism stop wait: the processes of ")
+                    && text.contains(" could not be listed ("),
+                "{text}"
+            );
+        } else {
+            assert!(
+                text.contains(" 0 process(es) of ") && text.contains(" could not be listed: "),
+                "{text}"
+            );
+        }
     }
 
     // The whole line past its deadline (here the wait outlasts it): it says so and ends, exit 1
