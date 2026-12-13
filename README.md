@@ -1688,8 +1688,11 @@ that account could have changed. Each command line command is therefore one of t
   aside, for the next start of the service or of a command run without those rights; reads no
   compiled-model cache (OpenVINO's model cache, TensorRT engines: it compiles each model again);
   and on Windows searches only the system's own folders (System32, the Windows folder, `Wbem`,
-  Windows PowerShell) and the runtime folders it checked for programs and libraries named without
-  a folder, and gives a tool it starts the system folders alone.
+  Windows PowerShell), the runtime folders it checked and each CUDA, cuDNN or TensorRT folder once
+  it passed for programs and libraries named without a folder, and gives a tool it starts the
+  system folders alone. It still finds a system CUDA, cuDNN or TensorRT install through the `PATH`
+  it started with (never in System32 or the Windows folder); each such folder is checked with the
+  files in it.
 
 When an elevated command is refused, use one of these instead:
 
