@@ -3,12 +3,12 @@
 # machine and needs admin / passwordless sudo). Usage: packaging/smoke-test-installers.sh <dir>
 #
 # Windows: the smoke test bounds each program it starts (msiexec, icacls, the CLI). As a last line
-# this script runs it with its output in <dir>/smoke-<rounds>.log (printed here when it ends) and
-# a deadline (SMOKE_TEST_TIMEOUT, default 10m for one round and 20m for more, under the workflow
-# step's 25 min): past it, taskkill /T ends pwsh with every process it started, which could
-# otherwise hold the step's output open and keep the step from ending, then
-# packaging/windows/diagnose.ps1 reports the machine's state (also in
-# <dir>/smoke-diagnostics-<rounds>.log; the workflow uploads both with the msiexec logs).
+# this script runs it with its output in <dir>/smoke-<rounds>.log (copied here as it grows, every
+# 2 s) and a deadline (SMOKE_TEST_TIMEOUT, default 10m for one round and 20m for more, under the
+# workflow step's 25 min): past it, pwsh is killed, and its kill-on-close job (Enter-BopJob in
+# bounded.ps1) ends every process it started, which could otherwise hold the step's output open
+# and keep the step from ending; then packaging/windows/diagnose.ps1 reports the machine's state
+# (also in <dir>/smoke-diagnostics-<rounds>.log; the workflow uploads both with the msiexec logs).
 # SMOKE_ROUNDS (Windows only, default 1,2,3,4,5,6,7): the rounds of smoke-test.ps1 to run; CI runs
 # each round as a step of its own, so the step list shows which round a lost runner was in.
 set -euo pipefail
@@ -23,7 +23,7 @@ one() { # exactly one file matching the glob
 }
 
 windows() {
-  local msi limit rounds tag log pid winpid seconds waited=0 rc=0
+  local msi limit rounds tag log pid winpid seconds waited=0 rc=0 shown=0
   msi="$(one "$DIR/*.msi")"
   rounds="${SMOKE_ROUNDS:-1,2,3,4,5,6,7}"
   if [[ "$rounds" == *,* ]]; then limit="${SMOKE_TEST_TIMEOUT:-20m}"; else limit="${SMOKE_TEST_TIMEOUT:-10m}"; fi
@@ -40,16 +40,36 @@ windows() {
     </dev/null >"$log" 2>&1 &
   pid=$!
   winpid="$(cat "/proc/$pid/winpid" 2>/dev/null || true)"
+  # What the log gained since the last call, as it is (a line cut in two goes on at the next
+  # call): read here, so no reader of the file is left holding the step's output.
+  show() {
+    local size
+    size="$(stat -c %s "$log" 2>/dev/null || echo 0)"
+    if [ "$size" -gt "$shown" ]; then
+      tail -c +"$((shown + 1))" "$log" | head -c "$((size - shown))"
+      shown="$size"
+    fi
+  }
   while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$seconds" ]; do
     sleep 2
     waited=$((waited + 2))
+    show
   done
   if kill -0 "$pid" 2>/dev/null; then
-    # The whole tree, by its Windows id, while pwsh still lives (taskkill /T follows parent ids).
-    if [ -n "$winpid" ]; then taskkill //T //F //PID "$winpid" >/dev/null 2>&1 || true; fi
+    # pwsh alone, by its Windows id: this shell has not reaped it, so the id is still its own.
+    # Its kill-on-close job then ends every process it started. When Enter-BopJob could not make
+    # that job (its warning is in the log), taskkill /T is the fallback: by parent ids, so it
+    # misses orphans, but better than leaving the whole tree.
+    if [ -n "$winpid" ]; then
+      if grep -q "could not put this test in a kill-on-close job" "$log" 2>/dev/null; then
+        taskkill //F //T //PID "$winpid" >/dev/null 2>&1 || true
+      else
+        taskkill //F //PID "$winpid" >/dev/null 2>&1 || true
+      fi
+    fi
     kill -9 "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    cat "$log"
+    show
     echo "SMOKE TEST FAILED: rounds $rounds still running after $limit (stopped with every process it started; msiexec's service-side work may still run). The machine's state follows." >&2
     timeout 180s pwsh -NoProfile -NonInteractive -File "$ROOT/packaging/windows/diagnose.ps1" -LogDir "$DIR" \
       </dev/null >"$DIR/smoke-diagnostics-$tag.log" 2>&1 || true
@@ -57,7 +77,7 @@ windows() {
     return 124
   fi
   wait "$pid" || rc=$?
-  cat "$log"
+  show
   return "$rc"
 }
 

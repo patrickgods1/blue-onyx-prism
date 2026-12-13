@@ -415,6 +415,13 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   up. Without the wait, a repair
   with the service running replaced the files while the service was still exiting and took the CI
   machine down.
+- An uninstall of the Windows MSI, from this version on, waits up to 60 s for the service's
+  process to end before it deletes the program's files and, with `REMOVEDATA=1`, the data folder;
+  it never fails for it. The old version's removal inside an upgrade waits so only when that old
+  version already has this wait (this one and later); this version's install still waits before
+  it copies its own files. Each of these waits gives up after 90 s in all, so a hung Windows
+  Management Instrumentation can no longer hang setup, and a process of the service whose owner
+  cannot be read counts as the service's.
 - Detection no longer stops silently after a GPU reset: submit errors take the health path and the supervisor reloads the model (RR-R1).
 - A model on a fallback device retries its better device (5 min to 1 h) and swaps only on success.
 - A reload or restart keeps the old worker serving until the replacement is Ready; if the new load runs out of memory the old one retires and the load is tried again.

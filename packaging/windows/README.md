@@ -196,8 +196,18 @@ and the wait for the process after it (`BopWaitServiceExit`, which waits only fo
 user is LocalService (the service's own SID is a group in that token), so another account's process of the same name cannot hold up a repair or an upgrade; its
 `Blue Onyx Prism stop wait:` line is required in the repair's log; before the repair, round 7 runs that line from
 `main.wxs` against the running service with a 2 s limit, which must count its process and exit 1): without them the repair replaced the program's files while the stopping service was still exiting,
-started the service inside the same transaction and took the hosted runner down ("lost communication", no log). A racer is held by its
-process handle, so stopping it never reaches a process that got its id later.
+started the service inside the same transaction and took the hosted runner down ("lost communication", no log). An
+uninstall (also the old version's removal inside an upgrade) runs the same line as `BopWaitServiceExitOnRemove`, after
+the stop and before `BopDataFolderRemove` and RemoveFiles, which never stops it (`Return="ignore"`). The line bounds
+every CIM call (`-OperationTimeoutSec 30`) and itself (90 s, then it ends: exit 1 on an install, 0 on an uninstall), as
+WixQuietExec never kills it. Every uninstall of this MSI in the smoke and upgrade tests must log its
+`Blue Onyx Prism stop wait:` line (round 5 also before the data folder's delete), saying `0 still running`; when the
+service's process ran before `msiexec /x`, it must have ended before msiexec returned, and the line must have counted it
+or listed after it ended (the line names when it listed; `Get-BopUninstallWait`). After every uninstall and `Stop-Service` the tests themselves wait at most 60 s for the service's
+process, held by a handle opened before (`bounded.ps1`: `Get-ServiceProcess`, `Wait-ServiceProcessEnd`), fail when it
+still runs, and say in a `::notice::` when it ended, measured from the moment the uninstall or stop returned (before
+it: while it still ran). A racer is held by its process handle, so stopping it never reaches a process that got its id
+later.
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
@@ -212,9 +222,13 @@ this build must upgrade to that stand-in: the `DataFolderRule` marker.
 Every program the smoke and upgrade tests start (msiexec, icacls, the CLI) runs through `bounded.ps1`'s `Invoke-Bounded`:
 stdin closed and a time limit (msiexec 5 min); a hang prints `Show-Diagnostics` (service and Windows Installer state, whether
 an installation holds the `_MSIExecute` mutex, processes, free memory, who holds the ports, the msiexec log and the service log
-tails, recent events), kills the process tree and fails naming what hung. `packaging/smoke-test-installers.sh` also runs the
-smoke test (or the rounds of one step) with its output in `dist/smoke-<rounds>.log` (printed when it ends) and a deadline
-(`SMOKE_TEST_TIMEOUT`, default 10 min for one round, 20 for more, under the step's 25): past it, `taskkill /T` ends pwsh
-with everything it started (a process left behind could hold the step's output open), then `diagnose.ps1` writes
-`dist/smoke-diagnostics-<rounds>.log`. None of this helps when the runner itself dies ("The hosted runner lost communication with
+tails, recent events), ends the program with every process it started through the Job object it runs in (also one whose
+parent already ended; never by a process id, which Windows reuses) and fails naming what hung. The smoke and upgrade
+tests also put themselves in a kill-on-close job (`Enter-BopJob`), so killing one ends everything it started.
+`packaging/smoke-test-installers.sh` runs the smoke test (or the rounds of one step) with its output in
+`dist/smoke-<rounds>.log`, copied to the step's output every 2 s, and a deadline (`SMOKE_TEST_TIMEOUT`, default 10 min
+for one round, 20 for more, under the step's 25): past it, it kills pwsh (by the id of the child it has not reaped yet,
+so still its own) and that job ends the rest (a process left behind could hold the step's output open), then
+`diagnose.ps1` writes `dist/smoke-diagnostics-<rounds>.log`. `test-bounded.ps1` (run by `tests/it/bounded_script.rs`,
+no administrator rights) checks the job kills and the wait. None of this helps when the runner itself dies ("The hosted runner lost communication with
 the server": no step log, no artifacts), which is how the stuck Windows smoke tests of 2026-11-09, -14 and -16 ended.

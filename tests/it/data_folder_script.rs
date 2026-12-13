@@ -302,10 +302,14 @@ fn my_sid() -> String {
 /// After the stop and before the files: the MSI waits until the service's process has ended
 /// (Stopped comes before it), at most 60 s, and stops setup when one is still running. Only
 /// processes of the service's account (LocalService) count: any account can start a process of
-/// that name. Never on an uninstall, which must not depend on PowerShell. Runs the command
-/// against stand-in processes of the same name, run by this test's account: with the MSI's owner
-/// they are not waited for (no clock: the wait returns while one still runs); with this account
-/// as the owner one is waited for until it ends, and one that outlasts a short limit stops setup.
+/// that name. An uninstall (also the old version's removal inside an upgrade) runs the same line
+/// as an action of its own that never stops it (`Return="ignore"`): it must not depend on
+/// PowerShell, but its files must not go while the process still ends. Runs the command against
+/// stand-in processes of the same name, run by this test's account: with the MSI's owner they are
+/// not waited for (no clock: the wait returns while one still runs); with this account as the
+/// owner one is waited for until it ends, and one that outlasts a short limit stops setup. The
+/// whole line has a deadline (`$deadline`, 90 s; WixQuietExec never kills it): past it the line
+/// says so and ends, stopping an install and letting an uninstall go on.
 #[test]
 fn the_msi_waits_for_the_service_process_to_end() {
     use std::time::Duration;
@@ -318,11 +322,39 @@ fn the_msi_waits_for_the_service_process_to_end() {
     assert!(wxs.contains(&format!(
         r#"<SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute" {not_uninstall}"#
     )));
-    let action = &wxs[wxs
-        .find(r#"<CustomAction Id="BopWaitServiceExit""#)
-        .unwrap()..];
-    let action = &action[..action.find("/>").unwrap()];
-    assert!(action.contains(r#"Impersonate="no""#) && action.contains(r#"Return="check""#));
+    let custom_action = |id: &str| {
+        let action = &wxs[wxs
+            .find(&format!(r#"<CustomAction Id="{id}""#))
+            .unwrap_or_else(|| panic!("the CustomAction {id}"))..];
+        action[..action.find("/>").unwrap()].to_string()
+    };
+    let action = custom_action("BopWaitServiceExit");
+    assert!(action.contains(r#"Execute="deferred""#) && action.contains(r#"Impersonate="no""#));
+    assert!(action.contains(r#"Return="check""#), "{action}");
+    // The uninstall's own action: after the stop (so before BopDataFolderRemove, which is right
+    // before RemoveFiles), on every REMOVE=ALL (an upgrade removes the old version so too), never
+    // stopping it, with the same line.
+    let uninstall = r#"Condition="REMOVE~=&quot;ALL&quot;""#;
+    assert!(
+        wxs.contains(&format!(
+            r#"<Custom Action="BopWaitServiceExitOnRemove" After="StopServices" {uninstall} />"#
+        )),
+        "BopWaitServiceExitOnRemove after StopServices on every uninstall"
+    );
+    assert!(wxs.contains(&format!(
+        r#"<SetProperty Id="BopWaitServiceExitOnRemove" Before="BopWaitServiceExitOnRemove" Sequence="execute" {uninstall}"#
+    )));
+    let on_remove = custom_action("BopWaitServiceExitOnRemove");
+    assert!(
+        on_remove.contains(r#"Execute="deferred""#) && on_remove.contains(r#"Impersonate="no""#)
+    );
+    assert!(on_remove.contains(r#"Return="ignore""#), "{on_remove}");
+    let remove = "$remove = 0; ";
+    assert_eq!(
+        set_property(&wxs, "BopWaitServiceExitOnRemove"),
+        set_property(&wxs, "BopWaitServiceExit").replace(remove, "$remove = 1; "),
+        "the uninstall waits with the same line, $remove = 1"
+    );
     let line = format_msi(
         &set_property(&wxs, "BopWaitServiceExit"),
         &[("[System64Folder]", &system32())],
@@ -334,8 +366,29 @@ fn the_msi_waits_for_the_service_process_to_end() {
     );
     let owner = "$owner = 'S-1-5-19'; ";
     let limit = "$limit = 60; ";
-    for part in [owner, limit, "Wait-Process -Timeout $limit "] {
+    let deadline = "$deadline = 90; ";
+    for part in [
+        owner,
+        limit,
+        deadline,
+        remove,
+        "Wait-Process -Timeout $limit ",
+        "WaitOne($deadline * 1000)",
+    ] {
         assert_eq!(script.matches(part).count(), 1, "{part} in {script}");
+    }
+    // Every CIM call is bounded: WixQuietExec never kills the line.
+    for call in ["Get-CimInstance ", "Invoke-CimMethod "] {
+        assert!(script.contains(call), "{call} in {script}");
+        for (i, _) in script.match_indices(call) {
+            let rest = &script[i..];
+            let end = rest.find(['|', ')', ';']).unwrap_or(rest.len());
+            assert!(
+                rest[..end].contains("-OperationTimeoutSec 30"),
+                "{call} without -OperationTimeoutSec 30: {}",
+                &rest[..end]
+            );
+        }
     }
     for path in ["Where-Object Path", "ExecutablePath", "INSTALLFOLDER"] {
         assert!(!script.contains(path), "no process path counts: {script}");
@@ -425,4 +478,68 @@ fn the_msi_waits_for_the_service_process_to_end() {
         "{text}"
     );
     assert!(still, "the stand-in ended before the limit: {text}");
+
+    // A process whose owner cannot be read (here GetOwnerSid named as a method that does not
+    // exist, so every call fails) is counted as the service's while it runs, and the line says
+    // so: a timeout never lets setup go on past a live process.
+    let filter = "'Name = ''blue-onyx-prism-service.exe'''";
+    let method = "-MethodName GetOwnerSid ";
+    assert_eq!(script.matches(filter).count(), 1, "{script}");
+    assert_eq!(script.matches(method).count(), 1, "{script}");
+    let mut unread = stand_in("60");
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, text) = run_line(&with("S-1-5-19", 2).replace(method, "-MethodName NoSuchMethod "));
+    let still = unread.try_wait().unwrap().is_none();
+    unread.kill().ok();
+    unread.wait().ok();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(" 1 process(es) of ")
+            && text.contains(", 1 of them counted because their owner could not be read")
+            && text.contains(", 1 still running after "),
+        "{text}"
+    );
+    assert!(still, "the stand-in ended before the limit: {text}");
+
+    // A process list that fails at once (here a query Windows refuses) is named as itself, never
+    // as a hang: exit 1 on an install, 0 on an uninstall.
+    for (remove_value, want) in [(0, 1), (1, 0)] {
+        let broken = line
+            .replace(filter, "'Name = '")
+            .replace(remove, &format!("$remove = {remove_value}; "));
+        let (code, text) = run_line(&broken);
+        assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");
+        assert!(
+            text.starts_with(
+                "Blue Onyx Prism stop wait: the list of the service's processes failed ("
+            ),
+            "{text}"
+        );
+    }
+
+    // The whole line past its deadline (here the wait outlasts it): it says so and ends, exit 1
+    // on an install (stops setup), 0 on an uninstall ($remove = 1), never waiting for the wait.
+    for (remove_value, want) in [(0, 1), (1, 0)] {
+        let mut stuck = stand_in("60");
+        std::thread::sleep(Duration::from_millis(300));
+        let short = with(&me, 60)
+            .replace(deadline, "$deadline = 3; ")
+            .replace(remove, &format!("$remove = {remove_value}; "));
+        let started = std::time::Instant::now();
+        let (code, text) = run_line(&short);
+        let took = started.elapsed();
+        let still = stuck.try_wait().unwrap().is_none();
+        stuck.kill().ok();
+        stuck.wait().ok();
+        assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");
+        assert!(
+            text.starts_with("Blue Onyx Prism stop wait: no answer within 3 s "),
+            "{text}"
+        );
+        assert!(
+            took < Duration::from_secs(30),
+            "the deadline took {took:?}: {text}"
+        );
+        assert!(still, "the stand-in ended before the deadline: {text}");
+    }
 }
