@@ -343,6 +343,20 @@ pub fn read_dacl_on_acl_volume(path: &Path) -> Result<Dacl> {
     }
 }
 
+/// The owner and DACL of the link at `path` itself (a junction or symbolic link: who may re-point
+/// it), not of what it names. Windows only; elsewhere [`read_dacl`] (a link's mode means nothing
+/// there, its owner is read by the caller).
+pub fn read_link_dacl(path: &Path) -> Result<Dacl> {
+    #[cfg(windows)]
+    {
+        windows_read(path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        read_dacl(path)
+    }
+}
+
 /// Whether the volume holding `dir` keeps permissions (Windows: `FILE_PERSISTENT_ACLS`; FAT and
 /// exFAT do not). Always true elsewhere.
 pub fn keeps_acls(dir: &Path) -> Result<bool> {
@@ -423,30 +437,82 @@ fn windows_read_dacl(dir: &Path) -> Result<Dacl> {
 /// [`windows_read_dacl`] without the volume check (the caller made it once for a whole tree).
 #[cfg(windows)]
 fn windows_read_entries(dir: &Path) -> Result<Dacl> {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    windows_read(dir, false)
+}
+
+/// The owner and DACL of `dir`: with `link`, of the entry itself (a junction or symbolic link,
+/// opened with `FILE_FLAG_OPEN_REPARSE_POINT`, whose own DACL says who may re-point it); else of
+/// what the path names (`GetNamedSecurityInfoW` reads through a link).
+#[cfg(windows)]
+fn windows_read(dir: &Path, link: bool) -> Result<Dacl> {
+    use anyhow::Context as _;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
+    use windows::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT,
+    };
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
         OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
     };
     let name = wide(dir.as_os_str());
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let mut owner = PSID::default();
     let mut dacl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `owner`, `dacl` and
-    // `sd` are live, writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed
-    // by `Descriptor`'s drop), and `owner` and `dacl` point into it (`dacl` null: a NULL DACL).
-    let rc = unsafe {
-        GetNamedSecurityInfoW(
-            windows::core::PCWSTR(name.as_ptr()),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            Some(&mut dacl),
-            None,
-            &mut sd,
-        )
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let rc = if link {
+        // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; no security
+        // attributes or template. The handle is closed below, exactly once.
+        let handle = unsafe {
+            CreateFileW(
+                windows::core::PCWSTR(name.as_ptr()),
+                READ_CONTROL.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        }
+        .with_context(|| format!("opening the link {} to read its permissions", dir.display()))?;
+        // SAFETY: `handle` is open with READ_CONTROL; `owner`, `dacl` and `sd` are live,
+        // writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed by
+        // `Descriptor`'s drop), and `owner` and `dacl` point into it, not into the handle.
+        let rc = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                what,
+                Some(&mut owner),
+                None,
+                Some(&mut dacl),
+                None,
+                Some(&mut sd),
+            )
+        };
+        // SAFETY: `handle` was opened above and is closed exactly once.
+        let _ = unsafe { CloseHandle(handle) };
+        rc
+    } else {
+        // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `owner`, `dacl`
+        // and `sd` are live, writable out pointers. On success `sd` owns a LocalAlloc'd
+        // descriptor (freed by `Descriptor`'s drop), and `owner` and `dacl` point into it
+        // (`dacl` null: a NULL DACL).
+        unsafe {
+            GetNamedSecurityInfoW(
+                windows::core::PCWSTR(name.as_ptr()),
+                SE_FILE_OBJECT,
+                what,
+                Some(&mut owner),
+                None,
+                Some(&mut dacl),
+                None,
+                &mut sd,
+            )
+        }
     };
     if rc != ERROR_SUCCESS {
         anyhow::bail!(

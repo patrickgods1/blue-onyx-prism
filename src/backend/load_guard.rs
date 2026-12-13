@@ -13,8 +13,10 @@
 //! - **Elevated runs.** Any other command, run elevated (Windows: an elevated token or SYSTEM;
 //!   Unix: effective uid 0; [`elevation`]), first checks the folders it would use ([`preflight`]),
 //!   and every choke point checks again on the folder it is about to load from or run in
-//!   ([`admit`]), after a staged update is swapped in ([`forget`]): each must be changeable by
-//!   administrators and this account only ([`verdict`]). [`decide`] is the whole rule, pure.
+//!   ([`admit`]): each must be changeable by administrators and this account only ([`verdict`]).
+//!   [`decide`] is the whole rule, pure. Such a run also swaps in no staged update and puts back
+//!   no set-aside install (`resources::manager::before_load`), reads no compiled-model cache
+//!   ([`no_cache`]) and runs with a `PATH` of system folders and admitted ones only.
 //!
 //! The choke points, one per kind: OpenVINO in [`super::libs::prepare_environment`] (the folder
 //! of the `openvino_c` library the finder picked, which [`super::OvCore::new`] then loads), a
@@ -25,11 +27,12 @@
 //! (`open_system`: the NVIDIA driver, NVML, DXGI) and short helper programs ([`crate::command`])
 //! are not runtimes of ours and pass.
 //!
-//! **Folder rule** ([`verdict`]), at one of two [`Depth`]s: [`Depth::Tree`] (a folder of code
+//! **Folder rule** ([`verdict`]), at one of three [`Depth`]s: [`Depth::Tree`] (a folder of code
 //! of ours: the runtime folders, `tools`) is the folder, everything in it (links followed to
-//! their targets) and every folder above it; [`Depth::Shallow`] (data, or a system folder we only
-//! load one file from: the training folder, a tool's working folder, a system CUDA library) is
-//! the entry itself and every folder above it. A missing path is judged by the nearest folder
+//! their targets) and every folder above it; [`Depth::Files`] (a system CUDA folder) the folder,
+//! the entries directly in it and the folders above; [`Depth::Shallow`] (data or one file: the
+//! training folder, a tool's working folder, a CUDA library) the entry itself and every folder
+//! above it. A missing path is judged by the nearest folder
 //! that exists above it: would what is made there be private ([`Verdict::Absent`] when so).
 //! - Windows: every allow entry that may write the entry (or, in a tree, anything in it) names
 //!   Administrators, SYSTEM, TrustedInstaller or this account, and so does each owner (unless
@@ -124,8 +127,13 @@ pub enum Depth {
     /// runtime folders, `tools`).
     Tree,
     /// The entry itself and every folder above it: data (the training folder, a tool's working
-    /// folder) or a system folder only one named library is loaded from.
+    /// folder) or one named library file.
     Shallow,
+    /// The folder itself, the entries directly in it (a link there also where it leads) and every
+    /// folder above it, never deeper: a system folder libraries are loaded from by name and by
+    /// path (the CUDA toolkit's `bin`, `/usr/lib/x86_64-linux-gnu`), whose sibling files the
+    /// loader may also pick up.
+    Files,
 }
 
 /// A path a command would load from or run in, for [`preflight`].
@@ -226,18 +234,27 @@ pub fn install(command: &str, class: Class) -> Elevation {
         class,
         elevation,
     });
+    super::libs::confine_path();
     POLICY.get().map_or(elevation, |p| p.elevation)
 }
 
-/// Whether this process's command loads nothing ([`Class::NoRuntime`]): code that would load a
-/// library only to learn something (the system CUDA probe of `resolve`) looks at files instead.
+/// Whether this process's command loads no runtime ([`Class::NoRuntime`], or [`Class::RunsTools`]
+/// alone: `fetch model:*`, the tool jobs of `train`): code that would load a library only to
+/// learn something (the system CUDA probe of `resolve`) looks at files instead.
 pub fn loads_nothing() -> bool {
-    current().is_some_and(|p| p.class == Class::NoRuntime)
+    current().is_some_and(|p| !p.class.allows(Use::Runtime))
 }
 
 /// Whether this run's folders are checked: a command is installed and runs elevated.
 pub fn checks_folders() -> bool {
     current().is_some_and(|p| p.elevation.is_elevated())
+}
+
+/// Whether a load skips the compiled-model caches ([`super::LoadRequest::no_cache`]): when asked,
+/// and always in a run whose folders are checked. OpenVINO's CACHE_DIR blobs and TensorRT engines
+/// live in the cache folder the service's account writes; an elevated run never reads them.
+pub fn no_cache(requested: bool) -> bool {
+    requested || checks_folders()
 }
 
 /// Run `f` on this thread with `command` / `class` / `elevation` in force (tests only).
@@ -365,8 +382,7 @@ pub fn preflight(folders: &[Folder]) -> Result<(), String> {
 
 /// The folders the runtimes of these options load from, as [`super::Runtimes::new_with`] finds
 /// them: OpenVINO ([`super::libs::openvino_install_dir`]), and with the `onnxruntime` feature
-/// the ONNX Runtime library's folder and `cuda-libs`; plus a staged update beside any of them
-/// (it is swapped in before the load, `resources::manager::before_load`). For [`preflight`].
+/// the ONNX Runtime library's folder and `cuda-libs`. For [`preflight`].
 pub fn runtime_folders(openvino_dir: Option<&Path>, ort: &super::OrtOptions) -> Vec<Folder> {
     let mut out = Vec::new();
     if let Some(d) = super::libs::openvino_install_dir(openvino_dir) {
@@ -395,25 +411,8 @@ pub fn runtime_folders(openvino_dir: Option<&Path>, ort: &super::OrtOptions) -> 
             ));
         }
     }
-    with_staged(out)
-}
-
-/// `folders` plus each one's staged update (`.<name>.pending` beside it) when there is one.
-pub fn with_staged(folders: Vec<Folder>) -> Vec<Folder> {
-    let mut out = Vec::with_capacity(folders.len());
-    for f in folders {
-        let staged = crate::resources::manager::pending_dir(&f.path).filter(|p| p.is_dir());
-        let (u, what, depth) = (f.u, f.what.clone(), f.depth);
-        out.push(f);
-        if let Some(p) = staged {
-            out.push(Folder::new(
-                u,
-                format!("a staged update of {what}"),
-                p,
-                depth,
-            ));
-        }
-    }
+    // A staged update (`.<name>.pending`) is not checked: a checked run never swaps one in
+    // (`manager::before_load`), and one the service staged would read as open.
     out
 }
 
@@ -732,6 +731,7 @@ fn verdict_at(
     match depth {
         Depth::Tree => walk(&real, me, seen, links),
         Depth::Shallow => entry_finding(&real, me, false).unwrap_or(Verdict::AdminOnly),
+        Depth::Files => files(&real, me, seen, links),
     }
 }
 
@@ -808,6 +808,48 @@ fn volume_finding(p: &Path) -> Option<Verdict> {
     }
 }
 
+/// The folder at `root` (real path) and the entries directly in it ([`Depth::Files`]); a link
+/// there is judged itself and where it leads (that entry and the folders above it).
+fn files(root: &Path, me: &Me, seen: &mut Vec<PathBuf>, links: usize) -> Verdict {
+    if let Some(v) = entry_finding(root, me, false) {
+        return v;
+    }
+    let rd = match std::fs::read_dir(root) {
+        Ok(rd) => rd,
+        Err(e) => return unreadable(root, e),
+    };
+    for e in rd {
+        let p = match e {
+            Ok(e) => e.path(),
+            Err(e) => return unreadable(root, e),
+        };
+        let link = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m.file_type().is_symlink(),
+            Err(e) => return unreadable(&p, e),
+        };
+        if let Some(v) = entry_finding(&p, me, link) {
+            return v;
+        }
+        if link {
+            if links >= MAX_LINK_DEPTH {
+                return unreadable(&p, "links nested too deep");
+            }
+            let target = std::fs::canonicalize(&p).ok().or_else(|| link_target(&p));
+            let Some(target) = target else {
+                return unreadable(&p, "a link whose target cannot be read");
+            };
+            if target.starts_with(root) {
+                continue;
+            }
+            match verdict_at(&target, Depth::Shallow, me, seen, links + 1) {
+                Verdict::AdminOnly | Verdict::Absent => {}
+                v => return v,
+            }
+        }
+    }
+    Verdict::AdminOnly
+}
+
 /// The folder at `root` (real path) and everything in it.
 fn walk(root: &Path, me: &Me, seen: &mut Vec<PathBuf>, links: usize) -> Verdict {
     let mut stack = vec![root.to_path_buf()];
@@ -858,8 +900,13 @@ fn walk(root: &Path, me: &Me, seen: &mut Vec<PathBuf>, links: usize) -> Verdict 
 /// Windows: who besides administrators and this account may change the entry at `p` (a folder
 /// or file, or the link that names it).
 #[cfg(windows)]
-fn entry_finding(p: &Path, me: &Me, _link: bool) -> Option<Verdict> {
-    let dacl = match super::acl::read_dacl_on_acl_volume(p) {
+fn entry_finding(p: &Path, me: &Me, link: bool) -> Option<Verdict> {
+    let read = if link {
+        super::acl::read_link_dacl(p)
+    } else {
+        super::acl::read_dacl_on_acl_volume(p)
+    };
+    let dacl = match read {
         Ok(d) => d,
         Err(e) => return Some(unreadable(p, format!("{e:#}"))),
     };
@@ -872,9 +919,16 @@ fn entry_finding(p: &Path, me: &Me, _link: bool) -> Option<Verdict> {
 }
 
 /// Windows: who besides administrators and this account may delete, rename or re-permission
-/// the folder `a` above the checked path.
+/// the folder `a` above the checked path. A folder above that is itself a link (junction or
+/// symbolic link) is judged as an entry too ([`entry_finding`], write rights on the link): whoever
+/// may write it can point it elsewhere.
 #[cfg(windows)]
 fn ancestor_finding(a: &Path, me: &Me) -> Option<Verdict> {
+    if std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink())
+        && let Some(v) = entry_finding(a, me, true)
+    {
+        return Some(v);
+    }
     let dacl = match super::acl::read_dacl(a) {
         Ok(d) => d,
         Err(e) => return Some(unreadable(a, format!("{e:#}"))),
@@ -935,10 +989,17 @@ fn ancestor_finding(a: &Path, me: &Me) -> Option<Verdict> {
     unix_ancestor_offender(m.uid(), m.mode(), me.uid, me.sudo).and_then(open)
 }
 
-/// Unix: nothing beyond the rule for folders above (a new entry gets this process's owner).
+/// Unix: the folder a missing path would be made in ([`unix_creation_offender`]).
 #[cfg(unix)]
-fn creation_finding(_p: &Path, _me: &Me) -> Option<Verdict> {
-    None
+fn creation_finding(p: &Path, _me: &Me) -> Option<Verdict> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(p) {
+        Ok(m) => unix_creation_offender(m.mode()).map(|who| Verdict::Open {
+            path: p.to_path_buf(),
+            who,
+        }),
+        Err(e) => Some(unreadable(p, e)),
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -981,6 +1042,14 @@ fn unix_ancestor_offender(uid: u32, mode: u32, me: u32, sudo: Option<u32>) -> Op
         return Some(writable_by(mode));
     }
     None
+}
+
+/// Unix rule for the folder a missing path would be made in (pure): writable by neither group nor
+/// others, sticky or not. In a sticky `/tmp` another account cannot rename what this process
+/// makes, but it can make the missing path first, its own and with its own contents.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn unix_creation_offender(mode: u32) -> Option<String> {
+    (mode & 0o022 != 0).then(|| writable_by(mode))
 }
 
 /// Unix rule for the owner of a folder above, or of a link naming one (pure): root, `me` or the

@@ -543,6 +543,72 @@ pub(crate) fn original_path() -> Option<std::ffi::OsString> {
     }
 }
 
+/// The folders of a confined `PATH` (S1d, pure): Windows' own default `PATH` entries under the
+/// Windows folder `system_root` (System32, the Windows folder, `System32\Wbem`,
+/// `System32\WindowsPowerShell\v1.0`), which only administrators may change. Kept rather than
+/// naming each helper program by full path: the helpers already start by full path
+/// (`crate::command::system32`, `system_info::windows_powershell_exe`), and a program a child
+/// starts by name still finds the system's own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn confined_path(system_root: &Path) -> Vec<PathBuf> {
+    let s32 = system_root.join("System32");
+    vec![
+        s32.clone(),
+        system_root.to_path_buf(),
+        s32.join("Wbem"),
+        s32.join("WindowsPowerShell").join("v1.0"),
+    ]
+}
+
+/// The Windows folder (`SystemRoot`, else `C:\Windows`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from)
+}
+
+/// The `PATH` a child process gets (`Command::env("PATH", ..)` when `Some`): in a run whose
+/// folders are checked (elevated, Windows) the confined one ([`confined_path`]), no runtime
+/// folder in it; else [`original_path`].
+pub(crate) fn child_path() -> Option<std::ffi::OsString> {
+    #[cfg(windows)]
+    if super::load_guard::checks_folders() {
+        return std::env::join_paths(confined_path(&system_root())).ok();
+    }
+    original_path()
+}
+
+/// S1d (Windows): in a run whose folders are checked, this process's `PATH` becomes
+/// [`confined_path`]; folders added later are admitted ones ([`prepend_to_path`]). A library
+/// loaded with `LOAD_WITH_ALTERED_SEARCH_PATH` (ONNX Runtime's CUDA and TensorRT providers load
+/// cuFFT, cuBLASLt, nvonnxparser and nvinfer_plugin by name) still searches every `PATH` folder,
+/// which no check covered. Once per process, right after the command's policy is set
+/// ([`super::load_guard::install`]). Nothing elsewhere (Unix reads `LD_LIBRARY_PATH` at start).
+pub(crate) fn confine_path() {
+    #[cfg(windows)]
+    {
+        if !super::load_guard::checks_folders() {
+            return;
+        }
+        static CONFINED: OnceLock<()> = OnceLock::new();
+        CONFINED.get_or_init(|| {
+            let Ok(joined) = std::env::join_paths(confined_path(&system_root())) else {
+                return;
+            };
+            ORIGINAL_PATH.get_or_init(|| joined.clone());
+            // SAFETY: called from `load_guard::install`, the first thing a command does on its
+            // thread, before it starts any thread of its own that could read the environment
+            // (the same moment `prepare_environment` relies on).
+            unsafe { std::env::set_var("PATH", &joined) };
+            note(format!(
+                "PATH confined to {} (an elevated run)",
+                joined.to_string_lossy()
+            ));
+        });
+    }
+}
+
 /// Prepend `dirs` to `PATH` (for child processes and anything that enumerates `PATH` itself)
 /// and register them for DLL loading ([`register_dll_dir`]), skipping entries already present.
 #[cfg(windows)]
@@ -1269,16 +1335,17 @@ pub(crate) unsafe fn static_symbol<T: Copy>(
 }
 
 /// Load one CUDA library by absolute path and keep it loaded. The load guard admits its folder
-/// itself (nobody else may add a file the library would pick up beside it) and the file, each
-/// with the folders above: a system folder (`/usr/lib/x86_64-linux-gnu`, the CUDA toolkit's
-/// `bin`) is never walked whole; `cuda-libs`, ours, was admitted whole by [`preload_cuda_libs`].
+/// with the files directly in it (the library picks up its siblings by name; nobody else may
+/// add or change one) and the file, each with the folders above: a system folder
+/// (`/usr/lib/x86_64-linux-gnu`, the CUDA toolkit's `bin`) is never walked deeper;
+/// `cuda-libs`, ours, was admitted whole by [`preload_cuda_libs`].
 fn open_cuda_lib(path: &Path) -> Result<(), String> {
     use super::load_guard::{Depth, Use, admit};
     if let Some(dir) = path.parent() {
         admit(
             Use::Runtime,
             &format!("the CUDA libraries in {}", dir.display()),
-            Some((dir, Depth::Shallow)),
+            Some((dir, Depth::Files)),
         )?;
     }
     admit(

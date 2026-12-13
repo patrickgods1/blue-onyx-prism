@@ -392,12 +392,12 @@ pub fn guard_preflight(
     }
     if class.allows(Use::Tools) {
         let tools = config.data_root().join(crate::resources::export::TOOLS_DIR);
-        folders.extend(guard::with_staged(vec![Folder::new(
+        folders.push(Folder::new(
             Use::Tools,
             "uv and the Python environments",
             tools,
             Depth::Tree,
-        )]));
+        ));
         if training {
             folders.push(Folder::new(
                 Use::Tools,

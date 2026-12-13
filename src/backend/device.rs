@@ -134,7 +134,12 @@ pub(crate) fn apply_core_properties(
     available: &[String],
 ) -> Result<()> {
     tracing::info!("OpenVINO available devices: {available:?}");
-    let cache = match &opts.cache_dir {
+    // S1d: an elevated run reads no compiled blob (`load_guard::no_cache`), not even by default.
+    let cache_dir = opts
+        .cache_dir
+        .as_ref()
+        .filter(|_| !super::load_guard::checks_folders());
+    let cache = match cache_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating OpenVINO cache dir {}", dir.display()))?;
@@ -952,7 +957,7 @@ pub(crate) fn load_model(
         needs_f32,
         tuning.hint,
         path,
-        req.no_cache,
+        super::load_guard::no_cache(req.no_cache),
     )?;
     let actual = primary;
     let compile_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);

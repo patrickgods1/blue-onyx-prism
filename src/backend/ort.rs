@@ -360,7 +360,7 @@ impl OrtRuntime {
         // when dynamic dims need pinning); for accelerators an unoptimized CPU session reads
         // them, so the EP compiles once, already with the pinned shapes.
         let original = ModelSource::File(path.clone());
-        let no_cache = req.no_cache;
+        let no_cache = super::load_guard::no_cache(req.no_cache);
         let threads = session_threads(target, self.intra_threads, sessions);
         let session = if target == Target::Cpu {
             Some(self.build_session(target, index, &original, &[], no_cache, threads)?)

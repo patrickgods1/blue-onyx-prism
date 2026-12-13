@@ -378,6 +378,19 @@ fn unix_rules() {
         unix_link_offender(999, ME, None).as_deref(),
         Some("its owner (uid 999)")
     );
+    // Fix 3: where a missing path would be made, sticky is no excuse (another account makes the
+    // path first in `/tmp`).
+    assert_eq!(unix_creation_offender(0o40755), None);
+    assert_eq!(unix_creation_offender(0o40700), None);
+    assert_eq!(
+        unix_creation_offender(0o41777).as_deref(),
+        Some("its group and others (mode 1777)"),
+        "/tmp"
+    );
+    assert_eq!(
+        unix_creation_offender(0o40775).as_deref(),
+        Some("its group (mode 0775)")
+    );
     // `SUDO_UID` counts only for root, and never names root itself.
     assert_eq!(sudo_uid(0, Some("1001")), Some(1001));
     assert_eq!(sudo_uid(0, Some(" 1001\n")), Some(1001));
@@ -520,23 +533,29 @@ fn a_refused_cuda_folder_is_never_put_on_the_search_path() {
     );
 }
 
-/// B2: a command that loads nothing (`list-resources`, `diagnostics`) still learns whether a
-/// system CUDA install is there, from its files, and never reaches the CUDA loader (which would
-/// latch and fail the command on an NVIDIA machine).
+/// B2: a command that loads nothing (`list-resources`, `diagnostics`) or only runs tools still
+/// learns whether a system CUDA install is there, from its files, and never reaches the CUDA
+/// loader (which would latch, or load cudart, cuBLAS and cuDNN for nothing).
 #[test]
 fn a_command_that_loads_nothing_finds_system_cuda_by_its_files() {
     let dir = TempDir::new("guard-system-cuda");
     junk_runtime(&dir);
     let marker = dir.display().to_string();
-    with_test_policy(
-        "blue-onyx-prism list-resources",
-        Class::NoRuntime,
-        Elevation::None,
-        || {
-            assert!(crate::resources::resolve::system_cuda(true, &[&dir]));
-            assert!(!crate::resources::resolve::system_cuda(false, &[&dir]));
-        },
-    );
+    // Fix 6: a command that only runs tools (`fetch model:*`) loads no runtime either.
+    for class in [Class::NoRuntime, Class::RunsTools] {
+        with_test_policy(
+            "blue-onyx-prism list-resources",
+            class,
+            Elevation::None,
+            || {
+                assert!(
+                    crate::resources::resolve::system_cuda(true, &[&dir]),
+                    "{class:?}"
+                );
+                assert!(!crate::resources::resolve::system_cuda(false, &[&dir]));
+            },
+        );
+    }
     assert!(
         !refusals().iter().any(|r| r.contains(&marker)),
         "{:?}",
@@ -634,4 +653,138 @@ fn program_files_passes_on_windows() {
 #[test]
 fn elevation_reads() {
     windows_token_elevated().unwrap();
+}
+
+/// Fix 5: an elevated run reads no compiled model (OpenVINO CACHE_DIR blobs, TensorRT engines):
+/// they live in the cache folder the service's account writes.
+#[test]
+fn an_elevated_run_reads_no_compiled_cache() {
+    for class in [Class::LoadsRuntime, Class::LoadsRuntimeAndRunsTools] {
+        with_test_policy(CMD, class, Elevation::Administrator, || {
+            assert!(no_cache(false), "{class:?}");
+            assert!(no_cache(true));
+        });
+        with_test_policy(CMD, class, Elevation::None, || {
+            assert!(!no_cache(false), "{class:?}");
+            assert!(no_cache(true));
+        });
+    }
+}
+
+/// Fix 4: `train retry-export` admits the run's `work` whole before the exporter unpickles the
+/// checkpoint kept there: one others can change is refused to an elevated run.
+#[test]
+fn an_elevated_retry_export_reads_the_whole_checkpoint_folder() {
+    let run = TempDir::new("guard-retry");
+    let weights = crate::training::retry::work_dir(&run)
+        .join("run")
+        .join("weights");
+    std::fs::create_dir_all(&weights).unwrap();
+    std::fs::write(weights.join("best.pt"), b"x").unwrap();
+    if !private_here(&run, Depth::Tree) || !open_up(&weights) {
+        return;
+    }
+    let cmd = "blue-onyx-prism train retry-export";
+    with_test_policy(cmd, Class::RunsTools, Elevation::Administrator, || {
+        let e = crate::training::retry::admit_checkpoint(&run).unwrap_err();
+        assert!(is_refusal(&format!("{e:#}"), cmd), "{e:#}");
+    });
+    with_test_policy(cmd, Class::RunsTools, Elevation::None, || {
+        crate::training::retry::admit_checkpoint(&run).unwrap();
+    });
+}
+
+/// Fix 1: an elevated run's `PATH` (Windows) holds the system's own folders and admitted ones
+/// only; a child (uv, Python) gets the system folders alone. An ordinary run is unchanged.
+#[test]
+fn an_elevated_run_gives_children_the_system_path_only() {
+    use crate::backend::libs::{child_path, confined_path, original_path, system_root};
+    let win = Path::new(r"C:\Windows");
+    let s32 = win.join("System32");
+    assert_eq!(
+        confined_path(win),
+        [
+            s32.clone(),
+            win.to_path_buf(),
+            s32.join("Wbem"),
+            s32.join("WindowsPowerShell").join("v1.0")
+        ]
+    );
+    let cmd = "blue-onyx-prism train";
+    with_test_policy(cmd, Class::RunsTools, Elevation::Administrator, || {
+        if cfg!(windows) {
+            let dirs: Vec<PathBuf> = std::env::split_paths(&child_path().unwrap()).collect();
+            assert_eq!(dirs, confined_path(&system_root()));
+        } else {
+            assert_eq!(child_path(), original_path());
+        }
+    });
+    with_test_policy(cmd, Class::RunsTools, Elevation::None, || {
+        assert_eq!(child_path(), original_path());
+    });
+}
+
+/// Nit: a folder above that is a link (here a junction) is judged by who may write the link
+/// itself, since whoever may can point it elsewhere: a grant on the junction alone (`icacls /L`,
+/// its target untouched) makes what is under it open.
+#[cfg(windows)]
+#[test]
+fn a_link_above_is_judged_by_who_may_re_point_it() {
+    let root = TempDir::new("guard-junction");
+    let target = root.join("target");
+    std::fs::create_dir_all(target.join("inner")).unwrap();
+    let link = root.join("link");
+    let out = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let inner = link.join("inner");
+    if !private_here(&inner, Depth::Shallow) {
+        return;
+    }
+    let out = std::process::Command::new("icacls")
+        .arg(&link)
+        .args(["/L", "/grant", "*S-1-1-0:(W)", "/Q"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        folder_verdict(&target),
+        Verdict::AdminOnly,
+        "the target is untouched"
+    );
+    match verdict(&inner, Depth::Shallow) {
+        Verdict::Open { path, who } => {
+            assert_eq!(path, std::path::absolute(&link).unwrap());
+            assert_eq!(who, "S-1-1-0");
+        }
+        v => panic!("{v:?}"),
+    }
+}
+
+/// Nit: a system CUDA folder is read with the entries directly in it ([`Depth::Files`]): one of
+/// them open is found; one a level deeper is not (a tree walk would).
+#[test]
+fn a_files_check_reads_the_entries_directly_in_the_folder() {
+    let root = TempDir::new("guard-files");
+    let direct = root.join("direct");
+    let deeper = root.join("sub").join("deeper");
+    std::fs::create_dir_all(&direct).unwrap();
+    std::fs::create_dir_all(&deeper).unwrap();
+    if !private_here(&root, Depth::Tree) || !open_up(&deeper) {
+        return;
+    }
+    assert_eq!(verdict(&root, Depth::Files), Verdict::AdminOnly);
+    assert!(matches!(verdict(&root, Depth::Tree), Verdict::Open { .. }));
+    assert!(open_up(&direct));
+    match verdict(&root, Depth::Files) {
+        Verdict::Open { path, .. } => {
+            assert_eq!(path.canonicalize().unwrap(), direct.canonicalize().unwrap())
+        }
+        v => panic!("{v:?}"),
+    }
+    assert_eq!(verdict(&root, Depth::Shallow), Verdict::AdminOnly);
 }

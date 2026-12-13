@@ -329,8 +329,9 @@ impl Tree {
             }
         }
         // BE-15: the service prepends the runtime library dirs (OpenVINO, ONNX Runtime, CUDA) to
-        // PATH on Windows; the export's Python must not pick up those DLLs. None elsewhere.
-        if let Some(path) = crate::backend::libs::original_path() {
+        // PATH on Windows; the export's Python must not pick up those DLLs. An elevated run (S1d)
+        // gives the system folders only. None elsewhere.
+        if let Some(path) = crate::backend::libs::child_path() {
             c.env("PATH", path);
         }
         for (k, v) in &cmd.env {
