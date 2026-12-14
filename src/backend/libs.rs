@@ -1577,8 +1577,8 @@ thread_local! {
 }
 
 /// Run `f` on this thread with `env` as what the CUDA search reads (tests only: the process
-/// environment and [`PATH_BEFORE_CONFINING`] reach every test).
-#[cfg(test)]
+/// environment and [`PATH_BEFORE_CONFINING`] reach every test). Only Windows tests use it.
+#[cfg(all(test, windows))]
 pub(crate) fn with_cuda_env<R>(env: CudaEnv, f: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
