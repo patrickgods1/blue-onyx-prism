@@ -6,7 +6,7 @@
 //! when the user starts a training run. Nothing here is downloaded automatically.
 //!
 //! Where the hashes come from: RF-DETR checkpoints downloaded from Roboflow's bucket and hashed
-//! (their MD5 matches the `rfdetr` 1.11.2 package's own table); Hugging Face LFS `oid`s for the
+//! (their MD5 matches the `rfdetr` 1.12.1 package's own table); Hugging Face LFS `oid`s for the
 //! RT-DETRv2 / D-FINE safetensors and the downloaded, hashed `config.json` /
 //! `preprocessor_config.json` at the pinned commits.
 

@@ -65,10 +65,10 @@ PyTorch's because the child process inherits the service's `CUDA_VISIBLE_DEVICES
 
 | Family | Sizes | Trainer | Base weights | Licence of the result | Service family |
 |---|---|---|---|---|---|
-| YOLO26 | n, s, m, l, x | Ultralytics 8.4.197 | the model export's `model:yolo26<size>` `.pt` pins | AGPL-3.0 | `yolo26` (end-to-end `[1, 300, 6]`) |
+| YOLO26 | n, s, m, l, x | Ultralytics 8.4.216 | the model export's `model:yolo26<size>` `.pt` pins | AGPL-3.0 | `yolo26` (end-to-end `[1, 300, 6]`) |
 | YOLO11 | n, s, m, l, x | Ultralytics | `model:yolo11<size>` | AGPL-3.0 | `yolo8` (`[1, 4 + C, A]`, NMS in the service) |
 | YOLOv8 | n, s, m, l, x | Ultralytics | `model:yolov8<size>` | AGPL-3.0 | `yolo8` |
-| RF-DETR | nano, small, medium, base, large | `rfdetr` 1.11.2 (its training stack) | Roboflow's COCO checkpoints (`train-base:rfdetr-<size>`, the package's own pins, SHA-256 checked) | Apache-2.0 | `rfdetr` |
+| RF-DETR | nano, small, medium, base, large | `rfdetr` 1.12.1 (its training stack) | Roboflow's COCO checkpoints (`train-base:rfdetr-<size>`, the package's own pins, SHA-256 checked) | Apache-2.0 | `rfdetr` |
 | RT-DETRv2 | s (R18), m (R34), l (R50), x (R101) | transformers 5.17 `RTDetrV2ForObjectDetection` + `Trainer` | `PekingU/rtdetr_v2_r*vd` at pinned commits | Apache-2.0 | `detr` |
 | D-FINE | s, m, l, x | transformers `DFineForObjectDetection` + `Trainer` | `ustc-community/dfine-*-coco` (COCO-only checkpoints) | Apache-2.0 | `detr` |
 
@@ -145,10 +145,10 @@ benchmarked by the service's benchmark runner (held-out AP50 0.572, 92 ms p50 on
   have not been installed on a machine yet.
 - Contents: torch 2.14.1 / torchvision 0.29.1 (2.14 is the last PyTorch with CUDA 12.6 builds and Pascal
   kernels: 2.15 ships `cu132` / `cu134` only, Turing and newer; the weekly upstream check reports a
-  torch / torchvision release only once it has wheels on `cu126` and `cu130`), ultralytics 8.4.197, transformers 5.22.1, accelerate
-  1.15.0, rfdetr 1.11.2 with its training extra except `roboflow` (only for uploading to Roboflow; it
+  torch / torchvision release only once it has wheels on `cu126` and `cu130`), ultralytics 8.4.216, transformers 5.24.0, accelerate
+  1.16.0, rfdetr 1.12.1 with its training extra except `roboflow` (only for uploading to Roboflow; it
   pins a second OpenCV build that would overwrite Ultralytics' `cv2`), onnx, onnxruntime, onnxslim;
-  for the footage import and auto-labelling (below) PyAV 18.1.0 (`av`; 19 needs Python 3.12) and yt-dlp 2026.10.26.
+  for the footage import and auto-labelling (below) PyAV 18.1.1 (`av`; 19 needs Python 3.12) and yt-dlp 2026.10.26.
   The shared pins match the export environment, so a trained model is exported like a downloaded one.
 - Size: about 450 MB download / 1.5 GB on disk on macOS; about 3 GB download / 6.5 GB on disk with
   CUDA. Over 500 MB, so the first run needs `allow_large_downloads`, the page's confirmation box or

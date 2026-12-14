@@ -23,32 +23,32 @@
 #
 # The shared pins (ultralytics, torch, onnx, onnxruntime, transformers, ...) are the model export's
 # (requirements-model-export.txt), so a trained model is exported exactly like a downloaded one.
-ultralytics==8.4.197
+ultralytics==8.4.216
 torch==2.14.1
 torchvision==0.29.1
 onnx==1.23.2
-onnxslim==0.1.98
-onnxruntime==1.31.1
-transformers==5.22.1
+onnxslim==0.1.99
+onnxruntime==1.32.0
+transformers==5.24.0
 safetensors==0.8.0
 huggingface-hub==2.4.0
-pyyaml==6.0.3
+pyyaml==6.0.4
 # transformers.Trainer (RT-DETRv2, D-FINE).
-accelerate==1.15.0
+accelerate==1.16.0
 # RF-DETR (Apache-2.0; the Plus XL / 2XL models are not offered). Its `train` extra minus
 # `roboflow` (only used to upload to Roboflow, and it pins a second OpenCV build that would
 # overwrite Ultralytics' cv2).
-rfdetr==1.11.2
-peft==0.21.2
+rfdetr==1.12.1
+peft==0.22.0
 pytorch-lightning==2.6.6
 torchmetrics[detection]==1.8.2
-hotcoco==1.0.1
-faster-coco-eval==1.8.0
+hotcoco==1.2.1
+faster-coco-eval==1.8.1
 ultrafast-pycocotools==0.1.14
-vernier==0.5.5
+vernier==0.6.0
 pycocotools==2.0.11
 scipy==1.17.1
-simplejpeg==1.9.0
+simplejpeg==1.10.1
 torch-hungarian==0.1.0rc0
 # Footage import and auto-labelling (blue-onyx-prism train import / train autolabel,
 # scripts/import_footage.py and scripts/autolabel.py). PyAV decodes video and runs FFmpeg's
@@ -57,5 +57,5 @@ torch-hungarian==0.1.0rc0
 # (Unlicense) downloads a video URL the user confirmed the licence of; video-only formats, so it
 # never needs an ffmpeg binary to merge streams. The auto-labelers (MM-Grounding-DINO, Qwen3-VL,
 # SigLIP 2) run on transformers above; RF-DETR on rfdetr above.
-av==18.1.0
+av==18.1.1
 yt-dlp==2026.10.26

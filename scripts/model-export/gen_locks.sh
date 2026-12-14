@@ -8,7 +8,10 @@
 #
 # Use the pinned uv (catalog `tool:uv`, src/resources/catalog/). The timestamp freezes the
 # transitive dependencies; keep it at least two weeks in the past and update the pins in
-# requirements-model-export.txt in the same commit.
+# requirements-model-export.txt in the same commit. EXCLUDE_NEWER_PACKAGES gives single packages a
+# later cutoff (`uv --exclude-newer-package`): a pin bumped past the timestamp resolves while every
+# other package stays where the timestamp left it. Drop an entry once the timestamp passes its date;
+# EXCLUDE_NEWER_PACKAGES="" in the environment resolves with the timestamp alone.
 #
 # - locks/macos-arm64.txt: macOS arm64 (macOS 14+, the oldest PyTorch 2.14 supports), from PyPI.
 # - locks/torch-cpu-index.txt: Linux x86_64 / aarch64 and Windows x86_64, with torch/torchvision
@@ -17,6 +20,11 @@
 set -eu
 UV="$1"
 EXCLUDE_NEWER="${2:-2026-11-02T00:00:00Z}"
+# The pins bumped in #187 (released by 2026-11-21) and filelock 4.3.1 (OSV advisories fixed in 4.3.0;
+# 4.3.2 is from 2026-11-27).
+EXCLUDE_NEWER_PACKAGES="${EXCLUDE_NEWER_PACKAGES-ultralytics=2026-11-24T00:00:00Z onnxslim=2026-11-24T00:00:00Z
+  onnxruntime=2026-11-24T00:00:00Z transformers=2026-11-24T00:00:00Z pyyaml=2026-11-24T00:00:00Z
+  filelock=2026-11-24T00:00:00Z}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 IN="$DIR/../requirements-model-export.txt"
 OUT="$DIR/locks"
@@ -28,6 +36,7 @@ compile() { # <python-platform> <output> [extra args]
   # Resolved into a new file, then copied: uv prefers the versions already in an existing output
   # file, so writing over the old lock would keep its versions and a new cutoff would change nothing.
   t="$1"; o="$2"; shift 2
+  for p in $EXCLUDE_NEWER_PACKAGES; do set -- "$@" --exclude-newer-package "$p"; done
   f="$TMP/fresh-$(basename "$o")"
   MACOSX_DEPLOYMENT_TARGET=14.0 UV_NO_CONFIG=1 UV_CACHE_DIR="$TMP/cache" "$UV" pip compile "$IN" \
     --python-version 3.11 --python-platform "$t" --generate-hashes --only-binary :all: \
