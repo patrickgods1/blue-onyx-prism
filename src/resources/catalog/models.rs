@@ -481,8 +481,11 @@ pub(crate) const MDV6_ULTRALYTICS_VERSION: &str = "ultralytics-8.4.216+zenodo-15
 /// version is not loaded until it is exported again (`export::is_outdated`). A new exporter of the
 /// same recipe and weights writes the same model, so a manifest whose version is the current one
 /// with the prefix of an earlier exporter listed here still counts. A bump that changes what an
-/// export writes (opset, graph, outputs) must not be listed: its earlier exports then need a new
-/// export.
+/// export computes (opset, inputs, outputs, weights, any operator on values) must not be listed:
+/// its earlier exports then need a new export. Checked per bump by exporting the same weights with
+/// both: Ultralytics 8.4.216 wrote byte-identical graphs (yolo26s); transformers 5.24.0 adds only
+/// shape bookkeeping to RF-DETR (Shape / Gather / Unsqueeze / Concat / Reshape, 2008 -> 2104
+/// nodes), with outputs bit-identical to 5.22.1's in ONNX Runtime (rfdetr-large, four frames).
 pub const EARLIER_EXPORTERS: &[(&str, &str)] = &[
     ("ultralytics-8.4.216+", "ultralytics-8.4.197+"),
     ("ultralytics-8.4.216+", "ultralytics-8.4.184+"),
