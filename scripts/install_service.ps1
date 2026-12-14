@@ -22,7 +22,8 @@
       <data root>\openvino and <data root>\onnxruntime, or the folder openvino_dir /
       onnxruntime_dir names). C:\Program Files\Blue Onyx Prism, extracted as administrator,
       passes, and so does a folder an earlier run of this script set up; a folder in the users'
-      profiles (C:\Users, the profile list's folder; an administrator's own too) or a new one
+      profiles (C:\Users, the profile list's folder and every profile it names, wherever it
+      lives; an administrator's own too) or a new one
       straight under C:\ (where every signed-in user may write) does not. It is given as a full
       drive path with its long names (no 8.3 name).
     - No folder above it (or above the data root) lets anyone else rename or delete it, so
@@ -53,13 +54,21 @@
       script moves none of it (a move made as administrator over files the old service's account
       could still change could be redirected): it stops before any change and names the steps to
       take by hand (README "Upgrading an archive install"): remove the old service, extract this
-      release to a new folder, run this script from there, copy what you keep into the data root
-      yourself (robocopy /XJ /SL), and run this script again, so the copied config's folders are
-      checked. An existing service started with --config naming another file is refused
-      (pass -DataRoot with that file's folder).
+      release to a new folder, run this script from there with -NoStart (the service stays
+      disabled while the old folder is read), copy what you keep into the data root yourself
+      (robocopy /XJD /XJF, which copies and follows no link), run this script with -NoStart
+      again, so the copied config's folders are checked, and once more without -NoStart, then
+      delete the old folder with blue-onyx-prism-service.exe --remove-data-folder (link-safe).
+      An existing service started with --config naming another file is refused (pass -DataRoot
+      with that file's folder).
+    - The data root, when it exists, holds no junction, symbolic link or other reparse point in
+      dataset, models, training or a folder the config names inside it, and no file or folder
+      below it gives LocalService permissions (one walk that never enters a link).
+    - The config's keys are written in the service's case (it reads cache_dir, never Cache_Dir).
     - Each openvino_dir / onnxruntime_dir the config names outside the install dir and the data
       root passes the data root's rule (the service loads DLLs from it).
-    - auth, tools\hf and the folders the config names (below) are not junctions or links.
+    - auth, tools\hf and the folders the config names (below) are not junctions or links, and no
+      folder the config names is in auth or tools\hf.
     - Each models_dir / cache_dir / save_image_path / log_path / collect.dir /
       collect.review_dir / training.dir the config names gets Modify, so one outside the data
       root passes the data root's rule, and one in the install dir is refused (relative
@@ -72,8 +81,9 @@
       by Administrators, SYSTEM or an administrator that nobody else can write to (a missing one
       is made with a protected DACL: Administrators, SYSTEM, the service account). An existing one
       is granted only when it is empty (one that inherits then gets that DACL) or when it has a
-      protected DACL that already names the service (an earlier run's grant); one holding files
-      otherwise is refused. None may be the install dir or the data root, or a
+      protected DACL that already gives the service Modify on what is inside (an Allow entry,
+      inherited by files and folders, with at least Modify: an earlier run's grant); one holding
+      files otherwise is refused, a read-only or deny entry naming the service included. None may be the install dir or the data root, or a
       folder above them; one inside the data root follows its rule instead, and no folder from
       there down to it may be a junction or link (checked again right before each folder is made
       and each grant).
@@ -110,7 +120,7 @@
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout,
       the first time this script runs the exe, after the install dir has its permissions),
       so an OS restart gives the service time for its bounded stop
-    - Sets the service to start automatically and starts it
+    - Sets the service to start automatically and starts it (with -NoStart it stays disabled)
     Needs Windows PowerShell 5.1, or PowerShell 7.2 or later, in Full Language mode.
 .PARAMETER InstallDir
     Directory containing blue-onyx-prism-service.exe (default: the parent of this script's folder).
@@ -127,7 +137,8 @@
 .PARAMETER DataRoot
     The folder of the service's config and data (default %ProgramData%\BlueOnyxPrism; see above).
 .PARAMETER NoStart
-    Do not start the service after installing.
+    Leave the service disabled: not started now, nor at the next boot (the first steps of an
+    upgrade by hand). A run without it sets the service to start automatically and starts it.
 .PARAMETER CheckOnly
     Run the checks only and change nothing (needs no administrator rights): says whether this
     install dir and data root would be accepted.
@@ -331,16 +342,12 @@ $exe = Join-Path $InstallDir "blue-onyx-prism-service.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     Stop-Install "blue-onyx-prism-service.exe not found in '$InstallDir'. Pass -InstallDir."
 }
-# Never in the users' profiles: the walk below trusts the administrators' own accounts, and a
-# profile is its user's to change (an administrator's too, from any of their programs).
-$profileRoots = @("$env:SystemDrive\Users", (Split-Path -Parent $env:PUBLIC))
-$profilesKey = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -Name ProfilesDirectory -ErrorAction SilentlyContinue
-if ($profilesKey) { $profileRoots += [Environment]::ExpandEnvironmentVariables([string]$profilesKey.ProfilesDirectory) }
-foreach ($r in @($profileRoots | Where-Object { $_ } | Select-Object -Unique)) {
-    $long = $r
-    try { $long = [BopFiles]::LongPath($r) } catch { $long = $r }
-    if ((Test-BopWithin $InstallDir $r) -or (Test-BopWithin $InstallDir $long)) {
-        Stop-Install "the install dir $InstallDir is in $long, the users' profiles: a profile is its user's to change. Extract the release archive, as administrator, into a folder only administrators can change, such as C:\Program Files\Blue Onyx Prism, and run this script from there."
+# Never in the users' profiles, wherever they live (Get-BopProfileRoots): the walk below trusts
+# the administrators' own accounts, and a profile is its user's to change (an administrator's
+# too, from any of their programs).
+foreach ($r in @(Get-BopProfileRoots)) {
+    if (Test-BopWithin $InstallDir $r) {
+        Stop-Install "the install dir $InstallDir is in $r, the users' profiles: a profile is its user's to change. Extract the release archive, as administrator, into a folder only administrators can change, such as C:\Program Files\Blue Onyx Prism, and run this script from there."
     }
 }
 
@@ -505,18 +512,28 @@ if ($null -ne (Get-BopAttributes $cfgFile)) {
 # A config path as a full path ($Base for a relative one), $null when the config omits it; a
 # dotted name is a key of a section (collect.dir). Only a plain drive path passes
 # (Get-BopPathProblem, audit S1c S4).
+# The member $Key of the config object $Obj, $null when absent. PowerShell finds a member in any
+# case, the service only by its exact name (another case is no key to it: the service would use
+# its default where this script checked the value), so a key in another case is refused.
+function Get-ConfigMember($Obj, [string]$Key) {
+    $m = $Obj.PSObject.Properties[$Key]
+    if ($m -and $m.Name -cne $Key) {
+        Stop-Install "$cfgFile names $($m.Name), which the service does not read (keys are case-sensitive; it would use its default for $Key). Write it as $Key and run this script again."
+    }
+    return $m
+}
 function Get-ConfigPath([string]$Name, [string]$Base) {
     if ($null -eq $cfg) { return $null }
     $obj = $cfg
     $keys = $Name.Split('.')
     for ($i = 0; $i -lt $keys.Count - 1; $i++) {
         if ($obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
-        $m = $obj.PSObject.Properties[$keys[$i]]
+        $m = Get-ConfigMember $obj $keys[$i]
         if (-not $m -or $null -eq $m.Value) { return $null }
         $obj = $m.Value
     }
     if ($obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
-    $m = $obj.PSObject.Properties[$keys[-1]]
+    $m = Get-ConfigMember $obj $keys[-1]
     if (-not $m -or -not $m.Value) { return $null }
     $v = [string]$m.Value
     $why = Get-BopPathProblem $v
@@ -538,7 +555,7 @@ if ($cfg) {
     # Without a cache_dir key the service uses cache beside its exe, in the install dir, where it
     # gets no permission (and writes that default back into the config). An empty one turns the
     # cache off; any other is checked with the folders below.
-    if ($null -eq $cfg.PSObject.Properties['cache_dir']) {
+    if ($null -eq (Get-ConfigMember $cfg 'cache_dir')) {
         Stop-Install "$cfgFile names no cache_dir, so the service would keep its model cache in the install dir $InstallDir, where it gets no permission. Set cache_dir to $(Join-Path $dataRoot 'cache') in it and run this script again."
     }
     # The runtime folders the config names (relative ones against the install dir, as the service
@@ -659,6 +676,11 @@ foreach ($named in @(
     if (Test-BopWithin $d $InstallDir) {
         Stop-Install "$key $d is in the install dir $InstallDir, which holds only the program: the service gets no permission there. Name a folder in the data root $dataRoot (a full path) in $cfgFile and run this script again."
     }
+    foreach ($private in @((Join-Path $dataRoot 'auth'), (Join-Path $dataRoot 'tools\hf'))) {
+        if (Test-BopWithin $d $private) {
+            Stop-Install "$key $d is in $private, which holds the accounts, the HTTPS key or the Hugging Face token and gets permissions of its own. Name another folder in the data root $dataRoot in $cfgFile and run this script again."
+        }
+    }
     $dataDirs.Add($d)
     $own = Get-BopOwnRoot $d
     if ($own) {
@@ -701,9 +723,30 @@ foreach ($named in @(
             }
         } elseif (-not (Test-BopProtected $d)) {
             Stop-Install "$key $d is not protected (it takes its permissions from the folder above) and holds files, so it is another program's or user's folder: the service would get Modify on all of it. Name a new folder in the config (this script makes it with permissions of its own) and run this script again."
-        } elseif (@(Get-BopExplicitSids (Get-BopEntrySd $d)) -notcontains $svcSid) {
+        } elseif (-not (Test-BopServiceGranted (Get-BopEntrySd $d) $svcSid)) {
             Stop-Install "$key $d holds files and its permissions do not name the service ($runAs), so it is not a folder this script gave the service: Modify would hand it everything in it. Name a new or empty folder in the config (this script makes and protects it) and run this script again."
         }
+    }
+}
+# The data root as it is now (it exists from a second run on, after data was copied in): no link
+# where data is copied or the config's folders are (a copy or this script's grant would follow
+# it; robocopy's /XJD /XJF copies none, this catches a copy made otherwise), and no entry for
+# LocalService anywhere below the root (an MSI install from before the service's own account
+# made protected folders such as auth\tls, which the root's DACL does not reach). Never enters a
+# link (Get-BopDataRootWalk).
+if (-not $makeRoot) {
+    Write-Host "Checking every file and folder in $dataRoot ..."
+    $linkFree = @(@('dataset', 'models', 'training') | ForEach-Object { Join-Path $dataRoot $_ }) + @($dataDirs | Where-Object { Test-BopWithin $_ $dataRoot })
+    try {
+        $walk = Get-BopDataRootWalk $dataRoot $linkFree
+    } catch {
+        Stop-Install "$dataRoot could not be read through ($(Get-BopOneLine $_.Exception.Message)). Fix that and run this script again."
+    }
+    if ($walk.Links.Count -gt 0) {
+        Stop-Install "$dataRoot holds a junction, symbolic link or other reparse point where data is copied or a folder the config names is: $($walk.Links -join '; '). A copy into it, or this script's grant, would follow it. See where each leads, remove it (rmdir removes a link and leaves its target alone), copy that data again with robocopy /E /XJD /XJF, and run this script again."
+    }
+    if ($walk.LocalService.Count -gt 0) {
+        Stop-Install "$dataRoot holds files or folders that give LocalService permissions (an MSI install from before the service had its own account, or a grant by hand): $($walk.LocalService -join '; ') (the first $($walk.LocalService.Count) found). LocalService is shared with Windows services that keep running, so this script does not rewrite them. Pass a new -DataRoot, or have an administrator remove LocalService's entries from $dataRoot and everything in it, and run this script again."
     }
 }
 $dataDirs = @($dataDirs | Where-Object { $_ -ine $dataRoot } | Select-Object -Unique)
@@ -932,10 +975,15 @@ foreach ($rule in @(
     }
 }
 
-Set-Service -Name $ServiceName -StartupType Automatic
-Write-Host "Service $ServiceName set to start automatically."
-
-if (-not $NoStart) {
+# -NoStart leaves the service Disabled (it was registered so): during an upgrade by hand it runs
+# as the same virtual account the old one did, which can still change the old folder, so it must
+# not start (at a reboot, say) while data is copied out of there. A run without -NoStart, after
+# every check passed, sets it to start automatically and starts it.
+if ($NoStart) {
+    Write-Host "Service $ServiceName left disabled (-NoStart). Run scripts\install_service.ps1 again without -NoStart to start it."
+} else {
+    Set-Service -Name $ServiceName -StartupType Automatic
+    Write-Host "Service $ServiceName set to start automatically."
     Write-Host "Starting service ..."
     Start-Service $ServiceName
     Start-Sleep -Seconds 3

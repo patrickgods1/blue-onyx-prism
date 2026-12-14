@@ -34,17 +34,27 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   not a quoted full `.exe` path without `%` (remove such a service with `sc.exe delete`). Upgrade
   by hand (README "Upgrading an archive install"): remove the old service (`uninstall_service.ps1`
   from the old folder; it keeps the data), extract the new release to a new folder and run its
-  `install_service.ps1 -NoStart`, copy `dataset`, `models` and `training` (without its runs'
-  `work`) with `robocopy /E /XJ /SL` and the config into the data root (set `download_dir` to the
-  data root and `cache_dir` and `log_path` to folders in it; check `allowed_networks`,
-  `detection_clients`, the TLS paths, `onnxruntime_dir` and
-  `openvino_dir`), never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`, run
-  `install_service.ps1 -NoStart` again, which checks every folder the copied config names, and
-  create your account again with `user add` (a new HTTPS certificate and API token too). A folder
-  the config names outside the data root that already holds files gets the service's Modify only
-  when its permissions name the service already; `collect.dir`, `collect.review_dir` and
-  `training.dir` follow that rule too. Use `--config` with the data root's config for console commands
-  on the service's config.
+  `install_service.ps1 -NoStart` (the service stays disabled until the last step, so no restart
+  starts it while data is copied), check that `sc.exe query` says STOPPED, copy `dataset`, `models`
+  and `training` (without its runs' `work`) with `robocopy /E /XJD /XJF` (no junction or symbolic
+  link is copied or followed) and the config into the data root (set `download_dir` to the data
+  root and `cache_dir` and `log_path` to folders in it; `models[].path`, `models[].classes` and
+  `training.datasets` that name the old folder must name the copies; check `allowed_networks`,
+  `detection_clients`, the TLS paths, `onnxruntime_dir` and `openvino_dir`), never `openvino`,
+  `onnxruntime`, `tools`, `cache` or `auth`, run `install_service.ps1 -NoStart` again, which checks
+  every folder the copied config names and walks the data root (a junction or link where data was
+  copied or a named folder is, or a LocalService entry on any file or folder in it, is refused,
+  naming the paths), create your account again with `user add` (a new HTTPS certificate and API
+  token too), then run `install_service.ps1` without `-NoStart`, which sets the service automatic
+  and starts it, and delete the old folder with `blue-onyx-prism-service.exe --remove-data-folder
+  <old folder>` (never follows a link). A folder the config names outside the data root that
+  already holds files gets the service's Modify only when its permissions already hold the grant
+  (an allow entry for the service that files and folders inherit, at least Modify; a read-only or
+  deny entry does not count); `collect.dir`, `collect.review_dir` and `training.dir` follow that
+  rule too, and none may be in `<data root>\auth` or `<data root>\tools\hf`. Config keys are read
+  by their exact case, as the service reads them: a key in another case is refused. The users'
+  profiles include every profile Windows lists, wherever it lives. Use `--config` with the data
+  root's config for console commands on the service's config.
 - **Behaviour change (command line, run as administrator or root): commands that load the
   runtimes or run the tools check their folders first.** The console server (`blue-onyx-prism`
   with no command), `list-devices`, `benchmark` (and `blue-onyx-prism-benchmark`), `fetch

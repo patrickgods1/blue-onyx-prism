@@ -642,7 +642,7 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     $dir = New-InstallDir 'svc-earlier-here' @{ port = 32168 }
     New-Item -ItemType Directory -Path (Join-Path $dir 'dataset\cam') -Force | Out-Null
     $r = Invoke-Check $dir
-    Check ($r.Code -ne 0 -and $r.Text -match 'svc-earlier-here holds blue_onyx_prism_config_service\.json, dataset: the config and data of an install made by an earlier version' -and $r.Text -match 'This version moves nothing' -and $r.Text -match 'uninstall_service\.ps1' -and $r.Text -match '/E /XJ /SL' -and $r.Text -match 'Never copy openvino, onnxruntime, tools, cache or auth' -and $r.Text -match 'install_service\.ps1 -NoStart again' -and $r.Text -match 'user add' -and $r.Text -match 'Upgrading an archive install') "an install dir holding an earlier install's config and data is refused with the steps by hand ($($r.Text))"
+    Check ($r.Code -ne 0 -and $r.Text -match 'svc-earlier-here holds blue_onyx_prism_config_service\.json, dataset: the config and data of an install made by an earlier version' -and $r.Text -match 'This version moves nothing' -and $r.Text -match 'uninstall_service\.ps1' -and $r.Text -match '/E /XJD /XJF' -and $r.Text -match 'says STOPPED' -and $r.Text -match '--remove-data-folder' -and $r.Text -match 'Never copy openvino, onnxruntime, tools, cache or auth' -and $r.Text -match 'install_service\.ps1 -NoStart again' -and $r.Text -match 'user add' -and $r.Text -match 'Upgrading an archive install') "an install dir holding an earlier install's config and data is refused with the steps by hand ($($r.Text))"
     Check ((Test-Path -LiteralPath (Join-Path $dir 'blue_onyx_prism_config_service.json')) -and (Test-Path -LiteralPath (Join-Path $dir 'dataset\cam')) -and -not (Test-Path -LiteralPath (Join-Path $NamedBase 'root-svc-earlier-here'))) 'the refusal moved and made nothing'
     foreach ($n in @('models', 'auth', 'training')) {
         $dir = New-InstallDir "svc-earlier-$n"
@@ -825,6 +825,42 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     Check ($r.Code -ne 0 -and $r.Text -match 'training\.dir .* cannot be used safely') "a training.dir every user can write is refused ($($r.Text))"
     $r = Invoke-RootCheck 'training-inside' @{ training = @{ dir = 'runs' } }
     Check ($r.Code -eq 0) "a relative training.dir is in the data root and follows its rule ($($r.Text))"
+    # S1d review 3: the grant must be the service's Modify that files and folders inherit; a
+    # read-only entry naming it is no earlier grant.
+    $readOnly = Join-Path $NamedBase 'svc-read-only'
+    New-BopProtectedFolder $readOnly ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;$BopSvc)")
+    Set-Content -LiteralPath (Join-Path $readOnly 'old.log') -Value 'x'
+    $r = Invoke-RootCheck 'log-read-only' @{ log_path = $readOnly }
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .*svc-read-only holds files and its permissions do not') "a log_path with files whose DACL gives the service only read is refused ($($r.Text))"
+    # No folder the config names in auth or tools\hf.
+    $r = Invoke-RootCheck 'log-in-auth' @{ log_path = 'auth\logs' }
+    Check ($r.Code -ne 0) "a relative log_path resolves against the install dir, so it is refused there ($($r.Text))"
+    $authLogs = New-DataRoot 'log-in-auth-abs'
+    $c = @{ download_dir = $authLogs; cache_dir = (Join-Path $authLogs 'cache'); log_path = (Join-Path $authLogs 'auth\logs') }
+    Set-Content -LiteralPath (Join-Path $authLogs 'blue_onyx_prism_config_service.json') -Value ($c | ConvertTo-Json)
+    $r = Invoke-Check (New-InstallDir 'svc-log-in-auth-abs') '' $authLogs
+    Check ($r.Code -ne 0 -and $r.Text -match 'log_path .*auth\\logs is in .*auth, which holds the accounts') "a log_path in auth is refused ($($r.Text))"
+    $r = Invoke-RootCheck 'collect-in-hf' @{ collect = @{ dir = 'tools\hf\x' } }
+    Check ($r.Code -ne 0 -and $r.Text -match 'collect\.dir .*tools\\hf') "a collect.dir in tools\hf is refused ($($r.Text))"
+    # Keys in another case: the service would not read them.
+    $r = Invoke-RootCheck 'key-case' @{ Log_Path = (Join-Path $NamedBase 'svc-key-case-logs') }
+    Check ($r.Code -ne 0 -and $r.Text -match 'names Log_Path, which the service does not read') "a key in another case is refused ($($r.Text))"
+    $caseRoot = New-DataRoot 'key-case-twice'
+    Set-Content -LiteralPath (Join-Path $caseRoot 'blue_onyx_prism_config_service.json') -Value ('{ "download_dir": "' + $caseRoot.Replace('\', '\\') + '", "cache_dir": "", "Cache_Dir": "x" }')
+    $r = Invoke-Check (New-InstallDir 'svc-key-case-twice') '' $caseRoot
+    Check ($r.Code -ne 0 -and $r.Text -match 'cannot be read as JSON') "two keys that differ only in case are refused ($($r.Text))"
+    # The data root's walk: a link where data is copied, and LocalService below the root.
+    $linked = New-DataRoot 'linked-dataset'
+    New-Item -ItemType Directory -Path (Join-Path $linked 'dataset') | Out-Null
+    & cmd.exe /d /c mklink /J "$(Join-Path $linked 'dataset\cam')" "$(Join-Path $NamedBase 'svc-protected')" | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-linked-dataset') '' $linked
+    Check ($r.Code -ne 0 -and $r.Text -match 'holds a junction, symbolic link or other reparse point where data is copied' -and $r.Text -match 'dataset\\cam') "a junction in the data root's dataset is refused ($($r.Text))"
+    & cmd.exe /d /c rmdir "$(Join-Path $linked 'dataset\cam')" | Out-Null
+    $lsBelow = New-DataRoot 'ls-below'
+    New-BopProtectedFolder (Join-Path $lsBelow 'auth') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    New-BopProtectedFolder (Join-Path $lsBelow 'auth\tls') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)")
+    $r = Invoke-Check (New-InstallDir 'svc-ls-below') '' $lsBelow
+    Check ($r.Code -ne 0 -and $r.Text -match 'give LocalService permissions' -and $r.Text -match 'auth\\tls' -and $r.Text -match 'new -DataRoot') "a protected folder below the data root naming LocalService is refused ($($r.Text))"
 
     # S1c review S4: only plain drive paths, in powershell.exe and, when installed, pwsh 7.
     $shells = @('') + @($pwsh | Where-Object { $_ })

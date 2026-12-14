@@ -139,9 +139,10 @@ foreach ($part in @(
         'sc.exe delete BlueOnyxPrismService',
         'Extract this release to a new folder',
         '1) As administrator, stop and remove the old service',
-        '2) Extract', 'install_service.ps1 -NoStart, which makes the data root C:\ProgramData\BlueOnyxPrism',
-        '3) As administrator, copy',
-        'robocopy "C:\Old Prism\dataset" "C:\ProgramData\BlueOnyxPrism\dataset" /E /XJ /SL',
+        '2) Extract', 'install_service.ps1 -NoStart, which makes the data root C:\ProgramData\BlueOnyxPrism and leaves the service disabled',
+        '3) Check that sc.exe query BlueOnyxPrismService says STOPPED, then, as administrator, copy',
+        'robocopy "C:\Old Prism\dataset" "C:\ProgramData\BlueOnyxPrism\dataset" /E /XJD /XJF',
+        'models[].path, models[].classes and training.datasets',
         '/XD work',
         'C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json',
         'download_dir must be C:\ProgramData\BlueOnyxPrism (without one',
@@ -152,7 +153,8 @@ foreach ($part in @(
         'cache_dir C:\ProgramData\BlueOnyxPrism\cache and log_path C:\ProgramData\BlueOnyxPrism\logs',
         'a relative save_image_path named the old folder',
         'new HTTPS certificate and API token',
-        '6) Start the service (net start BlueOnyxPrismService)',
+        '6) Run scripts\install_service.ps1 without -NoStart',
+        '--remove-data-folder "C:\Old Prism"',
         'Upgrading an archive install')) {
     Check ($msg.Contains($part)) "the refusal names '$part'"
 }
@@ -215,5 +217,51 @@ $p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $Bo
 Check ($p.Count -gt 0 -and ($p -join ' ') -match 'junction, symbolic link or other reparse point') "a junction in the install dir is refused ($($p -join '; '))"
 [System.IO.Directory]::Delete((Join-Path $tree 'lib\elsewhere'))
 Check (Test-Path -LiteralPath $outside) 'removing the junction left its target'
+
+# --- The grant on a folder the config names (Test-BopServiceGranted) ------------------------------
+$svc = Get-BopServiceSid 'BlueOnyxPrismService'
+function Granted([string]$Dacl) { return Test-BopServiceGranted (New-Object System.Security.AccessControl.RawSecurityDescriptor("O:BA$Dacl")) $svc }
+Check (Granted "D:P(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$svc)") "the script's own grant, (OI)(CI)M, is the service's"
+Check (Granted "D:P(A;OICI;FA;;;BA)(A;OICIIO;0x1301bf;;;$svc)(A;;0x1201bf;;;$svc)") 'the data root''s split grant (inherit-only Modify) is too'
+Check (Granted "D:P(A;OICI;FA;;;$svc)") 'full control is at least Modify'
+foreach ($case in @(
+        @("D:P(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;$svc)", 'a read-only entry'),
+        @("D:P(A;OICI;FA;;;BA)(D;OICI;0x1301bf;;;$svc)", 'a deny entry'),
+        @("D:P(A;OICI;FA;;;BA)(A;;0x1301bf;;;$svc)", 'an entry nothing inside inherits'),
+        @("D:P(A;OICI;FA;;;BA)(A;CI;0x1301bf;;;$svc)", 'an entry only folders inherit'),
+        @("D:AI(A;OICIID;0x1301bf;;;$svc)", 'an inherited entry'),
+        @("D:P(A;OICI;0x1301bf;;;S-1-5-19)", 'another account''s Modify'),
+        @("D:P(A;OICI;FA;;;BA)", 'no entry for it'))) {
+    Check (-not (Granted $case[0])) "$($case[1]) is not the service's grant ($($case[0]))"
+}
+Check (Test-BopNamesLocalService 'D:P(A;OICI;FA;;;BA)(A;OICIIO;0x1301bf;;;LS)') 'LocalService by its alias is named'
+Check (Test-BopNamesLocalService 'D:AI(D;ID;FA;;;S-1-5-19)') 'and by its SID'
+Check (-not (Test-BopNamesLocalService 'D:P(A;OICI;FA;;;BA)(A;;FA;;;S-1-5-190)')) 'another SID that starts the same is not'
+
+# --- The users' profiles (Get-BopProfileRoots) ------------------------------------------------------
+$roots = @(Get-BopProfileRoots)
+$mine = ([BopFiles]::LongPath($env:USERPROFILE)).TrimEnd('\')
+Check ($roots -contains $mine) "this account's profile is a profile root, from ProfileList ($mine in $($roots -join '; '))"
+Check ($roots -contains "$env:SystemDrive\Users") 'and so is %SystemDrive%\Users'
+
+# --- The data root's walk (Get-BopDataRootWalk) ------------------------------------------------------
+$root = Join-Path $Base 'data-root'
+foreach ($d in @('dataset\cam', 'models', 'tools\uv', 'elsewhere')) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
+Set-Content -LiteralPath (Join-Path $root 'dataset\cam\f.json') -Value 'x'
+Set-Content -LiteralPath (Join-Path $root 'elsewhere\inside.txt') -Value 'x'
+$free = @((Join-Path $root 'dataset'), (Join-Path $root 'models'))
+$w = Get-BopDataRootWalk $root $free
+Check ($w.Links.Count -eq 0 -and $w.LocalService.Count -eq 0) "a plain data root has no link and no LocalService entry ($($w.Links -join '; '))"
+New-Item -ItemType Junction -Path (Join-Path $root 'dataset\cam\j') -Target (Join-Path $root 'elsewhere') | Out-Null
+New-Item -ItemType Junction -Path (Join-Path $root 'tools\uv\j') -Target (Join-Path $root 'elsewhere') | Out-Null
+$n = $w.Count
+$w = Get-BopDataRootWalk $root $free
+Check (($w.Links -join '|') -ceq (Join-Path $root 'dataset\cam\j')) "a junction where data is copied is named, one elsewhere is not ($($w.Links -join '; '))"
+Check ($w.Count -eq $n + 2) "neither junction is entered ($($w.Count) entries, $n before)"
+New-Item -ItemType Junction -Path (Join-Path $root 'models\..\training') -Target (Join-Path $root 'elsewhere') | Out-Null
+$w = Get-BopDataRootWalk $root ($free + @(Join-Path $root 'training'))
+Check ($w.Links -contains (Join-Path $root 'training')) "a copy target that is itself a junction is named ($($w.Links -join '; '))"
+foreach ($j in @('dataset\cam\j', 'tools\uv\j', 'training')) { [System.IO.Directory]::Delete((Join-Path $root $j)) }
+Check (Test-Path -LiteralPath (Join-Path $root 'elsewhere\inside.txt')) 'removing the junctions left their target'
 
 'all ok'

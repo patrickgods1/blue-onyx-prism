@@ -232,12 +232,16 @@ lines that are not a quoted full `.exe` path (`\??\`, an unquoted path, an unclo
 `uninstall_service.ps1` (which must leave that folder as it was), an install dir holding a folder moved in from one
 that let Authenticated Users modify (an inherited entry) and one holding a junction. Then a fresh install: the data
 root, `auth` and the install dir exactly their DACLs, nothing below the install dir with an entry of its own, the old
-folder unchanged, the service automatic with `--config`. Then README's steps: `robocopy /E /XJ /SL` of `dataset`,
-`models` and `training` (`/XD work`) inherits the data root's DACL, skips a junction in the old dataset and leaves out
-a run's `work`; the old config copied in is refused by the next run (no `download_dir`, then a relative `cache_dir`
-that names the install dir) and passes once fixed; the service
-starts as its virtual account and writes its config in the data root; a second run passes and leaves that config
-alone; `uninstall_service.ps1` keeps the data root.
+folder unchanged, the service disabled (`-NoStart`) with `--config`. Then README's steps: `sc.exe query` says
+STOPPED; a probe copies the old dataset's junction, directory symbolic link and file symbolic link with
+`robocopy /E /XJ` and with `/E /XJD /XJF` and prints (`::notice`) which of them each copied; `robocopy /E /XJD /XJF` of
+`dataset`, `models` and `training` (`/XD work`) inherits the data root's DACL, copies none of the three links nor the
+file they point at, and leaves out a run's `work`; a directory symbolic link planted in the copied dataset is refused
+by the next run, naming it; the old config copied in is refused (no `download_dir`, then a relative `cache_dir` that
+names the install dir) and passes once fixed, the service still disabled; the run without `-NoStart` sets it
+automatic and it starts as its virtual account and writes its config in the data root; a second run passes and
+leaves that config alone; `uninstall_service.ps1` keeps the data root and names `--remove-data-folder` for the old
+folder, which then deletes the data root and the old folder without touching what their links pointed at.
 
 `test-service-layout.ps1` (run by `tests/it/service_layout_script.rs`, no administrator rights, nothing outside its
 temporary folder changed) runs `scripts\service_layout.ps1` in both PowerShells: the reading of a service's command
@@ -245,13 +249,18 @@ line (only a quoted full drive path of an `.exe` without `%`, optionally with ar
 the `--config` argument and the uninstall script's pattern for it, the earlier layout's signs (empty folders do not
 count), the refusal's steps and the stray CLI config's message, which permission entries count as open (inherited and inherit-only ones included, over
 SDDL text) and the install dir walk on a temporary tree (an inherited entry, hard links inside and outside, by the
-short name too, a junction refused and its target kept).
+short name too, a junction refused and its target kept), which entries count as the service's grant (an allow entry
+that files and folders inherit with at least Modify; read-only, deny, inherited, container-only or another account's
+entries do not), the LocalService match, the profile folders (the long name of this user's profile among them) and the
+data root walk (a junction where data is copied named, one elsewhere not, none entered).
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly` (install dirs in a
 profile, relative or by a short name refused; a folder the config names that holds files granted only when its DACL
-names the service; `collect.dir`, `collect.review_dir`, `training.dir`; a data root naming LocalService; a copied
-config's `openvino_dir` in an open folder). `upgrade-test.ps1`
+already grants the service Modify (a read-only entry refused); `collect.dir`, `collect.review_dir`, `training.dir`; a
+folder in `auth` or `tools\hf` refused; a key in another case, and two keys differing only in case, refused; a
+junction in the copied dataset refused; a data root naming LocalService, on itself or on a protected `auth\tls`; a
+copied config's `openvino_dir` in an open folder). `upgrade-test.ps1`
 installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
 any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
 also with a file where the data folder was, then the manual step (without the config, whose one edit is typed in

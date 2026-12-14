@@ -115,9 +115,11 @@ fn the_archive_service_starts_with_the_data_roots_config() {
 
 /// The order of what `install_service.ps1` does: an earlier version's layout (the install dir and
 /// the existing service's folder) is looked for among the checks, before anything changes; the
-/// service is registered disabled and set to start automatically only at the end; and the exe of
-/// the install dir runs as administrator only after the install dir passed its walk and got its
-/// permissions (`--set-preshutdown-timeout` is its only run). Nothing moves data any more.
+/// service is registered disabled and set to start automatically only at the end, and only by a
+/// run without `-NoStart` (an upgrade by hand copies data out of the old folder, which the
+/// service's account can still change, while it stays disabled); and the exe of the install dir
+/// runs as administrator only after the install dir passed its walk and got its permissions
+/// (`--set-preshutdown-timeout` is its only run). Nothing moves data any more.
 #[test]
 fn the_archive_install_checks_first_and_runs_its_exe_last() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -130,6 +132,19 @@ fn the_archive_install_checks_first_and_runs_its_exe_last() {
             .matches("Set-Service -Name $ServiceName -StartupType Automatic")
             .count(),
         1
+    );
+    // The one `Automatic` is in the branch a `-NoStart` run never takes.
+    let auto = install
+        .find("Set-Service -Name $ServiceName -StartupType Automatic")
+        .unwrap();
+    let branch = install[..auto]
+        .rfind("if ($NoStart) {")
+        .expect("the start type is set inside `if ($NoStart) { ... } else { ... }`");
+    let between = &install[branch..auto];
+    assert!(
+        between.contains("} else {")
+            && between.matches('{').count() == between.matches('}').count() + 1,
+        "`Set-Service ... Automatic` must be in the `else` of `if ($NoStart)`: {between}"
     );
     let at = |needle: &str| {
         install
@@ -145,6 +160,7 @@ fn the_archive_install_checks_first_and_runs_its_exe_last() {
         "Stop-Install (Get-BopOldLayoutRefusal $d $found $shownRoot $ServiceName)",
         "$p = @(Get-BopProgramTreeProblems -Dir $InstallDir",
         "gives LocalService permissions",
+        "$walk = Get-BopDataRootWalk $dataRoot $linkFree",
         "Write-Host \"-CheckOnly: nothing was changed.\"",
         // The password is asked for before the old service is removed (a cancel changes nothing).
         "$cred = Get-Credential",

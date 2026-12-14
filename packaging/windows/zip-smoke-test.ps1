@@ -28,14 +28,19 @@
     5. An install dir with a folder moved in from a folder every user could change (it keeps an
        inherited Modify for Authenticated Users), and one with a junction, are refused.
     6. A fresh install: the data root and auth exactly their DACLs, the install dir exactly its
-       DACL with no entry of its own below it, the old folder as it was, the service automatic
-       with --config. Then README's steps: robocopy /E /XJ /SL of dataset, models and training
-       (/XD work) inherits the data root's DACL and follows no junction; the old config copied
-       in is refused by the next run (no download_dir, then a relative cache_dir), and passes once
-       fixed.
-    7. The service starts as its virtual account from the data root's config (the one README's
-       steps copied in) and keeps it there; a second install run passes and leaves it alone.
-    8. uninstall_service.ps1 removes the service and keeps the data root; the test then deletes
+       DACL with no entry of its own below it, the old folder as it was, the service disabled
+       with --config (-NoStart). Then README's steps: robocopy /E /XJD /XJF of dataset, models
+       and training (/XD work) inherits the data root's DACL and copies or follows none of a
+       junction, a directory and a file symbolic link (what /XJ alone does is printed); the old
+       config copied in is refused by the next run (no download_dir, then a relative cache_dir,
+       then none), and a symbolic link planted in the copied dataset by its walk; once fixed it
+       passes and the service stays disabled.
+    7. A run without -NoStart sets it to start automatically and starts it as its virtual
+       account from the data root's config (the one README's steps copied in); a second install
+       run passes and leaves that config alone.
+    8. uninstall_service.ps1 removes the service and keeps the data root; --remove-data-folder
+       deletes the data root and the old folder (its links as links, their targets kept); the test
+       then deletes
        the folders.
 .PARAMETER Bin
     The folder with this build's blue-onyx-prism-service.exe and blue-onyx-prism.exe.
@@ -215,12 +220,22 @@ New-Item -ItemType Directory -Path (Join-Path $Inst 'models') | Out-Null
 New-BopProtectedFolder $ProbeTarget ("O:$BopBA" + "D:PAI(A;OICI;FA;;;$BopBA)(A;OICI;FA;;;$BopSY)")
 New-Item -ItemType Directory -Path (Join-Path $ProbeTarget 'inherits') | Out-Null
 Set-Content -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt') -Value 'x'
-# A junction in the old dataset, which the README's robocopy (/XJ) must not follow.
-& cmd.exe /d /c mklink /J "$(Join-Path $Old 'dataset\smoke\j')" "$(Join-Path $ProbeTarget 'inherits')" | Out-Null
-if (-not (Test-BopLink (Get-BopAttributes (Join-Path $Old 'dataset\smoke\j')))) { Fail 'the junction in the old dataset was not made' }
+# A junction, a directory symbolic link and a file symbolic link in the old dataset (what the old
+# service's account could have made there), all to what an administrator can read and the service
+# cannot: the README's robocopy (/XJD /XJF) must copy none of them and follow none.
+$oldLinks = @(
+    @('j', '/J', (Join-Path $ProbeTarget 'inherits')),
+    @('dlink', '/D', (Join-Path $ProbeTarget 'inherits')),
+    @('flink.txt', '', (Join-Path $ProbeTarget 'inherits\theirs.txt')))
+foreach ($l in $oldLinks) {
+    $at = Join-Path $Old "dataset\smoke\$($l[0])"
+    $out = if ($l[1]) { & cmd.exe /d /c mklink $l[1] "$at" "$($l[2])" 2>&1 } else { & cmd.exe /d /c mklink "$at" "$($l[2])" 2>&1 }
+    $a = Get-BopAttributes $at
+    if ($null -eq $a -or -not (Test-BopLink $a)) { Fail "the link $at was not made: $out" }
+}
 
 $found = [regex]::Escape("$Old holds $Cfg, models, dataset, auth, training: the config and data of an install made by an earlier version")
-$byHand = @('This version moves nothing', 'uninstall_service\.ps1', '/E /XJ /SL', '/XD work', 'Never copy openvino, onnxruntime, tools, cache or auth', 'install_service\.ps1 -NoStart again', 'user add', 'Upgrading an archive install')
+$byHand = @('This version moves nothing', 'uninstall_service\.ps1', 'says STOPPED', '/E /XJD /XJF', '/XD work', '--remove-data-folder', 'Never copy openvino, onnxruntime, tools, cache or auth', 'install_service\.ps1 -NoStart again', 'user add', 'Upgrading an archive install')
 
 # --- 1. Never from the old folder ------------------------------------------------------------------
 Step '1: the old folder is no install dir'
@@ -261,6 +276,7 @@ $r = Invoke-Script 'uninstall_service.ps1' @('-Port', "$Port", '-HttpsPort', "$H
 if ($r.Code -ne 0) { Fail "the old folder's uninstall_service.ps1 failed (exit $($r.Code)): $($r.Text)" }
 if (Get-Service -Name $Service -ErrorAction SilentlyContinue) { Fail 'the old service is still installed' }
 if ($r.Text -notmatch [regex]::Escape("Kept ${Old}:")) { Fail "the uninstall does not say it kept $Old`: $($r.Text)" }
+if ($r.Text -notmatch '--remove-data-folder') { Fail "the uninstall does not name the link-safe delete of $Old`: $($r.Text)" }
 $changes = Get-Changes $oldBefore (Get-TreeLines $Old)
 if ($changes) { Fail "the uninstall changed the old folder: $changes" }
 
@@ -305,20 +321,47 @@ if ($changes) { Fail "the install changed the old folder: $changes" }
 $s = Get-Svc
 $want = "`"$(Join-Path $Inst 'blue-onyx-prism-service.exe')`" --config `"$(Join-Path $Root $Cfg)`""
 if ($s.PathName -ne $want) { Fail "the service runs $($s.PathName), not $want" }
-if ($s.StartMode -ne 'Auto') { Fail "the service starts $($s.StartMode), not Auto" }
+# -NoStart leaves it disabled: it must not start (a reboot) while the old folder is copied.
+if ($s.StartMode -ne 'Disabled') { Fail "after -NoStart the service starts $($s.StartMode), not Disabled" }
+if ($r.Text -notmatch 'left disabled \(-NoStart\)') { Fail "the -NoStart run does not say the service stays disabled: $($r.Text)" }
 if (Test-Path -LiteralPath (Join-Path $Inst $Cfg)) { Fail 'the install wrote a config in the install dir' }
-# README's step 3: robocopy /E /XJ /SL as administrator (training without its work folders): what
-# is copied inherits the data root's DACL, a junction is not followed, no checkpoint comes along.
+# What robocopy does with each kind of link, recorded for the README's switches: /XJ alone and
+# /XJD /XJF, into folders of their own.
+$probe = Join-Path $env:TEMP 'bop-robocopy-probe'
+foreach ($sw in @(@('/XJ'), @('/XJD', '/XJF'))) {
+    $name = ($sw -join '').Replace('/', '')
+    $dst = Join-Path $probe $name
+    $null = & robocopy.exe (Join-Path $Old 'dataset\smoke') $dst /E @sw /NP /NFL /NDL 2>&1
+    $code = $LASTEXITCODE
+    $seen = @(foreach ($l in $oldLinks) {
+        $a = Get-BopAttributes (Join-Path $dst $l[0])
+        $what = if ($null -eq $a) { 'skipped' } elseif (Test-BopLink $a) { 'copied as a link' } else { 'followed (its target copied)' }
+        "$($l[0]) $what"
+    })
+    Write-Host "::notice::robocopy /E $($sw -join ' ') (exit $code): j (junction), dlink (directory symbolic link), flink.txt (file symbolic link): $($seen -join '; ')"
+}
+# Deleted without following anything it may hold.
+$null = & (Join-Path $Inst 'blue-onyx-prism-service.exe') --remove-data-folder $probe
+if (Test-Path -LiteralPath $probe) { Fail "$probe was not deleted" }
+# README's step 3, after sc.exe query says STOPPED: robocopy /E /XJD /XJF as administrator
+# (training without its work folders): what is copied inherits the data root's DACL, no link is
+# copied or followed, no checkpoint comes along.
+$q = & sc.exe query $Service
+if (($q -join ' ') -notmatch 'STATE\s*:\s*1\s+STOPPED') { Fail "sc.exe query does not say STOPPED: $q" }
 foreach ($c in @(@('dataset', @()), @('models', @()), @('training', @('/XD', 'work')))) {
     $n, $extra = $c
-    $out = & robocopy.exe (Join-Path $Old $n) (Join-Path $Root $n) /E /XJ /SL /NP /NFL /NDL @extra 2>&1
+    $out = & robocopy.exe (Join-Path $Old $n) (Join-Path $Root $n) /E /XJD /XJF /NP /NFL /NDL @extra 2>&1
     if ($LASTEXITCODE -ge 8) { Fail "robocopy of $n failed (exit $LASTEXITCODE): $out" }
 }
+foreach ($l in $oldLinks) {
+    if ($null -ne (Get-BopAttributes (Join-Path $Root "dataset\smoke\$($l[0])"))) { Fail "robocopy /XJD /XJF copied the link dataset\smoke\$($l[0])" }
+}
+$theirs = @([System.IO.Directory]::EnumerateFiles((Join-Path $Root 'dataset'), 'theirs.txt', [System.IO.SearchOption]::AllDirectories))
+if ($theirs.Count -gt 0) { Fail "robocopy followed a link: $($theirs -join ', ')" }
 foreach ($n in @('dataset', 'dataset\smoke', 'dataset\smoke\frame.labels.json', 'models\IPcam-general.onnx', 'training\r1\history.jsonl')) {
     $x = @(Get-Explicit (Join-Path $Root $n))
     if ($x.Count -gt 0) { Fail "$n copied into the data root has entries of its own ($($x -join ', ')): $(Get-BopSddl (Join-Path $Root $n))" }
 }
-if (Test-Path -LiteralPath (Join-Path $Root 'dataset\smoke\j')) { Fail 'robocopy /XJ followed or copied the junction in the old dataset' }
 if (Test-Path -LiteralPath (Join-Path $Root 'training\r1\work')) { Fail 'robocopy /XD work copied a run''s work folder' }
 # The test's models file is no model: the service is to start on the one it downloads.
 Remove-Item -LiteralPath (Join-Path $Root 'models\IPcam-general.onnx')
@@ -341,15 +384,27 @@ if ($r.Code -eq 0 -or $r.Text -notmatch 'names no cache_dir') { Fail "the copied
 $c | Add-Member -NotePropertyName cache_dir -NotePropertyValue (Join-Path $Root 'cache')
 $c.log_path = Join-Path $Root 'logs'
 [System.IO.File]::WriteAllText((Join-Path $Root $Cfg), ($c | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+# A link a copy made some other way brought in (here a directory symbolic link) is refused by
+# that run's walk of the data root.
+$planted = Join-Path $Root 'dataset\smoke\planted'
+$out = & cmd.exe /d /c mklink /D "$planted" "$(Join-Path $ProbeTarget 'inherits')" 2>&1
+if (-not (Test-BopLink (Get-BopAttributes $planted))) { Fail "the planted link was not made: $out" }
+$r = Invoke-Script 'install_service.ps1' $installArgs
+if ($r.Code -eq 0 -or $r.Text -notmatch 'holds a junction, symbolic link or other reparse point where data is copied' -or $r.Text -notmatch [regex]::Escape($planted)) { Fail "a symbolic link in the copied dataset was not refused (exit $($r.Code)): $($r.Text)" }
+& cmd.exe /d /c rmdir "$planted" | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt'))) { Fail 'removing the planted link removed its target' }
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -ne 0) { Fail "the run with the reviewed config failed (exit $($r.Code)): $($r.Text)" }
 if ($r.Text -match 'WARNING') { Fail "the run with the reviewed config warned: $($r.Text)" }
+if ((Get-Svc).StartMode -ne 'Disabled') { Fail "after the second -NoStart run the service starts $((Get-Svc).StartMode), not Disabled" }
 $x = @(Get-Explicit (Join-Path $Root $Cfg))
 if ($x.Count -gt 0) { Fail "the copied config has entries of its own ($($x -join ', '))" }
 
 # --- 7. The service --------------------------------------------------------------------------------
-Step '7: the service starts from the data root; a second run leaves its config alone'
-Start-Service $Service
+Step '7: a run without -NoStart starts the service from the data root; a second run leaves its config alone'
+$r = Invoke-Script 'install_service.ps1' @('-Port', "$Port", '-HttpsPort', "$HttpsPort")
+if ($r.Code -ne 0) { Fail "the run without -NoStart failed (exit $($r.Code)): $($r.Text)" }
+if ((Get-Svc).StartMode -ne 'Auto') { Fail "after the run without -NoStart the service starts $((Get-Svc).StartMode), not Auto" }
 $deadline = (Get-Date).AddSeconds(60)
 while ((Get-Service $Service).Status -ne 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
 if ((Get-Service $Service).Status -ne 'Running') { Fail "the service is $((Get-Service $Service).Status), expected Running within 60 s" }
@@ -387,10 +442,12 @@ if ($r.Text -notmatch '--remove-data-folder') { Fail "the uninstall does not say
 $exe = Join-Path $Inst 'blue-onyx-prism-service.exe'
 & $exe --remove-data-folder $Root | ForEach-Object { Write-Host $_ }
 if (Test-Path -LiteralPath $Root) { Fail "$Root was not deleted" }
+# README's step 6: the old folder goes through the same link-safe delete; its links are deleted
+# as links, their targets stay.
+& $exe --remove-data-folder $Old | ForEach-Object { Write-Host $_ }
+if (Test-Path -LiteralPath $Old) { Fail "$Old was not deleted" }
+if (-not (Test-Path -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt'))) { Fail 'deleting the old folder deleted what its links pointed to' }
 Remove-Item -LiteralPath $Inst -Recurse -Force
-# The junction first: Windows PowerShell's Remove-Item -Recurse could follow it.
-& cmd.exe /d /c rmdir "$(Join-Path $Old 'dataset\smoke\j')" | Out-Null
-Remove-Item -LiteralPath $Old -Recurse -Force
 Remove-Item -LiteralPath $Stale -Recurse -Force
 Remove-Item -LiteralPath $ProbeTarget -Recurse -Force
 Step 'done'

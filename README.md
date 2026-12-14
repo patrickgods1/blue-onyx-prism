@@ -1810,10 +1810,12 @@ be the data root and it must name a `cache_dir` (without one the service caches 
 a new config made at the first start does both. The console `blue-onyx-prism.exe` looks
 for a config next to itself, so pass that `--config` to work on the service's config (stop the
 service first). The MSI and the archive's script exclude each other: the script refuses while the
-MSI is installed. A data root whose permissions name LocalService (an MSI install from before the
-service had its own account, or a grant by hand) is refused, because LocalService is shared with
-Windows services that keep running: use a new `-DataRoot`, or have an administrator remove
-LocalService's entries from that folder and everything in it.
+MSI is installed. A data root that gives LocalService permissions, on itself or on any file or
+folder in it (an MSI install from before the service had its own account left them on folders
+with permissions of their own, such as `auth\tls`, or a grant by hand), is refused, because
+LocalService is shared with Windows services that keep running: use a new `-DataRoot`, or have an
+administrator remove LocalService's entries from that folder and everything in it (the message
+names the first ones found).
 
 **Upgrading an archive install.** An earlier version of the script kept the config and the data
 beside the exe, in a folder the old service could write, so neither the program nor anything else
@@ -1834,15 +1836,19 @@ want to keep from its folder as below, then remove the service as administrator 
    keeps the old folder and its data.
 2. Extract the new release to a new folder (for example `C:\Program Files\Blue Onyx Prism`, as
    administrator) and run its `scripts\install_service.ps1 -NoStart`, which makes the data root
-   (`%ProgramData%\BlueOnyxPrism`, or `-DataRoot`).
-3. As yourself (an administrator), copy what you want to keep from the old folder into the data
-   root with `robocopy`, which skips junctions (`/XJ`) and copies a symbolic link as the link
-   (`/SL`) instead of following either; an exit code below 8 is success:
+   (`%ProgramData%\BlueOnyxPrism`, or `-DataRoot`) and leaves the service disabled: it runs as the
+   same account the old one did, which can still change the old folder, so it must not start (at
+   a reboot, say) while you copy from there.
+3. Check that `sc.exe query BlueOnyxPrismService` says `STOPPED`. Then, as yourself (an
+   administrator), copy what you want to keep from the old folder into the data root with
+   `robocopy`; `/XJD /XJF` skip every junction and symbolic link, to folders and to files, so
+   nothing the old service's account linked there is copied or followed (an exit code below 8 is
+   success):
 
    ```powershell
-   robocopy "<old folder>\dataset"  "<data root>\dataset"  /E /XJ /SL
-   robocopy "<old folder>\models"   "<data root>\models"   /E /XJ /SL
-   robocopy "<old folder>\training" "<data root>\training" /E /XJ /SL /XD work
+   robocopy "<old folder>\dataset"  "<data root>\dataset"  /E /XJD /XJF
+   robocopy "<old folder>\models"   "<data root>\models"   /E /XJD /XJF
+   robocopy "<old folder>\training" "<data root>\training" /E /XJD /XJF /XD work
    ```
 
    A run's `work` folder holds scratch files and a failed run's checkpoint (retry the export before
@@ -1852,8 +1858,11 @@ want to keep from its folder as below, then remove the service as administrator 
    `cache_dir` to `<data root>\cache` and `log_path` to `<data root>\logs` (a relative value, or
    no `cache_dir` at all, names the program's folder, where the service gets no permission; without
    `log_path` the service writes no log file), change a relative `save_image_path`, which named
-   the old folder, and check the keys only the file sets (`download_dir`, `allowed_networks`,
-   `detection_clients`, `tls_cert_path`, `tls_key_path`, `onnxruntime_dir`, `openvino_dir`). What
+   the old folder, change `models[].path`, `models[].classes` and `training.datasets` that name
+   files in the old folder to the copies in the data root, and check the keys only the file sets
+   (`download_dir`, `allowed_networks`, `detection_clients`, `tls_cert_path`, `tls_key_path`,
+   `onnxruntime_dir`, `openvino_dir`). Keys are written as the README names them (the service
+   reads `cache_dir`, never `Cache_Dir`; the script refuses another case). What
    you copy inherits the data root's permissions. Never copy `openvino`, `onnxruntime`, `tools`,
    `cache` or `auth`: the service downloads or rebuilds the first four (a download over 500 MB,
    such as the CUDA libraries or the training environment, needs `allow_large_downloads` or
@@ -1863,18 +1872,26 @@ want to keep from its folder as below, then remove the service as administrator 
    names. `openvino_dir` and `onnxruntime_dir` outside the install dir and the data root must pass
    the data root's rule, the other folder keys (`models_dir`, `cache_dir`, `save_image_path`,
    `log_path`, `collect.dir`, `collect.review_dir`, `training.dir`) the rule below,
-   `download_dir` must be the data root and `cache_dir` must be there. Fix what it names and run it again until it passes.
+   `download_dir` must be the data root and `cache_dir` must be there. It also walks the data
+   root, never entering a link, and refuses a junction or symbolic link in `dataset`, `models`,
+   `training` or a folder the config names there (a copy made some other way may have brought
+   one). Fix what it names and run it again until it passes; the service stays disabled.
 5. Create your account again, as administrator, with
    `blue-onyx-prism.exe --config <data root>\blue_onyx_prism_config_service.json user add <name>`;
    the service makes a new HTTPS certificate and API token too, so scripts need the new token and
    browsers warn once about the new certificate.
-6. Start the service (`net start BlueOnyxPrismService`), then delete the old folder.
+6. Run `scripts\install_service.ps1` without `-NoStart`: after the same checks it sets the service
+   to start automatically and starts it. Then delete the old folder with the new release's
+   link-safe delete, which removes a link as the link and never what it points to (a delete by
+   path, such as `Remove-Item` or `rd /s`, could be sent elsewhere by a link the old service's
+   account made):
+   `& "<new folder>\blue-onyx-prism-service.exe" --remove-data-folder "<old folder>"`.
 
 The script checks first and changes nothing when a check fails (the rule of the MSI's data folder,
 `scripts\data_folder.ps1`; the message names the folder and the reason). `-InstallDir` and
 `-DataRoot` must be full paths with their drive, written with their full names (not short 8.3
-ones). The install dir is never in the users' profiles (`C:\Users`, or wherever Windows keeps
-them): the walk below trusts the administrators' own accounts, and a profile is its user's to
+ones). The install dir is never in the users' profiles (`C:\Users`, the folder Windows keeps
+them in, or any profile Windows lists, wherever it lives): the walk below trusts the administrators' own accounts, and a profile is its user's to
 change. The install dir must be a real folder (no junction or link) owned by Administrators, SYSTEM, TrustedInstaller or an
 administrator, and nobody else may be able to write to it: the service runs its exe and the DLLs
 shipped beside it (the Visual C++ runtime) from there, so a folder in a user profile or straight
@@ -1902,13 +1919,15 @@ folder), never a path through a folder named `AppData` or `Start Menu`, nor one 
 short (8.3) name or a trailing dot or space; no folder above it another
 account could rename; and, when it exists, owned by Administrators, SYSTEM or an administrator with
 nobody else able to write to it and either empty, which the script then protects, or with
-permissions of its own (a protected DACL, as the data root) that already name the service (a folder
-an earlier run gave it). One that holds files and whose permissions do not name the service (a
-folder that inherits, such as `C:\inetpub\wwwroot`, or an administrators' folder a scheduled task
-runs from) is refused, naming the key: the grant would hand the service everything in it, so name a
+permissions of its own (a protected DACL, as the data root) that already give the service Modify on
+what is inside (an allow entry that files and folders inherit, with at least Modify: the grant an
+earlier run gave it). One that holds files without that grant (a folder that inherits, such as
+`C:\inetpub\wwwroot`, an administrators' folder a scheduled task runs from, or one whose entry for
+the service is read-only or a deny) is refused, naming the key: the grant would hand the service everything in it, so name a
 new or empty folder. A missing one is made with Administrators, SYSTEM and the service only. None of them may be the
-install dir or the data root, or a folder above them. One inside the data root follows its rule,
-and no folder from there down to it may be a junction or link. Every
+install dir or the data root, or a folder above them, nor in `<data root>\auth` or
+`<data root>\tools\hf`, which keep permissions of their own. One inside the data root follows its
+rule, and no folder from there down to it may be a junction or link. Every
 path must be a plain drive path (`D:\...`): no `\\?\`, `\\.\` or `\??\` prefix, no network path, no
 `:` after the drive letter and no leading `\` or `/` without one (`\ProgramData\x` names a folder on
 the drive of whichever program reads it, so the script could check one folder and the service use

@@ -109,7 +109,11 @@ if ($DataRoot) {
     Write-Host "  & $(Get-Quoted $exe) --remove-data-folder $(Get-Quoted $DataRoot)"
     Write-Host "Kept the program in $InstallDir. To delete it, from another folder: Remove-Item -LiteralPath $(Get-Quoted $InstallDir) -Recurse -Force"
 } else {
+    # The folder of an earlier version's install: its service's account could change everything in
+    # it, so it may hold links; only the link-safe delete (never into a link) of a newer release's
+    # blue-onyx-prism-service.exe is named, never a delete by path.
     Write-Host "Done. Kept ${InstallDir}: the program and, from an install by an earlier version of install_service.ps1,"
-    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. To delete all of it, from another folder:"
-    Write-Host "  Remove-Item -LiteralPath $(Get-Quoted $InstallDir) -Recurse -Force"
+    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as README"
+    Write-Host """Upgrading an archive install"" says; to delete it afterwards (as administrator), with the new release's program:"
+    Write-Host "  & '<new install dir>\blue-onyx-prism-service.exe' --remove-data-folder $(Get-Quoted $InstallDir)"
 }
