@@ -776,12 +776,36 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - `install_service.ps1`: a `models_dir` / `cache_dir` / `save_image_path` / `log_path` outside the install dir and
     data root is never a drive root or anything in the Windows folder, Program Files, Program Files (x86), ProgramData
     or `C:\Users`, never a path through `AppData` / `Start Menu`, with an 8.3 name or a trailing dot or space
-    (`Get-BopNamedFolderProblem`). An existing one must pass the data root's rule (owner, writers, protected DACL) or be
-    empty, which the script then protects; a missing one is made protected. One inside the install dir or data root
+    (`Get-BopNamedFolderProblem`; nor under a profile root, `Get-BopProfileRoots`: `C:\Users`, `ProfilesDirectory`,
+    every `ProfileImagePath`). An existing one that holds files must pass the data root's rule (owner, writers,
+    protected DACL) and already have an Allow (OI)(CI) Modify entry for the service (`Test-BopServiceGranted`; read-only,
+    deny or inherited ones do not count); an empty one is protected, a missing one made protected. One inside the install dir or data root
     follows that folder's rule, with no link from that root down to it (`Assert-BopNoLinkSoFar` at check time, again
     before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant. It refuses
     while the service is not Stopped and waits up to 60 s for its processes before any check, again before the old
     service is deleted, and once after; a file it grants Modify on must be a plain file with one name.
+  - Archive installs (`install_service.ps1`, helpers in `scripts/service_layout.ps1`): the service runs with `--config
+    <data root>\blue_onyx_prism_config_service.json`; the data root is `%ProgramData%\BlueOnyxPrism` or `-DataRoot`,
+    under the MSI's data-folder rule; its config must name the data root as `download_dir` and name a `cache_dir`.
+    `-InstallDir` / `-DataRoot` are full drive paths by their long names; the install dir is never under a profile
+    root, is walked first (`Get-BopProgramTreeProblems`, inherited and inherit-only entries count), then gets an
+    exact DACL and no service grant; its exe runs only after that. `-Account` LocalService / NetworkService is
+    refused (shared accounts). Every refusal comes before the first change. An earlier layout
+    (`Get-BopOldLayout`: a `blue_onyx_prism_config*.json`, or a non-empty `models` / `dataset` / `auth` / `training`,
+    in the install dir or beside the registered service's exe) is refused, never moved (a move made as administrator
+    could be redirected by the old account); the refusal and README "Upgrading an archive install" give the manual
+    steps (`-NoStart`, robocopy `/E /XJD /XJF`, training `/XD work`, never openvino / onnxruntime / tools / cache /
+    auth, rerun `-NoStart`, delete the old folder with `blue-onyx-prism-service.exe --remove-data-folder`, then a run
+    without `-NoStart`) plus what to do about an old service account other than its virtual account
+    (`Get-BopOldAccountNote`). `-NoStart` leaves the service Disabled; only a run without it sets Automatic and
+    starts it. The service's ImagePath is read only as a double-quoted full drive path of an `.exe` with no `%`
+    (`Get-BopImagePathExe`), else refused with `sc.exe delete`. Each run walks the data root without entering a
+    reparse point (`Get-BopDataRootWalk`, `\\?\` paths): a link anywhere but under `tools`, or an entry letting an
+    account in that `acl::only_trusted` would not (`Get-BopUntrustedEntry`; conditional entries, NULL or unreadable
+    DACLs too), is refused, never rewritten; a data root whose DACL names LocalService likewise. Runtime dirs and
+    file keys outside both roots (`models[].path` / `classes`, `tls_*`, `training.datasets`, `benchmark.datasets`)
+    must be in no profile and pass the admin-only rule. `install_service.ps1` and `uninstall_service.ps1` pin
+    `PSModulePath`.
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps
