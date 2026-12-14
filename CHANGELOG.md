@@ -10,6 +10,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **ONNX Runtime CUDA 1.32.0** (was 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
+  while a running service has it loaded, at its next start (291 MB on Windows, 446 MB on Linux, both
+  under the `allow_large_downloads` gate). It still has kernels for the GTX 10-series (compute
+  capability 6.1 on Windows, 6.0 and up on Linux) and uses the same `nvidia-cuda-libs` (CUDA 12.8,
+  cuDNN 9.10). The `cpu`, `directml` and `coreml` flavors stay at 1.24.4.
 - **Windows MSI: the service runs as its own virtual account.** `BlueOnyxPrismService` now runs as
   `NT SERVICE\BlueOnyxPrismService` instead of Local Service, so no other service running as Local
   Service shares its account or logon session (another one could open the service's process and

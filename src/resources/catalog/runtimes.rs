@@ -17,7 +17,10 @@
 //! Authenticode chains to Microsoft Root Certificate Authority 2011) but carry no nuget.org
 //! repository countersignature and no nuget.org owner record. Its 1.31.0 Windows DLLs are
 //! byte-identical to the GitHub `onnxruntime-win-x64-gpu_cuda12-1.31.0.zip` ones, and the 1.31.1
-//! providers link the CUDA 12 libraries and hold the GPU code [`ORT_CUDA_BUILDS`] lists. The feed
+//! and 1.32.0 providers link the CUDA 12 libraries and hold the GPU code [`ORT_CUDA_BUILDS`]
+//! lists. The feed's 1.32.0 (checked as above: signature, timestamp, content hash, Authenticode
+//! on every DLL) was built from the commit before the v1.32.0 tag, so its DLLs differ from the
+//! GitHub `gpu_cuda12-1.32.0` archives (see the 1.32.0 rows of [`ORT_CUDA_BUILDS`]). The feed
 //! answers a download with a 303 to a signed `*.vsblob.vsassets.io` URL (followed like any https
 //! redirect; the signed URL is never logged or shown).
 //! Pure data: every URL, SHA-256 and size is a reviewed pin; change them only in reviewed commits.
@@ -210,10 +213,10 @@ pub(crate) static ONNXRUNTIME: &[Resource] = &[
         &[nuget!(
             ort_cuda12_feed!(),
             "microsoft.ml.onnxruntime.gpu.windows",
-            "1.31.1",
+            "1.32.0",
             Layout::NugetOrt,
-            "bf578833d5e15f593ce54dd504abcd2195d44b0761da0ff47cd249984c034a7f",
-            250515952
+            "0ff7293668397106a2a32d5f9db566a2b232d527d9236d907a5290cc20509964",
+            290921010
         )],
         "ONNX Runtime CUDA/TensorRT (CUDA 12)",
     ),
@@ -244,19 +247,19 @@ pub(crate) static ONNXRUNTIME: &[Resource] = &[
         &[ORT_CPU_NUGET],
         "ONNX Runtime CPU",
     ),
-    // 450,097,830 bytes: the largest ONNX Runtime pin, about 74 MB under `LARGE_DOWNLOAD_BYTES`
+    // 446,017,229 bytes: the largest ONNX Runtime pin, about 78 MB under `LARGE_DOWNLOAD_BYTES`
     // (500 MiB), so it downloads without `allow_large_downloads` like the GitHub archive it
-    // replaces (450,233,079 bytes). `sizes_and_large_flag` keeps every ONNX Runtime pin below.
+    // replaced. `sizes_and_large_flag` keeps every ONNX Runtime pin below.
     ort(
         Platform::LINUX_X64,
         Flavor::Cuda,
         &[nuget!(
             ort_cuda12_feed!(),
             "microsoft.ml.onnxruntime.gpu.linux",
-            "1.31.1",
+            "1.32.0",
             Layout::NugetOrt,
-            "134085ea3d7d253ad49290bc196f1b6921b48463eee3230ab833ff3db452b6e4",
-            450097830
+            "aa4220de9938f974657d9c29fec5f87f3897c4b57eaa7419efa3cfb810e56c43",
+            446017229
         )],
         "ONNX Runtime CUDA/TensorRT (CUDA 12)",
     ),
@@ -338,7 +341,7 @@ const fn cuda_libs(platform: Platform, parts: &'static [Part]) -> Resource {
 }
 
 /// `nvidia-cuda-libs`: what ONNX Runtime's CUDA provider uses: cudart, cuBLAS/cuBLASLt, cuRAND
-/// and NVRTC are linked (import tables of the 1.31.0 and 1.31.1 provider libraries), cuDNN 9
+/// and NVRTC are linked (import tables of the 1.31.x and 1.32.0 provider libraries), cuDNN 9
 /// and cuFFT are loaded at run time (linked in 1.24.4), plus nvJitLink (cuFFT's dependency).
 /// cuDNN stays at 9.10 (`CUDNN_VERSION`): the last with Pascal kernels. The driver's `libcuda` /
 /// `nvcuda.dll` is not included.

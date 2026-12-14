@@ -83,7 +83,7 @@ pub const ONNXRUNTIME_VERSION: &str = "1.24.4";
 /// one since 1.25: nuget.org and PyPI carry only CUDA 13, so it comes from [`ORT_CUDA12_FEED`]). Newer than the other flavors on purpose: 1.23 through 1.27
 /// built the Windows package for Turing (7.5) and up, 1.28+ builds it with Pascal (`sm_61`)
 /// kernels again, so GTX 10-series cards run CUDA (see [`ORT_CUDA_BUILDS`]).
-pub const ONNXRUNTIME_CUDA_VERSION: &str = "1.31.1";
+pub const ONNXRUNTIME_CUDA_VERSION: &str = "1.32.0";
 
 /// Pinned ONNX Runtime version of `flavor`.
 pub const fn onnxruntime_version(flavor: Flavor) -> &'static str {
@@ -238,6 +238,28 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
             ptx: &[],
         },
     },
+    // Windows x64, 1.32.0 (`Microsoft.ML.OnnxRuntime.Gpu.Windows` 1.32.0 of the CUDA 12 feed):
+    // `CudaArchs` for CUDA 12.8 in `c-api-noopenmp-packaging-pipelines.yml` on rel-1.32.0 is
+    // still `61-real;75-real;86-real;89-real;120-real`. The shipped
+    // `onnxruntime_providers_cuda.dll` scanned as the 1.31.1 row (the scan reproduces that row's
+    // tally on the 1.31.1 DLL; the containers fill the `.nv_fatb` section to its padding): 329
+    // fatbinaries, every entry compressed, 184 of them the general kernels with SASS sm_61,
+    // sm_75, sm_86, sm_89 and sm_120; the rest architecture-specific (93 sm_86/89/120, 39
+    // sm_75/86/89 + PTX compute_120, 9 sm_120, 4 sm_75/86/89/120). The 290 sm_90-only
+    // containers of 1.31.1 (123 KB in all) are gone; 9.0 was never runnable. Imports the same
+    // CUDA libraries as 1.31.1 (plus `dxgi.dll`). The feed's package was built from commit
+    // 48bf328, one commit before the v1.32.0 tag (fab30a4, a cherry-pick of LLM / MoE contrib
+    // kernels, a logging API and Eigen 5.0.1, which nuget.org's 1.32.0 packages and the GitHub
+    // archives carry); its Eigen is the 1.31.1 one. Run on a GTX 1070 Ti with cuDNN 9.10.
+    OrtCudaBuild {
+        os: "windows",
+        lane: CudaLane::Cuda12,
+        version: "1.32.0",
+        archs: CudaArchs {
+            sass: &[cc(6, 1), cc(7, 5), cc(8, 6), cc(8, 9), cc(12, 0)],
+            ptx: &[],
+        },
+    },
     // Linux x64, 1.24.4 (`onnxruntime-linux-x64-gpu-1.24.4.tgz`): `CUDA_ARCHS="60-real;70-real;
     // 75-real;80-real;90a-real;90-virtual"` for CUDA 12.8 in
     // `tools/ci_build/github/linux/build_cuda_c_api_package.sh` on rel-1.24.4 (`sm_90a` runs on
@@ -283,6 +305,30 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
         os: "linux",
         lane: CudaLane::Cuda12,
         version: "1.31.1",
+        archs: CudaArchs {
+            sass: &[
+                cc(6, 0),
+                cc(7, 0),
+                cc(7, 5),
+                cc(8, 0),
+                cc(8, 6),
+                cc(8, 9),
+                cc(9, 0),
+                cc(12, 0),
+            ],
+            ptx: &[],
+        },
+    },
+    // Linux x64, 1.32.0 (`Microsoft.ML.OnnxRuntime.Gpu.Linux` 1.32.0 of the CUDA 12 feed, commit
+    // 48bf328 as the Windows row): `CUDA_ARCHS` for CUDA 12.8 in `build_cuda_c_api_package.sh`
+    // on rel-1.32.0 is unchanged. The shipped `libonnxruntime_providers_cuda.so`: 621
+    // fatbinaries, 184 general ones with SASS sm_60, 70, 75, 80, 86, 89, 90 and 120, the rest
+    // architecture-specific subsets (292 sm_90 only; 48 sm_80/90/120, the FlashAttention
+    // kernels whose sm_80 code now also serves 8.6 and 8.9); no PTX. Same list, minimum 6.0.
+    OrtCudaBuild {
+        os: "linux",
+        lane: CudaLane::Cuda12,
+        version: "1.32.0",
         archs: CudaArchs {
             sass: &[
                 cc(6, 0),
@@ -966,6 +1012,9 @@ mod tests {
         // 1.31.1: the same GPU code as 1.31.0 on both OSes.
         assert_eq!(archs("windows", "1.31.1"), win);
         assert_eq!(archs("linux", "1.31.1"), linux);
+        // 1.32.0: the same lists again (fewer, larger fatbinaries; sm_61 / sm_60 kept).
+        assert_eq!(archs("windows", "1.32.0"), win);
+        assert_eq!(archs("linux", "1.32.0"), linux);
         assert!(TENSORRT_MIN_CC > cc(6, 1) && TENSORRT_MIN_CC <= cc(7, 5));
     }
 
@@ -1033,7 +1082,7 @@ mod tests {
         let cuda = find("onnxruntime-cuda", "windows", "x86_64").unwrap();
         assert_eq!(
             cuda.parts[0].file_name,
-            "microsoft.ml.onnxruntime.gpu.windows.1.31.1.nupkg"
+            "microsoft.ml.onnxruntime.gpu.windows.1.32.0.nupkg"
         );
         assert!(cuda.parts[0].url.starts_with(ORT_CUDA12_FEED));
         assert!(find("onnxruntime-cuda", "macos", "aarch64").is_none());
