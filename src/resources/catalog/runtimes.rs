@@ -8,8 +8,8 @@
 //! Microsoft Root Certificate Authority 2011).
 //!
 //! The `cuda` flavor was the `gpu_cuda12` GitHub release archives; github.com/microsoft/onnxruntime
-//! answers 404 since 2026-11-18. nuget.org's `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux`
-//! 1.31.x are the CUDA 13 build (they link `cublas64_13.dll` / `libcublas.so.13`; CUDA 13 has no
+//! answered 404 from 2026-11-18 (it answers again by 2026-12-14; the pins stay here). nuget.org's
+//! `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux` 1.31.x are the CUDA 13 build (they link `cublas64_13.dll` / `libcublas.so.13`; CUDA 13 has no
 //! Pascal kernels and does not load with the CUDA 12 `nvidia-cuda-libs`), so the same package IDs
 //! come from Microsoft's `onnxruntime-cuda-12` Azure DevOps feed ([`ORT_CUDA12_FEED`], in the
 //! PublicPackages project whose feeds https://onnxruntime.ai/docs/install/ links). That feed's packages are author-signed by Microsoft
