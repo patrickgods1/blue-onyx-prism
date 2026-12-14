@@ -500,10 +500,11 @@ foreach ($c in @((Join-Path ${env:ProgramFiles} 'PowerShell\7\pwsh.exe'), (Get-C
 # message the cases match. A throw ends the command with exit code 1 before its `exit 0`, as
 # -File does.
 # Each run names its data root (-DataRoot): $Root, else root-<install dir's name> in $NamedBase.
-function Invoke-Check([string]$Dir, [string]$Shell = '', [string]$Root = '') {
+# $MoreArgs: more arguments, as on a command line (the default shell only).
+function Invoke-Check([string]$Dir, [string]$Shell = '', [string]$Root = '', [string]$MoreArgs = '') {
     if (-not $Root) { $Root = Join-Path $NamedBase ('root-' + (Split-Path -Leaf $Dir)) }
     $extra = " -DataRoot '$($Root -replace "'", "''")'"
-    $extraFile = " -DataRoot `"$Root`""
+    $extraFile = " -DataRoot `"$Root`"" + $(if ($MoreArgs) { " $MoreArgs" } else { '' })
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = if ($Shell) { $Shell } else { Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe' }
     if ($Shell) {
@@ -854,13 +855,51 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     New-Item -ItemType Directory -Path (Join-Path $linked 'dataset') | Out-Null
     & cmd.exe /d /c mklink /J "$(Join-Path $linked 'dataset\cam')" "$(Join-Path $NamedBase 'svc-protected')" | Out-Null
     $r = Invoke-Check (New-InstallDir 'svc-linked-dataset') '' $linked
-    Check ($r.Code -ne 0 -and $r.Text -match 'holds a junction, symbolic link or other reparse point where data is copied' -and $r.Text -match 'dataset\\cam') "a junction in the data root's dataset is refused ($($r.Text))"
+    Check ($r.Code -ne 0 -and $r.Text -match 'holds a junction, symbolic link or other reparse point:' -and $r.Text -match 'dataset\\cam') "a junction in the data root's dataset is refused ($($r.Text))"
     & cmd.exe /d /c rmdir "$(Join-Path $linked 'dataset\cam')" | Out-Null
     $lsBelow = New-DataRoot 'ls-below'
     New-BopProtectedFolder (Join-Path $lsBelow 'auth') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
     New-BopProtectedFolder (Join-Path $lsBelow 'auth\tls') ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)")
     $r = Invoke-Check (New-InstallDir 'svc-ls-below') '' $lsBelow
-    Check ($r.Code -ne 0 -and $r.Text -match 'give LocalService permissions' -and $r.Text -match 'auth\\tls' -and $r.Text -match 'new -DataRoot') "a protected folder below the data root naming LocalService is refused ($($r.Text))"
+    Check ($r.Code -ne 0 -and $r.Text -match 'let other accounts than administrators, SYSTEM and the service in' -and $r.Text -match 'auth\\tls: gives .*S-1-5-19' -and $r.Text -match 'new -DataRoot') "a protected folder below the data root naming LocalService is refused ($($r.Text))"
+    # A file (not a folder) with an entry for LocalService.
+    $lsFile = New-DataRoot 'ls-file'
+    New-Item -ItemType Directory -Path (Join-Path $lsFile 'dataset') | Out-Null
+    Set-Content -LiteralPath (Join-Path $lsFile 'dataset\f.json') -Value 'x'
+    & icacls.exe (Join-Path $lsFile 'dataset\f.json') /grant '*S-1-5-19:M' /Q | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-ls-file') '' $lsFile
+    Check ($r.Code -ne 0 -and $r.Text -match 'dataset\\f\.json: gives .*S-1-5-19') "a file below the data root naming LocalService is refused ($($r.Text))"
+    # Permissions that cannot be read: the walk fails closed. OWNER RIGHTS leaves the owner (this
+    # account or Administrators) no READ_CONTROL, and only SYSTEM has the rest.
+    $unread = New-DataRoot 'unreadable'
+    New-Item -ItemType Directory -Path (Join-Path $unread 'dataset') | Out-Null
+    $hidden = Join-Path $unread 'dataset\hidden.json'
+    Set-Content -LiteralPath $hidden -Value 'x'
+    $fs = New-Object System.Security.AccessControl.FileSecurity
+    $fs.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;SY)(A;;0x1;;;OW)', [System.Security.AccessControl.AccessControlSections]::Access)
+    $fi = New-Object System.IO.FileInfo($hidden)
+    if ($BopAclExtensions) { $BopAclExtensions::SetAccessControl($fi, $fs) } else { $fi.SetAccessControl($fs) }
+    $r = Invoke-Check (New-InstallDir 'svc-unreadable') '' $unread
+    Check ($r.Code -ne 0 -and $r.Text -match 'could not be read through' -and $r.Text -notmatch 'Checks passed') "permissions the walk cannot read refuse ($($r.Text))"
+    [System.IO.File]::Delete($hidden)
+    # A junction anywhere below the data root is refused; inside tools (uv's) it is not.
+    $elsewhere = New-DataRoot 'link-elsewhere'
+    New-Item -ItemType Directory -Path (Join-Path $elsewhere 'notes') | Out-Null
+    & cmd.exe /d /c mklink /J "$(Join-Path $elsewhere 'notes\j')" "$(Join-Path $NamedBase 'svc-protected')" | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-link-elsewhere') '' $elsewhere
+    Check ($r.Code -ne 0 -and $r.Text -match 'holds a junction, symbolic link or other reparse point:' -and $r.Text -match 'notes\\j') "a junction outside the copied folders is refused too ($($r.Text))"
+    & cmd.exe /d /c rmdir "$(Join-Path $elsewhere 'notes\j')" | Out-Null
+    $inTools = New-DataRoot 'link-in-tools'
+    New-Item -ItemType Directory -Path (Join-Path $inTools 'tools\uv') -Force | Out-Null
+    & cmd.exe /d /c mklink /J "$(Join-Path $inTools 'tools\uv\j')" "$(Join-Path $NamedBase 'svc-protected')" | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-link-in-tools') '' $inTools
+    Check ($r.Code -eq 0 -and $r.Text -match 'Checked \d+ files and folders') "a junction inside tools passes ($($r.Text))"
+    & cmd.exe /d /c rmdir "$(Join-Path $inTools 'tools\uv\j')" | Out-Null
+    # -Account LocalService or NetworkService: refused up front (shared accounts).
+    foreach ($acct in @('"NT AUTHORITY\LocalService"', 'LocalService', '"NT AUTHORITY\NETWORK SERVICE"', 'NetworkService')) {
+        $r = Invoke-Check (New-InstallDir "svc-acct-$($acct.Replace('"', '').Replace('\', '-').Replace(' ', '-'))") '' '' "-Account $acct"
+        Check ($r.Code -ne 0 -and $r.Text -match 'an account Windows services share') "-Account $acct is refused ($($r.Text))"
+    }
 
     # S1c review S4: only plain drive paths, in powershell.exe and, when installed, pwsh 7.
     $shells = @('') + @($pwsh | Where-Object { $_ })
@@ -962,6 +1001,42 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     $copied = New-DataRoot 'copied' @{ openvino_dir = $ovAu; port = 32168 }
     $r = Invoke-Check (New-InstallDir 'svc-copied') '' $copied
     Check ($r.Code -ne 0 -and $r.Text -match 'openvino_dir .*ov-every-user, a folder the service loads DLLs from, cannot be used safely') "a copied config's openvino_dir every user can write is refused ($($r.Text))"
+    # A runtime folder in a profile ($Base is one), even one only administrators can change: the
+    # administrator's own programs could put DLLs there.
+    $ovProfile = Join-Path $Base 'ov-profile'
+    New-BopProtectedFolder $ovProfile ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    $r = Invoke-RootCheck 'ov-profile' @{ openvino_dir = $ovProfile }
+    Check ($r.Code -ne 0 -and $r.Text -match 'openvino_dir .*ov-profile is in .*the users' -and $r.Text -match 'loads DLLs from it') "an openvino_dir in a profile is refused ($($r.Text))"
+
+    # Files and folders the service reads (models, classes, the TLS files, image sets): outside the
+    # install dir and the data root, in folders only administrators (and the service) can change.
+    function New-JsonRoot([string]$Name, [string]$Body) {
+        $root = New-DataRoot $Name
+        $j = '{ "download_dir": ' + ($root | ConvertTo-Json) + ', "cache_dir": ' + ((Join-Path $root 'cache') | ConvertTo-Json) + ', ' + $Body + ' }'
+        Set-Content -LiteralPath (Join-Path $root 'blue_onyx_prism_config_service.json') -Value $j
+        return $root
+    }
+    function J([string]$Text) { return ($Text | ConvertTo-Json) }
+    $readAu = Join-Path $NamedBase 'read-every-user'
+    New-Item -ItemType Directory -Path $readAu | Out-Null
+    & icacls.exe $readAu /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-model-open') '' (New-JsonRoot 'model-open' ('"models": [ { "path": ' + (J "$readAu\m.onnx") + ' } ]'))
+    Check ($r.Code -ne 0 -and $r.Text -match 'models\[0\]\.path .*m\.onnx, which the service reads, cannot be used safely') "a model in a folder every user can write is refused ($($r.Text))"
+    $r = Invoke-Check (New-InstallDir 'svc-model-ok') '' (New-JsonRoot 'model-ok' ('"models": [ { "path": ' + (J "$ovOk\m.onnx") + ', "classes": ' + (J "$ovOk\m.yaml") + ' } ]'))
+    Check ($r.Code -eq 0) "a model and classes in a folder only administrators can change pass ($($r.Text))"
+    $r = Invoke-Check (New-InstallDir 'svc-classes-missing') '' (New-JsonRoot 'classes-missing' ('"models": [ { "path": ' + (J "$ovOk\m.onnx") + ' }, { "path": ' + (J "$ovOk\n.onnx") + ', "classes": ' + (J "$NamedBase\gone\c.yaml") + ' } ]'))
+    Check ($r.Code -ne 0 -and $r.Text -match 'models\[1\]\.classes .*gone\\c\.yaml is in .*gone, which does not exist') "classes in a folder that does not exist are refused ($($r.Text))"
+    $openFile = Join-Path $ovOk 'open.onnx'
+    Set-Content -LiteralPath $openFile -Value 'x'
+    & icacls.exe $openFile /grant '*S-1-5-11:M' /Q | Out-Null
+    $r = Invoke-Check (New-InstallDir 'svc-file-open') '' (New-JsonRoot 'file-open' ('"models": [ { "path": ' + (J $openFile) + ' } ]'))
+    Check ($r.Code -ne 0 -and $r.Text -match 'models\[0\]\.path .*open\.onnx, which the service reads' -and $r.Text -match 'open\.onnx lets') "a model file every user can change is refused ($($r.Text))"
+    $r = Invoke-Check (New-InstallDir 'svc-tls-open') '' (New-JsonRoot 'tls-open' ('"tls_cert_path": ' + (J "$readAu\c.pem") + ', "tls_key_path": ' + (J "$readAu\k.pem")))
+    Check ($r.Code -ne 0 -and $r.Text -match 'tls_cert_path .*c\.pem, which the service reads, cannot be used safely') "a TLS file in a folder every user can write is refused ($($r.Text))"
+    $r = Invoke-Check (New-InstallDir 'svc-train-sets') '' (New-JsonRoot 'train-sets' ('"training": { "datasets": [ ' + (J $readAu) + ' ] }'))
+    Check ($r.Code -ne 0 -and $r.Text -match 'training\.datasets\[0\] .*read-every-user, which the service reads') "a training dataset every user can change is refused ($($r.Text))"
+    $r = Invoke-Check (New-InstallDir 'svc-bench-sets') '' (New-JsonRoot 'bench-sets' ('"benchmark": { "datasets": [ "coco-cctv", ' + (J "dir:$readAu") + ' ] }'))
+    Check ($r.Code -ne 0 -and $r.Text -match 'benchmark\.datasets\[1\] .*read-every-user, which the service reads') "a benchmark image folder every user can change is refused ($($r.Text))"
 }
 
 Write-Output 'all ok'

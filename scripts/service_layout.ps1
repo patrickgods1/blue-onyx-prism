@@ -296,27 +296,48 @@ function Get-BopOldLayout([string]$Dir) {
 
 # The steps by hand from an earlier version's install in $Dir to the data root $DataRoot (README
 # "Upgrading an archive install" lists the same). The new service stays Disabled from step 2 to
-# step 6: it runs as the same virtual account the old one did, which can still change $Dir, so it
-# must not run while data is copied out of there.
-function Get-BopUpgradeSteps([string]$Dir, [string]$DataRoot, [string]$ServiceName) {
+# step 7: it runs as the same virtual account the old one did, which can still change $Dir, so it
+# must not run while data is copied out of there, and $Dir is deleted (step 5) before it starts.
+function Get-BopUpgradeSteps([string]$Dir, [string]$DataRoot, [string]$ServiceName, [string]$StartName = '') {
     $cfg = Join-Path $DataRoot $BopConfigName
     return ("Upgrade by hand: " +
         "1) As administrator, stop and remove the old service: run scripts\uninstall_service.ps1 from $Dir (or: net stop $ServiceName, then sc.exe delete $ServiceName); it keeps the data. " +
         "2) Extract this release to a new folder (e.g. C:\Program Files\Blue Onyx Prism) and run its scripts\install_service.ps1 -NoStart, which makes the data root $DataRoot and leaves the service disabled. " +
+        (Get-BopOldAccountNote $Dir $StartName) +
         "3) Check that sc.exe query $ServiceName says STOPPED, then, as administrator, copy what you want to keep with robocopy, which with /XJD /XJF copies no junction or symbolic link and follows none: robocopy ""$Dir\dataset"" ""$DataRoot\dataset"" /E /XJD /XJF, the same for models, and for training add /XD work (a run's work folder holds pickled checkpoints). " +
         "Copy the config to $cfg and read it: download_dir must be $DataRoot (without one the service would keep its data beside the program, which is refused), cache_dir $DataRoot\cache and log_path $DataRoot\logs (a relative one, or none for cache_dir, names the program's folder); a relative save_image_path named the old folder: name a folder in $DataRoot; models[].path, models[].classes and training.datasets that name files in $Dir must name the copies in $DataRoot; check the keys only the file sets: allowed_networks, detection_clients, tls_cert_path, tls_key_path, onnxruntime_dir, openvino_dir. " +
         "Never copy openvino, onnxruntime, tools, cache or auth: the service downloads or rebuilds them. " +
-        "4) Run scripts\install_service.ps1 -NoStart again: it checks every folder the copied config names (a runtime folder must pass the data root's rule) and that no link came along. " +
-        "5) Sign-in data (auth) is not carried over: create your account again, as administrator, with blue-onyx-prism.exe --config ""$cfg"" user add <name> (the service makes a new HTTPS certificate and API token too). " +
-        "6) Run scripts\install_service.ps1 without -NoStart, which sets the service to start automatically and starts it, then delete the old folder with the new program's link-safe delete: & ""<new folder>\blue-onyx-prism-service.exe"" --remove-data-folder ""$Dir"". README, ""Upgrading an archive install"", has the same steps.")
+        "4) Run scripts\install_service.ps1 -NoStart again: it checks every folder and file the copied config names and that no link came along. " +
+        "5) Delete the old folder with the new program's link-safe delete, as administrator: & ""<new folder>\blue-onyx-prism-service.exe"" --remove-data-folder ""$Dir"". " +
+        "6) Sign-in data (auth) is not carried over: create your account again, as administrator, with blue-onyx-prism.exe --config ""$cfg"" user add <name> (the service makes a new HTTPS certificate and API token too). " +
+        "7) Run scripts\install_service.ps1 without -NoStart, which sets the service to start automatically and starts it. README, ""Upgrading an archive install"", has the same steps.")
+}
+
+# What to do before copying out of $Dir when the old service ran as $StartName (its
+# Win32_Service.StartName), an account that may still run programs while the data is copied
+# (any of them could swap a folder for a junction between robocopy's check and its copy): empty
+# for the service's own virtual account (NT SERVICE\..., gone with the service) and LocalSystem.
+function Get-BopOldAccountNote([string]$Dir, [string]$StartName) {
+    $n = $StartName.Trim()
+    if (-not $n -or $n -ieq 'LocalSystem' -or $n -ieq 'NT AUTHORITY\SYSTEM' -or $n -like 'NT SERVICE\*') { return '' }
+    $sid = $null
+    if ($n -match '^(NT AUTHORITY\\)?LOCAL ?SERVICE$') { $sid = 'S-1-5-19' }
+    if ($n -match '^(NT AUTHORITY\\)?NETWORK ?SERVICE$') { $sid = 'S-1-5-20' }
+    if ($sid) {
+        return ("Before step 3: the old service ran as $n, which Windows services that always run share, so they can change $Dir while you copy. " +
+            "As administrator, first take it from that account: icacls ""$Dir"" /setowner *S-1-5-32-544 /t /c /l, then icacls ""$Dir"" /remove *$sid /t /c /l, and copy only if both report no failure. ")
+    }
+    return ("Before step 3: the old service ran as $n, whose programs could change $Dir while you copy. " +
+        "Disable that account (a local one: net user <name> /active:no) and sign it out everywhere (or restart Windows) first. ")
 }
 
 # The refusal for an install in an earlier version's layout: $Dir (the install dir, or the folder
-# of the program the existing service runs) holds $Found. Nothing is changed.
-function Get-BopOldLayoutRefusal([string]$Dir, [string[]]$Found, [string]$DataRoot, [string]$ServiceName) {
+# of the program the existing service runs) holds $Found; the existing service runs as $StartName.
+# Nothing is changed.
+function Get-BopOldLayoutRefusal([string]$Dir, [string[]]$Found, [string]$DataRoot, [string]$ServiceName, [string]$StartName = '') {
     return ("$Dir holds $($Found -join ', '): the config and data of an install made by an earlier version of install_service.ps1, " +
         "which kept them beside the program, where its service could change them and the program. This version moves nothing out of such a folder " +
-        "(the old service's account could redirect a move made as administrator). " + (Get-BopUpgradeSteps $Dir $DataRoot $ServiceName))
+        "(the old service's account could redirect a move made as administrator). " + (Get-BopUpgradeSteps $Dir $DataRoot $ServiceName $StartName))
 }
 
 # The refusal when the only sign is a config in the install dir and no service is registered:
@@ -402,6 +423,7 @@ function Get-BopProfileRoots {
 }
 
 # The DACL of the file or folder $Path itself as SDDL (one read, for walks over many entries).
+# $Path may be a \\?\ path (Windows PowerShell 5.1 reads one past 260 characters only so).
 function Get-BopAccessSddl([string]$Path, [bool]$IsDir) {
     $sections = [System.Security.AccessControl.AccessControlSections]::Access
     if ($IsDir) { $item = New-Object System.IO.DirectoryInfo($Path) } else { $item = New-Object System.IO.FileInfo($Path) }
@@ -409,44 +431,88 @@ function Get-BopAccessSddl([string]$Path, [bool]$IsDir) {
     return $sec.GetSecurityDescriptorSddlForm($sections)
 }
 
-# Whether the DACL in $Sddl has an entry for LocalService (allow, deny, inherited or not).
-function Test-BopNamesLocalService([string]$Sddl) {
-    return $Sddl -match ';(LS|S-1-5-19)\)'
+# Why the DACL in $Sddl lets an account outside $Trusted in, $null when it does not: the rule of
+# src/backend/acl.rs only_trusted, for what is below the data root. An entry set on the object
+# itself (not inherited) that allows anything must name an account of $Trusted, OWNER RIGHTS
+# (S-1-3-4) with no more than reading the permissions (0x120000), or CREATOR OWNER (S-1-3-0)
+# inherit-only; an inherited one is held to that only for rights beyond reading ($BopReadOnly; the
+# data root's (OI)(NP) read for Users reaches the files directly in it), which catches a file
+# moved in that kept the entries it inherited elsewhere. Deny entries only take away. A NULL DACL,
+# and an entry of any other kind (a conditional or object entry, which could name anyone), fail.
+function Get-BopUntrustedEntry([string]$Sddl, [string[]]$Trusted) {
+    try {
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
+    } catch {
+        return "has permissions that cannot be read ($(Get-BopOneLine $_.Exception.Message))"
+    }
+    if ($null -eq $sd.DiscretionaryAcl) { return 'has no access list (a NULL DACL: every account may change it)' }
+    foreach ($ace in $sd.DiscretionaryAcl) {
+        if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) { return 'has a permission entry of a kind this script does not read (a conditional or object entry)' }
+        $q = $ace.AceQualifier
+        if ($q -eq [System.Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+        if ($q -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed) { return 'has a permission entry of a kind this script does not read' }
+        $mask = ([int64]$ace.AccessMask) -band 4294967295
+        if ($mask -eq 0) { continue }
+        $sid = $ace.SecurityIdentifier.Value
+        if ($Trusted -contains $sid) { continue }
+        if ($sid -eq 'S-1-3-4' -and ($mask -band (-bnot [int64]0x120000) -band 4294967295) -eq 0) { continue }
+        # InheritOnly (8) as a number: Windows PowerShell cannot -band two values of that enum.
+        if ($sid -eq 'S-1-3-0' -and ([int]$ace.AceFlags -band 8) -ne 0) { continue }
+        if ($ace.IsInherited -and ($mask -band (-bnot $BopReadOnly) -band 4294967295) -eq 0) { continue }
+        $how = if ($ace.IsInherited) { 'an inherited entry' } else { 'an entry of its own' }
+        return "gives $(Get-BopSidName $sid) rights ($how, 0x$('{0:x}' -f $mask))"
+    }
+    return $null
 }
 
-# The data root $Root walked from the top down, never entering a junction, symbolic link or other
-# reparse point: @{ Links: the reparse points at or below a folder of $LinkFree (the folders data
-# is copied into and the folders the config names inside the root, where an administrator's copy
-# or this script's grant would follow one); LocalService: the files and folders below $Root with
-# an entry for LocalService (an MSI install from before the service's own account made
-# protected folders such as auth\tls). At most $Max of each; Count: the entries looked at.
-function Get-BopDataRootWalk([string]$Root, [string[]]$LinkFree, [int]$Max = 5) {
+# $Sid as "DOMAIN\name (S-1-...)", or the SID alone when it does not translate.
+function Get-BopSidName([string]$Sid) {
+    try {
+        $n = (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value
+        return "$n ($Sid)"
+    } catch {
+        return $Sid
+    }
+}
+
+# The data root $Root walked from the top down through \\?\ paths (no 260-character limit in
+# either PowerShell), never entering a junction, symbolic link or other reparse point:
+# @{ Links: the reparse points below $Root, except those inside $Skip (tools: uv's caches and
+# environments, which the service rebuilds and never copies anything out of); Open: the files and
+# folders whose permissions let an account outside $Trusted in (Get-BopUntrustedEntry), each as
+# "path: why" (an MSI install from before the service's own account left LocalService entries on
+# protected folders such as auth\tls, which the data root's DACL does not reach); Count: the
+# entries looked at }. At most $Max of Links and of Open. Paths are shown without \\?\, as
+# GetFullPath spells $Root. A line every 10,000 entries says how far it got. Throws when a folder
+# cannot be listed or permissions cannot be read: the caller refuses then (fails closed).
+function Get-BopDataRootWalk([string]$Root, [string[]]$Trusted, [string]$Skip = '', [int]$Max = 5) {
     $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
-    $free = @($LinkFree | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') })
+    $skipFull = if ($Skip) { [System.IO.Path]::GetFullPath($Skip).TrimEnd('\') } else { '' }
+    $long = '\\?\'
     $links = New-Object System.Collections.Generic.List[string]
-    $ls = New-Object System.Collections.Generic.List[string]
+    $open = New-Object System.Collections.Generic.List[string]
     $count = 0
     $stack = New-Object System.Collections.Generic.Stack[string]
-    $stack.Push($top)
+    $stack.Push($long + $top)
     while ($stack.Count -gt 0) {
         $dir = $stack.Pop()
         foreach ($e in [System.IO.Directory]::EnumerateFileSystemEntries($dir)) {
             $count++
-            $a = Get-BopAttributes $e
-            if ($null -eq $a) { continue }
+            if ($count % 10000 -eq 0) { Write-Host "  ... $count files and folders checked" }
+            $shown = $e.Substring($long.Length)
+            $a = [System.IO.File]::GetAttributes($e)
             if (Test-BopLink $a) {
-                foreach ($f in $free) {
-                    if ($e -ieq $f -or $e.StartsWith($f + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                        if ($links.Count -lt $Max) { $links.Add($e) }
-                        break
-                    }
-                }
+                $inSkip = $skipFull -and $shown.StartsWith($skipFull + '\', [System.StringComparison]::OrdinalIgnoreCase)
+                if (-not $inSkip -and $links.Count -lt $Max) { $links.Add($shown) }
                 continue
             }
             $isDir = ($a -band [System.IO.FileAttributes]::Directory) -ne 0
-            if ($ls.Count -lt $Max -and (Test-BopNamesLocalService (Get-BopAccessSddl $e $isDir))) { $ls.Add($e) }
+            if ($open.Count -lt $Max) {
+                $why = Get-BopUntrustedEntry (Get-BopAccessSddl $e $isDir) $Trusted
+                if ($why) { $open.Add("${shown}: $why") }
+            }
             if ($isDir) { $stack.Push($e) }
         }
     }
-    return @{ Links = $links.ToArray(); LocalService = $ls.ToArray(); Count = $count }
+    return @{ Links = $links.ToArray(); Open = $open.ToArray(); Count = $count }
 }

@@ -33,7 +33,8 @@
       same rule; never taken from a config), is not the install dir, in it or above it, and is
       on a local NTFS or ReFS drive, and holds no blue-onyx-prism-service.exe or scripts folder
       (that is a program folder). Any other folder passes the name rule of the folders the
-      config names (below: never in the Windows folder, Program Files, ProgramData, ...). One
+      config names (below: never in the Windows folder, Program Files, ProgramData, a
+      profile, ...). One
       that exists must be a real folder owned by Administrators, SYSTEM or an administrator, its
       DACL protected, and nobody but those and the service able to write to it (LocalService,
       which an MSI install from before the virtual account named, is refused: pass a new
@@ -57,16 +58,30 @@
       release to a new folder, run this script from there with -NoStart (the service stays
       disabled while the old folder is read), copy what you keep into the data root yourself
       (robocopy /XJD /XJF, which copies and follows no link), run this script with -NoStart
-      again, so the copied config's folders are checked, and once more without -NoStart, then
-      delete the old folder with blue-onyx-prism-service.exe --remove-data-folder (link-safe).
+      again, so the copied config's folders are checked, delete the old folder with
+      blue-onyx-prism-service.exe --remove-data-folder (link-safe), and run it once more without
+      -NoStart. When the old service ran as LocalService, NetworkService or a named account, the
+      refusal says what to do first (take the old folder from that account; disable and sign out
+      a named one), since that account's programs could change the old folder during the copy.
       An existing service started with --config naming another file is refused (pass -DataRoot
       with that file's folder).
-    - The data root, when it exists, holds no junction, symbolic link or other reparse point in
-      dataset, models, training or a folder the config names inside it, and no file or folder
-      below it gives LocalService permissions (one walk that never enters a link).
+    - The data root, when it exists, holds no junction, symbolic link or other reparse point
+      anywhere but inside tools, and no file or folder below it has a permission entry of its own
+      for an account other than Administrators, SYSTEM, TrustedInstaller, the administrators' own
+      accounts and the service (OWNER RIGHTS only reading permissions, CREATOR OWNER only
+      inherit-only), an inherited one letting another account change it, a conditional entry or a
+      NULL DACL (one walk through \\?\ paths that never enters a link; a line every 10,000
+      entries; what cannot be read refuses).
+    - -Account is not LocalService or NetworkService (accounts Windows services share).
+    - The files and folders the service reads that the config names (models[].path,
+      models[].classes, tls_cert_path, tls_key_path, training.datasets, benchmark.datasets dir
+      entries) outside the install dir and the data root are in no profile, and their folder
+      exists, is owned by and writable only by administrators, SYSTEM and the service, with no
+      folder above it another account could rename; such a file is no link and writable only by
+      those accounts.
     - The config's keys are written in the service's case (it reads cache_dir, never Cache_Dir).
     - Each openvino_dir / onnxruntime_dir the config names outside the install dir and the data
-      root passes the data root's rule (the service loads DLLs from it).
+      root passes the data root's rule and is in no profile (the service loads DLLs from it).
     - auth, tools\hf and the folders the config names (below) are not junctions or links, and no
       folder the config names is in auth or tools\hf.
     - Each models_dir / cache_dir / save_image_path / log_path / collect.dir /
@@ -75,7 +90,7 @@
       cache_dir, save_image_path and log_path resolve against the install dir, the collect and
       training ones against the data root). It is never a
       drive root or anywhere in the Windows folder, Program Files, Program Files (x86),
-      ProgramData or the profiles folder (C:\Users), and no folder in its path is named AppData
+      ProgramData or a profile (C:\Users, or any profile Windows lists), and no folder in its path is named AppData
       or Start Menu, or carries a short (8.3) name or a trailing dot or space. It has no folder
       above it that another account could rename, and, when it exists, it is a real folder owned
       by Administrators, SYSTEM or an administrator that nobody else can write to (a missing one
@@ -345,7 +360,8 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 # Never in the users' profiles, wherever they live (Get-BopProfileRoots): the walk below trusts
 # the administrators' own accounts, and a profile is its user's to change (an administrator's
 # too, from any of their programs).
-foreach ($r in @(Get-BopProfileRoots)) {
+$profileRoots = @(Get-BopProfileRoots)
+foreach ($r in $profileRoots) {
     if (Test-BopWithin $InstallDir $r) {
         Stop-Install "the install dir $InstallDir is in $r, the users' profiles: a profile is its user's to change. Extract the release archive, as administrator, into a folder only administrators can change, such as C:\Program Files\Blue Onyx Prism, and run this script from there."
     }
@@ -353,6 +369,11 @@ foreach ($r in @(Get-BopProfileRoots)) {
 
 # The service's account as a SID: the virtual account's is known before the service exists.
 $useSystem = $Account -ieq "LocalSystem" -or $Account -ieq "NT AUTHORITY\SYSTEM"
+# LocalService and NetworkService are shared: every Windows service running as one (several always
+# run) would hold the service's Modify on the data root, its accounts and HTTPS key, and what it
+# loads; the data root's walk refuses their entries on a rerun too. LocalSystem stays allowed.
+$sharedAccount = "-Account $Account is an account Windows services share (several of them always run): each would get the service's permissions on the data root, the accounts and HTTPS key in it, and what the service loads. Leave -Account out (the service then runs as its own virtual account, NT SERVICE\$ServiceName), or pass LocalSystem or an account of its own."
+if ($Account -match '^(NT AUTHORITY\\)?(LOCAL ?SERVICE|NETWORK ?SERVICE)$') { Stop-Install $sharedAccount }
 $runAs = if ($Account -and -not $useSystem) { $Account } elseif ($useSystem) { "LocalSystem" } else { $VirtualAccount }
 if ($useSystem) {
     $svcSid = $BopSY
@@ -362,6 +383,7 @@ if ($useSystem) {
     } catch {
         Stop-Install "the account '$Account' was not found ($($_.Exception.Message))."
     }
+    if ($svcSid -eq $BopLS -or $svcSid -eq 'S-1-5-20') { Stop-Install $sharedAccount }
 } else {
     $svcSid = Get-BopServiceSid $ServiceName
 }
@@ -381,6 +403,8 @@ $defaultRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData'))
 $shownRoot = if ($DataRoot) { $DataRoot } else { $defaultRoot }
 $oldArgs = ''
 $oldDirs = @($InstallDir)
+# The account the existing service runs as (the refusal says what to do about it before copying).
+$oldStart = if ($existing -and $existing.StartName) { [string]$existing.StartName } else { '' }
 if ($existing) {
     try {
         $image = Get-BopImagePathExe ([string]$existing.PathName)
@@ -401,7 +425,7 @@ foreach ($d in @($oldDirs | Select-Object -Unique)) {
     if (-not $existing -and $d -ieq $InstallDir -and @($found | Where-Object { $_ -notlike 'blue_onyx_prism_config*.json' }).Count -eq 0) {
         Stop-Install (Get-BopStrayConfigRefusal $d $found $shownRoot)
     }
-    Stop-Install (Get-BopOldLayoutRefusal $d $found $shownRoot $ServiceName)
+    Stop-Install (Get-BopOldLayoutRefusal $d $found $shownRoot $ServiceName $oldStart)
 }
 if ($existing -and $existing.State -ne 'Stopped') {
     if ($CheckOnly) {
@@ -446,12 +470,18 @@ if ($p.Count -gt 0) {
 # Folders that are Windows', every program's or the users': no folder the service gets Modify on
 # may be in them (see the folders the config names, below), and no data root but
 # %ProgramData%\BlueOnyxPrism itself.
-$systemTrees = @($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') } | Select-Object -Unique
+# The users' profiles are every profile Windows lists, wherever it lives (Get-BopProfileRoots).
+$profileTrees = @($profileRoots | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') } | Select-Object -Unique)
+$systemTrees = @(@($env:SystemRoot, ${env:ProgramFiles}, ${env:ProgramFiles(x86)}, ${env:ProgramW6432}, $env:ProgramData, (Split-Path -Parent $env:PUBLIC)) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') }) + $profileTrees | Select-Object -Unique
 # Why the folder $Path is refused by name (see the folders the config names), $null when it is not.
-function Get-BopNamedFolderProblem([string]$Path) {
+# -Read: a file or folder the service only reads or loads from (openvino_dir, a model): only the
+# users' part of the rule (a profile, AppData, Start Menu, a short name), since the service gets no
+# Modify there and an administrators' folder in Program Files is a fine place for a runtime.
+function Get-BopNamedFolderProblem([string]$Path, [switch]$Read) {
     $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
-    if (-not [System.IO.Path]::GetDirectoryName($full)) { return 'is a drive root' }
-    $tree = @($systemTrees | Where-Object { Test-BopWithin $full $_ }) | Select-Object -First 1
+    if (-not $Read -and -not [System.IO.Path]::GetDirectoryName($full)) { return 'is a drive root' }
+    $trees = if ($Read) { $profileTrees } else { $systemTrees }
+    $tree = @($trees | Where-Object { Test-BopWithin $full $_ }) | Select-Object -First 1
     if ($tree) { return "is in $tree, a folder of Windows, of all programs or of the users" }
     $parts = @($full.Substring([System.IO.Path]::GetPathRoot($full).Length).Split('\') | Where-Object { $_ })
     $user = @($parts | Where-Object { $_ -ieq 'AppData' -or $_ -ieq 'Start Menu' }) | Select-Object -First 1
@@ -535,7 +565,12 @@ function Get-ConfigPath([string]$Name, [string]$Base) {
     if ($obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
     $m = Get-ConfigMember $obj $keys[-1]
     if (-not $m -or -not $m.Value) { return $null }
-    $v = [string]$m.Value
+    return Resolve-ConfigValue $Name ([string]$m.Value) $Base
+}
+# The config value $Value of $Name as a full path ($Base for a relative one); refused unless a plain
+# drive path (Get-BopPathProblem).
+function Resolve-ConfigValue([string]$Name, [string]$Value, [string]$Base) {
+    $v = $Value
     $why = Get-BopPathProblem $v
     if (-not $why -and -not [System.IO.Path]::IsPathRooted($v)) {
         $v = Join-Path $Base $v
@@ -567,9 +602,90 @@ if ($cfg) {
     foreach ($key in @('openvino_dir', 'onnxruntime_dir')) {
         $d = Get-ConfigPath $key $InstallDir
         if (-not $d -or (Test-BopWithin $d $InstallDir) -or (Test-BopWithin $d $dataRoot)) { continue }
+        $named = Get-BopNamedFolderProblem $d -Read
+        if ($named) {
+            Stop-Install "$key $d $named, so it is refused: the service loads DLLs from it, and a user's folder is that user's programs' to change. Remove $key from the config (the runtime then downloads into $dataRoot), or name a folder only administrators can change, and run this script again."
+        }
         $p = @(Get-BopFolderProblems -Path $d -Owners $trusted -Writers (@($BopBA, $BopSY, $svcSid, $BopSvc) + $admins) -Protected) + @(Get-BopAncestorProblems -Path $d -Trusted $trusted)
         if ($p.Count -gt 0) {
             Stop-Install "$key $d, a folder the service loads DLLs from, cannot be used safely: it $($p -join '; it '). Remove $key from the config (the runtime then downloads into $dataRoot), or give that folder the data root's permissions, and run this script again."
+        }
+    }
+    # The files and folders the service reads that the config names (a model and its classes, the
+    # HTTPS certificate and key, training and benchmark image sets): one outside the install dir and
+    # the data root must not be in a user's folder (Get-BopNamedFolderProblem -Read), and its folder
+    # (a folder itself) must exist, be owned by and writable only by administrators, SYSTEM and the
+    # service, with no folder above it another account could rename (a missing one, such as
+    # C:\blue-onyx once deleted, could be made by anyone, who would then pick what the service reads);
+    # a file there must not be a link, nor writable by another account.
+    $readWriters = @($BopBA, $BopSY, $BopTI, $BopCO, $svcSid, $BopSvc) + $admins
+    $reads = New-Object System.Collections.Generic.List[object]
+    $mm = Get-ConfigMember $cfg 'models'
+    if ($mm -and $mm.Value) {
+        $i = 0
+        foreach ($e in @($mm.Value)) {
+            if ($e -is [System.Management.Automation.PSCustomObject]) {
+                foreach ($k in @('path', 'classes')) {
+                    $v = Get-ConfigMember $e $k
+                    if ($v -and $v.Value) { $reads.Add(@("models[$i].$k", (Resolve-ConfigValue "models[$i].$k" ([string]$v.Value) $InstallDir), $false)) }
+                }
+            }
+            $i++
+        }
+    }
+    foreach ($k in @('tls_cert_path', 'tls_key_path')) {
+        $v = Get-ConfigPath $k $dataRoot
+        if ($v) { $reads.Add(@($k, $v, $false)) }
+    }
+    foreach ($section in @('training', 'benchmark')) {
+        $sm = Get-ConfigMember $cfg $section
+        if (-not $sm -or $sm.Value -isnot [System.Management.Automation.PSCustomObject]) { continue }
+        $dm = Get-ConfigMember $sm.Value 'datasets'
+        if (-not $dm -or -not $dm.Value) { continue }
+        $i = 0
+        foreach ($e in @($dm.Value)) {
+            $name = "$section.datasets[$i]"
+            if ($e -is [string]) {
+                # training: a folder; benchmark: an image set's id, or dir:<folder>.
+                if ($section -eq 'training') { $reads.Add(@($name, (Resolve-ConfigValue $name $e $dataRoot), $true)) }
+                elseif ($e.Trim() -like 'dir:*') { $reads.Add(@($name, (Resolve-ConfigValue $name $e.Trim().Substring(4).Trim() $dataRoot), $true)) }
+            } elseif ($e -is [System.Management.Automation.PSCustomObject]) {
+                $dv = Get-ConfigMember $e 'dir'
+                if ($dv -and $dv.Value) { $reads.Add(@("$name.dir", (Resolve-ConfigValue "$name.dir" ([string]$dv.Value) $dataRoot), $true)) }
+                $gv = Get-ConfigMember $e 'gt'
+                if ($gv -and $gv.Value) {
+                    $g = Resolve-ConfigValue "$name.gt" ([string]$gv.Value) $dataRoot
+                    $ga = Get-BopAttributes $g
+                    $reads.Add(@("$name.gt", $g, ($null -ne $ga -and ($ga -band [System.IO.FileAttributes]::Directory) -ne 0)))
+                }
+            }
+            $i++
+        }
+    }
+    foreach ($r in $reads) {
+        $key, $path, $isFolder = $r
+        if ((Test-BopWithin $path $InstallDir) -or (Test-BopWithin $path $dataRoot)) { continue }
+        $named = Get-BopNamedFolderProblem $path -Read
+        if ($named) {
+            Stop-Install "$key $path $named, so it is refused: the service reads it, and a user's folder is that user's programs' to change. Copy it into the data root $dataRoot, name the copy in $cfgFile, and run this script again."
+        }
+        $folder = if ($isFolder) { $path } else { [System.IO.Path]::GetDirectoryName($path) }
+        if ($null -eq (Get-BopAttributes $folder)) {
+            Stop-Install "$key $path is in $folder, which does not exist: whoever makes it would choose what the service reads. Copy it into the data root $dataRoot and name the copy in $cfgFile (or create that folder, as administrator, somewhere only administrators can change), and run this script again."
+        }
+        $p = @(Get-BopFolderProblems -Path $folder -Owners $trusted -Writers $readWriters | ForEach-Object { "$folder $_" }) + @(Get-BopAncestorProblems -Path $folder -Trusted $trusted)
+        if (-not $isFolder) {
+            $fa = Get-BopAttributes $path
+            if ($null -ne $fa) {
+                if (Test-BopLink $fa) {
+                    $p += "$path is a link (a junction, symbolic link or other reparse point), so it may lead anywhere"
+                } else {
+                    $p += @(Get-BopSddlProblems -Sddl ((Get-BopEntrySd $path).GetSddlForm([System.Security.AccessControl.AccessControlSections]'Owner, Access')) -Owners ($trusted + @($svcSid, $BopSvc)) -Writers $readWriters | ForEach-Object { "$path $_" })
+                }
+            }
+        }
+        if ($p.Count -gt 0) {
+            Stop-Install "$key $path, which the service reads, cannot be used safely: $($p -join '; '). Another account could change what the service loads. Copy it into the data root $dataRoot, name the copy in $cfgFile, and run this script again."
         }
     }
 }
@@ -728,25 +844,31 @@ foreach ($named in @(
         }
     }
 }
-# The data root as it is now (it exists from a second run on, after data was copied in): no link
-# where data is copied or the config's folders are (a copy or this script's grant would follow
-# it; robocopy's /XJD /XJF copies none, this catches a copy made otherwise), and no entry for
-# LocalService anywhere below the root (an MSI install from before the service's own account
-# made protected folders such as auth\tls, which the root's DACL does not reach). Never enters a
-# link (Get-BopDataRootWalk).
+# The data root as it is now (it exists from a second run on, after data was copied in), walked
+# without entering a link (Get-BopDataRootWalk): no junction, symbolic link or other reparse point
+# anywhere below it but inside tools (uv's caches and environments, rebuilt by the service): a copy
+# into it, the service or this script's grant would follow one (robocopy's /XJD /XJF copies none;
+# this catches a copy made otherwise). And no permissions below it that let an account in other
+# than administrators, SYSTEM, TrustedInstaller and the service (Get-BopUntrustedEntry, the rule of
+# src/backend/acl.rs only_trusted): an MSI install from before the service's own account left
+# LocalService on protected folders such as auth\tls, which the data root's DACL does not reach.
+# What this script, scripts\data_folder.ps1 and the service write passes: the data root's, auth's
+# and tools\hf's entries (Administrators, SYSTEM, the service, OWNER RIGHTS read-permissions), the
+# grant on a folder the config names, and a CLI command's private folder (the administrator who ran
+# it). A folder or permissions that cannot be read refuse.
 if (-not $makeRoot) {
     Write-Host "Checking every file and folder in $dataRoot ..."
-    $linkFree = @(@('dataset', 'models', 'training') | ForEach-Object { Join-Path $dataRoot $_ }) + @($dataDirs | Where-Object { Test-BopWithin $_ $dataRoot })
     try {
-        $walk = Get-BopDataRootWalk $dataRoot $linkFree
+        $walk = Get-BopDataRootWalk $dataRoot (@($trusted) + @($svcSid, $BopSvc)) (Join-Path $dataRoot 'tools')
     } catch {
-        Stop-Install "$dataRoot could not be read through ($(Get-BopOneLine $_.Exception.Message)). Fix that and run this script again."
+        Stop-Install "$dataRoot could not be read through ($(Get-BopOneLine $_.Exception.Message)): this script checks every file and folder in it before the service gets permissions there. Fix that (an administrator must be able to list every folder and read every permission in it), or pass a new -DataRoot, and run this script again."
     }
+    Write-Host "Checked $($walk.Count) files and folders in $dataRoot."
     if ($walk.Links.Count -gt 0) {
-        Stop-Install "$dataRoot holds a junction, symbolic link or other reparse point where data is copied or a folder the config names is: $($walk.Links -join '; '). A copy into it, or this script's grant, would follow it. See where each leads, remove it (rmdir removes a link and leaves its target alone), copy that data again with robocopy /E /XJD /XJF, and run this script again."
+        Stop-Install "$dataRoot holds a junction, symbolic link or other reparse point: $($walk.Links -join '; ') (the first $($walk.Links.Count) found; only tools may hold them). A copy into it, the service or this script's grant would follow it. See where each leads, remove it (rmdir removes a link and leaves its target alone), copy that data again with robocopy /E /XJD /XJF, and run this script again."
     }
-    if ($walk.LocalService.Count -gt 0) {
-        Stop-Install "$dataRoot holds files or folders that give LocalService permissions (an MSI install from before the service had its own account, or a grant by hand): $($walk.LocalService -join '; ') (the first $($walk.LocalService.Count) found). LocalService is shared with Windows services that keep running, so this script does not rewrite them. Pass a new -DataRoot, or have an administrator remove LocalService's entries from $dataRoot and everything in it, and run this script again."
+    if ($walk.Open.Count -gt 0) {
+        Stop-Install "$dataRoot holds files or folders whose permissions let other accounts than administrators, SYSTEM and the service in (LocalService from an MSI install before the service had its own account, or a grant by hand): $($walk.Open -join '; ') (the first $($walk.Open.Count) found). Accounts Windows services share keep running, so this script does not rewrite them. Pass a new -DataRoot, or have an administrator remove those entries (icacls <path> /reset makes one inherit the data root's) and run this script again."
     }
 }
 $dataDirs = @($dataDirs | Where-Object { $_ -ine $dataRoot } | Select-Object -Unique)

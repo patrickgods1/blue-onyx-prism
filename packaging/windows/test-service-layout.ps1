@@ -153,11 +153,27 @@ foreach ($part in @(
         'cache_dir C:\ProgramData\BlueOnyxPrism\cache and log_path C:\ProgramData\BlueOnyxPrism\logs',
         'a relative save_image_path named the old folder',
         'new HTTPS certificate and API token',
-        '6) Run scripts\install_service.ps1 without -NoStart',
+        '5) Delete the old folder with the new program''s link-safe delete',
         '--remove-data-folder "C:\Old Prism"',
+        '6) Sign-in data (auth) is not carried over',
+        '7) Run scripts\install_service.ps1 without -NoStart',
         'Upgrading an archive install')) {
     Check ($msg.Contains($part)) "the refusal names '$part'"
 }
+Check (-not $msg.Contains('Before step 3')) 'no account note without the old service''s account'
+# The old service's account (Win32_Service.StartName): its own virtual account and LocalSystem need
+# nothing before copying; LocalService (and NetworkService) are taken from the old folder first; a
+# named account is disabled and signed out.
+foreach ($quiet in @('NT SERVICE\BlueOnyxPrismService', 'LocalSystem', 'NT AUTHORITY\SYSTEM')) {
+    $m = Get-BopOldLayoutRefusal 'C:\Old Prism' @('dataset') 'C:\ProgramData\BlueOnyxPrism' 'BlueOnyxPrismService' $quiet
+    Check (-not $m.Contains('Before step 3')) "no account note for $quiet"
+}
+$m = Get-BopOldLayoutRefusal 'C:\Old Prism' @('dataset') 'C:\ProgramData\BlueOnyxPrism' 'BlueOnyxPrismService' 'NT AUTHORITY\LocalService'
+Check ($m.Contains('Before step 3: the old service ran as NT AUTHORITY\LocalService, which Windows services that always run share') -and $m.Contains('icacls "C:\Old Prism" /setowner *S-1-5-32-544 /t /c /l') -and $m.Contains('icacls "C:\Old Prism" /remove *S-1-5-19 /t /c /l') -and $m.IndexOf('Before step 3') -lt $m.IndexOf('3) Check')) "LocalService: its entries are removed before copying ($m)"
+$m = Get-BopOldLayoutRefusal 'C:\Old Prism' @('dataset') 'C:\ProgramData\BlueOnyxPrism' 'BlueOnyxPrismService' 'NT AUTHORITY\NetworkService'
+Check ($m.Contains('/remove *S-1-5-20')) 'NetworkService: likewise, by its SID'
+$m = Get-BopOldLayoutRefusal 'C:\Old Prism' @('dataset') 'C:\ProgramData\BlueOnyxPrism' 'BlueOnyxPrismService' '.\camuser'
+Check ($m.Contains('Before step 3: the old service ran as .\camuser') -and $m.Contains('Disable that account') -and $m.Contains('sign it out everywhere') -and -not $m.Contains('icacls')) "a named account: disabled and signed out first ($m)"
 $msg = Get-BopStrayConfigRefusal 'C:\New Prism' @('blue_onyx_prism_config.json') 'C:\ProgramData\BlueOnyxPrism'
 Check ($msg.Contains('C:\New Prism holds blue_onyx_prism_config.json, a config beside the program (perhaps from running blue-onyx-prism.exe without --config): move it away') -and $msg.Contains('Upgrading an archive install')) "a config alone is named as the CLI's ($msg)"
 
@@ -234,9 +250,36 @@ foreach ($case in @(
         @("D:P(A;OICI;FA;;;BA)", 'no entry for it'))) {
     Check (-not (Granted $case[0])) "$($case[1]) is not the service's grant ($($case[0]))"
 }
-Check (Test-BopNamesLocalService 'D:P(A;OICI;FA;;;BA)(A;OICIIO;0x1301bf;;;LS)') 'LocalService by its alias is named'
-Check (Test-BopNamesLocalService 'D:AI(D;ID;FA;;;S-1-5-19)') 'and by its SID'
-Check (-not (Test-BopNamesLocalService 'D:P(A;OICI;FA;;;BA)(A;;FA;;;S-1-5-190)')) 'another SID that starts the same is not'
+# --- Who may be let in below the data root (Get-BopUntrustedEntry, acl.rs only_trusted) ----------
+$admin = 'S-1-5-21-1-2-3-1001'
+$tr = @($BopBA, $BopSY, $BopTI, $svc, $admin)
+foreach ($case in @(
+        @("D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)$(Get-BopModifyAces $svc)", "data_folder.ps1's data root and auth (Get-BopRootDacl, Get-BopAuthDacl)"),
+        @((Get-BopAuthDacl $svc), 'auth as data_folder.ps1 writes it'),
+        @((Get-BopTokenDacl $svc), 'tools\hf as data_folder.ps1 writes it'),
+        @((Get-BopRootDacl $svc), "a folder the config names in the data root, as this script makes it"),
+        @("D:AI(A;OICI;0x1301bf;;;$svc)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)", "this script's icacls (OI)(CI)M grant"),
+        @("D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;$admin)(A;OICIIO;0x1301bf;;;$svc)(A;;0x1201bf;;;$svc)(A;OICI;0x20000;;;OW)", "the service's private folder made by an administrator's CLI command (private_dir: that account full control)"),
+        @("D:AI(A;ID;0x1200a9;;;BU)(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;0x1301bf;;;$svc)", "a file directly in the data root (Users' inherited read)"),
+        @("D:PAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;BA)", 'CREATOR OWNER inherit-only'),
+        @("D:PAI(D;OICI;FA;;;WD)(A;OICI;FA;;;BA)", 'a deny entry'),
+        @("D:PAI(A;OICI;0;;;WD)(A;OICI;FA;;;BA)", 'an entry with no rights'))) {
+    $why = Get-BopUntrustedEntry $case[0] $tr
+    Check ($null -eq $why) "$($case[1]) passes ($why)"
+}
+foreach ($case in @(
+        @("D:PAI(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)", 'S-1-5-19', 'LocalService'),
+        @("D:AI(A;OICIIO;0x1301bf;;;S-1-5-19)(A;OICIID;FA;;;BA)", 'S-1-5-19', 'LocalService inherit-only'),
+        @("D:PAI(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)", 'S-1-5-32-545', "Users' read of its own (what is secret below the root stays so)"),
+        @("D:AI(A;ID;0x1301bf;;;AU)(A;ID;FA;;;BA)", 'S-1-5-11', "an inherited Modify for Authenticated Users (a file moved in)"),
+        @("D:PAI(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;OW)", 'S-1-3-4', 'OWNER RIGHTS with more than reading the permissions'),
+        @("D:PAI(A;OICI;FA;;;BA)(A;;FA;;;CO)", 'S-1-3-0', 'CREATOR OWNER on the object itself'),
+        @("D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-1-2-3-1002)", 'S-1-5-21-1-2-3-1002', 'another account'),
+        @('D:NO_ACCESS_CONTROL', 'NULL DACL', 'a NULL DACL'),
+        @("D:PAI(A;OICI;FA;;;BA)(XA;OICI;FA;;;LS;(Member_of {SID(BA)}))", '', 'a conditional entry naming LocalService'))) {
+    $why = Get-BopUntrustedEntry $case[0] $tr
+    Check ($null -ne $why -and $why.Contains($case[1])) "$($case[2]) is refused ($why)"
+}
 
 # --- The users' profiles (Get-BopProfileRoots) ------------------------------------------------------
 $roots = @(Get-BopProfileRoots)
@@ -245,23 +288,48 @@ Check ($roots -contains $mine) "this account's profile is a profile root, from P
 Check ($roots -contains "$env:SystemDrive\Users") 'and so is %SystemDrive%\Users'
 
 # --- The data root's walk (Get-BopDataRootWalk) ------------------------------------------------------
+# Paths as the walk shows them: GetFullPath's spelling (Windows PowerShell's spells a short name
+# long, PowerShell 7's keeps it), without \\?\.
+function Full([string]$P) { return [System.IO.Path]::GetFullPath($P).TrimEnd('\') }
 $root = Join-Path $Base 'data-root'
 foreach ($d in @('dataset\cam', 'models', 'tools\uv', 'elsewhere')) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
 Set-Content -LiteralPath (Join-Path $root 'dataset\cam\f.json') -Value 'x'
 Set-Content -LiteralPath (Join-Path $root 'elsewhere\inside.txt') -Value 'x'
-$free = @((Join-Path $root 'dataset'), (Join-Path $root 'models'))
-$w = Get-BopDataRootWalk $root $free
-Check ($w.Links.Count -eq 0 -and $w.LocalService.Count -eq 0) "a plain data root has no link and no LocalService entry ($($w.Links -join '; '))"
+# Folders past 260 characters (a deep train-env, say): read through \\?\ in both PowerShells.
+$deep = '\\?\' + (Full $root) + '\tools\uv'
+for ($i = 0; $i -lt 6; $i++) { $deep += '\' + ('d' * 50) }
+[void][System.IO.Directory]::CreateDirectory($deep)
+[System.IO.File]::WriteAllText($deep + '\deep.txt', 'x')
+$deepData = '\\?\' + (Full $root) + '\dataset'
+for ($i = 0; $i -lt 6; $i++) { $deepData += '\' + ('e' * 50) }
+[void][System.IO.Directory]::CreateDirectory($deepData)
+[System.IO.File]::WriteAllText($deepData + '\frame.json', 'x')
+Check ($deepData.Length -gt 300) "a folder past 260 characters was made ($($deepData.Length))"
+# This account's own entries: what a temporary folder inherits from its profile.
+$trHere = @($BopBA, $BopSY, $me)
+$w = Get-BopDataRootWalk $root $trHere (Join-Path $root 'tools')
+Check ($w.Links.Count -eq 0 -and $w.Open.Count -eq 0) "a plain data root has no link and no other account's entry ($($w.Links -join '; ') $($w.Open -join '; '))"
+Check ($w.Count -ge 20) "the walk went past 260 characters ($($w.Count) entries)"
 New-Item -ItemType Junction -Path (Join-Path $root 'dataset\cam\j') -Target (Join-Path $root 'elsewhere') | Out-Null
+New-Item -ItemType Junction -Path (Join-Path $root 'elsewhere\j2') -Target (Join-Path $root 'models') | Out-Null
 New-Item -ItemType Junction -Path (Join-Path $root 'tools\uv\j') -Target (Join-Path $root 'elsewhere') | Out-Null
 $n = $w.Count
-$w = Get-BopDataRootWalk $root $free
-Check (($w.Links -join '|') -ceq (Join-Path $root 'dataset\cam\j')) "a junction where data is copied is named, one elsewhere is not ($($w.Links -join '; '))"
-Check ($w.Count -eq $n + 2) "neither junction is entered ($($w.Count) entries, $n before)"
-New-Item -ItemType Junction -Path (Join-Path $root 'models\..\training') -Target (Join-Path $root 'elsewhere') | Out-Null
-$w = Get-BopDataRootWalk $root ($free + @(Join-Path $root 'training'))
-Check ($w.Links -contains (Join-Path $root 'training')) "a copy target that is itself a junction is named ($($w.Links -join '; '))"
-foreach ($j in @('dataset\cam\j', 'tools\uv\j', 'training')) { [System.IO.Directory]::Delete((Join-Path $root $j)) }
+$w = Get-BopDataRootWalk $root $trHere (Join-Path $root 'tools')
+$want = @((Full (Join-Path $root 'dataset\cam\j')), (Full (Join-Path $root 'elsewhere\j2'))) | Sort-Object
+Check ((($w.Links | Sort-Object) -join '|') -ceq ($want -join '|')) "a junction anywhere below the root is named, one inside tools is not ($($w.Links -join '; '); want $($want -join '; '))"
+Check ($w.Count -eq $n + 3) "no junction is entered ($($w.Count) entries, $n before)"
+$w = Get-BopDataRootWalk $root $trHere (Join-Path $root 'tools') 1
+Check ($w.Links.Count -eq 1) 'at most $Max are named'
+New-Item -ItemType Junction -Path (Join-Path $root 'training') -Target (Join-Path $root 'elsewhere') | Out-Null
+$w = Get-BopDataRootWalk $root $trHere (Join-Path $root 'tools')
+Check ($w.Links -contains (Full (Join-Path $root 'training'))) "a folder of the root that is itself a junction is named ($($w.Links -join '; '))"
+# tools itself as a link is named (only what is inside tools may be one).
+$w = Get-BopDataRootWalk $root $trHere (Join-Path $root 'models')
+Check ($w.Links -contains (Full (Join-Path $root 'tools\uv\j'))) "with another folder skipped, the one in tools is named ($($w.Links -join '; '))"
+# Nobody trusted: every entry is another account's, named with its path.
+$w = Get-BopDataRootWalk $root @('S-1-5-21-1-2-3-1002') (Join-Path $root 'tools')
+Check ($w.Open.Count -eq 5 -and $w.Open[0].StartsWith((Full $root) + '\') -and $w.Open[0].Contains(': gives ')) "permissions letting another account in are named with their path ($($w.Open -join '; '))"
+foreach ($j in @('dataset\cam\j', 'elsewhere\j2', 'tools\uv\j', 'training')) { [System.IO.Directory]::Delete((Join-Path $root $j)) }
 Check (Test-Path -LiteralPath (Join-Path $root 'elsewhere\inside.txt')) 'removing the junctions left their target'
 
 'all ok'

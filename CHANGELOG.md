@@ -42,18 +42,30 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   `training.datasets` that name the old folder must name the copies; check `allowed_networks`,
   `detection_clients`, the TLS paths, `onnxruntime_dir` and `openvino_dir`), never `openvino`,
   `onnxruntime`, `tools`, `cache` or `auth`, run `install_service.ps1 -NoStart` again, which checks
-  every folder the copied config names and walks the data root (a junction or link where data was
-  copied or a named folder is, or a LocalService entry on any file or folder in it, is refused,
-  naming the paths), create your account again with `user add` (a new HTTPS certificate and API
-  token too), then run `install_service.ps1` without `-NoStart`, which sets the service automatic
-  and starts it, and delete the old folder with `blue-onyx-prism-service.exe --remove-data-folder
-  <old folder>` (never follows a link). A folder the config names outside the data root that
+  every folder and file the copied config names and walks the data root through paths of any
+  length (a junction or link anywhere but inside `tools`, a permission entry of its own for any
+  account but Administrators, SYSTEM, TrustedInstaller, the administrators' own accounts and the
+  service, an inherited one letting another account change it, a conditional entry or a NULL DACL
+  is refused, naming the paths; what cannot be read refuses too), delete the old folder with
+  `blue-onyx-prism-service.exe --remove-data-folder <old folder>` (never follows a link; on a
+  partial delete, run it again) before the service first starts, create your account again with
+  `user add` (a new HTTPS certificate and API token too), then run `install_service.ps1` without
+  `-NoStart`, which sets the service automatic and starts it. When the old service ran as
+  LocalService, NetworkService or a named account, the refusal says what to do before copying
+  (take the old folder from that account with `icacls /setowner` and `/remove`; disable and sign
+  out a named one). `-Account` LocalService or NetworkService is refused. A file or folder the
+  service reads that the config names (`models[].path`, `models[].classes`, `tls_cert_path`,
+  `tls_key_path`, `training.datasets`, `benchmark.datasets` folders) outside the install dir and
+  the data root must be in no profile and in an existing folder only administrators and the
+  service can change; `openvino_dir` and `onnxruntime_dir` must be in no profile either. A folder the config names outside the data root that
   already holds files gets the service's Modify only when its permissions already hold the grant
   (an allow entry for the service that files and folders inherit, at least Modify; a read-only or
   deny entry does not count); `collect.dir`, `collect.review_dir` and `training.dir` follow that
   rule too, and none may be in `<data root>\auth` or `<data root>\tools\hf`. Config keys are read
   by their exact case, as the service reads them: a key in another case is refused. The users'
-  profiles include every profile Windows lists, wherever it lives. Use `--config` with the data
+  profiles include every profile Windows lists, wherever it lives, for the install dir, the data
+  root and every folder the config names. The MSI's dataset restore step copies with `robocopy
+  /E /XJD /XJF /COPY:DAT`. Use `--config` with the data
   root's config for console commands on the service's config.
 - **Behaviour change (command line, run as administrator or root): commands that load the
   runtimes or run the tools check their folders first.** The console server (`blue-onyx-prism`

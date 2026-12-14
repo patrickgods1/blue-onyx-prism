@@ -154,13 +154,16 @@ fn the_archive_install_checks_first_and_runs_its_exe_last() {
     let order = [
         "$InstallDir = Get-BopGivenFolder 'install dir' $InstallDir",
         "the users' profiles: a profile is its user's to change",
+        // LocalService and NetworkService are refused as the service's account before any check
+        // that reads the existing service.
+        "if ($svcSid -eq $BopLS -or $svcSid -eq 'S-1-5-20') { Stop-Install $sharedAccount }",
         "$image = Get-BopImagePathExe ([string]$existing.PathName)",
         "$found = @(Get-BopOldLayout $d)",
         "Stop-Install (Get-BopStrayConfigRefusal $d $found $shownRoot)",
-        "Stop-Install (Get-BopOldLayoutRefusal $d $found $shownRoot $ServiceName)",
+        "Stop-Install (Get-BopOldLayoutRefusal $d $found $shownRoot $ServiceName $oldStart)",
         "$p = @(Get-BopProgramTreeProblems -Dir $InstallDir",
-        "gives LocalService permissions",
-        "$walk = Get-BopDataRootWalk $dataRoot $linkFree",
+        "the data root $dataRoot gives LocalService permissions",
+        "$walk = Get-BopDataRootWalk $dataRoot (@($trusted) + @($svcSid, $BopSvc))",
         "Write-Host \"-CheckOnly: nothing was changed.\"",
         // The password is asked for before the old service is removed (a cancel changes nothing).
         "$cred = Get-Credential",

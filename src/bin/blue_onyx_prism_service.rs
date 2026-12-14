@@ -70,9 +70,11 @@ fn set_preshutdown_requested() -> bool {
     std::env::args_os().skip(1).any(|a| a == SET_PRESHUTDOWN)
 }
 
-/// Uninstall-time argument (`REMOVEDATA=1`, run as SYSTEM by `scripts\data_folder.ps1` after its
-/// trust check passed): `--remove-data-folder <folder>` deletes the data folder and exits
-/// ([`remove_data`]).
+/// `--remove-data-folder <folder>` deletes a folder without following any link in it and exits
+/// ([`remove_data`]): the MSI's uninstall (`REMOVEDATA=1`, run as SYSTEM by
+/// `scripts\data_folder.ps1` after its trust check passed), and an administrator deleting an
+/// archive install's data root or an earlier version's install folder (`uninstall_service.ps1`
+/// and README "Upgrading an archive install" name the command). Any folder below a drive root.
 #[cfg(windows)]
 const REMOVE_DATA_FOLDER: &str = "--remove-data-folder";
 
@@ -166,6 +168,20 @@ mod remove_data {
         None
     }
 
+    /// What to do after a failure: this command again, never a delete by path (which could follow
+    /// a link the folder's account put there).
+    fn again(path: &Path) -> String {
+        let exe = std::env::current_exe()
+            .map(|e| e.display().to_string())
+            .unwrap_or_else(|_| "blue-onyx-prism-service.exe".to_string());
+        format!(
+            "Run & \"{exe}\" {} \"{}\" again, as administrator, once nothing \
+             uses it; never delete it by hand (a delete by path could follow a link placed in it)",
+            super::REMOVE_DATA_FOLDER,
+            path.display()
+        )
+    }
+
     /// The success line; smoke-test.ps1 looks for it in the uninstall's log.
     fn deleted(path: &Path) -> String {
         format!(
@@ -198,8 +214,9 @@ mod remove_data {
                 }
                 Err(e) => {
                     println!(
-                        "Blue Onyx Prism data folder delete: could not read {}: {e}. Delete it by hand.",
-                        path.display()
+                        "Blue Onyx Prism data folder delete: could not read {}: {e}. {}.",
+                        path.display(),
+                        again(path)
                     );
                     return ExitCode::FAILURE;
                 }
@@ -219,8 +236,9 @@ mod remove_data {
                 Err(e) if started.elapsed() >= RETRY_FOR => {
                     println!(
                         "Blue Onyx Prism data folder delete: could not delete all of {} ({e}; a \
-                         file still in use?). Delete the rest by hand.",
-                        path.display()
+                         file still in use?). {}.",
+                        path.display(),
+                        again(path)
                     );
                     return ExitCode::FAILURE;
                 }

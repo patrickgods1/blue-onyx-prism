@@ -238,10 +238,11 @@ STOPPED; a probe copies the old dataset's junction, directory symbolic link and 
 `dataset`, `models` and `training` (`/XD work`) inherits the data root's DACL, copies none of the three links nor the
 file they point at, and leaves out a run's `work`; a directory symbolic link planted in the copied dataset is refused
 by the next run, naming it; the old config copied in is refused (no `download_dir`, then a relative `cache_dir` that
-names the install dir) and passes once fixed, the service still disabled; the run without `-NoStart` sets it
-automatic and it starts as its virtual account and writes its config in the data root; a second run passes and
-leaves that config alone; `uninstall_service.ps1` keeps the data root and names `--remove-data-folder` for the old
-folder, which then deletes the data root and the old folder without touching what their links pointed at.
+names the install dir) and passes once fixed, the service still disabled; `--remove-data-folder` deletes the old
+folder without touching what its links pointed at; the run without `-NoStart` sets the service automatic and it
+starts as its virtual account and writes its config in the data root; a second run, whose walk now covers what the
+service wrote, passes and leaves that config alone; `uninstall_service.ps1` keeps the data root and names
+`--remove-data-folder`, which then deletes it.
 
 `test-service-layout.ps1` (run by `tests/it/service_layout_script.rs`, no administrator rights, nothing outside its
 temporary folder changed) runs `scripts\service_layout.ps1` in both PowerShells: the reading of a service's command
@@ -251,16 +252,24 @@ count), the refusal's steps and the stray CLI config's message, which permission
 SDDL text) and the install dir walk on a temporary tree (an inherited entry, hard links inside and outside, by the
 short name too, a junction refused and its target kept), which entries count as the service's grant (an allow entry
 that files and folders inherit with at least Modify; read-only, deny, inherited, container-only or another account's
-entries do not), the LocalService match, the profile folders (the long name of this user's profile among them) and the
-data root walk (a junction where data is copied named, one elsewhere not, none entered).
+entries do not), the refusal's account note (none for the virtual account or LocalSystem, `icacls` for LocalService and
+NetworkService, disable and sign out for a named account), which permission entries below the data root let another
+account in (`Get-BopUntrustedEntry` over the DACLs the MSI, this script and the service write, which pass, and
+LocalService, Users' own read, an inherited Modify, OWNER RIGHTS or CREATOR OWNER beyond their limits, another account,
+a NULL DACL and a conditional entry, which do not), the profile folders (the long name of this user's profile among
+them) and the data root walk on a tree past 260 characters (a junction anywhere named, one inside `tools` not, none
+entered).
 
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
 the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly` (install dirs in a
 profile, relative or by a short name refused; a folder the config names that holds files granted only when its DACL
 already grants the service Modify (a read-only entry refused); `collect.dir`, `collect.review_dir`, `training.dir`; a
 folder in `auth` or `tools\hf` refused; a key in another case, and two keys differing only in case, refused; a
-junction in the copied dataset refused; a data root naming LocalService, on itself or on a protected `auth\tls`; a
-copied config's `openvino_dir` in an open folder). `upgrade-test.ps1`
+junction in the copied dataset refused, one elsewhere in the root too, one inside `tools` passing; a data root naming LocalService, on
+itself, on a protected `auth\tls` or on a file; permissions the walk cannot read; `-Account` LocalService and
+NetworkService, by either name; a copied config's `openvino_dir` in an open folder or in a profile; a model, its
+classes, a TLS file, a training or benchmark image folder in a folder every user can write or that does not exist, a
+model file every user can change, and a model in an administrators' folder, which passes). `upgrade-test.ps1`
 installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
 any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
 also with a file where the data folder was, then the manual step (without the config, whose one edit is typed in

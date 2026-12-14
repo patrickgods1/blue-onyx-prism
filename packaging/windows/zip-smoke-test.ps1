@@ -34,14 +34,13 @@
        junction, a directory and a file symbolic link (what /XJ alone does is printed); the old
        config copied in is refused by the next run (no download_dir, then a relative cache_dir,
        then none), and a symbolic link planted in the copied dataset by its walk; once fixed it
-       passes and the service stays disabled.
+       passes and the service stays disabled. Then --remove-data-folder deletes the old folder
+       (its links as links, their targets kept).
     7. A run without -NoStart sets it to start automatically and starts it as its virtual
        account from the data root's config (the one README's steps copied in); a second install
        run passes and leaves that config alone.
     8. uninstall_service.ps1 removes the service and keeps the data root; --remove-data-folder
-       deletes the data root and the old folder (its links as links, their targets kept); the test
-       then deletes
-       the folders.
+       deletes the data root; the test then deletes the other folders.
 .PARAMETER Bin
     The folder with this build's blue-onyx-prism-service.exe and blue-onyx-prism.exe.
 #>
@@ -390,7 +389,7 @@ $planted = Join-Path $Root 'dataset\smoke\planted'
 $out = & cmd.exe /d /c mklink /D "$planted" "$(Join-Path $ProbeTarget 'inherits')" 2>&1
 if (-not (Test-BopLink (Get-BopAttributes $planted))) { Fail "the planted link was not made: $out" }
 $r = Invoke-Script 'install_service.ps1' $installArgs
-if ($r.Code -eq 0 -or $r.Text -notmatch 'holds a junction, symbolic link or other reparse point where data is copied' -or $r.Text -notmatch [regex]::Escape($planted)) { Fail "a symbolic link in the copied dataset was not refused (exit $($r.Code)): $($r.Text)" }
+if ($r.Code -eq 0 -or $r.Text -notmatch 'holds a junction, symbolic link or other reparse point:' -or $r.Text -notmatch [regex]::Escape($planted)) { Fail "a symbolic link in the copied dataset was not refused (exit $($r.Code)): $($r.Text)" }
 & cmd.exe /d /c rmdir "$planted" | Out-Null
 if (-not (Test-Path -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt'))) { Fail 'removing the planted link removed its target' }
 $r = Invoke-Script 'install_service.ps1' $installArgs
@@ -399,6 +398,11 @@ if ($r.Text -match 'WARNING') { Fail "the run with the reviewed config warned: $
 if ((Get-Svc).StartMode -ne 'Disabled') { Fail "after the second -NoStart run the service starts $((Get-Svc).StartMode), not Disabled" }
 $x = @(Get-Explicit (Join-Path $Root $Cfg))
 if ($x.Count -gt 0) { Fail "the copied config has entries of its own ($($x -join ', '))" }
+# README's step 5, before the service first starts: the old folder goes through the new program's
+# link-safe delete; its links are deleted as links, their targets stay.
+& (Join-Path $Inst 'blue-onyx-prism-service.exe') --remove-data-folder $Old | ForEach-Object { Write-Host $_ }
+if (Test-Path -LiteralPath $Old) { Fail "$Old was not deleted" }
+if (-not (Test-Path -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt'))) { Fail 'deleting the old folder deleted what its links pointed to' }
 
 # --- 7. The service --------------------------------------------------------------------------------
 Step '7: a run without -NoStart starts the service from the data root; a second run leaves its config alone'
@@ -442,11 +446,6 @@ if ($r.Text -notmatch '--remove-data-folder') { Fail "the uninstall does not say
 $exe = Join-Path $Inst 'blue-onyx-prism-service.exe'
 & $exe --remove-data-folder $Root | ForEach-Object { Write-Host $_ }
 if (Test-Path -LiteralPath $Root) { Fail "$Root was not deleted" }
-# README's step 6: the old folder goes through the same link-safe delete; its links are deleted
-# as links, their targets stay.
-& $exe --remove-data-folder $Old | ForEach-Object { Write-Host $_ }
-if (Test-Path -LiteralPath $Old) { Fail "$Old was not deleted" }
-if (-not (Test-Path -LiteralPath (Join-Path $ProbeTarget 'inherits\theirs.txt'))) { Fail 'deleting the old folder deleted what its links pointed to' }
 Remove-Item -LiteralPath $Inst -Recurse -Force
 Remove-Item -LiteralPath $Stale -Recurse -Force
 Remove-Item -LiteralPath $ProbeTarget -Recurse -Force
