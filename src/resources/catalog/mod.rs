@@ -250,7 +250,9 @@ pub(crate) static ORT_CUDA_BUILDS: &[OrtCudaBuild] = &[
     // CUDA libraries as 1.31.1 (plus `dxgi.dll`). The feed's package was built from commit
     // 48bf328, one commit before the v1.32.0 tag (fab30a4, a cherry-pick of LLM / MoE contrib
     // kernels, a logging API and Eigen 5.0.1, which nuget.org's 1.32.0 packages and the GitHub
-    // archives carry); its Eigen is the 1.31.1 one. Run on a GTX 1070 Ti with cuDNN 9.10.
+    // archives carry); its Eigen is the 1.31.1 one. Run on a GTX 1070 Ti with cuDNN 9.10.2
+    // (IPcam-general, 24 images): the same 88 boxes as 1.31.1 (confidence within 7e-8) and the
+    // CPU (within 1.5e-6), the same speed (19 ms median side by side).
     OrtCudaBuild {
         os: "windows",
         lane: CudaLane::Cuda12,
