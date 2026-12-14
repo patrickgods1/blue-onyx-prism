@@ -84,6 +84,8 @@ function Invoke-Icacls-Or-Fail([string[]]$Arguments) {
     $out = & icacls.exe @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { Fail "icacls $($Arguments -join ' ') failed: $out" }
 }
+# The SIDs with explicit entries on $Path. Call it inside @(): a return unrolls the array, and
+# StrictMode finds no Count on $null or a single string.
 function Get-Explicit([string]$Path) { return @(Get-BopExplicitSids (Get-BopEntrySd $Path)) }
 function Get-Svc { return Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30 }
 # The service's command line, through the Service Control Manager (it reads the registry value at
@@ -295,7 +297,7 @@ if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl (Get-BopRootDacl $Bo
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl (Join-Path $Root 'auth')) -Dacl (Get-BopAuthDacl $BopSvc))) { Fail "auth's DACL is not exact: $(Get-BopSddl (Join-Path $Root 'auth'))" }
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Inst) -Dacl $BopInstallDacl)) { Fail "the install dir's DACL is not exact: $(Get-BopSddl $Inst)" }
 foreach ($e in [System.IO.Directory]::EnumerateFileSystemEntries($Inst, '*', [System.IO.SearchOption]::AllDirectories)) {
-    $x = Get-Explicit $e
+    $x = @(Get-Explicit $e)
     if ($x.Count -gt 0) { Fail "$e in the install dir keeps entries of its own ($($x -join ', ')): $(Get-BopSddl $e)" }
 }
 $changes = Get-Changes $oldBefore (Get-TreeLines $Old)
@@ -313,7 +315,7 @@ foreach ($c in @(@('dataset', @()), @('models', @()), @('training', @('/XD', 'wo
     if ($LASTEXITCODE -ge 8) { Fail "robocopy of $n failed (exit $LASTEXITCODE): $out" }
 }
 foreach ($n in @('dataset', 'dataset\smoke', 'dataset\smoke\frame.labels.json', 'models\IPcam-general.onnx', 'training\r1\history.jsonl')) {
-    $x = Get-Explicit (Join-Path $Root $n)
+    $x = @(Get-Explicit (Join-Path $Root $n))
     if ($x.Count -gt 0) { Fail "$n copied into the data root has entries of its own ($($x -join ', ')): $(Get-BopSddl (Join-Path $Root $n))" }
 }
 if (Test-Path -LiteralPath (Join-Path $Root 'dataset\smoke\j')) { Fail 'robocopy /XJ followed or copied the junction in the old dataset' }
@@ -337,7 +339,7 @@ $c.PSObject.Properties.Remove('log_path')
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -ne 0) { Fail "the run with the reviewed config failed (exit $($r.Code)): $($r.Text)" }
 if ($r.Text -match 'WARNING') { Fail "the run with the reviewed config warned: $($r.Text)" }
-$x = Get-Explicit (Join-Path $Root $Cfg)
+$x = @(Get-Explicit (Join-Path $Root $Cfg))
 if ($x.Count -gt 0) { Fail "the copied config has entries of its own ($($x -join ', '))" }
 
 # --- 7. The service --------------------------------------------------------------------------------
