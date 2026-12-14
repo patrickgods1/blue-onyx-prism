@@ -205,9 +205,17 @@ pub(super) fn loaded_here(dir: &Path) -> bool {
 /// Call right before this process loads a runtime from `dir` (idempotent per directory): when
 /// `dir` is an install of ours, swap in a staged update while no other process has it loaded,
 /// then mark it in use for the life of the process. Failures are logged; loading goes on.
+///
+/// S1d: a run whose folders are checked ([`crate::backend::load_guard::checks_folders`], an
+/// elevated command) swaps nothing in and puts no set-aside install back: the folders above a
+/// runtime may let others add a `.<name>.pending` or `.<name>.old-<pid>` after the preflight,
+/// and a swap would delete the installed copy for it. Both wait for the next ordinary start.
 pub fn before_load(dir: &Path) {
-    if std::fs::symlink_metadata(dir).is_err() {
+    let checked = crate::backend::load_guard::checks_folders();
+    if !checked && std::fs::symlink_metadata(dir).is_err() {
         recover_missing_runtime(dir);
+        // S1d: what was found for that folder no longer speaks for it.
+        crate::backend::load_guard::forget(dir);
     }
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return;
@@ -216,7 +224,12 @@ pub fn before_load(dir: &Path) {
     if held.iter().any(|(d, _)| d == dir) {
         return;
     }
-    apply_if_staged(&id, dir);
+    if checked {
+        left_for_next_start(dir);
+    } else {
+        apply_if_staged(&id, dir);
+        crate::backend::load_guard::forget(dir);
+    }
     match shared_lock(dir) {
         Ok(Some(file)) => held.push((dir.to_path_buf(), file)),
         Ok(None) => tracing::warn!(
@@ -235,11 +248,32 @@ pub(crate) fn apply_pending(dir: &Path) -> bool {
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return false;
     };
+    if crate::backend::load_guard::checks_folders() {
+        left_for_next_start(dir);
+        return false;
+    }
     let held = HELD.lock_recover();
     if held.iter().any(|(d, _)| d == dir) {
         return false;
     }
-    apply_if_staged(&id, dir)
+    let applied = apply_if_staged(&id, dir);
+    if applied {
+        crate::backend::load_guard::forget(dir);
+    }
+    applied
+}
+
+/// An elevated run leaves a staged update of `dir` where it is ([`before_load`]); said at each
+/// ask (a load, a generation's prepare), at most a few times a run.
+fn left_for_next_start(dir: &Path) {
+    if pending_dir(dir).is_some_and(|p| p.is_dir()) {
+        tracing::info!(
+            "a downloaded update of {} waits beside it; this command runs as administrator or \
+             root, so it uses the installed version and leaves the update to the next start of \
+             the service or of a command run without those rights",
+            dir.display()
+        );
+    }
 }
 
 /// Swap the staged update of `dir` in when there is one and no process has `dir` loaded (the
@@ -597,6 +631,52 @@ mod tests {
         before_load(&target);
         assert_eq!(content(&target), b"v1");
         assert!(!parent.join(format!(".{name}.old-4242")).exists());
+    }
+
+    /// S1d fix 2: an elevated run swaps no staged update in and puts no set-aside install back
+    /// (either may have been planted after its preflight); an ordinary run does both.
+    #[test]
+    fn an_elevated_run_leaves_staged_and_set_aside_installs() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let root = tmp("elevated");
+        let res = openvino();
+        let target = root.join("openvino");
+        install(&target, res.id, "old", b"v1");
+        let pending = pending_dir(&target).unwrap();
+        install(&pending, res.id, res.version, b"v2");
+        let missing = root.join("cut").join(res.dest);
+        let parent = missing.parent().unwrap();
+        let name = missing.file_name().unwrap().to_str().unwrap();
+        let set_aside = parent.join(format!(".{name}.old-4242"));
+        install(&set_aside, res.id, "1", b"v1");
+        let elevated = |f: &dyn Fn()| {
+            with_test_policy(
+                "blue-onyx-prism list-devices",
+                Class::LoadsRuntime,
+                Elevation::Administrator,
+                f,
+            )
+        };
+        elevated(&|| {
+            assert!(!apply_pending(&target));
+            before_load(&missing);
+        });
+        assert_eq!(content(&target), b"v1");
+        assert!(pending.is_dir());
+        assert!(set_aside.is_dir() && !missing.exists());
+        // A load (which then holds the folder for this process: its own folder).
+        let loaded = root.join("loaded").join("openvino");
+        install(&loaded, res.id, "old", b"v1");
+        let loaded_pending = pending_dir(&loaded).unwrap();
+        install(&loaded_pending, res.id, res.version, b"v2");
+        elevated(&|| before_load(&loaded));
+        assert_eq!(content(&loaded), b"v1");
+        assert!(loaded_pending.is_dir());
+        // The same folders in an ordinary run.
+        assert!(apply_pending(&target));
+        assert_eq!(content(&target), b"v2");
+        before_load(&missing);
+        assert_eq!(content(&missing), b"v1");
     }
 
     /// Plain files (models) and a fresh install are placed directly.

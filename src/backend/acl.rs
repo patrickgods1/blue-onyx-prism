@@ -112,10 +112,13 @@ fn windows_dacl_protected(dir: &Path) -> Result<bool> {
 pub const BROAD_SIDS: &[&str] = &["S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4"];
 
 /// Access bits that let an account change what is in a folder or the folder itself: add files
-/// (`FILE_WRITE_DATA`) or subfolders (`FILE_APPEND_DATA`), delete children or the folder,
-/// change its permissions or owner, and the generic write / all rights.
+/// (`FILE_WRITE_DATA`) or subfolders (`FILE_APPEND_DATA`), write its attributes or extended
+/// attributes, delete children or the folder, change its permissions or owner, and the generic
+/// write / all rights.
 pub const WRITE_BITS: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
     | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    | 0x0000_0010 // FILE_WRITE_EA
+    | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
     | 0x0000_0040 // FILE_DELETE_CHILD
     | 0x0001_0000 // DELETE
     | 0x0004_0000 // WRITE_DAC
@@ -208,15 +211,65 @@ const SHARED_ACCOUNTS: &[&str] = &["S-1-5-19", "S-1-5-20"];
 /// leaves it no more than reading the permissions. Deny entries are ignored (they only take
 /// away); any other entry type, a NULL DACL or a volume without permissions is not private.
 pub fn only_trusted(dacl: &Dacl, me: &str, service: &str) -> bool {
-    let Dacl::Entries { owner, entries } = dacl else {
-        return false;
-    };
-    let trusted = |sid: &str| {
-        !sid.is_empty()
-            && (sid == ADMINISTRATORS_SID
-                || sid == SYSTEM_SID
-                || sid == service
-                || (sid == me && !SHARED_ACCOUNTS.contains(&me)))
+    let trusted = |sid: &str| !sid.is_empty() && (sid == service || this_account(sid, me));
+    untrusted_access(dacl, &trusted, u32::MAX, false).is_none()
+}
+
+/// TrustedInstaller's service SID (`NT SERVICE\TrustedInstaller`, the owner of the Windows and
+/// Program Files folders): the same on every Windows.
+pub const TRUSTED_INSTALLER_SID: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+/// Rights on a folder *above* a runtime or tools folder that let an account swap that folder
+/// for another: delete or rename what is in it (`FILE_DELETE_CHILD`), delete or rename the
+/// folder itself (`DELETE`), change its permissions or owner, and all rights. Adding files or
+/// subfolders is not among them (an existing folder cannot be replaced that way), so the
+/// installer's data root (the service's SID may add, never delete) passes.
+pub const REPLACE_BITS: u32 = 0x0000_0040 // FILE_DELETE_CHILD
+    | 0x0001_0000 // DELETE
+    | 0x0004_0000 // WRITE_DAC
+    | 0x0008_0000 // WRITE_OWNER
+    | 0x1000_0000; // GENERIC_ALL
+
+/// Administrators, SYSTEM, or `me` unless `me` is LocalService or NetworkService (every service
+/// running as one holds that SID, so it never stands for this account alone).
+fn this_account(sid: &str, me: &str) -> bool {
+    !sid.is_empty()
+        && (sid == ADMINISTRATORS_SID
+            || sid == SYSTEM_SID
+            || (sid == me && !SHARED_ACCOUNTS.contains(&me)))
+}
+
+/// Whether only administrators can change what `dacl` guards (S1d, an elevated command's
+/// runtime or tools folder): every allow entry with a right of `mask` names Administrators,
+/// SYSTEM, TrustedInstaller, `me` (unless LocalService or NetworkService), OWNER RIGHTS or
+/// inherit-only CREATOR OWNER, and so does the owner unless OWNER RIGHTS limits it. `mask` is
+/// [`WRITE_BITS`] for the folder and everything in it, [`REPLACE_BITS`] for the folders above
+/// it (whose inherit-only entries are then skipped: they reach only what is created later).
+/// None when so, else who else may change it (a SID, `owner <SID>`, or a description).
+pub fn admin_only_writers(dacl: &Dacl, me: &str, mask: u32, above: bool) -> Option<String> {
+    let trusted = |sid: &str| sid == TRUSTED_INSTALLER_SID || this_account(sid, me);
+    untrusted_access(dacl, &trusted, mask, above)
+}
+
+/// The first account outside `trusted` that `dacl` gives a right of `mask` (an allow entry,
+/// inherit-only ones too unless `skip_inherit_only`), or the owner when it is outside `trusted`
+/// and no (not inherit-only) OWNER RIGHTS entry limits it to at most reading the permissions.
+/// OWNER RIGHTS and inherit-only CREATOR OWNER are never offenders themselves; deny entries are
+/// ignored (they only take away); an entry of another type, a NULL DACL or a volume without
+/// permissions always answers. None: only `trusted` accounts hold such a right.
+fn untrusted_access(
+    dacl: &Dacl,
+    trusted: &dyn Fn(&str) -> bool,
+    mask: u32,
+    skip_inherit_only: bool,
+) -> Option<String> {
+    let (owner, entries) = match dacl {
+        Dacl::NoAcls => {
+            return Some("any account (the volume keeps no permissions)".to_string());
+        }
+        Dacl::Null { .. } => return Some("Everyone (a NULL DACL)".to_string()),
+        Dacl::Entries { owner, entries } => (owner, entries),
     };
     let mut owner_limited = false;
     let mut owner_widened = false;
@@ -224,7 +277,7 @@ pub fn only_trusted(dacl: &Dacl, me: &str, service: &str) -> bool {
         match e.ace_type {
             ACCESS_DENIED_ACE_TYPE => continue,
             ACCESS_ALLOWED_ACE_TYPE => {}
-            _ => return false,
+            other => return Some(format!("an entry of type {other}, which is not read here")),
         }
         if e.mask == 0 {
             continue;
@@ -234,19 +287,30 @@ pub fn only_trusted(dacl: &Dacl, me: &str, service: &str) -> bool {
             if !inherit_only {
                 owner_limited = true;
             }
-            if e.mask & !READ_PERMISSIONS != 0 {
+            if e.mask & mask & !READ_PERMISSIONS != 0 {
                 owner_widened = true;
             }
+            continue;
+        }
+        if e.mask & mask == 0 || (inherit_only && skip_inherit_only) {
             continue;
         }
         if e.sid == CREATOR_OWNER_SID && inherit_only {
             continue;
         }
         if !trusted(&e.sid) {
-            return false;
+            return Some(if e.sid.is_empty() {
+                "an entry without a readable account".to_string()
+            } else {
+                e.sid.clone()
+            });
         }
     }
-    (owner_limited && !owner_widened) || trusted(owner)
+    if (owner_limited && !owner_widened) || trusted(owner) {
+        None
+    } else {
+        Some(format!("owner {owner}"))
+    }
 }
 
 /// `dir`'s owner and DACL entry by entry ([`Dacl`]). Windows only (`GetNamedSecurityInfoW`, then
@@ -263,6 +327,47 @@ pub fn read_dacl(dir: &Path) -> Result<Dacl> {
             owner: String::new(),
             entries: Vec::new(),
         })
+    }
+}
+
+/// [`read_dacl`] of a file or folder on a volume already known to keep permissions
+/// ([`keeps_acls`]): a walk over a whole tree asks the volume once. Same answer elsewhere.
+pub fn read_dacl_on_acl_volume(path: &Path) -> Result<Dacl> {
+    #[cfg(windows)]
+    {
+        windows_read_entries(path)
+    }
+    #[cfg(not(windows))]
+    {
+        read_dacl(path)
+    }
+}
+
+/// The owner and DACL of the link at `path` itself (a junction or symbolic link: who may re-point
+/// it), not of what it names. Windows only; elsewhere [`read_dacl`] (a link's mode means nothing
+/// there, its owner is read by the caller).
+pub fn read_link_dacl(path: &Path) -> Result<Dacl> {
+    #[cfg(windows)]
+    {
+        windows_read(path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        read_dacl(path)
+    }
+}
+
+/// Whether the volume holding `dir` keeps permissions (Windows: `FILE_PERSISTENT_ACLS`; FAT and
+/// exFAT do not). Always true elsewhere.
+pub fn keeps_acls(dir: &Path) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        volume_keeps_acls(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(true)
     }
 }
 
@@ -323,33 +428,91 @@ fn windows_current_user_sid() -> Result<String> {
 
 #[cfg(windows)]
 fn windows_read_dacl(dir: &Path) -> Result<Dacl> {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    if !volume_keeps_acls(dir)? {
+        return Ok(Dacl::NoAcls);
+    }
+    windows_read_entries(dir)
+}
+
+/// [`windows_read_dacl`] without the volume check (the caller made it once for a whole tree).
+#[cfg(windows)]
+fn windows_read_entries(dir: &Path) -> Result<Dacl> {
+    windows_read(dir, false)
+}
+
+/// The owner and DACL of `dir`: with `link`, of the entry itself (a junction or symbolic link,
+/// opened with `FILE_FLAG_OPEN_REPARSE_POINT`, whose own DACL says who may re-point it); else of
+/// what the path names (`GetNamedSecurityInfoW` reads through a link).
+#[cfg(windows)]
+fn windows_read(dir: &Path, link: bool) -> Result<Dacl> {
+    use anyhow::Context as _;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
+    use windows::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT,
+    };
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
         OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     };
-    if !volume_keeps_acls(dir)? {
-        return Ok(Dacl::NoAcls);
-    }
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
+    };
     let name = wide(dir.as_os_str());
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let mut owner = PSID::default();
     let mut dacl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `owner`, `dacl` and
-    // `sd` are live, writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed
-    // by `Descriptor`'s drop), and `owner` and `dacl` point into it (`dacl` null: a NULL DACL).
-    let rc = unsafe {
-        GetNamedSecurityInfoW(
-            windows::core::PCWSTR(name.as_ptr()),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            Some(&mut owner),
-            None,
-            Some(&mut dacl),
-            None,
-            &mut sd,
-        )
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let rc = if link {
+        // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; no security
+        // attributes or template. The handle is closed below, exactly once.
+        let handle = unsafe {
+            CreateFileW(
+                windows::core::PCWSTR(name.as_ptr()),
+                READ_CONTROL.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        }
+        .with_context(|| format!("opening the link {} to read its permissions", dir.display()))?;
+        // SAFETY: `handle` is open with READ_CONTROL; `owner`, `dacl` and `sd` are live,
+        // writable out pointers. On success `sd` owns a LocalAlloc'd descriptor (freed by
+        // `Descriptor`'s drop), and `owner` and `dacl` point into it, not into the handle.
+        let rc = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                what,
+                Some(&mut owner),
+                None,
+                Some(&mut dacl),
+                None,
+                Some(&mut sd),
+            )
+        };
+        // SAFETY: `handle` was opened above and is closed exactly once.
+        let _ = unsafe { CloseHandle(handle) };
+        rc
+    } else {
+        // SAFETY: `name` is a NUL-terminated UTF-16 path that outlives the call; `owner`, `dacl`
+        // and `sd` are live, writable out pointers. On success `sd` owns a LocalAlloc'd
+        // descriptor (freed by `Descriptor`'s drop), and `owner` and `dacl` point into it
+        // (`dacl` null: a NULL DACL).
+        unsafe {
+            GetNamedSecurityInfoW(
+                windows::core::PCWSTR(name.as_ptr()),
+                SE_FILE_OBJECT,
+                what,
+                Some(&mut owner),
+                None,
+                Some(&mut dacl),
+                None,
+                &mut sd,
+            )
+        }
     };
     if rc != ERROR_SUCCESS {
         anyhow::bail!(
@@ -577,6 +740,168 @@ mod tests {
         ] {
             assert!(!ace_grants_write(0, FULL, sid), "{sid}");
         }
+    }
+
+    /// S1d: who besides administrators may change an elevated command's runtime or tools folder.
+    /// Reading is fine (Users read Program Files); writing, deleting or re-permissioning by anyone
+    /// but Administrators, SYSTEM, TrustedInstaller and this account is not, the service's SID
+    /// included; the owner counts unless OWNER RIGHTS limits it. Above the folder only the rights
+    /// that swap it count, and inherit-only entries are skipped there.
+    #[test]
+    fn admin_only_writers_is_an_allowlist_of_writers() {
+        const SVC: &str = "S-1-5-80-1-2-3-4-5";
+        const ME: &str = "S-1-5-21-1-2-3-1001";
+        const FULL: u32 = 0x001f_01ff;
+        const MODIFY: u32 = 0x0013_01bf;
+        const READ_EXECUTE: u32 = 0x0012_00a9;
+        const ADD_BOTH: u32 = 0x0000_0006 | READ_EXECUTE;
+        let allow = |sid: &str, flags: u8, mask: u32| DaclEntry {
+            ace_type: 0,
+            flags,
+            mask,
+            sid: sid.to_string(),
+        };
+        // `C:\Program Files` as Windows ships it.
+        let program_files = Dacl::Entries {
+            owner: TRUSTED_INSTALLER_SID.to_string(),
+            entries: vec![
+                allow(TRUSTED_INSTALLER_SID, 0, MODIFY),
+                allow(TRUSTED_INSTALLER_SID, 0x0a, 0x1000_0000),
+                allow("S-1-5-18", 0, MODIFY),
+                allow("S-1-5-18", 0x0b, 0x1000_0000),
+                allow("S-1-5-32-544", 0, MODIFY),
+                allow("S-1-5-32-544", 0x0b, 0x1000_0000),
+                allow("S-1-5-32-545", 0, READ_EXECUTE),
+                allow("S-1-5-32-545", 0x0b, 0xa000_0000),
+                allow(CREATOR_OWNER_SID, 0x0b, 0x1000_0000),
+                allow("S-1-15-2-1", 0, READ_EXECUTE),
+                allow("S-1-15-2-1", 0x0b, 0xa000_0000),
+            ],
+        };
+        assert_eq!(
+            admin_only_writers(&program_files, ME, WRITE_BITS, false),
+            None
+        );
+        assert_eq!(
+            admin_only_writers(&program_files, ME, REPLACE_BITS, true),
+            None
+        );
+        // This account may write; a shared service account may not stand for it.
+        let mine = Dacl::Entries {
+            owner: ME.to_string(),
+            entries: vec![allow(ME, 0x03, FULL), allow("S-1-5-18", 0x03, FULL)],
+        };
+        assert_eq!(admin_only_writers(&mine, ME, WRITE_BITS, false), None);
+        assert_eq!(
+            admin_only_writers(&mine, "S-1-5-19", WRITE_BITS, false).as_deref(),
+            Some(ME)
+        );
+        // The installer's data root: the service's SID may modify what is made inside
+        // (inherit-only) and add to the folder itself. Inside, that is a writer; above a
+        // runtime folder it swaps nothing.
+        let data_root = Dacl::Entries {
+            owner: "S-1-5-32-544".to_string(),
+            entries: vec![
+                allow("S-1-5-32-544", 0x03, FULL),
+                allow("S-1-5-18", 0x03, FULL),
+                allow(SVC, 0x0b, MODIFY),
+                allow(SVC, 0, ADD_BOTH),
+                allow(OWNER_RIGHTS_SID, 0x03, 0x0002_0000),
+            ],
+        };
+        assert_eq!(
+            admin_only_writers(&data_root, ME, WRITE_BITS, false).as_deref(),
+            Some(SVC)
+        );
+        assert_eq!(admin_only_writers(&data_root, ME, REPLACE_BITS, true), None);
+        // A runtime folder the service made: it owns it (no OWNER RIGHTS entry) and inherits
+        // modify.
+        let services = Dacl::Entries {
+            owner: "S-1-5-19".to_string(),
+            entries: vec![allow("S-1-5-32-544", 0x10, FULL), allow(SVC, 0x10, MODIFY)],
+        };
+        assert_eq!(
+            admin_only_writers(&services, ME, WRITE_BITS, false).as_deref(),
+            Some(SVC)
+        );
+        let owned = Dacl::Entries {
+            owner: "S-1-5-19".to_string(),
+            entries: vec![allow("S-1-5-32-544", 0x10, FULL)],
+        };
+        assert_eq!(
+            admin_only_writers(&owned, ME, WRITE_BITS, false).as_deref(),
+            Some("owner S-1-5-19")
+        );
+        // ... unless OWNER RIGHTS leaves the owner reading the permissions only; one that
+        // grants write gives the owner its say back.
+        let limited = |mask: u32| Dacl::Entries {
+            owner: "S-1-5-19".to_string(),
+            entries: vec![
+                allow("S-1-5-32-544", 0x10, FULL),
+                allow(OWNER_RIGHTS_SID, 0, mask),
+            ],
+        };
+        assert_eq!(
+            admin_only_writers(&limited(READ_EXECUTE), ME, WRITE_BITS, false),
+            None
+        );
+        assert_eq!(
+            admin_only_writers(&limited(MODIFY), ME, WRITE_BITS, false).as_deref(),
+            Some("owner S-1-5-19")
+        );
+        // Above: delete-child, delete, permissions or all rights by anyone else swap the folder.
+        for bits in [0x40, 0x0001_0000, 0x0004_0000, 0x0008_0000, 0x1000_0000] {
+            let above = Dacl::Entries {
+                owner: "S-1-5-18".to_string(),
+                entries: vec![allow("S-1-5-32-545", 0, bits | READ_EXECUTE)],
+            };
+            assert_eq!(
+                admin_only_writers(&above, ME, REPLACE_BITS, true).as_deref(),
+                Some("S-1-5-32-545"),
+                "{bits:#x}"
+            );
+            let inherit_only = Dacl::Entries {
+                owner: "S-1-5-18".to_string(),
+                entries: vec![allow("S-1-5-32-545", 0x0b, bits)],
+            };
+            assert_eq!(
+                admin_only_writers(&inherit_only, ME, REPLACE_BITS, true),
+                None
+            );
+            assert!(admin_only_writers(&inherit_only, ME, WRITE_BITS, false).is_some());
+        }
+        // Writing the attributes or extended attributes changes the folder too.
+        for bits in [0x10, 0x100] {
+            let attrs = Dacl::Entries {
+                owner: "S-1-5-18".to_string(),
+                entries: vec![allow("S-1-5-32-545", 0, bits | READ_EXECUTE)],
+            };
+            assert_eq!(
+                admin_only_writers(&attrs, ME, WRITE_BITS, false).as_deref(),
+                Some("S-1-5-32-545"),
+                "{bits:#x}"
+            );
+        }
+        // No permissions, a NULL DACL, an entry type not read: never admin-only.
+        assert!(admin_only_writers(&Dacl::NoAcls, ME, WRITE_BITS, false).is_some());
+        assert!(
+            admin_only_writers(
+                &Dacl::Null {
+                    owner: ME.to_string()
+                },
+                ME,
+                REPLACE_BITS,
+                true
+            )
+            .is_some()
+        );
+        let mut object = allow(ME, 0, FULL);
+        object.ace_type = 5;
+        let odd = Dacl::Entries {
+            owner: ME.to_string(),
+            entries: vec![object],
+        };
+        assert!(admin_only_writers(&odd, ME, WRITE_BITS, false).is_some());
     }
 
     /// The allowlist (audit S1c review S1): only Administrators, SYSTEM, the service's SID, this

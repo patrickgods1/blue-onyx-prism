@@ -273,6 +273,33 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   commit charge.
   - `onnx_rewrite/`: `ort:coreml` loads a cached copy without HardSigmoid/HardSwish/opset<13 Split (protobuf
     wire-level, `cache/coreml/`, `BOP_COREML_REWRITE=0` off).
+  - Command line load guard (`load_guard.rs`; README "Commands run as administrator or root"):
+    - Every CLI command has a `Class` (NoRuntime / LoadsRuntime / RunsTools / both; `cli::command_class` is exhaustive,
+      no wildcard; the console server is both; the service exe installs none). Only NoRuntime latches: a runtime load
+      or tool start there (`libs::prepare_environment`, `open_path`, the CUDA probes, `preload_cuda_libs`,
+      `OrtRuntime::new`, export `Tree::spawn`) is an internal error naming the command. A command that loads no
+      runtime finds system CUDA by its files (`resolve::system_cuda`).
+    - Elevated runs (Windows TokenElevation or SYSTEM, Unix euid 0, Docker user 0) preflight their folders
+      (`cli::preflight_config` + `guard_preflight`, the server's `--openvino-dir` / `--onnxruntime-dir` too) and every
+      choke point admits again. Admitted = changeable only by Administrators, SYSTEM, TrustedInstaller and this account
+      (`acl::admin_only_writers`; Unix: root or the user, no group/other write, sticky and `SUDO_UID` ancestors
+      allowed); a link above is judged by its own DACL (inherit-only entries skipped). `Depth::Tree` for runtime
+      folders, `tools` and a retry's `<run>/work`; `Depth::Files` for system CUDA folders (the entries directly inside,
+      a link judged at its target); `Depth::Shallow` for the training folder, a tool's cwd and one library. A missing
+      path is judged by the folder it would be made in; only AdminOnly verdicts are cached (`forget`). Refusals fail
+      the run (`load_guard::refusals()`).
+    - An elevated run also pins the finder's `openvino_c` (`pin_openvino_c`), admits `cuda-libs` before `PATH` /
+      `AddDllDirectory`, swaps in no staged update and settles no set-aside install nor takes a download lock for one
+      (`manager::before_load`, `leftovers::recover_missing` / `settle_set_aside`), and reads no compiled-model cache
+      (`load_guard::no_cache`). System CUDA comes from the PATH it started with plus `CUDA_PATH` (never the Windows
+      folder, System32, SysWOW64 or Sysnative, `libs::without_system_folders`; a relative `CUDA_PATH` names nothing):
+      a found folder that fails is skipped with one warning (`load_guard::passes`, records nothing; none left = not
+      found), only a named one (`CUDA_PATH` / `CUDA_HOME`, the ORT dir, `cuda-libs`) is refused; a folder that passes
+      goes first on the PATH. The TensorRT presence check uses the same search (`libs::cuda_search_dirs_here`).
+    - Windows: an elevated run that loads or starts something has a PATH of System32, the Windows folder, Wbem,
+      Windows PowerShell and admitted folders; its tools get the system folders only (`libs::child_path`); NoRuntime
+      commands keep theirs (`load_guard::uses_none`). Hosted CI runners are elevated, so the Windows smoke runs its
+      runtimes from `C:\Program Files\bop-ci`.
 
 - **Model families** (`src/model/`): `yolo26` (YOLO26/YOLOv10 end-to-end `[1,300,6]`), `yolo5` (`[1,N,5+C]` + NMS), `yolo8`
   (YOLOv8/9/11/12 `[1,4+C,A]` + NMS), `detr` (D-FINE, RT-DETRv2 trained here: `pixel_values` -> `logits/pred_boxes`), `rfdetr`

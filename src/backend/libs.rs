@@ -77,7 +77,8 @@ const KNOWN_SUBDIRS: &[&str] = &[
 #[cfg(windows)]
 const WINDOWS_DLL_SUBDIRS: &[&str] = &["runtime/bin/intel64/Release", "runtime/3rdparty/tbb/bin"];
 
-/// The `openvino_c` library loaded by explicit path (Unix), for helpers that need its path.
+/// The `openvino_c` library loaded by explicit path (Unix; an elevated run's pinned library on
+/// every platform, [`pin_openvino_c`]), for helpers that need its path.
 static LOADED_OPENVINO_C: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The `openvino_c` library this process loaded: the explicit path from
@@ -135,11 +136,32 @@ fn install_dir_override_warning(
     ))
 }
 
+/// The OpenVINO install folder [`prepare_environment`] would use for `explicit` (config
+/// `openvino_dir`), without changing anything: an already-set `OPENVINO_INSTALL_DIR`, else
+/// `explicit` (resolved against the exe dir), else `<exe_dir>/openvino` when it exists. None:
+/// OpenVINO is looked for in the OS library path (a system install).
+pub fn openvino_install_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os(ENV_INSTALL_DIR).filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(v));
+    }
+    match explicit {
+        Some(e) => Some(crate::resolve_path(e)),
+        None => Some(crate::exe_dir().join(BUNDLED_DIR_NAME)).filter(|b| b.is_dir()),
+    }
+}
+
 /// Set up environment variables so the finder can locate the runtime (and, on affected Windows
 /// CPUs, `ONEDNN_MAX_CPU_ISA`; see [`super::cpu_isa`]).
 /// `explicit` (from config `openvino_dir`) wins over `<exe_dir>/openvino`; an already-set
 /// `OPENVINO_INSTALL_DIR` is left untouched.
-pub fn prepare_environment(explicit: Option<&Path>) {
+///
+/// An error when this process's command may not load OpenVINO from that folder
+/// ([`super::load_guard::admit`]: checked first for a command that never loads a runtime, again
+/// on the folder after a staged update is swapped in, and on the folder of the `openvino_c`
+/// library the finder picks, which is then loaded from there, [`pin_openvino_c`]).
+pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
+    use super::load_guard::{Depth, Use, admit};
+    admit(Use::Runtime, "the OpenVINO runtime", None)?;
     harden_dll_search();
     NOTES.lock_recover().clear();
     *OVERRIDE_WARNING.lock_recover() = None;
@@ -148,7 +170,8 @@ pub fn prepare_environment(explicit: Option<&Path>) {
         note(n);
     }
     let existing = std::env::var_os(ENV_INSTALL_DIR).filter(|v| !v.is_empty());
-    let install_dir: Option<PathBuf> = if let Some(v) = existing {
+    // The folder chosen here, and whether OPENVINO_INSTALL_DIR still has to name it (Windows).
+    let (install_dir, set_env): (Option<PathBuf>, bool) = if let Some(v) = existing {
         let p = PathBuf::from(&v);
         note(format!(
             "{ENV_INSTALL_DIR} already set to {} (left untouched)",
@@ -166,7 +189,7 @@ pub fn prepare_environment(explicit: Option<&Path>) {
             note(w.clone());
         }
         *OVERRIDE_WARNING.lock_recover() = warning;
-        Some(p)
+        (Some(p), false)
     } else {
         let chosen = match explicit {
             Some(e) => {
@@ -189,17 +212,7 @@ pub fn prepare_environment(explicit: Option<&Path>) {
                 }
             }
         };
-        // Windows: the finder reads OPENVINO_INSTALL_DIR. Unix: the library is loaded by
-        // explicit path below instead, because this also runs in later registry generations
-        // (after a runtime download) while other threads exist, where `setenv` is not sound.
-        #[cfg(windows)]
-        if let Some(dir) = &chosen {
-            // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
-            // so this is sound even with other threads running.
-            unsafe { std::env::set_var(ENV_INSTALL_DIR, dir) };
-            note(format!("set {ENV_INSTALL_DIR}={}", dir.display()));
-        }
-        chosen
+        (chosen, true)
     };
 
     // Our install: apply an update downloaded while it was in use, and mark it in use so the
@@ -207,6 +220,27 @@ pub fn prepare_environment(explicit: Option<&Path>) {
     if let Some(dir) = &install_dir {
         crate::resources::manager::before_load(dir);
     }
+    // After the swap: the folder as it will be loaded (S1d).
+    if let Some(dir) = &install_dir {
+        admit(
+            Use::Runtime,
+            "the OpenVINO runtime",
+            Some((dir, Depth::Tree)),
+        )?;
+    }
+    // Windows: the finder reads OPENVINO_INSTALL_DIR (never set to a folder that is not there:
+    // the finder would go on to the next place). Unix: the library is loaded by explicit path
+    // below instead, because this also runs in later registry generations (after a runtime
+    // download) while other threads exist, where `setenv` is not sound.
+    #[cfg(windows)]
+    if set_env && let Some(dir) = install_dir.as_ref().filter(|d| d.is_dir()) {
+        // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
+        // so this is sound even with other threads running.
+        unsafe { std::env::set_var(ENV_INSTALL_DIR, dir) };
+        note(format!("set {ENV_INSTALL_DIR}={}", dir.display()));
+    }
+    #[cfg(not(windows))]
+    let _ = set_env;
     #[cfg(windows)]
     if let Some(dir) = &install_dir {
         let dirs: Vec<PathBuf> = WINDOWS_DLL_SUBDIRS
@@ -242,6 +276,41 @@ pub fn prepare_environment(explicit: Option<&Path>) {
     }
     #[cfg(not(any(windows, unix)))]
     let _ = &install_dir;
+    pin_openvino_c()
+}
+
+/// S1d: the `openvino_c` library `openvino::Core::new` would load is the one the finder picks
+/// (`OPENVINO_BUILD_DIR`, `OPENVINO_INSTALL_DIR`, `INTEL_OPENVINO_DIR`, then the library path),
+/// which need not be in the folder chosen above. Check that library's folder, then load it from
+/// that path now, so `Core::new` uses exactly what was checked. Only in a run whose folders are
+/// checked ([`super::load_guard::checks_folders`]); nothing when this process loaded one
+/// already or none is found (`Core::new` then says so).
+fn pin_openvino_c() -> Result<(), String> {
+    use super::load_guard::{Depth, Use, admit};
+    if !super::load_guard::checks_folders() || LOADED_OPENVINO_C.lock_recover().is_some() {
+        return Ok(());
+    }
+    let Some(lib) = openvino_sys::library::find() else {
+        return Ok(());
+    };
+    if let Some(dir) = lib.parent() {
+        admit(
+            Use::Runtime,
+            "the OpenVINO runtime",
+            Some((dir, Depth::Tree)),
+        )?;
+    }
+    match openvino_sys::library::load_from(&lib) {
+        Ok(()) => {
+            note(format!("loaded {}", lib.display()));
+            let mut g = LOADED_OPENVINO_C.lock_recover();
+            if g.is_none() {
+                *g = Some(lib);
+            }
+        }
+        Err(e) => note(format!("loading {} failed: {e}", lib.display())),
+    }
+    Ok(())
 }
 
 /// Directory holding `openvino_c` inside an install dir (same probe order as the finder).
@@ -362,15 +431,22 @@ static DLL_SEARCH_HARDENED: OnceLock<Result<(), String>> = OnceLock::new();
 /// Restrict the process-wide default DLL search to the application directory, `System32` and
 /// the directories registered with [`register_dll_dir`]: the working directory and `PATH` are
 /// no longer consulted by bare-name `LoadLibrary` calls or when a loaded DLL's imports are
-/// resolved (BE-01). Idempotent; the first call does the work, later calls return at once.
-/// A no-op on other platforms (their loaders never search the working directory).
+/// resolved (BE-01). The working directory also leaves the search orders that do not follow
+/// that default (a DLL loaded by path with `LOAD_WITH_ALTERED_SEARCH_PATH`, [`open_path`]):
+/// `SetDllDirectoryW("")`. Idempotent; the first call does the work, later calls return at
+/// once. A no-op on other platforms (their loaders never search the working directory).
 pub(crate) fn harden_dll_search() {
     #[cfg(windows)]
     {
         DLL_SEARCH_HARDENED.get_or_init(|| {
             use windows::Win32::System::LibraryLoader::{
-                LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+                LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories, SetDllDirectoryW,
             };
+            // SAFETY: a plain kernel32 call with a static NUL-terminated empty string; it only
+            // takes the working directory out of this process's DLL search order.
+            if let Err(e) = unsafe { SetDllDirectoryW(windows::core::w!("")) } {
+                tracing::warn!("SetDllDirectoryW(\"\") failed: {e}");
+            }
             // SAFETY: a plain kernel32 call that only changes the loader's search policy for
             // this process; it has no memory-safety preconditions.
             let r = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) }
@@ -391,6 +467,19 @@ pub(crate) fn harden_dll_search() {
 /// for the process lifetime.
 #[cfg(windows)]
 static DLL_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The directories [`register_dll_dir`] added so far (tests; always empty off Windows).
+#[cfg(test)]
+pub(crate) fn registered_dll_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        DLL_DIRS.lock_recover().clone()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
 
 /// Make `dir` (absolute) part of the DLL search for bare-name loads and for the dependencies
 /// of DLLs loaded later (`AddDllDirectory`); registering a directory twice is a no-op. Call it
@@ -451,6 +540,80 @@ pub(crate) fn original_path() -> Option<std::ffi::OsString> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// The folders of a confined `PATH` (S1d, pure): Windows' own default `PATH` entries under the
+/// Windows folder `system_root` (System32, the Windows folder, `System32\Wbem`,
+/// `System32\WindowsPowerShell\v1.0`), which only administrators may change. Kept rather than
+/// naming each helper program by full path: the helpers already start by full path
+/// (`crate::command::system32`, `system_info::windows_powershell_exe`), and a program a child
+/// starts by name still finds the system's own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn confined_path(system_root: &Path) -> Vec<PathBuf> {
+    let s32 = system_root.join("System32");
+    vec![
+        s32.clone(),
+        system_root.to_path_buf(),
+        s32.join("Wbem"),
+        s32.join("WindowsPowerShell").join("v1.0"),
+    ]
+}
+
+/// The Windows folder (`SystemRoot`, else `C:\Windows`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from)
+}
+
+/// The `PATH` a child process gets (`Command::env("PATH", ..)` when `Some`): in a run whose
+/// folders are checked (elevated, Windows) the confined one ([`confined_path`]), no runtime
+/// folder in it; else [`original_path`].
+pub(crate) fn child_path() -> Option<std::ffi::OsString> {
+    #[cfg(windows)]
+    if super::load_guard::checks_folders() {
+        return std::env::join_paths(confined_path(&system_root())).ok();
+    }
+    original_path()
+}
+
+/// The `PATH` this process started with, kept by [`confine_path`]: where an elevated run still
+/// looks for a system CUDA, cuDNN or TensorRT install ([`cuda_search_dirs_here`]).
+#[cfg(windows)]
+static PATH_BEFORE_CONFINING: OnceLock<std::ffi::OsString> = OnceLock::new();
+
+/// S1d (Windows): in a run whose folders are checked, this process's `PATH` becomes
+/// [`confined_path`]; folders added later are admitted ones ([`prepend_to_path`]). A library
+/// loaded with `LOAD_WITH_ALTERED_SEARCH_PATH` (ONNX Runtime's CUDA and TensorRT providers load
+/// cuFFT, cuBLASLt, nvonnxparser and nvinfer_plugin by name) still searches every `PATH` folder,
+/// which no check covered. Once per process, right after the command's policy is set
+/// ([`super::load_guard::install`]). Nothing elsewhere (Unix reads `LD_LIBRARY_PATH` at start).
+pub(crate) fn confine_path() {
+    #[cfg(windows)]
+    {
+        // A command that loads and starts nothing keeps its PATH (N2): it has no use for one.
+        use super::load_guard::{Use, checks_folders, uses_none};
+        if !checks_folders() || uses_none(&[Use::Runtime, Use::Tools]) {
+            return;
+        }
+        static CONFINED: OnceLock<()> = OnceLock::new();
+        CONFINED.get_or_init(|| {
+            let Ok(joined) = std::env::join_paths(confined_path(&system_root())) else {
+                return;
+            };
+            PATH_BEFORE_CONFINING.get_or_init(|| std::env::var_os("PATH").unwrap_or_default());
+            ORIGINAL_PATH.get_or_init(|| joined.clone());
+            // SAFETY: called from `load_guard::install`, the first thing a command does on its
+            // thread, before it starts any thread of its own that could read the environment
+            // (the same moment `prepare_environment` relies on).
+            unsafe { std::env::set_var("PATH", &joined) };
+            note(format!(
+                "PATH confined to {} (an elevated run)",
+                joined.to_string_lossy()
+            ));
+        });
     }
 }
 
@@ -953,7 +1116,10 @@ pub(crate) fn cuda_libs_preloaded() -> Option<PathBuf> {
 /// Preload every CUDA library in `dir` by absolute path (see the section comment), in
 /// [`cuda_preload_order`], retrying failures until no pass makes progress. Runs once per
 /// process; later calls return the first result. The libraries stay loaded for the process.
-pub fn preload_cuda_libs(dir: &Path) -> CudaPreload {
+/// An error when the load guard refuses the folder ([`super::load_guard::admit`]): nothing is
+/// loaded, registered or added to `PATH` then.
+pub fn preload_cuda_libs(dir: &Path) -> Result<CudaPreload, String> {
+    super::load_guard::admit(super::load_guard::Use::Runtime, "the CUDA libraries", None)?;
     let mut slot = CUDA_PRELOADED.lock_recover();
     if let Some((d, r)) = slot.as_ref() {
         if d != dir {
@@ -963,10 +1129,21 @@ pub fn preload_cuda_libs(dir: &Path) -> CudaPreload {
                 dir.display()
             );
         }
-        return r.clone();
+        return Ok(r.clone());
     }
+    let report = preload_from(dir)?;
+    *slot = Some((dir.to_path_buf(), report.clone()));
+    Ok(report)
+}
+
+/// [`preload_cuda_libs`] without the once-per-process memory: a staged update first, then the
+/// folder as it will be loaded must pass the guard, and only then is it registered for DLL
+/// loading, added to `PATH` and loaded from.
+pub(crate) fn preload_from(dir: &Path) -> Result<CudaPreload, String> {
+    use super::load_guard::{Depth, Use, admit};
     // As for OpenVINO (`prepare_environment`): a staged update first, then marked in use.
     crate::resources::manager::before_load(dir);
+    admit(Use::Runtime, "the CUDA libraries", Some((dir, Depth::Tree)))?;
     let windows = cfg!(windows);
     let names: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -1008,8 +1185,7 @@ pub fn preload_cuda_libs(dir: &Path) -> CudaPreload {
             (p, e)
         })
         .collect();
-    *slot = Some((dir.to_path_buf(), report.clone()));
-    report
+    Ok(report)
 }
 
 /// A libloading error as text, with its OS cause: since libloading 0.9 the `Display` text is
@@ -1026,15 +1202,39 @@ pub(crate) fn dl_error(e: &libloading::Error) -> String {
     text
 }
 
-/// Load the library at an explicit `path`, with the OS cause in the error text ([`dl_error`]).
-/// On Windows the DLL's own directory is searched first for its imports
-/// (`LOAD_WITH_ALTERED_SEARCH_PATH`), never the working directory.
+/// Load the library at an explicit `path` from a folder of ours, with the OS cause in the error
+/// text ([`dl_error`]), once the load guard admits that whole folder
+/// ([`super::load_guard::admit`], [`super::load_guard::Depth::Tree`]). On Windows the DLL's own
+/// directory is searched first for its imports (`LOAD_WITH_ALTERED_SEARCH_PATH`), never the
+/// working directory ([`harden_dll_search`]).
 ///
 /// # Safety
 /// Same contract as [`libloading::Library::new`]: the library's initializers run, and the
 /// caller is responsible for them being sound to run.
-// Used by the ONNX Runtime backend, the Windows CUDA preload and the Apple arm64 property
-// fix; an OpenVINO-only Linux build has no caller.
+// Used by the ONNX Runtime backend and the Apple arm64 property fix; an OpenVINO-only build
+// elsewhere has no caller.
+#[cfg_attr(
+    not(any(
+        feature = "onnxruntime",
+        all(target_vendor = "apple", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+pub(crate) unsafe fn open_path(path: &Path) -> Result<libloading::Library, String> {
+    use super::load_guard::{Depth, Use, admit};
+    admit(
+        Use::Runtime,
+        &path.display().to_string(),
+        path.parent().map(|d| (d, Depth::Tree)),
+    )?;
+    // SAFETY: upheld by the caller (see `# Safety`).
+    unsafe { open_admitted(path) }
+}
+
+/// [`open_path`] once the caller's own guard check passed.
+///
+/// # Safety
+/// As [`open_path`].
 #[cfg_attr(
     not(any(
         windows,
@@ -1043,7 +1243,7 @@ pub(crate) fn dl_error(e: &libloading::Error) -> String {
     )),
     allow(dead_code)
 )]
-pub(crate) unsafe fn open_path(path: &Path) -> Result<libloading::Library, String> {
+unsafe fn open_admitted(path: &Path) -> Result<libloading::Library, String> {
     #[cfg(windows)]
     {
         use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
@@ -1142,8 +1342,33 @@ pub(crate) unsafe fn static_symbol<T: Copy>(
     unsafe { symbol::<T>(lib, name) }.map(|s| *s)
 }
 
-/// Load one CUDA library by absolute path and keep it loaded.
+/// Load one CUDA library by absolute path and keep it loaded. The load guard admits its folder
+/// with the files directly in it (the library picks up its siblings by name; nobody else may
+/// add or change one) and the file, each with the folders above: a system folder
+/// (`/usr/lib/x86_64-linux-gnu`, the CUDA toolkit's `bin`) is never walked deeper;
+/// `cuda-libs`, ours, was admitted whole by [`preload_cuda_libs`].
 fn open_cuda_lib(path: &Path) -> Result<(), String> {
+    use super::load_guard::{Depth, Use, admit};
+    if let Some(dir) = path.parent() {
+        admit(
+            Use::Runtime,
+            &format!("the CUDA libraries in {}", dir.display()),
+            Some((dir, Depth::Files)),
+        )?;
+    }
+    admit(
+        Use::Runtime,
+        &path.display().to_string(),
+        Some((path, Depth::Shallow)),
+    )?;
+    // S1d: an elevated run's PATH holds admitted folders only; this one just passed. The CUDA
+    // provider loads cuFFT, cuBLASLt, the cuDNN parts and TensorRT's plugins by name from here.
+    #[cfg(windows)]
+    if super::load_guard::checks_folders()
+        && let Some(dir) = path.parent()
+    {
+        prepend_to_path(&[dir.to_path_buf()]);
+    }
     #[cfg(unix)]
     {
         use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
@@ -1157,9 +1382,10 @@ fn open_cuda_lib(path: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        // SAFETY: as above. `open_path` resolves the DLL's own imports from its directory
-        // first (the other CUDA DLLs next to it), never from the working directory.
-        let lib = unsafe { open_path(path) }?;
+        // SAFETY: as above, admitted above. The DLL's own imports resolve from its directory
+        // first (the other CUDA DLLs next to it), never from the working directory
+        // ([`harden_dll_search`]).
+        let lib = unsafe { open_admitted(path) }?;
         std::mem::forget(lib);
         Ok(())
     }
@@ -1173,7 +1399,8 @@ fn open_cuda_lib(path: &Path) -> Result<(), String> {
 /// dir, `cuda-libs`), `<CUDA_PATH|CUDA_HOME>/bin|lib64`, every absolute entry of the library
 /// path (`PATH` on Windows, else `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`; relative and empty
 /// entries, which would mean the working directory, are skipped) and on Linux the usual
-/// toolkit / distro locations. Pure: `env` is `(CUDA_PATH or CUDA_HOME, library path)`.
+/// toolkit / distro locations. Pure: `env` is `(CUDA_PATH or CUDA_HOME, library path)`; a
+/// relative `CUDA_PATH` is skipped like a relative library path entry.
 pub(crate) fn cuda_search_dirs(
     extra: &[&Path],
     env: (Option<&std::ffi::OsStr>, Option<&std::ffi::OsStr>),
@@ -1181,15 +1408,7 @@ pub(crate) fn cuda_search_dirs(
     linux: bool,
 ) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = extra.iter().map(|d| d.to_path_buf()).collect();
-    if let Some(home) = env.0.filter(|v| !v.is_empty()) {
-        let home = PathBuf::from(home);
-        if windows {
-            out.push(home.join("bin"));
-        } else {
-            out.push(home.join("lib64"));
-            out.push(home.join("lib"));
-        }
-    }
+    out.extend(cuda_home_dirs(env.0, windows));
     if let Some(lp) = env.1 {
         out.extend(std::env::split_paths(lp).filter(|d| d.is_absolute()));
     }
@@ -1213,16 +1432,202 @@ pub(crate) fn cuda_search_dirs(
     out
 }
 
-/// [`cuda_search_dirs`] for this process and platform.
-fn cuda_search_dirs_here(extra: &[&Path]) -> Vec<PathBuf> {
-    let home = std::env::var_os("CUDA_PATH").or_else(|| std::env::var_os("CUDA_HOME"));
-    let lp = std::env::var_os(ENV_LIBRARY_PATH);
-    cuda_search_dirs(
+/// The folders `CUDA_PATH` / `CUDA_HOME` (`home`) names: `bin` on Windows, else `lib64` and
+/// `lib`. None when unset, empty or relative (which would mean the working directory).
+fn cuda_home_dirs(home: Option<&std::ffi::OsStr>, windows: bool) -> Vec<PathBuf> {
+    let Some(home) = home.map(PathBuf::from).filter(|h| h.is_absolute()) else {
+        return Vec::new();
+    };
+    if windows {
+        vec![home.join("bin")]
+    } else {
+        vec![home.join("lib64"), home.join("lib")]
+    }
+}
+
+/// The CUDA search of this process ([`cuda_search_dirs_here`]): every folder in order, and which
+/// of them were named for CUDA.
+#[derive(Debug, Clone)]
+pub(crate) struct CudaSearch {
+    /// [`cuda_search_dirs`], in order.
+    pub(crate) dirs: Vec<PathBuf>,
+    /// The folders named for CUDA: `extra` (the ONNX Runtime dir, `cuda-libs`) and
+    /// `CUDA_PATH` / `CUDA_HOME`. The others were found on the library path or are the usual
+    /// distro locations.
+    named: Vec<PathBuf>,
+}
+
+impl CudaSearch {
+    /// The first of `names` that is a file in a search folder (each name in every folder before
+    /// the next name), loading nothing. A run whose folders are checked (S1d, elevated) skips a
+    /// folder nobody named that fails the folder rule ([`super::load_guard::passes`], which
+    /// records nothing), warning once per folder, and looks on: a junk DLL planted in an open
+    /// folder on an administrator's `PATH` must not fail every elevated command. A named folder
+    /// is returned as found; its load ([`open_cuda_lib`]) refuses it when it fails, and that
+    /// refusal fails the run. The error says where it looked and what was skipped.
+    pub(crate) fn find(&self, names: &[&str]) -> Result<PathBuf, String> {
+        let mut skipped: Vec<String> = Vec::new();
+        for n in names {
+            for d in &self.dirs {
+                let p = d.join(n);
+                if !p.is_file() {
+                    continue;
+                }
+                if self.named.contains(d) {
+                    return Ok(p);
+                }
+                match unnamed_cuda_folder_passes(d, &p) {
+                    Ok(()) => return Ok(p),
+                    Err(why) => {
+                        warn_skipped_cuda_folder(d, n, &why);
+                        skipped.push(format!("{} ({why})", d.display()));
+                    }
+                }
+            }
+        }
+        let mut e = format!(
+            "{} not found in {}",
+            names.join(" / "),
+            self.dirs
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if !skipped.is_empty() {
+            e.push_str(&format!(
+                "; skipped in an elevated run: {}",
+                skipped.join(", ")
+            ));
+        }
+        Err(e)
+    }
+}
+
+/// [`super::load_guard::passes`] for a CUDA library `file` in `dir`, a folder nobody named: the
+/// folder with the files directly in it, then the file, as [`open_cuda_lib`] admits them.
+fn unnamed_cuda_folder_passes(dir: &Path, file: &Path) -> Result<(), String> {
+    use super::load_guard::{Depth, finding, passes};
+    passes(dir, Depth::Files)
+        .and_then(|()| passes(file, Depth::Shallow))
+        .map_err(|v| finding(&v))
+}
+
+/// Warn once per folder that an elevated run skipped `dir` for the CUDA library `name`.
+fn warn_skipped_cuda_folder(dir: &Path, name: &str, why: &str) {
+    static WARNED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock_recover();
+    if warned.iter().any(|d| d == dir) {
+        return;
+    }
+    warned.push(dir.to_path_buf());
+    tracing::warn!(
+        "{} holds {name}, but {why}; this elevated run skips that folder (CUDA_PATH does not name \
+         it) and looks for CUDA in the next one. To use it elevated, let only administrators \
+         change it, or set CUDA_PATH to a CUDA install only administrators can change",
+        dir.display()
+    );
+}
+
+/// [`cuda_search_dirs`] for this process and platform. An elevated run on Windows (S1d) reads the
+/// `PATH` it started with, not the confined one ([`confine_path`]), and leaves out the Windows
+/// folder and its system folders ([`without_system_folders`]): a CUDA library is never loaded
+/// from there, and a folder it is loaded from is admitted with every file in it, then put on the
+/// `PATH` ([`open_cuda_lib`]). [`CudaSearch::find`] then skips found folders that fail.
+pub(crate) fn cuda_search_dirs_here(extra: &[&Path]) -> CudaSearch {
+    let env = cuda_env();
+    let home = env.home.as_deref();
+    let elevated = cfg!(windows) && super::load_guard::checks_folders();
+    let lp = if elevated {
+        env.at_start.or(env.now)
+    } else {
+        env.now
+    };
+    let dirs = cuda_search_dirs(
         extra,
-        (home.as_deref(), lp.as_deref()),
+        (home, lp.as_deref()),
         cfg!(windows),
         cfg!(target_os = "linux"),
-    )
+    );
+    let dirs = if elevated {
+        without_system_folders(dirs, &system_root())
+    } else {
+        dirs
+    };
+    let mut named: Vec<PathBuf> = extra.iter().map(|d| d.to_path_buf()).collect();
+    named.extend(cuda_home_dirs(home, cfg!(windows)));
+    CudaSearch { dirs, named }
+}
+
+/// What [`cuda_search_dirs_here`] reads from the environment.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CudaEnv {
+    /// `CUDA_PATH`, else `CUDA_HOME`.
+    pub(crate) home: Option<std::ffi::OsString>,
+    /// The library path now.
+    pub(crate) now: Option<std::ffi::OsString>,
+    /// Windows: the `PATH` this process started with, when [`confine_path`] replaced it.
+    pub(crate) at_start: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's [`CudaEnv`] for its own thread ([`with_cuda_env`]).
+    static TEST_CUDA_ENV: std::cell::RefCell<Option<CudaEnv>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on this thread with `env` as what the CUDA search reads (tests only: the process
+/// environment and [`PATH_BEFORE_CONFINING`] reach every test). Only Windows tests use it.
+#[cfg(all(test, windows))]
+pub(crate) fn with_cuda_env<R>(env: CudaEnv, f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CUDA_ENV.with(|t| *t.borrow_mut() = None);
+        }
+    }
+    TEST_CUDA_ENV.with(|t| *t.borrow_mut() = Some(env));
+    let _reset = Reset;
+    f()
+}
+
+/// The environment the CUDA search reads ([`CudaEnv`]).
+fn cuda_env() -> CudaEnv {
+    #[cfg(test)]
+    if let Some(e) = TEST_CUDA_ENV.with(|t| t.borrow().clone()) {
+        return e;
+    }
+    #[cfg(windows)]
+    let at_start = PATH_BEFORE_CONFINING.get().cloned();
+    #[cfg(not(windows))]
+    let at_start = None;
+    CudaEnv {
+        home: std::env::var_os("CUDA_PATH").or_else(|| std::env::var_os("CUDA_HOME")),
+        now: std::env::var_os(ENV_LIBRARY_PATH),
+        at_start,
+    }
+}
+
+/// `dirs` without the Windows folder `system_root` and its system folders (System32, SysWOW64,
+/// Sysnative), compared without case, a `\\?\` prefix or a trailing separator (pure). Another
+/// spelling of them (an 8.3 name, a link) is not caught here; it would still be admitted or
+/// skipped like any folder.
+pub(crate) fn without_system_folders(dirs: Vec<PathBuf>, system_root: &Path) -> Vec<PathBuf> {
+    let key = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        s.trim_end_matches('\\').to_ascii_lowercase()
+    };
+    let skip: Vec<String> = std::iter::once(key(system_root))
+        .chain(
+            ["System32", "SysWOW64", "Sysnative"]
+                .iter()
+                .map(|f| key(&system_root.join(f))),
+        )
+        .collect();
+    dirs.into_iter()
+        .filter(|d| !skip.contains(&key(d)))
+        .collect()
 }
 
 /// Find and load the CUDA library `name` (`cudart64_12.dll`, `libcudnn.so.9`) by absolute
@@ -1231,18 +1636,19 @@ fn cuda_search_dirs_here(extra: &[&Path]) -> Vec<PathBuf> {
 /// (like `cuda-libs`), so the CUDA provider's own by-name imports resolve to it later; loading
 /// one that is already loaded is cheap. Returns the path loaded.
 pub(crate) fn probe_cuda_library(name: &str, extra: &[&Path]) -> Result<PathBuf, String> {
-    let dirs = cuda_search_dirs_here(extra);
-    let Some(path) = dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()) else {
-        return Err(format!(
-            "{name} not found in {}",
-            dirs.iter()
-                .map(|d| d.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    };
+    let path = cuda_search_dirs_here(extra).find(&[name])?;
     open_cuda_lib(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// Whether every [`cuda_core_libs`] name is a file in a [`cuda_search_dirs`] directory (`extra`
+/// first), loading nothing: for a command that loads no runtime
+/// ([`crate::resources::resolve::system_cuda`]).
+pub(crate) fn cuda_core_files_present(extra: &[&Path]) -> bool {
+    let search = cuda_search_dirs_here(extra);
+    cuda_core_libs(cfg!(windows))
+        .iter()
+        .all(|n| search.find(&[n]).is_ok())
 }
 
 /// Whether the system (driver/toolkit install, library path) already provides CUDA 12 and
@@ -1673,10 +2079,22 @@ mod tests {
         assert!(e.contains("/opt/ort/cuda"), "{e}");
     }
 
+    /// A relative or empty `CUDA_PATH` (the working directory) names no folder.
+    #[test]
+    fn a_relative_cuda_path_is_skipped() {
+        use std::ffi::OsStr;
+        for windows in [true, false] {
+            for home in ["cuda", "", "."] {
+                let dirs = cuda_search_dirs(&[], (Some(OsStr::new(home)), None), windows, false);
+                assert!(dirs.is_empty(), "{home:?}: {dirs:?}");
+            }
+        }
+    }
+
     #[test]
     fn cuda_preload_of_an_empty_dir_reports_nothing() {
         let dir = crate::test_dirs::TempDir::new("cudalibs");
-        let r = preload_cuda_libs(&dir);
+        let r = preload_cuda_libs(&dir).unwrap();
         assert!(r.loaded.is_empty() && r.failed.is_empty(), "{r:?}");
     }
 

@@ -19,7 +19,7 @@
 #![deny(unsafe_code)]
 
 use anyhow::Result;
-use blue_onyx_prism::backend::{CoreOptions, DeviceSpec, OrtOptions, Runtimes, select};
+use blue_onyx_prism::backend::{CoreOptions, DeviceSpec, OrtOptions, Runtimes, load_guard, select};
 use blue_onyx_prism::cli::{self, Cli, Command};
 use blue_onyx_prism::config::{Config, LogLevel, ModelConfig};
 use blue_onyx_prism::{
@@ -48,14 +48,24 @@ fn cli_main() -> ExitCode {
         Ok(cwd) => cli.absolutized(&cwd),
         Err(_) => cli,
     };
-    let code = match run(cli) {
+    let mut printed = String::new();
+    let mut code = match run(cli) {
         Ok(code) => code,
         Err(e) => {
             error!("{e:#}");
-            eprintln!("error: {e:#}");
+            printed = format!("{e:#}");
+            eprintln!("error: {printed}");
             ExitCode::FAILURE
         }
     };
+    // S1d: a load or tool start the guard refused fails the run, also when the command went on
+    // without it (`list-devices` shows "not available").
+    for r in load_guard::refusals() {
+        if !printed.contains(&r) {
+            eprintln!("error: {r}");
+        }
+        code = ExitCode::FAILURE;
+    }
     // Commands that never set up logging still show what config handling had to say (CO-11).
     for (level, msg) in blue_onyx_prism::logbuf::take_early() {
         eprintln!("{level}: {msg}");
@@ -204,6 +214,25 @@ fn sweep_orphans(cli: &Cli) {
              by hand"
         );
     }
+}
+
+/// [`cli::guard_preflight`] for this run, over [`cli::preflight_config`] (the config the command
+/// reads, with the server's `--openvino-dir` / `--onnxruntime-dir`). Nothing for a command that
+/// loads and starts nothing. The console server checks its runtime folders before it starts (its
+/// tools only when a job starts one: the choke point refuses that job).
+fn guard_preflight(cli: &Cli, class: load_guard::Class) -> Result<()> {
+    use load_guard::{Class, Use};
+    if !(class.allows(Use::Runtime) || class.allows(Use::Tools)) {
+        return Ok(());
+    }
+    let config = cli::preflight_config(cli)?;
+    let class = if cli.command.is_none() {
+        Class::LoadsRuntime
+    } else {
+        class
+    };
+    let training = matches!(cli.command, Some(Command::Train(_)));
+    cli::guard_preflight(&config, class, training).map_err(anyhow::Error::msg)
 }
 
 /// `--config` or the default config path.
@@ -381,6 +410,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // parse leaves `local`; the command itself reports it when it reads the config.
     if let Some(c) = Config::parse_file(&command_config_path(&cli)) {
         blue_onyx_prism::clock::set(c.timezone);
+    }
+    // S1d: what this command may load or start, before anything does; an elevated run checks
+    // the folders first.
+    let (name, class) = cli::command_class(cli.command.as_ref());
+    if load_guard::install(&name, class).is_elevated() {
+        guard_preflight(&cli, class)?;
     }
     match cli.command.clone() {
         Some(Command::SetupOpenvino {
