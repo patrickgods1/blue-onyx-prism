@@ -134,7 +134,8 @@ fn no_runtime_commands_never_load_a_runtime_or_start_a_tool() {
         (&["diagnostics", "--out", zip], true),
         (&["list-resources"], true),
         (&["train", "list"], true),
-        (&["train", "capability"], true),
+        // Exits 1 where training is not available (no GPU, as on hosted CI runners).
+        (&["train", "capability"], false),
         (&["service", "status"], false),
         (
             &[
