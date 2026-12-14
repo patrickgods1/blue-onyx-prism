@@ -801,20 +801,23 @@ document.addEventListener("click", function (e) {
   if (window.MutationObserver) new MutationObserver(function () { if (catalog) summarizeAll(); }).observe(card, { childList: true });
 })();
 // Storage card (Resources tab): sizes from /v1/storage ("safe to clear" with Clear, "your data"
-// with Remove for exports only); asked again while the server is still measuring.
+// with Remove for exports only); asked again while the server is still measuring. Your data's
+// total leaves out the rows rebuilt or downloaded again when needed (`rebuilt`, the toolchains and
+// runtimes not loaded), named apart beside it (`rebuilt_bytes`). Rows sort by size, largest first.
 (function () {
   var body = document.getElementById("storage-body"), msg = document.getElementById("storage-msg"), free = document.getElementById("storage-free");
   if (!body || !window.fetch) return;
   var el = PrismDom.el, fmt = PrismFmt.bytes;
-  function table(title, items, total) {
+  function table(title, items, total, rebuilt) {
     var wrap = el("div");
     var h = el("h3", null, title + " ");
-    h.appendChild(el("span", "muted small", fmt(total)));
+    h.appendChild(el("span", "muted small", fmt(total - (rebuilt || 0))));
+    if (rebuilt) h.appendChild(el("span", "muted small", " \u00b7 plus " + fmt(rebuilt) + " rebuilt or downloaded again when needed"));
     wrap.appendChild(h);
     if (!items.length) { wrap.appendChild(el("p", "muted", "Nothing here.")); return wrap; }
     var scroll = el("div", "scroll"), t = el("table", "storage rcards");
     var head = el("thead"), hr = el("tr");
-    ["Item", "Size", "Action"].forEach(function (c) { var th = el("th", c === "Size" ? "num" : null, c); if (c === "Action") th.setAttribute("data-sort-off", ""); hr.appendChild(th); });
+    ["Item", "Size", "Action"].forEach(function (c) { var th = el("th", c === "Size" ? "num" : null, c); if (c === "Action") th.setAttribute("data-sort-off", ""); if (c === "Size") th.setAttribute("data-sort-col", "size"); hr.appendChild(th); });
     head.appendChild(hr); t.appendChild(head);
     var tb = el("tbody");
     items.forEach(function (i) {
@@ -822,6 +825,7 @@ document.addEventListener("click", function (e) {
       var name = el("td", "rc-title-plain", i.title);
       name.appendChild(el("br"));
       name.appendChild(el("code", "small", i.path));
+      if (i.rebuilt) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "chip", "rebuilt when needed")); }
       if (i.note) { name.appendChild(el("br")); name.appendChild(el("span", "muted", i.note)); }
       // What the row holds (compiled models of a cache, a tools row's folders, run folders no
       // record names): listed under it, already counted in its size.
@@ -839,7 +843,10 @@ document.addEventListener("click", function (e) {
         name.appendChild(ul);
       }
       tr.appendChild(name);
-      var size = el("td", "num", i.size); size.dataset.label = "Size"; tr.appendChild(size);
+      // Sorted by the bytes behind the shown text ("9.9 MB" and "10 MB" alone would not order).
+      var size = el("td", "num", i.size); size.dataset.label = "Size";
+      if (typeof i.bytes === "number") size.setAttribute("data-v", String(i.bytes));
+      tr.appendChild(size);
       var act = el("td", "rc-action");
       if (i.action === "clear" || i.action === "remove") {
         var b = el("button", "small " + (i.action === "remove" ? "danger" : "secondary"), i.action === "remove" ? "Remove" : "Clear");
@@ -853,13 +860,13 @@ document.addEventListener("click", function (e) {
     t.appendChild(tb); scroll.appendChild(t); wrap.appendChild(scroll);
     // Sortable (sort.js); every re-render (a poll while measuring) builds it again with the sort
     // the user chose.
-    PrismSort.attach(t, {key: title === "Safe to clear" ? "storage-safe" : "storage-data"});
+    PrismSort.attach(t, {key: title === "Safe to clear" ? "storage-safe" : "storage-data", defaultKeys: [{col: "size", dir: "desc"}]});
     return wrap;
   }
   function render(j) {
     var r = j.report;
     if (!r) { body.replaceChildren(el("p", "muted", "Measuring\u2026")); return; }
-    var parts = [table("Safe to clear", r.safe, r.safe_bytes), table("Your data", r.data, r.data_bytes)];
+    var parts = [table("Safe to clear", r.safe, r.safe_bytes), table("Your data", r.data, r.data_bytes, r.rebuilt_bytes)];
     if (j.computing) parts.unshift(el("p", "muted small", "Measuring again\u2026"));
     body.replaceChildren.apply(body, parts);
     if (free) free.textContent = r.free_bytes === null || r.free_bytes === undefined ? "" : fmt(r.free_bytes) + " free";

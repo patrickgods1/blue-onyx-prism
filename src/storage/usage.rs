@@ -55,6 +55,17 @@ pub struct Item {
     /// What the row holds, listed under it (report only, already counted in [`Item::bytes`]): a
     /// cache folder's compiled models, a tools row's folders, the run folders no record names.
     pub parts: Vec<Part>,
+    /// A "your data" row the service builds or downloads again when it needs it (the export
+    /// toolchain, the training environment, runtimes this config does not load:
+    /// [`rebuilt_row`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rebuilt: bool,
+}
+
+/// Whether the "your data" row `id` is rebuilt or downloaded again when needed: a tools row
+/// (`tools-export`, `tools-train`) or a runtime this config does not load (`runtime:*`).
+fn rebuilt_row(id: &str) -> bool {
+    id.starts_with("tools-") || id.starts_with("runtime:")
 }
 
 /// One entry listed under a row ([`Item::parts`]).
@@ -102,6 +113,7 @@ impl Item {
             note: String::new(),
             action: None,
             parts: Vec::new(),
+            rebuilt: false,
         }
     }
 
@@ -127,7 +139,11 @@ pub struct Report {
     pub safe: Vec<Item>,
     pub data: Vec<Item>,
     pub safe_bytes: u64,
+    /// Every "your data" row (rows inside another row counted once), the rebuilt ones included.
     pub data_bytes: u64,
+    /// Of [`Self::data_bytes`], the rows rebuilt or downloaded again when needed
+    /// ([`Item::rebuilt`]): the card's total says the rest is data and this much is not.
+    pub rebuilt_bytes: u64,
     /// Free space under the data root.
     pub free_bytes: Option<u64>,
     /// Unix seconds of the measurement.
@@ -183,7 +199,7 @@ fn run_items(runs: &[RunRecord], out: &mut Vec<Item>, training_dir: &Path) {
     out.push(
         Item::new("runs", "Training runs", training_dir, total).note(format!(
             "{counted} finished run folder(s) (datasets, logs, checkpoints); remove a run on the \
-             Train area's Models tab"
+             Train area's Trained models tab"
         )),
     );
     if failed > 0 {
@@ -787,7 +803,10 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
     let dataset_dirs = s.dataset_dirs();
     let dataset_title = |i: usize| {
         if i == 0 {
-            ("dataset", "Dataset (collected and imported frames, labels)")
+            (
+                "dataset",
+                "Dataset folder (frames, their details files, labels, indexes, review files)",
+            )
         } else {
             ("review-folder", "Folder under review")
         }
@@ -861,11 +880,17 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             )),
         );
     }
+    for i in &mut data {
+        i.rebuilt = rebuilt_row(&i.id);
+    }
+    let counted = |i: &&Item| !counted_elsewhere.contains(&i.id.as_str());
     Report {
         safe_bytes: safe.iter().map(|i| i.bytes).sum(),
-        data_bytes: data
+        data_bytes: data.iter().filter(counted).map(|i| i.bytes).sum(),
+        rebuilt_bytes: data
             .iter()
-            .filter(|i| !counted_elsewhere.contains(&i.id.as_str()))
+            .filter(counted)
+            .filter(|i| i.rebuilt)
             .map(|i| i.bytes)
             .sum(),
         safe,
@@ -1456,6 +1481,26 @@ mod tests {
         assert!(train.note.contains("Remove training environment"));
         assert!(train.parts.iter().all(|p| !p.path.contains("uv-cache")));
         assert_eq!(r.safe_bytes, r.safe.iter().map(|i| i.bytes).sum::<u64>());
+        // The tools rows are rebuilt when needed: counted in `rebuilt_bytes` apart from the
+        // data, still in `data_bytes` (its meaning is unchanged); the Models row is data.
+        assert!(export.rebuilt && train.rebuilt && !models.rebuilt);
+        assert_eq!(r.rebuilt_bytes, 50 + 90);
+        assert!(r.data_bytes >= r.rebuilt_bytes + 300);
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["rebuilt_bytes"], 140);
+        let row = |id: &str| {
+            json["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(row("tools-train")["rebuilt"], true);
+        assert!(row("models").get("rebuilt").is_none(), "false is left out");
+        assert!(rebuilt_row("runtime:onnxruntime-cuda") && rebuilt_row("runtime:cuda-libs"));
+        assert!(!rebuilt_row("dataset") && !rebuilt_row("runs") && !rebuilt_row("export:x"));
 
         // A running export (its staging held, the export lock held) is no leftover.
         let held = super::super::busy::Busy::hold(&crashed);

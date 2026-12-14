@@ -194,10 +194,10 @@ pub(super) fn clients_line(clients: &crate::config::DetectionClients) -> String 
 }
 
 /// Home's first lines from the served models (config order), the default's index among them
-/// and the distinct execution providers of the loaded ones.
-pub(super) fn view(models: &[Facts], default: Option<usize>, providers: &[String]) -> View {
+/// and the distinct devices of the loaded ones, as the pages write them (`openvino:gpu.0`).
+pub(super) fn view(models: &[Facts], default: Option<usize>, devices: &[String]) -> View {
     let usable = |k: Kind| matches!(k, Kind::Ready | Kind::Lazy);
-    let running = running_line(models, providers);
+    let running = running_line(models, devices);
     let Some(d) = default.and_then(|i| models.get(i)) else {
         let (line, text) = if models.is_empty() {
             (
@@ -300,11 +300,11 @@ pub(super) fn view(models: &[Facts], default: Option<usize>, providers: &[String
 }
 
 /// "openvino:gpu.0 (1 of 4 models loaded)", or what is going on while nothing is loaded.
-fn running_line(models: &[Facts], providers: &[String]) -> String {
+fn running_line(models: &[Facts], devices: &[String]) -> String {
     let count = |k: Kind| models.iter().filter(|m| m.kind == k).count();
     let (ready, total) = (count(Kind::Ready), models.len());
-    if !providers.is_empty() {
-        let all = providers.join("; ");
+    if !devices.is_empty() {
+        let all = devices.join(", ");
         return if ready == total {
             all
         } else {
@@ -396,14 +396,14 @@ mod tests {
     #[test]
     fn ready_follows_the_default_model_alone() {
         let ok = [facts("a", Kind::Ready), facts("b", Kind::Failed)];
-        let v = view(&ok, Some(0), &["CPU".into()]);
+        let v = view(&ok, Some(0), &["openvino:cpu".into()]);
         assert!(v.ready && v.banner.is_none());
         assert_eq!(
             v.line,
             "Ready (1 other model did not load; see Models below)."
         );
         // `/v1/status` says degraded (ready) here; Home says not ready: the default failed.
-        let v = view(&ok, Some(1), &["CPU".into()]);
+        let v = view(&ok, Some(1), &["openvino:cpu".into()]);
         assert!(!v.ready);
         assert_eq!(v.line, "Not ready: the default model b failed to load.");
         let b = v.banner.unwrap();
@@ -477,9 +477,13 @@ mod tests {
     fn a_stuck_default_says_so() {
         let mut d = facts("a", Kind::Failed);
         d.why = Some(Why::Stuck);
-        let v = view(&[d, facts("b", Kind::Ready)], Some(0), &["CPU".into()]);
+        let v = view(
+            &[d, facts("b", Kind::Ready)],
+            Some(0),
+            &["openvino:cpu".into()],
+        );
         assert_eq!(v.line, "Not ready: the default model a stopped answering.");
-        assert_eq!(v.running, "CPU (1 of 2 models loaded)");
+        assert_eq!(v.running, "openvino:cpu (1 of 2 models loaded)");
         let b = v.banner.unwrap();
         assert_eq!(b.links.last().unwrap().href, "/config#tab-models");
     }
@@ -490,8 +494,8 @@ mod tests {
         assert_eq!(v.line, "Not ready: no model is enabled.");
         assert_eq!(v.running, "nothing: no model is enabled");
         assert_eq!(v.banner.unwrap().links[0].href, "/config#tab-models");
-        let v = view(&[facts("a", Kind::Ready)], None, &["CPU".into()]);
+        let v = view(&[facts("a", Kind::Ready)], None, &["openvino:cpu".into()]);
         assert_eq!(v.line, "Not ready: there is no default model.");
-        assert_eq!(v.running, "CPU");
+        assert_eq!(v.running, "openvino:cpu");
     }
 }

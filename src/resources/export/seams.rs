@@ -254,6 +254,29 @@ pub(crate) fn record_root(program: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The tools choke point (S1d, [`crate::backend::load_guard`]): before `cmd` starts, the folder
+/// it runs from must pass for this process's command, which is the whole `tools` folder for a
+/// program under one (uv, the Python installs and environments, the embedded scripts), else
+/// the program's own folder; its working folder (a training run's folder: data, the trainer
+/// loads weights from there with `weights_only=True`) is checked itself and above, not walked.
+fn admit_tool(cmd: &Cmd) -> Result<()> {
+    use crate::backend::load_guard::{Depth, Use, admit};
+    let folder = record_root(&cmd.program)
+        .map(|root| root.join(TOOLS_DIR))
+        .or_else(|| cmd.program.parent().map(Path::to_path_buf));
+    let what = cmd.program.display().to_string();
+    admit(
+        Use::Tools,
+        &what,
+        folder.as_deref().map(|f| (f, Depth::Tree)),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if !cmd.cwd.as_os_str().is_empty() {
+        admit(Use::Tools, &what, Some((&cmd.cwd, Depth::Shallow))).map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
+}
+
 /// A running child and what ties its whole process tree to it (audit 2026-11, RA resources-1,
 /// -8, -9, backend-8):
 /// - the tree: the process group the child leads on Unix ([`crate::backend::process::prepare`],
@@ -292,6 +315,7 @@ struct Tree {
 impl Tree {
     fn spawn(cmd: &Cmd) -> Result<Self> {
         use std::process::{Command, Stdio};
+        admit_tool(cmd)?;
         let mut c = Command::new(&cmd.program);
         c.args(&cmd.args)
             .current_dir(&cmd.cwd)
@@ -305,8 +329,9 @@ impl Tree {
             }
         }
         // BE-15: the service prepends the runtime library dirs (OpenVINO, ONNX Runtime, CUDA) to
-        // PATH on Windows; the export's Python must not pick up those DLLs. None elsewhere.
-        if let Some(path) = crate::backend::libs::original_path() {
+        // PATH on Windows; the export's Python must not pick up those DLLs. An elevated run (S1d)
+        // gives the system folders only. None elsewhere.
+        if let Some(path) = crate::backend::libs::child_path() {
             c.env("PATH", path);
         }
         for (k, v) in &cmd.env {

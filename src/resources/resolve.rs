@@ -1331,6 +1331,24 @@ fn dir_non_empty(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
 }
 
+/// Whether a system CUDA install (CUDA 12 runtime, cuBLAS, cuDNN 9 in the CUDA search
+/// directories, `extra` first) makes the `cuda-libs` download unnecessary. Only asked with an
+/// NVIDIA GPU (`nvidia`). A command that loads nothing (`list-resources`, `diagnostics`,
+/// `setup-onnxruntime`; [`crate::backend::load_guard::uses_none`]) looks for the files; any
+/// other process loads them ([`crate::backend::libs::system_cuda_present`], `extra` unused), so
+/// a library that is there but does not load is not counted.
+pub(crate) fn system_cuda(nvidia: bool, extra: &[&Path]) -> bool {
+    if !nvidia {
+        return false;
+    }
+    use crate::backend::load_guard::{Use, uses_none};
+    if uses_none(&[Use::Runtime]) {
+        crate::backend::libs::cuda_core_files_present(extra)
+    } else {
+        crate::backend::libs::system_cuda_present()
+    }
+}
+
 /// Snapshot of what is installed under `root` (see [`download_root`]) for `config`.
 /// `probe` is the live runtime probe of a running service, if any.
 pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe>) -> Installed {
@@ -1362,10 +1380,11 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     out.ort_pinned = config.onnxruntime_dir.is_some() || env.is_some();
-    // A CUDA toolkit already on the library path makes the 1.8 GB download unnecessary (only
-    // probed with an NVIDIA GPU: loading the libraries by name has a cost).
-    out.system_cuda = crate::backend::detect::hardware().has_vendor(GpuVendor::Nvidia)
-        && crate::backend::libs::system_cuda_present();
+    // A CUDA toolkit already on the library path makes the 1.8 GB download unnecessary.
+    out.system_cuda = system_cuda(
+        crate::backend::detect::hardware().has_vendor(GpuVendor::Nvidia),
+        &[],
+    );
     let lookup = crate::backend::libs::find_onnxruntime_from(
         config.onnxruntime_dir.as_deref(),
         env.as_deref(),

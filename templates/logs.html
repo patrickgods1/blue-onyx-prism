@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "ui_macros.html" as ui %}
 {% block title %}Logs{% endblock %}
 {% block content %}
 <h1>Logs</h1>
@@ -12,7 +13,7 @@
       </select>
     </label>
     <button type="submit" id="level-apply">Apply</button>
-    <span class="tag now">applies now</span>
+    {% call ui::applies("now") %}{% endcall %}
     <span class="muted small">What the server logs; saved in the config.</span>
     <span class="muted" id="level-msg"></span>
   </form>

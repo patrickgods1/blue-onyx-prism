@@ -697,7 +697,7 @@ fn short_commit_refuses_the_check_before_any_process() {
     let e = run(&job, &fake).unwrap_err().to_string();
     assert_eq!(
         e,
-        "the dataset check needs about 9.0 GB of memory commit (a fold model's training process \
+        "the refine check needs about 9.0 GB of memory commit (a fold model's training process \
          8.0 GB, 1.0 GB kept spare); 5.0 GB is free and the paging file on C: can grow only \
          while 16 GB stays free there (15.2 GB free now). Free space on C:, put the paging file \
          on another drive, or run a quick check with a trained model instead (Quick check with a \
@@ -1155,11 +1155,11 @@ fn the_title_counts_epochs_in_the_singular_and_the_plural() {
     };
     assert_eq!(
         title(2, 1, ""),
-        "dataset check (2 folds x 1 epoch, all reviewed frames)"
+        "refine check (2 folds x 1 epoch, all reviewed frames)"
     );
     assert_eq!(
         title(4, 8, "scene=ir"),
-        "dataset check (4 folds x 8 epochs, reviewed frames of scene ir)"
+        "refine check (4 folds x 8 epochs, reviewed frames of scene ir)"
     );
 }
 
@@ -1805,7 +1805,7 @@ fn the_preview_warns_first_when_memory_would_refuse_the_check() {
     let first = &short.warnings[0];
     assert!(
         first.starts_with(
-            "This check would be refused if it started now: the dataset check needs about 9.0 GB \
+            "This check would be refused if it started now: the refine check needs about 9.0 GB \
              of memory commit"
         ),
         "{first}"

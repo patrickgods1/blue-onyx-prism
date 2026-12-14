@@ -769,7 +769,10 @@ mod service {
             .as_ref()
             .ok()
             .and_then(|(c, _)| c.openvino_dir_effective());
-        libs::prepare_environment(openvino_dir.as_deref());
+        // The service installs no load guard (S1d), so this never refuses.
+        if let Err(e) = libs::prepare_environment(openvino_dir.as_deref()) {
+            tracing::warn!("{e}");
+        }
 
         let server = {
             let stop = stop.clone();

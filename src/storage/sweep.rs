@@ -119,7 +119,7 @@ impl WorkKind {
             WorkKind::Autolabel => "auto-label",
             WorkKind::Import => "import",
             WorkKind::Overlaps => "overlap check",
-            WorkKind::Refine => "dataset check",
+            WorkKind::Refine => "refine check",
         }
     }
 }

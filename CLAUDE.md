@@ -273,6 +273,33 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   commit charge.
   - `onnx_rewrite/`: `ort:coreml` loads a cached copy without HardSigmoid/HardSwish/opset<13 Split (protobuf
     wire-level, `cache/coreml/`, `BOP_COREML_REWRITE=0` off).
+  - Command line load guard (`load_guard.rs`; README "Commands run as administrator or root"):
+    - Every CLI command has a `Class` (NoRuntime / LoadsRuntime / RunsTools / both; `cli::command_class` is exhaustive,
+      no wildcard; the console server is both; the service exe installs none). Only NoRuntime latches: a runtime load
+      or tool start there (`libs::prepare_environment`, `open_path`, the CUDA probes, `preload_cuda_libs`,
+      `OrtRuntime::new`, export `Tree::spawn`) is an internal error naming the command. A command that loads no
+      runtime finds system CUDA by its files (`resolve::system_cuda`).
+    - Elevated runs (Windows TokenElevation or SYSTEM, Unix euid 0, Docker user 0) preflight their folders
+      (`cli::preflight_config` + `guard_preflight`, the server's `--openvino-dir` / `--onnxruntime-dir` too) and every
+      choke point admits again. Admitted = changeable only by Administrators, SYSTEM, TrustedInstaller and this account
+      (`acl::admin_only_writers`; Unix: root or the user, no group/other write, sticky and `SUDO_UID` ancestors
+      allowed); a link above is judged by its own DACL (inherit-only entries skipped). `Depth::Tree` for runtime
+      folders, `tools` and a retry's `<run>/work`; `Depth::Files` for system CUDA folders (the entries directly inside,
+      a link judged at its target); `Depth::Shallow` for the training folder, a tool's cwd and one library. A missing
+      path is judged by the folder it would be made in; only AdminOnly verdicts are cached (`forget`). Refusals fail
+      the run (`load_guard::refusals()`).
+    - An elevated run also pins the finder's `openvino_c` (`pin_openvino_c`), admits `cuda-libs` before `PATH` /
+      `AddDllDirectory`, swaps in no staged update and settles no set-aside install nor takes a download lock for one
+      (`manager::before_load`, `leftovers::recover_missing` / `settle_set_aside`), and reads no compiled-model cache
+      (`load_guard::no_cache`). System CUDA comes from the PATH it started with plus `CUDA_PATH` (never the Windows
+      folder, System32, SysWOW64 or Sysnative, `libs::without_system_folders`; a relative `CUDA_PATH` names nothing):
+      a found folder that fails is skipped with one warning (`load_guard::passes`, records nothing; none left = not
+      found), only a named one (`CUDA_PATH` / `CUDA_HOME`, the ORT dir, `cuda-libs`) is refused; a folder that passes
+      goes first on the PATH. The TensorRT presence check uses the same search (`libs::cuda_search_dirs_here`).
+    - Windows: an elevated run that loads or starts something has a PATH of System32, the Windows folder, Wbem,
+      Windows PowerShell and admitted folders; its tools get the system folders only (`libs::child_path`); NoRuntime
+      commands keep theirs (`load_guard::uses_none`). Hosted CI runners are elevated, so the Windows smoke runs its
+      runtimes from `C:\Program Files\bop-ci`.
 
 - **Model families** (`src/model/`): `yolo26` (YOLO26/YOLOv10 end-to-end `[1,300,6]`), `yolo5` (`[1,N,5+C]` + NMS), `yolo8`
   (YOLOv8/9/11/12 `[1,4+C,A]` + NMS), `detr` (D-FINE, RT-DETRv2 trained here: `pixel_values` -> `logits/pred_boxes`), `rfdetr`
@@ -413,7 +440,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `INDEX_CEILING_BYTES`, then walking. Walks use `layout::Walker` and `crate::parallel::map_all`; label writes stay on
     one thread. Its row sizes are asserted in tests (keep them compact).
   - Repeats (`repeats.rs`), rejected spots (`spots.rs`, `triage::apply_spots`) and parked spots (`<review_dir>/spots/`,
-    own mutex, never under the label write lock): docs/TRAINING.md "Spot memory of fixed cameras".
+    own mutex, never under the label write lock): docs/TRAINING.md "Spot memory of fixed cameras". Parking a spot
+    (`POST /v1/review/spots/parked`) refuses a label that never parks (`statics::may_be_static`, 400); the labels
+    answer lists `parkable` (wanted classes plus this frame's box labels) for the page's Real, parked. Spots parked
+    before that rule still apply until retired.
   - Server routes: `server/review.rs` (page, `next`, labels) and `server/review/` (bulk, spots, folder, export);
     handlers return `Answer` (`Refused` via `?`). The review folder is `collect.review_dir` (default `collect.dir`);
     auto-label runs follow it.
@@ -454,8 +484,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 - **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
   nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`, each a side-rail item; a tab's
   form posts are under it (`/train/<tab>/<action>`). Every tab includes `templates/train/head.html` (sr-only h1, the
-  strip, train-area.js). The strip shows counts and one "Suggested next" line, hidden on the page it links to, on Jobs
-  for a job, and on Review (`TrainArea.nextShown`). `GET /v1/train/summary` + `train::next_step` fill the strip and
+  strip, train-area.js). The rail names `/train/models` "Trained models" (Review's narrow rail "Trained",
+  `page::shortened`). The strip shows counts and one "Suggested next" line, hidden on the page it links to, on Jobs
+  for a job, on Review, and for the model steps (`benchmark_model`, `use_model`) on Collect, Import, Auto-label and
+  Refine (`TrainArea.nextShown`). `GET /v1/train/summary` + `train::next_step` fill the strip and
   the rail's badges and never wait for a walk (`queue::tally` on its own thread, a stale answer served while it walks;
   the rail's `?rail=1` ask off the Train tabs starts a walk at most every `RAIL_GAP` (5 min), also past `keep_for` or a
   rescan; `job.state` running|paused|queued, `jobs` counted from the Jobs tab's own list (`jobs::view`, memory only);
@@ -466,7 +498,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   training: `benchmark_model` (the only step that leaves the area; `benchmark.json` names cached per file stamp,
   `BENCHMARKED`), then `use_model` (`/train/models#run-<id>`, which opens that run's Details); GET /train never leaves the
   area (`entry_link`). Jobs tab: `server/train/jobs.rs`, `runs/history.rs` (`HistoryFilter` from `?kind=&failed=`,
-  kept through job actions; `LastLine` / `last_line_with`: the one Last line Import, Auto-label and Train show; disk use
+  kept through job actions, applied on change; busy jobs first, never cut, then the newest `HISTORY_SHOWN` (25)
+  finished ones, `shown=<n>` / `all=1` for more; a finished job is one line (`span.tr-done-head`, ellipsis) until its
+  More opens; `LastLine` / `last_line_with`: the one Last line Import, Auto-label and Train show; disk use
   measured for failed or cancelled runs only), `training/eta.rs` (`JobClock`, memory only). The Jobs list is polled on
   the Jobs tab (riding the history's chain through `TrainArea.ride` while it follows a job) and, off it, only by a Last
   line naming a busy job. Import / Auto-label / Train / Models / Jobs have one template struct each over the shared
@@ -474,7 +508,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   (`assets/train-{import,autolabel,train,models,jobs}.js`) over `TrainArea` (`train-area.js`: form helpers,
   `jobs(query)`, `latest(delay)` (latest wins + debounce), the Jobs card's `follow` poll, `here(loc)` (a reload keeps a
   tab's own query, never a POST address), pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars;
-  `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default),
+  `tests/it/js_training.rs`). Models: one row per run (`CurrentDefault` line above, which names a disabled default and, for
+  a default with no `benchmark.json` result, its earlier runs in History: `HISTORY_RUNS`, counted by History's loader),
   a fixed-layout table while its box is at least 40rem wide (container query `tr-results`), cards below; it never
   scrolls sideways, so an open Details row is never cut.
 
@@ -597,7 +632,11 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Words on every page: *threshold* is the score cut (config `confidence_threshold` / `device_thresholds` and API
     `min_confidence` keep their names), *confidence* only a detection's own score; runtimes are *in use* / *next
     start*; *Remove and delete files…* (Config Models), *Delete files…* (Resources), *Delete run…* (History) destroy,
-    *Remove from list* keeps files.
+    *Remove from list* keeps files. A refine job is a *Refine check* (`TaskKind::noun`), the feature the *Dataset
+    check*. Sizes are SI (`text::bytes`, the twin of `PrismFmt.bytes`, parity-tested), except the Collect cap, in GiB.
+    A device is written as its spec (`DeviceInfo::shown_spec`) with the adapter's name under it (`/v1/stats`
+    `deviceSpec` / `deviceDetail`). When a setting applies is said only by `ui::applies("now"|"restart"|"process")`,
+    beside its name in the `.field-label`.
   - Home (`server/home.rs`, pure `view` / `why_failed`): the Ready line follows the default model (the one
     `/v1/vision/detection` uses), never `/v1/status`' readiness; `server::status::kind_of` is the one per-model state
     rule for `/v1/status`, Stats and Home. A failed model's fix comes from provision state (`Provision::blocks` the
@@ -608,7 +647,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     in the form, so Save posts them), row ids `mrow-<key>` (the link target from Home, Compare and Tune); the table
     shows while its box is at least 80rem wide (container query `mc`), cards below; Home's Models table and Stats
     likewise (`.cq-cards`: 46rem, `.cq-wide` 62rem). Buttons name what they save ("Save models", "Save server
-    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`).
+    settings"). Home names who may call the detection API (`home::clients_line`, from `detection_clients`). The
+    Storage card marks what is rebuilt when needed (`/v1/storage` items `rebuilt`, report `rebuilt_bytes`; `data_bytes`
+    unchanged).
   - Glossary: `assets/glossary.js` (`PrismGlossary`, one sentence per term, `js_glossary.rs`) is the one source for
     `button.term[data-term]` (PrismTip, `PrismBench.term`); templates use `{% import "ui_macros.html" as ui %}` +
     `{% call ui::term("key", "word") %}{% endcall %}` (`term term-q`, `aria-label` "What is <word>?"), never inside a
@@ -673,7 +714,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - Phones (`assets/style.css`, *Phones and tablets*): every `vh` height is followed by `dvh`/`svh` and every `:hover`
     rule sits in `@media (hover: hover)` (pages.rs tests check both; iOS keeps `:hover` after a tap);
     `viewport-fit=cover`, never `maximum-scale` / `user-scalable`; side paddings `max(<pad>, env(safe-area-inset-*))`.
-    Wide tables become cards under 700 px with `table.rcards` + `data-label`. Selects clip their text on touch widths
+    Wide tables become cards under 700 px with `table.rcards` + `data-label`. Coarse pointers get 44 px hit boxes on `?`
+    terms, `button.term.chip`, sortable headers and the brand. Selects clip their text on touch widths
     (WebKit otherwise widens the page). The
     Browse dialog is `templates/file_browser.html`, not `browse_dialog.html` (askama would include
     `train/browse_dialog.html` into itself). Page tests assert `<td>name</td>`, `<td class="state">` and the Stats
@@ -694,16 +736,23 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `util:PermissionEx`, which merges). It installs only to `C:\Program Files\Blue Onyx Prism`. Over a version without
     the rule (<= 0.2.0 and no `HKLM\SOFTWARE\BlueOnyxPrism` `DataFolderRule` marker) launch conditions stop setup before
     any change when a folder or file sits at the data folder's place or the old service exe is outside that program
-    folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit` waits
-    up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService (never by path; not on
-    uninstall); one still running stops setup. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
+    folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit`
+    (install) and `BopWaitServiceExitOnRemove` (every `REMOVE=ALL`, before `BopDataFolderRemove` and RemoveFiles,
+    `Return="ignore"`) wait up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService
+    or the service's SID, plus every process of `NT SERVICE\BlueOnyxPrismService` while that name resolves (never by
+    path; a listed id now held by a process of another start time is not waited for; every CIM call 30 s, the whole
+    line at most 90 s in a runspace; a process whose owner cannot be read counts as the service's; a list that cannot
+    be made stops an install and is named on uninstall); one still running stops an install. The installer
+    tests wait for the service's process after every `msiexec /x` and `Stop-Service` and end a hang through a Job
+    object (`packaging/windows/bounded.ps1`: `Invoke-Bounded`, `Enter-BopJob`), never `taskkill /T`. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
     --remove-data-folder <folder>` (std `remove_dir_all`: every entry opened by handle relative to its parent, a link
     deleted as the link, never `rd`), run by `data_folder.ps1` after its trust check (`tests/it/remove_data_folder.rs`;
     smoke round 5 races it with `junction-racer.ps1 -RacerFlip` and requires `rd /s` to be caught, the cargo test only
     reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path for links from the data
     root (in `install_service.ps1` also the install dir) down, right before each write (`Assert-BopNoLink`,
     `Test-BopLink`; by path, not by handle). Both take plain drive paths only (`Get-BopPathProblem`: `X:\...`; no
-    `\\?\`, `\\.\`, `\??\`, UNC, drive-relative or `:` stream name). The MSI keeps only
+    `\\?\`, `\\.\`, `\??\`, UNC, drive-relative, root-relative `\x`, a space at either end, control characters or `:` stream
+    name). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
     action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
@@ -717,7 +766,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     is rewritten after `Reset-BopLocalServiceBelow` (below the root every explicit entry, protected DACL and NULL DACL
     is reset to inherit, as icacls `/reset` does; `auth` / `tools\hf` get exact DACLs next; a walk that never enters a
     reparse point; an entry it cannot reset is a `data folder WARNING:` line in the MSI log, which `smoke-test.ps1`
-    fails on, and is never retried). A folder the service makes under the root inherits the root's private DACL
+    fails on, and is never retried; a file with a name outside the root, a hard link, is left and named on one
+    `data folder WARNING:` line, count plus up to 5, while hard links with every name inside are reset). A folder the service makes under the root inherits the root's private DACL
     (`private_dir::private_already`, an allowlist, `acl::only_trusted`: Administrators, SYSTEM, the service SID, this
     account unless LocalService / NetworkService, owner-limiting OWNER RIGHTS, inherit-only CREATOR OWNER; anything
     else, a NULL DACL or an unreadable DACL is repaired; debug log when private). `acl::protect` lets the token's groups decide first,
@@ -728,7 +778,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     (`Get-BopNamedFolderProblem`). An existing one must pass the data root's rule (owner, writers, protected DACL) or be
     empty, which the script then protects; a missing one is made protected. One inside the install dir or data root
     follows that folder's rule, with no link from that root down to it (`Assert-BopNoLinkSoFar` at check time, again
-    before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant.
+    before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant. It refuses
+    while the service is not Stopped and waits up to 60 s for its processes before any check, again before the old
+    service is deleted, and once after; a file it grants Modify on must be a plain file with one name.
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps

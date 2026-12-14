@@ -255,7 +255,7 @@ lists [ignore regions](#ignore-regions); no file means none.
 Before the Export button, the Dataset tab's Export card can show two lines (`assets/train-dataset.js`,
 `server::train::size_floor_line`):
 
-- **Open suggestions.** When the dataset check left open suggestions, one line: *The dataset check has N open
+- **Open suggestions.** When the last refine check left open suggestions, one line: *The refine check has N open
   suggestions (A missing boxes, V labels to verify, R other class, T better boxes) on M frames. An export uses
   the labels as they are: answer them on the Refine tab first, or export anyway.*, with a link to
   `/train/refine`. The counts are `open` of `GET /v1/refine`, which the page fetches once after it loads (that
@@ -1219,9 +1219,12 @@ The dataset folders a run uses are checked too: a ticked folder is used as is on
 offered it (`training.datasets` or an export under `<training dir>/exports`); any other value, the typed
 *Another folder* and its *Save folder* must be a browsable folder or one picked in the native dialog.
 
-**The results list** (Models tab, *Use a trained model*) starts with one line naming the current default
+**The results list** (Trained models tab, *Use a trained model*) starts with one line naming the current default
 (*Current default: IPcam-general*, its night model and verifier when set, and a link to its results on the
-Benchmark page's Compare step, or to the Benchmark page when it has none). When the configured
+Benchmark page's Compare step; without results in `benchmark.json` but with runs `benchmark-history.json`
+still keeps, *no current benchmark results: N earlier runs on History* (a save after a hardware or
+runtime change keeps only the new run's models; the link opens History on the model); else *not
+benchmarked yet* and the Benchmark page). When the configured
 `default_model` does not serve, the line says so: another enabled model serves in its place
 (*Current default: IPcam-general (in place of X, the configured default, which is disabled)*), or
 nothing is served (*Default: X, disabled: nothing is being served.*, or *No model is enabled*), with a
@@ -1229,7 +1232,8 @@ link to the Config page's models; that run's row carries *default (disabled)*. I
 held-out scores comparable: the held-out fingerprint of their benchmark, their trained classes and
 their class merges (`server::train::runs::view::result_groups`). Each group starts with a header row ("4
 runs scored on the same held-out frames (set 3f2a1c…)"; a held-out set two groups share names their
-classes and merges); a run without a benchmark is its own group ("Not benchmarked yet"), and so is a run
+classes and merges); a run without a held-out benchmark is its own group ("No held-out score yet"; its Details say
+*no held-out score*), and so is a run
 of an older version without a fingerprint ("Scored before held-out sets were recorded"). Groups come newest first (by their newest run); inside a
 group the runs come best first by the Comparison's rule (`training::compare::best_order_by`: person
 recall, then vehicle recall, then AP50-95 on every held-out frame, each highest first, a missing value
@@ -1255,7 +1259,7 @@ default*) opens its Details, marks the row and brings its *Use as default* butto
 rows at the bottom (a seed row reads *mean (min–max)*); a table wider than the card scrolls sideways
 with its Run column kept and a shadow at the edge that has more.
 
-**Use as** (Models tab): *Use as default* first shows what changes (`GET
+**Use as** (Trained models tab): *Use as default* first shows what changes (`GET
 /v1/train/switch-preview`, `training/switch.rs`): thresholds, classes (a class reported today and
 not after the switch is called out, since Blue Iris may filter on labels), night model, filters,
 verifier, static suppression, device. *Copy settings from <current>* (default on) copies the per-model
@@ -1271,7 +1275,7 @@ different verifier unless the confirm names it (`replace_verifier`). All go thro
 save path and apply at once. A camera that names a custom model in Blue Iris keeps using that model.
 
 After a run's benchmark the current default runs on the same sets and devices (`Hooks::baseline`,
-Train tab only; `train run` and `train retry-export` print one line saying so), so the Models tab's Details can say "On N held-out frames: new finds ...; the default when it trained (X) finds ..." (the baseline is the default of that time, which may since have changed).
+Train tab only; `train run` and `train retry-export` print one line saying so), so the Trained models tab's Details can say "On N held-out frames: new finds ...; the default when it trained (X) finds ..." (the baseline is the default of that time, which may since have changed).
 Its results stay in `<run>/baseline/`, removed afterwards: they never touch `benchmark.json`, the
 history or the `auto` order. It is skipped, with the reason in the row, when the default is the new
 model, is not loaded, or reports none of its classes. A run of a comparison group (seeds, scene filters)
@@ -1361,7 +1365,7 @@ else `map`, else `map50`, else the lowest `val_loss`), which the stage text show
 also has `metrics` (label, short label, `higher_better`, `format` of every id) and `metric_columns`.
 Records written before this keep loading (no `history`: the page shows no metrics block).
 
-**The metrics view** (the Jobs tab's history and the Models tab, every run with a history, running or
+**The metrics view** (the Jobs tab's history and the Trained models tab, every run with a history, running or
 finished; under the run's *Training charts*, open while it trains and drawn when first opened otherwise): KPI tiles
 (epoch, ETA, the convergence countdown with what it follows, "by F2 over car, person", best of the selected key with its epoch, latest loss, validation loss and mean IoU with the
 change from the previous epoch), curves of the losses and of the quality metrics with the best epoch marked,
@@ -1399,7 +1403,7 @@ comparison shows a warning instead of comparing.
 
 Runs trained with different shares of empty frames (`training.negative_share`) or different static caps (`training.static_cap`) are flagged with a warning; runs from before these were recorded say nothing.
 
-**The table.** The Comparison card of the Models tab (one per group) and, at the end of a
+**The table.** The Comparison card of the Trained models tab (one per group) and, at the end of a
 `train run` with several scenes, the CLI table have one row per run: model, scene filter, best epoch
 (with "by F2" when not selected by mAP; a warning when runs of a group differ) and the epoch it
 stopped at, held-out AP50-95 for `day`, `night`, `ir` and `all` frames
@@ -1944,8 +1948,13 @@ the page says *hidden: you rejected this spot N times*.
 - A box below 0.15 is hidden by the score first, so it reads as `auto_dismissed`.
 
 **Parked spots.** *Real, parked* (`Shift+T` on the decision card) accepts the box and adds a spot to
-`<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). This store exists because the
-repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
+`<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). It is offered only for classes that
+park (`statics::may_be_static`: vehicles and other known inanimate COCO classes; never a person, an animal or
+a class this build cannot place, the labels answer's `parkable`), and `POST /v1/review/spots/parked` refuses
+the others with a 400 (retiring a spot takes any label). A spot of a person or an animal saved by an
+earlier build is still read and still accepts boxes until it is retired: *Forget this spot* on the card of a
+box accepted there (*Parked here since ...*), or *Camera moved: forget spots* for every spot of the camera.
+This store exists because the repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
 accepted with `reason: "parked_spot"` and keeps its evidence; its frame stays unreviewed. If the VLM said
 no to the yes/no question, the box stays flagged instead, so a car that left is not labelled. A box the
 VLM was not asked about is accepted. *Accept repeat-only frames* follows the same rule: it does not save
@@ -3004,7 +3013,7 @@ the start fails it), *checking with <model>* (the pass, then the judge and the w
 when on, *writing the report*. It takes the training lock after the selection, as a fold check. A Cancel
 during the pass writes nothing (a plain cancel); a failed pass fails the check with nothing written; a
 Cancel during the closer look keeps what the pass wrote. Pause holds the closer look's helper only. The
-title is *quick dataset check with <model> (N frames it never saw, <filter>)*.
+title is *quick refine check with <model> (N frames it never saw, <filter>)*.
 
 **The report** is `refine/report-quick.json`, the quick check's own (a full check's `report.json` stays,
 with its whole-folder recall and the recall by size a floor is chosen from), with `mode: model`, `model`
@@ -3293,8 +3302,9 @@ Each count word means one thing wherever it shows (the strip, the rail's badge, 
 | Boxes reviewed | accepted and drawn boxes of every reviewed frame, unsure ones left out, by class in the class list (aliases merged, unwanted and hidden classes out); an export can train on fewer (it leaves out reopened frames, frames it cannot read and boxes under the size floor) | `Tally::coverage` mapped through `bulk::Wanted` (Dataset), Refine's Coverage card likewise |
 | Exports | the dataset folders the Train tab offers: `training.datasets` plus the newest 20 exports under the training folder | `training::offered_exports` |
 
-A count specific to one page has another name: Review's counts are *Reviewed in this view* and *Left in
-this view* (its filters apply), Collect's disk line names the frames retention never deletes (reviewed, or
+A count specific to one page has another name: Review's counts are *Reviewed, these filters* and *Left,
+these filters* (its filters apply; its Counts details also say *Reviewed in the folder*, the strip's
+number), Collect's disk line names the frames retention never deletes (reviewed, or
 with boxes waiting for a decision). The counts can still differ for a moment after a save: the strip keeps
 the last walk (at most one every 5 minutes for the rail) and the collector's brief summary is kept briefly.
 
@@ -3337,13 +3347,13 @@ The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train:
 one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
 finished model nobody decided about, nothing collected yet, then the numbered rules below. A finished model
 nobody uses (the newest run's model: not the default, no night model or verifier) is first *Benchmark it*
-(`benchmark_model`, linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train` opens the Models tab then)
+(`benchmark_model`, linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train` opens the Trained models tab then)
 while `benchmark.json` holds no result of it (the benchmark at the end of a run writes one, so this shows
 when it was turned off, failed or was cancelled), then *Make it the default* (`use_model`, linking its row,
 `/train/models#run-<id>`):
 
 1. **Answer the dataset check** (`answer_check`): open `relabel` and `add` suggestions (every label file's
-   live ones, as the Refine tab counts them), e.g. *The dataset check found 5 likely fixes (2 wrong classes,
+   live ones, as the Refine tab counts them), e.g. *The refine check found 5 likely fixes (2 wrong classes,
    3 missing boxes). Answer them before you export: wrong classes hurt a model most.* (a zero part is left out), linking
    `/train/review?auto=refine`. It comes before both export rules: a wrong class costs a model the most per
    error, a missing box is the commonest error, and both would reach the export as they are. Verify and
@@ -3379,15 +3389,16 @@ when it was turned off, failed or was cancelled), then *Make it the default* (`u
    under three quarters of the reviewed frames (`frames_checked` of the newer of `refine/report.json` and
    `refine/report-quick.json` by `created`: a quick check judges only the frames its model never saw, a
    cancelled check only its finished folds; the reports are read again only when one changes):
-   *N reviewed frames the last dataset check did not judge. A check finds some wrong labels before you train.* With a model trained here that the quick check can use, the link is
+   *N reviewed frames the last refine check did not judge. A check finds some wrong labels before you train.* With a model trained here that the quick check can use, the link is
    *Quick check* (`/train/refine#quick-check` opens the form on it) and the text adds that it takes minutes;
    else *Run the check* (`/train/refine#refine-check`).
 5. Any reviewed frames not exported, a failed run, an export not trained on, and otherwise *All caught up*.
 
 The *Suggested next* line shows only where it leads somewhere (`TrainArea.nextShown`): not on the tab it
 links to unless it asks for a list or card the page is not on (Review's `?auto=refine`, Refine's
-`#quick-check`), not on the Jobs tab for a job (the tab shows it) and never on Review (the frame keeps the
-room).
+`#quick-check`), not on the Jobs tab for a job (the tab shows it), not a model decision (*benchmark it*,
+*make it the default*) on Collect, Import, Auto-label or Refine, whose work it does not continue, and
+never on Review (the frame keeps the room).
 
 ### Jobs tab
 
@@ -3413,7 +3424,7 @@ the tab runs one poll):
 | Kind | Source | Link |
 |---|---|---|
 | Import, Auto-label, Overlap check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row in the history below, `/train/jobs#job-<id>` |
-| Dataset check | the same queue | the Refine tab's check card, `/train/refine#job-<id>` (the card follows the check by this link) |
+| Refine check | the same queue | the Refine tab's check card, `/train/refine#job-<id>` (the card follows the check by this link) |
 | Dataset export, X-AnyLabeling import | side jobs (`server/side_jobs.rs`): the Dataset tab's `POST /v1/review/export` and `/import`, registered while they work | the Dataset tab's Export or Import card |
 | Benchmark | the benchmark runner's progress (`GET /v1/benchmark`): run *n* of *m* (model x device), the runner's own estimate | `/benchmark` |
 | Model export | the exporter's state (Config page, Resources), queued or running | `/config#res-models-export` |
@@ -3428,21 +3439,25 @@ benchmark step uses the benchmark runner, so it also shows as a Benchmark line w
 **History** (`server/train/runs/history.rs`) is one table of the queue's jobs, runs and tasks alike, read
 from the records the queue holds (`runs.json`, `tasks.json`): the busy ones first (running and paused,
 then queued, each in queue order) with Pause / Resume / Finish now / Cancel, then the finished ones,
-newest end first. Every row names the kind, what it is, when it was queued and ended; a training run
-also its model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued
-run has none yet, and its row shows once it starts). A finished row keeps its Log, *Retry export* for a
+newest end first. A busy row names the kind, what it is and when it was queued; a training run also its
+model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued run has none
+yet, and its row shows once it starts). A finished row is one line (kind, what, when it ended, the
+outcome's first sentence and a chip counting its warnings) until its *More* opens the rest: the outcome,
+model, dataset split, queued time, id, warnings, run files and Log (a training run's charts row shows only
+while it is open). A finished row keeps its Log, *Retry export* for a
 failed run with a checkpoint, and a row menu (**...**) with *Remove from list* (asks first: *Remove run X
 from the list? Its files stay.*) and, for a failed or cancelled run with files, *Remove and delete files*
 (asks first, naming the size; only those runs' folders are measured, a finished model's files are the
-Models tab's). A run that made a model links to its row on the Models tab. A finished row's Progress is
+Trained models tab's). A run that made a model links to its row on the Trained models tab. A finished row's Progress is
 the outcome's first sentence with the rest behind *More* (`history::outcome`), without the "done:" the
 State column already says; a failed row's State is a red chip and its line the cause: the trainer's last
 output line when the message joins its lines with " | ", else the first sentence, followed by the next
 sentence (the messages say what happened, then what to do), with the whole message, one output line per
 line and the stage it failed in, behind *More*.
-`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only; the
-newest 100 finished jobs are listed (`HISTORY_SHOWN`), `?all=1` (*Show all*) lists every one. The rows'
-forms post `tab=jobs` and the filter, so their answer is this tab under the same filter (the address bar
+`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only (the
+Kind and Failed only fields apply on change; *Show* is there for a browser without scripts); the newest
+25 finished jobs are listed (`HISTORY_SHOWN`), *Show 25 more* adds the next 25 (`?shown=50`, ...), `?all=1`
+(*Show all*) lists every one. The rows' forms post `tab=jobs` and the filter (`shown` too), so their answer is this tab under the same filter (the address bar
 keeps it, and so does the reload when a job ends).
 
 ### Review pace in boxes

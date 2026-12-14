@@ -159,7 +159,7 @@
       if (!j.success) { sum.textContent = (j.message || j.error || "Not compared.") + " Reload the page."; return; }
       var ch = j.changes, flip = later !== ea;
       // One line: the server's summary, or why the two runs do not compare.
-      sum.textContent = ch.comparable ? (ch.summary || "") : "Not comparable with the earlier run: " + ((ch.reasons || []).join("; ") || "they ran on other images") + ".";
+      sum.textContent = ch.comparable ? (ch.summary || "") : "Not comparable with the earlier run: " + ((ch.reasons || []).join("; ") || "no reason recorded") + ".";
       var head = el("tr", {}, ["What", "Device", "A", "B", "Change", "Why"].map(function (h, i) { return el("th", {scope: "col", class: i >= 2 && i <= 4 ? "num" : null, text: h}); }));
       var rows = (ch.metrics || []).map(function (m) {
         var av = flip ? m.before : m.after, bv = flip ? m.after : m.before, d = BC.has(av) && BC.has(bv) ? av - bv : null;

@@ -134,7 +134,7 @@ impl RefineFrames {
                 "camera" if !v.is_empty() => out.cameras.push(v.to_string()),
                 "camera" => bail!("camera= in --frames needs a camera folder name"),
                 other => bail!(
-                    "'{other}' in --frames is not a filter of the dataset check; use scene= or \
+                    "'{other}' in --frames is not a filter of the refine check; use scene= or \
                      camera= (every reviewed frame by default)"
                 ),
             }
@@ -831,7 +831,7 @@ pub(crate) fn select_parts(
     }
     if out.frames.len() < min_frames {
         out.refused = Some(format!(
-            "the dataset check needs at least {min_frames} reviewed frames that can be exported, \
+            "the refine check needs at least {min_frames} reviewed frames that can be exported, \
              and {} has {} ({} left out: {} with pending boxes, {} with labels off the class list, \
              {} by the frame filter); review more frames on the Review tab first",
             dataset_dir.display(),
@@ -1148,7 +1148,7 @@ pub fn preview_text(p: &RefinePreview) -> String {
     let mut t = match (&p.model, quick) {
         (Some(m), true) => {
             let mut t = format!(
-                "quick dataset check of {} in {} with {}: {} frames it never saw on {} camera \
+                "quick refine check of {} in {} with {}: {} frames it never saw on {} camera \
                  days\n",
                 p.filter,
                 p.dataset_dir.display(),
@@ -1181,7 +1181,7 @@ pub fn preview_text(p: &RefinePreview) -> String {
             t
         }
         _ => format!(
-            "dataset check of {} in {}: {} frames on {} camera days\n",
+            "refine check of {} in {}: {} frames on {} camera days\n",
             p.filter,
             p.dataset_dir.display(),
             p.frames,
@@ -1269,7 +1269,7 @@ pub fn preview_text(p: &RefinePreview) -> String {
 /// ([`super::trainer_commit_need`]). The folds are not checked again at their own starts.
 pub fn commit_need(family: TrainFamily, workers: Workers) -> Need {
     let mut need = super::trainer_commit_need(family, workers);
-    need.what = "the dataset check".into();
+    need.what = "the refine check".into();
     need.detail =
         need.detail
             .replacen("the training process", "a fold model's training process", 1);
@@ -1346,7 +1346,7 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
     let allow_large = request.allow_large || config.allow_large_downloads;
     let Some(accelerator) = cap.resolve_gpu(request.gpu.as_deref())? else {
         bail!(
-            "the dataset check trains fold models in the training environment, which needs an \
+            "the refine check trains fold models in the training environment, which needs an \
              NVIDIA GPU or Apple silicon: {}",
             cap.summary()
         );
@@ -1354,7 +1354,7 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
     if !env::train_env_ready(&paths, platform, accelerator.lane()) && !allow_large {
         let (dl, _) = accelerator.lane().estimate();
         bail!(
-            "the dataset check trains in the training environment (about {} download); rerun \
+            "the refine check trains in the training environment (about {} download); rerun \
              with --allow-large (or enable allow_large_downloads)",
             crate::resources::catalog::format_size(dl)
         );
@@ -2278,7 +2278,7 @@ mod commit_tests {
         tests_reading::set(None);
         let full = full.unwrap();
         assert!(
-            full.starts_with("This check would be refused if it started now: the dataset check"),
+            full.starts_with("This check would be refused if it started now: the refine check"),
             "{full}"
         );
         assert_eq!(look, None);
