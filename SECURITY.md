@@ -66,4 +66,13 @@ The security model (README, *Signing in*, *HTTPS* and *Local network only*):
   than the app's rule; link-local (`fe80::`) addresses and IPv4 aliases count one by one, so the
   per-address limit does not bound a guesser on the same link who changes addresses (the
   per-account wait does: 96 guesses a day while the count stays at 20 or more, about 20 more
-  after each sign-in of the owner).
+  after each sign-in of the owner); the Windows installers (`scripts\install_service.ps1` for the
+  release archive, `scripts\data_folder.ps1` for the MSI) check for junctions, symbolic links and
+  hard links by path right before each permission write, not through the handle they write with,
+  so an account that can still write in a folder could swap an entry for a link in the moment
+  between the check and the write (the archive script stops every process of the service before
+  it writes anything, and refuses an earlier install's folder rather than moving data out of it).
+  A permission change does not reach a handle opened before it: a process that opened a file in
+  the install dir or the data root for writing before the walk keeps writing through that handle
+  after the DACL no longer allows it (which is why the script stops the service's processes
+  first).

@@ -4,18 +4,35 @@
     Removes the Blue Onyx Prism Windows service, its event log source and firewall rules, and
     restores the ServicesPipeTimeout that install_service.ps1 recorded before raising it.
 .DESCRIPTION
-    Keeps the data, like every uninstall of this program. Here it sits in the install folder with
-    the program (config, models, downloads, and by default the dataset, reviewed labels and
-    training runs), so there is no switch that removes only the data: the script prints that
-    folder and the command that deletes it. A dir the config names outside it stays too.
+    Keeps the data, like every uninstall of this program: the data root, the folder of the config
+    the service starts with (--config; %ProgramData%\BlueOnyxPrism by default), holds the config,
+    models, downloads, logs, the accounts and HTTPS key, and by default the dataset, reviewed
+    labels and training runs. The script prints the command that deletes it
+    (blue-onyx-prism-service.exe --remove-data-folder, which deletes a link inside it as the link
+    and never what it leads to) and the install folder, which holds only the program. A dir the
+    config names outside the data root stays too. An install by an earlier version of
+    install_service.ps1 (no --config) kept its data in the install folder, which stays as well
+    (README "Upgrading an archive install" says what to copy from it).
 #>
 param([int]$Port = 32168, [int]$HttpsPort = 32169)
+# First: modules only from this shell's own folder and Windows PowerShell's (as
+# install_service.ps1; a folder another account can write in PSModulePath could plant one).
+$bopWinPsModules = [Environment]::GetFolderPath('System') + '\WindowsPowerShell\v1.0\Modules'
+if ("$PSHOME\Modules" -ieq $bopWinPsModules) { $env:PSModulePath = $bopWinPsModules } else { $env:PSModulePath = "$PSHOME\Modules;$bopWinPsModules" }
 
 Set-StrictMode -Version Latest
 # Best effort: a failing step warns and the rest of the cleanup still runs.
 $ErrorActionPreference = "Continue"
 $ServiceName = "BlueOnyxPrismService"
 $EventSource = "BlueOnyxPrism"
+
+# The data root, from the service's command line before the service is deleted.
+$InstallDir = Split-Path -Parent $PSScriptRoot
+$DataRoot = $null
+$registered = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -OperationTimeoutSec 30 -ErrorAction SilentlyContinue
+if ($registered -and [string]$registered.PathName -match '--config\s+"([^"]+)"') {
+    $DataRoot = Split-Path -Parent $Matches[1]
+}
 
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($svc) {
@@ -66,9 +83,14 @@ if ($null -ne $recorded) {
     } elseif ($null -ne $current -and [int64]$current -ne $PipeTimeoutMs) {
         Write-Host "ServicesPipeTimeout was changed to $current ms after the install; left as is."
     }
-    Remove-Item -Path $StateKey -Recurse -Force
+    Remove-ItemProperty -Path $StateKey -Name PreviousServicesPipeTimeout
 } else {
     Write-Host "No recorded ServicesPipeTimeout (installed by an older script); left as is. Remove HKLM\SYSTEM\CurrentControlSet\Control\ServicesPipeTimeout by hand if nothing else needs it."
+}
+# The key goes once nothing is left in it (the MSI keeps values of its own there).
+if (Test-Path -LiteralPath $StateKey) {
+    $k = Get-Item -LiteralPath $StateKey
+    if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) { Remove-Item -LiteralPath $StateKey -Force }
 }
 
 try {
@@ -78,7 +100,20 @@ try {
     }
 } catch { Write-Warning "Could not remove event log source: $_" }
 
-$InstallDir = Split-Path -Parent $PSScriptRoot
-Write-Host "Done. Kept $InstallDir with its ACL (Administrators/SYSTEM full, Users read): the program, config,"
-Write-Host "models, downloads, dataset, reviewed labels and training runs. To delete all of it, from another folder:"
-Write-Host "  Remove-Item -LiteralPath '$InstallDir' -Recurse -Force"
+$exe = Join-Path $InstallDir "blue-onyx-prism-service.exe"
+# The commands below are to be pasted into PowerShell: a ' inside a single-quoted path is doubled.
+function Get-Quoted([string]$Text) { return "'" + $Text.Replace("'", "''") + "'" }
+if ($DataRoot) {
+    Write-Host "Done. Kept the data root ${DataRoot}: the config, models, downloads, logs, accounts and HTTPS key,"
+    Write-Host "dataset, reviewed labels and training runs. To delete it (as administrator):"
+    Write-Host "  & $(Get-Quoted $exe) --remove-data-folder $(Get-Quoted $DataRoot)"
+    Write-Host "Kept the program in $InstallDir. To delete it, from another folder: Remove-Item -LiteralPath $(Get-Quoted $InstallDir) -Recurse -Force"
+} else {
+    # The folder of an earlier version's install: its service's account could change everything in
+    # it, so it may hold links; only the link-safe delete (never into a link) of a newer release's
+    # blue-onyx-prism-service.exe is named, never a delete by path.
+    Write-Host "Done. Kept ${InstallDir}: the program and, from an install by an earlier version of install_service.ps1,"
+    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as README"
+    Write-Host """Upgrading an archive install"" says; to delete it afterwards (as administrator), with the new release's program:"
+    Write-Host "  & '<new install dir>\blue-onyx-prism-service.exe' --remove-data-folder $(Get-Quoted $InstallDir)"
+}
