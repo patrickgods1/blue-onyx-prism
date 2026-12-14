@@ -739,8 +739,10 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit`
     (install) and `BopWaitServiceExitOnRemove` (every `REMOVE=ALL`, before `BopDataFolderRemove` and RemoveFiles,
     `Return="ignore"`) wait up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService
-    (never by path; every CIM call 30 s, the whole line at most 90 s in a runspace; a process whose owner cannot be read
-    counts as the service's, a list that fails is named as itself); one still running stops an install. The installer
+    or the service's SID, plus every process of `NT SERVICE\BlueOnyxPrismService` while that name resolves (never by
+    path; a listed id now held by a process of another start time is not waited for; every CIM call 30 s, the whole
+    line at most 90 s in a runspace; a process whose owner cannot be read counts as the service's; a list that cannot
+    be made stops an install and is named on uninstall); one still running stops an install. The installer
     tests wait for the service's process after every `msiexec /x` and `Stop-Service` and end a hang through a Job
     object (`packaging/windows/bounded.ps1`: `Invoke-Bounded`, `Enter-BopJob`), never `taskkill /T`. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
     --remove-data-folder <folder>` (std `remove_dir_all`: every entry opened by handle relative to its parent, a link
@@ -749,7 +751,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     reports it). ACL writes in `data_folder.ps1` and `install_service.ps1` re-check the path for links from the data
     root (in `install_service.ps1` also the install dir) down, right before each write (`Assert-BopNoLink`,
     `Test-BopLink`; by path, not by handle). Both take plain drive paths only (`Get-BopPathProblem`: `X:\...`; no
-    `\\?\`, `\\.\`, `\??\`, UNC, drive-relative or `:` stream name). The MSI keeps only
+    `\\?\`, `\\.\`, `\??\`, UNC, drive-relative, root-relative `\x`, a space at either end, control characters or `:` stream
+    name). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
     apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
     action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
@@ -763,7 +766,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     is rewritten after `Reset-BopLocalServiceBelow` (below the root every explicit entry, protected DACL and NULL DACL
     is reset to inherit, as icacls `/reset` does; `auth` / `tools\hf` get exact DACLs next; a walk that never enters a
     reparse point; an entry it cannot reset is a `data folder WARNING:` line in the MSI log, which `smoke-test.ps1`
-    fails on, and is never retried). A folder the service makes under the root inherits the root's private DACL
+    fails on, and is never retried; a file with a name outside the root, a hard link, is left and named on one
+    `data folder WARNING:` line, count plus up to 5, while hard links with every name inside are reset). A folder the service makes under the root inherits the root's private DACL
     (`private_dir::private_already`, an allowlist, `acl::only_trusted`: Administrators, SYSTEM, the service SID, this
     account unless LocalService / NetworkService, owner-limiting OWNER RIGHTS, inherit-only CREATOR OWNER; anything
     else, a NULL DACL or an unreadable DACL is repaired; debug log when private). `acl::protect` lets the token's groups decide first,
@@ -774,7 +778,9 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     (`Get-BopNamedFolderProblem`). An existing one must pass the data root's rule (owner, writers, protected DACL) or be
     empty, which the script then protects; a missing one is made protected. One inside the install dir or data root
     follows that folder's rule, with no link from that root down to it (`Assert-BopNoLinkSoFar` at check time, again
-    before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant.
+    before `CreateDirectory` and before each grant). A separate `download_dir` gets the MSI's split grant. It refuses
+    while the service is not Stopped and waits up to 60 s for its processes before any check, again before the old
+    service is deleted, and once after; a file it grants Modify on must be a plain file with one name.
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps
