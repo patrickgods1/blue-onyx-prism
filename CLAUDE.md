@@ -754,15 +754,16 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `\\?\`, `\\.\`, `\??\`, UNC, drive-relative, root-relative `\x`, a space at either end, control characters or `:` stream
     name). The MSI keeps only
     `SeChangeNotifyPrivilege`, scopes the firewall rule to the local subnet, sets `sc failureflag 1` (failure actions
-    apply to an error exit) and runs the service as LocalService with its own SID (`sc sidtype unrestricted`, custom
-    action `SetServiceSidType`; `NT SERVICE\BlueOnyxPrismService`, `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`,
-    a test compares them) with
+    apply to an error exit) and runs the service as its virtual account `NT SERVICE\BlueOnyxPrismService` (`sc sidtype unrestricted`, custom
+    action `SetServiceSidType`; `$BopSvc` in `data_folder.ps1` = `acl::SERVICE_SID`, a test compares them; up to 0.2.x
+    it ran as LocalService and an upgrade switches it; smoke round 8 upgrades from a LocalService build made by
+    `msi-edit.ps1`; before a release the user checks the iGPU is still used under it on the production box) with
     `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`; a service config outside the exe dir
     seeds `download_dir` / `cache_dir` / `log_path` beside it. `port_holder` names what holds a port.
   - The data root, `auth` and `tools\hf` are granted to that SID, never LocalService: Modify inherit-only plus the
-    folder itself without DELETE, and `OWNER RIGHTS` read-permissions only (`Get-BopModifyAces`; the service process
-    is still LocalService to `GetOwnerSid`, so what it creates is owned by LocalService). The SID is defence in depth:
-    the service shares LocalService's logon session. A root with LocalService's (S1b) layout passes the trust check and
+    folder itself without DELETE, and `OWNER RIGHTS` read-permissions only (`Get-BopModifyAces`; what the service creates
+    is owned by its virtual account, by LocalService under an older MSI); it shares no account or logon session with
+    other services. A root with LocalService's (S1b) layout passes the trust check and
     is rewritten after `Reset-BopLocalServiceBelow` (below the root every explicit entry, protected DACL and NULL DACL
     is reset to inherit, as icacls `/reset` does; `auth` / `tools\hf` get exact DACLs next; a walk that never enters a
     reparse point; an entry it cannot reset is a `data folder WARNING:` line in the MSI log, which `smoke-test.ps1`

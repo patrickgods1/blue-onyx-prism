@@ -142,8 +142,11 @@
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; privs BlueOnyxPrismService SeChangeNotifyPrivilege"
                   Execute="deferred" Impersonate="no" Return="check" />
-    <!-- The service's own SID (NT SERVICE\BlueOnyxPrismService, unrestricted: a group in its
-         token besides LocalService), so the data folder can be granted to this service alone. -->
+    <!-- The service's own SID (NT SERVICE\BlueOnyxPrismService, unrestricted), so the data
+         folder can be granted to this service alone. The service runs as that virtual account
+         (ServiceInstall below; S1d), whose token's user is this SID, so no other service shares
+         its account or logon session; every version before ran it as LocalService with this SID a
+         group in its token, which an upgrade keeps naming in the data folder. -->
     <CustomAction Id="SetServiceSidType"
                   Directory="INSTALLFOLDER"
                   ExeCommand="&quot;[System64Folder]sc.exe&quot; sidtype BlueOnyxPrismService unrestricted"
@@ -172,8 +175,9 @@
          folder, auth (made in the same way when missing) and tools\hf (the Hugging Face token)
          their DACLs: Administrators and SYSTEM full control, the service's own SID modify on what
          is inside and, on the folder itself, modify without DELETE (tools\hf: read), OWNER RIGHTS
-         read-permissions only (what the service creates is owned by LocalService, and an owner
-         could otherwise rewrite the DACL from any process of that account), Users read and
+         read-permissions only (what the service creates is owned by its account, and an owner
+         could otherwise rewrite the DACL; what a LocalService version made stays owned by
+         LocalService, which every service running as LocalService could then use), Users read and
          execute on the data folder and the files directly in it only (the
          tray reads the port from the config; no subfolder inherits it), no Users on auth and
          tools\hf. The script's header has the details.
@@ -238,11 +242,11 @@
          process ends after that (OpenVINO / ONNX Runtime unloading, under a second in CI): a
          repair that replaced the files while that process still ran, then started the service in
          the same transaction, took the whole CI machine down. The service's processes are the ones
-         named blue-onyx-prism-service.exe whose token belongs to $owner, LocalService (S-1-5-19),
-         the account the service runs as: any account can start a process of that name, and
+         named blue-onyx-prism-service.exe whose token belongs to $owner, LocalService (S-1-5-19,
+         the account every version before S1d ran the service as): any account can start a process of that name, and
          a path can be hidden or forged, so a process of another account is never waited for
          (it would otherwise block every repair and upgrade). The same for $svc, the service's own
-         SID (NT SERVICE\BlueOnyxPrismService, its virtual account), so
+         SID (NT SERVICE\BlueOnyxPrismService, the virtual account this version runs it as), so
          an upgrade from a LocalService build waits for both; GetOwnerSid gives the SID without a
          name lookup, so this works after the old version's removal (RemoveExistingProducts,
          early in the transaction) deleted the service. And every process whose token belongs
@@ -253,10 +257,10 @@
          has none. A list of those it cannot read stops an install, repair or upgrade (exit 1,
          "the processes of ... could not be listed ("), and an uninstall names it and goes on. A
          listed id held by a process of another start time is not waited for (the listed one ended
-         and Windows gave its id to another). GetOwnerSid reads the token's user,
-         which stays LocalService with the service's own SID (SetServiceSidType) a group in the
-         token: CI measured S-1-5-19, and smoke-test.ps1 checks it on every install. Round 7 runs this line against the
-         running service. At most $limit = 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop bound),
+         and Windows gave its id to another). GetOwnerSid reads the token's user: LocalService for a version
+         before S1d (CI measured S-1-5-19, with the service's SID a group in the token), $svc for
+         this one; smoke-test.ps1 checks it on every install, and round 8 upgrades from a
+         LocalService build. Round 7 runs this line against the running service. At most $limit = 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop bound),
          then Return="check": one still running stops setup, which rolls back with the installed
          version's files untouched (the failure the wait exists to prevent is worse than a refused
          setup). A process whose owner cannot be read (GetOwnerSid failing or past its timeout) is
@@ -327,7 +331,7 @@
                         Type="ownProcess"
                         Start="auto"
                         ErrorControl="normal"
-                        Account="NT AUTHORITY\LocalService"
+                        Account="NT SERVICE\BlueOnyxPrismService"
                         Arguments="--config &quot;[DATADIR]blue_onyx_prism_config_service.json&quot;"
                         Vital="yes" />
         <!-- Two rows for the one service, because the stop and the start need different waits.

@@ -163,6 +163,16 @@ jobs:
         env:
           SMOKE_ROUNDS: "7"
         run: ../packaging/smoke-test-installers.sh .
+      # The switch from LocalService to the virtual account: a copy of this MSI edited to the
+      # LocalService account (msi-edit.ps1), installed, then upgraded with the MSI built above.
+      - name: "Smoke-test installers (Windows round 8: upgrade from a LocalService build)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "8"
+        run: ../packaging/smoke-test-installers.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

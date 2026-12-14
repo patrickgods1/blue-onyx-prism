@@ -186,6 +186,17 @@ jobs:
         shell: bash
         timeout-minutes: 25
         working-directory: dist
+        env:
+          SMOKE_ROUNDS: "1,2,3,4,5,6,7"
+        run: ../packaging/smoke-test-installers.sh .
+
+      - name: "Smoke-test installers (Windows round 8: upgrade from a LocalService build)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "8"
         run: ../packaging/smoke-test-installers.sh .
 
       - name: Upload installer logs

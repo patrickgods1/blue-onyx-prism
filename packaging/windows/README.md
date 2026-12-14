@@ -22,8 +22,9 @@ cargo build --release --locked --bins
   14.44.35211.0, versions and SHA-256 in the build log); the release zip has the same files. Windows looks in the program
   folder before System32, so the exes and the OpenVINO / ONNX Runtime DLLs they load use these copies; `smoke-test.ps1`
   checks the running service loaded them from there.
-- Service `BlueOnyxPrismService` (auto start, `NT AUTHORITY\LocalService` with its own SID `NT SERVICE\BlueOnyxPrismService`:
-  `sc sidtype ... unrestricted`, custom action `SetServiceSidType`), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
+- Service `BlueOnyxPrismService` (auto start, its virtual account `NT SERVICE\BlueOnyxPrismService`, its own SID
+  (`sc sidtype ... unrestricted`, custom action `SetServiceSidType`); every version before S1d ran it as
+  `NT AUTHORITY\LocalService` with that SID in its token, and an upgrade switches it), started `--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"`;
   restarts after 5 s / 30 s / 120 s (count reset after 1 h). Its only required privilege is `SeChangeNotifyPrivilege`:
   the SCM removes every other one from the process, as `scripts\install_service.ps1` does.
 - `C:\ProgramData\BlueOnyxPrism`: config, models, cache, logs. It fails closed (`scripts\data_folder.ps1`, installed
@@ -62,9 +63,9 @@ cargo build --release --locked --bins
     otherwise plant one).
   - Its DACL is then made exactly: Administrators/SYSTEM full control; the service's SID modify on what is inside
     (inherit-only) and, on the folder itself, modify without DELETE (it cannot rename the folder away); OWNER RIGHTS
-    read-permissions only, inherited by everything (the service's process is LocalService, so what it creates is owned
-    by LocalService, and an owner may otherwise always rewrite a DACL: every other service running as LocalService
-    could give itself the HTTPS key); Users read and execute on the folder and the files directly in it only
+    read-permissions only, inherited by everything (what the service creates is owned by its account, and an owner may
+    otherwise always rewrite a DACL; what a version before S1d made is owned by LocalService, so without the entry
+    every other service running as LocalService could give itself the HTTPS key); Users read and execute on the folder and the files directly in it only
     (`(OI)(NP)`: the tray reads the port from the config; the service replaces that file on every save, so a grant on
     the file itself would not last). Subfolders have no entry for Users. `auth` (the HTTPS key, the accounts; made the
     same way when missing) has its own protected DACL: the same without Users; `tools\hf` (the Hugging Face token of
@@ -77,13 +78,16 @@ cargo build --release --locked --bins
     reset is named in a `Blue Onyx Prism data folder WARNING:` line of the MSI log (the smoke test fails on one) and
     left, and so is a file that needs a reset and also has a name outside the root (a hard link: a reset would change it
     there too), all of them on one WARNING line with their count; hard links with every name inside the root (training
-    runs, review exports) are reset like any file (`fsutil hardlink list`, by path, best effort); no later setup walks again. The service's SID is defence
-    in depth: the service still runs in LocalService's logon session, so another process running as LocalService can
-    reach the service's process (running it as its virtual account is a later change). Commands that write here, such as `hf-login` or a `fetch` by hand,
+    runs, review exports) are reset like any file (`fsutil hardlink list`, by path, best effort); no later setup walks again. Since S1d the service runs as
+    its virtual account, in a logon session of its own: another process running as LocalService can no longer open
+    the service's process (under LocalService it could, and the SID was only defence in depth). Commands that write here, such as `hf-login` or a `fetch` by hand,
     need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that
-    the service's process still belongs to LocalService (`BopWaitServiceExit`), and, from a scheduled task running as
-    LocalService (no service SID), that `auth\tls\key.pem` can be neither read nor opened for WRITE_DAC, with a
-    control file that task owns, which it can open for WRITE_DAC.
+    the service's process belongs to its virtual account (`BopWaitServiceExit` counts it by that SID), and, from a
+    scheduled task running as LocalService (no service SID), that `auth\tls\key.pem` can be neither read nor opened
+    for WRITE_DAC, with a control file that task owns, which it can open for WRITE_DAC, and that the service's process
+    cannot be opened for PROCESS_VM_READ (the task's own process can, the control). Round 8 installs a copy of this
+    MSI whose service runs as LocalService (`msi-edit.ps1`: StartName, version 0.0.1, new product and package codes),
+    then upgrades it with this MSI; the account switches, the data and the HTTPS key stay.
   - What a folder that passes holds is not checked: only the accounts above could have written it. A folder that a
     pre-release build protected after making it (mkdir, then icacls) could have been changed in between; set such a
     folder aside the way the README describes for 0.2.0.
@@ -188,12 +192,13 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   and over, while the delete runs; `rd /s /q` must be caught at least once (or the race proves nothing), the installed
   exe never, in 5 runs. Then `REMOVEDATA=1` removes everything, and the log holds the exe's line.
 
-These are seven rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
+These are eight rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
 step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with
-the service running, as a user would run it). Rounds 2 to 5 start from what the one before left on disk.
+the service running, as a user would run it; 8: an upgrade from a LocalService build of this MSI, from nothing to
+nothing). Rounds 2 to 5 start from what the one before left on disk.
 `packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
-`release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
+`release.yml` runs rounds 1 to 7 in one step and round 8 in the next. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
 user (`GetOwnerSid`, no name lookup, so it also works once the old service is deleted) is LocalService or the service's own
 SID (or whose owner cannot be read: counted while it runs), plus, while that SID still has a name, every process

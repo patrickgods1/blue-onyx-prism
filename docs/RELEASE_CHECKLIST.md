@@ -98,6 +98,15 @@ Bumping a pin:
    Also check readiness: `curl -fsS http://127.0.0.1:32168/v1/status` returns 200 with
    `"ready": true` once the models are loaded (503 with `"status": "initializing"` while they
    compile), and the Docker image reports `healthy`.
+
+   Then the service on that box, from the MSI (over the installed version, as users upgrade): since
+   S1d it runs as its virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalService, and
+   hosted runners have no GPU to show that the account can still use it. After the upgrade,
+   `Get-CimInstance Win32_Service -Filter "Name='BlueOnyxPrismService'" | Select StartName` names
+   that account, and the default model's device in `/v1/status` (and on Home) is `openvino:gpu`,
+   not a CPU fallback; the service log names no GPU load failure. A CPU fallback there stops the
+   release: GPU access under the virtual account has to be fixed first (the archive's
+   `install_service.ps1 -Account LocalSystem` is the user's way out, never the MSI's default).
 5. YOLO26 (manual: its weights are AGPL-3.0, so CI never exports them and the YOLO26 parts of the
    integration tests are skipped there). Export `yolo26n` and `yolo26s` to IR with the Python env
    (`scripts/export_model.py --name yolo26n yolo26s --out-dir <root>/models`) and run the real-model

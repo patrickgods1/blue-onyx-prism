@@ -48,6 +48,7 @@ mod js_training;
 mod js_viewport;
 mod js_web_low;
 mod live_config;
+mod msi_edit_script;
 mod multi_model_http;
 mod no_runtime_cli;
 mod postprocess;

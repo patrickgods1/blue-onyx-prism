@@ -18,9 +18,14 @@
        with REMOVEDATA=1.
     4. A Hugging Face token in tools\hf of a trusted folder: the install protects its folder;
        REMOVEDATA=1 removes everything.
+    8. An upgrade from a LocalService build (a copy of this MSI whose service runs as
+       NT AUTHORITY\LocalService, as every MSI before S1d, made by msi-edit.ps1): the service then
+       runs as its virtual account, the wait lines of both versions are in the log, the data stays.
     Each install also
-    checks the data folder's owner and DACL, the auth folder's protected DACL, the service's required
-    privileges, both firewall rules' scope and profiles, that the service runs on the Visual
+    checks the data folder's owner and DACL, the auth folder's protected DACL, the service's account
+    (its virtual account NT SERVICE\BlueOnyxPrismService) and required privileges, that a process
+    running as LocalService can neither read the HTTPS key nor open the service's process to read its
+    memory, both firewall rules' scope and profiles, that the service runs on the Visual
     C++ runtime installed next to it, and the web UI: HTTPS answers behind a sign-in, the plain
     port sends browsers there, and `setup-code` prints the first account's code from the
     protected auth folder. Needs PowerShell 7 (-SkipCertificateCheck, -SkipHttpErrorCheck).
@@ -31,21 +36,21 @@
 .PARAMETER HttpsPort
     HTTPS port of the web UI, for its firewall rule (default 32169).
 .PARAMETER Rounds
-    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7). 1: refusals and the
+    The rounds to run, comma-separated, in order (default 1,2,3,4,5,6,7,8). 1: refusals and the
     junction racer (ends with nothing installed and no data folder); 2: install, seed file; 3:
     plain uninstall (leaves the data folder); 4: over that folder, then a 0.2.0 folder and the
     manual step (leaves the data folder); 5: a token folder, then REMOVEDATA=1 (leaves nothing);
     6 and 7: a repair (/fa) each, from nothing to nothing: 6 with the service stopped first, 7
-    with the service running, as a user would run it. Rounds 2 to 5 need the state the round
-    before left.
+    with the service running, as a user would run it; 8: from nothing to nothing, a LocalService
+    build, then this MSI over it. Rounds 2 to 5 need the state the round before left.
 #>
 param(
     [Parameter(Mandatory)][string]$Msi,
     [int]$Port = 32168,
     [int]$HttpsPort = 32169,
-    # Which rounds to run, in order ("1,2,3,4,5,6,7", the default; CI runs each as a step of its own).
+    # Which rounds to run, in order ("1,2,3,4,5,6,7,8", the default; CI runs each as a step of its own).
     # Each round starts from the state the one before left on disk.
-    [string]$Rounds = "1,2,3,4,5,6,7"
+    [string]$Rounds = "1,2,3,4,5,6,7,8"
 )
 
 Set-StrictMode -Version Latest
@@ -58,6 +63,8 @@ Enter-BopJob
 # Invoke-AsNonAdmin, Start-JunctionRacer: what another local account could do, for the cases a
 # data folder must be refused in and the race the install must not lose.
 . (Join-Path $PSScriptRoot "junction-racer.ps1")
+# New-BopLocalServiceBuild: round 8's older build, a copy of this MSI.
+. (Join-Path $PSScriptRoot "msi-edit.ps1")
 
 # The HTTP status of a failed Invoke-WebRequest, 0 when there was none (refused, timed out,
 # connection closed). Under StrictMode a missing .Response property would throw instead.
@@ -171,8 +178,11 @@ function Assert-NoUserWrite([string]$Path, [string[]]$Logs) {
     }
 }
 
-# NT SERVICE\BlueOnyxPrismService, the service's own SID (sc sidtype unrestricted, S1c M2).
+# NT SERVICE\BlueOnyxPrismService, the service's own SID (sc sidtype unrestricted, S1c M2) and,
+# from S1d, the account it runs as (its virtual account).
 $ServiceSid = "S-1-5-80-4030596459-2207540831-2259705816-1193312814-3081061847"
+$VirtualAccount = "NT SERVICE\$Service"
+$LocalServiceAccount = "NT AUTHORITY\LocalService"
 
 # The DACL of $Path, one "<SID> 0x<mask> <flags>" line per ACE (flags: OI, CI, NP, IO joined by
 # ','; '-' for none), read with Get-Acl by SID and access mask: icacls prints the service's split
@@ -222,17 +232,22 @@ function Test-ReparsePoint([string]$Path) {
 }
 
 # S1c M2: the service's token holds its own SID (sc sidtype unrestricted), and another
-# LocalService process can neither read the HTTPS key nor rewrite its DACL. CI measured (S1c, run 1)
-# that the service's process is still LocalService to Win32_Process.GetOwnerSid (S-1-5-19, so
-# BopWaitServiceExit's owner check stays) and that everything it creates is owned by LocalService:
-# without the OWNER RIGHTS entry every LocalService process would have the owner's READ_CONTROL and
-# WRITE_DAC on the key.
-function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
+# LocalService process can neither read the HTTPS key nor rewrite its DACL. $WantOwner: whom the
+# service's process belongs to (Win32_Process.GetOwnerSid, what BopWaitServiceExit compares): from
+# S1d the service's virtual account, its own SID; LocalService (S-1-5-19) for round 8's older build.
+# CI measured (S1c, run 1) that a LocalService service's process is LocalService to GetOwnerSid
+# and that everything it creates is owned by LocalService: without the OWNER RIGHTS entry every
+# LocalService process would have the owner's READ_CONTROL and WRITE_DAC on the key (a key made
+# by such a build stays owned by LocalService after the upgrade of round 8). Last, from a
+# LocalService process, OpenProcess(PROCESS_VM_READ) on the service's process (S1d): denied once
+# the service runs as its virtual account, so another service running as LocalService can no
+# longer read its memory (the key, sessions); for the LocalService build it is reported only.
+function Assert-ServiceSid([int]$ProcessId, [string]$Log, [string]$WantOwner = $ServiceSid) {
     $said = (& sc.exe qsidtype $Service | Out-String)
     if ($said -notmatch 'SERVICE_SID_TYPE\s*:\s*UNRESTRICTED') { Fail "the service's SID type is not unrestricted (sc qsidtype: $($said -replace '\s+', ' '))" @($Log) }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -OperationTimeoutSec 30
     $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -OperationTimeoutSec 30).Sid } else { "(no process)" }
-    if ($owner -ne "S-1-5-19") { Fail "GetOwnerSid of the service process $ProcessId is $owner, expected S-1-5-19 (BopWaitServiceExit counts that account's processes)" @($Log) }
+    if ($owner -ne $WantOwner) { Fail "GetOwnerSid of the service process $ProcessId is $owner, expected $WantOwner (BopWaitServiceExit counts that account's processes)" @($Log) }
     Write-Host "Service SID type unrestricted; its process belongs to $owner."
 
     $key = Join-Path $AuthDir "tls\key.pem"
@@ -294,9 +309,26 @@ function Try-WriteDac([string]$Path) {
     if ($said -notmatch [regex]::Escape("$readable read=yes write_dac=denied")) { Fail "the control failed: a LocalService process could not read $readable, or could rewrite its DACL without the right ($said); the probe shows nothing" @($Log) }
     if ($said -notmatch [regex]::Escape("$control read=denied write_dac=yes")) { Fail "the control failed: a LocalService process could not rewrite the DACL of a file it owns ($said); the probe shows nothing" @($Log) }
     if ($said -notmatch [regex]::Escape("$key read=denied write_dac=denied")) { Fail "another LocalService process can read $key or rewrite its DACL ($said)" @($Log) }
-    Remove-Item -LiteralPath $probe -Recurse -Force
     Write-Host "Another LocalService process can neither read the HTTPS key nor change its permissions."
+
+    # The control: the probe opens its own process (allowed), so a refusal means something.
+    $vm = Invoke-AsLocalService $probe ($VmReadProbe + "`n'own=' + [BopVmRead]::Try(`$PID) + ' service=' + [BopVmRead]::Try($ProcessId)") $Log
+    Write-Host "LocalService probe, OpenProcess(PROCESS_VM_READ): $vm"
+    if ($vm -notmatch 'own=yes') { Fail "the control failed: a LocalService process could not open itself for PROCESS_VM_READ ($vm); the probe shows nothing" @($Log) }
+    if ($WantOwner -eq $ServiceSid) {
+        if ($vm -notmatch 'service=denied') { Fail "a LocalService process can open the service's process $ProcessId for PROCESS_VM_READ ($vm), or the probe failed: the service must run as its virtual account" @($Log) }
+        Write-Host "::notice::A LocalService process cannot open the service's process for PROCESS_VM_READ ($vm)."
+    } else {
+        Write-Host "::notice::A LocalService process against the service of the LocalService build: $vm (the reason the service runs as its virtual account from S1d on)."
+    }
+    Remove-Item -LiteralPath $probe -Recurse -Force
 }
+
+# What Invoke-AsLocalService runs for the PROCESS_VM_READ probe (C# 5, Windows PowerShell): 'yes',
+# 'denied' (access denied only) or 'error:<code>'.
+$VmReadProbe = @'
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class BopVmRead { [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static string Try(int pid) { IntPtr h = OpenProcess(0x0010, false, pid); if (h == IntPtr.Zero) { int e = Marshal.GetLastWin32Error(); return e == 5 ? "denied" : "error:" + e; } CloseHandle(h); return "yes"; } }'
+'@
 
 function Invoke-Icacls-Checked([string]$Path, [string[]]$Arguments, [string]$Log) {
     $r = Invoke-Bounded -What "icacls '$Path'" -File "icacls.exe" -Arguments (@($Path) + $Arguments) -Seconds 60 -Capture -Logs @($Log)
@@ -616,10 +648,11 @@ function Assert-WebUi([string]$Log) {
     Write-Host "setup-code prints a code; $codeFile has no entry for Users."
 }
 
-# $Mode: /i (install) or /fa (repair: every file again, the custom actions again).
-function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @()) {
-    Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Msi $($Extra -join ' ') ..."
-    $rc = Run-Msiexec $Mode (@($Mode, $Msi, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
+# $Mode: /i (install) or /fa (repair: every file again, the custom actions again). $Package and
+# $Account: round 8's LocalService build (msi-edit.ps1) and the account its service runs as.
+function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra = @(), [string]$Package = $Msi, [string]$Account = $VirtualAccount) {
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Running msiexec $Mode $Package $($Extra -join ' ') ..."
+    $rc = Run-Msiexec $Mode (@($Mode, $Package, "/qn", "/norestart", "/l*v", $Log, "PORT=$Port", "HTTPS_PORT=$HttpsPort") + $Extra) $Log
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec $Mode exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
     if (-not (Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder: " -Quiet)) {
@@ -631,7 +664,7 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
 
     $svc = Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30
     if (-not $svc) { Fail "service $Service does not exist after install" @($Log) }
-    if ($svc.StartName -ne "NT AUTHORITY\LocalService") { Fail "service runs as '$($svc.StartName)', expected NT AUTHORITY\LocalService" @($Log) }
+    if ($svc.StartName -ne $Account) { Fail "service runs as '$($svc.StartName)', expected $Account" @($Log) }
     Write-Host "Service registered: $($svc.PathName) as $($svc.StartName)"
 
     $deadline = (Get-Date).AddSeconds(60)
@@ -675,7 +708,7 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
 
     if (-not (Test-Path $Config)) { Fail "$Config was not created" @($Log) }
     Write-Host "Config present: $Config"
-    Assert-ServiceSid $pidNow $Log
+    Assert-ServiceSid $pidNow $Log $(if ($Account -eq $VirtualAccount) { $ServiceSid } else { "S-1-5-19" })
 
     foreach ($name in $FirewallRules) {
         if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
@@ -951,8 +984,8 @@ function Invoke-Round6 {
 
 # The MSI's wait (main.wxs, BopWaitServiceExit's line, as WixQuietExec starts it, here as this
 # elevated administrator rather than SYSTEM) against the running service, with a 2 s limit instead
-# of 60: it must count the service's process (its token's user is LocalService) and, the service
-# still running, exit 1. Every repair so far reached the wait after that process had ended, so
+# of 60: it must count the service's process (its token's user is the service's virtual account,
+# $svc in the line) once and, the service still running, exit 1. Every repair so far reached the wait after that process had ended, so
 # this is what shows that the owner check finds the real service.
 function Assert-WaitSeesService {
     $wxs = Get-Content -LiteralPath (Join-Path $PSScriptRoot "main.wxs") -Raw
@@ -1064,9 +1097,58 @@ function Invoke-Round5 {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 5 passed: the token folder is protected; the delete never follows a link swapped in during it; REMOVEDATA=1 leaves nothing behind."
 }
 
+# ---- 8. From a LocalService build to this one ----------------------------------------------------
+# Every MSI before S1d ran the service as NT AUTHORITY\LocalService; this one runs it as its virtual
+# account. CI has no package of such a build that has every other change of this one, so round 8
+# makes one: a copy of this MSI with the service's StartName LocalService, version 0.0.1 and new
+# product and package codes (msi-edit.ps1), which this MSI then upgrades (MajorUpgrade). The
+# LocalService build's install checks what it always did (its process belongs to LocalService, and
+# a LocalService process may open it for PROCESS_VM_READ, reported); the upgrade must change the
+# account, keep the data and the HTTPS key (made by LocalService), and its log must hold the wait
+# lines, none with a process left (the old version's removal runs BopWaitServiceExitOnRemove, this
+# version's install BopWaitServiceExit, both counting LocalService and the virtual account).
+function Invoke-Round8 {
+    Write-Phase "round 8: a LocalService build"
+    if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 8" }
+    $old = Join-Path (Get-Location) "blue-onyx-prism-localservice.msi"
+    $made = New-BopLocalServiceBuild $Msi $old
+    if ($made.StartName -cne $LocalServiceAccount -or $made.ProductVersion -cne '0.0.1') { Fail "the LocalService build of $Msi says $($made.StartName), $($made.ProductVersion)" }
+    Write-Host "Made $old (service account $($made.StartName), version $($made.ProductVersion), product $($made.ProductCode), package $($made.PackageCode))."
+    Install-AndCheck (Join-Path (Get-Location) "msi-install-8-localservice.log") -Package $old -Account $LocalServiceAccount
+    Set-SeedFile
+    $key = Join-Path $AuthDir "tls\key.pem"
+    $keyHash = (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash
+
+    Write-Phase "round 8: this MSI over it"
+    $log = Join-Path (Get-Location) "msi-upgrade-8.log"
+    Install-AndCheck $log
+    $wait = @(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
+    if ($wait.Count -eq 0) { Fail "the upgrade's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line" @($log) }
+    foreach ($w in $wait) {
+        if ($w.Line -notmatch ', 0 still running after' -or $w.Line -match 'could not be listed') { Fail "a wait of the upgrade: $($w.Line.Trim())" @($log) }
+        Write-Host "::notice::round 8 upgrade: $($w.Line.Trim())"
+    }
+    # Both versions' waits: the old one's removal runs inside this install (RemoveExistingProducts),
+    # and Windows Installer writes its actions into the same log. One line only is a warning: the
+    # old version's removal then logged elsewhere, which this test cannot read.
+    if ($wait.Count -lt 2) { Write-Host "::warning::round 8: the upgrade's log has $($wait.Count) wait line, expected 2 (the old version's removal and this install)" }
+    if ((Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash -ne $keyHash) { Fail "$key changed in the upgrade (the HTTPS certificate must stay)" @($log) }
+    Assert-DataKept $log
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $state = Invoke-BopCom $installer 'ProductState' @($made.ProductCode) -Get
+    } finally {
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+    }
+    # msiInstallStateUnknown (-1): the LocalService build is no longer installed.
+    if ($state -ne -1) { Fail "the LocalService build ($($made.ProductCode)) is still installed after the upgrade (state $state)" @($log) }
+    Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-8.log") @("REMOVEDATA=1")
+    Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 8 passed: from a LocalService build, the service runs as its virtual account; the data and the HTTPS key stay."
+}
+
 $RoundList = @($Rounds -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $RoundList) {
-    if ($n -notmatch '^[1-7]$') { Fail "-Rounds: unknown round '$n' (1 to 7)" }
+    if ($n -notmatch '^[1-8]$') { Fail "-Rounds: unknown round '$n' (1 to 8)" }
 }
 foreach ($n in $RoundList) { & "Invoke-Round$n" }
 Write-Host "SMOKE TEST PASSED (rounds $($RoundList -join ', '))."

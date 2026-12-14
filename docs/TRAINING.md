@@ -2132,7 +2132,7 @@ training environment is built, and a service account cannot read your profile's 
 app's own `hf-login` as the account that runs the service, with the service's config: (on Windows it gives
 `tools\hf` a protected ACL: Administrators, SYSTEM, you, and the service account read-only; a failure is a warning):
 
-- Windows, MSI install (service runs as LocalService): an elevated PowerShell (Run as administrator) and
+- Windows, MSI install (service runs as its virtual account `NT SERVICE\BlueOnyxPrismService`): an elevated PowerShell (Run as administrator) and
   the command the page shows, which names the installed `blue-onyx-prism.exe` by full path and passes
   `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` (the page prints the exact
   path) before `hf-login`.

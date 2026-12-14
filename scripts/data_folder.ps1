@@ -123,9 +123,10 @@ function Get-BopBaseDacl([string]$Service, [string]$Admin) {
 # inside, inherit-only, and on the folder itself the same without DELETE (0x1201bf), so the
 # service can neither rename nor delete the data folder or auth and put another folder in their
 # place. Neither entry has WRITE_DAC or WRITE_OWNER. Then OWNER RIGHTS (S-1-3-4) read-permissions
-# only, inherited by everything: the service's process runs as LocalService, so what it creates is
-# owned by LocalService, and an owner may otherwise always read and rewrite an object's DACL,
-# which would let every service running as LocalService give itself the HTTPS key. Nothing of its
+# only, inherited by everything: what the service creates is owned by its account (LocalService
+# before S1d, and still under scripts\install_service.ps1 -Account LocalService), and an owner may
+# otherwise always read and rewrite an object's DACL, which would let every service running as
+# that account give itself the HTTPS key. Nothing of its
 # own when $Service is SYSTEM (scripts\install_service.ps1 -Account LocalSystem), which Windows
 # would merge with the entry above.
 function Get-BopModifyAces([string]$Service) {
