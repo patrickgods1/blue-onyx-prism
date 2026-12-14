@@ -251,6 +251,48 @@ fn a_busy_run_is_followed_until_it_ends_and_the_page_moves_on() {
 "##);
 }
 
+/// A finished row beside a busy one: every 3 s poll names it too, and its settings line goes
+/// inside its More (the `details.tr-done` outcome), after the facts line, never beside it: the
+/// closed row stays one line. A second poll writes the same line again, never a second one.
+#[test]
+fn a_finished_rows_settings_stay_inside_its_more() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const busyRow = h('tr', {'data-run': 'r1'}, [h('td', {'data-field': 'state'}, ['running']),
+    h('td', {}, [h('progress', {'data-field': 'percent'}), h('span', {'data-field': 'describe'}, ['starting'])])]);
+  const facts = h('p', {'class': 'muted small tr-done-facts'}, ['yolo26s']);
+  const outcome = h('details', {'class': 'more-line tr-done', 'data-field': 'outcome'}, [
+    h('summary', {}, ['Done: mAP 0.61']), h('p', {'class': 'tr-outcome-more'}, ['42 epochs']), facts,
+    h('ul', {'data-field': 'warnings', hidden: true}),
+    h('details', {'class': 'tr-logbox', 'data-run': 'r2', hidden: true}, [h('pre', {'data-field': 'log'})])]);
+  const cell = h('td', {'class': 'rc-block'}, [outcome]);
+  const doneRow = h('tr', {'data-run': 'r2'}, [h('td', {'data-field': 'state'}, ['done']), cell]);
+  const body = h('body', {}, [h('table', {id: 'training-history'}, [busyRow, doneRow])]);
+  const settings = {batch: 16, lr: 0.001, epochs: 50, patience: 10, seed: 0};
+  const answer = {runs: [
+    {id: 'r1', state: 'running', percent: 10, stage: 'train', step: 1, steps: 6, progress: {settings}},
+    {id: 'r2', state: 'done', percent: 100, progress: {settings}}], tasks: []};
+  const W = page({path: '/train/jobs', body, scripts: JOBS_TAB, route: req => /^\/v1\/train\?poll=1/.test(req.url) ? {json: answer} : null});
+  await W.advance(0);
+  await W.advance(3000);
+  assert.ok(W.reqs.filter(r => /^\/v1\/train\?poll=1/.test(r.url)).length >= 2, 'polled twice');
+  // The cell holds the outcome only; the line is inside it, right after the facts.
+  assert.deepStrictEqual(cell.children, [outcome], 'nothing beside the closed outcome');
+  const lines = doneRow.querySelectorAll('.tr-settings');
+  assert.strictEqual(lines.length, 1, 'one line after two polls');
+  assert.strictEqual(lines[0].parentNode, outcome);
+  assert.strictEqual(facts.nextSibling, lines[0]);
+  assert.ok(lines[0].textContent.indexOf('cap 50 ep') >= 0, lines[0].textContent);
+  // The busy row keeps its line after its progress.
+  assert.strictEqual(busyRow.querySelector('[data-field="describe"]').nextSibling, busyRow.querySelector('.tr-settings'));
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
 /// Nothing busy on the page: no poll at all, and Remove with files asks first.
 #[test]
 fn an_idle_jobs_card_does_not_poll_and_remove_asks_first() {
@@ -271,6 +313,31 @@ fn an_idle_jobs_card_does_not_poll_and_remove_asks_first() {
   (del.listeners.submit || []).forEach(fn => fn({preventDefault() { prevented = true; }}));
   assert.deepStrictEqual(asked, ['Delete the files of run x (1 GB) from this machine?']);
   assert.ok(prevented, 'Cancel keeps the files');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// The Jobs history's Kind and Failed filters apply on change (the form is submitted); the Show
+/// button, the fallback without scripts, is hidden.
+#[test]
+fn the_jobs_filters_apply_on_change() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const show = h('button', {type: 'submit', 'data-no-js-only': ''}, ['Show']);
+  const form = h('form', {'class': 'inline-row tr-history-filter'}, [h('select', {name: 'kind'}), show]);
+  let submitted = 0;
+  form.requestSubmit = () => { submitted++; };
+  const body = h('body', {}, [h('div', {id: 'history', 'data-query': ''}, [form, h('table', {id: 'training-history'})])]);
+  const W = page({path: '/train/jobs', body, scripts: JOBS_TAB});
+  await W.advance(0);
+  assert.strictEqual(show.hidden, true, 'Show is for a page without scripts');
+  assert.strictEqual(submitted, 0);
+  form.dispatch('change');
+  assert.strictEqual(submitted, 1, 'a change applies the filter');
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##);
@@ -556,6 +623,17 @@ assert.strictEqual(shown(n('train', '/train/train', 'job'), 'jobs', ''), false, 
 assert.strictEqual(shown(n('train', '/train/train', 'job'), 'models', ''), true);
 assert.strictEqual(shown(n('autolabel', '/train/autolabel'), 'review', ''), false, 'never on Review');
 assert.strictEqual(shown(n('review', '/train/review?auto=refine'), 'review', ''), false);
+// A model decision shows on the model tabs only, never on the data tabs.
+for (const key of ['benchmark_model', 'use_model']) {
+  for (const tab of ['collect', 'import', 'autolabel', 'refine']) {
+    assert.strictEqual(shown(n('models', '/train/models#run-r1', key), tab, ''), false, key + ' on ' + tab);
+  }
+  for (const tab of ['dataset', 'train', 'jobs']) {
+    assert.strictEqual(shown(n('models', '/train/models#run-r1', key), tab, ''), true, key + ' on ' + tab);
+  }
+}
+assert.strictEqual(shown(n('benchmark', '/benchmark/run', 'benchmark_model'), 'models', ''), true);
+assert.strictEqual(shown(n('dataset', '/train/dataset', 'export'), 'collect', ''), true, 'a data step still shows');
 console.log('ok');
 "##);
 }

@@ -22,8 +22,8 @@
 <section class="panel" id="tab-models">
 <div id="at-models" class="anchor"></div>
 {% call notices("models") %}{% endcall %}
-<form method="post" action="/config/models#at-models" class="card primary" id="models">
-  <h2>Models <span class="tag now">applies now</span></h2>
+<form method="post" action="/config/models#at-models" class="card" id="models">
+  <h2>Models {% call ui::applies("now") %}{% endcall %}</h2>
   <p class="muted">Checked models are compiled and served; the default model answers <code>/v1/vision/detection</code>. Save applies thresholds at once and reloads only a changed model; a <span class="tag restart">restart needed</span> badge marks what waits for a server restart.</p>
   <details class="help"><summary>How this works</summary>
   <p>Each model can run on its own device (OpenVINO and ONNX Runtime models run side by side; one ONNX Runtime flavor per process) and have its own threshold per device: the Threshold field is for the device chosen in the Device column (choosing another device shows its value, or fills in the benchmark's best for it: Save keeps it), empty = the model's default (under <em>Threshold per device</em>), else the global {{ global_threshold }}; the <a href="/benchmark">Benchmark</a> measures which device and threshold suit each model best. <em>Running</em> is what the loaded worker of an enabled model uses now. Disabled models are listed after the enabled ones, behind <em>Show disabled models</em>. Thresholds apply without a reload, other changes reload only that model; a <span class="tag restart">restart needed</span> badge means the saved config differs from what runs and needs a server restart. <em>Night model</em> names another model that answers this model's night / IR frames (dark or monochrome; the frame is decoded once and handed over; while that model is not loaded the frame runs here); night models do not chain. Other per-model settings (classes, object filter, lazy, GPU precision) are in the <a href="#models-json">Models JSON</a> below, which stays in sync with this card.</p>
@@ -203,7 +203,7 @@
 </section>
 <section class="card" id="storage">
   <h2>Storage <span class="muted small" id="storage-free"></span></h2>
-  <p class="muted">What this service keeps on disk. <strong>Safe to clear</strong> is rebuilt or downloaded again when needed (a cleared cache makes the next model load slower once); caches unused for 60 days, compiled models whose model file is gone or was compiled again, leftover staging, the folders of crashed jobs and a uv package cache a failed setup left a day ago are also removed automatically once a day. <strong>Your data</strong> is never deleted automatically; only an export can be removed here (the toolchains and runtimes listed there are removed on the Resources card or the Train tab, as each row says). Live JSON: <a href="/v1/storage"><code>/v1/storage</code></a>.</p>
+  <p class="muted">What this service keeps on disk. <strong>Safe to clear</strong> is rebuilt or downloaded again when needed (a cleared cache makes the next model load slower once); caches unused for 60 days, compiled models whose model file is gone or was compiled again, leftover staging, the folders of crashed jobs and a uv package cache a failed setup left a day ago are also removed automatically once a day. <strong>Your data</strong> is never deleted automatically; only an export can be removed here (the toolchains and runtimes listed there are removed on the Resources card or the Train tab, as each row says). Its total leaves out the rows marked <em>rebuilt when needed</em> (the toolchains and the runtimes this config does not load) and names their size beside it. Live JSON: <a href="/v1/storage"><code>/v1/storage</code></a>.</p>
   <div id="storage-body" aria-live="polite"><p class="muted">Measuring&hellip;</p></div>
   <p class="form-msg" id="storage-msg" role="status"></p>
 </section>
@@ -214,7 +214,7 @@
 {% call notices("server") %}{% endcall %}
 <form method="post" action="/config#at-server" class="card" id="server">
   <h2>Server</h2>
-  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: <span class="tag now">applies now</span> on save, <span class="tag restart">needs restart</span> after a server restart (the <em>Restart server</em> button), or a restart of the process for the port and the log directory.</p>
+  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: {% call ui::applies("now") %}{% endcall %}, {% call ui::applies("restart") %}{% endcall %} (a server restart: the <em>Restart server</em> button), or {% call ui::applies("process") %}{% endcall %} (the port and the log directory).</p>
   <input type="hidden" name="download_settings" value="1">
   <input type="hidden" name="inference_settings" value="1">
   <input type="hidden" name="image_settings" value="1">
@@ -231,11 +231,11 @@
 
   <fieldset class="group">
     <legend>Network and access {{ self.badge("port,https_port,bind_address,request_timeout_secs,worker_queue_size")|safe }}</legend>
-    <label>Port {{ self.badge("port")|safe }} <input inputmode="numeric" type="number" name="port" min="1" max="65535" value="{{ c.port }}" required> <span class="muted">(plain HTTP: Blue Iris and the detection API)</span></label>
-    <label>HTTPS port {{ self.badge("https_port")|safe }} <input inputmode="numeric" type="number" name="https_port" min="1" max="65535" value="{{ c.https_port }}" required> <span class="muted">(this web UI over HTTPS; must differ from the port)</span></label>
+    <label><span class="field-label">Port {{ self.badge("port")|safe }}</span> <input inputmode="numeric" type="number" name="port" min="1" max="65535" value="{{ c.port }}" required> <span class="muted">(plain HTTP: Blue Iris and the detection API)</span></label>
+    <label><span class="field-label">HTTPS port {{ self.badge("https_port")|safe }}</span> <input inputmode="numeric" type="number" name="https_port" min="1" max="65535" value="{{ c.https_port }}" required> <span class="muted">(this web UI over HTTPS; must differ from the port)</span></label>
     <div class="field"><span class="field-label"><label for="cfg-bind-address">Bind address</label> {{ self.badge("bind_address")|safe }} {% call ui::term("bind_address", "the bind address") %}{% endcall %}</span><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="bind_address" id="cfg-bind-address" value="{{ c.bind_address }}" placeholder="0.0.0.0" required></div>
-    <label>Request timeout (s) {{ self.badge("request_timeout_secs")|safe }} <input inputmode="numeric" type="number" name="request_timeout_secs" min="1" value="{{ c.request_timeout_secs }}" required></label>
-    <label>Worker queue size (0 = auto) {{ self.badge("worker_queue_size")|safe }} <input inputmode="numeric" type="number" name="worker_queue_size" min="0" value="{{ c.worker_queue_size }}" required></label>
+    <label><span class="field-label">Request timeout (s) {{ self.badge("request_timeout_secs")|safe }}</span> <input inputmode="numeric" type="number" name="request_timeout_secs" min="1" value="{{ c.request_timeout_secs }}" required></label>
+    <label><span class="field-label">Worker queue size (0 = auto) {{ self.badge("worker_queue_size")|safe }}</span> <input inputmode="numeric" type="number" name="worker_queue_size" min="0" value="{{ c.worker_queue_size }}" required></label>
     <div class="field"><span class="field-label"><label for="cfg-allowed-hosts">Allowed host names</label> {{ self.badge("allowed_hosts")|safe }}</span><input autocapitalize="none" autocorrect="off" type="text" name="allowed_hosts" id="cfg-allowed-hosts" value="{{ c.allowed_hosts }}" placeholder="nas.local, prism.example.com" autocomplete="off" spellcheck="false" aria-describedby="cfg-allowed-hosts-line">
       <details class="more-line"><summary id="cfg-allowed-hosts-line">Names this page may be opened under besides IP addresses and localhost, comma separated, no port. <span class="more-word" aria-hidden="true">More</span></summary><p>Any other name is refused, which stops a web page from reaching this server through DNS rebinding {% call ui::term("dns_rebinding", "DNS rebinding") %}{% endcall %}. A browser on another machine that opens the server by name needs that name here to sign in.</p></details></div>
     <label><span>TLS certificate file</span> <input type="text" data-view="tls_cert_path" readonly value="{{ c.tls_cert_path }}" placeholder="generated: a self-signed certificate in the data root's auth folder"> <span class="muted">(config file only, with <code>tls_key_path</code>; <code>blue-onyx-prism tls-fingerprint</code> prints the fingerprint to compare with the browser's)</span></label>
@@ -297,15 +297,15 @@
 
   <fieldset class="group" id="logging">
     <legend>Logging and images {{ self.badge("log_level,log_path,save_image_path,save_image_max_age_days,save_image_max_mb,save_ref_image")|safe }}</legend>
-    <label>Log level {{ self.badge("log_level")|safe }}
+    <label><span class="field-label">Log level {{ self.badge("log_level")|safe }}</span>
       <select name="log_level">
       {% for l in log_levels %}<option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.value }}</option>{% endfor %}
       </select>
     </label>
-    <label>Log directory (empty = stdout) {{ self.badge("log_path")|safe }} <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="log_path" value="{{ c.log_path }}"><button type="button" class="browse secondary" data-browse="folder" data-target="log_path" data-title="Choose the log folder" hidden>Browse&hellip;</button></span></label>
-    <label>Save annotated images to {{ self.badge("save_image_path")|safe }} <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="save_image_path" value="{{ c.save_image_path }}" placeholder="disabled"><button type="button" class="browse secondary" data-browse="folder" data-target="save_image_path" data-title="Choose the folder for saved images" hidden>Browse&hellip;</button></span></label>
-    <label>Delete saved images older than (days, 0 = keep) {{ self.badge("save_image_max_age_days")|safe }} <input inputmode="numeric" type="number" name="save_image_max_age_days" min="0" max="3650" value="{{ c.save_image_max_age_days }}"></label>
-    <label>Max saved-image folder size (MB, 0 = unlimited) {{ self.badge("save_image_max_mb")|safe }} <input inputmode="numeric" type="number" name="save_image_max_mb" min="0" max="1000000" value="{{ c.save_image_max_mb }}"></label>
+    <label><span class="field-label">Log directory (empty = stdout) {{ self.badge("log_path")|safe }}</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="log_path" value="{{ c.log_path }}"><button type="button" class="browse secondary" data-browse="folder" data-target="log_path" data-title="Choose the log folder" hidden>Browse&hellip;</button></span></label>
+    <label><span class="field-label">Save annotated images to {{ self.badge("save_image_path")|safe }}</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="save_image_path" value="{{ c.save_image_path }}" placeholder="disabled"><button type="button" class="browse secondary" data-browse="folder" data-target="save_image_path" data-title="Choose the folder for saved images" hidden>Browse&hellip;</button></span></label>
+    <label><span class="field-label">Delete saved images older than (days, 0 = keep) {{ self.badge("save_image_max_age_days")|safe }}</span> <input inputmode="numeric" type="number" name="save_image_max_age_days" min="0" max="3650" value="{{ c.save_image_max_age_days }}"></label>
+    <label><span class="field-label">Max saved-image folder size (MB, 0 = unlimited) {{ self.badge("save_image_max_mb")|safe }}</span> <input inputmode="numeric" type="number" name="save_image_max_mb" min="0" max="1000000" value="{{ c.save_image_max_mb }}"></label>
     <label class="check"><input type="checkbox" name="save_ref_image"{% if c.save_ref_image %} checked{% endif %}> Also save the unannotated image {{ self.badge("save_ref_image")|safe }}</label>
     <p class="muted">Recent log lines: <a href="/logs">Logs</a>.</p>
   </fieldset>

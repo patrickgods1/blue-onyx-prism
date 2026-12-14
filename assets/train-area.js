@@ -345,8 +345,13 @@
       return out;
     }
     function settingsLine(tr, r) {
-      // After the busy row's progress, or a finished row's outcome (jobs.html `outcome`).
-      var desc = tr.querySelector('[data-field="describe"]') || tr.querySelector('[data-field="outcome"]');
+      // After the busy row's progress; in a finished row inside its More (jobs.html `outcome`,
+      // a details.tr-done), after the facts line: its closed line stays one line.
+      var desc = tr.querySelector('[data-field="describe"]');
+      if (!desc) {
+        var done = tr.querySelector('[data-field="outcome"]');
+        desc = done && (done.querySelector(".tr-done-facts") || done.querySelector("summary"));
+      }
       if (!desc) return;
       var line = tr.querySelector(".tr-settings");
       var text = settingsParts(r).join(" · ");
@@ -568,10 +573,13 @@
 
   // The "Suggested next" line, only where it leads somewhere: not on the page it links to (a
   // link that asks for a list or a card the page is not on, Review's `?auto=refine` or Refine's
-  // `#quick-check`, still leads somewhere), not on Jobs for a job (the tab shows the job), and
+  // `#quick-check`, still leads somewhere), not on Jobs for a job (the tab shows the job), not a
+  // model decision (benchmark it, use it) on the data tabs, whose work it does not continue, and
   // never on Review (the frame keeps the room).
+  var MODEL_STEPS = ["benchmark_model", "use_model"], DATA_TABS = ["collect", "import", "autolabel", "refine"];
   function nextShown(n, tab, here) {
     if (tab === "review" || (n.key === "job" && tab === "jobs")) return false;
+    if (MODEL_STEPS.indexOf(n.key) >= 0 && DATA_TABS.indexOf(tab) >= 0) return false;
     var at = n.link.search(/[?#]/), more = at < 0 ? "" : n.link.slice(at);
     return !(n.tab === tab && (!more || more === here));
   }

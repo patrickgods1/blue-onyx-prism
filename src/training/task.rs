@@ -79,26 +79,26 @@ impl TaskKind {
     }
 
     /// What the task is called in a sentence, lower case: "import", "auto-label run", "overlap
-    /// check", "dataset check". Pages derive the capitalized and article forms from it; the job
+    /// check", "refine check" (the one name of the Refine tab's job). Pages derive the capitalized and article forms from it; the job
     /// lists' short kind column is [`Self::label`].
     pub const fn noun(self) -> &'static str {
         match self {
             TaskKind::Import => "import",
             TaskKind::Autolabel => "auto-label run",
             TaskKind::Overlaps => "overlap check",
-            TaskKind::Refine => "dataset check",
+            TaskKind::Refine => "refine check",
         }
     }
 
     /// The kind column of the job lists (the Jobs tab, the Import and Auto-label tabs' task
-    /// table): "Import", "Auto-label", "Overlap check", "Dataset check". Shorter than
-    /// [`Self::noun`] ("Auto-label", not "Auto-label run"): a column, not a sentence.
+    /// table): "Import", "Auto-label", "Overlap check", "Refine check" (named
+    /// after the tab it runs from, as [`Self::noun`] is). Shorter than [`Self::noun`] ("Auto-label", not "Auto-label run"): a column, not a sentence.
     pub const fn label(self) -> &'static str {
         match self {
             TaskKind::Import => "Import",
             TaskKind::Autolabel => "Auto-label",
             TaskKind::Overlaps => "Overlap check",
-            TaskKind::Refine => "Dataset check",
+            TaskKind::Refine => "Refine check",
         }
     }
 }

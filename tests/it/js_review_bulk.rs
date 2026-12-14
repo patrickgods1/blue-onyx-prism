@@ -293,3 +293,99 @@ fn bulk_tools_dry_run_confirm_run_and_follow_their_jobs() {
     }
     run_node_ok(DRIVER, &[asset("review-bulk.js").as_os_str()]);
 }
+
+/// Accept proposals and Reject the rest (`#rv-accept-all`, `#rv-reject-rest` and their
+/// `.rv-flow-acts` copies, assets/review.js `markBulkButtons`) follow the boxes on screen: they are
+/// marked where every change of the boxes ends, `renderSide` (a new frame, an edit, an undo: all
+/// redraw the list), right after `dups` is recomputed, and nowhere else (once they were marked
+/// only in `acceptOverlap`, before its action, so they never followed a frame).
+/// `process.argv[2]`: review-rules.js, `[3]`: review.js.
+const IDLE: &str = r#"
+const assert = require('assert');
+const fs = require('fs');
+require(process.argv[2]);
+const R = globalThis.ReviewRules;
+const page = fs.readFileSync(process.argv[3], 'utf8');
+const fn = (name) => {
+  const at = page.indexOf('\n  function ' + name + '(');
+  assert.ok(at >= 0, 'no function ' + name);
+  return page.slice(at, page.indexOf('\n  }\n', at) + 4);
+};
+const oneLine = (name) => {
+  const m = page.match(new RegExp('\\n  function ' + name + '\\([^\\n]*\\}\\n'));
+  assert.ok(m, 'no one-line function ' + name);
+  return m[0];
+};
+
+// Called once, at the head of renderSide, right after the boxes' duplicate groups.
+const calls = page.match(/markBulkButtons\(/g) || [];
+assert.strictEqual(calls.length, 2, 'the definition and one call');
+const side = fn('renderSide');
+assert.ok(/\n    dups = dupGroups\(\);\n(    \/\/[^\n]*\n)*    markBulkButtons\(dups\);\n/.test(side), side.slice(0, 300));
+assert.ok(fn('acceptOverlap').indexOf('markBulkButtons') < 0, 'not before the action');
+// A new frame and an undo end in renderSide (loadFrame through refresh, doUndo through select).
+assert.ok(oneLine('refresh').indexOf('renderSide()') >= 0);
+assert.ok(fn('loadFrame').indexOf('refresh();') >= 0);
+assert.ok(fn('select').indexOf('refresh();') >= 0 && fn('doUndo').indexOf('select(') >= 0);
+
+// The rule itself over the page's own helpers, with the four buttons on a fake page.
+const buttons = ['#rv-accept-all', '#rv-reject-rest', 'accept-all', 'reject-rest']
+  .map((k) => ({ k: k, disabled: false, title: '', removeAttribute(a) { this[a] = ''; } }));
+const document = {
+  querySelectorAll(sel) {
+    return buttons.filter((b) => sel.split(', ').some((s) => s === b.k || s.indexOf('"' + b.k + '"') >= 0));
+  }
+};
+const make = new Function('R', 'document',
+  'var cur = null, dups = null, undo = [], dirty = false, selected = -1, classes = ["person", "car"], hiddenClasses = [];' +
+  'var resolved = R.resolved;' +
+  ['snapshot', 'isReview', 'proposalTodo', 'restTodo', 'markBulkButtons'].map(fn).join('\n') +
+  ['boxes', 'isUnwanted', 'dupGroups', 'pendingDupDrops'].map(oneLine).join('\n') +
+  // The head of renderSide, as it runs.
+  '\nfunction render() { dups = dupGroups(); markBulkButtons(dups); }' +
+  '\nreturn {' +
+  ' load: function (labels) { cur = { labels: labels }; undo = []; render(); },' +
+  ' edit: function (f) { snapshot(); f(boxes()); render(); },' +
+  ' undo: function () { cur.labels = JSON.parse(undo.pop()).labels; render(); } };');
+const page$ = make(R, document);
+const state = () => buttons.map((b) => (b.disabled ? 'off' : 'on')).join(' ');
+
+// A frame with nothing pending: all four off, each saying why.
+page$.load({ boxes: [{ label: 'person', bbox: [0, 0, 10, 10], state: 'accepted', source: 'model' }] });
+assert.strictEqual(state(), 'off off off off');
+assert.strictEqual(buttons[0].title, 'Nothing left to accept');
+assert.strictEqual(buttons[3].title, 'Nothing left to reject');
+
+// The next frame has proposals: all four on, no title left.
+page$.load({ boxes: [
+  { label: 'car', bbox: [0, 0, 10, 10], state: 'pending', source: 'auto' },
+  { label: 'person', bbox: [50, 50, 60, 60], state: 'pending', source: 'model', origin: 'prediction' }
+] });
+assert.strictEqual(state(), 'on on on on');
+assert.strictEqual(buttons[0].title, '');
+
+// Deciding every box turns them off; an undo turns them back on.
+page$.edit((bs) => bs.forEach((b) => { b.state = 'accepted'; }));
+assert.strictEqual(state(), 'off off off off');
+page$.undo();
+assert.strictEqual(state(), 'on on on on');
+
+// Only a hint left (a pending box a save rejects): nothing to accept, something to reject.
+page$.load({ boxes: [{ label: 'car', bbox: [0, 0, 10, 10], state: 'pending', source: 'model', triage: 'review', auto_label: 'truck' }] });
+assert.strictEqual(state(), 'off on off on');
+console.log('ok');
+"#;
+
+#[test]
+fn the_bulk_buttons_follow_the_frame_and_undo() {
+    if !have_node() {
+        return;
+    }
+    run_node_ok(
+        IDLE,
+        &[
+            asset("review-rules.js").as_os_str(),
+            asset("review.js").as_os_str(),
+        ],
+    );
+}
