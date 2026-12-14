@@ -542,8 +542,9 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   use `Microsoft.ML.OnnxRuntime` from nuget.org: 125 MB for every platform, against 7 to 74 MB for
   the old per-platform archives. `cuda` (CUDA 12; 1.31.1 then, 1.32.0 now, see Upgrading) uses
   `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux` from Microsoft's `onnxruntime-cuda-12` feed
-  on `aiinfra.pkgs.visualstudio.com`: 291 MB on Windows, 446 MB on Linux. nuget.org's GPU packages are the CUDA 13 build, without GTX
-  10-series kernels. All sizes stay under the 500 MiB `allow_large_downloads` gate. Installs made
+  on `aiinfra.pkgs.visualstudio.com`: 291 MB on Windows, 446 MB on Linux. nuget.org's GPU
+  packages are the CUDA 13 build, without GTX 10-series kernels. All sizes stay under the 500 MiB
+  `allow_large_downloads` gate. Installs made
   from the old archives stay installed.
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
