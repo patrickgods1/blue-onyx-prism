@@ -52,7 +52,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 # Invoke-Bounded, Show-Diagnostics: msiexec runs with a time limit (smoke-test.ps1 does the same).
+# Enter-BopJob: a process this test started ends with it.
 . (Join-Path $PSScriptRoot "bounded.ps1")
+Enter-BopJob
 
 $OldMsi = (Resolve-Path $OldMsi).Path
 $NewMsi = (Resolve-Path $NewMsi).Path
@@ -124,6 +126,32 @@ function Install-Msi([string]$Msi, [string]$Log, [string[]]$Extra = @()) {
 
 function Get-ServicePid { return (Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30).ProcessId }
 
+# Stop-Service, then at most 60 s for the service's process to end (the next install would
+# otherwise replace files under it); a notice says when it ended.
+function Stop-TheService([string]$When) {
+    $end = Stop-ServiceAndWait $Service "Stop-Service ($When)"
+    if (-not $end.Ended) { Fail $end.Text }
+    Write-Host "::notice::$($end.Text)"
+}
+
+# msiexec /x of $Msi, then the same wait. -Ours: an MSI of this build's sources, whose uninstall
+# waits for the process itself (BopWaitServiceExitOnRemove): its line must be in the log.
+function Uninstall-Msi([string]$Msi, [string]$Log, [string[]]$Extra = @(), [switch]$Ours) {
+    $script:Logs += $Log
+    $proc = Get-ServiceProcess $Service
+    Invoke-Msiexec "/x $Msi" (@("/x", $Msi, "/qn", "/norestart", "/l*v", $Log) + $Extra) $Log
+    $end = Wait-ServiceProcessEnd $proc "msiexec /x $(Split-Path -Leaf $Msi)" (Get-Date)
+    if (-not $end.Ended) { Fail $end.Text }
+    $said = ""
+    if ($Ours) {
+        # The MSI's own wait: its line, and that it waited for the process seen before /x.
+        $wait = Get-BopUninstallWait $Log $end
+        if ($wait.Problem) { Fail "$(Split-Path -Leaf $Log): $($wait.Problem)" }
+        $said = "$($wait.Line); "
+    }
+    Write-Host "::notice::$(Split-Path -Leaf $Log): $said$($end.Text)"
+}
+
 function Get-TimeoutValue {
     $m = [regex]::Match((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*(\d+)')
     if ($m.Success) { return [int]$m.Groups[1].Value }
@@ -187,7 +215,7 @@ Write-Host "Installed: $((Get-Products | ForEach-Object { "$($_.DisplayName) $($
 Wait-Ready "on the old version"
 
 Write-Host "== seed a user's data (the service stopped)"
-Stop-Service $Service
+Stop-TheService "the old version, to seed its data"
 if ($null -eq (Get-TimeoutValue)) { Fail "$Config has no request_timeout_secs to edit (the old service writes every key on its first start)" }
 $text = [regex]::Replace((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*\d+', "`"request_timeout_secs`": $TimeoutEdit")
 # Remote admin on, as many 0.2 installs have it: the new version retires the key (read, warned,
@@ -230,7 +258,7 @@ if ($refused) {
     Write-Host "The old version $oldVersion is still installed and serving; the data is unchanged."
 
     Write-Host "== the README's manual step"
-    Stop-Service $Service
+    Stop-TheService "the old version, for the manual step"
     $old = "$DataDir.old"
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $old)
     # A file in the folder's place (any local account can make one in ProgramData): stopped too.
@@ -238,7 +266,7 @@ if ($refused) {
     Assert-Refused "upgrade with a file where the data folder was: refused before any change" (Join-Path $here "msi-upgrade-refused-file.log") "$Stopped, and "
     Remove-Item -LiteralPath $DataDir -Force
     Install-Msi $NewMsi (Join-Path $here "msi-upgrade-new.log")
-    Stop-Service $Service
+    Stop-TheService "the new version, to copy the dataset back"
     # Not the old config: the setting is typed into the new one, and only the dataset is copied.
     if ($null -eq (Get-TimeoutValue)) { Fail "the new $Config has no request_timeout_secs to set" }
     [System.IO.File]::WriteAllText($Config, [regex]::Replace((Get-Content -LiteralPath $Config -Raw), '"request_timeout_secs":\s*\d+', "`"request_timeout_secs`": $TimeoutEdit"))
@@ -306,9 +334,7 @@ if ($aside.Count -gt 0) { Fail "the new version set runs.json aside as damaged: 
 Write-Host "Config edit kept; $(($kept | ForEach-Object { Split-Path -Leaf $_ }) -join ', ') unchanged."
 
 Write-Host "== uninstall (REMOVEDATA=1)"
-$log = Join-Path $here "msi-upgrade-uninstall.log"
-$script:Logs += $log
-Invoke-Msiexec "/x $NewMsi" @("/x", $NewMsi, "/qn", "/norestart", "/l*v", $log, "REMOVEDATA=1") $log
+Uninstall-Msi $NewMsi (Join-Path $here "msi-upgrade-uninstall.log") @("REMOVEDATA=1") -Ours
 
 if ($refused) {
     # The old version in a program folder of its own (0.1.0 / 0.2.0 let you choose one): stopped
@@ -318,16 +344,14 @@ if ($refused) {
     $ownFolder = "C:\BopOld-$([guid]::NewGuid().ToString('N').Substring(0, 8))\"
     Install-Msi $OldMsi (Join-Path $here "msi-upgrade-old-own-folder.log") @("INSTALLFOLDER=$ownFolder")
     if (-not (Test-Path -LiteralPath (Join-Path $ownFolder "blue-onyx-prism-service.exe"))) { Fail "the old version did not install into $ownFolder" }
-    Stop-Service $Service
+    Stop-TheService "the old version in its own folder"
     $aside = "$DataDir.aside"
     Rename-Item -LiteralPath $DataDir -NewName (Split-Path -Leaf $aside)
     Assert-Refused "upgrade over $oldVersion in $ownFolder (its data folder set aside): refused before any change" (Join-Path $here "msi-upgrade-refused-own-folder.log") "$Stopped in $ownFolder"
     if (-not (Test-Path -LiteralPath (Join-Path $ownFolder "blue-onyx-prism-service.exe"))) { Fail "the refused upgrade changed $ownFolder" }
     # Back in place before the old version's uninstall, which deletes it, as it expects.
     Rename-Item -LiteralPath $aside -NewName (Split-Path -Leaf $DataDir)
-    $log = Join-Path $here "msi-upgrade-old-own-folder-uninstall.log"
-    $script:Logs += $log
-    Invoke-Msiexec "/x $OldMsi" @("/x", $OldMsi, "/qn", "/norestart", "/l*v", $log) $log
+    Uninstall-Msi $OldMsi (Join-Path $here "msi-upgrade-old-own-folder-uninstall.log")
     foreach ($leftover in @($DataDir, $aside, $ownFolder)) {
         if (Test-Path -LiteralPath $leftover) { & cmd.exe /d /c rd /s /q "$leftover" }
     }
@@ -355,10 +379,12 @@ if ($ThisMsi) {
     if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq $oldVersion) {
         Fail "after the upgrade from this build the installed products are '$(($products | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ')', expected only the next build"
     }
+    # This build's removal inside that upgrade runs its own wait (BopWaitServiceExitOnRemove); how
+    # many wait lines the log holds (the new version's BopWaitServiceExit is one) says whether
+    # Windows Installer logs that removal here. Printed, not asserted, until a CI log shows it.
+    Write-Host "Stop-wait lines in $(Split-Path -Leaf $log): $(@(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process').Count)"
     Wait-Ready "after the upgrade from this build"
-    $log = Join-Path $here "msi-upgrade-this-uninstall.log"
-    $script:Logs += $log
-    Invoke-Msiexec "/x $NewMsi" @("/x", $NewMsi, "/qn", "/norestart", "/l*v", $log, "REMOVEDATA=1") $log
+    Uninstall-Msi $NewMsi (Join-Path $here "msi-upgrade-this-uninstall.log") @("REMOVEDATA=1") -Ours
     Write-Host "This build upgraded to the next although both are numbered up to $oldVersion."
 }
 Write-Host "UPGRADE TEST PASSED ($(Split-Path -Leaf $OldMsi) -> $(Split-Path -Leaf $NewMsi))"

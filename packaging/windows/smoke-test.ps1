@@ -51,8 +51,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 # Invoke-Bounded, Show-Diagnostics: every program this test starts has a time limit, and a hang or
-# a failed check prints the machine's state before the test fails.
+# a failed check prints the machine's state before the test fails. Enter-BopJob: killed past
+# smoke-test-installers.sh's deadline, this test takes every process it started with it.
 . (Join-Path $PSScriptRoot "bounded.ps1")
+Enter-BopJob
 # Invoke-AsNonAdmin, Start-JunctionRacer: what another local account could do, for the cases a
 # data folder must be refused in and the race the install must not lose.
 . (Join-Path $PSScriptRoot "junction-racer.ps1")
@@ -229,7 +231,7 @@ function Assert-ServiceSid([int]$ProcessId, [string]$Log) {
     $said = (& sc.exe qsidtype $Service | Out-String)
     if ($said -notmatch 'SERVICE_SID_TYPE\s*:\s*UNRESTRICTED') { Fail "the service's SID type is not unrestricted (sc qsidtype: $($said -replace '\s+', ' '))" @($Log) }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -OperationTimeoutSec 30
-    $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid).Sid } else { "(no process)" }
+    $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -OperationTimeoutSec 30).Sid } else { "(no process)" }
     if ($owner -ne "S-1-5-19") { Fail "GetOwnerSid of the service process $ProcessId is $owner, expected S-1-5-19 (BopWaitServiceExit counts that account's processes)" @($Log) }
     Write-Host "Service SID type unrestricted; its process belongs to $owner."
 
@@ -423,10 +425,14 @@ function Assert-DeleteRace([string]$Log) {
 }
 
 # The REMOVEDATA=1 uninstall's log holds the exe's line: the data folder went through
-# blue-onyx-prism-service.exe --remove-data-folder, not some other delete.
+# blue-onyx-prism-service.exe --remove-data-folder, not some other delete. The wait for the
+# service's process (BopWaitServiceExitOnRemove) ran before it, so no process of the service still
+# held a file in the folder.
 function Assert-RemoveLine([string]$Log) {
     $line = Select-String -LiteralPath $Log -Pattern "Blue Onyx Prism data folder: deleted .*, links in it deleted as links, never followed" | Select-Object -First 1
     if (-not $line) { Fail "the uninstall log has no 'deleted ..., links in it deleted as links, never followed' line from blue-onyx-prism-service.exe --remove-data-folder" @($Log) }
+    $wait = Select-String -LiteralPath $Log -Pattern 'Blue Onyx Prism stop wait: \d+ process' | Select-Object -First 1
+    if (-not $wait -or $wait.LineNumber -ge $line.LineNumber) { Fail "the uninstall log has no 'Blue Onyx Prism stop wait:' line before the data folder's delete (line $($line.LineNumber))" @($Log) }
     Write-Host "::notice::round 5 $($line.Line.Trim())"
 }
 
@@ -712,11 +718,23 @@ function Assert-DataKept([string]$Log) {
 }
 
 # $Properties: what is passed to msiexec. Only REMOVEDATA=1 may delete the data folder.
+# The uninstall waits for the service's process before it removes the files
+# (BopWaitServiceExitOnRemove, main.wxs): its line must be in the log, and the process must have
+# ended (at most 60 s later here; the next install would otherwise replace files under it). One
+# notice says both.
 function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Uninstalling ($($Properties -join ' ')) ..."
+    $svcProc = Get-ServiceProcess $Service
     $rc = Run-Msiexec "/x $($Properties -join ' ')" (@("/x", $Msi, "/qn", "/norestart", "/l*v", $Log) + $Properties) $Log
+    $returned = Get-Date
     if ($rc -ne 0 -and $rc -ne 3010) { Fail "msiexec /x exited with $rc $(Get-MsiexecMeaning $rc)" @($Log) }
     Note-RebootWanted $rc $Log
+    $end = Wait-ServiceProcessEnd $svcProc "msiexec /x" $returned
+    if (-not $end.Ended) { Fail "$($end.Text) (an install now would replace files under it)" @($Log) }
+    # The MSI's own wait: its line, and that it waited for the process seen before /x.
+    $wait = Get-BopUninstallWait $Log $end
+    if ($wait.Problem) { Fail "the uninstall: $($wait.Problem)" @($Log) }
+    Write-Host "::notice::$(Split-Path -Leaf $Log): $($wait.Line); $($end.Text)"
 
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-Service $Service -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
@@ -898,7 +916,8 @@ function Invoke-Round3 {
 # 7 repairs with the service running, as a user would. Before the stop waited (main.wxs,
 # BlueOnyxPrismServiceStop, then BopWaitServiceExit for the process), that repair replaced the files
 # while the service was still exiting and took the whole hosted runner down ("lost communication",
-# no log). The repair's log must hold BopWaitServiceExit's line. A round given more than once
+# no log). The repair's log must hold BopWaitServiceExit's line (and every uninstall's log its
+# twin's, BopWaitServiceExitOnRemove, Uninstall-AndCheck). A round given more than once
 # (SMOKE_ROUNDS "7,7,7") writes its logs as msi-*-7.log, msi-*-7.2.log, ...
 $RepairRuns = @{}
 function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
@@ -920,7 +939,13 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$tag.log") @("REMOVEDATA=1")
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round $tag passed: a repair ($What) keeps the data."
 }
-function Invoke-Round6 { Invoke-Repair 6 "service stopped first" { Stop-Service $Service } }
+function Invoke-Round6 {
+    Invoke-Repair 6 "service stopped first" {
+        $end = Stop-ServiceAndWait $Service "round 6 Stop-Service"
+        if (-not $end.Ended) { Fail $end.Text }
+        Write-Host "::notice::$($end.Text)"
+    }
+}
 
 # The MSI's wait (main.wxs, BopWaitServiceExit's line, as WixQuietExec starts it, here as this
 # elevated administrator rather than SYSTEM) against the running service, with a 2 s limit instead
@@ -949,7 +974,7 @@ function Assert-WaitSeesService {
     $text = "$($out.Result.Trim()) $($err.Result.Trim())".Trim()
     if ($proc.ExitCode -ne 1 -or $text -notmatch 'stop wait: 1 process\(es\) of the service account S-1-5-19 .*, 1 still running after') {
         $svcPid = (Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30).ProcessId
-        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$svcPid" -ErrorAction SilentlyContinue | Invoke-CimMethod -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$svcPid" -OperationTimeoutSec 30 -ErrorAction SilentlyContinue | Invoke-CimMethod -MethodName GetOwnerSid -OperationTimeoutSec 30 -ErrorAction SilentlyContinue
         Fail "the MSI's wait line did not see the running service (exit $($proc.ExitCode), expected 1): $text. Service pid $svcPid; GetOwnerSid: ReturnValue $($owner.ReturnValue), Sid '$($owner.Sid)'"
     }
     Write-Host "::notice::round 7 the MSI's wait against the running service (2 s limit): $text"
@@ -996,7 +1021,9 @@ function Invoke-Round4 {
     if (-not (Test-ReparsePoint (Join-Path $Old "dataset\planted"))) { Fail "could not plant a junction in $Old\dataset" }
     $Log3b = Join-Path (Get-Location) "msi-install-4b.log"
     Install-AndCheck $Log3b
-    Stop-Service $Service
+    $end = Stop-ServiceAndWait $Service "round 4 Stop-Service"
+    if (-not $end.Ended) { Fail $end.Text @($Log3b) }
+    Write-Host "::notice::$($end.Text)"
     $r = Invoke-Bounded -What "robocopy (README)" -File "robocopy.exe" -Arguments @((Join-Path $Old "dataset"), (Join-Path $DataDir "dataset"), "/E", "/XJ", "/COPY:DAT") -Seconds 120 -Capture
     if ($r.TimedOut -or $r.ExitCode -ge 8) { Fail "robocopy of the dataset failed (exit $($r.ExitCode)): $($r.Output + $r.Errors)" @($Log3b) }
     if (Test-Path -LiteralPath (Join-Path $DataDir "dataset\planted")) { Fail "robocopy brought the planted junction (or its target) into $DataDir\dataset" @($Log3b) }

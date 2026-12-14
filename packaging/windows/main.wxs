@@ -224,10 +224,10 @@
          cannot steer the delete (run as SYSTEM) to another folder by swapping a subfolder for a
          link during it (rd /s, used before, works by path and would follow it; the script's
          Invoke-BopMsiRemove has the details). Before RemoveFiles, which deletes the script and
-         the exe; after StopServices. An uninstall skips BopWaitServiceExit (below), so the
-         service's process may still be ending and hold a file open: the exe tries again for 10 s,
-         then the script logs that it could not delete everything (Return="ignore": the uninstall
-         goes on). -->
+         the exe; after StopServices and BopWaitServiceExitOnRemove (below), so the service's
+         process has ended unless that wait gave up after 60 s; a file still held open: the exe
+         tries again for 10 s, then the script logs that it could not delete everything
+         (Return="ignore": the uninstall goes on). -->
     <SetProperty Id="BopDataFolderRemove" Before="BopDataFolderRemove" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEDATA=&quot;1&quot; AND NOT KEEPDATA"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#DataFolderScript]&quot; -BopMode Remove -BopRoot &quot;[DATADIR]\&quot; -BopProgramFolder &quot;[ProgramFiles64Folder]Blue Onyx Prism&quot;" />
@@ -247,23 +247,51 @@
          running service. At most $limit = 60 s (runner::SHUTDOWN_DEADLINE, the service's own stop bound),
          then Return="check": one still running stops setup, which rolls back with the installed
          version's files untouched (the failure the wait exists to prevent is worse than a refused
-         setup); so does a process list that cannot be read (Get-CimInstance -ErrorAction Stop,
-         exit 1). Not on an uninstall (REMOVE=ALL): nothing starts after it, and an uninstall must
-         never depend on PowerShell running (a process still there only leaves a file to delete
-         at the next restart). Inline -Command, not a script file: on an install or upgrade the
+         setup). A process whose owner cannot be read (GetOwnerSid failing or past its timeout) is
+         counted as the service's while it still runs, and the line says how many were. Every CIM call has -OperationTimeoutSec 30, and the whole wait runs in a
+         runspace of its own, given at most $deadline = 90 s: WixQuietExec reads the line's
+         output until it ends and never kills it (and the deferred action has no timeout it can
+         read), so a hung WMI would otherwise hang setup without limit. Past the deadline the line
+         says so and ends the process (Environment.Exit, which no busy runspace thread holds up)
+         with 1 - $remove: an install, repair or upgrade stops, an uninstall goes on. So the wait
+         ends in one of five ways: no process of the service left (exit 0); one still running
+         after $limit (exit the count); the process list failing (its error named, exit
+         1 - $remove); no answer by $deadline (exit 1 - $remove); PowerShell not starting at all
+         (WixQuietExec fails the action: Return="check" stops an install, Return="ignore" lets an
+         uninstall go on). An uninstall
+         (REMOVE=ALL, also the old version's removal inside a major upgrade,
+         RemoveExistingProducts) runs the same line, $remove = 1, as BopWaitServiceExitOnRemove,
+         before RemoveFiles, BopDataFolderRemove and RemoveProgramFolder, with Return="ignore": it
+         must never depend on PowerShell running or on the process ending, but the files it
+         deletes must not go while the process still ends. That is what this action adds: an
+         install right after an uninstall already waited (its own BopWaitServiceExit, before its
+         InstallFiles); the uninstall's own deletes did not. Whether those deletes are what lost
+         CI's hosted runners (lost in steps that uninstalled and installed again) is not proven:
+         the s1d-diag stress job runs uninstalls with and without this action, and the tests' own
+         waits after every msiexec /x blur the difference. An upgrade from a version without
+         that action removes the old one without it; this version's BopWaitServiceExit still
+         waits before its own InstallFiles. Inline -Command, not a script file: on an install or upgrade the
          program's files are not there yet. The only [ ] in it is [System64Folder], and no { }
          holds a [ ]: Windows Installer formats both (a { } without a property in it stays as it
          is). PSModulePath first, as in data_folder.ps1. Its line in the log starts "Blue Onyx
-         Prism stop wait:" (smoke-test.ps1 rounds 6 and 7 check it). tests/it/data_folder_script.rs
-         runs this line with another $owner and $limit against stand-in processes. -->
+         Prism stop wait:" (smoke-test.ps1 rounds 6 and 7 check it in the repair's log, every
+         uninstall in its own). tests/it/data_folder_script.rs runs this line with another $owner,
+         $limit and $deadline against stand-in processes, and checks that the uninstall's differs
+         only in $remove. The type names are reached with -as 'type', so the line keeps no [ ]
+         but [System64Folder]. -->
     <SetProperty Id="BopWaitServiceExit" Before="BopWaitServiceExit" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $owner = 'S-1-5-19'; $limit = 60; $t0 = Get-Date; $p = @(Get-CimInstance -ClassName Win32_Process -Filter 'Name = ''blue-onyx-prism-service.exe''' -ErrorAction Stop | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $owner } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }); $p | Wait-Process -Timeout $limit -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); Write-Host ('Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of the service account ' + $owner + ' after the stop, ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops setup: restart Windows, then run setup again)'); exit $left.Count&quot;" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $owner = 'S-1-5-19'; $limit = 60; $deadline = 90; $remove = 0; $run = ('System.Management.Automation.PowerShell' -as 'type')::Create().AddScript({ param($owner, $limit, $remove); $t0 = Get-Date; $p = @(); $unread = 0; try { foreach ($c in @(Get-CimInstance -ClassName Win32_Process -Filter 'Name = ''blue-onyx-prism-service.exe''' -OperationTimeoutSec 30 -ErrorAction Stop)) { $r = $null; try { $r = Invoke-CimMethod -InputObject $c -MethodName GetOwnerSid -OperationTimeoutSec 30 -ErrorAction Stop } catch { $r = $null }; $sid = $null; if ($r) { $sid = $r.Sid }; $g = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue; if ($g -and (-not $sid -or $sid -eq $owner)) { if (-not $sid) { $unread++ }; $p += $g } } } catch { 'Blue Onyx Prism stop wait: the list of the service''s processes failed (' + $_.Exception.Message + '; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; return (1 - $remove) }; $note = ''; if ($unread) { $note = ', ' + $unread + ' of them counted because their owner could not be read' }; $listed = (Get-Date).ToUniversalTime().ToString('o'); $p | Wait-Process -Timeout $limit -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); 'Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of the service account ' + $owner + ' after the stop (listed ' + $listed + $note + '), ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops an install, repair or upgrade, never an uninstall: restart Windows, then run setup again)'; $left.Count }).AddArgument($owner).AddArgument($limit).AddArgument($remove); $h = $run.BeginInvoke(); $done = $h.AsyncWaitHandle.WaitOne($deadline * 1000); $code = 1 - $remove; $text = 'Blue Onyx Prism stop wait: no answer within ' + $deadline + ' s (the process list or the wait hung; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; if ($done) { try { $text, $code = $run.EndInvoke($h) } catch { $text = 'Blue Onyx Prism stop wait: the wait failed (' + $_.Exception.Message + '; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; $code = 1 - $remove } }; Write-Host $text; if ($done) { exit $code }; ('System.Environment' -as 'type')::Exit($code)&quot;" />
     <CustomAction Id="BopWaitServiceExit" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="BopWaitServiceExitOnRemove" Before="BopWaitServiceExitOnRemove" Sequence="execute" Condition="REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $owner = 'S-1-5-19'; $limit = 60; $deadline = 90; $remove = 1; $run = ('System.Management.Automation.PowerShell' -as 'type')::Create().AddScript({ param($owner, $limit, $remove); $t0 = Get-Date; $p = @(); $unread = 0; try { foreach ($c in @(Get-CimInstance -ClassName Win32_Process -Filter 'Name = ''blue-onyx-prism-service.exe''' -OperationTimeoutSec 30 -ErrorAction Stop)) { $r = $null; try { $r = Invoke-CimMethod -InputObject $c -MethodName GetOwnerSid -OperationTimeoutSec 30 -ErrorAction Stop } catch { $r = $null }; $sid = $null; if ($r) { $sid = $r.Sid }; $g = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue; if ($g -and (-not $sid -or $sid -eq $owner)) { if (-not $sid) { $unread++ }; $p += $g } } } catch { 'Blue Onyx Prism stop wait: the list of the service''s processes failed (' + $_.Exception.Message + '; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; return (1 - $remove) }; $note = ''; if ($unread) { $note = ', ' + $unread + ' of them counted because their owner could not be read' }; $listed = (Get-Date).ToUniversalTime().ToString('o'); $p | Wait-Process -Timeout $limit -ErrorAction SilentlyContinue; $left = @($p | Where-Object HasExited -EQ $false); 'Blue Onyx Prism stop wait: ' + $p.Count + ' process(es) of the service account ' + $owner + ' after the stop (listed ' + $listed + $note + '), ' + $left.Count + ' still running after ' + ((Get-Date) - $t0).TotalSeconds.ToString('0.0') + ' s (one still running stops an install, repair or upgrade, never an uninstall: restart Windows, then run setup again)'; $left.Count }).AddArgument($owner).AddArgument($limit).AddArgument($remove); $h = $run.BeginInvoke(); $done = $h.AsyncWaitHandle.WaitOne($deadline * 1000); $code = 1 - $remove; $text = 'Blue Onyx Prism stop wait: no answer within ' + $deadline + ' s (the process list or the wait hung; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; if ($done) { try { $text, $code = $run.EndInvoke($h) } catch { $text = 'Blue Onyx Prism stop wait: the wait failed (' + $_.Exception.Message + '; an install, repair or upgrade stops here, an uninstall goes on: restart Windows, then run setup again)'; $code = 1 - $remove } }; Write-Host $text; if ($done) { exit $code }; ('System.Environment' -as 'type')::Exit($code)&quot;" />
+    <CustomAction Id="BopWaitServiceExitOnRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="RefuseInstallFolder" Before="InstallValidate"
               Condition="NOT REMOVE~=&quot;ALL&quot; AND NOT (INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER)" />
       <Custom Action="BopWaitServiceExit" After="StopServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="BopWaitServiceExitOnRemove" After="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="BopDataFolder" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureActions" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetServiceFailureFlag" After="SetServiceFailureActions" Condition="NOT REMOVE~=&quot;ALL&quot;" />

@@ -12,6 +12,7 @@ mod backend_bench_read_ahead;
 mod backend_cache;
 mod backend_cpu;
 mod backend_ort;
+mod bounded_script;
 mod config_disk_http;
 mod data_folder_script;
 mod dedup_eval;
