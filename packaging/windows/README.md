@@ -219,8 +219,39 @@ still runs, and say in a `::notice::` when it ended, measured from the moment th
 it: while it still ran). A racer is held by its process handle, so stopping it never reaches a process that got its id
 later.
 
+`zip-smoke-test.ps1` (`packaging.yml` after the rounds, and `release.yml`) tests the release archive's service
+install the same way: an install in the layout of an earlier `install_service.ps1` (config and data beside the exe,
+the service's grants on that folder, a file the service made there, the service registered without `--config`) and
+this release extracted to a new folder. Every refused run must leave the machine as it was: the owner, DACL,
+attributes, size and time of every entry of both folders, the data root's place and a junction's target, the
+service's registry key and what `sc.exe` shows of it, the firewall rules, the script's registry state and the event
+log source. Refused: the run from the old folder; the run from the new folder (the old layout beside the exe the
+service runs), whose message gives the steps by hand; the same with data but no config; three service command
+lines that are not a quoted full `.exe` path (`\??\`, an unquoted path, an unclosed quote), each naming
+`sc.exe delete`; after the old folder's
+`uninstall_service.ps1` (which must leave that folder as it was), an install dir holding a folder moved in from one
+that let Authenticated Users modify (an inherited entry) and one holding a junction. Then a fresh install: the data
+root, `auth` and the install dir exactly their DACLs, nothing below the install dir with an entry of its own, the old
+folder unchanged, the service automatic with `--config`. Then README's steps: `robocopy /E /XJ /SL` of `dataset`,
+`models` and `training` (`/XD work`) inherits the data root's DACL, skips a junction in the old dataset and leaves out
+a run's `work`; the old config copied in is refused by the next run (no `download_dir`, then a relative `cache_dir`
+that names the install dir) and passes once fixed; the service
+starts as its virtual account and writes its config in the data root; a second run passes and leaves that config
+alone; `uninstall_service.ps1` keeps the data root.
+
+`test-service-layout.ps1` (run by `tests/it/service_layout_script.rs`, no administrator rights, nothing outside its
+temporary folder changed) runs `scripts\service_layout.ps1` in both PowerShells: the reading of a service's command
+line (only a quoted full drive path of an `.exe` without `%`, optionally with arguments; everything else refused),
+the `--config` argument and the uninstall script's pattern for it, the earlier layout's signs (empty folders do not
+count), the refusal's steps and the stray CLI config's message, which permission entries count as open (inherited and inherit-only ones included, over
+SDDL text) and the install dir walk on a temporary tree (an inherited entry, hard links inside and outside, by the
+short name too, a junction refused and its target kept).
+
 `test-data-folder.ps1` (run by `tests/it/data_folder_script.rs`, no administrator rights) tests the rule over SDDL text,
-the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly`. `upgrade-test.ps1`
+the install and remove entry points on temporary folders and `install_service.ps1 -CheckOnly` (install dirs in a
+profile, relative or by a short name refused; a folder the config names that holds files granted only when its DACL
+names the service; `collect.dir`, `collect.review_dir`, `training.dir`; a data root naming LocalService; a copied
+config's `openvino_dir` in an open folder). `upgrade-test.ps1`
 installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
 any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
 also with a file where the data folder was, then the manual step (without the config, whose one edit is typed in

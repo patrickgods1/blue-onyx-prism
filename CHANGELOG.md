@@ -17,6 +17,33 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   folder, the HTTPS certificate and your accounts; the folder's permissions already named this
   account. Nothing to do, unless the GPU is no longer used after the upgrade (Home shows a CPU
   device): then report it, with the service log.
+- **Windows release archive: the service's data lives in `C:\ProgramData\BlueOnyxPrism`.** The
+  service of `scripts\install_service.ps1` now starts with the data root's config
+  (`--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`, the MSI's folder and
+  rule; `-DataRoot` names another, which must pass the name rule of the folders the config names
+  and hold no program; one whose permissions name LocalService is refused: use a new one, or have
+  an administrator remove LocalService's entries), and the install dir holds only the program: the
+  service gets no permission there any more. `-InstallDir` and `-DataRoot` must be full paths by
+  their full (not 8.3) names, and the install dir is never in the users' profiles. The script checks everything below the install dir (no link, no other owner, no
+  entry letting another account write, an inherited one included, no hard-linked exe or DLL), sets
+  its DACL, and only then runs the service's exe. It refuses while the MSI is installed. **An
+  install made by an earlier version of the script is not upgraded in place**: its config and
+  data sit beside the exe, where its service could change them, so the script refuses before any
+  change when the install dir or the folder of the exe the installed service runs holds a config
+  or a non-empty `models`, `dataset`, `auth` or `training`, and when that service's command line is
+  not a quoted full `.exe` path without `%` (remove such a service with `sc.exe delete`). Upgrade
+  by hand (README "Upgrading an archive install"): remove the old service (`uninstall_service.ps1`
+  from the old folder; it keeps the data), extract the new release to a new folder and run its
+  `install_service.ps1 -NoStart`, copy `dataset`, `models` and `training` (without its runs'
+  `work`) with `robocopy /E /XJ /SL` and the config into the data root (set `download_dir` to the
+  data root; check `allowed_networks`, `detection_clients`, the TLS paths, `onnxruntime_dir` and
+  `openvino_dir`), never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`, run
+  `install_service.ps1 -NoStart` again, which checks every folder the copied config names, and
+  create your account again with `user add` (a new HTTPS certificate and API token too). A folder
+  the config names outside the data root that already holds files gets the service's Modify only
+  when its permissions name the service already; `collect.dir`, `collect.review_dir` and
+  `training.dir` follow that rule too. Use `--config` with the data root's config for console commands
+  on the service's config.
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now

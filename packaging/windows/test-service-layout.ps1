@@ -1,0 +1,218 @@
+<#
+.SYNOPSIS
+    Tests of scripts\service_layout.ps1, the rules scripts\install_service.ps1 applies to a
+    release-archive install, with no administrator rights and no permission, service or registry
+    change: the MSI's products as Windows Installer lists them, a service's command line (only a
+    quoted full path is read, Get-BopImagePathExe) and the config its arguments name (as
+    uninstall_service.ps1 reads it too), an earlier version's layout beside
+    an exe (Get-BopOldLayout) and the steps by hand its refusal names, the permission entries that
+    let another account change the program (Get-BopOpenAces, inherited ones too), and the walk of
+    the install dir (Get-BopProgramTreeProblems) over temporary folders as they are. Run by
+    tests/it/service_layout_script.rs in Windows PowerShell and, when installed, PowerShell 7;
+    prints one line per check and "all ok" at the end, exits 1 on the first failure. Setting the
+    install dir's permissions, and install_service.ps1 itself, run in the elevated
+    zip-smoke-test.ps1 (CI).
+.PARAMETER Base
+    An empty temporary folder to work in (the caller deletes it).
+#>
+param([Parameter(Mandatory)][string]$Base)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$scripts = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'scripts'
+. (Join-Path $scripts 'data_folder.ps1')
+. (Join-Path $scripts 'service_layout.ps1')
+
+function Check([bool]$Ok, [string]$What) {
+    if (-not $Ok) { Write-Output "FAILED: $What"; exit 1 }
+    Write-Output "ok: $What"
+}
+$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+# What a call throws, $null when it throws nothing.
+function Get-Thrown([scriptblock]$Call) {
+    try { & $Call | Out-Null } catch { return $_.Exception.Message }
+    return $null
+}
+
+# --- The MSI's products ---------------------------------------------------------------------------
+# Windows Installer answers without administrator rights; PowerShell 7 reaches it only through
+# InvokeMember. A machine with the MSI installed lists its product code.
+$products = @(Get-BopMsiProducts)
+Check (@($products | Where-Object { $_ -notmatch '^\{[0-9A-F-]{36}\}$' }).Count -eq 0) "Windows Installer lists the MSI's products as product codes ($($products -join ', '))"
+
+# --- A service's command line (Get-BopImagePathExe) ------------------------------------------------
+# Only a quoted full drive path of an .exe with no %, then optionally arguments.
+$spaced = Join-Path $Base 'Old Prism'
+New-Item -ItemType Directory -Path $spaced | Out-Null
+$oldExe = Join-Path $spaced 'blue-onyx-prism-service.exe'
+Set-Content -LiteralPath $oldExe -Value 'the old program'
+$r = Get-BopImagePathExe "`"$oldExe`" --config `"D:\a b\c.json`""
+# GetFullPath spells a short (8.3) name long in Windows PowerShell, not in PowerShell 7 (a runner's
+# TEMP is C:\Users\RUNNER~1\...).
+$oldExe = [System.IO.Path]::GetFullPath($oldExe)
+Check ($r.Exe -ceq $oldExe -and $r.Args -ceq ' --config "D:\a b\c.json"') "a quoted path is the text between the quotes ($($r.Exe) |$($r.Args)|)"
+$r = Get-BopImagePathExe '"C:\bop-no-such-folder\blue-onyx-prism-service.exe"'
+Check ($r.Exe -ceq 'C:\bop-no-such-folder\blue-onyx-prism-service.exe' -and $r.Args -ceq '') 'a quoted path alone is read whether or not it exists'
+$r = Get-BopImagePathExe "  `"$oldExe`"  "
+Check ($r.Exe -ceq $oldExe) 'spaces around the line are ignored'
+foreach ($case in @(
+        @('', 'is empty'),
+        @('   ', 'is empty'),
+        @("`"$oldExe", 'in double quotes'),
+        @("`"$oldExe`"--config x", 'in double quotes'),
+        @("$oldExe --config x.json", 'in double quotes'),
+        @('C:\bop-no-such-folder\blue-onyx-prism-service.exe', 'in double quotes'),
+        @('"%SystemRoot%\System32\svchost.exe" -k x', 'in double quotes'),
+        @('"C:\bop\%x%\blue-onyx-prism-service.exe"', 'in double quotes'),
+        @('"C:\bop-no-such-folder\service.bat"', 'no .exe'),
+        @('\??\C:\bop\blue-onyx-prism-service.exe', 'in double quotes'),
+        @("\??\$Base\Old Prism\blue-onyx-prism-service.exe --config x", 'in double quotes'),
+        @('"\??\C:\bop\blue-onyx-prism-service.exe"', 'device or object path'),
+        @('"\\?\C:\bop\blue-onyx-prism-service.exe"', 'device or object path'),
+        @('"\\server\share\blue-onyx-prism-service.exe"', 'network path'),
+        @('"\bop\blue-onyx-prism-service.exe"', 'relative to the current drive'),
+        @('"C:bop\blue-onyx-prism-service.exe"', "relative to a drive's current folder"),
+        @('"blue-onyx-prism-service.exe" --config x', 'no full path with its drive'),
+        @('blue-onyx-prism-service.exe --config x', 'in double quotes'))) {
+    $line, $want = $case
+    $why = Get-Thrown { Get-BopImagePathExe $line }
+    Check ($null -ne $why -and $why -match [regex]::Escape($want)) "the command line '$line' is refused: $why"
+}
+
+# --- The config a service's arguments name ------------------------------------------------------------
+foreach ($case in @(
+        @(' --config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json"', 'C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json'),
+        @(' --config "D:\a b\c.json" --other', 'D:\a b\c.json'),
+        @(' --config=D:\x.json', 'D:\x.json'),
+        @(' --config D:\x.json --other', 'D:\x.json'),
+        @(' --config cfg.json', 'C:\Old\cfg.json'),
+        @(' --port 1', ''),
+        @('', ''))) {
+    $line, $want = $case
+    $got = [string](Get-BopConfigArg $line 'C:\Old')
+    Check ($got -ceq $want) "the arguments '$line' name the config '$want' ($got)"
+}
+# uninstall_service.ps1 finds the data root in the command line install_service.ps1 registers,
+# with its own pattern (it stands alone): the two read the same file.
+$uninstall = [System.IO.File]::ReadAllText((Join-Path $scripts 'uninstall_service.ps1'))
+$install = [System.IO.File]::ReadAllText((Join-Path $scripts 'install_service.ps1'))
+Check ($uninstall -match "PathName -match '([^']+)'") 'uninstall_service.ps1 reads --config from the service''s command line'
+$pattern = $Matches[1]
+Check ($install.Contains('$binPath = "`"$exe`" --config `"$cfgFile`""')) 'install_service.ps1 registers "<exe>" --config "<config>"'
+foreach ($cfg in @('C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json', 'D:\Blue Onyx\data root\blue_onyx_prism_config_service.json')) {
+    $line = "`"C:\Program Files\Blue Onyx Prism\blue-onyx-prism-service.exe`" --config `"$cfg`""
+    $ok = $line -match $pattern
+    Check ($ok -and $Matches[1] -ceq $cfg -and (Get-BopConfigArg (Get-BopImagePathExe $line).Args 'C:\x') -ceq $cfg) "both read $cfg from $line"
+}
+
+# --- An earlier version's layout (Get-BopOldLayout) -------------------------------------------------
+$release = Join-Path $Base 'release'
+foreach ($d in @('scripts', 'models', 'openvino', 'onnxruntime')) { New-Item -ItemType Directory -Path (Join-Path $release $d) | Out-Null }
+Set-Content -LiteralPath (Join-Path $release 'blue-onyx-prism-service.exe') -Value 'x'
+Set-Content -LiteralPath (Join-Path $release 'README.md') -Value 'x'
+Check (@(Get-BopOldLayout $release).Count -eq 0) 'a fresh release (its models folder empty) is no earlier layout'
+Check (@(Get-BopOldLayout (Join-Path $Base 'no-such-folder')).Count -eq 0) 'nor is a folder that is not there'
+$empty = Join-Path $Base 'empty-folders'
+Copy-Item -LiteralPath $release -Destination $empty -Recurse
+foreach ($d in @('dataset', 'auth', 'training')) { New-Item -ItemType Directory -Path (Join-Path $empty $d) | Out-Null }
+Check (@(Get-BopOldLayout $empty).Count -eq 0) 'nor are empty dataset, auth and training folders'
+$cases = @(
+    @('config', { Set-Content -LiteralPath (Join-Path $args[0] 'blue_onyx_prism_config_service.json') -Value '{}' }, 'blue_onyx_prism_config_service.json'),
+    @('cli-config', { Set-Content -LiteralPath (Join-Path $args[0] 'blue_onyx_prism_config.json') -Value '{}' }, 'blue_onyx_prism_config.json'),
+    @('models', { Set-Content -LiteralPath (Join-Path $args[0] 'models\IPcam-general.onnx') -Value 'x' }, 'models'),
+    @('dataset', { New-Item -ItemType Directory -Path (Join-Path $args[0] 'dataset\cam') -Force | Out-Null }, 'dataset'),
+    @('auth', { New-Item -ItemType Directory -Path (Join-Path $args[0] 'auth') | Out-Null; Set-Content -LiteralPath (Join-Path $args[0] 'auth\users.json') -Value '{}' }, 'auth'),
+    @('training', { Set-Content -LiteralPath (Join-Path $args[0] 'training') -Value 'a file' }, 'training'))
+foreach ($case in $cases) {
+    $name, $make, $want = $case
+    $d = Join-Path $Base "old-$name"
+    Copy-Item -LiteralPath $release -Destination $d -Recurse
+    & $make $d
+    $found = @(Get-BopOldLayout $d)
+    Check (($found -join ',') -ceq $want) "$name beside the exe marks an earlier layout ($($found -join ','))"
+}
+$msg = Get-BopOldLayoutRefusal 'C:\Old Prism' @('blue_onyx_prism_config_service.json', 'dataset') 'C:\ProgramData\BlueOnyxPrism' 'BlueOnyxPrismService'
+foreach ($part in @(
+        'C:\Old Prism holds blue_onyx_prism_config_service.json, dataset',
+        'moves nothing',
+        'uninstall_service.ps1',
+        'sc.exe delete BlueOnyxPrismService',
+        'Extract this release to a new folder',
+        '1) As administrator, stop and remove the old service',
+        '2) Extract', 'install_service.ps1 -NoStart, which makes the data root C:\ProgramData\BlueOnyxPrism',
+        '3) As administrator, copy',
+        'robocopy "C:\Old Prism\dataset" "C:\ProgramData\BlueOnyxPrism\dataset" /E /XJ /SL',
+        '/XD work',
+        'C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json',
+        'download_dir must be C:\ProgramData\BlueOnyxPrism (without one',
+        'allowed_networks', 'detection_clients', 'tls_cert_path', 'tls_key_path', 'onnxruntime_dir', 'openvino_dir',
+        'Never copy openvino, onnxruntime, tools, cache or auth',
+        '4) Run scripts\install_service.ps1 -NoStart again',
+        '--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json" user add',
+        'a relative cache_dir, log_path or save_image_path named the old folder',
+        'new HTTPS certificate and API token',
+        '6) Start the service (net start BlueOnyxPrismService)',
+        'Upgrading an archive install')) {
+    Check ($msg.Contains($part)) "the refusal names '$part'"
+}
+$msg = Get-BopStrayConfigRefusal 'C:\New Prism' @('blue_onyx_prism_config.json') 'C:\ProgramData\BlueOnyxPrism'
+Check ($msg.Contains('C:\New Prism holds blue_onyx_prism_config.json, a config beside the program (perhaps from running blue-onyx-prism.exe without --config): move it away') -and $msg.Contains('Upgrading an archive install')) "a config alone is named as the CLI's ($msg)"
+
+# --- Permission entries that let another account change the program (Get-BopOpenAces) ------------
+$writers = @($BopBA, $BopSY, $BopTI, $BopCO)
+function Open([string]$Sddl) {
+    $o = Get-BopOpenAces (New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)) $writers
+    if ($null -eq $o) { return 'refused' }
+    return (@($o | ForEach-Object { '{0}:{1:X}:{2:X}' -f $_.Sid, $_.Mask, $_.Flags }) -join ' ')
+}
+# Program Files as Windows sets it, inherited by a folder in it: nothing open.
+$programFiles = 'O:SYD:AI(A;ID;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;CIIOID;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;ID;0x1301bf;;;SY)(A;OICIIOID;GA;;;SY)(A;ID;0x1301bf;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)(A;OICIIOID;GA;;;CO)(A;ID;0x1200a9;;;AC)(A;OICIIOID;GXGR;;;AC)'
+Check ((Open $programFiles) -ceq '') "Program Files' inherited entries leave the program to administrators ($(Open $programFiles))"
+Check ((Open 'O:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;OICI;0x20000;;;OW)') -ceq '') 'the install dir as this script sets it: nothing open'
+# A tree extracted under C:\ and moved: the Authenticated Users Modify it inherited there stays.
+$stale = 'O:BAD:AI(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;0x1301bf;;;AU)(A;ID;0x1200a9;;;BU)'
+Check ((Open $stale) -ceq 'S-1-5-11:1301BF:10') "an inherited Modify for Authenticated Users counts ($(Open $stale))"
+$inheritOnly = 'O:BAD:AI(A;ID;FA;;;BA)(A;OICIIOID;GA;;;AU)'
+Check ((Open $inheritOnly) -ceq 'S-1-5-11:10000000:1B') "an inherit-only one too: what is made inside gets it ($(Open $inheritOnly))"
+Check ((Open 'O:BAD:(D;;FA;;;AU)(A;;FA;;;BA)') -ceq '') 'a deny entry opens nothing'
+Check ((Open 'O:BAD:(A;;0x1200a9;;;WD)(A;;FA;;;BA)') -ceq '') 'read and execute for Everyone opens nothing'
+
+# --- The walk of the install dir (Get-BopProgramTreeProblems), on folders as they are ------------
+# Every entry here inherits this account's profile permissions: this account, SYSTEM and
+# Administrators full control. With this account among the owners and writers the tree passes;
+# without it among the writers, the entry each child inherited is what the walk names.
+$tree = Join-Path $Base 'tree'
+New-Item -ItemType Directory -Path (Join-Path $tree 'lib') | Out-Null
+Set-Content -LiteralPath (Join-Path $tree 'blue-onyx-prism-service.exe') -Value 'x'
+Set-Content -LiteralPath (Join-Path $tree 'lib\a.txt') -Value 'x'
+$owners = @($me, $BopBA, $BopSY)
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -eq 0) "a tree only this account and administrators can change passes ($($p -join '; '))"
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($BopBA, $BopSY))
+Check ($p.Count -gt 0 -and ($p -join ' ') -match 'an entry it inherited') "an entry a child inherited counts ($($p[0]))"
+# Hard links: a second name of a program file, or a name outside the tree, is refused; two names
+# inside it are not.
+New-Item -ItemType HardLink -Path (Join-Path $tree 'lib\b.txt') -Target (Join-Path $tree 'lib\a.txt') | Out-Null
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -eq 0) "two names inside the tree pass ($($p -join '; '))"
+$short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($tree).ShortPath
+$p = @(Get-BopProgramTreeProblems -Dir $short -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -eq 0) "so they do with the tree named by its short name, $short ($($p -join '; '))"
+$outside = Join-Path $Base 'outside'
+New-Item -ItemType Directory -Path $outside | Out-Null
+New-Item -ItemType HardLink -Path (Join-Path $outside 'c.txt') -Target (Join-Path $tree 'lib\a.txt') | Out-Null
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -gt 0 -and ($p -join ' ') -match 'another name outside the install dir') "a name outside the tree is refused ($($p -join '; '))"
+Remove-Item -LiteralPath (Join-Path $outside 'c.txt')
+New-Item -ItemType HardLink -Path (Join-Path $tree 'lib\second.exe') -Target (Join-Path $tree 'blue-onyx-prism-service.exe') | Out-Null
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -gt 0 -and ($p -join ' ') -match 'second name \(a hard link\): a program file') "an exe with a second name is refused ($($p -join '; '))"
+Remove-Item -LiteralPath (Join-Path $tree 'lib\second.exe')
+# A junction anywhere below it (making one changes no permission; the walk never enters it).
+New-Item -ItemType Junction -Path (Join-Path $tree 'lib\elsewhere') -Target $outside | Out-Null
+$p = @(Get-BopProgramTreeProblems -Dir $tree -Owners $owners -Writers @($me, $BopBA, $BopSY))
+Check ($p.Count -gt 0 -and ($p -join ' ') -match 'junction, symbolic link or other reparse point') "a junction in the install dir is refused ($($p -join '; '))"
+[System.IO.Directory]::Delete((Join-Path $tree 'lib\elsewhere'))
+Check (Test-Path -LiteralPath $outside) 'removing the junction left its target'
+
+'all ok'

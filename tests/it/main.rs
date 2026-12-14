@@ -56,4 +56,5 @@ mod remove_data_folder;
 mod resources;
 mod review_walk;
 mod select;
+mod service_layout_script;
 mod template_inputs;

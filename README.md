@@ -226,7 +226,8 @@ port 32168. The installers are not code-signed yet:
   running: see [Upgrading from 0.2.0 or earlier](#upgrading-from-020-or-earlier). The reason is in the
   setup log (`msiexec /i <file>.msi /l*v setup.log`, a line starting `Blue Onyx Prism setup stopped:`).
   If you installed the service earlier with `scripts\install_service.ps1`,
-  run `scripts\uninstall_service.ps1` first; the MSI refuses to install over it. The console
+  run `scripts\uninstall_service.ps1` first; the MSI refuses to install over it (and the script
+  refuses while the MSI is installed). Both use the same data folder and rule, so the data stays. The console
   `blue-onyx-prism.exe` in Program Files still looks for a config next to itself, so pass
   `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` to work on the
   service's config (stop the service first).
@@ -1707,68 +1708,146 @@ launchd `ExitTimeOut`, Docker `stop_grace_period`, the Windows preshutdown timeo
 end always runs; keep that if you edit the unit, plist or compose file.
 
 **Windows** (elevated PowerShell, from the archive extracted as administrator into a folder only
-administrators can change, such as `C:\Program Files\BlueOnyxPrism`):
+administrators can change, such as `C:\Program Files\Blue Onyx Prism`):
 
 ```powershell
 .\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (local subnet; Domain and Private networks)
 .\scripts\install_service.ps1 -CheckOnly   # only the checks below; changes nothing, needs no administrator rights
-.\scripts\uninstall_service.ps1      # remove the service; the folder stays, with your data (it prints how to delete it)
+.\scripts\install_service.ps1 -DataRoot D:\BlueOnyxPrism   # another data root (default %ProgramData%\BlueOnyxPrism)
+.\scripts\uninstall_service.ps1      # remove the service; the data root and the program stay (it prints how to delete them)
 ```
 
+**Where the data lives.** The service starts with
+`--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`, the MSI's data folder
+under the same rule (`-DataRoot` names another, which must also pass the name rule of the folders
+the config names below: never in the Windows folder, Program Files, ProgramData or a profile): its config, downloads, models, logs, cache,
+accounts and HTTPS key, and by default the dataset and training runs are all there, and the install
+dir holds only the program (the service gets no permission on it). The config's `download_dir` must
+be the data root (a new config made at the first start is). The console `blue-onyx-prism.exe` looks
+for a config next to itself, so pass that `--config` to work on the service's config (stop the
+service first). The MSI and the archive's script exclude each other: the script refuses while the
+MSI is installed. A data root whose permissions name LocalService (an MSI install from before the
+service had its own account, or a grant by hand) is refused, because LocalService is shared with
+Windows services that keep running: use a new `-DataRoot`, or have an administrator remove
+LocalService's entries from that folder and everything in it.
+
+**Upgrading an archive install.** An earlier version of the script kept the config and the data
+beside the exe, in a folder the old service could write, so neither the program nor anything else
+there is trusted any more, and this version moves nothing out of it (the old service's account
+could redirect a move made as administrator). The script refuses before any change when the
+install dir, or the folder of the exe the installed service runs, holds a
+`blue_onyx_prism_config*.json` or a `models`, `dataset`, `auth` or `training` folder with anything
+in it (empty ones, such as the archive's own `models`, do not count). A config alone beside the
+program with no service installed is most likely from running `blue-onyx-prism.exe` without
+`--config`: move it away, or follow the steps below if it is from an earlier install. The
+installed service's command line is read only when it is the full path of an `.exe` with its drive
+in double quotes, with no `%`, optionally followed by arguments; any other is refused (copy what you
+want to keep from its folder as below, then remove the service as administrator with
+`sc.exe delete BlueOnyxPrismService`). Upgrade by hand:
+
+1. As administrator, stop and remove the old service: run `scripts\uninstall_service.ps1` from the
+   old folder (or `net stop BlueOnyxPrismService`, then `sc.exe delete BlueOnyxPrismService`). It
+   keeps the old folder and its data.
+2. Extract the new release to a new folder (for example `C:\Program Files\Blue Onyx Prism`, as
+   administrator) and run its `scripts\install_service.ps1 -NoStart`, which makes the data root
+   (`%ProgramData%\BlueOnyxPrism`, or `-DataRoot`).
+3. As yourself (an administrator), copy what you want to keep from the old folder into the data
+   root with `robocopy`, which skips junctions (`/XJ`) and copies a symbolic link as the link
+   (`/SL`) instead of following either; an exit code below 8 is success:
+
+   ```powershell
+   robocopy "<old folder>\dataset"  "<data root>\dataset"  /E /XJ /SL
+   robocopy "<old folder>\models"   "<data root>\models"   /E /XJ /SL
+   robocopy "<old folder>\training" "<data root>\training" /E /XJ /SL /XD work
+   ```
+
+   A run's `work` folder holds scratch files and a failed run's checkpoint (retry the export before
+   upgrading if you want it). Then copy the config to
+   `<data root>\blue_onyx_prism_config_service.json` and read it: set `download_dir` to the data
+   root (without one the service would keep its data beside the program, which is refused), check
+   the keys only the file sets (`download_dir`, `allowed_networks`, `detection_clients`,
+   `tls_cert_path`, `tls_key_path`, `onnxruntime_dir`, `openvino_dir`), and remove or change the
+   relative `cache_dir`, `log_path` and `save_image_path` values, which named the old folder. What
+   you copy inherits the data root's permissions. Never copy `openvino`, `onnxruntime`, `tools`,
+   `cache` or `auth`: the service downloads or rebuilds the first four (a download over 500 MB,
+   such as the CUDA libraries or the training environment, needs `allow_large_downloads` or
+   `blue-onyx-prism --config <data root>\blue_onyx_prism_config_service.json fetch --for-config
+   --allow-large`; a gated model needs `hf-login` again), and sign-in data is not carried over.
+4. Run `scripts\install_service.ps1 -NoStart` again: it checks every folder the copied config
+   names. `openvino_dir` and `onnxruntime_dir` outside the install dir and the data root must pass
+   the data root's rule, the other folder keys (`models_dir`, `cache_dir`, `save_image_path`,
+   `log_path`, `collect.dir`, `collect.review_dir`, `training.dir`) the rule below, and
+   `download_dir` must be the data root. Fix what it names and run it again until it passes.
+5. Create your account again, as administrator, with
+   `blue-onyx-prism.exe --config <data root>\blue_onyx_prism_config_service.json user add <name>`;
+   the service makes a new HTTPS certificate and API token too, so scripts need the new token and
+   browsers warn once about the new certificate.
+6. Start the service (`net start BlueOnyxPrismService`), then delete the old folder.
+
 The script checks first and changes nothing when a check fails (the rule of the MSI's data folder,
-`scripts\data_folder.ps1`; the message names the folder and the reason). The install dir must be a
-real folder (no junction or link) owned by Administrators, SYSTEM, TrustedInstaller or an
-administrator, and nobody else may be able to write to it: the service runs its exe and loads the
-OpenVINO and ONNX Runtime DLLs from there, so a folder in a user profile or straight under `C:\`
-(every signed-in user may write there) is refused, while one an earlier run of the script set up
-passes. No folder above the install dir or the data root may let another account rename or delete
-it. The data root must be on a local NTFS or ReFS drive (exFAT and FAT keep no permissions). A
-`download_dir` that exists must be owned by Administrators, SYSTEM or an administrator, have a
-protected DACL and let nobody but those and the service write; rename one that does not (for
-example to `<name>.old`), run the script again, which then makes the folder with those
-permissions, and copy back what you trust. `models`, `cache`, `tools`, `openvino`, `onnxruntime`,
-`.downloads`, `auth`, `tools\hf` and the folders the config names must not be junctions or links.
-A `models_dir`, `cache_dir`, `save_image_path` or `log_path` outside the install dir and the data
-root gets Modify, so it passes the data root's rule too: never a drive root or anything in the
+`scripts\data_folder.ps1`; the message names the folder and the reason). `-InstallDir` and
+`-DataRoot` must be full paths with their drive, written with their full names (not short 8.3
+ones). The install dir is never in the users' profiles (`C:\Users`, or wherever Windows keeps
+them): the walk below trusts the administrators' own accounts, and a profile is its user's to
+change. The install dir must be a real folder (no junction or link) owned by Administrators, SYSTEM, TrustedInstaller or an
+administrator, and nobody else may be able to write to it: the service runs its exe and the DLLs
+shipped beside it (the Visual C++ runtime) from there, so a folder in a user profile or straight
+under `C:\` (every signed-in user may write there) is refused, while one an earlier run of the
+script set up passes. Everything below it is checked too: no junction or link, no owner other than
+those accounts, no permission entry letting another account write (an inherited one counts: a
+folder made under `C:\` and moved in keeps the Modify every user had there), no exe or DLL with a
+second name (a hard link) and no file with a name outside it. The script runs the service's exe
+only after the install dir has passed these checks and got its permissions.
+The OpenVINO and ONNX Runtime DLLs are loaded from `<data root>\openvino` and
+`<data root>\onnxruntime` (downloaded there), or from the folder `openvino_dir` / `onnxruntime_dir`
+names, which outside the install dir and the data root must pass the data root's rule. No folder above the install dir or the data root may let another account rename or delete
+it. The data root must be on a local NTFS or ReFS drive (exFAT and FAT keep no permissions), and
+neither the install dir, in it nor above it, and it must hold no `blue-onyx-prism-service.exe` or
+`scripts` folder (that is a program folder). One that exists must be owned by Administrators, SYSTEM
+or an administrator, have a protected DACL and let nobody but those and the service write; rename
+one that does not (for example to `<name>.old`), run the script again, which then makes the folder
+with those permissions, and copy back what you trust. `auth`, `tools\hf` and the folders the config
+names must not be junctions or links. A `models_dir`, `cache_dir`, `save_image_path`, `log_path`,
+`collect.dir`, `collect.review_dir` or `training.dir` in the install dir is refused, and one outside the data root
+gets Modify, so it passes the data root's rule too: never a drive root or anything in the
 Windows folder, Program Files, Program Files (x86), ProgramData or the profiles folder (`C:\Users`;
 for example the all-users StartUp folder, which every logon runs, or a vendor's ProgramData plug-in
 folder), never a path through a folder named `AppData` or `Start Menu`, nor one written with a
 short (8.3) name or a trailing dot or space; no folder above it another
 account could rename; and, when it exists, owned by Administrators, SYSTEM or an administrator with
-nobody else able to write to it and either with permissions of its own (a protected DACL, as the
-data root) or empty, which the script then protects (a folder that takes its permissions from the
-folder above and holds files, such as `C:\inetpub\wwwroot`, is refused: name a new folder; a
-missing one is made with Administrators, SYSTEM and the service only). None of them may be the
-install dir or the data root, or a folder above them. One inside the install dir or the data root
-follows that folder's rule, and no folder from there down to it may be a junction or link. Every
+nobody else able to write to it and either empty, which the script then protects, or with
+permissions of its own (a protected DACL, as the data root) that already name the service (a folder
+an earlier run gave it). One that holds files and whose permissions do not name the service (a
+folder that inherits, such as `C:\inetpub\wwwroot`, or an administrators' folder a scheduled task
+runs from) is refused, naming the key: the grant would hand the service everything in it, so name a
+new or empty folder. A missing one is made with Administrators, SYSTEM and the service only. None of them may be the
+install dir or the data root, or a folder above them. One inside the data root follows its rule,
+and no folder from there down to it may be a junction or link. Every
 path must be a plain drive path (`D:\...`): no `\\?\`, `\\.\` or `\??\` prefix, no network path, no
 `:` after the drive letter and no leading `\` or `/` without one (`\ProgramData\x` names a folder on
 the drive of whichever program reads it, so the script could check one folder and the service use
-another), no space at either end and no control character. `blue_onyx_prism_config_service.json`, `benchmark.json`, `.installed.json` and
-`.downloads.lock` beside the exe, which the service gets Modify on, must be plain files with one
-name (no link, no hard link: every name of a file shares its permissions).
+another), no space at either end and no control character.
 A reinstall needs the service stopped first (`net stop BlueOnyxPrismService`): the script refuses
 while it runs, then waits up to 60 s for every process of the service to end (any process running
 as `NT SERVICE\BlueOnyxPrismService`, and `blue-onyx-prism-service.exe` running as the account the
 service runs or ran as) and refuses while one is left, so nothing of the service changes the
 folders while they are checked and their permissions written.
 A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be
-removed: fix the cause and run the script again.
+removed: fix the cause and run the script again. The service stays disabled until the last step.
 
 The service runs as the virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalSystem. The
-script sets the install dir's own ACL (Administrators and SYSTEM full control, Users read and
-execute; nothing below is reset, so `auth` and `tools\hf` keep their own protected DACLs) and
-gives the service Modify only on its data: `models`, `cache`, `tools`, the runtime
-dirs `openvino`, `onnxruntime` and `.downloads` (so runtime downloads and updates keep working),
-`blue_onyx_prism_config_service.json` and the files it keeps next to it, plus any `download_dir`,
-`models_dir`, `cache_dir`, `save_image_path` and `log_path` the service config names. A
-`download_dir` outside the install dir, and `auth`, get Modify on what is inside but not DELETE on
-the folder itself, plus an OWNER RIGHTS entry that leaves an owner only reading permissions (as the
-MSI's data folder; a Modify grant of an earlier run is replaced). It can add
-new files to the install dir but cannot change the exe or the files shipped with it. A
-`save_image_path` or `log_path` set later needs the same grant (run the script again, which checks
-it first, or `icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"` on a folder that
-passes the rule above).
+script sets the install dir's ACL to exactly Administrators and SYSTEM full control, Users read and
+execute, and an OWNER RIGHTS entry that leaves an owner only reading permissions (the service gets
+nothing there), resets every file and folder below it with permissions of its own to inherit that
+(a failure stops the script with the service disabled), and gives the data root the MSI's DACL: the service's SID
+Modify on what is inside but not DELETE on the folder itself, an OWNER RIGHTS entry that leaves an
+owner only reading permissions, and Users read on the files directly in it (the tray reads the port
+from the config); `auth` and `tools\hf` get protected DACLs of their own. A `models_dir`,
+`cache_dir`, `save_image_path`, `log_path`, `collect.dir`, `collect.review_dir` or `training.dir`
+outside the data root gets Modify; one set later needs
+the same grant (run the script again, which checks it first, or
+`icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"` on a folder that passes the rule
+above).
 If GPU access fails under the virtual account, reinstall with `-Account LocalSystem` (full control of
 the machine) or `-Account DOMAIN\user` (you are prompted for the password; the account needs the
 "Log on as a service" right). The service token carries the service SID (`sc.exe sidtype
