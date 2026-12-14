@@ -576,8 +576,9 @@ Check ((Get-StartNameSid 'LocalSystem') -eq $BopSY) 'LocalSystem is SYSTEM'
 # A release folder in -NamedBase's installs (an install dir in a profile is refused; a folder of
 # its own, so no name meets the other folders the cases make there): a stand-in service exe
 # (-CheckOnly never runs it) and, with -Config, a config beside it (an earlier install's layout).
+# (Made after -NamedBase, which must be made protected first: under the system drive's root it
+# would inherit Authenticated Users' Modify.)
 $Installs = Join-Path $NamedBase 'installs'
-New-Item -ItemType Directory -Path $Installs -Force | Out-Null
 function New-InstallDir([string]$Name, [hashtable]$Config = $null) {
     $dir = Join-Path $Installs $Name
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -602,6 +603,7 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     # refused by name).
     New-BopProtectedFolder $NamedBase ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
     Check (Test-Path -LiteralPath $NamedBase) "the folder for named paths was made ($NamedBase)"
+    New-Item -ItemType Directory -Path $Installs | Out-Null
     # A run with a new install dir and a data root whose config is $Config.
     function Invoke-RootCheck([string]$Name, [hashtable]$Config, [string]$Shell = '') {
         return Invoke-Check (New-InstallDir "svc-$Name") $Shell (New-DataRoot $Name $Config)
