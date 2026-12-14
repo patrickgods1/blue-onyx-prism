@@ -694,9 +694,13 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `util:PermissionEx`, which merges). It installs only to `C:\Program Files\Blue Onyx Prism`. Over a version without
     the rule (<= 0.2.0 and no `HKLM\SOFTWARE\BlueOnyxPrism` `DataFolderRule` marker) launch conditions stop setup before
     any change when a folder or file sits at the data folder's place or the old service exe is outside that program
-    folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit` waits
-    up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService (never by path; not on
-    uninstall); one still running stops setup. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
+    folder (README "Upgrading from 0.2.0 or earlier"). The stop waits (`Wait="yes"`), then `BopWaitServiceExit`
+    (install) and `BopWaitServiceExitOnRemove` (every `REMOVE=ALL`, before `BopDataFolderRemove` and RemoveFiles,
+    `Return="ignore"`) wait up to 60 s for `blue-onyx-prism-service.exe` processes whose token user is LocalService
+    (never by path; every CIM call 30 s, the whole line at most 90 s in a runspace; a process whose owner cannot be read
+    counts as the service's, a list that fails is named as itself); one still running stops an install. The installer
+    tests wait for the service's process after every `msiexec /x` and `Stop-Service` and end a hang through a Job
+    object (`packaging/windows/bounded.ps1`: `Invoke-Bounded`, `Enter-BopJob`), never `taskkill /T`. `REMOVEDATA=1` deletes through `blue-onyx-prism-service.exe
     --remove-data-folder <folder>` (std `remove_dir_all`: every entry opened by handle relative to its parent, a link
     deleted as the link, never `rd`), run by `data_folder.ps1` after its trust check (`tests/it/remove_data_folder.rs`;
     smoke round 5 races it with `junction-racer.ps1 -RacerFlip` and requires `rd /s` to be caught, the cargo test only
