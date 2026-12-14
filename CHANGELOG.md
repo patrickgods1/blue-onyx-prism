@@ -277,6 +277,17 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     `POST /training/{cancel,finish,pause,resume,remove,retry-export}` -> `/train/jobs/...`
   - The redirects from the old pages `/dataset`, `/review` and `/training` to the Train area are
     gone (404); bookmarks need `/train/collect`, `/train/review` and `/train/train`.
+- **Model export and training environments: newer Python packages (#187).** Ultralytics 8.4.216,
+  transformers 5.24.0, onnxruntime 1.32.0, onnxslim 0.1.99, PyYAML 6.0.4; for training also rfdetr
+  1.12.1 (with hotcoco 1.2.1 and vernier 0.6.0, which it requires), accelerate 1.16.0, peft 0.22.0,
+  faster-coco-eval 1.8.1, simplejpeg 1.10.1 and PyAV 18.1.1; filelock 4.3.1 (OSV advisories); the
+  export toolchain's uv 0.13.9. The export and training environments rebuild once, at their next
+  use. A model trained after this can come out slightly different from the same run before it
+  (new trainer versions); exports already on disk stay valid and are not exported again (the same
+  weights give the same graph, checked for YOLO26, RF-DETR L and DEIMv2). The auto-labeler follows
+  two upstream changes so its proposals stay as they were: its RF-DETR keeps the traced inference
+  (rfdetr 1.12 changed `inference()`), and its MegaDetector keeps Ultralytics' NMS overlap of 0.7
+  (8.4.216 lowered the default to 0.5).
 
 ### Added
 
