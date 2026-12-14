@@ -824,16 +824,24 @@ fn a_files_check_reads_the_entries_directly_in_the_folder() {
 }
 
 /// S1: an elevated run puts a CUDA folder on its `PATH` once the folder passed (the CUDA provider
-/// loads the libraries beside it by name), never one that was refused; System32 and the Windows
-/// folder are left out of its CUDA search.
+/// loads the libraries beside it by name), never one that was refused; the Windows folder and its
+/// system folders are left out of its CUDA search.
+///
+/// The admitted folder stays on this test process's `PATH` and registered for DLL loading
+/// (`AddDllDirectory` cookies are not kept, and nothing takes a folder off again): it is a
+/// unique temp folder this test owns, deleted at its end, and no other test asserts on it.
 #[cfg(windows)]
 #[test]
 fn an_admitted_cuda_folder_joins_the_path_and_a_refused_one_does_not() {
-    use crate::backend::libs::{probe_cuda_library, registered_dll_dirs, without_system_folders};
+    use crate::backend::libs::{
+        CudaEnv, probe_cuda_library, registered_dll_dirs, with_cuda_env, without_system_folders,
+    };
     let win = Path::new(r"C:\Windows");
     let dirs = vec![
         win.join("System32"),
         PathBuf::from(r"c:\windows\"),
+        PathBuf::from(r"\\?\C:\Windows\SysWOW64"),
+        PathBuf::from(r"C:/Windows/Sysnative/"),
         PathBuf::from(r"C:\CUDA\bin"),
     ];
     assert_eq!(
@@ -849,12 +857,16 @@ fn an_admitted_cuda_folder_joins_the_path_and_a_refused_one_does_not() {
         return;
     }
     let cmd = "blue-onyx-prism list-devices";
-    with_test_policy(cmd, Class::LoadsRuntime, Elevation::Administrator, || {
+    let elevated = || {
         // Admitted, put on the PATH, then the loader refuses the junk.
         let e = probe_cuda_library(name, &[&ok]).unwrap_err();
         assert!(!e.contains("refused:"), "{e}");
+        // A folder named for CUDA (`extra`) that fails is refused, not skipped.
         let e = probe_cuda_library(name, &[&open]).unwrap_err();
         assert!(e.contains("refused:"), "{e}");
+    };
+    with_cuda_env(CudaEnv::default(), || {
+        with_test_policy(cmd, Class::LoadsRuntime, Elevation::Administrator, elevated)
     });
     let on = |d: &Path| {
         let same = |p: &PathBuf| {
@@ -870,6 +882,92 @@ fn an_admitted_cuda_folder_joins_the_path_and_a_refused_one_does_not() {
     };
     assert_eq!(on(&ok), (true, true));
     assert_eq!(on(&open), (false, false));
+}
+
+/// Review round 5 A: a folder an elevated run found on the `PATH` it started with, which nobody
+/// named for CUDA, is skipped when others can change it (a warning, no refusal), and the search
+/// goes on to a later folder that passes; with none left, CUDA is just not found. A folder
+/// `CUDA_PATH` names that others can change is refused. Same note on the `PATH` as above.
+#[cfg(windows)]
+#[test]
+fn an_open_folder_on_the_starting_path_is_skipped_and_an_open_cuda_path_refused() {
+    use crate::backend::libs::{CudaEnv, cuda_search_dirs_here, probe_cuda_library, with_cuda_env};
+    let name = "bop-guard-test-skip.dll";
+    let open = TempDir::new("guard-cuda-path-open");
+    std::fs::write(open.join(name), b"not a library").unwrap();
+    let ok = TempDir::new("guard-cuda-path-ok");
+    std::fs::write(ok.join(name), b"not a library").unwrap();
+    let home = TempDir::new("guard-cuda-home-open");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join(name), b"not a library").unwrap();
+    if !private_here(&ok, Depth::Tree) || !open_up(&open) || !open_up(&home) {
+        return;
+    }
+    let cmd = "blue-onyx-prism list-devices";
+    let started = |dirs: &[&Path]| CudaEnv {
+        at_start: Some(std::env::join_paths(dirs).unwrap()),
+        ..CudaEnv::default()
+    };
+    with_test_policy(cmd, Class::LoadsRuntime, Elevation::Administrator, || {
+        with_cuda_env(started(&[&open, &ok]), || {
+            assert_eq!(cuda_search_dirs_here(&[]).find(&[name]), Ok(ok.join(name)));
+            // Loaded from the folder that passed: the loader refuses the junk, the guard nothing.
+            let e = probe_cuda_library(name, &[]).unwrap_err();
+            assert!(!e.contains("refused:"), "{e}");
+            assert!(e.contains(&ok.display().to_string()), "{e}");
+        });
+        with_cuda_env(started(&[&open]), || {
+            let e = probe_cuda_library(name, &[]).unwrap_err();
+            assert!(e.contains("not found in") && !e.contains("refused:"), "{e}");
+            assert!(e.contains("skipped in an elevated run"), "{e}");
+        });
+        let named = CudaEnv {
+            home: Some(home.as_os_str().to_owned()),
+            ..started(&[&ok])
+        };
+        with_cuda_env(named, || {
+            let e = probe_cuda_library(name, &[]).unwrap_err();
+            assert!(e.contains(&format!("refused: `{cmd}`")), "{e}");
+        });
+    });
+    let refused = refusals();
+    let open_text = open.display().to_string();
+    assert!(
+        !refused.iter().any(|r| r.contains(&open_text)),
+        "{refused:?}"
+    );
+    let bin_text = bin.display().to_string();
+    assert!(refused.iter().any(|r| r.contains(&bin_text)), "{refused:?}");
+}
+
+/// Review round 5 B: the TensorRT presence check (`nvinfer`, which is looked for, not loaded)
+/// reads the `PATH` an elevated run started with, as the load does; the confined `PATH` holds no
+/// TensorRT folder.
+#[cfg(all(windows, feature = "onnxruntime"))]
+#[test]
+fn the_tensorrt_check_reads_the_path_the_run_started_with() {
+    use crate::backend::libs::{CudaEnv, with_cuda_env};
+    use crate::backend::ort_plan::find_cuda_file;
+    let name = "bop-guard-test-nvinfer.dll";
+    let dir = TempDir::new("guard-trt-start");
+    std::fs::write(dir.join(name), b"not a library").unwrap();
+    if !private_here(&dir, Depth::Tree) {
+        return;
+    }
+    let env = || CudaEnv {
+        home: None,
+        now: Some(std::ffi::OsString::from(r"C:\Windows\System32")),
+        at_start: Some(dir.as_os_str().to_owned()),
+    };
+    let cmd = "blue-onyx-prism list-devices";
+    with_test_policy(cmd, Class::LoadsRuntime, Elevation::Administrator, || {
+        with_cuda_env(env(), || {
+            assert_eq!(find_cuda_file(&[name], &[]), Some(dir.join(name)));
+        });
+    });
+    // Not elevated: nothing was confined, so the `PATH` now is the one to read.
+    with_cuda_env(env(), || assert_eq!(find_cuda_file(&[name], &[]), None));
 }
 
 /// Unix on the real system, read only: `/usr` and the folders above it pass (root owns them,

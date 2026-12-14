@@ -238,16 +238,13 @@ pub fn install(command: &str, class: Class) -> Elevation {
     POLICY.get().map_or(elevation, |p| p.elevation)
 }
 
-/// Whether this process's command loads no runtime ([`Class::NoRuntime`], or [`Class::RunsTools`]
-/// alone: `fetch model:*`, the tool jobs of `train`): code that would load a library only to
-/// learn something (the system CUDA probe of `resolve`) looks at files instead.
-pub fn loads_nothing() -> bool {
-    current().is_some_and(|p| !p.class.allows(Use::Runtime))
-}
-
-/// Whether this process's command loads no runtime and starts no tool ([`Class::NoRuntime`]).
-pub fn starts_nothing() -> bool {
-    current().is_some_and(|p| p.class == Class::NoRuntime)
+/// Whether this process's command makes none of `uses` (false when no command is installed).
+/// `&[Use::Runtime]`: it loads no runtime ([`Class::NoRuntime`], or [`Class::RunsTools`] alone:
+/// `fetch model:*`, the tool jobs of `train`), so code that would load a library only to learn
+/// something (the system CUDA probe of `resolve`) looks at files instead. `&[Use::Runtime,
+/// Use::Tools]`: it loads and starts nothing ([`Class::NoRuntime`]), so it keeps its `PATH`.
+pub fn uses_none(uses: &[Use]) -> bool {
+    current().is_some_and(|p| uses.iter().all(|u| !p.class.allows(*u)))
 }
 
 /// Whether this run's folders are checked: a command is installed and runs elevated.
@@ -350,6 +347,38 @@ pub fn admit(u: Use, what: &str, at: Option<(&Path, Depth)>) -> Result<(), Strin
     Err(msg)
 }
 
+/// Whether a run whose folders are checked may load from `path` read at `depth`, recording
+/// nothing (no refusal, no log): for folders nobody named for this use, which a caller skips
+/// when they fail (system CUDA on the library path, `libs::cuda_search_dirs_here`). Ok in any
+/// other run.
+pub fn passes(path: &Path, depth: Depth) -> Result<(), Verdict> {
+    if !checks_folders() {
+        return Ok(());
+    }
+    match cached_verdict(path, depth) {
+        Verdict::AdminOnly | Verdict::Absent => Ok(()),
+        v => Err(v),
+    }
+}
+
+/// Why `v` fails the folder rule, for messages (`C:\x can also be changed by Everyone`).
+pub fn finding(v: &Verdict) -> String {
+    match v {
+        Verdict::Open { path, who } => {
+            format!(
+                "{} can also be changed by {}",
+                path.display(),
+                account_name(who)
+            )
+        }
+        Verdict::Unreadable { path, error } => format!(
+            "the permissions of {} could not be read ({error})",
+            path.display()
+        ),
+        Verdict::AdminOnly | Verdict::Absent => "it is not limited to administrators".to_string(),
+    }
+}
+
 /// [`admit`] without keeping the refusal.
 fn evaluate(u: Use, what: &str, at: Option<(&Path, Depth)>) -> Result<(), String> {
     let Some(p) = current() else {
@@ -443,20 +472,7 @@ fn refusal_text(
     folder: &Path,
     v: &Verdict,
 ) -> String {
-    let why = match v {
-        Verdict::Open { path, who } => {
-            format!(
-                "{} can also be changed by {}",
-                path.display(),
-                account_name(who)
-            )
-        }
-        Verdict::Unreadable { path, error } => format!(
-            "the permissions of {} could not be read ({error})",
-            path.display()
-        ),
-        Verdict::AdminOnly | Verdict::Absent => "it is not limited to administrators".to_string(),
-    };
+    let why = finding(v);
     let verb = match u {
         Use::Runtime => "load",
         Use::Tools => "run",

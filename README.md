@@ -1692,7 +1692,8 @@ that account could have changed. Each command line command is therefore one of t
   it passed for programs and libraries named without a folder, and gives a tool it starts the
   system folders alone. It still finds a system CUDA, cuDNN or TensorRT install through the `PATH`
   it started with (never in System32 or the Windows folder); each such folder is checked with the
-  files in it.
+  files in it, and one that others can change is skipped with a warning (the search goes on). A
+  folder `CUDA_PATH` names that others can change is refused instead.
 
 When an elevated command is refused, use one of these instead:
 

@@ -1334,14 +1334,15 @@ fn dir_non_empty(dir: &Path) -> bool {
 /// Whether a system CUDA install (CUDA 12 runtime, cuBLAS, cuDNN 9 in the CUDA search
 /// directories, `extra` first) makes the `cuda-libs` download unnecessary. Only asked with an
 /// NVIDIA GPU (`nvidia`). A command that loads nothing (`list-resources`, `diagnostics`,
-/// `setup-onnxruntime`; [`crate::backend::load_guard::loads_nothing`]) looks for the files; any
+/// `setup-onnxruntime`; [`crate::backend::load_guard::uses_none`]) looks for the files; any
 /// other process loads them ([`crate::backend::libs::system_cuda_present`], `extra` unused), so
 /// a library that is there but does not load is not counted.
 pub(crate) fn system_cuda(nvidia: bool, extra: &[&Path]) -> bool {
     if !nvidia {
         return false;
     }
-    if crate::backend::load_guard::loads_nothing() {
+    use crate::backend::load_guard::{Use, uses_none};
+    if uses_none(&[Use::Runtime]) {
         crate::backend::libs::cuda_core_files_present(extra)
     } else {
         crate::backend::libs::system_cuda_present()

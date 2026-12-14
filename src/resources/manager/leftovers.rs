@@ -387,9 +387,15 @@ fn sibling_of(target: &Path, what: &str) -> Option<PathBuf> {
 /// Restore a runtime install that is missing after a swap a crash cut between its two renames
 /// (RA resources-10; see the module docs): `target` is `<root>/<dest>` of a runtime. Takes the
 /// download lock (skipped while another process holds it). True when `target` exists afterwards.
+/// A run whose folders are checked (S1d, elevated) returns before it takes the lock, makes `root`
+/// or writes anything: `root` may come from a manifest the service's account can plant
+/// (`in_use`), and the next ordinary start settles the set-aside install.
 pub(crate) fn recover_missing(root: &Path, target: &Path) -> bool {
     if std::fs::symlink_metadata(target).is_ok() {
         return true;
+    }
+    if crate::backend::load_guard::checks_folders() {
+        return false;
     }
     let Some(parent) = target.parent() else {
         return false;
@@ -827,6 +833,8 @@ mod tests {
             Elevation::Administrator,
             || {
                 assert!(!recover_missing(&t.0, &target));
+                // Review round 5 C: no download lock taken, so nothing is written in `root`.
+                assert!(!t.0.join(LOCK_FILE).exists());
                 assert!(run(&t.0, &[]).is_empty());
             },
         );
