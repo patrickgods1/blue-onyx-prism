@@ -329,10 +329,25 @@ function Get-BopHardLinkNames([string]$Path) {
 # links) and one of them is not in $Root; empty for a file with one name. Every name shares the
 # file's one security descriptor, so a permission written through the name in $Root would change
 # the file under a name elsewhere too. By path, best effort, as the link checks are.
+#
+# fsutil names every folder by its long name, while $Root may be spelled with a short (8.3) one
+# (C:\Users\RUNNER~1\...): when no name starts with $Root as given, its long spelling is the name
+# of $Path itself less what follows $Root (the walk builds $Path from $Root and long names it
+# listed), taken only when exactly one name ends that way; otherwise every name counts as outside.
 function Get-BopNamesOutside([string]$Root, [string]$Path) {
     if (-not (Test-BopHardLinked $Path)) { return @() }
-    $top = [System.IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
-    return @(Get-BopHardLinkNames $Path | Where-Object { -not $_.StartsWith($top, [System.StringComparison]::OrdinalIgnoreCase) })
+    $root = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $top = $root + '\'
+    $names = @(Get-BopHardLinkNames $Path)
+    if (@($names | Where-Object { $_.StartsWith($top, [System.StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) {
+        $full = [System.IO.Path]::GetFullPath($Path)
+        if ($full.StartsWith($top, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $full.Substring($root.Length)
+            $own = @($names | Where-Object { $_.EndsWith($rel, [System.StringComparison]::OrdinalIgnoreCase) })
+            if ($own.Count -eq 1) { $top = $own[0].Substring(0, $own[0].Length - $rel.Length) + '\' }
+        }
+    }
+    return @($names | Where-Object { -not $_.StartsWith($top, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
 function Test-BopLink([System.IO.FileAttributes]$Attributes) {

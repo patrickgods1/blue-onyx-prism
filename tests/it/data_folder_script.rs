@@ -408,23 +408,22 @@ fn the_msi_waits_for_the_service_process_to_end() {
     for path in ["Where-Object Path", "ExecutablePath", "INSTALLFOLDER"] {
         assert!(!script.contains(path), "no process path counts: {script}");
     }
+    // The stand-ins are copies of PING.EXE under a name of this run's own, and the line looks for
+    // that name instead: a blue-onyx-prism-service.exe that another test runs meanwhile
+    // (remove_data_folder runs the real one, as this account) is never counted, nor a real service.
+    let filter = "'Name = ''blue-onyx-prism-service.exe'''";
+    assert_eq!(script.matches(filter).count(), 1, "{script}");
+    let stand_name = format!("bop-wait-{}.exe", std::process::id());
+    let stand_filter = format!("'Name = ''{stand_name}'''");
+    let line = line.replace(filter, &stand_filter);
     // The line with another owner and limit.
     let with = |sid: &str, seconds: u32| {
         line.replace(owner, &format!("$owner = '{sid}'; "))
             .replace(limit, &format!("$limit = {seconds}; "))
     };
 
-    // A real service of this name (another install) would be waited for too: skip then.
-    let tasks = Command::new(system32() + "tasklist.exe")
-        .args(["/FI", "IMAGENAME eq blue-onyx-prism-service.exe", "/NH"])
-        .output()
-        .expect("tasklist");
-    if String::from_utf8_lossy(&tasks.stdout).contains("blue-onyx-prism-service") {
-        eprintln!("skipped: a blue-onyx-prism-service process runs on this machine");
-        return;
-    }
     let base = common::temp_dir("msi_wait_service_exit");
-    let exe = base.join("blue-onyx-prism-service.exe");
+    let exe = base.join(&stand_name);
     std::fs::copy(Path::new(&system32()).join("PING.EXE"), &exe).unwrap();
     // ping -n <count>: about count - 1 seconds.
     let stand_in = |count: &str| {
@@ -497,9 +496,7 @@ fn the_msi_waits_for_the_service_process_to_end() {
     // A process whose owner cannot be read (here GetOwnerSid named as a method that does not
     // exist, so every call fails) is counted as the service's while it runs, and the line says
     // so: a timeout never lets setup go on past a live process.
-    let filter = "'Name = ''blue-onyx-prism-service.exe'''";
     let method = "-MethodName GetOwnerSid ";
-    assert_eq!(script.matches(filter).count(), 1, "{script}");
     assert_eq!(script.matches(method).count(), 1, "{script}");
     let mut unread = stand_in("60");
     std::thread::sleep(Duration::from_millis(300));
@@ -520,7 +517,7 @@ fn the_msi_waits_for_the_service_process_to_end() {
     // as a hang: exit 1 on an install, 0 on an uninstall.
     for (remove_value, want) in [(0, 1), (1, 0)] {
         let broken = line
-            .replace(filter, "'Name = '")
+            .replace(&stand_filter, "'Name = '")
             .replace(remove, &format!("$remove = {remove_value}; "));
         let (code, text) = run_line(&broken);
         assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");

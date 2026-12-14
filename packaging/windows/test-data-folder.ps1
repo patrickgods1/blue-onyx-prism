@@ -246,9 +246,19 @@ Set-FileSddl (Join-Path $elsewhere 'theirs.txt') "D:PAI(A;;FA;;;$me)(A;;FA;;;SY)
 New-Item -ItemType HardLink -Path (Join-Path $s1bh 'logs\linked.txt') -Target (Join-Path $elsewhere 'theirs.txt') | Out-Null
 Check (Test-BopHardLinked (Join-Path $s1bh 'logs\linked.txt')) 'a file with a second name is seen as one'
 Check (-not (Test-BopHardLinked (Join-Path $s1b 'config.json'))) 'a file with one name is not'
+# fsutil names every folder by its long name; $Base may be spelled with a short (8.3) one (a
+# runner's TEMP is C:\Users\RUNNER~1\...), which Get-BopNamesOutside has to see through.
+Add-Type -Namespace BopTest -Name LongPath -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint size);'
+function Get-LongPath([string]$Path) {
+    $sb = New-Object System.Text.StringBuilder 32768
+    if ([BopTest.LongPath]::GetLongPathNameW($Path, $sb, 32768) -eq 0) { throw "GetLongPathNameW could not spell $Path" }
+    return $sb.ToString()
+}
 $names = @(Get-BopHardLinkNames (Join-Path $s1bh 'logs\linked.txt') | Sort-Object)
-Check ((@($names) -join '|') -ceq (@((Join-Path $s1bh 'logs\linked.txt'), (Join-Path $elsewhere 'theirs.txt')) | Sort-Object) -join '|') "both names are listed ($($names -join ', '))"
-Check ((@(Get-BopNamesOutside $s1bh (Join-Path $s1bh 'logs\linked.txt')) -join '|') -ceq (Join-Path $elsewhere 'theirs.txt')) 'the name outside the root is the one named'
+$want = @((Get-LongPath (Join-Path $s1bh 'logs\linked.txt')), (Get-LongPath (Join-Path $elsewhere 'theirs.txt')) | Sort-Object)
+Check ((@($names) -join '|') -ieq ($want -join '|')) "both names are listed ($($names -join ', '); want $($want -join ', '))"
+$outsideNames = @(Get-BopNamesOutside $s1bh (Join-Path $s1bh 'logs\linked.txt'))
+Check (($outsideNames -join '|') -ieq (Get-LongPath (Join-Path $elsewhere 'theirs.txt'))) "the name outside the root is the one named ($($outsideNames -join ', '))"
 Check (@(Get-BopNamesOutside $s1b (Join-Path $s1b 'config.json')).Count -eq 0) 'a file with one name has none outside'
 $linkedBefore = FileSddl (Join-Path $elsewhere 'theirs.txt')
 $r = Install $s1bh
