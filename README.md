@@ -1806,7 +1806,8 @@ under the same rule (`-DataRoot` names another, which must also pass the name ru
 the config names below: never in the Windows folder, Program Files, ProgramData or a profile): its config, downloads, models, logs, cache,
 accounts and HTTPS key, and by default the dataset and training runs are all there, and the install
 dir holds only the program (the service gets no permission on it). The config's `download_dir` must
-be the data root (a new config made at the first start is). The console `blue-onyx-prism.exe` looks
+be the data root and it must name a `cache_dir` (without one the service caches beside its exe);
+a new config made at the first start does both. The console `blue-onyx-prism.exe` looks
 for a config next to itself, so pass that `--config` to work on the service's config (stop the
 service first). The MSI and the archive's script exclude each other: the script refuses while the
 MSI is installed. A data root whose permissions name LocalService (an MSI install from before the
@@ -1847,10 +1848,12 @@ want to keep from its folder as below, then remove the service as administrator 
    A run's `work` folder holds scratch files and a failed run's checkpoint (retry the export before
    upgrading if you want it). Then copy the config to
    `<data root>\blue_onyx_prism_config_service.json` and read it: set `download_dir` to the data
-   root (without one the service would keep its data beside the program, which is refused), check
-   the keys only the file sets (`download_dir`, `allowed_networks`, `detection_clients`,
-   `tls_cert_path`, `tls_key_path`, `onnxruntime_dir`, `openvino_dir`), and remove or change the
-   relative `cache_dir`, `log_path` and `save_image_path` values, which named the old folder. What
+   root (without one the service would keep its data beside the program, which is refused),
+   `cache_dir` to `<data root>\cache` and `log_path` to `<data root>\logs` (a relative value, or
+   no `cache_dir` at all, names the program's folder, where the service gets no permission; without
+   `log_path` the service writes no log file), change a relative `save_image_path`, which named
+   the old folder, and check the keys only the file sets (`download_dir`, `allowed_networks`,
+   `detection_clients`, `tls_cert_path`, `tls_key_path`, `onnxruntime_dir`, `openvino_dir`). What
    you copy inherits the data root's permissions. Never copy `openvino`, `onnxruntime`, `tools`,
    `cache` or `auth`: the service downloads or rebuilds the first four (a download over 500 MB,
    such as the CUDA libraries or the training environment, needs `allow_large_downloads` or
@@ -1859,8 +1862,8 @@ want to keep from its folder as below, then remove the service as administrator 
 4. Run `scripts\install_service.ps1 -NoStart` again: it checks every folder the copied config
    names. `openvino_dir` and `onnxruntime_dir` outside the install dir and the data root must pass
    the data root's rule, the other folder keys (`models_dir`, `cache_dir`, `save_image_path`,
-   `log_path`, `collect.dir`, `collect.review_dir`, `training.dir`) the rule below, and
-   `download_dir` must be the data root. Fix what it names and run it again until it passes.
+   `log_path`, `collect.dir`, `collect.review_dir`, `training.dir`) the rule below,
+   `download_dir` must be the data root and `cache_dir` must be there. Fix what it names and run it again until it passes.
 5. Create your account again, as administrator, with
    `blue-onyx-prism.exe --config <data root>\blue_onyx_prism_config_service.json user add <name>`;
    the service makes a new HTTPS certificate and API token too, so scripts need the new token and

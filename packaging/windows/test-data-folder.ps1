@@ -587,12 +587,13 @@ function New-InstallDir([string]$Name, [hashtable]$Config = $null) {
     return $dir
 }
 # A data root under -NamedBase (as an administrator makes it: protected) with a config naming it
-# as download_dir unless -Config names one.
+# as download_dir and its cache folder as cache_dir unless -Config names them.
 function New-DataRoot([string]$Name, [hashtable]$Config = @{}) {
     $root = Join-Path $NamedBase "root-$Name"
     New-BopProtectedFolder $root ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
     $c = @{} + $Config
     if (-not $c.ContainsKey('download_dir')) { $c['download_dir'] = $root }
+    if (-not $c.ContainsKey('cache_dir')) { $c['cache_dir'] = Join-Path $root 'cache' }
     Set-Content -LiteralPath (Join-Path $root 'blue_onyx_prism_config_service.json') -Value ($c | ConvertTo-Json)
     return $root
 }
@@ -703,7 +704,13 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     Check ($r.Code -ne 0 -and $r.Text -match 'names no download_dir') "a data root config without download_dir is refused ($($r.Text))"
     Set-Content -LiteralPath (Join-Path $taken 'blue_onyx_prism_config_service.json') -Value (@{ download_dir = $taken } | ConvertTo-Json)
     $r = Invoke-Check $dir '' $taken
-    Check ($r.Code -eq 0) "a data root config naming the data root passes: a second run ($($r.Text))"
+    Check ($r.Code -ne 0 -and $r.Text -match 'names no cache_dir, so the service would keep its model cache in the install dir') "a data root config without cache_dir (the service's default is beside its exe) is refused ($($r.Text))"
+    Set-Content -LiteralPath (Join-Path $taken 'blue_onyx_prism_config_service.json') -Value (@{ download_dir = $taken; cache_dir = '' } | ConvertTo-Json)
+    $r = Invoke-Check $dir '' $taken
+    Check ($r.Code -eq 0) "a data root config naming the data root, with no cache, passes: a second run ($($r.Text))"
+    Set-Content -LiteralPath (Join-Path $taken 'blue_onyx_prism_config_service.json') -Value (@{ download_dir = $taken; cache_dir = (Join-Path $taken 'cache') } | ConvertTo-Json)
+    $r = Invoke-Check $dir '' $taken
+    Check ($r.Code -eq 0) "a data root config naming the data root and a cache in it passes ($($r.Text))"
     $r = Invoke-Check $dir '' (Join-Path $dir 'data')
     Check ($r.Code -ne 0 -and $r.Text -match 'data root .* in it or above it') "a data root in the install dir is refused ($($r.Text))"
     $r = Invoke-Check $dir '' (Split-Path -Parent $dir)

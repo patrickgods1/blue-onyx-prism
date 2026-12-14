@@ -324,7 +324,8 @@ if (Test-Path -LiteralPath (Join-Path $Root 'training\r1\work')) { Fail 'robocop
 Remove-Item -LiteralPath (Join-Path $Root 'models\IPcam-general.onnx')
 # The config copied as it was, then the second run (README's step 4) checks what it names: no
 # download_dir (the service would keep its data in the install dir), then a relative cache_dir and
-# log_path (the old folder's, now the install dir's), are refused; with those fixed it passes.
+# log_path (the old folder's, now the install dir's), and then no cache_dir (the service's default
+# is beside its exe), are refused; with both in the data root it passes.
 Copy-Item -LiteralPath (Join-Path $Old $Cfg) -Destination (Join-Path $Root $Cfg)
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -eq 0 -or $r.Text -notmatch 'names no download_dir') { Fail "the copied config without download_dir was not refused (exit $($r.Code)): $($r.Text)" }
@@ -334,7 +335,11 @@ $c | Add-Member -NotePropertyName download_dir -NotePropertyValue $Root
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -eq 0 -or $r.Text -notmatch 'cache_dir .* is in the install dir') { Fail "the copied config's relative cache_dir was not refused (exit $($r.Code)): $($r.Text)" }
 $c.PSObject.Properties.Remove('cache_dir')
-$c.PSObject.Properties.Remove('log_path')
+[System.IO.File]::WriteAllText((Join-Path $Root $Cfg), ($c | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+$r = Invoke-Script 'install_service.ps1' $installArgs
+if ($r.Code -eq 0 -or $r.Text -notmatch 'names no cache_dir') { Fail "the copied config without cache_dir was not refused (exit $($r.Code)): $($r.Text)" }
+$c | Add-Member -NotePropertyName cache_dir -NotePropertyValue (Join-Path $Root 'cache')
+$c.log_path = Join-Path $Root 'logs'
 [System.IO.File]::WriteAllText((Join-Path $Root $Cfg), ($c | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -ne 0) { Fail "the run with the reviewed config failed (exit $($r.Code)): $($r.Text)" }

@@ -41,8 +41,9 @@
       repaired: a folder that fails stays as it is and the script stops. The service starts with
       --config <data root>\blue_onyx_prism_config_service.json, so its config, downloads,
       models, logs, cache, accounts and HTTPS key, dataset and training runs are all in the data
-      root, whose download_dir must be the data root itself; the install dir holds only the
-      program, and the service gets no permission there.
+      root, whose download_dir must be the data root itself and which must name a cache_dir
+      (without one the service caches beside its exe); the install dir holds only the program,
+      and the service gets no permission there.
     - No install in an earlier version's layout, which kept its config and data beside the exe
       (a blue_onyx_prism_config*.json; models, dataset, auth or training holding anything): not
       in the install dir, and not beside the exe the existing service runs (its command line must
@@ -533,6 +534,12 @@ if ($cfg) {
     if (-not $dd -or -not (Test-BopSamePath $dd $dataRoot)) {
         $named = if ($dd) { "names the download_dir $dd" } else { "names no download_dir (the service would keep its data in the install dir)" }
         Stop-Install "$cfgFile $named, not the data root $dataRoot. Set download_dir to $dataRoot in it (or move it away to start from defaults) and run this script again."
+    }
+    # Without a cache_dir key the service uses cache beside its exe, in the install dir, where it
+    # gets no permission (and writes that default back into the config). An empty one turns the
+    # cache off; any other is checked with the folders below.
+    if ($null -eq $cfg.PSObject.Properties['cache_dir']) {
+        Stop-Install "$cfgFile names no cache_dir, so the service would keep its model cache in the install dir $InstallDir, where it gets no permission. Set cache_dir to $(Join-Path $dataRoot 'cache') in it and run this script again."
     }
     # The runtime folders the config names (relative ones against the install dir, as the service
     # resolves them): the service loads DLLs from them. One in the install dir or the data root

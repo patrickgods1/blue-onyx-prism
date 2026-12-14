@@ -149,7 +149,8 @@ foreach ($part in @(
         'Never copy openvino, onnxruntime, tools, cache or auth',
         '4) Run scripts\install_service.ps1 -NoStart again',
         '--config "C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json" user add',
-        'a relative cache_dir, log_path or save_image_path named the old folder',
+        'cache_dir C:\ProgramData\BlueOnyxPrism\cache and log_path C:\ProgramData\BlueOnyxPrism\logs',
+        'a relative save_image_path named the old folder',
         'new HTTPS certificate and API token',
         '6) Start the service (net start BlueOnyxPrismService)',
         'Upgrading an archive install')) {

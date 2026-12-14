@@ -36,7 +36,8 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   from the old folder; it keeps the data), extract the new release to a new folder and run its
   `install_service.ps1 -NoStart`, copy `dataset`, `models` and `training` (without its runs'
   `work`) with `robocopy /E /XJ /SL` and the config into the data root (set `download_dir` to the
-  data root; check `allowed_networks`, `detection_clients`, the TLS paths, `onnxruntime_dir` and
+  data root and `cache_dir` and `log_path` to folders in it; check `allowed_networks`,
+  `detection_clients`, the TLS paths, `onnxruntime_dir` and
   `openvino_dir`), never `openvino`, `onnxruntime`, `tools`, `cache` or `auth`, run
   `install_service.ps1 -NoStart` again, which checks every folder the copied config names, and
   create your account again with `user add` (a new HTTPS certificate and API token too). A folder
