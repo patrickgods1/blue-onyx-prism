@@ -257,6 +257,24 @@ fn spot_box(label: &str, bbox: [f32; 4], width: u32, height: u32) -> Result<[f32
     Ok(c)
 }
 
+/// [`spot_box`] of a new parked spot, or 400 when `label` does not park: never a person or an
+/// animal (they move on, and their frames are the ones a dataset needs most), nor a class this
+/// build cannot place (`statics::may_be_static`, the rule the static spots follow). Retiring a
+/// spot takes any label, so one parked before this rule can still be forgotten.
+fn parkable_box(label: &str, bbox: [f32; 4], width: u32, height: u32) -> Result<[f32; 4], Problem> {
+    let c = spot_box(label, bbox, width, height)?;
+    if !labels::statics::may_be_static(label) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "label: '{label}' is not a class that parks (people, animals and classes outside \
+                 the vehicle and COCO lists never form a parked spot); accept the box instead"
+            ),
+        ));
+    }
+    Ok(c)
+}
+
 /// `GET /v1/review/spots?camera=<c>`: the camera's parked spots (every frame size, retired ones
 /// too), its rejected spots as of today (in the configured zone), derived from the history
 /// ([`labels::spots::CameraMemory::rejected_spots`]), `moved_at`, and how many spots
@@ -315,7 +333,7 @@ pub(in crate::server) async fn spots_parked(
             Ok(r) => r,
             Err(e) => return json_fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         };
-        let bbox = match spot_box(&b.label, b.bbox, rec.width, rec.height) {
+        let bbox = match parkable_box(&b.label, b.bbox, rec.width, rec.height) {
             Ok(c) => c,
             Err((s, m)) => return json_fail(s, m),
         };

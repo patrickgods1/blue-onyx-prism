@@ -45,5 +45,31 @@ fn main() -> ExitCode {
     blue_onyx_prism::panic::install();
     // Before any thread starts (Linux glibc: arena cap, fixed mmap threshold).
     blue_onyx_prism::backend::memory::tune_allocator();
-    bench_main(Cli::parse().args, None)
+    let args = Cli::parse().args;
+    // S1d: this binary loads the runtimes only (not to list the image sets); an elevated run
+    // checks their folders first.
+    use blue_onyx_prism::backend::load_guard::{self, Class};
+    let class = Class::of(!args.list_datasets, false);
+    if load_guard::install("blue-onyx-prism-benchmark", class).is_elevated() {
+        let file = args
+            .config
+            .clone()
+            .unwrap_or_else(blue_onyx_prism::config::Config::default_config_path);
+        let checked = blue_onyx_prism::config::Config::load_or_default(&file)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|c| blue_onyx_prism::cli::guard_preflight(&c, class, false));
+        if let Err(e) = checked {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let code = bench_main(args, None);
+    let refusals = load_guard::refusals();
+    if refusals.is_empty() {
+        return code;
+    }
+    for r in refusals {
+        eprintln!("error: {r}");
+    }
+    ExitCode::FAILURE
 }

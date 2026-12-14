@@ -2353,12 +2353,12 @@ process.stdout.write(JSON.stringify({
     let got = node_with(driver, &json!({"dataset": dataset}));
     assert_eq!(
         got["many"],
-        "The dataset check has 27 open suggestions (12 missing boxes, 5 labels to verify, 3 other class, 7 better boxes) on 20 frames. \
+        "The refine check has 27 open suggestions (12 missing boxes, 5 labels to verify, 3 other class, 7 better boxes) on 20 frames. \
          An export uses the labels as they are: answer them on the Refine tab first, or export anyway."
     );
     assert_eq!(
         got["one"],
-        "The dataset check has 1 open suggestion (1 missing boxes, 0 labels to verify, 0 other class, 0 better boxes) on 1 frame. \
+        "The refine check has 1 open suggestion (1 missing boxes, 0 labels to verify, 0 other class, 0 better boxes) on 1 frame. \
          An export uses the labels as they are: answer them on the Refine tab first, or export anyway."
     );
     assert_eq!(got["link"], "Refine tab");

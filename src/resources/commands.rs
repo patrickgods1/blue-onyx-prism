@@ -141,6 +141,12 @@ pub fn requested_exports(req: &FetchRequest, os: &str, arch: &str) -> Vec<&'stat
     out
 }
 
+/// Whether exporting `res` runs the exporter (uv and Python): a model with an export recipe. A
+/// training base pin (`train-base:*`) is refused by the export before anything starts.
+pub fn runs_exporter(res: &Resource) -> bool {
+    res.model_name().is_some() && catalog::export_recipe(res).is_some()
+}
+
 /// Export `res` now (CLI). The toolchain download needs `allow_large` unless it is installed.
 pub fn export_model(config: &Config, res: &'static Resource, allow_large: bool) -> Result<()> {
     use super::export;

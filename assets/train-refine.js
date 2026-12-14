@@ -795,7 +795,7 @@
     var r = RefineFloor.reports(state).recall;
     var sizes = r ? (r.recall_by_size || []) : [];
     if (!sizes.length) {
-      box.appendChild(el('p', 'muted small', 'After a dataset check, this shows how often a model that never saw the camera day found objects of each size.'));
+      box.appendChild(el('p', 'muted small', 'After a refine check, this shows how often a model that never saw the camera day found objects of each size.'));
       return;
     }
     box.appendChild(el('h3', null, 'Recall by size'));
@@ -949,7 +949,7 @@
     }
     box.appendChild(el('p', null, plural(t.spots, 'static spot', 'static spots') + ' on ' +
       plural(t.labelled_boxes, 'labelled box', 'labelled boxes') + '; ' +
-      plural(t.open_adds, 'missing box', 'missing boxes') + ' suggested there by the dataset check.' +
+      plural(t.open_adds, 'missing box', 'missing boxes') + ' suggested there by the refine check.' +
       (j.truncated ? ' The busiest ' + j.spots.length + ' are listed.' : '')));
     var wrap = el('div', 'scroll');
     var table = el('table', 'rcards');
@@ -988,7 +988,7 @@
     wrap.appendChild(table);
     box.appendChild(wrap);
     PrismSort.attach(table, { key: 'spots', columns: { 2: { off: true } } });
-    box.appendChild(el('p', 'muted small', 'Frames: reviewed frames with a labelled box at the spot. Missing here: suggestions of the dataset check for a box nobody drew at the spot; nothing is added until you confirm.'));
+    box.appendChild(el('p', 'muted small', 'Frames: reviewed frames with a labelled box at the spot. Missing here: suggestions of the refine check for a box nobody drew at the spot; nothing is added until you confirm.'));
   }
 
   // The last read asked for wins (a read started before an accept may land after it).
@@ -1212,7 +1212,7 @@
     if (j.saved) {
       state.textContent = 'Saved: objects ' + RF.phrase(j.saved) + ' are too small.';
     } else {
-      var from = j.suggested.from === 'last_check' ? 'the last dataset check\'s input size'
+      var from = j.suggested.from === 'last_check' ? 'the last refine check\'s input size'
         : (j.suggested.from === 'last_run' ? 'your last training run\'s input size' : 'a common input size');
       state.textContent = 'No floor is saved: nothing is left out for size. The form holds a suggestion (10 px, ' + from + ').';
     }

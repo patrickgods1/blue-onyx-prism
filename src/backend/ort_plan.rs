@@ -71,11 +71,17 @@ pub(crate) fn missing_deps_reason_with(
     let fix = match download_hint {
         Some(h) if missing.iter().any(|d| d.cuda_lib) => h.to_string(),
         _ => format!(
-            "install it or add its directory to {}",
+            "install it or add its directory to {}{}",
             if cfg!(windows) {
                 "PATH"
             } else {
                 "LD_LIBRARY_PATH"
+            },
+            if super::load_guard::checks_folders() {
+                " (run as administrator or root, that folder and the files in it must be \
+                 changeable by administrators and this account only)"
+            } else {
+                ""
             }
         ),
     };
@@ -125,21 +131,11 @@ const LIBRARY_PATH_VAR: &str = "DYLD_LIBRARY_PATH";
 const LIBRARY_PATH_VAR: &str = "LD_LIBRARY_PATH";
 
 /// The first of `names` that exists as a file in `dirs` (the ONNX Runtime dir, `cuda-libs`)
-/// or the system CUDA directories ([`libs::cuda_search_dirs`], the directories
-/// [`libs::probe_cuda_library`] loads from), without loading it.
-fn find_cuda_file(names: &[&str], dirs: &[&Path]) -> Option<PathBuf> {
-    let home = std::env::var_os("CUDA_PATH").or_else(|| std::env::var_os("CUDA_HOME"));
-    let lp = std::env::var_os(LIBRARY_PATH_VAR);
-    let search = libs::cuda_search_dirs(
-        dirs,
-        (home.as_deref(), lp.as_deref()),
-        cfg!(windows),
-        cfg!(target_os = "linux"),
-    );
-    names
-        .iter()
-        .flat_map(|n| search.iter().map(move |d| d.join(n)))
-        .find(|p| p.is_file())
+/// or the system CUDA directories, without loading it: the same search, and in an elevated run
+/// the same `PATH` it started with and the same skipped folders, as [`libs::probe_cuda_library`]
+/// ([`libs::cuda_search_dirs_here`]), so a file reported present is one a session can load.
+pub(super) fn find_cuda_file(names: &[&str], dirs: &[&Path]) -> Option<PathBuf> {
+    libs::cuda_search_dirs_here(dirs).find(names).ok()
 }
 
 /// Whether any of `names` exists ([`find_cuda_file`]); nothing is loaded.

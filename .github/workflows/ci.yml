@@ -95,6 +95,44 @@ jobs:
         shell: bash
         timeout-minutes: 10
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-openvino --dest target/release/openvino
+      # Hosted Windows runners run elevated, so the Windows smoke loads its runtimes from Program Files.
+      # An elevated server refuses runtime folders others can change (S1d, README "Commands run as
+      # administrator or root"), and the workspace's volume lets every signed-in user change them.
+      # The folder is made first: Program Files' inherited DACL lets Users only read what is made
+      # in it; should a runner image grant more, the folder gets a protected DACL of its own here
+      # (administrators and SYSTEM full, Users read and run). The server's own check is the test.
+      - name: Make the smoke's runtime folder (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:ProgramFiles 'bop-ci'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          # Everyone, Authenticated Users, Users, Interactive, Network: only read and run (with
+          # GENERIC_READ / GENERIC_EXECUTE on inherit-only entries).
+          $broad = 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-5-2'
+          $readRun = 0x1200A9L -bor 0xA0000000L
+          $rules = (Get-Acl -LiteralPath $dest).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+          $open = @($rules | Where-Object {
+              $_.AccessControlType -eq 'Allow' -and $broad -contains $_.IdentityReference.Value -and
+              ((([int64]$_.FileSystemRights) -band 0xFFFFFFFFL) -band (-bnot $readRun)) -ne 0
+            })
+          if ($open.Count -gt 0) {
+            Write-Host "Program Files lets others change what is made in it here; protecting $dest"
+            icacls $dest /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q
+            if ($LASTEXITCODE -ne 0) { throw "icacls failed ($LASTEXITCODE)" }
+          }
+          icacls $dest
+          "BOP_CI_RUNTIMES=$dest" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_ENV
+      - name: Fetch the smoke's runtimes into Program Files (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          scripts/ci/retry.sh 4 20 target/release/blue-onyx-prism.exe setup-openvino --dest "$BOP_CI_RUNTIMES/openvino"
+          scripts/ci/retry.sh 4 20 target/release/blue-onyx-prism.exe setup-onnxruntime --flavor cpu --dir "$BOP_CI_RUNTIMES/onnxruntime"
       # IPcam-general detects the test image's car and bicycle as "vehicle", so every smoke run
       # can require at least one prediction with that label (a provider that answers success with
       # no boxes fails).
@@ -111,18 +149,24 @@ jobs:
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- download-models --name rt-detrv2-s --dir target/release/models
       # Each smoke run uses its own port so a slow shutdown of the previous server cannot collide.
       # scripts/ci/smoke.sh <bin> <client> <port> <provider substring> <server args...>
-      # MODEL_NAME / EXPECT_LABEL are set for the whole job below.
+      # MODEL_NAME / EXPECT_LABEL are set for the whole job below. On Windows (elevated) every
+      # smoke run names both runtime folders in Program Files: an unnamed one is looked for in the
+      # exe dir, which others can change there, and the server would refuse to start.
       - name: Smoke test (OpenVINO CPU)
         shell: bash
         timeout-minutes: 10
         run: |
           set -euo pipefail
           EXE=""
-          case "$RUNNER_OS" in Windows) EXE=".exe";; esac
+          RT=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            EXE=".exe"
+            RT=(--openvino-dir "$BOP_CI_RUNTIMES/openvino" --onnxruntime-dir "$BOP_CI_RUNTIMES/onnxruntime")
+          fi
           scripts/ci/smoke.sh "target/release/blue-onyx-prism$EXE" "target/release/test-blue-onyx-prism$EXE" \
             32168 "OpenVINO" \
             --model target/release/models/IPcam-general.onnx --family yolo5 --force-cpu \
-            --cache-dir target/release/cache
+            --cache-dir target/release/cache ${RT[@]+"${RT[@]}"}
       - name: Fetch ONNX Runtime (CPU)
         shell: bash
         timeout-minutes: 10
@@ -142,11 +186,17 @@ jobs:
         run: |
           set -euo pipefail
           EXE=""
-          case "$RUNNER_OS" in Windows) EXE=".exe";; esac
+          ORT=target/release/onnxruntime
+          RT=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            EXE=".exe"
+            ORT="$BOP_CI_RUNTIMES/onnxruntime"
+            RT=(--openvino-dir "$BOP_CI_RUNTIMES/openvino")
+          fi
           scripts/ci/smoke.sh "target/release/blue-onyx-prism$EXE" "target/release/test-blue-onyx-prism$EXE" \
             32169 "ONNX Runtime" \
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:cpu \
-            --onnxruntime-dir target/release/onnxruntime --cache-dir target/release/cache
+            --onnxruntime-dir "$ORT" --cache-dir target/release/cache ${RT[@]+"${RT[@]}"}
       # The hosted macOS runners are Apple Silicon. The IPcam YOLOv5 model is the one the CoreML
       # rewrite path (onnx_rewrite.rs) exists for. The ORT build is the CPU flavor fetched above
       # (the macOS package includes the CoreML provider).
@@ -167,7 +217,7 @@ jobs:
         continue-on-error: true
         shell: bash
         timeout-minutes: 10
-        run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-onnxruntime --flavor directml --dir target/release/onnxruntime-directml
+        run: scripts/ci/retry.sh 4 20 target/release/blue-onyx-prism.exe setup-onnxruntime --flavor directml --dir "$BOP_CI_RUNTIMES/onnxruntime-directml"
       - name: Smoke test (ONNX Runtime DirectML, WARP)
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -178,7 +228,8 @@ jobs:
           scripts/ci/smoke.sh target/release/blue-onyx-prism.exe target/release/test-blue-onyx-prism.exe \
             32171 "DirectML" \
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:directml \
-            --onnxruntime-dir target/release/onnxruntime-directml --cache-dir target/release/cache
+            --onnxruntime-dir "$BOP_CI_RUNTIMES/onnxruntime-directml" --openvino-dir "$BOP_CI_RUNTIMES/openvino" \
+            --cache-dir target/release/cache
       - name: Disk space at the end
         if: ${{ always() && runner.os == 'Linux' }}
         run: df -h .

@@ -107,9 +107,24 @@ pub fn retry_checkpoint(r: &RunRecord) -> Result<PathBuf, String> {
     })
 }
 
+/// S1d: the exporter unpickles the kept checkpoint (Ultralytics loads a `.pt` with
+/// `weights_only=False`), so a run whose folders are checked (elevated) admits `<run>/work` whole
+/// before the job is queued: a folder the service's account can write is refused, and the export
+/// is left to the service or to a run without those rights.
+pub fn admit_checkpoint(run_dir: &Path) -> Result<()> {
+    use crate::backend::load_guard::{Depth, Use, admit};
+    admit(
+        Use::Tools,
+        "the kept checkpoint (the exporter unpickles it)",
+        Some((&work_dir(run_dir), Depth::Tree)),
+    )
+    .map_err(|e| anyhow!(e))
+}
+
 /// The job that exports the failed run `r` again: its own name, folder, request and classes.
 /// `cap` supplies the environment's PyTorch build (the export itself runs on the CPU).
 pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<TrainJob> {
+    admit_checkpoint(&r.run_dir)?;
     let checkpoint = retry_checkpoint(r).map_err(|e| anyhow!(e))?;
     let cap = &cap.for_gpu(r.request.gpu.as_deref())?;
     let Some(accel) = cap.accelerator.clone() else {

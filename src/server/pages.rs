@@ -256,7 +256,10 @@ struct ModelRow {
     state_detail: Option<String>,
     /// A failed model's one-line reason and its fix ([`super::home::failure`]).
     fail: Option<super::home::Failure>,
-    provider: String,
+    /// The device's spec (`openvino:gpu.0`) and the line under it (the adapter's name), from
+    /// [`crate::worker::WorkerHandle::device_lines`].
+    device: String,
+    device_name: String,
     requests: u64,
     queue: String,
     /// What a restart would change for this model ("" = nothing).
@@ -266,15 +269,12 @@ struct ModelRow {
     best: Option<usize>,
 }
 
-/// Distinct execution providers of the loaded models, in config order.
-fn providers_in_use(reg: &ModelRegistry) -> Vec<String> {
+/// Distinct devices of the loaded models as the pages write them
+/// ([`crate::backend::DeviceInfo::shown_spec`]), in config order.
+fn devices_in_use(reg: &ModelRegistry) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in reg.workers() {
-        let p = w
-            .device
-            .read_recover()
-            .as_ref()
-            .map(|d| d.execution_provider());
+        let p = w.device.read_recover().as_ref().map(|d| d.shown_spec());
         if let Some(p) = p
             && !out.contains(&p)
         {
@@ -371,6 +371,7 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             .zip(&facts)
             .map(|(w, f)| {
                 let (state, state_class, state_detail) = state_view(w);
+                let (device, device_name) = w.device_lines();
                 ModelRow {
                     fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),
                     best: ranks
@@ -383,7 +384,8 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                     state,
                     state_class,
                     state_detail,
-                    provider: w.execution_provider(),
+                    device,
+                    device_name,
                     requests: w.metrics.requests.load(Ordering::Relaxed),
                     queue: format!("{}/{}", w.sender.len(), w.queue_capacity()),
                 }
@@ -392,7 +394,7 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         let status = super::home::view(
             &facts,
             workers.iter().position(|w| w.name == default),
-            &providers_in_use(reg),
+            &devices_in_use(reg),
         );
         let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
         let (collecting, dataset_dir) = {
@@ -416,7 +418,12 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             devices: if reg.runtime_info.available_devices.is_empty() {
                 "none".to_string()
             } else {
-                reg.runtime_info.available_devices.join(", ")
+                reg.runtime_info
+                    .available_devices
+                    .iter()
+                    .map(|d| crate::backend::device::openvino_name_spec(d))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             },
             gpus: snap.hardware.gpus.iter().map(|g| g.to_string()).collect(),
             // The device spec `auto` resolves to now ("auto device ..." read as a device's name).
@@ -499,8 +506,9 @@ struct StatsRow {
     state_class: &'static str,
     /// The failure, download or compile detail under the short state.
     state_detail: Option<String>,
+    /// The device's spec and the line under it ([`crate::worker::WorkerHandle::device_lines`]).
     device: String,
-    provider: String,
+    device_name: String,
     /// "OpenVINO 2026.0.0", "ONNX Runtime 1.24.4"; "-" before the model has loaded.
     runtime: String,
     fell_back: &'static str,
@@ -570,6 +578,7 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
             let m = &w.metrics;
             let dev = w.device.read_recover().clone();
             let (state, state_class, state_detail) = state_view(w);
+            let (device, device_name) = w.device_lines();
             StatsRow {
                 best: ranks
                     .get(&crate::registry::normalize_name(&w.name))
@@ -580,11 +589,8 @@ pub(super) async fn stats_page(State(state): State<Arc<AppState>>) -> Response {
                 state_class,
                 state_detail,
                 runtime: runtime_text(reg, &ortv, dev.as_ref()),
-                device: dev
-                    .as_ref()
-                    .map(|d| d.actual.clone())
-                    .unwrap_or_else(|| m.requested_device()),
-                provider: w.execution_provider(),
+                device,
+                device_name,
                 fell_back: match dev.as_ref().map(|d| d.fell_back) {
                     Some(true) => "yes",
                     Some(false) => "no",
@@ -629,6 +635,7 @@ pub(super) async fn stats_json(State(state): State<Arc<AppState>>) -> Json<serde
                 serde_json::json!({ "count": s.count(), "avg": s.avg(), "min": s.min(), "max": s.max() })
             };
             let (short, class, detail) = state_view(w);
+            let (device_spec, device_detail) = w.device_lines();
             serde_json::json!({
                 "name": w.name,
                 // The benchmark rank (Stats' `data-best`); null = not benchmarked.
@@ -647,6 +654,11 @@ pub(super) async fn stats_json(State(state): State<Arc<AppState>>) -> Json<serde
                 "requestedDevice": m.requested_device(),
                 "device": dev.as_ref().map(|d| d.actual.clone()),
                 "deviceName": dev.as_ref().map(|d| d.full_name.clone()),
+                // The device as the pages write it (`openvino:gpu.0`) and the line under it
+                // (the adapter's name, "fallback"; "loading", "loads on first request" or
+                // "not loaded" before it loads).
+                "deviceSpec": device_spec,
+                "deviceDetail": device_detail,
                 "fellBack": dev.as_ref().map(|d| d.fell_back),
                 "executionProvider": w.execution_provider(),
                 "queueLength": w.sender.len(),
@@ -1218,6 +1230,57 @@ mod tests {
         assert!(static_file("stats.js").is_some_and(|js| js.contains("\"data-best\"")));
     }
 
+    /// One written form for a device: Home and Stats name a loaded model's device by its spec with
+    /// the index (`openvino:gpu.0`, from a spec stored without it), the adapter's name under it;
+    /// never the runtime's `GPU` nor the provider string (which stays the API's
+    /// `executionProvider`). Before it loads: where it is headed and "not loaded".
+    #[tokio::test]
+    async fn home_and_stats_write_a_device_as_its_spec() {
+        let state = test_state();
+        let (_, json) = get_text(&state, "/v1/stats").await;
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["models"][0]["deviceDetail"], "not loaded", "{v}");
+        assert!(
+            v["models"][0]["deviceSpec"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "{v}"
+        );
+        let w = state.registry.workers()[0].clone();
+        *w.device.write().unwrap() = Some(crate::backend::DeviceInfo {
+            requested: "auto".into(),
+            actual: "GPU".into(),
+            full_name: "Intel(R) UHD Graphics 630 (iGPU)".into(),
+            fell_back: false,
+            runtime: crate::backend::Runtime::OpenVino,
+            spec: "openvino:gpu".into(),
+        });
+        w.state.set(crate::startup::ModelState::Ready);
+        let cell = "<td class=\"dev\" data-label=\"Device\">openvino:gpu.0<span class=\"sub\">\
+                    Intel(R) UHD Graphics 630 (iGPU)</span></td>";
+        let (_, home) = get_text(&state, "/").await;
+        assert!(home.contains(cell), "{home}");
+        assert!(
+            home.contains("<span class=\"v\">openvino:gpu.0"),
+            "Running on: {home}"
+        );
+        let (_, stats) = get_text(&state, "/stats").await;
+        assert!(stats.contains(cell), "{stats}");
+        assert!(!stats.contains("OpenVINO GPU ("), "{stats}");
+        let (_, json) = get_text(&state, "/v1/stats").await;
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let m = &v["models"][0];
+        assert_eq!(m["deviceSpec"], "openvino:gpu.0");
+        assert_eq!(m["deviceDetail"], "Intel(R) UHD Graphics 630 (iGPU)");
+        assert_eq!(m["device"], "GPU", "`device` keeps its meaning");
+        assert_eq!(
+            m["executionProvider"],
+            "OpenVINO GPU (Intel(R) UHD Graphics 630 (iGPU))"
+        );
+        let js = static_file("stats.js").unwrap();
+        assert!(js.contains("m.deviceSpec") && js.contains("m.deviceDetail"));
+    }
+
     /// Home's first line follows the default model (built in test states, never the machine's
     /// devices): Ready with no banner while it serves, even beside a failed model; a lazy
     /// default serves too; a loading default is not ready, with the info banner.
@@ -1339,12 +1402,12 @@ mod tests {
         assert!(stats.contains("<script src=\"/static/stats.js?v="));
         assert!(static_file("stats.js").is_some_and(|js| js.contains("fetch(\"/v1/stats\"")));
         assert!(stats.contains("class=\"stats sticky-first rcards rgrid\""));
-        // The device spec shows under the provider (it was a title only, which a finger cannot
-        // open); the provider wraps rather than being cut, so it needs no title.
+        // The device is its spec (a model not loaded: the configured one, legacy `CPU` written
+        // as its spec) with the line under it visible (a title a finger cannot open).
         assert!(
             stats.contains("ipcam-general")
                 && stats.contains(
-                    "<td class=\"dev\" data-label=\"Device\">not loaded<span class=\"sub\">CPU</span></td>"
+                    "<td class=\"dev\" data-label=\"Device\">openvino:cpu<span class=\"sub\">not loaded</span></td>"
                 ),
             "{stats}"
         );
@@ -2630,6 +2693,55 @@ console.log('ok');
         assert_eq!(got[0], (vec![], "a:hover".to_string()));
         assert_eq!(got[1].0, vec!["@media (hover: hover)".to_string()]);
         assert_eq!(got[2], (vec![], "c".to_string()));
+    }
+
+    /// The shell's small fixes: a finger gets a 44 px hit box on the term chips, the table heads'
+    /// sort buttons (not beside a "?", whose box would overlap) and the brand links; Review's
+    /// narrow rail puts a badge right of its icon and fits a short window; a card that starts with
+    /// an h3 opens without a blank band.
+    #[test]
+    fn shell_hit_boxes_narrow_rail_and_card_heads() {
+        let css = static_file("style.css").unwrap();
+        let rules = css_selectors(css);
+        let within = |media: &str, sel: &str| {
+            rules.iter().any(|(w, s)| {
+                w.iter().any(|m| m.contains(media)) && s.split(',').any(|x| x.trim() == sel)
+            })
+        };
+        for sel in [
+            "button.term.chip::before",
+            "th:not(:has(.term-q)) .th-sort::before",
+            ".topbar .brand::before",
+            ".rail .brand::before",
+        ] {
+            assert!(within("pointer: coarse", sel), "{sel}");
+        }
+        assert!(
+            !rules
+                .iter()
+                .any(|(_, s)| s.split(',').any(|x| x.trim() == "th .th-sort::before")),
+            "a sort button beside a ? gets no hit box"
+        );
+        // Room for "132" or "9.5k" (cut to "1…" once): from just past the icon's middle out to
+        // the rail's own right padding, 3 px sides.
+        assert!(css.contains(
+            ".shell[data-page=\"review\"] .rail-slot .rail-badge { position: absolute; top: -2px; \
+             left: calc(50% + 0.5rem); max-width: calc(50% - 0.5rem + var(--sp-1));"
+        ));
+        assert!(css.contains(".rail-slot .rail { padding-left: max(var(--sp-1), env(safe-area-inset-left)); padding-right: var(--sp-1); }"));
+        assert!(css.contains(
+            ".shell[data-page=\"review\"] .rail-slot .theme-switch legend { position: absolute; \
+             width: 1px; height: 1px;"
+        ));
+        assert!(within(
+            "pointer: fine",
+            ".shell[data-page=\"review\"] .rail-slot nav a"
+        ));
+        assert!(
+            rules
+                .iter()
+                .any(|(w, s)| w.is_empty() && s.starts_with(".card > :is(h2, h3):nth-child(1 of "))
+        );
     }
 
     /// Nothing inside a sideways scroller widens the page: `.scroll` is the containing block of a

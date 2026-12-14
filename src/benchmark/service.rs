@@ -1127,7 +1127,8 @@ pub(crate) fn run_runtimes(ctx: &RunContext) -> Result<Arc<Mutex<Runtimes>>> {
         Some(rt) => rt.clone(),
         None => {
             let c = &ctx.config;
-            crate::backend::libs::prepare_environment(c.openvino_dir_effective().as_deref());
+            crate::backend::libs::prepare_environment(c.openvino_dir_effective().as_deref())
+                .map_err(anyhow::Error::msg)?;
             let rt = Runtimes::new_with(
                 &CoreOptions {
                     cache_dir: c.cache_dir_path(),

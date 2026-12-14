@@ -290,7 +290,7 @@ fn result_groups(items: Vec<GroupItem>) -> Vec<ResultGroup> {
             None if *benchmarked => "Scored before held-out sets were recorded (an older \
                                      version): compares with no other run"
                 .to_string(),
-            None => "Not benchmarked yet".to_string(),
+            None => "No held-out score yet".to_string(),
         })
         .collect();
     groups
@@ -814,6 +814,10 @@ pub(super) struct CurrentDefault {
     pub(super) verifier: String,
     /// Its results on the Benchmark page's Compare step, empty when it has none.
     pub(super) bench_href: String,
+    /// Without results: its earlier runs on the Benchmark page's History step and how many
+    /// ("3 earlier runs"), empty when history keeps none either ([`CurrentDefault::with_history`]).
+    pub(super) history_href: String,
+    pub(super) history_runs: String,
 }
 
 impl CurrentDefault {
@@ -857,7 +861,29 @@ impl CurrentDefault {
                 String::new()
             },
             name,
+            ..Self::default()
         }
+    }
+
+    /// The line's third state: a default without results whose runs `benchmark-history.json`
+    /// still keeps (`history` gives the file's name for it and its run count) links them instead
+    /// of saying it was never benchmarked.
+    fn with_history(mut self, history: impl Fn(&str) -> Option<(String, usize)>) -> Self {
+        if self.name.is_empty() || !self.bench_href.is_empty() {
+            return self;
+        }
+        if let Some((key, runs)) = history(&self.name) {
+            self.history_href = format!(
+                "/benchmark/history?model={}",
+                crate::server::config_page::encode_uri_component(&key)
+            );
+            self.history_runs = if runs == 1 {
+                "1 earlier run".to_string()
+            } else {
+                format!("{runs} earlier runs")
+            };
+        }
+        self
     }
 }
 
@@ -963,7 +989,7 @@ pub(super) fn bench_text(b: Option<&BenchSummary>, err: Option<&str>) -> String 
             s
         }
         (None, Some(e)) => format!("benchmark failed: {e}"),
-        (None, None) => "not benchmarked".into(),
+        (None, None) => "no held-out score".into(),
     }
 }
 
@@ -1085,7 +1111,7 @@ pub(super) fn compare_cards(records: &[RunRecord]) -> Vec<CompareCard> {
                         .filter(|r| !row.routed && r.benchmark.is_none())
                         .map(|r| {
                             if r.state == RunState::Done {
-                                "not benchmarked".to_string()
+                                "no held-out score".to_string()
                             } else {
                                 r.state.as_str().to_string()
                             }
@@ -1321,7 +1347,10 @@ pub(super) fn tab_view(
         TRAIN => train_tab(state, page, &config, &cap(&all)).render(),
         MODELS => {
             let ranks = crate::server::benchmark::model_ranks(state);
-            models_tab(page, &config, &all, |m| ranks.contains_key(m)).render()
+            let mut tab = models_tab(page, &config, &all, |m| ranks.contains_key(m));
+            tab.current = std::mem::take(&mut tab.current)
+                .with_history(|m| super::super::history_runs(&state.config_path, m));
+            tab.render()
         }
         JOBS => JobsTab {
             shared: page,
@@ -2392,6 +2421,25 @@ mod tests {
             none.bench_href, "",
             "no results: the line links the Benchmark page"
         );
+        // The three states: results (history is not asked), history only, neither.
+        let both = CurrentDefault::of(&config, |m| m == "ipcam general")
+            .with_history(|_| Some(("IPcam General".into(), 2)));
+        assert_eq!(both.history_href, "", "results win");
+        let kept = CurrentDefault::of(&config, |_| false)
+            .with_history(|m| (m == "IPcam General").then(|| ("IPcam general".into(), 3)));
+        assert_eq!(
+            (kept.history_href.as_str(), kept.history_runs.as_str()),
+            ("/benchmark/history?model=IPcam%20general", "3 earlier runs"),
+            "history's own key in the link"
+        );
+        let one = CurrentDefault::of(&config, |_| false)
+            .with_history(|_| Some(("IPcam General".into(), 1)));
+        assert_eq!(one.history_runs, "1 earlier run");
+        let never = CurrentDefault::of(&config, |_| false).with_history(|_| None);
+        assert_eq!(
+            (never.bench_href.as_str(), never.history_href.as_str()),
+            ("", "")
+        );
         let mut bare = config.clone();
         bare.models[1].night_model = None;
         bare.models[1].verify = None;
@@ -2690,6 +2738,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Jobs history: a finished run is one line (kind, name, when, outcome) whose More holds
+    /// the rest (model, queued time, warnings, files, log); a busy run keeps its lines and
+    /// controls; the filters apply on change, Show is the no-script fallback.
+    #[test]
+    fn a_finished_job_is_one_line_until_its_more_opens() {
+        let root = crate::test_dirs::TempDir::new("train-view-jobs-line");
+        let mut busy = installed("busy", None);
+        busy.state = RunState::Running;
+        busy.output = None;
+        let (page, _) = page_of(&root, JOBS, vec![installed("a", Some("g")), busy]);
+        let row = |id: &str| -> String {
+            let at = page.find(&format!("id=\"job-{id}\"")).expect(id);
+            let end = page[at..].find("</tr>").unwrap() + at;
+            page[at..end].to_string()
+        };
+        let done = row("a");
+        let job = &done[done.find("tr-job").unwrap()..];
+        let job = &job[..job.find("</td>").unwrap()];
+        assert!(!job.contains("<br>"), "one line: {job}");
+        assert!(job.contains("tr-when"), "{job}");
+        assert_eq!(
+            done.matches("<details class=\"more-line tr-done\"").count(),
+            1,
+            "{done}"
+        );
+        let more = &done[done.find("tr-done").unwrap()..];
+        assert!(more.contains("tr-done-facts"), "{more}");
+        assert!(
+            more.contains("class=\"tr-logbox\""),
+            "the log is inside More: {more}"
+        );
+        let busy = row("busy");
+        assert!(!busy.contains("tr-done"), "{busy}");
+        assert!(busy.contains("<progress"), "{busy}");
+        assert!(busy.contains("/train/jobs/pause"), "{busy}");
+        assert!(
+            page.contains("data-no-js-only>Show</button>"),
+            "the no-script Show stays"
+        );
     }
 
     /// The training charts' scripts load on the Jobs tab with any run (its history's rows) and on

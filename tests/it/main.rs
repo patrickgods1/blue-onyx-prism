@@ -49,6 +49,7 @@ mod js_viewport;
 mod js_web_low;
 mod live_config;
 mod multi_model_http;
+mod no_runtime_cli;
 mod postprocess;
 mod provision;
 mod remove_data_folder;

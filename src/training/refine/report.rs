@@ -543,7 +543,7 @@ pub fn read(path: &Path) -> (Option<RefineReport>, Option<String>) {
             return (
                 None,
                 Some(format!(
-                    "{} is too large to be a report of the dataset check ({} bytes)",
+                    "{} is too large to be a report of the refine check ({} bytes)",
                     path.display(),
                     m.len()
                 )),
@@ -878,7 +878,7 @@ mod tests {
         let (none, why) = read(&path);
         assert!(none.is_none());
         assert!(why.unwrap().ends_with(&format!(
-            "is too large to be a report of the dataset check ({} bytes)",
+            "is too large to be a report of the refine check ({} bytes)",
             MAX_REPORT_BYTES + 1
         )));
     }

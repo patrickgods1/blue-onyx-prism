@@ -15,7 +15,7 @@
       var total = a + v + r + t;
       if (!(total > 0)) return null;
       return {
-        before: 'The dataset check has ' + plural(total, 'open suggestion', 'open suggestions') + ' (' +
+        before: 'The refine check has ' + plural(total, 'open suggestion', 'open suggestions') + ' (' +
           a + ' missing boxes, ' + v + ' labels to verify, ' + r + ' other class, ' + t + ' better boxes) on ' +
           plural(open.frames || 0, 'frame', 'frames') +
           '. An export uses the labels as they are: answer them on the ',
