@@ -43,7 +43,7 @@ fails, and always ends on the CPU. Ranking: discrete GPUs first (larger VRAM fir
 runtimes in order: NVIDIA `ort:cuda`, `ort:tensorrt`, then `ort:directml` (Windows); Intel Arc
 `openvino:gpu.N`, then `ort:directml`; AMD/other `ort:directml` (Windows). Then integrated GPUs (Intel
 via OpenVINO; DirectML on Windows for the others), Apple silicon (CoreML), and the CPU (`openvino:cpu`,
-else `ort:cpu`). An NVIDIA GPU the ONNX Runtime CUDA build has no kernels for skips CUDA: the 1.31.1 CUDA 12
+else `ort:cpu`). An NVIDIA GPU the ONNX Runtime CUDA build has no kernels for skips CUDA: the 1.32.0 CUDA 12
 build covers compute capability 6.1 (GTX 10-series), 7.5, 8.6, 8.9 and 12.0 on Windows, and 6.0 through
 12.0 (10.0 excepted) on Linux; `list-devices` and the device dropdown show the reason, and an installed
 older build that lacks the kernels is offered as an update. TensorRT 10 needs 7.5+ (Turing or newer), and
@@ -158,7 +158,7 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   choosing one and saving starts the download and switches when it is installed.
 - **Versions:** the `cpu`, `directml` and `coreml` flavors are ONNX Runtime 1.24.4, the last release
   Microsoft publishes with the DirectML provider (the 1.25+ Windows packages have none; DirectML itself is
-  in sustained engineering). The `cuda` flavor is 1.31.1 (the CUDA 12 build of `Microsoft.ML.OnnxRuntime.Gpu.*`), whose Windows build
+  in sustained engineering). The `cuda` flavor is 1.32.0 (the CUDA 12 build of `Microsoft.ML.OnnxRuntime.Gpu.*`), whose Windows build
   has Pascal kernels again. A process loads one flavor, so the versions need not match; an installed
   flavor older than the catalog's shows *update to ...* on the Resources card and `list-resources`.
 - **Sources:** all flavors are Microsoft's signed NuGet packages. `cpu` and `coreml` come from
@@ -166,7 +166,7 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   this platform's libraries are kept), `directml` from `Microsoft.ML.OnnxRuntime.DirectML` +
   `Microsoft.AI.DirectML`. `cuda` comes from `Microsoft.ML.OnnxRuntime.Gpu.Windows` /
   `.Gpu.Linux` on Microsoft's `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, in the
-  PublicPackages project whose feeds [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 251 MB on Windows, 450 MB on Linux),
+  PublicPackages project whose feeds [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 291 MB on Windows, 446 MB on Linux),
   because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards. These used to
   be GitHub release archives (github.com/microsoft/onnxruntime has answered 404 since 2026-11-18).
   An install of the same version made from those archives stays installed: nothing is downloaded

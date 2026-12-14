@@ -10,6 +10,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **ONNX Runtime CUDA 1.32.0** (was 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
+  while a running service has it loaded, at its next start (291 MB on Windows, 446 MB on Linux, both
+  under the `allow_large_downloads` gate). It still has kernels for the GTX 10-series (compute
+  capability 6.1 on Windows, 6.0 and up on Linux) and uses the same `nvidia-cuda-libs` (CUDA 12.8,
+  cuDNN 9.10). The `cpu`, `directml` and `coreml` flavors stay at 1.24.4.
 - **Windows MSI: the service runs as its own virtual account.** `BlueOnyxPrismService` now runs as
   `NT SERVICE\BlueOnyxPrismService` instead of Local Service, so no other service running as Local
   Service shares its account or logon session (another one could open the service's process and
@@ -547,10 +552,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   2026-11-18, so `setup-onnxruntime`, the Docker build and new installs failed. The versions are
   unchanged; the packages now come from Microsoft's signed NuGet packages. `cpu` / `coreml` (1.24.4)
   use `Microsoft.ML.OnnxRuntime` from nuget.org: 125 MB for every platform, against 7 to 74 MB for
-  the old per-platform archives. `cuda` (1.31.1, CUDA 12) uses `Microsoft.ML.OnnxRuntime.Gpu.Windows`
-  / `.Gpu.Linux` from Microsoft's `onnxruntime-cuda-12` feed on `aiinfra.pkgs.visualstudio.com`:
-  251 MB on Windows, 450 MB on Linux. nuget.org's GPU packages are the CUDA 13 build, without GTX
-  10-series kernels. All sizes stay under the 500 MiB `allow_large_downloads` gate. Installs made
+  the old per-platform archives. `cuda` (CUDA 12; 1.31.1 then, 1.32.0 now, see Upgrading) uses
+  `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux` from Microsoft's `onnxruntime-cuda-12` feed
+  on `aiinfra.pkgs.visualstudio.com`: 291 MB on Windows, 446 MB on Linux. nuget.org's GPU
+  packages are the CUDA 13 build, without GTX 10-series kernels. All sizes stay under the 500 MiB
+  `allow_large_downloads` gate. Installs made
   from the old archives stay installed.
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app

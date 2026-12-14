@@ -483,7 +483,7 @@ fn pascal(index: u32) -> GpuAdapter {
 
 #[test]
 fn pascal_gpu_plans_cuda_on_windows() {
-    // GTX 1070 Ti + UHD 630: the catalog's 1.31.1 CUDA build has Pascal kernels, so with large
+    // GTX 1070 Ti + UHD 630: the catalog's 1.32.0 CUDA build has Pascal kernels, so with large
     // downloads allowed the NVIDIA GPU runs CUDA; TensorRT 10 never does (7.5+).
     let mut cfg = ipcam();
     cfg.allow_large_downloads = true;
@@ -513,7 +513,7 @@ fn pascal_gpu_plans_cuda_on_windows() {
         .unwrap();
     assert!(
         cuda.summary().starts_with(
-            "will download ONNX Runtime CUDA/TensorRT (CUDA 12) 1.31.1 (251 MB), NVIDIA CUDA 12 \
+            "will download ONNX Runtime CUDA/TensorRT (CUDA 12) 1.32.0 (291 MB), NVIDIA CUDA 12 \
              + cuDNN 9.10 libraries"
         ),
         "{}",
@@ -615,7 +615,7 @@ fn outdated_cuda_flavor_is_updated() {
     assert!(n.unusable.is_some(), "{n:?}");
     assert!(!n.reason.contains("update from"), "{}", n.reason);
     assert!(inst.outdated(n.resource));
-    assert_eq!(n.resource.version, "1.31.1");
+    assert_eq!(n.resource.version, "1.32.0");
     // The current version installed: nothing to download.
     let current = inst
         .clone()
@@ -666,7 +666,7 @@ fn outdated_cuda_flavor_is_updated() {
 }
 
 /// The dev box of 2026-12 (GTX 1070 Ti + UHD 630, `auto_download: false`, large downloads not
-/// allowed): ONNX Runtime CUDA 1.31.0 installed and active, the catalog pins 1.31.1. 1.31.0 has
+/// allowed): ONNX Runtime CUDA 1.31.1 installed and active, the catalog pins 1.32.0. 1.31.1 has
 /// Pascal kernels, so the models run on it: the pin is an update that blocks nothing, and the
 /// manual message calls it one. (It used to be planned as a missing runtime that blocked every
 /// model on `ort:cuda:0`, which `auto_download: false` then turned into Failed.)
@@ -677,7 +677,7 @@ fn installed_cuda_flavor_that_runs_the_gpu_blocks_nothing() {
     let hw = win(vec![pascal(0), intel_igpu(1)]);
     let mut inst = files_only(&cfg)
         .with_resources(&["onnxruntime-cuda", CUDA_LIBS_ID, OPENVINO_RUNTIME_ID])
-        .with_version("onnxruntime-cuda", "1.31.0")
+        .with_version("onnxruntime-cuda", "1.31.1")
         .with_version(CUDA_LIBS_ID, "cuda-12.8.1+cudnn-9.8.0.87");
     inst.active_ort = Some(Flavor::Cuda);
     let mut live = inst.clone();
@@ -691,7 +691,7 @@ fn installed_cuda_flavor_that_runs_the_gpu_blocks_nothing() {
                 EpStatus::usable(Target::Cpu),
             ],
         )
-        .with_version("1.31.0"),
+        .with_version("1.31.1"),
     });
     for (what, inst) in [("snapshot", &inst), ("live probe", &live)] {
         let r = needed(&cfg, &hw, inst);
@@ -705,7 +705,7 @@ fn installed_cuda_flavor_that_runs_the_gpu_blocks_nothing() {
         assert_eq!(ids(&r), ["onnxruntime-cuda"], "{what}");
         let n = &r.needs[0];
         assert!(n.blocking_models.is_empty(), "{what}: {n:?}");
-        assert_eq!(n.update_from.as_deref(), Some("1.31.0"), "{what}");
+        assert_eq!(n.update_from.as_deref(), Some("1.31.1"), "{what}");
         assert!(n.after_restart, "{what}");
         assert_eq!(n.unusable, None, "{what}");
         let msg = r.manual_message().unwrap();
@@ -888,7 +888,7 @@ fn installed_cuda_flavor_without_kernels_for_the_gpu_blocks_with_the_reason() {
     assert!(
         msg.starts_with(&format!(
             "auto_download is off; the installed version cannot run here, needed: \
-             ONNX Runtime CUDA/TensorRT (CUDA 12) {} (251 MB) (installed 1.24.4: {why})",
+             ONNX Runtime CUDA/TensorRT (CUDA 12) {} (291 MB) (installed 1.24.4: {why})",
             catalog::ONNXRUNTIME_CUDA_VERSION
         )),
         "{msg}"
