@@ -288,7 +288,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   only shape bookkeeping with bit-identical outputs). The auto-labeler follows
   two upstream changes so its proposals stay as they were: its RF-DETR keeps the traced inference
   (rfdetr 1.12 changed `inference()`), and its MegaDetector keeps Ultralytics' NMS overlap of 0.7
-  (8.4.216 lowered the default to 0.5).
+  (Ultralytics lowered the default to 0.5 in 8.4.208).
 
 ### Added
 

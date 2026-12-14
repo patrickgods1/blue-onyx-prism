@@ -90,6 +90,8 @@ default true; `allow_large_downloads`, default false, gates > 500 MB; `download_
 **Model export** (`src/resources/export/`, the only code that runs downloaded programs; user-triggered only, never by
 `auto_download`): `tool:uv` + hashed `scripts/model-export/locks/*.txt` (regenerate with `gen_locks.sh` /
 `gen_train_locks.sh`) + the embedded `scripts/export_model.py`, all under `<data root>/tools/`.
+- The lock scripts keep one global `--exclude-newer`; a bumped package gets its own later cutoff through
+  `EXCLUDE_NEWER_PACKAGES` (`--exclude-newer-package`), so nothing else moves.
 - Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock` (`hold_tools`; refused
   with `ToolsBusy` while either is held, in any process) and never deletes a lock file. A venv whose `pyvenv.cfg` home
   is gone is not ready (rebuilt).
@@ -853,6 +855,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 - Disk trap: `cargo clean` wipes data roots under `target/` (here `target/release` holds the OpenVINO / ORT libs, the
   training env, weights such as SAM 3's 3.4 GB, the config, and any dataset or training folder placed there). Do not
   run it without moving them first.
+- uv cannot install Python onto exFAT (no links): a data root that builds Python environments must be on NTFS.
 
 ## Working style for agents
 

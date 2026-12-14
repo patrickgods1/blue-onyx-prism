@@ -1827,7 +1827,7 @@ class RfDetr:
         MPS kernel itself (it measured ~10% faster here with the same boxes, back when this script
         patched it in). Either way rfdetr's "not optimized" warning is answered. The snapshot replaces
         the model it was copied from, whose weights are then freed with the device's cached blocks, so
-        it costs no extra memory."""
+        once loaded it costs no extra memory (the CPU / MPS copy briefly doubles it while it loads)."""
         import torch
 
         compile = device.startswith("cuda")
@@ -1874,8 +1874,8 @@ class MegaDetector:
     and IR frames only and names its animals with SigLIP 2 (`md_proposals`)."""
 
     IMGSZ = 640
-    # Ultralytics' own NMS IoU, named: its predict default was 0.7 up to 8.4.197 and is 0.5 in
-    # 8.4.216 (`PREDICT_IOU`), which would drop more overlapping boxes before `nms_iou` sees them.
+    # Ultralytics' own NMS IoU, named: its predict default was 0.7 up to 8.4.207 and is 0.5 since
+    # 8.4.208 (`PREDICT_IOU`), which would drop more overlapping boxes before `nms_iou` sees them.
     MODEL_IOU = 0.7
 
     def __init__(self, weights: Path, device: str, threshold: float, nms_iou: float):
