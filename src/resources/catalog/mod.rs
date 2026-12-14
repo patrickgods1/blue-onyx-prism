@@ -398,8 +398,8 @@ pub(crate) const TOOL_ID_PREFIX: &str = "tool:";
 pub const UV_ID: &str = "tool:uv";
 /// Install directory of `tool:uv` under the download root.
 pub const UV_DEST: &str = "tools/uv";
-/// Pinned uv release (2026-10-27).
-pub const UV_VERSION: &str = "0.13.6";
+/// Pinned uv release (2026-11-17).
+pub const UV_VERSION: &str = "0.13.9";
 /// `(os, arch)` as in `std::env::consts::{OS, ARCH}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Platform {
@@ -1345,7 +1345,7 @@ mod tests {
             ULTRALYTICS_EXPORT_VERSION,
             format!("ultralytics-{ULTRALYTICS_VERSION}+assets-v8.4.0")
         );
-        for before in ["8.4.163", "8.4.184"] {
+        for before in ["8.4.163", "8.4.184", "8.4.197"] {
             assert!(export_version_matches(
                 ULTRALYTICS_EXPORT_VERSION,
                 &format!("ultralytics-{before}+assets-v8.4.0")
@@ -1356,7 +1356,7 @@ mod tests {
             ));
         }
         let rf = export_model("rfdetr-large").unwrap();
-        for before in ["5.17.0", "5.20.2"] {
+        for before in ["5.17.0", "5.20.2", "5.22.1"] {
             assert!(export_version_matches(
                 rf.version,
                 &format!(

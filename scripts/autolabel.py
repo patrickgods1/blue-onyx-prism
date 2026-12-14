@@ -1686,7 +1686,7 @@ class Sam3:
       comes out (`no_mask_decoder`): boxes and scores are computed before it.
     - Both post-processors already multiply the class score by the presence score.
     - The phrases are encoded once, then the text encoder is dropped (`encode`, `no_text_encoder`):
-      `detect` passes `text_embeds`, and `Sam3Model.forward` (transformers 5.22.1) calls the text
+      `detect` passes `text_embeds`, and `Sam3Model.forward` (transformers 5.24.0) calls the text
       encoder only without them. Load this model first: the room it leaves on the GPU is there for
       the other labelers, and its weights leave host memory too.
     - `attention_mask` stays with `text_embeds`: the processor pads to 32 tokens, and without the
@@ -1805,48 +1805,6 @@ def drop_tower(model, name: str, stub, torch, device: str) -> None:
         torch.mps.empty_cache()
 
 
-def native_grid_sample_on_mps() -> bool:
-    """Make rfdetr's deformable attention use `F.grid_sample` on MPS while no gradient is needed.
-
-    On MPS (and XLA) rfdetr samples through a gather-based bilinear path, written for training
-    (grid_sample's backward has no MPS kernel); its forward has one, which gives the same values
-    (measured: identical boxes and scores) and RF-DETR L about 10% faster. With grad enabled, or on
-    another device, rfdetr's own function runs. Both are compared once on a random input first.
-    Returns False when nothing was patched (no such function in this rfdetr, or the two differ)."""
-    try:
-        import rfdetr.models.ops.functions.ms_deform_attn_func as msda
-    except ImportError:
-        return False
-    own = getattr(msda, "_bilinear_grid_sample", None)
-    if own is None or getattr(own, "_autolabel_native", False):
-        return own is not None
-    import torch
-    import torch.nn.functional as F
-
-    try:
-        g = torch.Generator().manual_seed(0)
-        x = torch.randn(2, 8, 13, 17, generator=g).to("mps")
-        grid = (torch.rand(2, 50, 4, 2, generator=g) * 2.4 - 1.2).to("mps")  # some points outside
-        with torch.no_grad():
-            diff = (own(x, grid, padding_mode="zeros", align_corners=False)
-                    - F.grid_sample(x, grid, mode="bilinear", padding_mode="zeros", align_corners=False)).abs().max().item()
-    except Exception as e:  # noqa: BLE001 - keep rfdetr's own path
-        log(f"RF-DETR: grid_sample check failed ({type(e).__name__}: {e}); keeping rfdetr's sampling")
-        return False
-    if not diff <= 1e-4:
-        log(f"RF-DETR: grid_sample differs from rfdetr's sampling by {diff}; keeping rfdetr's")
-        return False
-
-    def bilinear(input, grid, padding_mode="zeros", align_corners=False):
-        if input.device.type == "mps" and not torch.is_grad_enabled():
-            return F.grid_sample(input, grid, mode="bilinear", padding_mode=padding_mode, align_corners=align_corners)
-        return own(input, grid, padding_mode=padding_mode, align_corners=align_corners)
-
-    bilinear._autolabel_native = True
-    msda._bilinear_grid_sample = bilinear
-    return True
-
-
 class RfDetr:
     """RF-DETR L (COCO) through the rfdetr package."""
 
@@ -1857,35 +1815,43 @@ class RfDetr:
         self.names = dict(COCO_CLASSES)
         self.model = rfdetr.RFDETRLarge(pretrain_weights=str(weights), device=device)
         self.threshold = threshold
-        if str(device).startswith("mps") and native_grid_sample_on_mps():
-            log("RF-DETR: deformable attention samples with grid_sample's MPS kernel")
         self.optimize(str(device))
 
     def optimize(self, device: str) -> None:
-        """rfdetr's inference mode, always f32: RF-DETR L overflows f16 (F32_MODELS), and f16 changed
-        boxes on a GTX 1070 Ti. On CUDA a traced copy (one image, the model's resolution, as `detect`
-        calls it) gave the same boxes ~23% faster (204 -> 157 ms); elsewhere the module is only
-        switched to export mode in place. Either way rfdetr's "not optimized" warning is answered.
-        The traced copy has its own weights; the original (kept only for rfdetr's undo) moves to the
-        CPU and the trace's cached blocks are returned, so tracing costs no device memory."""
-        import warnings
-
+        """rfdetr's inference snapshot (`RFDETR.inference`, rfdetr 1.12+: a separate predictor with its
+        own copy of the weights, which `detect` then uses), always f32: RF-DETR L overflows f16
+        (F32_MODELS), and f16 changed boxes on a GTX 1070 Ti. On CUDA a TorchScript trace (one image,
+        the model's resolution, as `detect` calls it) gave the same boxes ~23% faster (204 -> 157 ms);
+        it is named, as rfdetr's CUDA default is now a CUDA graph. Elsewhere the snapshot runs eagerly
+        in export mode; on MPS rfdetr's snapshot samples the deformable attention with grid_sample's
+        MPS kernel itself (it measured ~10% faster here with the same boxes, back when this script
+        patched it in). Either way rfdetr's "not optimized" warning is answered. The snapshot replaces
+        the model it was copied from, whose weights are then freed with the device's cached blocks, so
+        once loaded it costs no extra memory (the CPU / MPS copy briefly doubles it while it loads)."""
         import torch
 
         compile = device.startswith("cuda")
         try:
-            if compile:
-                with warnings.catch_warnings():  # shape-only branches, fixed for one size
-                    warnings.simplefilter("ignore", torch.jit.TracerWarning)
-                    warnings.simplefilter("ignore", FutureWarning)  # torch.jit's deprecation notice
-                    self.model.inference(compile=True, batch_size=1, dtype=torch.float32)
-                self.model.model.model.to("cpu")  # predict() runs the traced copy only
-                torch.cuda.empty_cache()
-            else:
-                self.model.inference(compile=False, dtype=torch.float32, inplace=True)
+            with warnings.catch_warnings():  # shape-only branches, fixed for one size
+                warnings.simplefilter("ignore", torch.jit.TracerWarning)
+                warnings.simplefilter("ignore", FutureWarning)  # torch.jit's deprecation notice
+                if compile:
+                    predictor = self.model.inference(compile=True, batch_size=1, dtype=torch.float32,
+                                                     compile_backend="torchscript")
+                else:
+                    predictor = self.model.inference(compile=False, dtype=torch.float32)
         except Exception as e:  # noqa: BLE001 - the unoptimized model still works
             log(f"RF-DETR: inference optimization failed ({type(e).__name__}: {e}); running unoptimized")
             return
+        if predictor is None:  # an rfdetr before 1.12 optimized the model in place and returned nothing
+            log("RF-DETR: inference optimization returned no predictor; running unoptimized")
+            return
+        self.model = predictor
+        gc.collect()
+        if compile:
+            torch.cuda.empty_cache()
+        elif device == "mps":
+            torch.mps.empty_cache()
         log("RF-DETR: traced for inference (f32)" if compile else "RF-DETR: inference mode (f32)")
 
     def detect(self, image, wanted: dict) -> list:
@@ -1904,10 +1870,13 @@ class MegaDetector:
     Ultralytics code it was trained with) through the training environment's Ultralytics: camera-trap
     `animal`, `person` and `vehicle` boxes, trained on night IR too, at 640 px. Class ids map by head
     order (`MD_NAMES`), not by the names in the checkpoint. f32, boxes at or above `threshold`, class-
-    aware NMS at `nms_iou` on top of the model's own. The service runs it on night and IR frames only
-    and names its animals with SigLIP 2 (`md_proposals`)."""
+    aware NMS at `nms_iou` on top of the model's own (at `MODEL_IOU`). The service runs it on night
+    and IR frames only and names its animals with SigLIP 2 (`md_proposals`)."""
 
     IMGSZ = 640
+    # Ultralytics' own NMS IoU, named: its predict default was 0.7 up to 8.4.207 and is 0.5 since
+    # 8.4.208 (`PREDICT_IOU`), which would drop more overlapping boxes before `nms_iou` sees them.
+    MODEL_IOU = 0.7
 
     def __init__(self, weights: Path, device: str, threshold: float, nms_iou: float):
         from ultralytics import YOLO
@@ -1921,8 +1890,8 @@ class MegaDetector:
 
     def detect(self, image) -> list:
         w, h = image.size
-        res = self.model.predict(source=image, conf=self.threshold, imgsz=self.IMGSZ, device=self.device,
-                                 verbose=False)[0]
+        res = self.model.predict(source=image, conf=self.threshold, iou=self.MODEL_IOU, imgsz=self.IMGSZ,
+                                 device=self.device, verbose=False)[0]
         out = []
         boxes = res.boxes
         for box, score, cid in zip(boxes.xyxy.tolist(), boxes.conf.tolist(), boxes.cls.tolist()):

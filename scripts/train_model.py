@@ -2590,7 +2590,12 @@ def export_rfdetr_best(a, ckpt: Path, device: str, names: list[str], em) -> dict
     ex.work.mkdir(parents=True, exist_ok=True)
     out = em.export_rfdetr(a.name, "rfdetr", a.imgsz, ex)
     # The export goes through transformers' RfDetrForObjectDetection: compare it with rfdetr's own model.
-    native = getattr(rfdetr, cls_name)(pretrain_weights=str(ckpt), num_classes=len(names))
+    # Built at the run's own resolution and position-embedding size: a size's defaults (Nano 384 /
+    # 24 patches) would make rfdetr resize a checkpoint trained at another imgsz on load, and the
+    # reference would no longer be the trained model (10 px apart at 320).
+    mc = tc.get("model_config") or {}
+    shape = {k: mc[k] for k in ("resolution", "positional_encoding_size") if mc.get(k) is not None}
+    native = getattr(rfdetr, cls_name)(pretrain_weights=str(ckpt), num_classes=len(names), **shape)
     net = native.model.model.eval().float().cpu()
     x = em.synthetic_image(a.imgsz)
     mean = np.array(em.IMAGENET_MEAN, dtype=np.float32)[None, :, None, None]

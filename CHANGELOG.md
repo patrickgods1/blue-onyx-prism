@@ -282,6 +282,18 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
     `POST /training/{cancel,finish,pause,resume,remove,retry-export}` -> `/train/jobs/...`
   - The redirects from the old pages `/dataset`, `/review` and `/training` to the Train area are
     gone (404); bookmarks need `/train/collect`, `/train/review` and `/train/train`.
+- **Model export and training environments: newer Python packages (#187).** Ultralytics 8.4.216,
+  transformers 5.24.0, onnxruntime 1.32.0, onnxslim 0.1.99, PyYAML 6.0.4; for training also rfdetr
+  1.12.1 (with hotcoco 1.2.1 and vernier 0.6.0, which it requires), accelerate 1.16.0, peft 0.22.0,
+  faster-coco-eval 1.8.1, simplejpeg 1.10.1 and PyAV 18.1.1; filelock 4.3.1 (OSV advisories); the
+  export toolchain's uv 0.13.9. The export and training environments rebuild once, at their next
+  use. A model trained after this can come out slightly different from the same run before it
+  (new trainer versions); exports already on disk stay valid and are not exported again (the same
+  weights give the same detections: YOLO26 and DEIMv2 graphs are byte-identical, RF-DETR's gains
+  only shape bookkeeping with bit-identical outputs). The auto-labeler follows
+  two upstream changes so its proposals stay as they were: its RF-DETR keeps the traced inference
+  (rfdetr 1.12 changed `inference()`), and its MegaDetector keeps Ultralytics' NMS overlap of 0.7
+  (Ultralytics lowered the default to 0.5 in 8.4.208).
 
 ### Added
 
@@ -576,6 +588,7 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - A newer ONNX Runtime pin no longer fails the models that run on the installed flavor: with `auto_download: false`, an outdated installed flavor (e.g. CUDA 1.31.0 under the 1.31.1 pin) left every model planned on it `Failed` with "updates available, the installed versions keep working". It is now an update that blocks nothing. Only an installed CUDA build with no kernels for the GPU still blocks, and the message says why. A `Failed` message now names only what blocks that model.
 - Dataset scans skip macOS AppleDouble files (`._<name>`) and `.DS_Store` from a folder copied off a Mac. They were read as damaged label files, flooding the debug log, and counted as frames and strays. Retention could also delete them. They are left on disk.
 - The benchmark runs each model's own device by default; several GPUs need `confirm_gpus=1` (CLI: `--confirm-gpus`), a queue job refuses it, and a breadcrumb names the last device after a hang. An empty `benchmark.devices` no longer sweeps every device.
+- An RF-DETR trained at a size other than its default (Nano 384, Small 512, ...) no longer fails at the export check ("the ONNX export's boxes and rfdetr's PyTorch model's disagree by 10.17 px" at 320): the check built rfdetr's reference model at the default size, which resized the trained position embeddings. The export itself was right; `train retry-export <run>` exports such a run now.
 - A bug in the label lock (a lock held over 5 s was treated as broken) is fixed.
 - The test suite no longer has the flaky races found in phase 4; CI installs Python and node explicitly so a skipped test fails instead of passing.
 
