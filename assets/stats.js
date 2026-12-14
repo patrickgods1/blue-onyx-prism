@@ -66,10 +66,14 @@
         // behind a tap-to-pin "?" (PrismTip, data-tip), and a failed model's way to its fix.
         tr.appendChild(stateCell(m));
         tr.appendChild(td(m.runtime, null, null, "Runtime"));
-        // The provider, the device spec under it (as the template; visible, not only a title).
-        var dev = td(m.executionProvider, "dev", null, "Device"), spec = document.createElement("span");
-        spec.className = "sub"; spec.textContent = m.device || m.requestedDevice || "";
-        dev.appendChild(spec); tr.appendChild(dev);
+        // The device's spec, the adapter's name under it (as the template; visible, not only a title).
+        var dev = td(m.deviceSpec || m.device || m.requestedDevice || "", "dev", null, "Device");
+        if (m.deviceDetail) {
+          var sub = document.createElement("span");
+          sub.className = "sub"; sub.textContent = m.deviceDetail;
+          dev.appendChild(sub);
+        }
+        tr.appendChild(dev);
         tr.appendChild(td(m.fellBack === null || m.fellBack === undefined ? "-" : (m.fellBack ? "yes" : "no"), null, null, "Fell back"));
         tr.appendChild(td(String(m.requests), "num", null, "Requests"));
         tr.appendChild(td(String(m.dropped), "num", null, "Dropped"));

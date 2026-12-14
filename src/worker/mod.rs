@@ -964,6 +964,34 @@ impl WorkerHandle {
         }
     }
 
+    /// The device as the pages write it (Home, Stats): the spec with its index
+    /// ([`DeviceInfo::shown_spec`]) and under it the adapter's name ([`DeviceInfo::shown_name`]);
+    /// while it is not loaded, the spec it is headed for (else the configured device's, else
+    /// `auto`) and "loading", "loads on first request" (a lazy model not asked for yet, as Home
+    /// and Stats say) or "not loaded".
+    pub fn device_lines(&self) -> (String, String) {
+        if let Some(d) = self.device.read_recover().as_ref() {
+            return (d.shown_spec(), d.shown_name());
+        }
+        let failed = matches!(self.state.get(), ModelState::Failed(_));
+        // The configured device in the same written form (legacy `CPU` is `openvino:cpu`).
+        let headed = self
+            .planned
+            .or_else(|| crate::backend::spec::parse(&self.metrics.requested_device()).ok())
+            .map_or_else(
+                || "auto".to_string(),
+                |s| s.with_default_index(0).to_string(),
+            );
+        let state = if failed {
+            "not loaded"
+        } else if self.accepts_while_initializing() {
+            "loads on first request"
+        } else {
+            "loading"
+        };
+        (headed, state.to_string())
+    }
+
     /// Where the model is headed, for messages: the planned label, else the planned spec,
     /// else "its device".
     pub fn planned_device_text(&self) -> String {
@@ -1374,6 +1402,24 @@ mod tests {
         h.lazy = true;
         h.load_started = Arc::new(AtomicBool::new(false));
         (h, rx)
+    }
+
+    /// A lazy model nobody asked for yet loads on its first request (Home's and Stats' word);
+    /// once asked, it is loading.
+    #[test]
+    fn a_lazy_models_device_lines_say_it_loads_on_first_request() {
+        let (h, _rx) = lazy_handle(4);
+        assert_eq!(
+            h.device_lines(),
+            (
+                "openvino:cpu".to_string(),
+                "loads on first request".to_string()
+            )
+        );
+        assert!(h.trigger_load());
+        assert_eq!(h.device_lines().1, "loading");
+        h.state.set(ModelState::Failed("broken".into()));
+        assert_eq!(h.device_lines().1, "not loaded");
     }
 
     #[test]

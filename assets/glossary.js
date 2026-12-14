@@ -14,7 +14,7 @@
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
     confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
     p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
-    recall: "Share of the labelled objects found at the threshold shown.",
+    recall: "Share of the labelled objects of every scored class on these images found at the threshold shown (the Trained models tab's Person R counts people on held-out frames only).",
     precision: "Share of the detections that were a labelled object at the threshold shown.",
     f1: "Precision and recall with equal weight.",
     f2: "Recall counts more than precision: fewer missed objects.",
@@ -37,11 +37,11 @@
     nms_iou: "How much two boxes of one class may overlap (intersection over union, 0 to 1) before the weaker one is dropped as the same object, for YOLOv5 and YOLOv8-style models whose raw output repeats each object.",
     static_suppression: "Drops a person box that stays at the same place in 5 requests in a row of one camera (a rock or plant read as a person), so a person standing perfectly still is dropped too.",
     // Training and labels
-    fold: "One part of a dataset check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
+    fold: "One part of a refine check: a model trained without that part's camera days judges its frames, so it judges frames it never saw.",
     epoch: "One pass of training over every training frame.",
     heldout: "Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw.",
-    // The Models tab's columns (a trained model's held-out benchmark).
-    person_r: "Share of the people on every held-out frame the model finds at the threshold it runs with (a box counting at IoU 0.5).",
+    // The Trained models tab's columns (a trained model's held-out benchmark).
+    person_r: "Share of the people on every held-out frame the model finds at the threshold it runs with (a box counting at IoU 0.5); the Benchmark's Recall pools every class on its images.",
     vehicle_r: "Share of the cars, trucks and buses on every held-out frame the model finds at its threshold, a car found as a truck counting.",
     speed_p50: "Median time per held-out image on the device its benchmark ran on.",
     siglip: "SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes.",

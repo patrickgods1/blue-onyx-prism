@@ -94,6 +94,48 @@ impl DeviceInfo {
     }
 }
 
+impl DeviceInfo {
+    /// The device as the pages write it: its canonical spec with the index a GPU takes
+    /// (`openvino:gpu.0`, `ort:cuda:0`, `openvino:cpu`), the index read from the runtime device
+    /// (`GPU.1`, `cuda:1`; 0 when it names none). A spec that does not parse is shown as stored.
+    pub fn shown_spec(&self) -> String {
+        let Ok(spec) = super::spec::parse(&self.spec) else {
+            return self.spec.clone();
+        };
+        let index = self
+            .actual
+            .rsplit(['.', ':'])
+            .next()
+            .filter(|n| *n != self.actual)
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0);
+        spec.with_default_index(index).to_string()
+    }
+
+    /// The line the pages write under [`Self::shown_spec`]: the adapter's full name, and
+    /// "fallback" when it is not the device the model asked for.
+    pub fn shown_name(&self) -> String {
+        match (self.full_name.trim(), self.fell_back) {
+            ("", false) => String::new(),
+            ("", true) => "fallback".to_string(),
+            (n, false) => n.to_string(),
+            (n, true) => format!("{n}, fallback"),
+        }
+    }
+}
+
+/// An OpenVINO device name as the pages write it (`GPU.0` -> `openvino:gpu.0`, `GPU` ->
+/// `openvino:gpu.0`, `CPU` -> `openvino:cpu`); a name the spec parser does not know is lowercased
+/// under `openvino:`.
+pub fn openvino_name_spec(name: &str) -> String {
+    match super::spec::parse(name.trim()) {
+        Ok(s) if s.device().is_some_and(|d| d.runtime == Runtime::OpenVino) => {
+            s.with_default_index(0).to_string()
+        }
+        _ => format!("openvino:{}", name.trim().to_ascii_lowercase()),
+    }
+}
+
 fn has_device(available: &[String], prefix: &str) -> bool {
     available.iter().any(|d| d.starts_with(prefix))
 }
@@ -1690,6 +1732,68 @@ mod tests {
             ort.execution_provider(),
             "ONNX Runtime CUDA (NVIDIA GeForce RTX 3060)"
         );
+    }
+
+    #[test]
+    fn the_shown_spec_carries_the_index_a_gpu_takes() {
+        let info = |runtime, actual: &str, spec: &str| DeviceInfo {
+            requested: String::new(),
+            actual: actual.into(),
+            full_name: String::new(),
+            fell_back: false,
+            runtime,
+            spec: spec.into(),
+        };
+        let ov = Runtime::OpenVino;
+        // A spec without its index takes the runtime device's, else 0.
+        assert_eq!(
+            info(ov, "GPU", "openvino:gpu").shown_spec(),
+            "openvino:gpu.0"
+        );
+        assert_eq!(
+            info(ov, "GPU.1", "openvino:gpu").shown_spec(),
+            "openvino:gpu.1"
+        );
+        // An indexed spec stays as it is.
+        assert_eq!(
+            info(ov, "GPU.1", "openvino:gpu.1").shown_spec(),
+            "openvino:gpu.1"
+        );
+        assert_eq!(
+            info(ov, "GPU", "openvino:gpu.0").shown_spec(),
+            "openvino:gpu.0"
+        );
+        // Devices that take no index.
+        assert_eq!(info(ov, "CPU", "openvino:cpu").shown_spec(), "openvino:cpu");
+        assert_eq!(info(ov, "NPU", "openvino:npu").shown_spec(), "openvino:npu");
+        let ort = Runtime::Ort;
+        assert_eq!(info(ort, "cuda:0", "ort:cuda").shown_spec(), "ort:cuda:0");
+        assert_eq!(info(ort, "cuda:1", "ort:cuda").shown_spec(), "ort:cuda:1");
+        assert_eq!(info(ort, "cuda:1", "ort:cuda:1").shown_spec(), "ort:cuda:1");
+        assert_eq!(info(ort, "CPU", "ort:cpu").shown_spec(), "ort:cpu");
+        assert_eq!(info(ort, "CoreML", "ort:coreml").shown_spec(), "ort:coreml");
+        // Legacy and unknown specs.
+        assert_eq!(info(ov, "GPU.1", "GPU").shown_spec(), "openvino:gpu.1");
+        assert_eq!(info(ov, "X", "not a spec").shown_spec(), "not a spec");
+        // The line under it.
+        let mut i = info(ov, "GPU", "openvino:gpu");
+        assert_eq!(i.shown_name(), "");
+        i.fell_back = true;
+        assert_eq!(i.shown_name(), "fallback");
+        i.full_name = "Intel(R) UHD Graphics 630".into();
+        assert_eq!(i.shown_name(), "Intel(R) UHD Graphics 630, fallback");
+        i.fell_back = false;
+        assert_eq!(i.shown_name(), "Intel(R) UHD Graphics 630");
+    }
+
+    #[test]
+    fn openvino_device_names_are_written_as_specs() {
+        assert_eq!(openvino_name_spec("CPU"), "openvino:cpu");
+        assert_eq!(openvino_name_spec("GPU"), "openvino:gpu.0");
+        assert_eq!(openvino_name_spec("GPU.0"), "openvino:gpu.0");
+        assert_eq!(openvino_name_spec("GPU.1"), "openvino:gpu.1");
+        assert_eq!(openvino_name_spec("NPU"), "openvino:npu");
+        assert_eq!(openvino_name_spec("HETERO"), "openvino:hetero");
     }
 
     #[test]

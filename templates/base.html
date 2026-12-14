@@ -25,7 +25,7 @@
     {% if g.title.is_empty() %}<ul>{% else %}<p class="rail-group" id="rail-g{{ loop.index }}">{{ g.title }}</p>
     <ul aria-labelledby="rail-g{{ loop.index }}">{% endif %}
     {%- for i in g.items %}
-      <li><a href="{{ i.href }}"{% if i.key == page.key() %} aria-current="page"{% endif %}><svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ i.icon }}"/></svg><span>{{ i.label }}</span>{% if !i.badge.is_empty() %}<span class="rail-badge" data-badge="{{ i.badge }}" hidden></span>{% endif %}</a></li>
+      <li><a href="{{ i.href }}"{% if i.key == page.key() %} aria-current="page"{% endif %}><svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ i.icon }}"/></svg>{% if i.short.is_empty() %}<span>{{ i.label }}</span>{% else %}<span class="rail-full">{{ i.label }}</span><span class="rail-short" aria-hidden="true">{{ i.short }}</span>{% endif %}{% if !i.badge.is_empty() %}<span class="rail-badge" data-badge="{{ i.badge }}" hidden></span>{% endif %}</a></li>
     {%- endfor %}
     </ul>
   {%- endfor %}

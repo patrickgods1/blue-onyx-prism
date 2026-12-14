@@ -686,18 +686,10 @@ pub fn is_large(bytes: u64) -> bool {
     bytes > LARGE_DOWNLOAD_BYTES
 }
 
-/// "83 MB", "1.7 GB" (decimal units, as download sizes are usually shown).
+/// "83 MB", "1.7 GB": [`crate::text::bytes`], the one byte rule (SI units, as download sizes are
+/// usually shown and the pages write them).
 pub(crate) fn format_size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.0} MB", b / 1e6)
-    } else if b >= 1e3 {
-        format!("{:.0} kB", b / 1e3)
-    } else {
-        format!("{bytes} B")
-    }
+    crate::text::bytes(bytes)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1357,6 +1349,7 @@ mod tests {
         assert_eq!(format_size(29465778), "29 MB");
         assert_eq!(format_size(1_800_000_000), "1.8 GB");
         assert_eq!(format_size(52), "52 B");
+        assert_eq!(format_size(5_240_000), "5.2 MB", "the pages' rule");
         assert!(!is_large(LARGE_DOWNLOAD_BYTES));
         assert!(is_large(LARGE_DOWNLOAD_BYTES + 1));
         for r in CUDA_LIBS {

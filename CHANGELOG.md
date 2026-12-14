@@ -249,23 +249,61 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   - *Exports* are the folders the Train tab offers. The Dataset tab lists the saved ones too
     (*Train on it* ticks a saved folder as saved; a missing one has no link) and says when more
     than the 20 newest exist.
-  - Review's counts say *Reviewed in this view* and *Left in this view*.
-  - Collect's disk line is in GB and names the frames retention never deletes; its parts add up
-    to its total, in one unit. The bucket table says a frame can be kept for more than one bucket.
+  - Review's counts say *Reviewed, these filters* and *Left, these filters*; its Counts details
+    add *Reviewed in the folder* (the strip's number, whatever the filters).
+  - One set of apply words on every page, from one place (`ApplyWhen::tag` and the `ui::applies`
+    macro): *applies on save*, *applies after restart*, *applies after a process restart* (Config's
+    Server and Models cards, Collect's settings, the Dataset tab's classes, Logs), each beside the
+    name it belongs to instead of on a line of its own. Config's Models card loses its accent
+    border.
+  - Review's narrow rail puts a badge right of its icon instead of over it and fits a window about
+    760 px tall (the theme's legend for screen readers only; tighter items with a mouse). A finger
+    gets a 44 px hit box on term chips, a table head's sort button (not one beside a `?`) and the
+    brand. A card that starts with a smaller heading (Benchmark History's *Compare two runs*,
+    *Trend*) has no blank band above it.
+  - Review: a drawn box's line names its class and how to change it (*Box 9 drawn as person (1-9,
+    0 or It's a… changes its class; z undoes)*); the card says *Box 6*, not *Box 6 of 8*;
+    *Accept proposals* and *Reject the rest* (both copies) are disabled while they would do
+    nothing; *Real, parked* is offered only for classes that park (the labels answer's
+    `parkable`), and `POST /v1/review/spots/parked` refuses a person, an animal or a class this
+    build cannot place (400; it accepted them before). A parked spot of a person or an animal
+    saved before still accepts boxes in auto-label runs until it is retired: *Forget this spot* on
+    the card of a box accepted there, or *Camera moved: forget spots* for the whole camera.
+    Benchmark History's *not comparable* line
+    says *no reason recorded* when a run gave none.
+  - Names with their scope: the rail's and tab's *Models* of the Train area is *Trained models*
+    (*Trained* on Review's narrow rail; Config keeps its Models tab); the refine job is named
+    *Refine check* on Jobs (its filter and rows), in Last lines and on the strip (Review's
+    *Dataset check suggestions* keep the feature's name); the Trained models table's heads say
+    *Person R (held-out)* and *Vehicle R (held-out)*, and their `?` and the Benchmark's Recall `?`
+    say how the two differ (one class on held-out frames; every scored class on the set's images).
+  - Collect's disk line (*Disk used (frames and their details files)*) names the frames retention
+    never deletes; its parts add up to its total, in one unit. Collect, the Storage card, downloads
+    and the logs write sizes by the pages' one byte rule (SI: Collect's 387.9 MB is now 407 MB,
+    as Storage counts); the cap stays binary and reads *Max size (GiB)*, the line naming it and its
+    SI size (*the 5 GiB limit (5.4 GB)*).
+  - The Storage card's *Your data* total leaves out the export toolchain, the training environment
+    and the runtimes this config does not load (each marked *rebuilt when needed*) and names their
+    size beside it; `/v1/storage` gains `rebuilt_bytes` and a row's `rebuilt` (`data_bytes` is
+    unchanged). Its rows sort by size, largest first, and the dataset row says it measures the
+    whole folder. The bucket table says a frame can be kept for more than one bucket.
 - Jobs live on the Jobs tab: one history of imports, auto-label runs, checks and training runs,
   the busy ones first with Pause, Resume, Finish now and Cancel, then the finished ones, newest
-  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`; the newest 100, *Show all*
-  for the rest). Pause, Cancel, Remove and the other row actions answer under the same filter.
-  - A finished row shows the first sentence of its outcome with the rest behind *More*, without the
-    "done:" its State already says; a failed row's State is red and its line the cause and what to
-    do, with the whole message behind *More*. The Last line is cut at a clause, never in a word.
-  - A training run's charts sit under its row (open while it trains, drawn when you open them).
+  first, filtered by kind or to the failed ones (`?kind=`, `?failed=1`, applied as you change them;
+  the newest 25, then *Show 25 more* (`?shown=50`) or *Show all*). Pause, Cancel, Remove and the
+  other row actions answer under the same filter.
+  - A finished row is one line (kind, what, when it ended, the first sentence of its outcome and a
+    warnings chip) with the rest of the outcome, its model, dataset, queued time, files and Log
+    behind *More*, without the "done:" its State already says; a failed row's State is red and its
+    line the cause and what to do. The Last line is cut at a clause, never in a word.
+  - A training run's charts sit under its row (open while it trains, drawn when you open them; a
+    finished run's show while its *More* is open).
   - Remove is in each finished row's menu, and Delete files in a failed or cancelled run's, both
     asking first, as on the Models tab.
   - Import, Auto-label and Train show one line about their jobs (*Last import: ...*, *Training run
     running: ...*) linking to them; the page reloads when that job ends. Auto-label's line also
     names a running overlap check, which Review starts.
-  - The *Suggested next* line and the live list link a job to its row there (a dataset check keeps
+  - The *Suggested next* line and the live list link a job to its row there (a refine check keeps
     its card on Refine). `GET /v1/train/summary`'s `job` gains `id`.
 - The Models tab is one row per model: the model (with its family, date and status chips: default,
   night model or verifier of another model, not in config), the three held-out figures, speed and
@@ -275,7 +313,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   The card starts with *Current default: ...* (its night model and verifier, a link to its
   benchmark results), or says that the configured default is disabled or missing and what serves
   instead, if anything (that row: *default (disabled)*); a run never compared with the default
-  links to the Benchmark page; its dataset warnings fold behind *N warnings*. The table fits its
+  links to the Benchmark page; its dataset warnings fold behind *N warnings*. A default whose
+  results `benchmark.json` no longer holds but History still keeps links *N earlier runs on
+  History* instead of saying it was never benchmarked; a run without a held-out benchmark says
+  *No held-out score yet* (its group) and *no held-out score* (Details). The table fits its
   card, or becomes one card per run when the card is narrower than 40rem; it never scrolls sideways.
   *Make it the default* lands on the run's row with its Details open.
 - Import, Auto-label, Refine and Train keep their main button in a bar at the bottom of the screen,
@@ -298,9 +339,10 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - *Suggested next* continues past training: a finished model nobody uses is first *Benchmark it*
   (the Benchmark page), then *Make it the default* (its row on the Models tab).
   `GET /v1/train/summary` gains `unused_run` and `unused_benchmarked`; `next.key` gains
-  `benchmark_model` (with `tab` `benchmark`).
+  `benchmark_model` (with `tab` `benchmark`). Those two show on Dataset, Train, Trained models and
+  Jobs only; Collect, Import, Auto-label and Refine show no line for them.
 - Train area fixes: a seed row of the Models tab's Comparison read *0.713EN—0.717* (now
-  *0.713–0.717*); a dataset check whose fold failed said it failed *while writing the report* (it
+  *0.713–0.717*); a refine check whose fold failed said it failed *while writing the report* (it
   now names the fold, its cause first, then what was still saved); the Train tab's model grid no
   longer cuts sizes off at desktop widths; licence and light / medium / heavy tags are chips; a
   field's example text reads as a hint; Collect's Save sits under the Advanced settings it also
@@ -323,7 +365,11 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 - Stats keeps each model's state to one line (its detail behind a `?`; a failed model links Home),
   explains *Fell back*, *Dropped* and *Queue* with a `?`, and says so when no model is enabled. Stats
   and Home's Models table become cards (with *Sort by*) when their box is narrower than the table, so
-  neither scrolls sideways in a page with room, and the device name wraps instead of being cut. Test
+  neither scrolls sideways in a page with room, and the device name wraps instead of being cut.
+  Home and Stats write a device as its spec with its index (`openvino:gpu.0`, `ort:cuda:0`), the
+  adapter's name under it, as Config and the Benchmark do; *Running on* and Home's *OpenVINO
+  devices* too. `/v1/stats` gains `deviceSpec` and `deviceDetail` (`device` stays the runtime's
+  `GPU.0`, `executionProvider` the Blue Iris answer's). Test
   marks the models that are not loaded and says what Detect gets from the chosen one before you press
   it; its *Min confidence* field is now *Threshold*. Logs sets the server's log level apart from the
   view's filters, which act on the page only, counts *N of M events* while they hide some, and says

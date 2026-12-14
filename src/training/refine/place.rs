@@ -111,7 +111,7 @@ impl FoldRoot {
         });
         if let Err(e) = named {
             tracing::warn!(
-                "dataset check: could not name its fold folder in {} ({e}); the folds go there",
+                "refine check: could not name its fold folder in {} ({e}); the folds go there",
                 work.display()
             );
             return Self::in_work(work);
@@ -119,7 +119,7 @@ impl FoldRoot {
         let busy = Busy::hold(&dir);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             tracing::warn!(
-                "dataset check: could not create {} ({e}); the folds go to {}",
+                "refine check: could not create {} ({e}); the folds go to {}",
                 dir.display(),
                 work.display()
             );
@@ -129,7 +129,7 @@ impl FoldRoot {
             return Self::in_work(work);
         }
         tracing::info!(
-            "dataset check: fold folders in {} (the volume of {}: its exports hard-link the \
+            "refine check: fold folders in {} (the volume of {}: its exports hard-link the \
              frames)",
             dir.display(),
             review_dir.display()
@@ -153,7 +153,7 @@ fn links_into(frame: &Path, base: &Path) -> bool {
     match std::fs::create_dir_all(base) {
         Ok(()) => preflight::hard_links_work(frame, base, base),
         Err(e) => {
-            tracing::debug!("dataset check: cannot create {} ({e})", base.display());
+            tracing::debug!("refine check: cannot create {} ({e})", base.display());
             false
         }
     }

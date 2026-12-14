@@ -204,7 +204,7 @@ pub fn skipping_unreadable(
         return Err(first);
     }
     tracing::warn!(
-        "dataset check: {} of {} frames cannot be read and are not checked ({}{})",
+        "refine check: {} of {} frames cannot be read and are not checked ({}{})",
         bad.len(),
         images.len(),
         bad.iter()

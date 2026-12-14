@@ -185,6 +185,9 @@ nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md
 @media (hover: hover) { .rail nav a:not([aria-current="page"]):hover { background: var(--neutral-bg); } }
 .rail-icon { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .rail-badge { margin-left: auto; min-width: 1.6em; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--accent); color: var(--accent-fg); font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; text-align: center; font-variant-numeric: tabular-nums; }
+/* An item's short label shows on Review's narrow rail only, where its full one stays for screen
+   readers (`page::Item::short`). */
+.rail-short { display: none; }
 .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
 /* Review: icons over short labels (visible on every pointer: no text only in a title). */
 .shell[data-page="review"] .rail-slot .rail { padding-left: max(var(--sp-1), env(safe-area-inset-left)); padding-right: var(--sp-1); }
@@ -192,8 +195,20 @@ nav a { text-decoration: none; padding: 0.3rem 0.7rem; border-radius: var(--r-md
 .shell[data-page="review"] .rail-slot .rail-group { height: 1px; margin: var(--sp-1) var(--sp-2); padding: 0; overflow: hidden; background: var(--border); color: transparent; }
 .shell[data-page="review"] .rail-slot nav a { position: relative; flex-direction: column; gap: 2px; padding: 2px 0; font-size: var(--fs-xs); line-height: 1.2; text-align: center; }
 .shell[data-page="review"] .rail-slot .rail-icon { width: 1.125rem; height: 1.125rem; }
-/* The badge over the icon's top-right corner, inside its own item (the label below stays clear). */
-.shell[data-page="review"] .rail-slot .rail-badge { position: absolute; top: 0; left: calc(50% + var(--sp-1)); min-width: 0; margin: 0; padding: 0 var(--sp-1); line-height: 1.2; }
+.shell[data-page="review"] .rail-slot .rail-short { display: inline; }
+.shell[data-page="review"] .rail-slot .rail-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* The badge right of the icon (its half-width is 0.5625rem; the badge starts at 0.5rem, on the
+   icon box's empty edge, never on its drawing), a little above, out to the rail's own right padding
+   (--sp-1) and no further (the label below stays clear). In a 69 px item that is 30.5 px, with 3 px
+   sides: "132" and "9.5k" at --fs-xs fit whole. */
+.shell[data-page="review"] .rail-slot .rail-badge { position: absolute; top: -2px; left: calc(50% + 0.5rem); max-width: calc(50% - 0.5rem + var(--sp-1)); overflow: hidden; text-overflow: ellipsis; min-width: 0; margin: 0; padding: 0 3px; line-height: 1.2; }
+/* The whole narrow rail fits a short window (about 760 px): the theme's legend for screen readers
+   only, and with a fine pointer tighter items and theme rows (a finger keeps its 44 px). */
+.shell[data-page="review"] .rail-slot .theme-switch legend { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (pointer: fine) {
+  .shell[data-page="review"] .rail-slot nav a { min-height: 0; }
+  .shell[data-page="review"] .rail-slot .theme-switch label { padding: 1px 0; font-size: var(--fs-xs); }
+}
 .shell[data-page="review"] .rail-slot .rail-foot { padding: var(--sp-2) 0 0; font-size: var(--fs-xs); line-height: 1.2; }
 .shell[data-page="review"] .rail-slot .theme-switch .seg { flex-direction: column; }
 .shell[data-page="review"] .rail-slot .signed-in { display: none; }
@@ -268,8 +283,9 @@ tbody tr:last-child td { border-bottom: none; }
 .card { --card-px: var(--sp-5); --card-py: var(--sp-5); background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--card-py) var(--card-px); margin: var(--sp-5) 0; }
 .card h2:first-child { margin-top: 0; }
 /* Also when only hidden helpers come before it (hidden inputs, a `hidden` element, the Train
-   card's aria-hidden default-submit button). */
-.card > h2:nth-child(1 of :not([hidden], input[type="hidden"], [aria-hidden="true"])) { margin-top: 0; }
+   card's aria-hidden default-submit button); an h3 that starts a card likewise (Benchmark
+   History's Compare two runs and Trend), so no blank band opens the card. */
+.card > :is(h2, h3):nth-child(1 of :not([hidden], input[type="hidden"], [aria-hidden="true"])) { margin-top: 0; }
 form label { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-3) 0; font-size: var(--fs-sm); color: var(--muted); }
 form label.check { flex-direction: row; align-items: center; gap: var(--sp-2); color: var(--fg); }
 /* A hidden check row (the "Start anyway" checkbox of a memory refusal) stays hidden: `form label` sets display. */
@@ -397,7 +413,7 @@ table.stats td, table.stats th { white-space: nowrap; }
 table.stats th { white-space: normal; vertical-align: bottom; }
 table.stats th, table.stats td { padding-left: 0.5rem; padding-right: 0.5rem; }
 /* A timing's min-max, under its average. */
-table.stats td .sub { display: block; font-size: var(--fs-xs); color: var(--muted); }
+table.stats td .sub, table.models td .sub { display: block; font-size: var(--fs-xs); color: var(--muted); }
 
 /* Test page */
 .drop { border: 2px dashed var(--border); border-radius: var(--r-lg); padding: 0.6rem 0.9rem; }
@@ -759,12 +775,14 @@ button.term.tag { font-size: var(--fs-xs); line-height: inherit; padding: 0 0.4r
 button.term.muted { color: var(--muted); }
 button.term.small { font-size: var(--fs-sm); }
 /* A finger: the round "?" and the badges get a little more to see, and a 44 px hit box around
-   them (`::before`, no change to their size or to the text around them). */
+   them (`::before`, no change to their size or to the text around them); so do the term chips,
+   the table heads' sort buttons and the brand links. */
 @media (pointer: coarse) {
   button.term.term-q { width: 1.75rem; height: 1.75rem; }
   button.term.tag { padding: 0.15rem 0.5rem; }
-  button.term.term-q, button.term.tag { position: relative; }
-  button.term.term-q::before, button.term.tag::before { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  button.term.term-q, button.term.tag, button.term.chip, th:not(:has(.term-q)) .th-sort, .topbar .brand, .rail .brand { position: relative; }
+  /* A sort button beside a "?" gets none: the two boxes would overlap and the later one win. */
+  button.term.term-q::before, button.term.tag::before, button.term.chip::before, th:not(:has(.term-q)) .th-sort::before, .topbar .brand::before, .rail .brand::before { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
 
 /* Chips: one short label in a tone, everywhere (Benchmark rows, Review boxes and HUD, class
@@ -1334,10 +1352,28 @@ details.more-line[open] .more-word { display: none; }
 details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
 details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
 /* The Jobs history: the Job column keeps room for its title, each time unbroken; a finished job's
-   line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. */
-@media (min-width: 701px) { #training-history td.tr-job { min-width: 15rem; } }
+   line plus More (`templates/train/jobs.html` `outcome`), its message's lines kept. As a table
+   (wide screens) the Progress column takes what the others leave and its text never sets its
+   width (width: 100% with max-width: 0, the table-cell idiom): a closed line's one-line text, which
+   can run to a thousand characters, ends in its ellipsis inside the box, and More and the row's
+   menu stay in view. The other columns get their least width, so the Job column's is set to hold
+   a kind and name on a line or two and the time under them; a busy row's progress text wraps in
+   the width it gets. Cards (narrow) keep their own widths. */
+@media (min-width: 701px) {
+  #training-history td.tr-job { min-width: 20rem; }
+  #training-history > tbody > tr > td.rc-block { width: 100%; max-width: 0; }
+}
 .tr-when > span { display: inline-block; white-space: nowrap; margin-right: var(--sp-2); }
-details.tr-outcome { margin: 0; }
+details.tr-outcome, details.tr-done { margin: 0; }
+/* A finished job is one line (kind, what, when, outcome) until its More opens the rest; its
+   charts row (a training run's) shows only while it is open. */
+.tr-done-facts > span { display: inline-block; margin-right: var(--sp-2); }
+#training-history tr:has(details.tr-done:not([open])) + tr.tr-metrics-row { display: none; }
+/* Closed, the outcome's text is one line cut with an ellipsis (a job's progress text can run to a
+   thousand characters), its warnings chip and More beside it, never cut; open, all of it wraps. */
+details.tr-done:not([open]) > summary { display: flex; align-items: baseline; gap: 0.3em; }
+details.tr-done:not([open]) > summary > .tr-done-head { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+details.tr-done:not([open]) > summary > :not(.tr-done-head) { flex: none; }
 .tr-outcome-more { white-space: pre-line; overflow-wrap: break-word; }
 /* Still reading or counting (Refine's cards): a small spinner before the line. */
 .working::before { content: ""; display: inline-block; width: 0.8em; height: 0.8em; margin-right: var(--sp-2); border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -0.1em; animation: working-spin 0.9s linear infinite; }

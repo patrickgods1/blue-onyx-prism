@@ -814,9 +814,9 @@ impl ApplyWhen {
 
     fn tag(self) -> &'static str {
         match self {
-            Self::Now => "<span class=\"tag now\">applies now</span>",
-            Self::Restart => "<span class=\"tag restart\">needs restart</span>",
-            Self::Process => "<span class=\"tag restart\">process restart</span>",
+            Self::Now => "<span class=\"tag now\">applies on save</span>",
+            Self::Restart => "<span class=\"tag restart\">applies after restart</span>",
+            Self::Process => "<span class=\"tag restart\">applies after a process restart</span>",
         }
     }
 }
@@ -2468,10 +2468,10 @@ mod tests {
         assert_eq!(ApplyWhen::of("worker_queue_size"), ApplyWhen::Restart);
         assert_eq!(ApplyWhen::of("request_timeout_secs"), ApplyWhen::Now);
         // Groups: one badge when the fields agree, none when they differ.
-        assert!(when_badge("confidence_threshold,nms_iou").contains("applies now"));
-        assert!(when_badge("device,cache_dir").contains("needs restart"));
+        assert!(when_badge("confidence_threshold,nms_iou").contains(">applies on save<"));
+        assert!(when_badge("device,cache_dir").contains(">applies after restart<"));
         assert_eq!(when_badge("port,request_timeout_secs"), "");
-        assert!(when_badge("port").contains("process restart"));
+        assert!(when_badge("port").contains(">applies after a process restart<"));
         // Every key the template asks about is a real global config field (serialized, or one
         // serialized only when set).
         let known = flatten_all(&base);
@@ -2860,5 +2860,83 @@ mod tests {
         assert!(n.contains("trained on ExDark"), "{n}");
         // Each notice once, however many models share it.
         assert_eq!(n.matches("Ultralytics YOLO weights and").count(), 1, "{n}");
+    }
+
+    /// The apply words: `ApplyWhen::tag` and the `ui::applies` macro write the same markup, no
+    /// template writes them by hand or in older words, and a badge sits beside a name (an h2, a
+    /// legend, a `.field-label`, a check box's label), never on a line of its own.
+    #[test]
+    fn apply_words_come_from_one_place_and_sit_beside_their_name() {
+        let macros = include_str!("../../templates/ui_macros.html");
+        for w in [ApplyWhen::Now, ApplyWhen::Restart, ApplyWhen::Process] {
+            assert!(macros.contains(w.tag()), "{}", w.tag());
+        }
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "html") {
+                    out.push((
+                        p.display().to_string(),
+                        std::fs::read_to_string(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates"),
+            &mut files,
+        );
+        for (path, text) in &files {
+            for old in [
+                "applies now",
+                "needs restart",
+                ">process restart<",
+                "applies when saved",
+            ] {
+                assert!(!text.contains(old), "{path}: {old}");
+            }
+            if !path.ends_with("ui_macros.html") {
+                for w in [
+                    "applies on save",
+                    "applies after restart",
+                    "applies after a process",
+                ] {
+                    assert!(!text.contains(w), "{path}: write {w:?} with ui::applies");
+                }
+            }
+            // Every call names a kind the macro writes (any other writes nothing).
+            for (at, _) in text.match_indices("ui::applies(") {
+                let kind = text[at + "ui::applies(".len()..]
+                    .split(')')
+                    .next()
+                    .unwrap_or("");
+                assert!(
+                    ["\"now\"", "\"restart\"", "\"process\""].contains(&kind),
+                    "{path}: ui::applies({kind})"
+                );
+            }
+            for (at, _) in text.match_indices("self.badge(") {
+                let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                let before = &text[line_start..at];
+                // The nearest of the places a badge may sit, still open where the badge is.
+                let inside = [
+                    ("<legend>", "</legend>"),
+                    ("<span class=\"field-label\">", "</span>"),
+                    ("<label class=\"check\">", "</label>"),
+                    ("<h2>", "</h2>"),
+                ]
+                .iter()
+                .filter_map(|(open, close)| Some((before.rfind(open)?, *close)))
+                .max_by_key(|(o, _)| *o)
+                .is_some_and(|(o, close)| !before[o..].contains(close));
+                assert!(
+                    inside,
+                    "{path}: a badge outside a legend, h2 or field label: {before}"
+                );
+            }
+        }
     }
 }

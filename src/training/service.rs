@@ -2053,7 +2053,7 @@ fn finished_reason(kind: task::TaskKind) -> &'static str {
         task::TaskKind::Import => "import finished",
         task::TaskKind::Autolabel => "auto-label finished",
         task::TaskKind::Overlaps => "overlaps finished",
-        task::TaskKind::Refine => "dataset check finished",
+        task::TaskKind::Refine => "refine check finished",
     }
 }
 
