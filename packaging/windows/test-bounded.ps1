@@ -32,11 +32,14 @@ function Wait-NoStandIn([string]$What) {
 }
 
 # 1. A program past its limit: a cmd that leaves an orphan (its own child cmd started the stand-in
-# and ended) and waits on a second stand-in.
+# and ended) and waits on a second stand-in. It first reads its input to the end (sort), which
+# Invoke-Bounded closes only after the job holds it: what it starts is in the job however slow
+# this machine is (Invoke-Bounded's note: a process started before the assignment is outside).
 $inner = Join-Path $Base "inner.cmd"
 $outer = Join-Path $Base "outer.cmd"
 Set-Content -LiteralPath $inner -Encoding Ascii -Value "@start `"`" /b `"$exe`" -n 60 127.0.0.1 >nul"
 Set-Content -LiteralPath $outer -Encoding Ascii -Value @(
+    "@`"$env:SystemRoot\System32\sort.exe`" >nul",
     "@cmd /d /c `"$inner`"",
     "@`"$exe`" -n 60 127.0.0.1 >nul"
 )

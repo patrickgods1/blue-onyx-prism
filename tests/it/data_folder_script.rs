@@ -367,13 +367,28 @@ fn the_msi_waits_for_the_service_process_to_end() {
     let owner = "$owner = 'S-1-5-19'; ";
     let limit = "$limit = 60; ";
     let deadline = "$deadline = 90; ";
+    // S1d: every process of the service's own SID too, whatever its name: the SID data_folder.ps1
+    // grants the data folder to.
+    let rule = std::fs::read_to_string(repo.join("scripts/data_folder.ps1")).unwrap();
+    let bop_svc = rule
+        .lines()
+        .find_map(|l| l.strip_prefix("$BopSvc = '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("$BopSvc in data_folder.ps1");
+    let svc = format!("$svc = '{bop_svc}'; ");
     for part in [
         owner,
+        &svc,
         limit,
         deadline,
         remove,
         "Wait-Process -Timeout $limit ",
         "WaitOne($deadline * 1000)",
+        // An owner that cannot be read counts, while the process runs.
+        "(-not $sid -or $sid -eq $owner -or $sid -eq $svc)",
+        "Get-Process -IncludeUserName -ErrorAction Stop | Where-Object { $_.UserName -eq $name ",
+        // A process id reused between the list and the open is not the one listed.
+        "($s - $c.CreationDate).Duration().TotalSeconds -lt 1 ",
     ] {
         assert_eq!(script.matches(part).count(), 1, "{part} in {script}");
     }
@@ -393,23 +408,22 @@ fn the_msi_waits_for_the_service_process_to_end() {
     for path in ["Where-Object Path", "ExecutablePath", "INSTALLFOLDER"] {
         assert!(!script.contains(path), "no process path counts: {script}");
     }
+    // The stand-ins are copies of PING.EXE under a name of this run's own, and the line looks for
+    // that name instead: a blue-onyx-prism-service.exe that another test runs meanwhile
+    // (remove_data_folder runs the real one, as this account) is never counted, nor a real service.
+    let filter = "'Name = ''blue-onyx-prism-service.exe'''";
+    assert_eq!(script.matches(filter).count(), 1, "{script}");
+    let stand_name = format!("bop-wait-{}.exe", std::process::id());
+    let stand_filter = format!("'Name = ''{stand_name}'''");
+    let line = line.replace(filter, &stand_filter);
     // The line with another owner and limit.
     let with = |sid: &str, seconds: u32| {
         line.replace(owner, &format!("$owner = '{sid}'; "))
             .replace(limit, &format!("$limit = {seconds}; "))
     };
 
-    // A real service of this name (another install) would be waited for too: skip then.
-    let tasks = Command::new(system32() + "tasklist.exe")
-        .args(["/FI", "IMAGENAME eq blue-onyx-prism-service.exe", "/NH"])
-        .output()
-        .expect("tasklist");
-    if String::from_utf8_lossy(&tasks.stdout).contains("blue-onyx-prism-service") {
-        eprintln!("skipped: a blue-onyx-prism-service process runs on this machine");
-        return;
-    }
     let base = common::temp_dir("msi_wait_service_exit");
-    let exe = base.join("blue-onyx-prism-service.exe");
+    let exe = base.join(&stand_name);
     std::fs::copy(Path::new(&system32()).join("PING.EXE"), &exe).unwrap();
     // ping -n <count>: about count - 1 seconds.
     let stand_in = |count: &str| {
@@ -482,9 +496,7 @@ fn the_msi_waits_for_the_service_process_to_end() {
     // A process whose owner cannot be read (here GetOwnerSid named as a method that does not
     // exist, so every call fails) is counted as the service's while it runs, and the line says
     // so: a timeout never lets setup go on past a live process.
-    let filter = "'Name = ''blue-onyx-prism-service.exe'''";
     let method = "-MethodName GetOwnerSid ";
-    assert_eq!(script.matches(filter).count(), 1, "{script}");
     assert_eq!(script.matches(method).count(), 1, "{script}");
     let mut unread = stand_in("60");
     std::thread::sleep(Duration::from_millis(300));
@@ -505,7 +517,7 @@ fn the_msi_waits_for_the_service_process_to_end() {
     // as a hang: exit 1 on an install, 0 on an uninstall.
     for (remove_value, want) in [(0, 1), (1, 0)] {
         let broken = line
-            .replace(filter, "'Name = '")
+            .replace(&stand_filter, "'Name = '")
             .replace(remove, &format!("$remove = {remove_value}; "));
         let (code, text) = run_line(&broken);
         assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");
@@ -515,6 +527,32 @@ fn the_msi_waits_for_the_service_process_to_end() {
             ),
             "{text}"
         );
+    }
+
+    // The virtual account's processes that cannot be listed (here a parameter that does not
+    // exist, with this account standing in for the virtual one so its name resolves): an install
+    // stops with the error named, an uninstall goes on and says so.
+    let include = "Get-Process -IncludeUserName ";
+    assert_eq!(script.matches(include).count(), 1, "{script}");
+    for (remove_value, want) in [(0, 1), (1, 0)] {
+        let unlisted = line
+            .replace(&svc, &format!("$svc = '{me}'; "))
+            .replace(include, "Get-Process -NoSuchParameter ")
+            .replace(remove, &format!("$remove = {remove_value}; "));
+        let (code, text) = run_line(&unlisted);
+        assert_eq!(code, Some(want), "$remove = {remove_value}: {text}");
+        if remove_value == 0 {
+            assert!(
+                text.starts_with("Blue Onyx Prism stop wait: the processes of ")
+                    && text.contains(" could not be listed ("),
+                "{text}"
+            );
+        } else {
+            assert!(
+                text.contains(" 0 process(es) of ") && text.contains(" could not be listed: "),
+                "{text}"
+            );
+        }
     }
 
     // The whole line past its deadline (here the wait outlasts it): it says so and ends, exit 1

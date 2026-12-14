@@ -4,6 +4,13 @@
 .DESCRIPTION
     First it checks, and changes nothing until every check passed (the rule of
     scripts\data_folder.ps1, which the MSI uses too; a refusal names the folder and the reason):
+    - No process of the service runs (a running service could change the folders while they are
+      checked): the service must be stopped (net stop BlueOnyxPrismService) and every process of
+      its account gone, waited for up to 60 s: blue-onyx-prism-service.exe running as the
+      account the service runs or ran as (its virtual account NT SERVICE\BlueOnyxPrismService,
+      LocalSystem, a user's), and while the service exists every process running as the virtual
+      account, whatever its name. Checked again after the old service is deleted, before any
+      permission is written.
     - The install dir (the folder of blue-onyx-prism-service.exe) is a real folder (no junction or
       link), owned by Administrators, SYSTEM, TrustedInstaller or an administrator's account, and
       nobody else can write to it: the service runs the exe from there and loads the OpenVINO /
@@ -20,7 +27,9 @@
       folder that fails stays as it is and the script stops.
     - The folders the service writes (models, cache, tools, openvino, onnxruntime, .downloads,
       auth, tools\hf and the models_dir / cache_dir / save_image_path / log_path the config
-      names) are not junctions or links.
+      names) are not junctions or links, and the files beside the exe the service gets Modify on
+      (the config, benchmark.json, .installed.json, .downloads.lock) are no links and have no
+      other name (a hard link shares its permissions with the file under every other name).
     - Each models_dir / cache_dir / save_image_path / log_path the config names gets Modify, so
       one outside the install dir and the data root passes the data root's rule. It is never a
       drive root or anywhere in the Windows folder, Program Files, Program Files (x86),
@@ -145,6 +154,70 @@ function Remove-ServiceIfPresent([string]$Name) {
     }
 }
 
+# The account name of $Sid as Windows prints it (localized), $null when it has none (a virtual
+# account of a service that does not exist).
+function Get-AccountName([string]$Sid) {
+    try {
+        return (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        return $null
+    }
+}
+
+# The SID of a service's logon account (Win32_Service.StartName), $null when it cannot be read.
+# The Service Control Manager keeps a local account as .\name, which NTAccount does not resolve:
+# that is this computer's name.
+function Get-StartNameSid([string]$StartName) {
+    if (-not $StartName) { return $null }
+    if ($StartName -ieq 'LocalSystem') { return $BopSY }
+    if ($StartName.StartsWith('.\')) { $StartName = "$env:COMPUTERNAME\" + $StartName.Substring(2) }
+    try {
+        return (New-Object System.Security.Principal.NTAccount($StartName)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return $null
+    }
+}
+
+# The processes of the service: blue-onyx-prism-service.exe running as one of $Sids (the accounts
+# the service runs or ran as, and its virtual account; compared by SID through GetOwnerSid, which
+# needs no name lookup, so this works after the service is deleted), and, while the virtual account
+# NT SERVICE\BlueOnyxPrismService has a name (only while the service exists), every process
+# running as it whatever its name: nothing else runs as it (Get-Process -IncludeUserName, which
+# needs an elevated process). A listed process whose owner cannot be read (GetOwnerSid failing,
+# answering no SID or past its timeout) counts as the service's while it still runs: a timeout
+# never lets the install go on past a live process. A process that ended after the list is left
+# out, and so is a process that got a listed id after its holder ended (its start time is not the
+# listed one); one whose start time cannot be read is kept (waited for).
+function Get-ServiceProcesses([string[]]$Sids) {
+    $found = @(foreach ($listed in @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'blue-onyx-prism-service.exe'" -OperationTimeoutSec 30 -ErrorAction Stop)) {
+            $r = $null
+            try { $r = Invoke-CimMethod -InputObject $listed -MethodName GetOwnerSid -OperationTimeoutSec 30 -ErrorAction Stop } catch { $r = $null }
+            $sid = if ($r -and $r.PSObject.Properties['Sid']) { $r.Sid } else { $null }
+            if ($sid -and $Sids -notcontains $sid) { continue }
+            Get-Process -Id $listed.ProcessId -ErrorAction SilentlyContinue | Where-Object {
+                $started = $null
+                try { $started = $_.StartTime } catch { $started = $null }
+                $null -eq $started -or $null -eq $listed.CreationDate -or ($started - $listed.CreationDate).Duration().TotalSeconds -lt 1
+            }
+        })
+    $ids = @($found | ForEach-Object { $_.Id })
+    $own = Get-AccountName (Get-BopServiceSid $ServiceName)
+    if ($own) {
+        $found += @(Get-Process -IncludeUserName -ErrorAction Stop | Where-Object { $_.UserName -eq $own -and $ids -notcontains $_.Id })
+    }
+    return $found
+}
+
+# Waits up to $Seconds for every process of the service (Get-ServiceProcesses) to end; returns
+# the ones still running.
+function Wait-ServiceProcesses([string[]]$Sids, [int]$Seconds = 60) {
+    $p = @(Get-ServiceProcesses $Sids)
+    if ($p.Count -eq 0) { return @() }
+    Write-Host "Waiting up to $Seconds s for $($p.Count) process(es) of the service to end: $(($p | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', ') ..."
+    $p | Wait-Process -Timeout $Seconds -ErrorAction SilentlyContinue
+    return @($p | Where-Object { -not $_.HasExited })
+}
+
 # ---- Checks: nothing up to "Changes" alters the machine ----------------------------------------
 
 $elevated = (New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -185,6 +258,29 @@ if ($useSystem) {
     }
 } else {
     $svcSid = Get-BopServiceSid $ServiceName
+}
+
+# No process of the service while the folders are checked and their permissions written (a
+# running service could swap a folder for a link between a check and the write that follows it).
+# Its account now and the one it ran as so far. -CheckOnly (no administrator rights) only looks.
+$existing = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -OperationTimeoutSec 30
+$ranAs = @(@($svcSid, (Get-BopServiceSid $ServiceName), $(if ($existing) { Get-StartNameSid $existing.StartName })) | Where-Object { $_ } | Select-Object -Unique)
+if ($existing -and $existing.State -ne 'Stopped') {
+    if ($CheckOnly) {
+        Write-Host "The service $ServiceName is $($existing.State): stop it (net stop $ServiceName) before installing."
+    } else {
+        Stop-Install "the service $ServiceName is $($existing.State). Stop it first, as administrator (net stop $ServiceName), then run this script again: its process could change the folders while this script checks them."
+    }
+}
+if (-not $CheckOnly) {
+    try {
+        $left = @(Wait-ServiceProcesses $ranAs)
+    } catch {
+        Stop-Install "the processes of the service could not be listed ($(Get-BopOneLine $_.Exception.Message))."
+    }
+    if ($left.Count -gt 0) {
+        Stop-Install "$($left.Count) process(es) of the service still run 60 s after the service stopped: $(($left | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '). Restart Windows, then run this script again."
+    }
 }
 
 # Who may own and change what the service runs and loads: Administrators, SYSTEM,
@@ -406,6 +502,15 @@ foreach ($d in @($dataDirs) + @($authDir, $tokenDir)) {
     if (Test-BopLink $a) { Stop-Install "$d is a junction or symbolic link. Remove the link (rmdir removes a link and leaves its target alone) and run this script again." }
     if (($a -band [System.IO.FileAttributes]::Directory) -eq 0) { Stop-Install "$d is a file, not a folder. Move it away and run this script again." }
 }
+# The files beside the exe that get Modify (see Changes): a link would carry the grant elsewhere.
+$grantFiles = @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")
+foreach ($f in $grantFiles) {
+    $fp = Join-Path $InstallDir $f
+    $a = Get-BopAttributes $fp
+    if ($null -eq $a) { continue }
+    if ((Test-BopLink $a) -or ($a -band [System.IO.FileAttributes]::Directory) -ne 0) { Stop-Install "$fp is a link or a folder, not a file. Remove it and run this script again." }
+    if (Test-BopHardLinked $fp) { Stop-Install "$fp has another name (a hard link), which shares its permissions: the service's Modify on it would reach that file too. Replace it with a copy (copy it elsewhere, delete it, copy it back) and run this script again." }
+}
 $made = if ($makeRoot) { " (to be made)" } else { "" }
 Write-Host "Checks passed: install dir $InstallDir, data root $dataRoot$made, service account $runAs ($svcSid)."
 if ($CheckOnly) {
@@ -446,9 +551,27 @@ if (Get-Service -Name "BlueOnyxOpenVINOService" -ErrorAction SilentlyContinue) {
     Write-Host "Removing the old BlueOnyxOpenVINOService ..."
     Remove-ServiceIfPresent "BlueOnyxOpenVINOService"
 }
-if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-    Write-Host "Service already exists; stopping and deleting it first ..."
+# Again, before the service is deleted (stopped first if something started it since the checks):
+# none of its processes while the permissions are written. While it is still registered its
+# virtual account has a name, so its processes of any name are found too, and a refusal here
+# leaves it as it was.
+$current = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if ($current -and $current.Status -ne 'Stopped') {
+    Write-Host "Stopping the service $ServiceName ..."
+    Stop-Service -Name $ServiceName -Force
+}
+$left = @(Wait-ServiceProcesses $ranAs)
+if ($left.Count -gt 0) {
+    throw "$($left.Count) process(es) of the service still run 60 s after it stopped: $(($left | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '). The service is still registered, stopped, and nothing else has changed but the event log source and ServicesPipeTimeout. Restart Windows, then run this script again."
+}
+if ($current) {
+    Write-Host "Service already exists; deleting it first ..."
     Remove-ServiceIfPresent $ServiceName
+}
+# A process that started in between (the service deleted now: nothing can start it again).
+$left = @(Wait-ServiceProcesses $ranAs)
+if ($left.Count -gt 0) {
+    throw "$($left.Count) process(es) of the service still run 60 s after it was deleted: $(($left | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '). The service $ServiceName is deleted; your config and data are untouched. Restart Windows, then run this script again: it registers the service anew."
 }
 
 Write-Host "Registering service $ServiceName (account: $runAs) ..."
@@ -553,11 +676,12 @@ if (-not $useSystem) {
         if (Test-BopLink (Get-BopAttributes $d)) { throw "$d became a junction or symbolic link while this script ran. Remove the link and run this script again." }
         Invoke-Icacls $d /grant "${Svc}:(OI)(CI)M" /C /Q
     }
-    foreach ($f in @($ConfigName, "benchmark.json", ".installed.json", ".downloads.lock")) {
+    foreach ($f in $grantFiles) {
         $p = Join-Path $InstallDir $f
         $a = Get-BopAttributes $p
         if ($null -eq $a) { continue }
         if (Test-BopLink $a) { throw "$p is a link (a symbolic link or other reparse point); remove it and run this script again." }
+        if (Test-BopHardLinked $p) { throw "$p has another name (a hard link), which shares its permissions; replace it with a copy and run this script again." }
         Invoke-Icacls $p /grant "${Svc}:M" /Q
     }
     Write-Host "Granted $runAs Modify on: $((@($dataDirs) + $(if ($separateRoot) { @($dataRoot) } else { @() })) -join ', ') and the config file."

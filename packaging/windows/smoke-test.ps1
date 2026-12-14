@@ -734,6 +734,7 @@ function Uninstall-AndCheck([string]$Log, [string[]]$Properties = @()) {
     # The MSI's own wait: its line, and that it waited for the process seen before /x.
     $wait = Get-BopUninstallWait $Log $end
     if ($wait.Problem) { Fail "the uninstall: $($wait.Problem)" @($Log) }
+    if ($wait.Line -match 'could not be listed') { Fail "the uninstall's wait could not list the processes of the service's SID: $($wait.Line)" @($Log) }
     Write-Host "::notice::$(Split-Path -Leaf $Log): $($wait.Line); $($end.Text)"
 
     $deadline = (Get-Date).AddSeconds(30)
@@ -934,6 +935,7 @@ function Invoke-Repair([int]$Round, [string]$What, [scriptblock]$Before) {
     # Its output, not its command line, which the log holds too ("... stop wait: ' + $p.Count ...").
     $wait = @(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process')
     if ($wait.Count -eq 0) { Fail "the repair's log has no 'Blue Onyx Prism stop wait: <n> process(es)' line (BopWaitServiceExit did not run)" @($log) }
+    if ($wait[0].Line -match 'could not be listed') { Fail "the repair's wait could not list the processes of the service's SID: $($wait[0].Line.Trim())" @($log) }
     Write-Host "::notice::round $tag $($wait[0].Line.Trim())"
     Assert-DataKept $log
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-$tag.log") @("REMOVEDATA=1")
@@ -972,7 +974,7 @@ function Assert-WaitSeesService {
     if (-not $proc.WaitForExit(60000)) { $proc.Kill(); Fail "the MSI's wait line did not end within 60 s with a 2 s limit" }
     $proc.WaitForExit()
     $text = "$($out.Result.Trim()) $($err.Result.Trim())".Trim()
-    if ($proc.ExitCode -ne 1 -or $text -notmatch 'stop wait: 1 process\(es\) of the service account S-1-5-19 .*, 1 still running after') {
+    if ($proc.ExitCode -ne 1 -or $text -notmatch 'stop wait: 1 process\(es\) of the service account S-1-5-19 .*, 1 still running after' -or $text -match 'could not be listed') {
         $svcPid = (Get-CimInstance Win32_Service -Filter "Name='$Service'" -OperationTimeoutSec 30).ProcessId
         $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$svcPid" -OperationTimeoutSec 30 -ErrorAction SilentlyContinue | Invoke-CimMethod -MethodName GetOwnerSid -OperationTimeoutSec 30 -ErrorAction SilentlyContinue
         Fail "the MSI's wait line did not see the running service (exit $($proc.ExitCode), expected 1): $text. Service pid $svcPid; GetOwnerSid: ReturnValue $($owner.ReturnValue), Sid '$($owner.Sid)'"

@@ -75,7 +75,9 @@ cargo build --release --locked --bins
     every file and folder with an explicit entry, a protected DACL or a NULL DACL inherits again with no explicit entry
     (`icacls /reset`), by a walk that never enters or changes a link (`Reset-BopLocalServiceBelow`). An entry it cannot
     reset is named in a `Blue Onyx Prism data folder WARNING:` line of the MSI log (the smoke test fails on one) and
-    left; no later setup walks again. The service's SID is defence
+    left, and so is a file that needs a reset and also has a name outside the root (a hard link: a reset would change it
+    there too), all of them on one WARNING line with their count; hard links with every name inside the root (training
+    runs, review exports) are reset like any file (`fsutil hardlink list`, by path, best effort); no later setup walks again. The service's SID is defence
     in depth: the service still runs in LocalService's logon session, so another process running as LocalService can
     reach the service's process (running it as its virtual account is a later change). Commands that write here, such as `hf-login` or a `fetch` by hand,
     need an elevated terminal. `smoke-test.ps1` checks each DACL entry by SID and mask (`Get-Acl`), the SID type, that
@@ -193,7 +195,10 @@ the service running, as a user would run it). Rounds 2 to 5 start from what the 
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs all seven in one step. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
-user is LocalService (the service's own SID is a group in that token), so another account's process of the same name cannot hold up a repair or an upgrade; its
+user (`GetOwnerSid`, no name lookup, so it also works once the old service is deleted) is LocalService or the service's own
+SID (or whose owner cannot be read: counted while it runs), plus, while that SID still has a name, every process
+`Get-Process -IncludeUserName` lists under it (a list it cannot make stops an install; an uninstall names it in the line,
+which fails the smoke test), so another account's process of the same name cannot hold up a repair or an upgrade; its
 `Blue Onyx Prism stop wait:` line is required in the repair's log; before the repair, round 7 runs that line from
 `main.wxs` against the running service with a 2 s limit, which must count its process and exit 1): without them the repair replaced the program's files while the stopping service was still exiting,
 started the service inside the same transaction and took the hosted runner down ("lost communication", no log). An

@@ -232,6 +232,56 @@ Check ((FileSddl (Join-Path $outside 'theirs.txt')) -ceq $outsideBefore) "the ju
 $r = Install $s1b
 Check ($r.Code -eq 0 -and $r.Text -match 'kept;' -and $r.Text -notmatch 'set the permissions') "running again changes nothing ($($r.Text))"
 
+# S1d: a file in an S1b root that needs a reset and has a second name outside the root (a hard
+# link, which any account that may write a file's attributes can make): the walk writes no
+# permission through it, as that would change the file under its other name, and names it on one
+# WARNING line with the count.
+$s1bh = Join-Path $Base 's1b-hardlink'
+New-BopProtectedFolder $s1bh ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)(A;OINP;0x1200a9;;;BU)")
+New-Item -ItemType Directory -Path (Join-Path $s1bh 'logs') | Out-Null
+$elsewhere = Join-Path $Base 's1b-hardlink-outside'
+New-BopProtectedFolder $elsewhere ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)")
+Set-Content -LiteralPath (Join-Path $elsewhere 'theirs.txt') -Value 'x'
+Set-FileSddl (Join-Path $elsewhere 'theirs.txt') "D:PAI(A;;FA;;;$me)(A;;FA;;;SY)(A;;0x1200a9;;;LS)"
+New-Item -ItemType HardLink -Path (Join-Path $s1bh 'logs\linked.txt') -Target (Join-Path $elsewhere 'theirs.txt') | Out-Null
+Check (Test-BopHardLinked (Join-Path $s1bh 'logs\linked.txt')) 'a file with a second name is seen as one'
+Check (-not (Test-BopHardLinked (Join-Path $s1b 'config.json'))) 'a file with one name is not'
+# fsutil names every folder by its long name; $Base may be spelled with a short (8.3) one (a
+# runner's TEMP is C:\Users\RUNNER~1\...), which Get-BopNamesOutside has to see through.
+Add-Type -Namespace BopTest -Name LongPath -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint size);'
+function Get-LongPath([string]$Path) {
+    $sb = New-Object System.Text.StringBuilder 32768
+    if ([BopTest.LongPath]::GetLongPathNameW($Path, $sb, 32768) -eq 0) { throw "GetLongPathNameW could not spell $Path" }
+    return $sb.ToString()
+}
+$names = @(Get-BopHardLinkNames (Join-Path $s1bh 'logs\linked.txt') | Sort-Object)
+$want = @((Get-LongPath (Join-Path $s1bh 'logs\linked.txt')), (Get-LongPath (Join-Path $elsewhere 'theirs.txt')) | Sort-Object)
+Check ((@($names) -join '|') -ieq ($want -join '|')) "both names are listed ($($names -join ', '); want $($want -join ', '))"
+$outsideNames = @(Get-BopNamesOutside $s1bh (Join-Path $s1bh 'logs\linked.txt'))
+Check (($outsideNames -join '|') -ieq (Get-LongPath (Join-Path $elsewhere 'theirs.txt'))) "the name outside the root is the one named ($($outsideNames -join ', '))"
+Check (@(Get-BopNamesOutside $s1b (Join-Path $s1b 'config.json')).Count -eq 0) 'a file with one name has none outside'
+$linkedBefore = FileSddl (Join-Path $elsewhere 'theirs.txt')
+$r = Install $s1bh
+Check ($r.Code -eq 0 -and $r.Text -match 'WARNING: left the permissions of 1 files in .* as they are: each also has a name outside it .*linked\.txt \(also .*theirs\.txt\)' -and @([regex]::Matches($r.Text, 'WARNING')).Count -eq 1) "a file with a name outside is left and named, on one line ($($r.Text))"
+Check ((FileSddl (Join-Path $elsewhere 'theirs.txt')) -ceq $linkedBefore) "the file under its other name keeps its permissions ($(FileSddl (Join-Path $elsewhere 'theirs.txt')))"
+# Hard links with every name in the root (the app makes them: training runs, review exports): a
+# file that needs a reset is reset like any other, and one that only inherits is not looked at;
+# no WARNING either way.
+$s1bi = Join-Path $Base 's1b-hardlink-inside'
+New-BopProtectedFolder $s1bi ("O:$me" + "D:PAI(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)(A;OINP;0x1200a9;;;BU)")
+New-Item -ItemType Directory -Path (Join-Path $s1bi 'logs'), (Join-Path $s1bi 'training') | Out-Null
+Set-Content -LiteralPath (Join-Path $s1bi 'logs\explicit.txt') -Value 'x'
+Set-FileSddl (Join-Path $s1bi 'logs\explicit.txt') "D:PAI(A;;FA;;;$me)(A;;FA;;;SY)(A;;0x1301bf;;;LS)"
+New-Item -ItemType HardLink -Path (Join-Path $s1bi 'training\explicit.txt') -Target (Join-Path $s1bi 'logs\explicit.txt') | Out-Null
+Set-Content -LiteralPath (Join-Path $s1bi 'logs\inherits.txt') -Value 'x'
+New-Item -ItemType HardLink -Path (Join-Path $s1bi 'training\inherits.txt') -Target (Join-Path $s1bi 'logs\inherits.txt') | Out-Null
+Check ((FileSddl (Join-Path $s1bi 'logs\inherits.txt')) -notmatch 'D:P' -and (FileSddl (Join-Path $s1bi 'logs\inherits.txt')) -notmatch '\(A;;') "the second file only inherits ($(FileSddl (Join-Path $s1bi 'logs\inherits.txt')))"
+$r = Install $s1bi
+Check ($r.Code -eq 0 -and $r.Text -notmatch 'WARNING') "hard links inside the root warn nothing ($($r.Text))"
+$s = FileSddl (Join-Path $s1bi 'training\explicit.txt')
+$sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($s)
+Check ($s -notmatch 'D:P' -and $s -notmatch ';LS\)' -and @($sd.DiscretionaryAcl | Where-Object { -not $_.IsInherited }).Count -eq 0) "a file whose names are all in the root is reset ($s)"
+
 # A 0.2.0-like root (inherits, Users can write) with a planted file: refused, nothing changed.
 $old = Join-Path $Base 'old'
 New-Item -ItemType Directory -Path $old | Out-Null
@@ -410,11 +460,20 @@ Check ((Get-BopServiceSid 'BlueOnyxPrismService') -eq $BopSvc) "the service's SI
 Check ((Get-BopAuthDacl $BopSY) -eq 'D:PAI(A;OICI;FA;;;S-1-5-32-544)(A;OICI;FA;;;SY)') 'a service running as SYSTEM gets no second SYSTEM entry'
 Check ((Get-BopVolumeProblem '\\server\share\data') -match 'network path') 'a network path is refused'
 # S1c S4: only a plain drive path passes, before any name is compared.
-foreach ($bad in @("C:\ProgramData::`$INDEX_ALLOCATION\Vendor\Plugins", "$Base\x::`$INDEX_ALLOCATION", '\\?\C:\ProgramData\Vendor', '\\.\C:\ProgramData\Vendor', '\??\C:\ProgramData\Vendor', '//?/C:/ProgramData/Vendor', '\\server\share\data', 'C:x', '')) {
+# S1d: \name and /name name a folder on the current drive, which this script and the service
+# resolve differently.
+foreach ($bad in @("C:\ProgramData::`$INDEX_ALLOCATION\Vendor\Plugins", "$Base\x::`$INDEX_ALLOCATION", '\\?\C:\ProgramData\Vendor', '\\.\C:\ProgramData\Vendor', '\??\C:\ProgramData\Vendor', '//?/C:/ProgramData/Vendor', '\\server\share\data', 'C:x', '', '\', '/', '\foo', '/foo', '\ProgramData\BlueOnyxPrism', '/ProgramData/BlueOnyxPrism')) {
     Check ($null -ne (Get-BopPathProblem $bad)) "the path $bad is refused ($(Get-BopPathProblem $bad))"
     Check ($null -ne (Get-BopVolumeProblem $bad)) "and its volume too"
 }
 Check ($null -eq (Get-BopPathProblem 'C:\ProgramData\BlueOnyxPrism')) 'a plain drive path passes'
+foreach ($bad in @(' C:\ProgramData\BlueOnyxPrism', 'C:\ProgramData\BlueOnyxPrism ', "C:\ProgramData\BlueOnyxPrism`t", "C:\Program`nData", "C:\ProgramData\Blue$([char]0x7f)Onyx")) {
+    Check ($null -ne (Get-BopPathProblem $bad)) "a path with a space at an end or a control character is refused ($(Get-BopPathProblem $bad))"
+}
+foreach ($mixed in @('/\?\C:\ProgramData\Vendor', '\/./C:/ProgramData/Vendor', '/??/C:/ProgramData/Vendor')) {
+    Check ((Get-BopPathProblem $mixed) -match 'device or object path') "a device path spelled with / is named as one (${mixed}: $(Get-BopPathProblem $mixed))"
+}
+Check ((Get-BopPathProblem '\ProgramData\BlueOnyxPrism') -match 'relative to the current drive') "a path without its drive is refused as such ($(Get-BopPathProblem '\ProgramData\BlueOnyxPrism'))"
 foreach ($bad in @("\\?\$Base\as-device", "$Base\as-stream::`$INDEX_ALLOCATION")) {
     $out = @(Invoke-BopMsiInstall -Root $bad -ProgramFolder $prog -Owner $me -Owners $mine -Admin $me 6>&1)
     Check ($out[-1] -eq 1 -and (($out | Select-Object -SkipLast 1) -join ' ') -match "setup stopped: .*(device or object path|':' after the drive)") "the MSI step refuses the data folder $bad ($($out -join ' '))"
@@ -460,6 +519,56 @@ function Invoke-Check([string]$Dir, [string]$Shell = '') {
     $all = ($text + ' ' + $err.Result) -replace '\x1b\[[0-9;?]*[A-Za-z]', ''
     return [pscustomobject]@{ Code = $proc.ExitCode; Text = (Get-BopOneLine $all) }
 }
+# install_service.ps1's process helpers, taken from its text (its body runs the checks) and run
+# here under StrictMode, with the two CIM calls stood in for: no process of the service's name is
+# started (data_folder_script.rs's MSI wait test runs beside this one and would count it).
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($service, [ref]$null, [ref]$null)
+foreach ($fn in @('Get-AccountName', 'Get-StartNameSid', 'Get-ServiceProcesses')) {
+    $def = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
+    Check ($null -ne $def) "install_service.ps1 defines $fn"
+    . ([scriptblock]::Create($def.Extent.Text))
+}
+$ServiceName = 'BopTestNoSuchService' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$self = Get-Process -Id $PID
+$script:ownerAnswer = $null
+$script:created = $self.StartTime
+$script:ownerThrows = $false
+$script:listedId = $PID
+function Get-CimInstance { [pscustomobject]@{ ProcessId = $script:listedId; CreationDate = $script:created } }
+function Invoke-CimMethod { if ($script:ownerThrows) { throw 'the operation timed out' }; $script:ownerAnswer }
+# A live process whose owner cannot be read (GetOwnerSid answering nothing, an answer without a
+# Sid, a timeout): counted as the service's, without a StrictMode error.
+$found = @(Get-ServiceProcesses @($BopLS))
+Check ($found.Count -eq 1) 'a live listed process whose owner cannot be read counts as the service''s'
+$script:ownerAnswer = [pscustomobject]@{ ReturnValue = 2 }
+Check (@(Get-ServiceProcesses @($BopLS)).Count -eq 1) 'so does one whose owner answer has no Sid'
+$script:ownerThrows = $true
+Check (@(Get-ServiceProcesses @($BopLS)).Count -eq 1) 'and one whose GetOwnerSid times out'
+# One that ended after the list (no process of that id any more): left out.
+$gone = [System.Diagnostics.Process]::Start((Join-Path $env:SystemRoot 'System32\cmd.exe'), '/d /c exit 0')
+$gone.WaitForExit()
+$script:listedId = $gone.Id
+# No handle held: PowerShell 7 still finds a process this one holds open after it ended.
+$gone.Dispose()
+Check (@(Get-ServiceProcesses @($BopLS)).Count -eq 0) 'a listed process that ended is left out'
+$script:listedId = $PID
+$script:ownerThrows = $false
+# The account asked for: found; with another start time than the one listed (an id reused): not.
+$script:ownerAnswer = [pscustomobject]@{ ReturnValue = 0; Sid = $me }
+Check (@(Get-ServiceProcesses @($me)).Count -eq 1) 'a listed process of the account is found'
+Check (@(Get-ServiceProcesses @($BopLS)).Count -eq 0) "another account's is not"
+$script:created = $self.StartTime.AddMinutes(-5)
+Check (@(Get-ServiceProcesses @($me)).Count -eq 0) 'a process that got a listed id later (another start time) is not the one listed'
+Remove-Item Function:\Get-CimInstance, Function:\Invoke-CimMethod
+# A local account as the Service Control Manager writes it (.\name) resolves to its SID.
+$who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+if ($who -like "$env:COMPUTERNAME\*") {
+    Check ((Get-StartNameSid ('.\' + $who.Split('\')[1])) -eq $me) ".\$($who.Split('\')[1]) is $me"
+} else {
+    Write-Output "skipped: .\name (this account, $who, is not a local one)"
+}
+Check ((Get-StartNameSid 'LocalSystem') -eq $BopSY) 'LocalSystem is SYSTEM'
+
 # A release folder: the service exe and, with -Config, a config naming paths.
 function New-InstallDir([string]$Name, [hashtable]$Config = $null) {
     $dir = Join-Path $Base $Name
@@ -475,6 +584,12 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     $r = Invoke-Check $dir
     Check ($r.Code -eq 0 -and $r.Text -match 'Checks passed' -and $r.Text -match 'nothing was changed') "an install dir only administrators can change passes, [ ] in its name too ($($r.Text))"
     Check (-not (Test-Path -LiteralPath (Join-Path $dir 'auth'))) '-CheckOnly makes nothing'
+
+    # A config with a second name (a hard link) would carry the service's grant to that name.
+    $dir = New-InstallDir 'svc-hardlinked-config' @{ port = 32168 }
+    New-Item -ItemType HardLink -Path (Join-Path $Base 'svc-hardlinked-other.json') -Target (Join-Path $dir 'blue_onyx_prism_config_service.json') | Out-Null
+    $r = Invoke-Check $dir
+    Check ($r.Code -ne 0 -and $r.Text -match 'another name \(a hard link\)') "a hard-linked config is refused ($($r.Text))"
 
     $dir = New-InstallDir 'svc-open'
     & icacls.exe $dir /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
@@ -610,16 +725,21 @@ if (@(Get-BopAdminAccounts) -notcontains $me) {
     # S1c review S4: only plain drive paths, in powershell.exe and, when installed, pwsh 7.
     $shells = @('') + @($pwsh | Where-Object { $_ })
     if (-not $pwsh) { Write-Output 'skipped: the -CheckOnly path cases under PowerShell 7 (not installed)' }
+    $rooted = '\' + $NamedBase.Substring(3)
+    $caseNo = 0
     foreach ($sh in $shells) {
         $tag = if ($sh) { 'pwsh' } else { 'powershell' }
         foreach ($case in @(
                 @('log_path', "$env:ProgramData::`$INDEX_ALLOCATION\bop-vendor\plugins", "':' after the drive"),
+                @('download_dir', "$rooted\svc-rooted-data", 'relative to the current drive'),
+                @('log_path', ($rooted.Replace('\', '/') + '/svc-rooted-logs'), 'relative to the current drive'),
                 @('save_image_path', '\\?\C:\bop-device\images', 'device or object path'),
                 @('cache_dir', '\\.\C:\bop-device\cache', 'device or object path'),
                 @('models_dir', '\??\C:\bop-device\models', 'device or object path'),
                 @('download_dir', '\\?\C:\bop-device\data', 'device or object path'))) {
             $key, $value, $why = $case
-            $dir = New-InstallDir "svc-path-$tag-$key" @{ $key = $value }
+            $caseNo++
+            $dir = New-InstallDir "svc-path-$tag-$key-$caseNo" @{ $key = $value }
             $r = Invoke-Check $dir $sh
             Check ($r.Code -ne 0 -and $r.Text -match "$key .*$([regex]::Escape($why))") "$tag refuses $key $value ($($r.Text))"
         }
