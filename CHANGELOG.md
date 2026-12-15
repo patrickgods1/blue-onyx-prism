@@ -6,7 +6,9 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
 
 ## [Unreleased]
 
-The release-readiness review (phases 1-10, PRs #121-#131 and this phase), grouped by what you will notice.
+## [0.3.0] - 2026-12-15
+
+Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** before installing over 0.2.0.
 
 ### Upgrading
 
@@ -659,6 +661,7 @@ Previous release; its notes are on the
 
 First tagged release.
 
-[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.2.0...HEAD
+[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.0...HEAD
+[0.3.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/patrickgods1/blue-onyx-prism/releases/tag/0.1.0
