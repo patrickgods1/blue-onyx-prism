@@ -321,6 +321,74 @@ def compare_with_onnxruntime(name: str, onnx_path: Path, feeds: dict, torch_out:
     return got
 
 
+# The ONNX enum values `float64_sources` reads, as plain ints so the walk runs without the onnx
+# package (CI has none; a test compares them with onnx's own where it is installed):
+# TensorProto.DOUBLE and the AttributeProto types INT, TENSOR, GRAPH, TENSORS, GRAPHS, SPARSE_TENSOR.
+ONNX_DOUBLE = 11
+ATTR_INT, ATTR_TENSOR, ATTR_GRAPH, ATTR_TENSORS, ATTR_GRAPHS, ATTR_SPARSE_TENSOR = 2, 4, 5, 9, 10, 11
+# Integer attributes that name the element type a node makes (Cast `to`; Random*, EyeLike `dtype`).
+DTYPE_ATTRS = ("to", "dtype")
+
+
+def float64_sources(graph, where: str = "") -> list[str]:
+    """Where an ONNX graph (a `GraphProto`, read by field name only) brings in float64 tensors: graph
+    inputs, outputs and listed values, initializers (sparse ones too), tensor attributes (`Constant`,
+    `ConstantOfShape`), `Cast` / `dtype` attributes naming DOUBLE, and the same in every subgraph
+    (`If`, `Loop`, `Scan`). The values computed from those are not listed: the TorchScript exporter
+    writes no `value_info` for them (the float64 `Cos` of a D-FINE export showed up only after shape
+    inference), so the check looks where float64 can start, which needs no inference."""
+    found: list[str] = []
+    for kind, vals in (("input", graph.input), ("output", graph.output), ("value", graph.value_info)):
+        for v in vals:
+            if v.type.tensor_type.elem_type == ONNX_DOUBLE:
+                found.append(f"{where}{kind} {v.name}")
+    for t in graph.initializer:
+        if t.data_type == ONNX_DOUBLE:
+            found.append(f"{where}initializer {t.name}")
+    for t in graph.sparse_initializer:
+        if t.values.data_type == ONNX_DOUBLE:
+            found.append(f"{where}initializer {t.values.name}")
+    for n in graph.node:
+        at = f"{where}{n.op_type} {n.name or '(unnamed)'}"
+        for a in n.attribute:
+            if a.type == ATTR_INT and a.name in DTYPE_ATTRS and a.i == ONNX_DOUBLE:
+                found.append(f"{at} ({a.name}=double)")
+            elif a.type == ATTR_TENSOR and a.t.data_type == ONNX_DOUBLE:
+                found.append(f"{at} (double {a.name})")
+            elif a.type == ATTR_TENSORS and any(t.data_type == ONNX_DOUBLE for t in a.tensors):
+                found.append(f"{at} (double {a.name})")
+            elif a.type == ATTR_SPARSE_TENSOR and a.sparse_tensor.values.data_type == ONNX_DOUBLE:
+                found.append(f"{at} (double {a.name})")
+            elif a.type == ATTR_GRAPH:
+                found += float64_sources(a.g, f"{at} {a.name}: ")
+            elif a.type == ATTR_GRAPHS:
+                for i, g in enumerate(a.graphs):
+                    found += float64_sources(g, f"{at} {a.name}[{i}]: ")
+    return found
+
+
+def check_no_float64(name: str, path: Path) -> None:
+    """Fail the export when the ONNX file computes anything in float64 ([`float64_sources`]): the
+    ONNX Runtime the service ships for CPU, DirectML and CoreML (`ONNXRUNTIME_VERSION`, 1.24) has
+    no float64 kernel for some operators (`Cos`, `Sin`), so such a model fails to load there and
+    the service falls back to another device, while this environment's newer ONNX Runtime passes
+    the comparison. Runs on the exported file, before the comparison."""
+    import onnx
+
+    found = float64_sources(onnx.load(str(path)).graph)
+    if found:
+        shown = "; ".join(found[:6]) + (f"; and {len(found) - 6} more" if len(found) > 6 else "")
+        fail(
+            f"{name}: the exported ONNX graph computes in float64 ({len(found)} places: {shown}). "
+            "The ONNX Runtime the service uses on the CPU, DirectML and CoreML has no float64 kernels "
+            "for some of these operators, so the model would not load there. Likely cause: the model "
+            "library (transformers) computes a step in float64 that this export does not yet bake in "
+            "or cast to float32 (as train_model.py `baked_position_embeddings` does for D-FINE). Report "
+            "it with this log; a training run keeps its checkpoint, so its Retry export works once fixed."
+        )
+    log(f"{name}: no float64 tensors in the graph")
+
+
 def pin_output_shapes(name: str, path: Path, got: dict) -> None:
     """Write the output shapes ONNX Runtime produced into the graph where the exporter left them
     dynamic (the input is static, so they are too); OpenVINO and CoreML compile static graphs
@@ -703,6 +771,7 @@ def export_rfdetr(name: str, family: str, imgsz: int, args: argparse.Namespace) 
         del wrapped, model, xt
         mod = None
         gc.collect()
+    check_no_float64(name, onnx)
     got = compare_with_onnxruntime(name, onnx, {"pixel_values": x}, {"logits": logits.numpy(), "pred_boxes": boxes.numpy()})
     pin_output_shapes(name, onnx, got)
     inputs, outputs = onnx_ports(onnx)

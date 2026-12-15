@@ -86,6 +86,16 @@ PyTorch's because the child process inherits the service's `CUDA_VISIBLE_DEVICES
   so the service never reports a `class_<n>` label. RT-DETRv2 and D-FINE heads are sigmoid per class
   with RGB 0..1 input (no normalization), which is the service's `detr` family; a 91-class list is
   refused (it would read as a COCO category-id head).
+- **No float64 in an export:** the ONNX Runtime the service ships for the CPU, DirectML and CoreML
+  (1.24.4) has no float64 kernel for some operators (`Cos`), while the training environment's (1.32)
+  has, so a float64 graph passes the comparison above and then fails to load on `ort:cpu`. Every
+  transformers export (RT-DETRv2, D-FINE, RF-DETR) therefore fails when a float64 tensor can enter
+  its graph (`export_model.py` `check_no_float64`: inputs, outputs, initializers, constants, `Cast`
+  to double, subgraphs). transformers computes the encoder's sine position embedding in float64;
+  D-FINE's trace kept that as float64 `Range` / `Sin` / `Cos` nodes, so the export passes the grid
+  size as plain numbers and the embedding lands in the graph as a float32 constant, the tensor
+  PyTorch uses (`train_model.py` `baked_position_embeddings`; training is unchanged). D-FINE models
+  exported before this fix have those nodes: train them again to run them on `ort:cpu`.
 
 ### Class head initialization
 

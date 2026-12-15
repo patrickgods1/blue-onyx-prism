@@ -1949,3 +1949,146 @@ fn the_export_script_names_every_catalog_model_like_the_catalog() {
         .collect();
     assert_eq!(got, want);
 }
+
+/// `export_model.py`'s float64 guard (`float64_sources`, `check_no_float64`): a float64 tensor
+/// anywhere it can enter a graph (inputs, outputs, listed values, initializers, sparse ones, tensor
+/// attributes, `Cast to` / `dtype` naming DOUBLE, subgraphs) is found, a float32 graph passes, and
+/// the export fails naming the places. The ONNX Runtime the service ships for the CPU, DirectML and
+/// CoreML has no float64 `Cos`, which D-FINE exports had (docs/TRAINING.md, "Export checks"). The
+/// graphs are stand-ins with the protobuf field names and `onnx` itself is faked, so this runs
+/// without the onnx package (CI has none); the enum values are compared with onnx's own in
+/// [`the_float64_guard_uses_onnx_enum_values`] where onnx is installed.
+#[test]
+fn the_float64_guard_finds_every_way_into_a_graph() {
+    use crate::training::progress::test_python;
+    let Some(python) = test_python::python3("export_model.py float64 guard") else {
+        return;
+    };
+    let code = r#"
+import importlib.util, json, sys
+from types import SimpleNamespace as N
+spec = importlib.util.spec_from_file_location("export_model", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+D, F, I64 = m.ONNX_DOUBLE, 1, 7
+def val(name, t): return N(name=name, type=N(tensor_type=N(elem_type=t)))
+def ten(name, t): return N(name=name, data_type=t)
+def attr(name, kind, **kw):
+    a = dict(name=name, type=kind, i=0, t=ten("", 0), tensors=[], sparse_tensor=N(values=ten("", 0)), g=None, graphs=[])
+    a.update(kw)
+    return N(**a)
+def node(op, name, *attrs): return N(op_type=op, name=name, attribute=list(attrs))
+def graph(nodes=(), inputs=(), outputs=(), values=(), inits=(), sparse=()):
+    return N(input=list(inputs), output=list(outputs), value_info=list(values), initializer=list(inits),
+             sparse_initializer=list(sparse), node=list(nodes))
+clean = graph(
+    [node("Cast", "c", attr("to", m.ATTR_INT, i=F)), node("Constant", "k", attr("value", m.ATTR_TENSOR, t=ten("", F))),
+     node("Cos", "cos"), node("Gather", "g", attr("axis", m.ATTR_INT, i=D)),
+     node("Cast", "i64", attr("to", m.ATTR_INT, i=I64))],
+    [val("pixel_values", F)], [val("logits", F)], [val("x", F)], [ten("w", F)], [N(values=ten("s", F))])
+# The D-FINE export of transformers 5.24: Cast to double and double Constants, nothing listed.
+dfine = graph([node("Cast", "pos/Cast_2", attr("to", m.ATTR_INT, i=D)),
+               node("Constant", "pos/Constant", attr("value", m.ATTR_TENSOR, t=ten("", D))),
+               node("Cos", "pos/Cos")], [val("pixel_values", F)], [val("logits", F)])
+cases = {
+    "clean": clean,
+    "dfine": dfine,
+    "input": graph(inputs=[val("x", D)]),
+    "output": graph(outputs=[val("y", D)]),
+    "value": graph(values=[val("v", D)]),
+    "initializer": graph(inits=[ten("w", F), ten("w64", D)]),
+    "sparse": graph(sparse=[N(values=ten("s64", D))]),
+    "dtype": graph([node("RandomNormal", "r", attr("dtype", m.ATTR_INT, i=D))]),
+    "tensors": graph([node("Op", "t", attr("vals", m.ATTR_TENSORS, tensors=[ten("", F), ten("", D)]))]),
+    "sparse attr": graph([node("Constant", "sc", attr("sparse_value", m.ATTR_SPARSE_TENSOR, sparse_tensor=N(values=ten("", D))))]),
+    "unnamed": graph([node("ConstantOfShape", "", attr("value", m.ATTR_TENSOR, t=ten("", D)))]),
+    "if": graph([node("If", "if", attr("then_branch", m.ATTR_GRAPH, g=clean), attr("else_branch", m.ATTR_GRAPH, g=dfine))]),
+    "scan": graph([node("Loop", "loop", attr("bodies", m.ATTR_GRAPHS, graphs=[clean, graph(inits=[ten("b", D)])]))]),
+}
+found = {k: m.float64_sources(g) for k, g in cases.items()}
+# The guard on a file: `onnx.load` faked; a float64 graph fails the export, a clean one passes.
+verdicts = {}
+for k in ("clean", "dfine"):
+    sys.modules["onnx"] = N(load=lambda p, g=cases[k]: N(graph=g))
+    try:
+        m.check_no_float64("my-dfine", "x.onnx")
+        verdicts[k] = "passed"
+    except SystemExit as e:
+        verdicts[k] = str(e)
+print(json.dumps({"found": found, "verdicts": verdicts}))
+"#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/export_model.py");
+    let out = test_python::run(python, &["-I", "-c", code, script], "");
+    // The script's own log lines come first; the answer is the last line.
+    let text = String::from_utf8_lossy(&out.stdout);
+    let last = text.lines().last().unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(last).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert!(
+        text.contains("[export_model] my-dfine: no float64 tensors in the graph"),
+        "{text}"
+    );
+    let found = &v["found"];
+    let want = serde_json::json!({
+        "clean": [],
+        "dfine": ["Cast pos/Cast_2 (to=double)", "Constant pos/Constant (double value)"],
+        "input": ["input x"],
+        "output": ["output y"],
+        "value": ["value v"],
+        "initializer": ["initializer w64"],
+        "sparse": ["initializer s64"],
+        "dtype": ["RandomNormal r (dtype=double)"],
+        "tensors": ["Op t (double vals)"],
+        "sparse attr": ["Constant sc (double sparse_value)"],
+        "unnamed": ["ConstantOfShape (unnamed) (double value)"],
+        "if": [
+            "If if else_branch: Cast pos/Cast_2 (to=double)",
+            "If if else_branch: Constant pos/Constant (double value)"
+        ],
+        "scan": ["Loop loop bodies[1]: initializer b"],
+    });
+    assert_eq!(found, &want);
+    assert_eq!(v["verdicts"]["clean"], "passed", "{v}");
+    let refused = v["verdicts"]["dfine"].as_str().unwrap();
+    for part in [
+        "[export_model] error: my-dfine: the exported ONNX graph computes in float64 (2 places:",
+        "Cast pos/Cast_2 (to=double)",
+        "would not load there",
+        "Retry export",
+    ] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+}
+
+/// The enum values [`the_float64_guard_finds_every_way_into_a_graph`] relies on equal onnx's own;
+/// runs only where Python has the onnx package (a training or export environment), else skips,
+/// also in CI, which installs no onnx.
+#[test]
+fn the_float64_guard_uses_onnx_enum_values() {
+    use crate::training::progress::test_python;
+    let Some(python) = test_python::python3("export_model.py onnx enums") else {
+        return;
+    };
+    let code = r#"
+import importlib.util, sys
+try:
+    import onnx
+except ImportError:
+    print("no onnx")
+    sys.exit(0)
+spec = importlib.util.spec_from_file_location("export_model", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+A = onnx.AttributeProto
+got = (m.ONNX_DOUBLE, m.ATTR_INT, m.ATTR_TENSOR, m.ATTR_GRAPH, m.ATTR_TENSORS, m.ATTR_GRAPHS, m.ATTR_SPARSE_TENSOR)
+want = (onnx.TensorProto.DOUBLE, A.INT, A.TENSOR, A.GRAPH, A.TENSORS, A.GRAPHS, A.SPARSE_TENSOR)
+print("same" if got == want else f"differ: {got} != {want}")
+"#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/export_model.py");
+    let out = test_python::run(python, &["-I", "-c", code, script], "");
+    let text = String::from_utf8_lossy(&out.stdout);
+    if text.trim() == "no onnx" {
+        eprintln!("the_float64_guard_uses_onnx_enum_values skipped: no onnx package");
+        return;
+    }
+    assert_eq!(text.trim(), "same");
+}
