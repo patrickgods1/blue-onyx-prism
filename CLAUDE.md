@@ -104,6 +104,9 @@ default true; `allow_large_downloads`, default false, gates > 500 MB; `download_
   CoreML cache is otherwise keyed by path).
 - A manifest of another exporter version = "needs export" (not loaded), except one listed in
   `catalog::EARLIER_EXPORTERS`. `catalog::F32_MODELS` overflow f16: OpenVINO compiles them in f32 on CPU and GPU.
+- Transformers exports (RT-DETRv2, D-FINE, RF-DETR) hold no float64 (`export_model.py::check_no_float64` fails the
+  export): ORT 1.24.4 (cpu/directml/coreml) has no float64 `Cos`. D-FINE's float64 encoder position embedding is baked
+  in as a float32 constant during the trace (`train_model.py::baked_position_embeddings`); training is unchanged.
 - By hand: `uv venv --python 3.11 .venv && uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend
   cpu -r scripts/model-export/locks/torch-cpu-index.txt` (macOS: `locks/macos-arm64.txt`, no `--torch-backend`) plus
   `openvino==<OPENVINO_VERSION>`, then `.venv/bin/python scripts/export_model.py --name yolo26s` (Windows: `.venv/Scripts/python.exe`).
