@@ -378,7 +378,7 @@ fn marked_failed(h: &Harness) -> bool {
 fn hang_until_stuck(h: &Harness) -> Reply {
     h.script.push([Step::Hang]);
     let a = h.send("hung.jpg");
-    h.wait_for("the model to be marked stuck", || marked_failed(&h));
+    h.wait_for("the model to be marked stuck", || marked_failed(h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("expected Failed, got {:?}", h.handle.state.get());
     };
