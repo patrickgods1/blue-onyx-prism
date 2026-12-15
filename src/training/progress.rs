@@ -1934,6 +1934,72 @@ ns["event"]("epoch", epoch=2, epochs=9, loss=float("nan"), map=m, elapsed_s=floa
         );
     }
 
+    /// `baked_position_embeddings` (the D-FINE float64 export fix): inside the block the model
+    /// module's position embedding gets its 0-d tensor height and width as ints, by keyword or by
+    /// position, and counts them; outside it, and after an error inside it, the module's own
+    /// function is back; a module without the function is left alone. `torch` is a stand-in, so this
+    /// runs without it (the real export is checked by hand: docs/TRAINING.md, "Export checks").
+    #[test]
+    fn the_export_bakes_the_position_embedding_only_inside_the_block() {
+        let script = include_str!("../../scripts/train_model.py");
+        let code = r#"
+import json, sys, types
+from types import SimpleNamespace as N
+class T:
+    def __init__(self, v): self.v = v
+    def dim(self): return 0
+    def __int__(self): return self.v
+sys.modules["torch"] = N(Tensor=T, jit=N(TracerWarning=type("TracerWarning", (Warning,), {})))
+ns = {"__name__": "train_model"}
+exec(compile(sys.stdin.read(), "train_model.py", "exec"), ns)
+bake = ns["baked_position_embeddings"]
+mod = types.ModuleType("fake_modeling")
+def build_2d_sinusoidal_position_embedding(height, width, embed_dim=256, temperature=10000.0, device=None, dtype=None):
+    return [type(height).__name__, int(height), type(width).__name__, int(width), embed_dim]
+mod.build_2d_sinusoidal_position_embedding = build_2d_sinusoidal_position_embedding
+sys.modules["fake_modeling"] = mod
+Model = type("Model", (), {"__module__": "fake_modeling"})
+fn = lambda: mod.build_2d_sinusoidal_position_embedding
+r = {}
+with bake(Model()) as baked:
+    r["kw"] = fn()(height=T(10), width=T(12), embed_dim=8)
+    r["pos"] = fn()(T(5), T(6))
+    r["ints"] = fn()(height=3, width=4)
+    r["count"] = baked[0]
+r["after"] = fn()(height=T(10), width=T(12))
+r["restored"] = fn() is build_2d_sinusoidal_position_embedding
+try:
+    with bake(Model()):
+        raise RuntimeError("export failed")
+except RuntimeError:
+    pass
+r["restored_after_error"] = fn() is build_2d_sinusoidal_position_embedding
+Other = type("Other", (), {"__module__": "json"})
+with bake(Other()) as baked:
+    r["other"] = [baked[0], hasattr(json, "build_2d_sinusoidal_position_embedding")]
+print(json.dumps(r))
+"#;
+        let Some(python) = test_python::python3("position embedding bake") else {
+            return;
+        };
+        let out = test_python::run(python, &["-I", "-c", code], script);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "kw": ["int", 10, "int", 12, 8],
+                "pos": ["int", 5, "int", 6, 256],
+                "ints": ["int", 3, "int", 4, 256],
+                "count": 2,
+                "after": ["T", 10, "T", 12, 256],
+                "restored": true,
+                "restored_after_error": true,
+                "other": [0, false],
+            })
+        );
+    }
+
     /// QA-074: the export checks fail on a NaN or infinite difference (`NaN > tolerance` is
     /// False), and the box check matches queries listed in another order but not boxes whose
     /// coordinates moved (skipped without Python 3 and numpy).

@@ -88,6 +88,7 @@ By hand (inside an environment from scripts/requirements-model-train.txt):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import importlib.util
 import json
@@ -2982,6 +2983,61 @@ def save_hf_best(model, work: Path) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# transformers' encoder position embedding of RT-DETRv2 and D-FINE, a function of the model's own
+# module (`baked_position_embeddings`).
+POSITION_EMBEDDING_FN = "build_2d_sinusoidal_position_embedding"
+
+
+@contextlib.contextmanager
+def baked_position_embeddings(model):
+    """While the export traces `model`: transformers' encoder position embedding
+    ([`POSITION_EMBEDDING_FN`], computed in float64 and cast to the model's float32; 5.24's
+    `modeling_d_fine.py`) gets its grid height and width as plain ints instead of the traced sizes,
+    so the trace holds it as a constant, which the exporter folds into one float32 `Constant`: the
+    very tensor PyTorch uses. Traced from the feature map's size, D-FINE's graph kept the float64
+    `Range` / `Sin` / `Cos` (the exporter folds RT-DETRv2's backbone shapes but not D-FINE's), and
+    the ONNX Runtime the service ships for CPU, DirectML and CoreML has no float64 `Cos`. The export
+    is static, so the size is fixed anyway. Training and the PyTorch reference outputs are untouched:
+    the function is swapped only inside this block, in the model class's module, and put back after.
+    A module without the function is left alone (`check_no_float64` is the backstop). Yields a
+    one-item list: how many calls were baked."""
+    import inspect
+    import warnings
+
+    import torch
+
+    baked = [0]
+    mod = sys.modules.get(type(model).__module__)
+    orig = getattr(mod, POSITION_EMBEDDING_FN, None) if mod is not None else None
+    if not callable(orig):
+        yield baked
+        return
+    sig = inspect.signature(orig)
+
+    def bake(*args, **kwargs):
+        try:
+            bound = sig.bind(*args, **kwargs)
+        except TypeError:
+            return orig(*args, **kwargs)
+        hit = False
+        for k in ("height", "width"):
+            v = bound.arguments.get(k)
+            if isinstance(v, torch.Tensor) and v.dim() == 0:
+                with warnings.catch_warnings():
+                    # "Converting a tensor to a Python integer": the point, the shapes are static.
+                    warnings.simplefilter("ignore", torch.jit.TracerWarning)
+                    bound.arguments[k] = int(v)
+                hit = True
+        baked[0] += hit
+        return orig(*bound.args, **bound.kwargs)
+
+    setattr(mod, POSITION_EMBEDDING_FN, bake)
+    try:
+        yield baked
+    finally:
+        setattr(mod, POSITION_EMBEDDING_FN, orig)
+
+
 def export_transformers_model(a, model, device: str, names: list[str], em) -> dict:
     """A trained RT-DETRv2 / D-FINE (on the CPU, in eval mode) to ONNX, checked: the end of a
     training and the whole of `--export-only`."""
@@ -3008,7 +3064,11 @@ def export_transformers_model(a, model, device: str, names: list[str], em) -> di
     work.mkdir(parents=True, exist_ok=True)
     onnx = work / f"{a.name}.onnx"
     log(f"{a.name}: exporting ONNX (opset {a.opset}, {a.imgsz}x{a.imgsz})")
-    em.torch_export(wrapped, (xt,), ["pixel_values"], ["logits", "pred_boxes"], onnx, a.opset)
+    with baked_position_embeddings(model) as baked:
+        em.torch_export(wrapped, (xt,), ["pixel_values"], ["logits", "pred_boxes"], onnx, a.opset)
+    if baked[0]:
+        log(f"{a.name}: the encoder position embedding is a float32 constant in the graph ({baked[0]} traced calls)")
+    em.check_no_float64(a.name, onnx)
     got = em.compare_with_onnxruntime(a.name, onnx, {"pixel_values": x}, {"logits": logits.numpy(), "pred_boxes": boxes.numpy()})
     em.pin_output_shapes(a.name, onnx, got)
     inputs, outputs = em.onnx_ports(onnx)

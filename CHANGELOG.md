@@ -513,6 +513,20 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
   flat-curve text of `GET /v1/benchmark/tune` change wording only; config keys, API fields and query
   values are unchanged.
 
+### Fixed
+
+- **D-FINE models trained here now load on `ort:cpu`.** transformers computes D-FINE's encoder
+  position embedding in float64, and the export kept it as float64 `Range` / `Sin` / `Cos` nodes.
+  ONNX Runtime 1.24.4 (the `cpu` flavor) has no float64 `Cos`, so the model failed to load there
+  ("Could not find an implementation for Cos(7)") and the service fell back to the next device; the
+  export's own check passed because the training environment's ONNX Runtime 1.32 has that kernel.
+  The export now puts the embedding into the graph as a float32 constant (the tensor PyTorch uses;
+  training is unchanged), and every transformers export (RT-DETRv2, D-FINE, RF-DETR) fails, naming
+  the nodes, if a float64 tensor can still enter its graph. A D-FINE model trained before this fix
+  keeps the float64 nodes (OpenVINO still runs it): train it again to use `ort:cpu`
+  (a finished run deletes its checkpoint once the model is installed, and Retry export is only
+  offered for failed runs). `ort:directml` and `ort:coreml` use 1.24.4 too and were not tested.
+
 ### Security
 - Command line runs as administrator or root no longer load runtime libraries or start tools from a folder the service's account (or anyone but administrators and this account) can change: such a run refuses with the folder and the alternatives (S1d). Every command is classed by what it may load or start (an exhaustive `match`, so a new command has to choose), and a command that loads nothing stops with an "internal error" if it ever reaches a runtime load or tool start. An elevated run loads OpenVINO from exactly the folder it checked (the library the runtime finder picks), puts `cuda-libs` on the DLL search path only after it passed, and finds a system CUDA install by its files when the command loads nothing. On Windows the working folder also leaves the DLL search orders that do not follow the default (`SetDllDirectoryW("")`), and an elevated run that loads runtimes or runs tools has a `PATH` (its own and its tools') of only System32, the Windows folder, `Wbem`, Windows PowerShell, the runtime folders it checked and the CUDA folders that passed (found through the `PATH` it started with; a folder there that others can change is skipped with a warning, one `CUDA_PATH` names is refused); commands that load nothing keep theirs. An elevated run swaps in no staged update and restores no set-aside install, reads no compiled-model cache, checks a failed run's `work` before `train retry-export`, a system CUDA folder with the files directly in it and a junction or symbolic link above a checked folder by who may re-point it; on Unix the folder a missing path would be made in may not be writable by group or others, sticky or not.
 - Admin pages, sign-in pages and `GET /v1/config` refuse a `Host` that is not an IP address, `localhost` or an `allowed_hosts` name (DNS rebinding, RR-S1). A page opened by a name such as `https://nas.local:32169` answers 403 until the name is in `allowed_hosts`.
