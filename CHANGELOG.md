@@ -12,7 +12,7 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 
 ### Upgrading
 
-- **OpenVINO 2026.5.0** (was 2026.4.1). The runtime is updated in place, or, while a running service
+- **OpenVINO 2026.5.0** (0.2.0 shipped 2026.4.0; development builds since had 2026.4.1). The runtime is updated in place, or, while a running service
   has it loaded, at its next start (244 MB on Windows, 85 MB on Linux x86_64); the Docker image
   moves to `openvino/ubuntu24_runtime:2026.5.0`. The Linux archive still needs only glibc 2.27, and
   Intel's notes for 2026.5 drop no GPU: the UHD 630 (Gen9.5) still runs `openvino:gpu`, and every
@@ -26,7 +26,7 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   bit-identical. Models need no new export: the service's exports are ONNX, and IR files made with
   OpenVINO 2026.4 load unchanged. For exporting by hand, the OpenVINO Python package is
   `openvino==2026.5.0`.
-- **ONNX Runtime CUDA 1.32.0** (was 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
+- **ONNX Runtime CUDA 1.32.0** (0.2.0 shipped 1.31.0; development builds since had 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
   while a running service has it loaded, at its next start (291 MB on Windows, 446 MB on Linux, both
   under the `allow_large_downloads` gate). It still has kernels for the GTX 10-series (compute
   capability 6.1 on Windows, 6.0 and up on Linux) and uses the same `nvidia-cuda-libs` (CUDA 12.8,
