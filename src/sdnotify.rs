@@ -194,6 +194,7 @@ mod tests {
         };
         let sent = Arc::new(Mutex::new(Vec::<String>::new()));
         let token = CancellationToken::new();
+        let start = Instant::now();
         let h = spawn_with(
             Duration::from_millis(50),
             || true,
@@ -202,12 +203,27 @@ mod tests {
         )
         .unwrap();
         std::thread::sleep(Duration::from_millis(525));
+        // About 10 by now. A loaded machine (a CI runner) may run the thread late: wait for 3
+        // (it keeps pinging, a watchdog that stopped after one never gets there), then cancel.
+        // The upper bound is the time that really passed, so waiting longer only raises it:
+        // never more than once per 50 ms (+1 for a nap that ended as the cancel came).
+        let wait = Instant::now() + Duration::from_secs(10);
+        while count(&sent, "WATCHDOG=1") < 3 {
+            assert!(
+                Instant::now() < wait,
+                "{} pings in 10 s at 50 ms",
+                count(&sent, "WATCHDOG=1")
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         token.cancel();
+        let elapsed = start.elapsed();
         h.join().unwrap();
         let pings = count(&sent, "WATCHDOG=1");
+        let most = usize::try_from(elapsed.as_millis() / 50).unwrap_or(usize::MAX) + 1;
         assert!(
-            (3..=11).contains(&pings),
-            "{pings} pings in ~525 ms at 50 ms"
+            (3..=most).contains(&pings),
+            "{pings} pings in {elapsed:?} at 50 ms"
         );
 
         let sent = Arc::new(Mutex::new(Vec::<String>::new()));
