@@ -10,6 +10,20 @@ The release-readiness review (phases 1-10, PRs #121-#131 and this phase), groupe
 
 ### Upgrading
 
+- **OpenVINO 2026.5.0** (was 2026.4.1). The runtime is updated in place, or, while a running service
+  has it loaded, at its next start (244 MB on Windows, 85 MB on Linux x86_64); the Docker image
+  moves to `openvino/ubuntu24_runtime:2026.5.0`. The Linux archive still needs only glibc 2.27, and
+  Intel's notes for 2026.5 drop no GPU: the UHD 630 (Gen9.5) still runs `openvino:gpu`, and every
+  model checked still agrees with the CPU (the benchmark's rule). On the GPU (f16), YOLOv5 and
+  YOLOv9 detections are bit-identical; YOLO26 and the DETRs differ slightly (a few boxes scored near
+  the threshold change sides; yolo26s now keeps 73 of the CPU's 74 confident boxes, 70 before) and
+  run faster (on a UHD 630: yolo26s 65 -> 46 ms, RT-DETRv2-S 178 -> 115 ms, D-FINE-S 106 -> 79 ms,
+  MegaDetector RT-DETR 214 -> 127 ms; YOLOv5, YOLOv9 and RF-DETR within 5%). The first start after
+  the update compiles each GPU model again (once; about a minute for eight models on a UHD 630); the
+  earlier compiled file stays beside the new one in the model's cache folder. CPU results are
+  bit-identical. Models need no new export: the service's exports are ONNX, and IR files made with
+  OpenVINO 2026.4 load unchanged. For exporting by hand, the OpenVINO Python package is
+  `openvino==2026.5.0`.
 - **ONNX Runtime CUDA 1.32.0** (was 1.31.1; issue #187). The `cuda` flavor is updated in place, or,
   while a running service has it loaded, at its next start (291 MB on Windows, 446 MB on Linux, both
   under the `allow_large_downloads` gate). It still has kernels for the GTX 10-series (compute

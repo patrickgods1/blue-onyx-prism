@@ -1210,7 +1210,7 @@ fn auto_download_off_reports_with_command() {
     assert!(r.downloads().is_empty(), "nothing is downloaded");
     let msg = r.manual_message().unwrap();
     assert!(msg.contains(FETCH_FOR_CONFIG), "{msg}");
-    let ov_line = format!("OpenVINO runtime {} (237 MB)", catalog::OPENVINO_VERSION);
+    let ov_line = format!("OpenVINO runtime {} (244 MB)", catalog::OPENVINO_VERSION);
     assert!(msg.contains(&ov_line), "{msg}");
     assert!(msg.contains("Model IPcam-general"), "{msg}");
     assert_eq!(

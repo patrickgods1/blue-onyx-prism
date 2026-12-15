@@ -23,8 +23,8 @@ RUN cargo build --release --locked
 # Keep the tag equal to OPENVINO_VERSION in src/resources/catalog/mod.rs, and update the digest with it.
 # openvino/ubuntu24_runtime ships the OpenVINO runtime, Intel compute runtime (OpenCL) and sets
 # INTEL_OPENVINO_DIR, which openvino-finder honours.
-# Manifest of openvino/ubuntu24_runtime:2026.4.1 (amd64 only), read 2026-11-07.
-FROM openvino/ubuntu24_runtime:2026.4.1@sha256:ef00731944b89db0148ff41bae9ef5f581dc9a1a2de90b1dd9a8ce1af69dc7b5
+# Manifest of openvino/ubuntu24_runtime:2026.5.0 (amd64 only), read 2026-12-14.
+FROM openvino/ubuntu24_runtime:2026.5.0@sha256:2c30e8daebc5bec3dd605d028c018ce97c1bdaeb1a9a908c550d7fd7eb859f49
 USER root
 # tini: PID 1 of the container (ENTRYPOINT below), so the orphans of a killed training or export
 # process tree are reaped instead of staying zombies for the container's lifetime.

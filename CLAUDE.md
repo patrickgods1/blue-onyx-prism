@@ -60,6 +60,10 @@ must run as the service's account.
 **Runtimes and libraries.**
 - OpenVINO is found through `openvino-finder`: `OPENVINO_INSTALL_DIR` (Windows; on Unix `backend/libs.rs` loads
   `openvino_c` by path) pointing at `<download root>/openvino` when present, else the OS library path.
+  OpenVINO pins: a `.0` release is in Intel's `packages/<year>.<minor>/`, a patch in `.../<year>.<minor>.<patch>/`; per
+  bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU check on the
+  bump's branch (docs/RELEASE_CHECKLIST.md). A bump recompiles every GPU model once and leaves the earlier blob in its
+  cache subfolder (the cache key ignores the runtime version).
 - ONNX Runtime: `onnxruntime_dir` in the config, else `ORT_DYLIB_PATH`, else `onnxruntime/<flavor>/` named by
   `onnxruntime/active.txt`, else the old flat `onnxruntime/`, else any flavor dir. A process loads one ORT flavor only.
   `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
