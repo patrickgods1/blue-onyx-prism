@@ -367,12 +367,18 @@ fn shutdown_with_a_busy_slot_answers_everything_and_exits() {
     assert_eq!(script.submits(), 1);
 }
 
+/// The model is marked stuck or broken. `StuckWatch` sets the flag, then the state, so a test that
+/// waited for the flag alone could read the state between the two stores on a starved runner.
+fn marked_failed(h: &Harness) -> bool {
+    h.handle.is_stuck() && matches!(h.handle.state.get(), ModelState::Failed(_))
+}
+
 /// A hung inference outlasts the request timeout twice: the model turns `Failed` with the
 /// stuck message while the worker is still blocked.
 fn hang_until_stuck(h: &Harness) -> Reply {
     h.script.push([Step::Hang]);
     let a = h.send("hung.jpg");
-    h.wait_for("the model to be marked stuck", || h.handle.is_stuck());
+    h.wait_for("the model to be marked stuck", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("expected Failed, got {:?}", h.handle.state.get());
     };
@@ -440,7 +446,7 @@ fn dead_session_fails_the_model() {
     let r = h.send("a.jpg").wait();
     assert!(!r.success);
     assert!(r.message.contains("panicked"), "{}", r.message);
-    h.wait_for("the model to fail", || h.handle.is_stuck());
+    h.wait_for("the model to fail", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("expected Failed");
     };
@@ -477,7 +483,7 @@ fn repeated_inference_errors_fail_the_model() {
     ));
     let got = wait_all((0..n).map(|i| h.send(&format!("b{i}.jpg"))).collect());
     assert!(got.iter().all(|(r, _)| !r.success));
-    h.wait_for("the model to be marked broken", || h.handle.is_stuck());
+    h.wait_for("the model to be marked broken", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("expected Failed, got {:?}", h.handle.state.get());
     };
@@ -533,7 +539,7 @@ fn repeated_submit_errors_fail_the_model() {
         let r = h.send(&format!("bad{i}.jpg")).wait();
         assert!(!r.success, "{r:?}");
     }
-    h.wait_for("the model to be marked broken", || h.handle.is_stuck());
+    h.wait_for("the model to be marked broken", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("not failed");
     };
@@ -575,7 +581,7 @@ fn dead_session_at_submit_fails_the_model_at_once() {
     on.store(true, Ordering::SeqCst);
     let r = h.send("dead.jpg").wait();
     assert!(!r.success, "{r:?}");
-    h.wait_for("the model to be marked stuck", || h.handle.is_stuck());
+    h.wait_for("the model to be marked stuck", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("not failed");
     };
@@ -720,7 +726,7 @@ fn all_zero_outputs_fail_the_model() {
     h.script.push(std::iter::repeat_with(zeros).take(n));
     let got = wait_all((0..n).map(|i| h.send(&format!("b{i}.jpg"))).collect());
     assert!(got.iter().all(|(r, _)| r.success && r.count == 0));
-    h.wait_for("the model to be marked broken", || h.handle.is_stuck());
+    h.wait_for("the model to be marked broken", || marked_failed(&h));
     let ModelState::Failed(msg) = h.handle.state.get() else {
         panic!("expected Failed");
     };
