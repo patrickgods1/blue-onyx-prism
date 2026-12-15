@@ -71,7 +71,7 @@ pub use tools::*;
 pub use train::*;
 
 /// Pinned OpenVINO runtime version.
-pub const OPENVINO_VERSION: &str = "2026.4.1";
+pub const OPENVINO_VERSION: &str = "2026.5.0";
 /// Pinned ONNX Runtime version of the `cpu`, `directml` and `coreml` flavors. The `ort` crate is
 /// built without `api-NN` features, so any ONNX Runtime 1.17+ library loads; 1.24.4 is the newest
 /// release with a DirectML package (`Microsoft.ML.OnnxRuntime.DirectML` on NuGet and

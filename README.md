@@ -67,7 +67,7 @@ the models are (re)loaded. `list-devices` marks such a model's order "(benchmark
 | Linux | NVIDIA | `ort:cuda` | `setup-onnxruntime --flavor cuda` | CUDA 12.8 + cuDNN 9.10 from `nvidia-cuda-libs` or your own install; Pascal (6.0) and newer. |
 | Linux | AMD | `openvino:cpu` | `setup-openvino` | No ROCm/MIGraphX in the stock ONNX Runtime packages: CPU. |
 | macOS arm64 | Apple GPU | `ort:coreml` | `setup-onnxruntime` | RT-DETRv2 runs on CoreML (~1.6-1.9x `openvino:cpu` on an M1) because its batch dimension is pinned to 1; an RT-DETR export with an unnamed dynamic dimension is refused there (MPSGraph would abort) and uses the CPU. YOLO26 needs the `.onnx` export. |
-| any | none | `openvino:cpu` | `setup-openvino` | `ort:cpu` if OpenVINO is missing. |
+| any | none | `openvino:cpu` | `setup-openvino` | `ort:cpu` if OpenVINO is missing. OpenVINO 2026's CPU plugin needs AVX2; on an older CPU use `ort:cpu`. |
 
 TensorRT (`ort:tensorrt`, first engine build takes minutes) follows CUDA in `auto` only when its
 libraries load, so it is tried only if CUDA fails. The NPU (`openvino:npu`) can be selected but is never
@@ -657,7 +657,7 @@ uv venv --python 3.11 .venv
 # The service's lock, every package checked against its SHA-256 (Linux and Windows; on macOS arm64
 # use scripts/model-export/locks/macos-arm64.txt and drop --torch-backend cpu):
 uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt
-uv pip install openvino==2026.4.1                         # the OpenVINO IR step (not in the lock; --no-openvino skips it)
+uv pip install openvino==2026.5.0                         # the OpenVINO IR step (not in the lock; --no-openvino skips it)
 .venv/bin/python scripts/export_model.py --name yolo26n yolo26s   # Linux / macOS (Windows: .venv/Scripts/python.exe)
 .venv/bin/python scripts/export_model.py --name deimv2-n --weights <dir with model.safetensors + config.json> --source <DEIMv2 checkout>
 ```

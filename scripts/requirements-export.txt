@@ -7,10 +7,10 @@
 # --torch-backend cpu is dropped):
 #   uv venv --python 3.11 .venv
 #   uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r <lock>
-#   uv pip install openvino==2026.4.1     # the OpenVINO IR step, not in the lock
+#   uv pip install openvino==2026.5.0     # the OpenVINO IR step, not in the lock
 #
 # This file is for a release archive, which ships no locks: the same exact versions (no ranges, no
 # hashes) the service's on-demand export installs, plus openvino:
 #   uv venv --python 3.11 .venv && uv pip install -r scripts/requirements-export.txt
 -r requirements-model-export.txt
-openvino==2026.4.1
+openvino==2026.5.0

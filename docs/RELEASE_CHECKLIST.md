@@ -33,6 +33,12 @@ Bumping a pin:
    it), never from a web page alone; update every platform's part together. Run
    `cargo run -- list-resources --check-urls` and `cargo test resources`. OpenVINO: bump the
    Dockerfile's `openvino/ubuntu24_runtime` tag and digest in the same commit (CI checks the tag).
+   A `.0` release lives in Intel's `packages/<year>.<minor>/` folder, a patch in
+   `packages/<year>.<minor>.<patch>/`. Read the release notes for GPU generations dropped (the
+   UHD 630 is Gen9.5) and Linux build changes, check that the Linux x86_64 archive's libraries need
+   no newer `GLIBC_` / `GLIBCXX_` than the catalog comment says, and that the Windows archive still
+   has every file the extract whitelist keeps (`extract/openvino.rs`); then run the Intel iGPU check
+   below on the bump's branch, not only before tagging.
 2. Python: change the `==` pin in `scripts/requirements-model-export.txt` / `-train.txt`, regenerate
    the locks with the pinned uv (`scripts/model-export/gen_locks.sh`, `gen_train_locks.sh`, a cutoff at
    least two weeks old; `gen_train_locks.sh` first runs `check_deps.py conflicts`, since uv never sees

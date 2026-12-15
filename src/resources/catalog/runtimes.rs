@@ -34,7 +34,7 @@ use super::*;
 macro_rules! ov_url {
     ($dir:literal, $file:literal) => {
         concat!(
-            "https://storage.openvinotoolkit.org/repositories/openvino/packages/2026.4.1/",
+            "https://storage.openvinotoolkit.org/repositories/openvino/packages/2026.5/",
             $dir,
             "/",
             $file
@@ -86,24 +86,26 @@ pub(crate) static OPENVINO: &[Resource] = &[
         Platform::WINDOWS_X64,
         &[ov_part!(
             "windows_vc_mt",
-            "openvino_toolkit_windows_vc_mt_2026.4.1.22982.07f9c262b05_x86_64.zip",
+            "openvino_toolkit_windows_vc_mt_2026.5.0.23836.73088206582_x86_64.zip",
             ArchiveKind::Zip,
-            "5dc0c993c2033cf2937881cc7b1a72bfedb2a296582bf5916ef12d68441fc2ca",
-            237069634
+            "6d8d59f7b8d181002ead16d8d093fbc0f8b9b3549cd77be8639d2aadbff3dd0c",
+            244408450
         )],
         OV_GPU_CPU,
     ),
     // The RHEL 8 build: it needs glibc 2.27 and GLIBCXX_3.4.22 at most, so it loads on every
     // distribution the deb/rpm support (Ubuntu 22.04+, Debian 12, RHEL 9+). The ubuntu24 build
     // needs glibc 2.38 and fails to load there (the service then exits at every start).
+    // 2026.5's notes say builds based on RHEL 8 moved to RHEL 9; its `rhel8` archive still needs
+    // only glibc 2.27 / GLIBCXX_3.4.22 (read from every library's symbol versions): check per bump.
     openvino(
         Platform::LINUX_X64,
         &[ov_part!(
             "linux",
-            "openvino_toolkit_rhel8_2026.4.1.22982.07f9c262b05_x86_64.tgz",
+            "openvino_toolkit_rhel8_2026.5.0.23836.73088206582_x86_64.tgz",
             ArchiveKind::TarGz,
-            "db71613921217f52b2316acee6dc543d57ef54dd7c7c9241c575628b361c202e",
-            80653736
+            "617ccbbc222d5ff13c3c656e65371ca7e8be99c7179a28a611f6089904c455ff",
+            84930792
         )],
         OV_GPU_CPU,
     ),
@@ -111,10 +113,10 @@ pub(crate) static OPENVINO: &[Resource] = &[
         Platform::LINUX_ARM64,
         &[ov_part!(
             "linux",
-            "openvino_toolkit_ubuntu22_2026.4.1.22982.07f9c262b05_arm64.tgz",
+            "openvino_toolkit_ubuntu22_2026.5.0.23836.73088206582_arm64.tgz",
             ArchiveKind::TarGz,
-            "09712347aa8c14f1c7f9cbf05150ccc0057c67b6c80762b330b4be23cadc8cf1",
-            43358224
+            "794bb6f716259e682ce7fba6a004378396244a0b54583022dc3195c5c3e2e2bf",
+            44457163
         )],
         OV_CPU,
     ),
@@ -122,10 +124,10 @@ pub(crate) static OPENVINO: &[Resource] = &[
         Platform::MACOS_ARM64,
         &[ov_part!(
             "macos",
-            "openvino_toolkit_macos_12_6_2026.4.1.22982.07f9c262b05_arm64.tgz",
+            "openvino_toolkit_macos_12_6_2026.5.0.23836.73088206582_arm64.tgz",
             ArchiveKind::TarGz,
-            "e5929a0c11916603953353133d27ef8a18cb4897474bcddbe084a39ee5b7a537",
-            44412254
+            "681511f1c960518144dc949c43943c96724115992b05902f827f7e6673fd274f",
+            48308566
         )],
         OV_CPU,
     ),
