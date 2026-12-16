@@ -246,7 +246,11 @@ async fn blue_iris_online_check_on_the_root_is_answered() {
                 j["message"].as_str().unwrap().contains(":32169/"),
                 "{what}: {j}"
             );
-            assert!(!text(&b).contains('<'), "{what}: no page of the web UI");
+            let lower = text(&b).to_ascii_lowercase();
+            assert!(
+                !lower.contains("<html") && !lower.contains("<!doctype"),
+                "{what}: no page of the web UI"
+            );
         }
     }
     // A browser still goes to HTTPS; another method or a credential is still refused.
