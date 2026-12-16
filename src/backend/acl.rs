@@ -231,6 +231,12 @@ pub const REPLACE_BITS: u32 = 0x0000_0040 // FILE_DELETE_CHILD
     | 0x0008_0000 // WRITE_OWNER
     | 0x1000_0000; // GENERIC_ALL
 
+/// [`REPLACE_BITS`] for a drive root above the checked path (`C:\`): the same without `DELETE`.
+/// Windows never deletes or renames a volume's root folder, so a right to delete it swaps
+/// nothing; some machines give Authenticated Users Modify (which holds `DELETE`) on `C:\`
+/// itself. Delete-child, permissions, owner and all rights still count.
+pub const ROOT_REPLACE_BITS: u32 = REPLACE_BITS & !0x0001_0000;
+
 /// Administrators, SYSTEM, or `me` unless `me` is LocalService or NetworkService (every service
 /// running as one holds that SID, so it never stands for this account alone).
 fn this_account(sid: &str, me: &str) -> bool {
@@ -869,6 +875,33 @@ mod tests {
                 None
             );
             assert!(admin_only_writers(&inherit_only, ME, WRITE_BITS, false).is_some());
+        }
+        // A drive root: its own delete right swaps nothing (Windows never deletes or renames
+        // `C:\`), so Authenticated Users' Modify on it passes; delete-child or more does not.
+        let root = Dacl::Entries {
+            owner: "S-1-5-18".to_string(),
+            entries: vec![
+                allow("S-1-5-32-544", 0x10, FULL),
+                allow("S-1-5-11", 0x10, MODIFY),
+                allow("S-1-5-11", 0x1b, MODIFY),
+                allow("S-1-5-32-545", 0x10, READ_EXECUTE),
+            ],
+        };
+        assert_eq!(
+            admin_only_writers(&root, ME, REPLACE_BITS, true).as_deref(),
+            Some("S-1-5-11")
+        );
+        assert_eq!(admin_only_writers(&root, ME, ROOT_REPLACE_BITS, true), None);
+        for bits in [0x40, 0x0004_0000, 0x0008_0000, 0x1000_0000] {
+            let root = Dacl::Entries {
+                owner: "S-1-5-18".to_string(),
+                entries: vec![allow("S-1-5-11", 0, MODIFY | bits)],
+            };
+            assert_eq!(
+                admin_only_writers(&root, ME, ROOT_REPLACE_BITS, true).as_deref(),
+                Some("S-1-5-11"),
+                "{bits:#x}"
+            );
         }
         // Writing the attributes or extended attributes changes the folder too.
         for bits in [0x10, 0x100] {

@@ -1684,7 +1684,9 @@ that account could have changed. Each command line command is therefore one of t
   kept there). A system CUDA folder is checked with the files directly in it, and the training
   folder (`train` jobs; it holds data) itself, both with the folders above. Above the checked
   folder, sticky folders such as `/tmp` may be writable by all, and under `sudo` folders owned by
-  the user who ran `sudo` count as yours; a folder above that is a link (a junction or symbolic
+  the user who ran `sudo` count as yours, and on Windows a drive root (`C:\`) may give others
+  the right to delete it (Windows never deletes or renames one; some PCs give Authenticated Users
+  Modify on `C:\`); a folder above that is a link (a junction or symbolic
   link) must also be one only those accounts can change. A folder that does not exist yet is
   judged by the folder it would be made in, which no one else may write (a sticky `/tmp` too).
   Otherwise it refuses before it starts, naming the folder and who else can change it; each load
