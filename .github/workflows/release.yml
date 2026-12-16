@@ -281,6 +281,23 @@ jobs:
           VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           ls -l artifacts
+      # Only the release's own files, each with its .sha256: a file a test or build step left in
+      # dist/ (the installer smoke test's LocalService MSI reached 0.3.0's first draft) stops here.
+      - name: Only the release's own files
+        run: |
+          bad=0
+          for f in artifacts/*; do
+            n=${f#artifacts/}
+            case "$n" in
+              *.sha256) [ -e "${f%.sha256}" ] || { echo "::error::$n hashes no release file"; bad=1; }; continue ;;
+              "blue-onyx-prism-$VERSION-"*.zip | "blue-onyx-prism-$VERSION-"*.tar.gz | \
+              "blue-onyx-prism-$VERSION-"*.msi | "blue-onyx-prism-$VERSION-"*.pkg | \
+              "blue-onyx-prism-$VERSION-"*.rpm | "blue-onyx-prism_$VERSION-"*.deb) ;;
+              *) echo "::error::$n is not a release file (a test or build leftover?)"; bad=1; continue ;;
+            esac
+            [ -e "$f.sha256" ] || { echo "::error::$n has no .sha256"; bad=1; }
+          done
+          [ "$bad" = 0 ]
       - name: Refuse to replace a tagged or published release
         env:
           GH_TOKEN: ${{ github.token }}
