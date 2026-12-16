@@ -295,7 +295,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
       (`cli::preflight_config` + `guard_preflight`, the server's `--openvino-dir` / `--onnxruntime-dir` too) and every
       choke point admits again. Admitted = changeable only by Administrators, SYSTEM, TrustedInstaller and this account
       (`acl::admin_only_writers`; Unix: root or the user, no group/other write, sticky and `SUDO_UID` ancestors
-      allowed); a link above is judged by its own DACL (inherit-only entries skipped). `Depth::Tree` for runtime
+      allowed); a link above is judged by its own DACL (inherit-only entries skipped); a drive root above
+      is judged without DELETE (`acl::ROOT_REPLACE_BITS`, `is_drive_root`: Windows never deletes or renames one). `Depth::Tree` for runtime
       folders, `tools` and a retry's `<run>/work`; `Depth::Files` for system CUDA folders (the entries directly inside,
       a link judged at its target); `Depth::Shallow` for the training folder, a tool's cwd and one library. A missing
       path is judged by the folder it would be made in; only AdminOnly verdicts are cached (`forget`). Refusals fail

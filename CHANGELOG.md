@@ -107,7 +107,9 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   model cache (slower first loads), `train retry-export` checks the run's `work` folder, and a
   container run as user 0 is checked like root. Not only elevated: `fetch --resource
   model:<name>` and the `train` jobs that only run tools now look for a system CUDA install by its
-  files instead of loading its libraries. README "Commands run as administrator or root".
+  files instead of loading its libraries. On Windows a drive root above the folder (`C:\`) may
+  give others the right to delete it, which some PCs give Authenticated Users and which cannot
+  delete or rename a drive root. README "Commands run as administrator or root".
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now

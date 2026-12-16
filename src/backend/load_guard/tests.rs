@@ -678,6 +678,27 @@ fn program_files_passes_on_windows() {
     );
 }
 
+/// Windows: only a drive's root folder skips the delete right (Windows never deletes or renames
+/// one); a folder on it, a share root and a drive-relative path do not.
+#[cfg(windows)]
+#[test]
+fn only_a_drive_root_skips_the_delete_right() {
+    for root in [r"C:\", r"d:\", r"\\?\C:\"] {
+        assert!(is_drive_root(Path::new(root)), "{root}");
+    }
+    for other in [
+        r"C:\ProgramData",
+        r"C:\ProgramData\BlueOnyxPrism",
+        r"\\?\C:\ProgramData",
+        r"C:",
+        r"\\server\share\",
+        r"\\server\share\folder",
+        r"\",
+    ] {
+        assert!(!is_drive_root(Path::new(other)), "{other}");
+    }
+}
+
 /// Windows: this process's elevation reads without error (whatever it is).
 #[cfg(windows)]
 #[test]

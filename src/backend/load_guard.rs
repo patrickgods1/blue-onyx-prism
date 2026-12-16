@@ -944,7 +944,8 @@ fn entry_finding(p: &Path, me: &Me, link: bool) -> Option<Verdict> {
 /// Windows: who besides administrators and this account may delete, rename or re-permission
 /// the folder `a` above the checked path. A folder above that is itself a link (junction or
 /// symbolic link) is judged as an entry too ([`entry_finding`], write rights on the link): whoever
-/// may write it can point it elsewhere.
+/// may write it can point it elsewhere. A drive root's own delete right is not counted
+/// ([`is_drive_root`]).
 #[cfg(windows)]
 fn ancestor_finding(a: &Path, me: &Me) -> Option<Verdict> {
     if std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink())
@@ -956,12 +957,28 @@ fn ancestor_finding(a: &Path, me: &Me) -> Option<Verdict> {
         Ok(d) => d,
         Err(e) => return Some(unreadable(a, format!("{e:#}"))),
     };
-    super::acl::admin_only_writers(&dacl, &me.sid, super::acl::REPLACE_BITS, true).map(|who| {
-        Verdict::Open {
-            path: a.to_path_buf(),
-            who,
-        }
+    let mask = if is_drive_root(a) {
+        super::acl::ROOT_REPLACE_BITS
+    } else {
+        super::acl::REPLACE_BITS
+    };
+    super::acl::admin_only_writers(&dacl, &me.sid, mask, true).map(|who| Verdict::Open {
+        path: a.to_path_buf(),
+        who,
     })
+}
+
+/// Windows: `p` is a drive's root folder (`C:\`, `\\?\C:\`), which Windows never deletes or
+/// renames ([`super::acl::ROOT_REPLACE_BITS`]). A share root, a folder a volume is mounted on
+/// and a drive-relative `C:` are not.
+#[cfg(windows)]
+fn is_drive_root(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = p.components();
+    matches!(parts.next(), Some(Component::Prefix(x))
+        if matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && matches!(parts.next(), Some(Component::RootDir))
+        && parts.next().is_none()
 }
 
 /// Windows: who besides administrators and this account would get a right to write what is made
