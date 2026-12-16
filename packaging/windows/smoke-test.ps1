@@ -1110,7 +1110,9 @@ function Invoke-Round5 {
 function Invoke-Round8 {
     Write-Phase "round 8: a LocalService build"
     if (Test-Path -LiteralPath $DataDir) { Fail "$DataDir exists before round 8" }
-    $old = Join-Path (Get-Location) "blue-onyx-prism-localservice.msi"
+    # In the temp folder, never the working folder: release.yml runs this in dist/ and uploads
+    # dist/*.msi, so a copy there became a release asset (0.3.0's first draft).
+    $old = Join-Path ([System.IO.Path]::GetTempPath()) "blue-onyx-prism-localservice-$Rand.msi"
     $made = New-BopLocalServiceBuild $Msi $old
     if ($made.StartName -cne $LocalServiceAccount -or $made.ProductVersion -cne '0.0.1') { Fail "the LocalService build of $Msi says $($made.StartName), $($made.ProductVersion)" }
     Write-Host "Made $old (service account $($made.StartName), version $($made.ProductVersion), product $($made.ProductCode), package $($made.PackageCode))."
@@ -1143,6 +1145,7 @@ function Invoke-Round8 {
     # msiInstallStateUnknown (-1): the LocalService build is no longer installed.
     if ($state -ne -1) { Fail "the LocalService build ($($made.ProductCode)) is still installed after the upgrade (state $state)" @($log) }
     Uninstall-AndCheck (Join-Path (Get-Location) "msi-uninstall-8.log") @("REMOVEDATA=1")
+    Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
     Write-Host "$(Get-Date -Format 'HH:mm:ss') Round 8 passed: from a LocalService build, the service runs as its virtual account; the data and the HTTPS key stay."
 }
 
