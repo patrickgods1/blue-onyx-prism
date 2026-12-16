@@ -1295,7 +1295,7 @@ for a scrape config.
 
 The service listens twice: plain HTTP on `port` (32168, Blue Iris and the detection API, which
 cannot speak TLS) and HTTPS on `https_port` (32169, the web UI). The plain port serves Blue Iris's
-routes only and sends browsers to HTTPS ([Signing in](#signing-in)). HTTP never waits for HTTPS: if the HTTPS port is taken or its certificate does not load, the
+routes only (and answers its online check, `GET /`, with a short JSON line naming the HTTPS address) and sends browsers to HTTPS ([Signing in](#signing-in)). HTTP never waits for HTTPS: if the HTTPS port is taken or its certificate does not load, the
 log says why (and what holds the port), HTTP keeps serving, and HTTPS is tried again every 30 s.
 The start-up log names the address and the certificate's fingerprint:
 `HTTPS on https://localhost:32169/ (certificate SHA-256 AB:CD:...)`.

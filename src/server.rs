@@ -780,7 +780,11 @@ pub(super) async fn plain_gate(
         return resp;
     }
     let headers = req.headers();
-    let browser_get = matches!(*req.method(), Method::GET | Method::HEAD) && wants_html(headers);
+    let get = matches!(*req.method(), Method::GET | Method::HEAD);
+    let browser_get = get && wants_html(headers);
+    if get && !browser_get && req.uri().path() == "/" {
+        return blue_iris_root(&url);
+    }
     if !browser_get {
         return auth::no_store(guard::refused(
             StatusCode::FORBIDDEN,
@@ -822,6 +826,24 @@ pub(super) async fn plain_gate(
             ),
         )
             .into_response(),
+    )
+}
+
+/// `GET` / `HEAD /` on the plain port from anything but a browser: Blue Iris's online check
+/// (`Accept: */*`; 0.2.0 answered it with its welcome page). Any answer but an HTTP error keeps
+/// Blue Iris's AI online, so this is a 200 that says where the web UI is, never a page of it;
+/// browsers still go to HTTPS. Readiness is `/v1/status`.
+fn blue_iris_root(https_url: &str) -> Response {
+    auth::no_store(
+        axum::Json(serde_json::json!({
+            "success": true,
+            "message": format!(
+                "Blue Onyx Prism {}: this port (plain HTTP) serves Blue Iris and the detection \
+                 API. The web UI is at {https_url}.",
+                crate::VERSION
+            ),
+        }))
+        .into_response(),
     )
 }
 
@@ -2041,7 +2063,8 @@ mod tests {
             let (s, _, _) = call(&state, from(REMOTE, "GET", &probe(p), false)).await;
             assert!(![401, 403].contains(&s.as_u16()), "GET {p} signed in: {s}");
         }
-        // The plain port: open routes as before, everything else refused (non-browser: 403).
+        // The plain port: open routes as before, everything else refused (non-browser: 403),
+        // except Blue Iris's online check, a non-browser GET of `/` (`blue_iris_root`).
         for p in &open {
             let (s, _, _) = call(&state, plain(from(REMOTE, "GET", &probe(p), false))).await;
             assert_ne!(s, StatusCode::FORBIDDEN, "GET {p} on the plain port");
@@ -2049,7 +2072,11 @@ mod tests {
         for p in admin.iter().chain(login.iter()) {
             for method in ["GET", "POST"] {
                 let (s, _, _) = call(&state, plain(from(REMOTE, method, &probe(p), false))).await;
-                assert_eq!(s, StatusCode::FORBIDDEN, "{method} {p} on the plain port");
+                if method == "GET" && *p == "/" {
+                    assert_eq!(s, StatusCode::OK, "GET / on the plain port (Blue Iris)");
+                } else {
+                    assert_eq!(s, StatusCode::FORBIDDEN, "{method} {p} on the plain port");
+                }
             }
         }
     }
