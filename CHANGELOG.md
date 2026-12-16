@@ -203,7 +203,9 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   `blue-onyx-prism setup-code` prints on the server (or `blue-onyx-prism user add <name>`).
 - **Breaking: the plain HTTP port (32168) serves Blue Iris only**: the detection API, `/v1/status`,
   `/v1/status/updateavailable`, a minimal `/v1/config` and static files. Browsers opening a page
-  there are redirected to HTTPS; other requests get 403. Blue Iris needs no change.
+  there are redirected to HTTPS; other requests get 403, except Blue Iris's online check (`GET /`
+  from a non-browser), which gets a short JSON line naming the HTTPS address. Blue Iris needs no
+  change.
 - **Breaking: the plain HTTP port refuses `Authorization` on every path**, the detection API
   included (403, before anything is compared): a token sent there travels in clear text. A script
   that sent one to the detection API on port 32168 must drop the header (the API needs none).

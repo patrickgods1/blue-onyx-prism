@@ -205,6 +205,85 @@ async fn other_requests_get_403_json_and_credentials_are_never_looked_at() {
     assert_eq!(state.login.failures.lock().unwrap().count(remote), 0);
 }
 
+/// Blue Iris's online check is `GET /` with `Accept: */*` (0.2.0 answered its welcome page): on
+/// the plain port a non-browser `GET` / `HEAD /` gets a 200 naming the HTTPS address, whatever
+/// the host or the HTTPS listener; a browser still goes to HTTPS, another method or a credential
+/// is still refused, and nothing of the web UI is served.
+#[tokio::test]
+async fn blue_iris_online_check_on_the_root_is_answered() {
+    let state = test_state();
+    let blue_iris = |method: &str, accept: Option<&str>, host: &str| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri("/")
+            .header(header::HOST, host);
+        if let Some(a) = accept {
+            b = b.header(header::ACCEPT, a);
+        }
+        plain(from_peer(b.body(Body::empty()).unwrap(), LOCAL))
+    };
+    for (method, accept, host, https) in [
+        ("GET", Some("*/*"), "127.0.0.1:32168", Some(HTTPS)),
+        ("GET", None, "127.0.0.1:32168", Some(HTTPS)),
+        (
+            "GET",
+            Some("application/json"),
+            "192.168.1.10:32168",
+            Some(HTTPS),
+        ),
+        ("HEAD", Some("*/*"), "127.0.0.1:32168", Some(HTTPS)),
+        ("GET", Some("*/*"), "blue-iris-pc:32168", Some(HTTPS)),
+        ("GET", Some("*/*"), "127.0.0.1:32168", None),
+    ] {
+        let what = format!("{method} / Accept={accept:?} Host={host} https={https:?}");
+        let (s, h, b) = call_with_https(&state, https, blue_iris(method, accept, host)).await;
+        assert_eq!(s, StatusCode::OK, "{what}: {}", text(&b));
+        assert_eq!(h[header::CACHE_CONTROL], "no-store", "{what}");
+        if method == "GET" {
+            let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(j["success"], true, "{what}");
+            assert!(
+                j["message"].as_str().unwrap().contains(":32169/"),
+                "{what}: {j}"
+            );
+            let lower = text(&b).to_ascii_lowercase();
+            assert!(
+                !lower.contains("<html") && !lower.contains("<!doctype"),
+                "{what}: no page of the web UI"
+            );
+        }
+    }
+    // A browser still goes to HTTPS; another method or a credential is still refused.
+    let (s, h, _) = call_with_https(
+        &state,
+        Some(HTTPS),
+        blue_iris("GET", Some("text/html"), "127.0.0.1:32168"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(h[header::LOCATION], "https://127.0.0.1:32169/");
+    let (s, _, _) = call_with_https(
+        &state,
+        Some(HTTPS),
+        blue_iris("POST", Some("*/*"), "127.0.0.1:32168"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let mut req = blue_iris("GET", Some("*/*"), "127.0.0.1:32168");
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, "Bearer x".parse().unwrap());
+    let (s, _, _) = call_with_https(&state, Some(HTTPS), req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // Only the root: another UI page is still refused.
+    let (s, _, _) = call_with_https(
+        &state,
+        Some(HTTPS),
+        get("/config", "127.0.0.1:32168", false),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
 /// The HTTPS listener down: a browser learns that, rather than being sent nowhere.
 #[tokio::test]
 async fn https_down_is_503() {

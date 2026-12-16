@@ -190,7 +190,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     (retried every 30 s while its port or certificate fails; bound port in `Shared::https_port`). At accept:
     `guard::admit`, then connection caps, then the TLS handshake (10 s) in the connection task.
   - Plain serves `open_routes` only (`server::plain_gate`: browser GET/HEAD 308 to HTTPS, foreign host 403, HTTPS down
-    503, else 403 JSON; `Authorization` there is refused uncounted, an open-path upload drained by `detect::drain_refused`; `guard::legacy_cookie` clears `bop_admin`; no HSTS).
+    503, a non-browser GET/HEAD `/` 200 JSON (Blue Iris's online check, `blue_iris_root`; a 403 there shows "AI is
+    offline"), else 403 JSON; `Authorization` there is refused uncounted, an open-path upload drained by `detect::drain_refused`; `guard::legacy_cookie` clears `bop_admin`; no HSTS).
     Every redirect target goes through `safe_next` (a refused non-GET's `next` is its same-host `Referer`,
     `guard::referer_on_host`). Icons and the manifest stay open routes: browsers fetch them without cookies.
   - Everything else is HTTPS and signed in, every address alike (`admin_only` -> `auth::authenticate`): a
