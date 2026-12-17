@@ -9,7 +9,7 @@
 //! `src/collect/{record,layout,config}.rs`, `src/collect/labels/mod.rs`,
 //! `src/benchmark/{mod,metrics,grade,images}.rs`, `src/benchmark/report/mod.rs`), with their field
 //! order, `skip_serializing_if` and enum spellings, values from the examples of 0.2.0's
-//! `docs/DATASET.md`; not by a 0.2.0 binary. `@TRAINING_DIR@` in `runs.json` stands for the
+//! `docs/reference/file-formats.md`; not by a 0.2.0 binary. `@TRAINING_DIR@` in `runs.json` stands for the
 //! training folder (made here). They are frozen like `tests/data/overlaps_parity.json`: they
 //! show what 0.2.0 wrote, so a failure here is a change in this code, never a reason to edit them.
 

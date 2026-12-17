@@ -420,7 +420,7 @@ impl Params {
     /// missed up to 33 of 40; without masking all 160 were seen (the
     /// `the_collector_parameters_see_a_30px_object_in_every_case` grid). Missing an object costs
     /// more than keeping a repeat (rate limits and the storm cap bound the volume). On reviewed
-    /// pairs: see docs/DATASET.md "Near duplicates".
+    /// pairs: see docs/training/collect.md "Near duplicates".
     pub const COLLECTOR: Params = Params {
         z_cell: 5.0,
         z_single: Z_SINGLE,

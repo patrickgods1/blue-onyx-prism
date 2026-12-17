@@ -1,5 +1,5 @@
 //! The overlap check (`blue-onyx-prism train overlaps`, the Review tab's *Suggest overlaps...*;
-//! docs/TRAINING.md "Overlap suggestions"): a second look at the nested and partly overlapping boxes
+//! docs/training/autolabel.md "Overlap suggestions"): a second look at the nested and partly overlapping boxes
 //! of the folder under review. RF-DETR L runs on a crop of each open pair and
 //! [`crate::collect::labels::overlaps`] turns what it saw, with the witnesses already in the label
 //! file, into suggestions. **It only writes `overlap_suggestions`**: no box state, frame status,

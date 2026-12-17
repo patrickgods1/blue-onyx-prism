@@ -1,5 +1,5 @@
 //! Auto-labelling (`blue-onyx-prism train autolabel`, the Auto-label tab's
-//! buttons; docs/TRAINING.md "Auto-label"): proposals for the frames of the dataset folder,
+//! buttons; docs/training/autolabel.md): proposals for the frames of the dataset folder,
 //! written into their label files as pending `source: auto` boxes the reviewer accepts or
 //! rejects. Two modes:
 //!
@@ -489,7 +489,7 @@ pub struct AutolabelRequest {
 pub const VLM_BATCH: usize = 8;
 
 /// Default of [`AutolabelRequest::vlm_min_score`]: below it boxes were 5% real on public sets and
-/// none on a fixed camera (docs/TRAINING.md, "Measuring auto-label").
+/// none on a fixed camera (docs/training/autolabel.md, "Measuring auto-label").
 pub const SUGGESTED_VLM_MIN_SCORE: f32 = 0.15;
 
 /// Share of the boxes below [`AutolabelRequest::vlm_min_score`] the VLM is asked about anyway.

@@ -43,8 +43,8 @@ pub const MISSING_IOU: f32 = labels::COVER_IOU;
 /// which that box covers it ([`apply_missing`]). The cover rule's own ([`labels::COVER_INSIDE`]).
 pub const MISSING_INSIDE: f32 = labels::COVER_INSIDE;
 
-// The tiers of a labelers run's boxes ([`tier`]), measured in `docs/TRAINING.md` "Measuring
-// auto-label". Change them only after running `scripts/research/eval_autolabel.py`.
+// The tiers of a labelers run's boxes ([`tier`]), measured in `docs/training/autolabel.md`
+// "Measuring auto-label". Change them only after running `scripts/research/eval_autolabel.py`.
 
 /// Fused score below which a box is dismissed: 5% real on public sets, 0% on a fixed camera.
 pub const DISMISS_SCORE: f32 = 0.15;

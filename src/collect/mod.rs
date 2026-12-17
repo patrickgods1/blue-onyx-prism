@@ -1,6 +1,6 @@
 //! Dataset collector (`collect` config section, default off): saves frames Blue Iris sends,
 //! with a sidecar JSON of what the model saw and did, for the later review, auto-label and
-//! training stages. Layout and schema: `docs/DATASET.md`.
+//! training stages. Layout and schema: `docs/reference/file-formats.md`.
 //!
 //! Flow: the worker's `finish` (or, for verified requests, the verify lane) builds a [`Draft`]
 //! from the request (model, device, request id, camera key, scene, raw detections before the

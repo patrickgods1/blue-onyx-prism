@@ -202,7 +202,7 @@ pub fn class_catalog(
         .collect()
 }
 
-/// `GET /v1/review/class-catalog` (see docs/TRAINING.md "Choosing classes").
+/// `GET /v1/review/class-catalog` (see docs/training/autolabel.md "Choosing classes").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClassCatalog {
     /// `collect.classes`, in order.

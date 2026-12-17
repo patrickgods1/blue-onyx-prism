@@ -639,7 +639,7 @@ pub fn dataset_survey(dir: &Path, cache: &mut DayCache) -> Survey {
 }
 
 /// Delete the oldest frames of the dataset folder `dir` (`<scene>/<camera>/<date>/<stem>.jpg`
-/// with its `.json` sidecar and `.labels.json`, see `docs/DATASET.md`) until none is older than
+/// with its `.json` sidecar and `.labels.json`, see `docs/reference/file-formats.md`) until none is older than
 /// `max_age_days` and the deletable frames total at most `max_bytes` (0 disables a limit), then
 /// drop the deleted frames from their day's `index.jsonl` and remove emptied folders. Reviewed
 /// frames and frames with a human decision are never deleted and do not count toward the cap; a

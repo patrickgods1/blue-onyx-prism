@@ -1,5 +1,5 @@
 //! Footage import (`blue-onyx-prism train import`, the Import tab,
-//! docs/TRAINING.md "Footage import"): frames from local videos, image folders (Blue Iris clip and
+//! docs/training/import.md): frames from local videos, image folders (Blue Iris clip and
 //! alert folders), a video URL (yt-dlp) or pinned open footage (MEVA, CC BY 4.0) into the dataset
 //! folder, so they show on the Collect and Review tabs like collected frames.
 //!
@@ -88,7 +88,7 @@ pub const MAX_WORKERS: usize = 16;
 pub enum HwAccel {
     /// The platform's hardware decoder when PyAV's FFmpeg has it (D3D11VA on Windows, CUDA
     /// then VAAPI on Linux); software when there is none or it fails. macOS decodes in software:
-    /// VideoToolbox measured slower there (docs/TRAINING.md).
+    /// VideoToolbox measured slower there (docs/research/footage-import-2026-10.md).
     #[default]
     Auto,
     /// Software decoding only.

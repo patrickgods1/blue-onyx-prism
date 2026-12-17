@@ -742,7 +742,7 @@ pub struct Config {
     /// verifier model itself is never verified. None = off. Applies at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<crate::verify::VerifyConfig>,
-    /// Dataset collector ([`crate::collect`], `docs/DATASET.md`): saves frames with what the
+    /// Dataset collector ([`crate::collect`], `docs/training/collect.md`): saves frames with what the
     /// model saw for review and training. Off by default. Applies at once.
     #[serde(skip_serializing_if = "crate::collect::CollectConfig::is_default")]
     pub collect: crate::collect::CollectConfig,

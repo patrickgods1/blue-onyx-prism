@@ -98,7 +98,7 @@ review work, see the [dataset collector](../DATASET.md).
 
 **Optional fields:**
 
-- `dedup` is what the collector's dedup saw when it kept the frame ([Near duplicates](../DATASET.md#near-duplicates)):
+- `dedup` is what the collector's dedup saw when it kept the frame ([Near duplicates](../training/collect.md#near-duplicates)):
   `mode` (`both` or `dhash`), `nearest_hamming` (the smallest dHash distance over every remembered
   frame of the camera in the window, any scene; absent without one), `block_max_z` and
   `block_largest_blob` (one block-test verdict, its largest |z| and its largest changed group in cells:
@@ -136,7 +136,7 @@ the version. Readers ignore unknown fields and skip records with a newer `versio
 
 ### Imported frames
 
-Frames of a footage import (`train import`, docs/TRAINING.md "Footage import") use the same layout,
+Frames of a footage import (`train import`, docs/training/import.md) use the same layout,
 file names `<ts>_imp-<import id>-<n>.jpg` (`<ts>` and the day folder in the configured `timezone`, as
 above), and a version-1 sidecar with no detections (`raw`, `predictions`, `suppressed` empty, `buckets`
 empty, `model: "import"`, `threshold: 0`) plus:
@@ -272,7 +272,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   history and "rejected here N times" skip it. Frames reviewed earlier follow this without a rewrite.
 - **`reason: "auto_dismissed"`** (a *hidden* box on the Review tab): a labelers run found the box at a
   fused score below 0.15 on a frame nobody had reviewed. Those boxes were 5% real on public sets and 0% on
-  a fixed camera, so they do not take a reviewer's time ([docs/TRAINING.md](../TRAINING.md#likely-unlikely-and-hidden-boxes)).
+  a fixed camera, so they do not take a reviewer's time ([docs/TRAINING.md](../training/autolabel.md#likely-unlikely-and-hidden-boxes)).
   The box is `rejected` so that it is no label and no live box, but nobody judged it: it is left out of
   `hard_negatives.json` and the repeats history, and a later run may replace it. Nothing is lost. Press
   `i` or *Show N hidden* on the page, or filter by `auto=dismissed`; accepting the box clears the reason, and
@@ -281,7 +281,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   has been told how many are hidden, and a real object among them then counts as background, like any
   object left unlabelled.
 - **`reason: "spot_dismissed"`** (a *hidden* box too): a labelers run found the box at a spot you rejected
-  on at least 2 frames ([docs/TRAINING.md](../TRAINING.md#spot-memory-of-fixed-cameras)). Every reader treats
+  on at least 2 frames ([docs/TRAINING.md](../training/autolabel.md#spot-memory-of-fixed-cameras)). Every reader treats
   it exactly like `auto_dismissed`: no hard negative, not in the repeats history, `auto=dismissed` finds
   it, a later run may replace it, no bulk save takes its frame. `spot_rejections` holds the frames rejected
   there when the run looked, for the page's *hidden: you rejected this spot N times*.
@@ -340,7 +340,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   frame. `POST /v1/review/restore-reopened` gives it back; a restore, a save or an accept-spot of a new box
   clears this field.
 - **`overlap_suggestions`** (written only when not empty, at most 64): what the overlap check
-  (`train overlaps`, [Overlap suggestions](../TRAINING.md#overlap-suggestions)) suggests for overlapping
+  (`train overlaps`, [Overlap suggestions](../training/autolabel.md#overlap-suggestions)) suggests for overlapping
   pairs. Suggestions only: they change no box, status or `reviewed_at`.
 
   ```json
@@ -405,7 +405,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   "target_label", "bbox", "label", "score", "why", "spot", "run", "target_box", "replaces"}]`, absent fields
   `null`; `index` is the place in `refine`, `target_box` (the box `target` names, `null` for an `add`) and
   `replaces` (the unjudged rejects an `add` takes the place of, closest first) are places in `boxes`. The
-  queue finds the frames with `auto=refine` ([Queue](../DATASET.md#queue)).
+  queue finds the frames with `auto=refine` ([Queue](../training/review.md#queue)).
 
   A `kind` or an `answer` this build does not know (a newer build's) loads as `unknown`, is never live
   and is written back as `unknown`. A check rewrites only the unanswered suggestions of the kinds it makes
@@ -419,7 +419,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   and drops it when it rewrites the file; the list is rebuildable by running the check again (answers are
   lost with it).
 - **`review_pick`** (written only when set): how the Review tab chose the frame the reviewer saved.
-  `"random"` = it was served as a **random pick** (below, *Random picks*): a frame of the fixed pool, served in
+  `"random"` = it was served as a **random pick** ([Random picks](../training/review.md#random-picks)): a frame of the fixed pool, served in
   its slot whatever it shows, so results can be checked on frames nobody chose. The page sends it on every save
   of a frame the queue served as one in that page session (reviewed or skipped), also one passed with Next and
   saved after Back or a reload (the session's picks are kept in sessionStorage: which picks lost the mark would

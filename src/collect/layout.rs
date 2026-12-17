@@ -1,4 +1,4 @@
-//! On-disk layout of the dataset folder (`docs/DATASET.md`):
+//! On-disk layout of the dataset folder (`docs/reference/file-formats.md`):
 //! `<dir>/<scene>/<camera>/<YYYY-MM-DD>/<ts>_<request_id>.{jpg,json}`, one `index.jsonl` per day
 //! folder, and `<dir>/review-queue.jsonl`. A new frame's day folder ([`day_folder`]) and `<ts>`
 //! ([`crate::clock::Zone::frame_stamp`], `20261116T140211583-0800`) are in the configured
@@ -891,7 +891,7 @@ impl std::fmt::Display for FrameWriteError {
 impl std::error::Error for FrameWriteError {}
 
 /// Write one frame into its day folder `day` as `<stem>.jpg`, `<stem>.json` and an index line,
-/// the one writer of the on-disk frame contract (`docs/DATASET.md`; the collector's
+/// the one writer of the on-disk frame contract (`docs/reference/file-formats.md`; the collector's
 /// [`super::store`] and the import's [`crate::training::import::write`] call it). `image` is kept
 /// as it is when it is a JPEG (starts with `FF D8`), else decoded and re-encoded at
 /// [`REENCODE_QUALITY`]; that happens before the day folder is made, so an image that does not

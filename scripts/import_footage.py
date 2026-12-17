@@ -197,7 +197,7 @@ def self_check() -> int:
 
 # Hardware decoders tried by --hwaccel auto, in order, per platform.
 # macOS is left out: through PyAV, VideoToolbox decoded 1080p clips 2-4x slower (wall) than software
-# on an M1 (docs/TRAINING.md), so `auto` decodes in software there.
+# on an M1 (docs/research/footage-import-2026-10.md), so `auto` decodes in software there.
 HW_ORDER = {"win32": ["d3d11va"], "linux": ["cuda", "vaapi"]}
 
 

@@ -207,18 +207,29 @@ def find_refs(files: list[str]) -> list[Ref]:
         is_md = rel.endswith(".md")
         fenced = False
         example = False  # inside a ```text block: examples, not pointers
+        carry = ""  # an unclosed `[` at the end of the previous line
         for no, line in enumerate(text.splitlines(), 1):
             if no >= stop:
                 break
             if is_md and FENCE_RE.match(line):
+                carry = ""
                 fenced = not fenced
                 example = fenced and line.strip() in ("```text", "~~~text")
                 continue
             link_spans = []
             if is_md and not fenced:
-                for m in MD_LINK_RE.finditer(line):
-                    tgt = m.group("target")
-                    link_spans.append(m.span())
+                found = [(m.group("target"), m.span()) for m in MD_LINK_RE.finditer(line)]
+                # A link whose text began on the line before (wrapped prose): `[text\ntext](target)`.
+                if carry:
+                    joined = carry + " " + line
+                    for m in MD_LINK_RE.finditer(joined):
+                        if m.start() < len(carry) < m.end():
+                            end = m.end() - len(carry) - 1
+                            found.insert(0, (m.group("target"), (0, end)))
+                tail = line[line.rfind("[") :] if "[" in line else ""
+                carry = tail if tail and "]" not in tail else ""
+                for tgt, span in found:
+                    link_spans.append(span)
                     if re.match(r"^[a-z]+:", tgt) or tgt.startswith("//"):
                         continue
                     path, _, anchor = tgt.partition("#")

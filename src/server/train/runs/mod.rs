@@ -1,4 +1,4 @@
-//! The Import, Auto-label, Train, Models and Jobs tabs (`/train/...`, admin only, docs/TRAINING.md): what this machine can train
+//! The Import, Auto-label, Train, Models and Jobs tabs (`/train/...`, admin only, docs/training/README.md): what this machine can train
 //! (capability, environment state), the dataset picker (review export folders), the family /
 //! size picker with estimates and hardware fit, the history of the queue's jobs with live progress
 //! (`TrainArea.follow` in `assets/train-area.js` polls `GET /v1/train`), finished runs with their benchmark and the

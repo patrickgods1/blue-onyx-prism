@@ -21,8 +21,12 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 
 | To | Read |
 |---|---|
-| Collect frames and review labels | [Dataset collector](DATASET.md) |
-| Import footage, auto-label, check the dataset, train | [Training custom models](TRAINING.md) |
+| See the steps, check this machine can train, find your way in the Train area | [Training on your own cameras](training/README.md) |
+| Collect frames from Blue Iris | [Collecting frames](training/collect.md) |
+| Import footage | [Footage import](training/import.md) |
+| Propose boxes automatically | [Auto-label](training/autolabel.md) |
+| Review labels | [Review labels](training/review.md) |
+| Check the dataset, export it, train | [Training custom models](TRAINING.md), [Dataset collector: Export](DATASET.md#export) |
 
 ## Reference
 
@@ -41,6 +45,9 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | What | Page |
 |---|---|
 | Night / IR filters, verifier and night models (2026-10) | [Night / IR measurements](research/night-ir-2026-10.md) |
+| Footage import speed (2026-10, 2026-11) | [Footage import measurements](research/footage-import-2026-10.md) |
+| Auto-label accuracy, tiers, spot memory, overlap test (2026-11) | [Auto-label measurements](research/autolabel-2026-11.md) |
+| Collector near-duplicate test (2026-11) | [Collector dedup](research/collector-dedup-2026-11.md) |
 
 ## Work on the code
 

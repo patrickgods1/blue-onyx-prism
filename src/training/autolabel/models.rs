@@ -1,5 +1,5 @@
 //! The models a run with a model can label with (`GET /v1/autolabel/models`, `train autolabel
-//! --with-model <id>`; docs/TRAINING.md "Label with any model"), and how a chosen one becomes a
+//! --with-model <id>`; docs/training/autolabel.md "Label with any model"), and how a chosen one becomes a
 //! config entry:
 //!
 //! - **config**: every entry of `models`, enabled or not (id = its name);

@@ -1,5 +1,5 @@
 //! Review labels of a collected frame: `<stem>.labels.json` beside its sidecar (schema
-//! [`LABELS_VERSION`], `docs/DATASET.md` "Review labels"). Pure parts: the pre-fill from the
+//! [`LABELS_VERSION`], `docs/reference/file-formats.md` "Label file (version 1)"). Pure parts: the pre-fill from the
 //! sidecar ([`prefill`]; boxes of unwanted classes, [`wanted_class`], left out), the save-time
 //! normalisation ([`normalize`]: clamping, pending boxes
 //! resolved, class check) and the merge of later proposals such as auto-labeler boxes

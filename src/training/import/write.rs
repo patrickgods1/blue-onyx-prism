@@ -1,5 +1,5 @@
 //! Writing the selected frames of an import into the dataset folder, in the collector's layout
-//! (`<dir>/<scene>/<camera>/<date>/<stem>.{jpg,json}` + `index.jsonl`, `docs/DATASET.md`): a
+//! (`<dir>/<scene>/<camera>/<date>/<stem>.{jpg,json}` + `index.jsonl`, `docs/reference/file-formats.md`): a
 //! version-1 sidecar without detections, `source: "import:<id>"` and its provenance; then the
 //! frames are queued for review (`review-queue.jsonl`) and the import is listed in
 //! `<dir>/imports.jsonl`. Each frame goes in through the writer the collector uses too,
