@@ -40,12 +40,14 @@ from dataclasses import asdict, dataclass
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # Files whose "README" mentions are about other READMEs (a downloaded package's, the diagnostics
-# zip's own README.txt) or are test data; they are never pointers into this repo's docs.
+# zip's own README.txt) or are test data (pin_readme.py's self-test links to made-up pages);
+# they are never pointers into this repo's docs.
 SKIP_FILES = {
     "src/resources/extract/onnxruntime.rs",
     "src/resources/catalog/autolabel.rs",
     "src/diagnostics.rs",
     "scripts/docs/check_refs.py",
+    "scripts/docs/pin_readme.py",
 }
 SKIP_PREFIXES = ("tests/data/", "node_modules/", "target/", "THIRD_PARTY_LICENSES.md")
 # History docs are records of their time: their pointers are not maintained (they are not sources
