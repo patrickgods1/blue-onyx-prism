@@ -1306,9 +1306,8 @@ flowchart LR
 
 - Every label file is written through `labels::update` under `<dataset root>/.labels.lock` (`fs4`), in the CLI
   and the service alike, after this process's own mutex.
-- A held lock is never given up on, in this sense: every write tries it again, so writes respect it the
-  moment it frees, and it never goes on the no-lock list below (giving it up would let later writes race
-  the holder).
+- Every write tries the folder lock again, so writes respect a held lock the moment it frees; a held lock
+  never goes on the no-lock list below, because that would let later writes race the holder.
 - A write waits for a held lock up to 30 s (`LOCK_WAIT`). A lock held past that wait means a stopped process:
   that write goes on under the process mutex alone, with a warning (saving wins over waiting). While the lock
   stays held, each later write waits only 1 s (`HELD_WAIT`) and then does the same, with a warning each time.
@@ -2901,8 +2900,9 @@ and of the Compare view of every model beside it; other results show the share t
 runtime of a card counts) needs `--confirm-gpus` / `confirm_gpus=1` on the command line and the Benchmark
 page; a training run's end-of-run benchmark only logs a warning (`SEVERAL_GPUS_WARNING`).
 
-**Why.** A sweep has hung a machine, and the root cause is unknown; `benchmark-breadcrumb.json` names the last
-device.
+**Why.** A sweep across several GPUs once hung a machine. That hang is fixed; the confirmation stays as a
+precaution, and `benchmark-breadcrumb.json` still names the last device after a hang. A training run's
+end-of-run benchmark is deliberately not refused, only warned about.
 
 **Evidence.** RR-G1 and RR-U5 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review).

@@ -9,7 +9,7 @@
 //! The store is shared by every registry generation of the process (restarts keep the revision
 //! and the log).
 //!
-//! Readers never wait (RR-C1): the state readers see (config, revision, generation, change log,
+//! Readers never wait (RR-Q3): the state readers see (config, revision, generation, change log,
 //! file error) is an immutable `Published` value behind an [`ArcSwap`]; [`ConfigStore::read`]
 //! and the other readers are one atomic load, and a [`ConfigRef`] is one consistent state. A
 //! writer builds the next state beside the current one and publishes it after the file is
@@ -707,7 +707,7 @@ mod tests {
         Park { entered, release }
     }
 
-    /// RR-C1: while a save is inside its file write (`fsync` included), with the writer lock
+    /// RR-Q3: while a save is inside its file write (`fsync` included), with the writer lock
     /// held, every reader answers at once with the previous config, and the poll's disk check
     /// does not queue behind the writer. Once the save returns, readers see the new config.
     #[test]

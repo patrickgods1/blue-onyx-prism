@@ -114,9 +114,10 @@ Each one is irreversible when broken (lost data, a security hole, broken Blue Ir
 and its context are in the linked section.
 
 - User data: One label write path: `labels::update` under `<dataset root>/.labels.lock` (`fs4`, CLI and
-  service alike; a held lock is never given up on, only one that cannot work falls back to the process lock).
-  ("Never given up on": every write tries it again. A write waits up to `LOCK_WAIT`, 30 s, then goes on without
-  it, warned; while it stays held each later write waits `HELD_WAIT`, 1 s, then does the same.)
+  service alike). Every write tries the lock again: a held lock is waited for up to `LOCK_WAIT` (30 s), then
+  that write goes on without it, with a warning (a stopped holder must not block saving); while it stays held,
+  each later write waits `HELD_WAIT` (1 s) and does the same. Only a lock that cannot work (will not open or
+  lock) is left untried for `LOCK_RETRY` (60 s), the folder using the process lock alone.
   ([Data safety](docs/ARCHITECTURE.md#data-safety))
 - User data: the sweeper deletes only rebuildable files. Never labels, datasets, exports, models, runs, a
   failed run's `work` (the retry checkpoint) or logs. Uninstall keeps data unless asked.
