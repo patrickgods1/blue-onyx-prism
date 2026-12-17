@@ -28,6 +28,9 @@ on:
       - "scripts/uninstall_service.ps1"
       - "scripts/ci/retry.sh"
       - "scripts/ci/check_https.sh"
+      - "README.md"
+      - "docs/**"
+      - "scripts/docs/**"
       - ".github/workflows/packaging.yml"
       - ".github/workflows/release.yml"
   pull_request:

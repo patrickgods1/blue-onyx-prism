@@ -79,6 +79,7 @@ pub enum Command {
     },
     /// List downloadable models and whether they are present locally.
     ListModels {
+        /// Models directory to look in (default: the configured models dir).
         #[arg(long)]
         dir: Option<PathBuf>,
     },
@@ -230,14 +231,23 @@ pub enum UserCommand {
         name: String,
     },
     /// Remove an account; never the last one.
-    Remove { name: String },
+    Remove {
+        /// The account name.
+        name: String,
+    },
     /// List the accounts: name, created, password changed, failed attempts in a row.
     List,
     /// Set a new password (asks for it); ends the account's sessions and clears its wait. The way
     /// back in when a password is forgotten.
-    ResetPassword { name: String },
+    ResetPassword {
+        /// The account name.
+        name: String,
+    },
     /// Clear an account's failed attempts, so it no longer waits after wrong passwords.
-    Unlock { name: String },
+    Unlock {
+        /// The account name.
+        name: String,
+    },
 }
 
 /// `blue-onyx-prism service ...`.
@@ -460,6 +470,8 @@ pub struct Cli {
     /// Force CPU inference, for this run only (not written to the config; see `force_cpu`).
     #[arg(long)]
     pub force_cpu: bool,
+    /// Default minimum confidence, 0-1 (config `confidence_threshold`); a request's
+    /// `min_confidence` above 0 overrides it.
     #[arg(long)]
     pub confidence_threshold: Option<f32>,
     /// Only report these labels, comma separated.
@@ -467,22 +479,33 @@ pub struct Cli {
     pub object_filter: Option<Vec<String>>,
     #[arg(long, value_enum)]
     pub log_level: Option<LogLevel>,
+    /// Directory for the daily rolling log files (config `log_path`).
     #[arg(long)]
     pub log_path: Option<PathBuf>,
+    /// Save annotated detections in this folder (config `save_image_path`).
     #[arg(long)]
     pub save_image_path: Option<PathBuf>,
     /// Also save the unannotated image, for this run only (not written to the config; see
     /// `save_ref_image`).
     #[arg(long)]
     pub save_ref_image: bool,
+    /// Longest time a request may wait in the queue plus processing, in seconds (config
+    /// `request_timeout_secs`).
     #[arg(long)]
     pub request_timeout_secs: Option<u64>,
+    /// Per-model queue length; 0 = automatic from the timeout and the measured inference time
+    /// (config `worker_queue_size`).
     #[arg(long)]
     pub worker_queue_size: Option<usize>,
+    /// CPU inference threads; 0 = all physical cores but one on machines with 4 or more
+    /// (config `intra_threads`).
     #[arg(long)]
     pub intra_threads: Option<usize>,
+    /// Compiled-model cache folder; "" turns the cache off (config `cache_dir`).
     #[arg(long)]
     pub cache_dir: Option<String>,
+    /// Directory with the OpenVINO runtime libraries (default: <exe_dir>/openvino, else the
+    /// system install; config `openvino_dir`).
     #[arg(long)]
     pub openvino_dir: Option<PathBuf>,
     /// Directory with the ONNX Runtime libraries (default: <exe_dir>/onnxruntime, see
@@ -3279,5 +3302,143 @@ mod tests {
             assert_eq!(l.total, 500 * 1000 * 1000);
             assert!(l.per_file < l.total);
         }
+    }
+
+    /// Collapse every run of whitespace (newlines included) to one space.
+    fn one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The Markdown row of one argument for `docs/reference/cli.md`, or `None` for clap's own
+    /// `--help` / `--version` and hidden arguments.
+    fn argument_row(arg: &clap::Arg) -> Option<String> {
+        if arg.is_hide_set() || matches!(arg.get_id().as_str(), "help" | "version") {
+            return None;
+        }
+        let takes_value = arg.get_action().takes_values();
+        let value = || {
+            let names: Vec<String> = arg
+                .get_value_names()
+                .map(|n| n.iter().map(|v| v.to_string()).collect())
+                .unwrap_or_else(|| vec![arg.get_id().as_str().to_uppercase()]);
+            names
+                .iter()
+                .map(|n| format!("<{n}>"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let name = if arg.is_positional() {
+            value()
+        } else {
+            let mut names = Vec::new();
+            if let Some(short) = arg.get_short() {
+                names.push(format!("-{short}"));
+            }
+            if let Some(long) = arg.get_long() {
+                names.push(format!("--{long}"));
+            }
+            let names = names.join(", ");
+            if takes_value {
+                format!("{names} {}", value())
+            } else {
+                names
+            }
+        };
+        let help = arg.get_long_help().or(arg.get_help());
+        let mut meaning = help.map(|h| one_line(&h.to_string())).unwrap_or_default();
+        if takes_value {
+            // clap drops the final full stop of a one-sentence doc comment: put it back before
+            // the `Default` / `Values` sentences.
+            if !meaning.is_empty() && !meaning.ends_with(['.', '!', '?']) {
+                meaning.push('.');
+            }
+            let defaults: Vec<String> = arg
+                .get_default_values()
+                .iter()
+                .map(|d| format!("`{}`", d.to_string_lossy()))
+                .collect();
+            if !defaults.is_empty() {
+                meaning.push_str(&format!(" Default: {}.", defaults.join(", ")));
+            }
+            let values: Vec<String> = arg
+                .get_possible_values()
+                .iter()
+                .filter(|v| !v.is_hide_set())
+                .map(|v| format!("`{}`", v.get_name()))
+                .collect();
+            if !values.is_empty() {
+                meaning.push_str(&format!(" Values: {}.", values.join(", ")));
+            }
+        }
+        let escape = |t: &str| t.replace('|', "\\|");
+        Some(format!(
+            "| `{}` | {} |\n",
+            escape(&name),
+            // `<exe_dir>` in help text would render as an HTML tag.
+            escape(&meaning.trim().replace('<', "\\<"))
+        ))
+    }
+
+    /// One command's section: heading, description, option table; then its subcommands in
+    /// declared order. No terminal width and no `render_help()`: raw help strings only.
+    fn render_command(cmd: &clap::Command, path: &str, out: &mut String) {
+        out.push_str(&format!("### `{path}`\n\n"));
+        if let Some(about) = cmd.get_long_about().or(cmd.get_about()) {
+            let paragraphs: Vec<String> = about
+                .to_string()
+                .split("\n\n")
+                .map(one_line)
+                .filter(|p| !p.is_empty())
+                .collect();
+            if !paragraphs.is_empty() {
+                out.push_str(&paragraphs.join("\n\n"));
+                out.push_str("\n\n");
+            }
+        }
+        let rows: String = cmd.get_arguments().filter_map(argument_row).collect();
+        if !rows.is_empty() {
+            out.push_str("| Option | Meaning |\n|---|---|\n");
+            out.push_str(&rows);
+            out.push('\n');
+        }
+        for sub in cmd.get_subcommands() {
+            if sub.is_hide_set() || sub.get_name() == "help" {
+                continue;
+            }
+            render_command(sub, &format!("{path} {}", sub.get_name()), out);
+        }
+    }
+
+    /// `docs/reference/cli.md` holds, between its `cli:begin` / `cli:end` lines, the text rendered
+    /// from the real clap command tree. `BOP_UPDATE_DOCS=1` rewrites it.
+    #[test]
+    fn cli_reference_matches_the_docs() {
+        use clap::CommandFactory;
+        const BEGIN: &str = "<!-- cli:begin -->\n";
+        const END: &str = "<!-- cli:end -->";
+        let mut rendered = String::new();
+        render_command(&Cli::command(), "blue-onyx-prism", &mut rendered);
+        let rendered = rendered.trim_end().to_string() + "\n";
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/reference/cli.md");
+        let page = std::fs::read_to_string(&path)
+            .expect("docs/reference/cli.md is readable")
+            .replace("\r\n", "\n");
+        let start = page.find(BEGIN).expect("cli.md has the cli:begin line") + BEGIN.len();
+        let end = start
+            + page[start..]
+                .find(END)
+                .expect("cli.md has the cli:end line after cli:begin");
+        if std::env::var("BOP_UPDATE_DOCS").is_ok_and(|v| v == "1") {
+            let updated = format!("{}{}{}", &page[..start], rendered, &page[end..]);
+            if updated != page {
+                std::fs::write(&path, updated).expect("write docs/reference/cli.md");
+            }
+            return;
+        }
+        assert!(
+            page[start..end] == rendered,
+            "docs/reference/cli.md is out of date: run BOP_UPDATE_DOCS=1 cargo test --lib cli_reference"
+        );
     }
 }

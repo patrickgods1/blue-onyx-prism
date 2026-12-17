@@ -167,7 +167,7 @@ benchmarked by the service's benchmark runner (held-out AP50 0.572, 92 ms p50 on
   (`tools/export-weights/<name>`). The environment is built under the export lock (an export and a
   training setup never run uv at the same time); a run holds `tools/.train.lock`, so one training
   runs at a time across processes while exports go on. The records (`runs.json`, `tasks.json`) have
-  one writer: the queue that holds `<training dir>/.queue.lock` (see [Command line](#command-line)).
+  one writer: the queue that holds `<training dir>/.queue.lock` (see [Command line](reference/cli.md#training-commands)).
 - Other base weights: `tools/train-weights/<family>-<size>`. Settings and caches of the libraries:
   `tools/train-config` (`YOLO_CONFIG_DIR`, `HF_HOME`, `TORCH_HOME`, `MPLCONFIGDIR`, `RF_HOME`).
 - Offline: `YOLO_OFFLINE=1`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`; the child starts from an
@@ -390,7 +390,7 @@ Before the Export button, the Dataset tab's Export card can show two lines (`ass
    **Whole camera days** (`dataset/valid.rs`, always on): frames of one camera on one day are
    near-duplicates, so validation takes whole `camera/day` groups, never one that also trains. The day
    is the day folder: the date in the configured `timezone` for frames collected or imported since that
-   key, the UTC date before it (docs/DATASET.md, "Time zone"; at the switch one folder name can hold both).
+   key, the UTC date before it (docs/reference/file-formats.md, "Time zone"; at the switch one folder name can hold both).
    Groups go by seeded rank, those adding a class validation lacks first, until the size is reached:
    the first pass accepts a group while the total stays within 1.5x that size, the second, when
    short, within `max(size, a quarter of the frames)`, so a day of 74 frames can stand in for 50 and a
@@ -1743,7 +1743,7 @@ dataset.
 5. **Writing**: each frame becomes `<scene>/<camera>/<date>/<ts>_imp-<id>-<n>.jpg`, the date and
    `<ts>` (`20240315T083012500-0700`) in the configured `timezone` (the JPEG copied as is), with a
    version-1 sidecar without detections, `source: "import:<id>"` and its
-   `provenance` (docs/DATASET.md, "Imported frames"), an `index.jsonl` line, a `review-queue.jsonl`
+   `provenance` (docs/reference/file-formats.md, "Imported frames"), an `index.jsonl` line, a `review-queue.jsonl`
    line and the import's line in `<dataset>/imports.jsonl`. The date is the recording time (Blue Iris
    / MEVA file names, else the file's modification time; a URL: the import time). A Blue Iris name is
    its computer's wall time and is read in the configured `timezone`, so set that to Blue Iris's zone
@@ -2484,7 +2484,7 @@ save with the usual "changed since you opened it" conflict.
 or *From* / *To* days with optional times, by the time each frame was taken in the configured time zone, not its day folder) narrows the queue; bulk actions and
 *Auto-label these frames* follow it. *Order* offers Recommended, Most uncertain first, *Newest first* / *Oldest first*
 (by the frame's time, over an Auto filter's own order, not combinable with the balance orders) and the balance orders; random picks are off under a date range
-(docs/DATASET.md "Review queue").
+(docs/DATASET.md "Queue").
 
 **On the Review tab**, *Auto: overlapping boxes* (which sets Status to any and Frames to all collected)
 lists the frames strongest suggestion first. A frame opens on the box it would drop, marked `drop?` on the
@@ -2704,7 +2704,7 @@ A frame holds at most 64, strongest first (`relabel`, then `add`, then `verify`,
 score): per error, a wrong class costs a detector the most, then a missing box, then a loose one. Over 64, a write gives up its own found suggestions, the weakest first: it never pushes out an
 answered one or one of a kind another write owns (the closer look's `tighten` never displaces a fold's
 `verify`, nor a fold's `add` an open `tighten`). A frame whose suggestions come out the same is not written, so its revision stays and an open Review
-page can still save. The file format is in [DATASET.md](DATASET.md#label-file-version-1).
+page can still save. The file format is in [Dataset file formats](reference/file-formats.md#label-file-version-1).
 
 **What a reviewer's answer does** (`refine::accept`, `refine::dismiss`; stale suggestions change nothing):
 
@@ -3483,84 +3483,7 @@ note (the last 10 frames much faster while accepting more) and the break note ev
 
 ## Command line
 
-```sh
-blue-onyx-prism train capability [--json]
-blue-onyx-prism train estimate --model rfdetr-small --images 2000 --epochs 100 [--batch 8] [--imgsz 512]
-blue-onyx-prism train classes --dataset <export> [--dataset <export>] [--scene night+ir] [--rename a=b] [--json]
-blue-onyx-prism train prepare --dataset <export> [--dataset <export>] [--scene night+ir] \
-    [--classes person,car,dog,cat,raccoon] [--excluded background|drop-frame] \
-    [--rename motorbike=motorcycle] [--public [--allow-large]] \
-    [--balance class,scene,camera,camera-day|off] [--balance-strength 0.5] [--balance-max-repeat 4] [--balance-cap 3] \
-    [--static-cap 20 (0 = off)] (--out <dir> | --dry-run)
-blue-onyx-prism train run --model yolo26n [--model rfdetr-nano ...] --dataset <export> \
-    [--scene all|day|night|ir|night+ir|day+ir ... (repeat for a comparison)] \
-    [--classes a,b] [--classes c] [--rename from=to ...] [--excluded background|drop-frame] \
-    [--balance class,scene,camera,camera-day|off] [--balance-strength 0.5] [--balance-max-repeat 4] [--balance-cap 3] \
-    [--static-cap 20 (0 = off)] [--epochs 100] [--patience 15 (0 = off)] [--batch 16] [--imgsz 640] [--lr 0.001] [--lr-schedule cosine|linear|step] [--lr-min-factor 0.05] [--select-metric map|map50|f1|f2|f0_5|iou] [--night-aug] [--aug-dark p --aug-noise p --aug-gray p] \
-    [--name n] [--install-dir <dir>] [--gpu cuda:N] [--benchmark-set nir-night] [--benchmark-device ort:cuda:0] [--no-register] [--no-benchmark] [--keep-work] [--allow-large] [--ignore-memory-check] [--verbose]
-blue-onyx-prism train import --path <video, image or folder> [--camera c] [--frames 200] [--select siglip|dhash] \
-    [--scene 0.01] [--max-fps 1] [--every 10] [--dedup 6] [--dedup-window 10] [--no-balance] \
-    [--max-candidates 1500] [--workers 0] [--hwaccel auto|off] \
-    [--license "own footage"] --confirm-license [--allow-large] [--keep-work] [--ignore-memory-check] [--verbose] \
-    [--out-dir <dir> [--review-folder]] [--autolabel | --autolabel-with-model <model>] \
-    [--reject-below 0.3] [--accept-auto]
-blue-onyx-prism train import --url <video URL> --license "CC BY 4.0" --confirm-license [...]
-blue-onyx-prism train import --dataset meva-sample [...]
-blue-onyx-prism train import --list-datasets
-blue-onyx-prism train autolabel [--frames "scene=ir,status=unreviewed,import=any,limit=200"] \
-    [--gdino tiny|base|large|off] [--no-rfdetr] [--vlm 2b|4b|8b|off] [--no-siglip] [--classes a,b] \
-    [--no-vlm-batch] [--vlm-min-score 0.2] [--no-prefetch] [--discard-on-cancel] [--gpu cuda:N] [--allow-large] \
-    [--night-enhance clahe|none|gamma:<g>|...] [--mdv6 [--mdv6-threshold 0.2]] [--ignore-memory-check] [--verbose]
-blue-onyx-prism train autolabel --sam3 [--dry-run] [...]   # SAM 3 in MM-Grounding-DINO's seat; --dry-run only previews
-blue-onyx-prism hf-login | hf-logout      # Hugging Face token for the SAM 3 download
-blue-onyx-prism train overlaps [--frames "scene=ir,camera=patio,limit=200,again=1"] [--gpu cuda:0] \
-    [--allow-large] [--ignore-memory-check] [--dry-run] [--verbose]    # suggestions for overlapping boxes; changes no box
-blue-onyx-prism train refine [--dry-run] [--folds 4] [--epochs 8] [--frames "scene=ir,camera=patio"] \
-    [--gpu cuda:N] [--allow-large] [--ignore-memory-check] [--verbose]    # dataset check by fold models; changes no box
-blue-onyx-prism train refine --with-model <name> [--dry-run] [--frames ...] [--no-tighten]   # quick check:
-    # a model trained here judges the reviewed frames it never trained or validated on; no training
-blue-onyx-prism train autolabel --with-model <name|local:<file>|resource:<id>> [--threshold 0.3] \
-    [--device <spec>] [--accept-score-model 0.8] [--missing-only [--missing-reviewed-only]] [--confirm-license] \
-    [--allow-large] [--frames "status=any,..."]
-blue-onyx-prism train list
-blue-onyx-prism train retry-export <run> [--no-register] [--no-benchmark]    # a failed run's best checkpoint -> the model
-blue-onyx-prism train remove-env
-```
-
-`--epochs` and `--patience` default to the family's recommendation ([Starting points and
-convergence](#starting-points-and-convergence)). A running training is finished early, keeping its best
-checkpoint, by creating `<run dir>/work/stop-request` (or Finish now on the page). `--scene` is
-repeatable: several scenes (or models x scenes) run one after another on the same held-out frames and the
-comparison table is printed at the end. `night` alone is night frames only; use `night+ir` for both.
-`--balance` takes axes comma-separated and/or repeated (no flag: `training.balance`, else off); the
-strength, max repeat and cap flags change that default's values. See [Assembly](#assembly-srctrainingdatasetrs)
-step 7. `--static-cap N` (`prepare`, `run`) overrides `training.static_cap` for this command (0 = off; see
-the static cap in step 3). `prepare --dry-run` writes nothing and prints images per epoch before -> after, boxes and frames per
-class, frames per scene, the top cameras (and camera-days), dropped frames and warnings; `prepare` and
-`run` print the balance summary. `--ignore-memory-check` (`run`, `import`, `autolabel`, `overlaps`,
-`refine`) starts a job the memory commit check would refuse on Windows ([Memory commit check before a
-job](#a-run)); `prepare --dry-run` says when a run would be refused now.
-
-Model labels: `yolo26n`..`yolo26x`, `yolo11n`.., `yolov8n`.., `rfdetr-nano|small|medium|base|large`,
-`rt-detrv2-s|m|l|x`, `dfine-s|m|l|x`.
-
-**Beside the service.** A training folder has one writer of `runs.json` and `tasks.json`: the queue
-that holds `<training dir>/.queue.lock` (a zero-byte lock file that stays). The service's queue takes
-it when it starts (the first visit to a Train page or any queue action) and keeps it while it runs;
-a `train` command takes it for as long as it runs. So `train run`, `train retry-export`,
-`train import`, `train autolabel`, `train overlaps` and `train refine` refuse while the service's queue
-owns the folder ("the service's training queue owns <dir>; queue it on the Train tab, or stop the
-service and run the command again"), before writing anything. While a command owns it, the Train tab
-shows that command's runs and jobs as the files hold them and refuses to queue, cancel or remove
-("another blue-onyx-prism process (a `train` command) is using the training folder <dir>; wait for it to
-finish, then try again"); it takes the folder over at the next visit after the command ends. `train
-list`, `--dry-run` and the pages only read: they never write or move the files, and they show a job
-interrupted only when no queue holds the lock (and, for a run, no process holds its busy marker
-`<training dir>/<run id>.busy`, which a run holds while it trains). Remove with files, Retry export and
-the Storage card's Remove of an export refuse a run whose busy marker another process holds. `train
-list` also names run folders (holding `train.log` or `history.jsonl`) that no record lists: an earlier
-version could lose the record of a run made beside the service; they are only listed, delete them by
-hand if not needed.
+Moved to [Training commands](reference/cli.md#training-commands).
 
 ## Still to verify on an NVIDIA machine
 

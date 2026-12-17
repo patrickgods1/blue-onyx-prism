@@ -1787,18 +1787,18 @@ mod tests {
         }
     }
 
-    /// README's "HTTP API" section names every route: by its path in backticks, followed by
+    /// docs/reference/http-api.md section names every route: by its path in backticks, followed by
     /// its query or the closing backtick (the `/static/...` routes as `/static/*`; the
     /// `/__test/*` routes exist only in tests). The other way round, every path in the table's
     /// Path column (its query and `[...]` part cut) is a routed path, so a renamed route cannot
     /// leave a stale row.
     #[test]
-    fn readme_api_table_names_every_route() {
-        let readme = include_str!("../README.md");
-        let section = readme
-            .split("\n## HTTP API\n")
+    fn api_doc_names_every_route() {
+        let doc = include_str!("../docs/reference/http-api.md");
+        let section = doc
+            .split("\n## Routes\n")
             .nth(1)
-            .expect("README has an HTTP API section");
+            .expect("docs/reference/http-api.md has a Routes section");
         let section = section.split("\n## ").next().unwrap_or(section);
         assert!(section.contains("`/static/*`"));
         let routes: Vec<&str> = open_routes()
@@ -1819,7 +1819,7 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "README's HTTP API section does not name {missing:?}"
+            "docs/reference/http-api.md's Routes section does not name {missing:?}"
         );
         let mut rows = 0;
         let mut stale = Vec::new();
@@ -1844,7 +1844,7 @@ mod tests {
         );
         assert!(
             stale.is_empty(),
-            "README's HTTP API table names paths the router does not have: {stale:?}"
+            "docs/reference/http-api.md's Routes table names paths the router does not have: {stale:?}"
         );
     }
 

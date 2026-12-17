@@ -284,7 +284,7 @@ impl<'de> Deserialize<'de> for Buckets {
     }
 }
 
-/// `collect` in the config (see the README and `docs/DATASET.md`). A key this version does not
+/// `collect` in the config (see `docs/reference/config.md` and `docs/DATASET.md`). A key this version does not
 /// know, here or in a bucket, is ignored and named once in a warning ([`unknown_keys`]): a
 /// config written by a later version with a new `collect.*` setting still loads, and a typo
 /// still shows in the log.
@@ -398,7 +398,7 @@ fn warn_unknown(v: &serde_json::Value) {
     for key in first_seen(unknown_keys(v)) {
         tracing::warn!(
             "config: {key} is not a setting this version knows and is ignored: a typo (the \
-             README lists every collect.* key), or a setting of a later version"
+             docs/reference/config.md lists every collect.* key), or a setting of a later version"
         );
     }
 }
@@ -993,10 +993,10 @@ mod tests {
         assert!(e.contains("collect.dedup_hamming"), "{e}");
     }
 
-    /// Every key of the section has a README row (`| `collect.<key>` |`).
+    /// Every key of the section has a row in docs/reference/config.md (`| `collect.<key>` |`).
     #[test]
-    fn readme_documents_every_collect_key() {
-        let readme = include_str!("../../README.md");
+    fn config_reference_documents_every_collect_key() {
+        let readme = include_str!("../../docs/reference/config.md");
         // serde's field list of the derived (`remote = "Self"`) deserializer, so keys written
         // only while set are covered too; it holds every key of a fully set section.
         let fields = crate::config::serde_fields(CollectConfig::deserialize);
@@ -1012,11 +1012,14 @@ mod tests {
             .iter()
             .filter(|k| !readme.contains(&format!("| `collect.{k}` |")))
             .collect();
-        assert!(missing.is_empty(), "README lacks collect.{missing:?}");
+        assert!(
+            missing.is_empty(),
+            "docs/reference/config.md lacks collect.{missing:?}"
+        );
         for b in Bucket::ALL {
             assert!(
                 readme.contains(&format!("`{}`", b.as_str())),
-                "README lacks {b:?}"
+                "docs/reference/config.md lacks {b:?}"
             );
         }
     }

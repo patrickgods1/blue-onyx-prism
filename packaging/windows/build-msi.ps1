@@ -88,6 +88,23 @@ foreach ($line in (Get-Content -LiteralPath (Join-Path $RepoRoot "LICENSE"))) {
 [void]$sb.Append('}')
 [System.IO.File]::WriteAllText($rtfPath, $sb.ToString(), [System.Text.Encoding]::ASCII)
 
+# --- README with its links pinned to this version's tag (pin_readme.py, in obj/) ----------------
+# The README's links point into docs/ in the repository; the installed copy needs absolute ones.
+$python = $null
+foreach ($name in "python3", "python") {
+    $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    # An app-execution alias of the Microsoft Store (no Python installed) answers --version with a
+    # failure, so it is skipped.
+    if ($cmd) {
+        try { & $cmd.Source --version *> $null } catch { $global:LASTEXITCODE = 1 }
+        if ($LASTEXITCODE -eq 0) { $python = $cmd.Source; break }
+    }
+}
+if (-not $python) { throw "python3 or python is needed to pin the README's links (scripts/docs/pin_readme.py)." }
+$readmePinned = Join-Path $obj "README.md"
+& $python -I (Join-Path $RepoRoot "scripts\docs\pin_readme.py") $Version $readmePinned
+if ($LASTEXITCODE -ne 0) { throw "pin_readme.py failed (exit $LASTEXITCODE)" }
+
 # --- Visual C++ runtime, installed next to the exes (stage-vcruntime.ps1, in obj/) ---------------
 $vcRuntime = Join-Path $obj "vcruntime"
 & (Join-Path $PSScriptRoot "stage-vcruntime.ps1") -Dest $vcRuntime -Cli (Join-Path $BinDir "blue-onyx-prism.exe")
@@ -107,6 +124,7 @@ $wixArgs = @(
     "-d", "RepoRoot=$RepoRoot",
     "-d", "LicenseRtf=$rtfPath",
     "-d", "VcRuntimeDir=$vcRuntime",
+    "-d", "ReadmePinned=$readmePinned",
     "-ext", "WixToolset.Util.wixext",
     "-ext", "WixToolset.Firewall.wixext",
     "-ext", "WixToolset.UI.wixext",

@@ -1,4 +1,4 @@
-//! Hardware detection without any runtime library (docs/PLAN.md, "Hardware detection").
+//! Hardware detection without any runtime library (docs/history/PLAN.md, "Hardware detection").
 //!
 //! - **Windows**: DXGI `CreateDXGIFactory1` / `EnumAdapters1`: PCI vendor ID, name, dedicated VRAM;
 //!   the software adapter (Microsoft Basic Render Driver) is skipped.

@@ -1938,7 +1938,7 @@ ns["event"]("epoch", epoch=2, epochs=9, loss=float("nan"), map=m, elapsed_s=floa
     /// module's position embedding gets its 0-d tensor height and width as ints, by keyword or by
     /// position, and counts them; outside it, and after an error inside it, the module's own
     /// function is back; a module without the function is left alone. `torch` is a stand-in, so this
-    /// runs without it (the real export is checked by hand: docs/TRAINING.md, "Export checks").
+    /// runs without it (the real export is checked by hand: docs/TRAINING.md, "No float64 in an export").
     #[test]
     fn the_export_bakes_the_position_embedding_only_inside_the_block() {
         let script = include_str!("../../scripts/train_model.py");

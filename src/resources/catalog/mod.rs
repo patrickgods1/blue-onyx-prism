@@ -1,4 +1,4 @@
-//! Resource catalog (docs/PLAN.md, "Resource catalog"): every file the service can download,
+//! Resource catalog (docs/history/PLAN.md, "Resource catalog"): every file the service can download,
 //! pinned by URL, SHA-256 and size. Pure data, no I/O.
 //!
 //! One table per resource kind:

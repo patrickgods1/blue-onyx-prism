@@ -1,4 +1,4 @@
-//! Download manager (docs/PLAN.md, "Download manager"): one worker thread, a queue, one download
+//! Download manager (docs/history/PLAN.md, "Download manager"): one worker thread, a queue, one download
 //! at a time, with shared progress.
 //!
 //! For each [`Job`]:

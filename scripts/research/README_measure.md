@@ -56,6 +56,6 @@ dir), `--model/-Model` (default `IPcam-general`, an `.onnx` already in `<bin dir
 - The restart exercised is a generation restart in the same process (the process id does not change).
 - macOS (M1, end of the 2026-11 audit, full run): idle CPU 0.04 % in every phase, RSS about 265 MB, 426 MB right
   after a generation restart falling to 346 MB within 5 min, threads stable, nothing left after kill -9 or SIGTERM.
-  RSS on macOS counts lazily freed allocator pages; see docs/PRODUCTION_REVIEW.md, "phase 11 notes".
+  RSS on macOS counts lazily freed allocator pages; see docs/history/PRODUCTION_REVIEW.md, "Audit 2026-11, phase 11 notes".
 - The harness starts no job child; `scripts/ci/test_parent_watch.py` checks that the Python children end when their
   parent is killed.
