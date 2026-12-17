@@ -5,8 +5,9 @@ behind the README's speed and accuracy charts. To measure your own machine, see
 [Benchmark](../guides/benchmark.md).
 
 - **Date**: 2026-12-17 (`benchmark.json` timestamp `2026-12-17T15:52:49Z`).
-- **Version**: blue-onyx-prism 0.3.0 (release build of the 0.3.0 branch); OpenVINO 2026.5.0; ONNX Runtime
-  1.24.4 (CoreML flavor).
+- **Version**: blue-onyx-prism 0.3.0 before its release (a release build of commit `133f7e4`, whose code
+  differs from `main` at `24fb419` only in help texts, comments and packaging paths); OpenVINO 2026.5.0; ONNX
+  Runtime 1.24.4 (CoreML flavor).
 - **Device**: Apple M1, 8 cores, 16 GB, macOS. Devices: `ort:coreml` (Apple GPU and Neural Engine),
   `openvino:cpu`, `ort:cpu`. The CPU devices ran at below-normal priority (the benchmark's default), on an
   otherwise idle machine.
