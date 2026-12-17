@@ -127,51 +127,7 @@ Connecting Blue Iris: see [Blue Iris setup](docs/guides/install.md#blue-iris-set
 
 ## Developer setup
 
-### Prerequisites
-
-| | Windows | Linux (x86_64 / aarch64) | macOS (Apple silicon) |
-|---|---|---|---|
-| Rust | `winget install Rustlang.Rustup` (stable, MSVC) | `curl https://sh.rustup.rs -sSf \| sh` | `curl https://sh.rustup.rs -sSf \| sh` |
-| C/C++ toolchain | Visual Studio 2022 Build Tools with the "Desktop development with C++" workload (`winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`) | `sudo apt install build-essential pkg-config` | `xcode-select --install` |
-| Intel GPU (optional) | Intel graphics driver (OpenCL comes with it) | `sudo apt install intel-opencl-icd` and access to `/dev/dri` (`render` group) | not available (CPU only) |
-| Python 3.10-3.12 (only for exporting models by hand; the Config page export brings its own) | `winget install astral-sh.uv` then `uv venv --python 3.11 .venv` | `uv venv --python 3.11 .venv` or `python3 -m venv .venv` | same |
-
-The pinned Rust channel is in `rust-toolchain.toml`; `rustup` picks it up automatically. No `build.rs`,
-no system OpenVINO install is needed to build: the `openvino` crate loads the runtime at run time.
-
-### Build and run
-
-```sh
-git clone https://github.com/patrickgods1/blue-onyx-prism.git
-cd blue-onyx-prism
-cargo build --release
-
-# 1. Fetch the OpenVINO runtime (~100 MB) into ./target/release/openvino (next to the exe).
-cargo run --release -- setup-openvino
-# 1b. Optional, for NVIDIA / DirectML / CoreML: ONNX Runtime into ./target/release/onnxruntime.
-cargo run --release -- setup-onnxruntime        # --flavor auto|cpu|cuda|directml
-cargo run --release -- list-devices             # what can run here and what `auto` picks
-
-# 2. Get a model. Either download a ready-made ONNX model from Hugging Face ...
-cargo run --release -- download-models --name IPcam-general
-# ... or export a model (YOLO26, YOLO11, DEIMv2, ...) to OpenVINO IR by hand (needs the Python env, see below).
-
-# 3. Run the server (CPU) and test it.
-cargo run --release -- --model models/IPcam-general.onnx --family yolo5 --force-cpu
-curl -F image=@test.jpg -F min_confidence=0.4 http://127.0.0.1:32168/v1/vision/detection
-```
-
-Drop `--force-cpu` to let `--device auto` (the default) pick the best device, e.g. the Intel GPU. The first GPU start compiles the
-model (20-60 s on an iGPU); later starts load from `cache/`.
-
-Development loop:
-
-```sh
-cargo test                                  # unit + synthetic post-processing tests, no OpenVINO needed
-cargo build --no-default-features           # OpenVINO-only build without ONNX Runtime
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all
-```
+Building from source, the tests and gates, the conventions and the repository layout: see [Development](docs/DEVELOPMENT.md). How the code fits together: [Architecture](docs/ARCHITECTURE.md).
 
 ### Exporting models
 
@@ -180,15 +136,6 @@ Exporting models on demand or by hand: see [Exporting models](docs/guides/models
 ### Converting ONNX models to OpenVINO IR
 
 Converting ONNX models to OpenVINO IR: see [Converting ONNX models to OpenVINO IR](docs/guides/models.md#converting-onnx-models-to-openvino-ir).
-
-### Repository layout
-
-- `src/` Rust crate (see CLAUDE.md for the module map)
-- `scripts/` service install and uninstall scripts (Windows PowerShell, systemd, launchd), the model export script, and the training and auto-label scripts for running by hand (the service runs copies embedded in the binary)
-- `deploy/` systemd unit, launchd plist, docker-compose and the container entrypoint; `Dockerfile` at the root
-- `docs/PLAN.md` implementation plan and phase checklist
-- `.github/workflows/ci.yml` build, lint, test and a CPU smoke test on Windows, Linux and macOS; `release.yml` builds the per-OS archives, attests their provenance and creates a draft release; `check-urls.yml` checks the pinned download URLs weekly and opens an issue when one fails
-- `.claude/` Claude Code project configuration (agent definitions)
 
 ## Multiple models
 

@@ -1,10 +1,10 @@
-//! Whether a failed training attempt restarts, and how ([`next_attempt`], pure): the
-//! out-of-memory rules of a run (CLAUDE.md "Protection"). Out of system memory (commit): the
-//! next attempt has half the data loader workers and the same batch (the worker count does not
-//! change the result), at most [`OOM_RETRIES`] times and while there are workers to halve. Out of
-//! GPU memory: half the batch (down to 1), at most [`OOM_RETRIES`] times and only before
-//! [`OOM_RETRY_EPOCHS`] finished epochs (later, the batch had fitted). Neither restarts a run
-//! whose checkpoints are worth more than a restart ([`super::keeps_checkpoints`]) or one that was
+//! Whether a failed training attempt restarts, and how ([`next_attempt`], pure): the out-of-memory
+//! rules of a run (docs/ARCHITECTURE.md "Protection"). Out of system memory (commit): the next
+//! attempt has half the data loader workers and the same batch (the worker count does not change
+//! the result), at most [`OOM_RETRIES`] times and while there are workers to halve. Out of GPU
+//! memory: half the batch (down to 1), at most [`OOM_RETRIES`] times and only before
+//! [`OOM_RETRY_EPOCHS`] finished epochs (later, the batch had fitted). Neither restarts a run whose
+//! checkpoints are worth more than a restart ([`super::keeps_checkpoints`]) or one that was
 //! cancelled. A system memory failure is judged first: a run out of both restarts with fewer
 //! workers.
 

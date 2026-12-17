@@ -1,7 +1,7 @@
 //! Blue Onyx Prism (formerly Blue Onyx OpenVINO): a Blue Iris / CodeProject.AI compatible
 //! object detection service on native OpenVINO, with ONNX Runtime as a second runtime.
 //!
-//! Module map (see CLAUDE.md):
+//! Module map (how the parts fit and their rules: docs/ARCHITECTURE.md):
 //! - [`accounts`]  the web UI's accounts: `auth/users.json`, password policy, Argon2id, lockout, setup code
 //! - [`admin_token`] the token remote administration needs: its file, creation and rotation
 //! - [`api`]       wire structs for the CodeProject.AI compatible JSON API

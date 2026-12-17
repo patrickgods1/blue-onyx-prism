@@ -32,7 +32,7 @@ it; every key can also be set in the file.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `format` | `1` | Layout version of the config file, written on every save. Leave it alone: a file with a later `format` (written by a newer version) is refused with a message instead of misread. A file without it is format 1. Integer. Applies: not editable. UI: no |
+| `format` | `2` | Layout version of the config file, written on every save. Leave it alone: a file with a later `format` (written by a newer version) is refused with a message instead of misread. A file without it is format 1. Integer. Applies: not editable. UI: no |
 | `port` | `32168` | Plain HTTP listen port (Blue Iris, the detection API). Integer 1-65535. Applies: process restart. UI: yes |
 | `https_port` | `32169` | HTTPS listen port (the web UI and the admin API, behind [sign-in](../guides/network-and-accounts.md#signing-in); the open routes answer here too). Must differ from `port`. Integer 1-65535. Applies: process restart. UI: yes. See [HTTPS](../guides/network-and-accounts.md#https) |
 | `tls_cert_path` | not set | Your own HTTPS certificate (PEM, the chain allowed, leaf first) instead of the generated self-signed one; set together with `tls_key_path`. A relative path is under the data root. Used as given, never written. Applies: process restart. UI: read-only; set it in the config file, see [HTTPS](../guides/network-and-accounts.md#https) |
