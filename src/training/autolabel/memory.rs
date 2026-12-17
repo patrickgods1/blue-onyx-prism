@@ -677,7 +677,7 @@ mod tests {
                 "{e}"
             );
         }
-        // The example in docs/TRAINING.md ("Memory commit check before a job").
+        // The example in docs/training/train.md "Memory commit check before a job".
         assert_eq!(
             refused(&only(true, None, None, false)).unwrap(),
             "this auto-label run needs about 10.0 GB of memory commit (PyTorch and RF-DETR L 2.6 \

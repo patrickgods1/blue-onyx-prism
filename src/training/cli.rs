@@ -42,7 +42,7 @@ pub enum TrainCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Estimate GPU memory and time of a run (rough constants, see docs/TRAINING.md).
+    /// Estimate GPU memory and time of a run (rough constants, see docs/training/train.md "Estimates").
     Estimate {
         /// Model label: yolo26n, yolo11s, yolov8m, rfdetr-nano, rt-detrv2-s, dfine-s, ...
         #[arg(long)]

@@ -746,7 +746,7 @@ pub struct Config {
     /// model saw for review and training. Off by default. Applies at once.
     #[serde(skip_serializing_if = "crate::collect::CollectConfig::is_default")]
     pub collect: crate::collect::CollectConfig,
-    /// Model training ([`crate::training`], `docs/TRAINING.md`): where runs go, the review
+    /// Model training ([`crate::training`], docs/training/train.md): where runs go, the review
     /// exports offered, dataset defaults. Read when a run is queued. Applies at once.
     #[serde(skip_serializing_if = "crate::training::TrainingConfig::is_default")]
     pub training: crate::training::TrainingConfig,

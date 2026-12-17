@@ -1,4 +1,4 @@
-//! In-app model training (docs/TRAINING.md): fine-tune YOLO26 / YOLO11 / YOLOv8 (Ultralytics,
+//! In-app model training (docs/training/train.md): fine-tune YOLO26 / YOLO11 / YOLOv8 (Ultralytics,
 //! AGPL-3.0), RF-DETR, RT-DETRv2 or D-FINE (Apache-2.0) on the frames reviewed on the Review tab,
 //! export a static ONNX, install it next to the other models, add it to the config and benchmark
 //! it on held-out frames it did not train on (whole camera days when there are several, a share of
@@ -412,7 +412,7 @@ pub fn gib(bytes: u64) -> f64 {
 /// Data loader workers on `os` with `cpus` logical cores, `memory` (Windows) and `loaders`
 /// ([`worker_loaders`]): none on macOS (measured on an M1: 2 or 4 spawned workers did not speed
 /// up RF-DETR nano, which is GPU-bound there, and Ultralytics uses none on MPS;
-/// docs/TRAINING.md), else all cores but one, 1..=[`MAX_AUTO_WORKERS`].
+/// docs/training/train.md "Data loader workers"), else all cores but one, 1..=[`MAX_AUTO_WORKERS`].
 ///
 /// On Windows every worker is a fresh (spawned) Python importing PyTorch, so there also the
 /// smaller of

@@ -122,7 +122,7 @@ overwriting merged boxes.
 - A run that would grow the paging file into the last 16 GB of its drive is refused before its first
   Python process, naming the labelers to turn off (largest first). The preview says so first.
 - A run with a model labels in this process and is not checked.
-- The check itself: *Memory commit check before a job* in [A run](../TRAINING.md#a-run), after
+- The check itself: [Memory commit check before a job](train.md#memory-commit-check-before-a-job-windows), after
   *Data loader workers*.
 
 ### Cancel, failure and resume
@@ -148,6 +148,16 @@ those frames like a Cancel does, then still reports the failure; run it again an
 crash of the service itself, the storage sweep writes the finished frames at the next start (it waits
 while the folder under review is unavailable) and renames them `proposals.jsonl.applied`, so they are
 never written twice.
+
+### Per-frame times of a run
+
+A labelers run keeps its per-frame times after its work folder is removed:
+
+- the task report's `labeler_ms` has, per labeler, the nearest-rank `median` and `p90` of the per-frame `ms`
+  and the `frames` it ran on (the VLM and SigLIP only on frames with a box to check);
+- the summary adds `time per frame (median / p90 ms): gdino 412 / 530, rfdetr 85 / 97, ...`.
+
+Records of older runs have no `labeler_ms`.
 
 ## Choosing classes
 
@@ -869,8 +879,8 @@ low priority, pause, and Cancel keeps the finished crops.
   too.
 - It needs an NVIDIA GPU or Apple silicon, about 500 MB of VRAM and on Windows about 2.6 GB of memory
   commit (plus 1 GB kept spare, the paging file's growth counted with its 16 GB drive margin), checked
-  before the environment's first process when there is a crop to check (*Memory commit check before a
-  job* in [A run](../TRAINING.md#a-run)). The dry run and the Review tab's confirmation say first when a
+  before the environment's first process when there is a crop to check ([Memory commit check before a
+  job](train.md#memory-commit-check-before-a-job-windows)). The dry run and the Review tab's confirmation say first when a
   start now would be refused.
 - Cost: about 5 minutes for 3,578 crops on a GTX 1070 Ti
   ([research](../research/autolabel-2026-11.md#overlap-suggestions-blind-test-and-speed)). The reader
@@ -937,11 +947,13 @@ and boxes under 0.15 were 5.3% real; on one fixed camera, spots learned from 53 
 later false boxes and none of 111 real ones; automatic overlap drops removed a real object 13 of 99
 times. Method, hardware and tables:
 [Auto-label measurements (2026-11)](../research/autolabel-2026-11.md).
+A first run with downloads on an Apple M1 (MPS) over 16 imported frames took 10 min 17 s, most of it the
+downloads: [Auto-label on an M1 (2026-10)](../research/autolabel-m1-run-2026-10.md).
 
 ## Related
 
 - [Training overview](README.md): the steps from collecting frames to a trained model
 - [Footage import](import.md): frames from recorded video, with an optional chained auto-label
 - [Review](review.md): answering the proposals, spots, the queue and its filters
-- [Dataset check](../TRAINING.md#dataset-check-cross-check): fold models that judge your reviewed labels
+- [Dataset check](dataset-check.md): fold models that judge your reviewed labels
 - [Night and IR](../guides/night-ir.md): the scene rules and `preprocess` modes the night copy uses

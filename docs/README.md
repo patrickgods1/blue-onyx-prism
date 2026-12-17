@@ -26,7 +26,10 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | Import footage | [Footage import](training/import.md) |
 | Propose boxes automatically | [Auto-label](training/autolabel.md) |
 | Review labels | [Review labels](training/review.md) |
-| Check the dataset, export it, train | [Training custom models](TRAINING.md), [Dataset collector: Export](DATASET.md#export) |
+| Check the labels with fold models, answer suggestions | [Dataset check](training/dataset-check.md) |
+| Export the reviewed frames, see how a run builds its training set | [Exporting and assembling the training set](training/export.md) |
+| Train a model, follow a run, retry a failed export | [Training runs](training/train.md) |
+| Use a trained model, read its metrics, compare day and night models | [Trained models](training/trained-models.md) |
 
 ## Reference
 
@@ -48,6 +51,11 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | Footage import speed (2026-10, 2026-11) | [Footage import measurements](research/footage-import-2026-10.md) |
 | Auto-label accuracy, tiers, spot memory, overlap test (2026-11) | [Auto-label measurements](research/autolabel-2026-11.md) |
 | Collector near-duplicate test (2026-11) | [Collector dedup](research/collector-dedup-2026-11.md) |
+| Auto-label runs on an M1 (2026-10) | [Auto-label on an M1](research/autolabel-m1-run-2026-10.md) |
+| Dataset check: static spots, fold replays, closer look (2026-11) | [Dataset check measurements](research/dataset-check-2026-11.md) |
+| Training on an M1: MPS smoke runs, speed and memory, export retries (2026-10, 2026-11) | [Training on an Apple M1](research/training-m1-2026-10.md) |
+| Training: data loader workers, memory commit check, convergence replay (2026-11) | [Training memory and convergence](research/training-memory-and-convergence-2026-11.md) |
+| Prepared image size and seed reuse (2026-11) | [Training dataset measurements](research/training-dataset-2026-11.md) |
 
 ## Work on the code
 

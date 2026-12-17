@@ -15,8 +15,9 @@ benchmark image set `bench-images.md`, generated `glossary.md`). `docs/guides/` 
 incl. services and Docker, `devices.md`, `models.md` incl. exports, `network-and-accounts.md`: HTTPS / accounts /
 network rule / elevated runs, `web-ui.md`, `benchmark.md`, `night-ir.md`, `monitoring.md`, `troubleshooting.md`);
 `docs/research/` dated measurements. `docs/training/` the training journey (`README.md` overview + Train area,
-`collect.md`, `import.md`, `autolabel.md` incl. overlaps, `review.md` incl. the queue); `docs/TRAINING.md` (dataset
-check, Refine tab, dataset assembly, runs) and `docs/DATASET.md` (export) hold what has not moved yet; `docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
+`collect.md`, `import.md`, `autolabel.md` incl. overlaps, `review.md` incl. the queue, `dataset-check.md` incl. the
+Refine tab, `export.md` incl. dataset assembly, `train.md` runs, `trained-models.md`); `docs/TRAINING.md` and
+`docs/DATASET.md` are forwarding pages; `docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
 any doc). `docs/history/` (PLAN, REVIEW_PLAN, PRODUCTION_REVIEW: audit findings, measurements) is history and may
 not match the code. Every source file starts with a
 `//!` doc stating its responsibility (constants and their rationale are documented there); `src/lib.rs` has the module map.
@@ -479,10 +480,11 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   committed: `tests/data/overlaps_parity.json` is frozen and cannot be regenerated, so a difference is a change in the
   code, never a reason to edit the fixture.
 
-- **Dataset check / Refine** (`src/training/refine/`, `train refine`, Refine tab; docs/TRAINING.md "Dataset check
-  (cross-check)", "Quick check with a model", "Closer look at loose labels", "Refine tab"; field format docs/DATASET.md).
+- **Dataset check / Refine** (`src/training/refine/`, `train refine`, Refine tab; docs/training/dataset-check.md "Dataset check
+  (cross-check)", "Quick check with a model", "Closer look at loose labels", "Refine tab"; field format
+  docs/reference/file-formats.md).
   - Fold models that never saw a camera day judge its reviewed frames (`refine/judge.rs`, pure, constants documented in
-    TRAINING.md); a quick check (`--with-model`, `refine/quick.rs`) judges with a trained model the frames it never
+    docs/training/dataset-check.md); a quick check (`--with-model`, `refine/quick.rs`) judges with a trained model the frames it never
     trained or validated on, refused rather than guessed when that cannot be proven (`quick::seen_of`,
     `quick::check_weights`).
   - **Writes only `LabelFile.refine`** (`collect/labels/refine.rs`, pure) through `refine::apply` under
@@ -532,7 +534,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   a fixed-layout table while its box is at least 40rem wide (container query `tr-results`), cards below; it never
   scrolls sideways, so an open Details row is never cut.
 
-- **Training** (`src/training/`, `scripts/train_model.py`; docs/TRAINING.md): user-triggered only; `capability` gates by
+- **Training** (`src/training/`, `scripts/train_model.py`; docs/training/train.md): user-triggered only; `capability` gates by
   GPU (CUDA lanes by compute capability + driver, MPS on Apple); a separate `tools/train-env` from
   `scripts/model-export/locks/train-*.txt`; families YOLO26/11/v8, RF-DETR, RT-DETRv2, D-FINE.
   - Prepared image names: one rule, `dataset::names` (`image_name` cuts only the stem to fit 120 bytes, label

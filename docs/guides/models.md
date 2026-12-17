@@ -260,4 +260,4 @@ ship FP16 weights, convert it with the same venv as [Exporting by hand](#exporti
 - [Night and IR](night-ir.md): night models, night thresholds and verifiers
 - [Configuration reference, Model entries](../reference/config.md#model-entries): every per-model key
 - [Command line reference](../reference/cli.md): `download-models`, `list-models`, `add-model`, `fetch`
-- [Training](../TRAINING.md): training a model on your own reviewed frames
+- [Training on your own cameras](../training/README.md): training a model on your own reviewed frames

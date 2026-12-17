@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 pub mod breadcrumb;
 
-/// Said wherever a run is about to use more than one GPU. What `docs/TRAINING.md` records, and no
+/// Said wherever a run is about to use more than one GPU. What docs/training/train.md "Install, register and benchmark" records, and no
 /// more: no cause was ever found.
 pub const SEVERAL_GPUS_WARNING: &str = "A benchmark across several GPUs has hung a machine: a \
      GTX 1070 Ti + UHD 630 box froze within seconds of a sweep of its devices, twice, and the \

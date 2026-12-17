@@ -4,9 +4,9 @@ How often the dataset collector's near-duplicate rules drop a frame that holds a
 lacks, and how many repeats they keep, measured on reviewed frames. The rules and how to set them are
 in [Collecting frames](../training/collect.md#near-duplicates).
 
-- **Date**: the source gives no date; the commits that added the block test and this evaluation
+- **Date**: not recorded; the commits that added the block test and this evaluation
   (`2d6815c`, `aaa2c7e`) are dated 2026-11-20.
-- **Hardware and version**: the source names neither.
+- **Hardware and version**: not recorded.
 - **Data**: one review folder of 3,598 reviewed frames, 592 of them imported footage.
 - **How it was measured**: `tests/it/dedup_eval.rs`, `#[ignore]`d; it runs only with
   `BOP_DEDUP_EVAL_DIR`, reads a review folder and writes `report.md` / `report.json` elsewhere.
