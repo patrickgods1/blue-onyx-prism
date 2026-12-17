@@ -15,7 +15,7 @@
     An install made by an earlier version of install_service.ps1 kept its config and data beside
     the program, in a folder its service could write. Nothing of it is moved or changed here
     (Get-BopOldLayout, Get-BopImagePathExe): the script stops before any change and names the
-    steps to take by hand (Get-BopOldLayoutRefusal, README "Upgrading an archive install"). A move
+    steps to take by hand (Get-BopOldLayoutRefusal, docs/guides/install.md "Upgrading an archive install"). A move
     by this script would run as administrator over files the old service's account could still
     change, and every way of doing it found so far could be redirected.
 #>
@@ -310,7 +310,7 @@ function Get-BopUpgradeSteps([string]$Dir, [string]$DataRoot, [string]$ServiceNa
         "4) Run scripts\install_service.ps1 -NoStart again: it checks every folder and file the copied config names and that no link came along. " +
         "5) Delete the old folder with the new program's link-safe delete, as administrator: & ""<new folder>\blue-onyx-prism-service.exe"" --remove-data-folder ""$Dir"". " +
         "6) Sign-in data (auth) is not carried over: create your account again, as administrator, with blue-onyx-prism.exe --config ""$cfg"" user add <name> (the service makes a new HTTPS certificate and API token too). " +
-        "7) Run scripts\install_service.ps1 without -NoStart, which sets the service to start automatically and starts it. README, ""Upgrading an archive install"", has the same steps.")
+        "7) Run scripts\install_service.ps1 without -NoStart, which sets the service to start automatically and starts it. docs/guides/install.md, ""Upgrading an archive install"", has the same steps.")
 }
 
 # What to do before copying out of $Dir when the old service ran as $StartName (its
@@ -344,7 +344,7 @@ function Get-BopOldLayoutRefusal([string]$Dir, [string[]]$Found, [string]$DataRo
 # most likely blue-onyx-prism.exe run there without --config.
 function Get-BopStrayConfigRefusal([string]$Dir, [string[]]$Found, [string]$DataRoot) {
     return ("$Dir holds $($Found -join ', '), a config beside the program (perhaps from running blue-onyx-prism.exe without --config): " +
-        "move it away, or follow the upgrade steps in README ""Upgrading an archive install"" if it is from an earlier install " +
+        "move it away, or follow the upgrade steps in docs/guides/install.md ""Upgrading an archive install"" if it is from an earlier install " +
         "(the service's config is $(Join-Path $DataRoot $BopConfigName)).")
 }
 

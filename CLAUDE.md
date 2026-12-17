@@ -11,10 +11,11 @@ Primary target: Windows 11, Intel i5-8500 + UHD 630 iGPU. Must also build/run on
 
 Where detail lives: `docs/README.md` is the index. `docs/reference/` holds the exact lists (every config key
 `config.md`, route `http-api.md`, command `cli.md`, metric `metrics.md`, dataset file format `file-formats.md`,
-benchmark image set `bench-images.md`, generated `glossary.md`). `README.md` (users: install, HTTPS / accounts /
-network rule, devices, models, benchmark), `docs/TRAINING.md` (import, auto-label, overlaps, dataset check, Refine
-tab, Train area, training), `docs/DATASET.md` (collector, buckets, Review queue, export), `docs/NIGHT_IR.md`,
-`docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
+benchmark image set `bench-images.md`, generated `glossary.md`). `docs/guides/` holds the user guides (`install.md`
+incl. services and Docker, `devices.md`, `models.md` incl. exports, `network-and-accounts.md`: HTTPS / accounts /
+network rule / elevated runs, `web-ui.md`, `benchmark.md`, `night-ir.md`, `monitoring.md`, `troubleshooting.md`);
+`docs/research/` dated measurements. `docs/TRAINING.md` (import, auto-label, overlaps, dataset check, Refine tab,
+Train area, training), `docs/DATASET.md` (collector, buckets, Review queue, export), `docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
 any doc). `docs/history/` (PLAN, REVIEW_PLAN, PRODUCTION_REVIEW: audit findings, measurements) is history and may
 not match the code. Every source file starts with a
 `//!` doc stating its responsibility (constants and their rationale are documented there); `src/lib.rs` has the module map.
@@ -121,7 +122,7 @@ default true; `allow_large_downloads`, default false, gates > 500 MB; `download_
 **Device spec** (`device` in config / model entry, `--device`): `auto` (default), `openvino:gpu[.N]`, `openvino:cpu`,
 `openvino:npu`, `ort:cuda[:N]`, `ort:tensorrt[:N]`, `ort:directml[:N]`, `ort:coreml`, `ort:cpu`; legacy `GPU`/`GPU.N`/`CPU`
 mean `openvino:*`. The `auto` ranking (discrete GPUs by VRAM, then integrated, CoreML, CPU last; CUDA skipped for a GPU the
-build has no kernels for) is in README "Hardware and device selection". A model with results in `benchmark.json`
+build has no kernels for) is in docs/guides/devices.md "Hardware and device selection". A model with results in `benchmark.json`
 orders its `auto` devices by measured speed. NPU is never auto. ORT needs `.onnx` files. `OrtProbe.version` is the
 loaded library's version (the resolver's hypothetical probe carries the version the plan installs).
 - CPU inference uses all physical cores but one (`backend/cpu_threads.rs`); ORT thread pools do not spin; benchmarks of
@@ -165,7 +166,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     watchdog via `sdnotify.rs`). Every connection has a 30 s write-stall deadline below TLS and signed-in / login
     routes a 30 s body idle deadline (`server/deadline.rs`).
 
-- **Network, TLS and sign-in** (security boundary; user view in README "HTTPS", "Local network only", "Accounts",
+- **Network, TLS and sign-in** (security boundary; user view in docs/guides/network-and-accounts.md "HTTPS", "Local network only", "Accounts",
   "Signing in").
   - Only the local network is answered (`server/network.rs`, pure `verdict` over a `Lan` snapshot): loopback and this
     machine's own addresses, link-local, the subnets of this machine's up adapters that lie wholly inside
@@ -289,7 +290,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   commit charge.
   - `onnx_rewrite/`: `ort:coreml` loads a cached copy without HardSigmoid/HardSwish/opset<13 Split (protobuf
     wire-level, `cache/coreml/`, `BOP_COREML_REWRITE=0` off).
-  - Command line load guard (`load_guard.rs`; README "Commands run as administrator or root"):
+  - Command line load guard (`load_guard.rs`; docs/guides/network-and-accounts.md "Commands run as administrator or root"):
     - Every CLI command has a `Class` (NoRuntime / LoadsRuntime / RunsTools / both; `cli::command_class` is exhaustive,
       no wildcard; the console server is both; the service exe installs none). Only NoRuntime latches: a runtime load
       or tool start there (`libs::prepare_environment`, `open_path`, the CUDA probes, `preload_cuda_libs`,
@@ -810,7 +811,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     refused (shared accounts). Every refusal comes before the first change. An earlier layout
     (`Get-BopOldLayout`: a `blue_onyx_prism_config*.json`, or a non-empty `models` / `dataset` / `auth` / `training`,
     in the install dir or beside the registered service's exe) is refused, never moved (a move made as administrator
-    could be redirected by the old account); the refusal and README "Upgrading an archive install" give the manual
+    could be redirected by the old account); the refusal and docs/guides/install.md "Upgrading an archive install" give the manual
     steps (`-NoStart`, robocopy `/E /XJD /XJF`, training `/XD work`, never openvino / onnxruntime / tools / cache /
     auth, rerun `-NoStart`, delete the old folder with `blue-onyx-prism-service.exe --remove-data-folder`, then a run
     without `-NoStart`) plus what to do about an old service account other than its virtual account
@@ -826,7 +827,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install scripts;
     both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside them;
     the Docker image starts through `deploy/docker-entrypoint.sh` (checks the volumes are writable). Uninstall keeps
-    data unless asked (README "Uninstalling keeps your data").
+    data unless asked (docs/guides/install.md "Uninstalling keeps your data").
   - `src/service_ctl/` (SCM / `launchctl` / `systemctl`, pure parsers tested everywhere) backs `service ...`;
     `src/tray/` + `src/bin/blue_onyx_prism_tray.rs` (Windows and macOS only; pure parts tested on every OS).
   - Release: `panic::install()` first in every binary, then the CLI's body runs on an 8 MiB thread named `main`

@@ -54,7 +54,7 @@
       named as what it most likely is, the CLI run without --config. This
       script moves none of it (a move made as administrator over files the old service's account
       could still change could be redirected): it stops before any change and names the steps to
-      take by hand (README "Upgrading an archive install"): remove the old service, extract this
+      take by hand (docs/guides/install.md "Upgrading an archive install"): remove the old service, extract this
       release to a new folder, run this script from there with -NoStart (the service stays
       disabled while the old folder is read), copy what you keep into the data root yourself
       (robocopy /XJD /XJF, which copies and follows no link), run this script with -NoStart
@@ -397,7 +397,7 @@ $ranAs = @(@($svcSid, (Get-BopServiceSid $ServiceName), $(if ($existing) { Get-S
 # An install in an earlier version's layout (Get-BopOldLayout): its config and data beside the exe,
 # here or beside the exe the existing service runs (its command line, Get-BopImagePathExe: only a
 # quoted full path is read, any other is refused). Nothing of it is moved: the steps by hand
-# (Get-BopOldLayoutRefusal; README "Upgrading an archive install"). A config alone in the install
+# (Get-BopOldLayoutRefusal; docs/guides/install.md "Upgrading an archive install"). A config alone in the install
 # dir with no service is named as what it most likely is (Get-BopStrayConfigRefusal).
 $defaultRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BlueOnyxPrism'
 $shownRoot = if ($DataRoot) { $DataRoot } else { $defaultRoot }
@@ -409,7 +409,7 @@ if ($existing) {
     try {
         $image = Get-BopImagePathExe ([string]$existing.PathName)
     } catch {
-        Stop-Install "the service $ServiceName exists, and its command line (ImagePath) $($_.Exception.Message), so this script cannot tell which folder it runs from (an earlier install's config and data could be there). Copy what you want to keep from that folder as README ""Upgrading an archive install"" says, then remove the service as administrator (sc.exe delete $ServiceName) and run this script again."
+        Stop-Install "the service $ServiceName exists, and its command line (ImagePath) $($_.Exception.Message), so this script cannot tell which folder it runs from (an earlier install's config and data could be there). Copy what you want to keep from that folder as docs/guides/install.md ""Upgrading an archive install"" says, then remove the service as administrator (sc.exe delete $ServiceName) and run this script again."
     }
     $oldArgs = $image.Args
     $oldDirs += [System.IO.Path]::GetDirectoryName($image.Exe).TrimEnd('\')

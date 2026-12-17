@@ -1193,7 +1193,7 @@ Stages (page and `train run` show them with percent and ETA):
    given (or `benchmark.devices` lists fewer), and it leaves the same breadcrumb, reported by the
    next run or service start. A failed benchmark is reported but keeps the model.
    Beyond the held-out set, the Benchmark page's **Your cameras** set (`cameras`, every reviewed
-   frame, README "Per-model devices and benchmarking") compares a trained model with the others on
+   frame, docs/guides/benchmark.md) compares a trained model with the others on
    all your reviewed frames: the frames its run trained or validated on (`train.txt`, `valid.txt`)
    are left out of its run, and Compare scores every listed model on the frames none of them saw.
 
@@ -2164,7 +2164,7 @@ proposed. A labelers run gives frames whose scene is `night` or `ir` two extras
 **Enhanced copy** (on by default; Advanced: *Night and IR frames: also look at an enhanced copy*; CLI
 `--night-enhance <mode>`, `none` turns it off): every labeler (MM-Grounding-DINO or SAM 3, RF-DETR L,
 MegaDetector) also runs on a copy of the frame enhanced by CLAHE (clip 2, 8 x 8 tiles; any
-`preprocess` mode of [docs/NIGHT_IR.md](NIGHT_IR.md) works). The boxes of both copies are kept per labeler,
+`preprocess` mode of [docs/guides/night-ir.md](NIGHT_IR.md) works). The boxes of both copies are kept per labeler,
 then fused as usual: a box of the copy that is the same object as one of the original's (the same label,
 or two animal classes, or two vehicle classes, at IoU 0.5 or more or with 80% of the smaller box inside
 the other) is that box, the higher score wins; a person on a bicycle stays two. The copy has the frame's size, so

@@ -36,5 +36,5 @@ of the in-flight or upload-read slots; a single Blue Iris is never refused for i
 
 `log_path`, `port`, `https_port`, `tls_cert_path`, `tls_key_path` and `bind_address` changes need
 a full process restart. `/prometheus` needs the metrics token (`blue-onyx-prism admin-token
---metrics`, which opens nothing else) or the API token over HTTPS; see [Signing in](../../README.md#signing-in)
+--metrics`, which opens nothing else) or the API token over HTTPS; see [Signing in](../guides/network-and-accounts.md#signing-in)
 for a scrape config.

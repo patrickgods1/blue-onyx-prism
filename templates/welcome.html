@@ -6,7 +6,7 @@
 <p class="home-status {% if status.ready %}is-ready{% else %}not-ready{% endif %}" id="home-status">{{ status.line }}</p>
 {% if let Some(b) = status.banner %}<div class="{{ b.tone }} home-banner" id="home-banner" role="{% if b.tone == "error" %}alert{% else %}status{% endif %}"><p>{{ b.text }}</p>{% if !b.links.is_empty() %}<p class="home-fix">{% for l in b.links %}<a class="btn small secondary" href="{{ l.href }}">{{ l.label }}</a>{% endfor %}</p>{% endif %}</div>{% endif %}
 <p class="muted" id="home-clients">{{ clients_line }}</p>
-{% if !detection_refused.is_empty() %}<div id="detection-refused"><p class="error">Detection requests were refused, so a Blue Iris there gets no detections and misses alerts. Allow only the addresses you know, in the config file on the server (it applies at once; <code>detection_clients</code>, README "Detection clients"):</p>
+{% if !detection_refused.is_empty() %}<div id="detection-refused"><p class="error">Detection requests were refused, so a Blue Iris there gets no detections and misses alerts. Allow only the addresses you know, in the config file on the server (it applies at once; <code>detection_clients</code>, docs/guides/network-and-accounts.md "Detection clients"):</p>
 <ul>{% for line in detection_refused %}<li>{{ line }}</li>{% endfor %}</ul></div>{% endif %}
 <p id="update-hint" class="notice" hidden></p>
 <section class="facts">

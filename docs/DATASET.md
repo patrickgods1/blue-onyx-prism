@@ -3,7 +3,7 @@
 The collector saves frames that Blue Iris sends, together with what the model saw and did. Later stages
 use them: the review page, footage import, auto-labelling and training (plan, Phase 5). It is off by
 default. Turn it on with `collect.enabled` or on the **Collect** tab (`/train/collect`). Every setting
-applies at once; the README config table lists them.
+applies at once; [docs/reference/config.md](reference/config.md) lists them.
 
 **Privacy:** the frames contain whatever your cameras see. They stay on this machine, in the dataset
 folder. Nothing is uploaded anywhere. A benchmark of "Your cameras" reads the reviewed frames where
@@ -286,7 +286,7 @@ marks the request itself.
   days when a dataset is assembled.
 - **Import:** imported footage uses the same layout and sidecar, with `source` and `provenance`
   added ([Imported frames](reference/file-formats.md#imported-frames)).
-- **Benchmark "Your cameras"** (dataset id `cameras`, README "Per-model devices and benchmarking"):
+- **Benchmark "Your cameras"** (dataset id `cameras`, docs/guides/benchmark.md):
   the reviewed frames of the folder under review, selected by the export's rules in memory (no
   export, no lock, nothing written in the folder; a label file that changes while it is read is left
   out that time). Each frame is named by its export flat name (`<scene>.<camera>.<date>.<stem>.jpg`)

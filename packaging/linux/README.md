@@ -59,7 +59,7 @@ file was copied in with `sudo cp`) is chowned as a whole first (`bop_own_data_ro
 top folders and hides the mismatch from `StateDirectory=` as well.
 
 Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` symbol than
-`glibc-floor` (2.34: RHEL 9, the oldest system the README's installer table names; the build runner,
+`glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
 Ubuntu 22.04, has 2.35). Raise the floor only together with that table.
 
 `../upgrade-test.sh` (packaging.yml) installs the latest published `.deb`, seeds a config edit, a

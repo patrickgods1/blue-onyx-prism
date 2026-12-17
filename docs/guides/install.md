@@ -1,0 +1,798 @@
+# Installing and running
+
+How to get Blue Onyx Prism running and answering Blue Iris: the native installers, the portable archive, what
+the first start downloads, connecting Blue Iris, uninstalling, and running it as a background service on
+Windows, Linux, macOS or Docker. For anyone setting up the service, and for agents that script an install.
+
+## Quick path
+
+1. Install: the [installer](#install-with-an-installer) for your OS registers a background service; the
+   [archive](#quick-start-archive) is the portable option.
+2. Open `https://localhost:32169/` and create the first account with the code that
+   `blue-onyx-prism setup-code --config <the service's config>` prints.
+3. Let the [first run](#first-run) download what the config and the hardware need; the web UI shows the
+   progress.
+4. [Connect Blue Iris](#blue-iris-setup) to port `32168`.
+5. With the archive: [run it as a service](#running-as-a-service).
+
+Upgrading a Windows MSI install of 0.2.0 or earlier needs one step by hand first: see
+[Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) in the README.
+
+## Install with an installer
+
+Each [release](https://github.com/patrickgods1/blue-onyx-prism/releases) also ships native
+installers that register the background service. They are small: the service downloads OpenVINO,
+ONNX Runtime and the default model on its first start (`auto_download`), so the machine needs
+internet access the first time, and the web UI shows the download progress.
+
+| OS | File | Program | Config and data |
+|---|---|---|---|
+| Windows 10/11 x64 | `blue-onyx-prism-<version>-windows-x86_64.msi` | `C:\Program Files\Blue Onyx Prism` | `C:\ProgramData\BlueOnyxPrism` |
+| Debian / Ubuntu 22.04+ | `blue-onyx-prism_<version>-1_amd64.deb` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
+| Fedora / RHEL 9+ | `blue-onyx-prism-<version>-1.x86_64.rpm` | `/opt/blue-onyx-prism` | `/var/lib/blue-onyx-prism` |
+| macOS 14+ (Apple silicon) | `blue-onyx-prism-<version>-macos-aarch64.pkg` | `/usr/local/blue-onyx-prism` | `/usr/local/var/blue-onyx-prism` |
+
+After installing:
+
+1. Open `https://localhost:32169/`. The browser warns once about the self-signed certificate (HTTPS in
+   [Network and accounts](network-and-accounts.md) explains it).
+2. Create the first account with the code `blue-onyx-prism setup-code --config <the service's config>`
+   prints (*Signing in* in [Network and accounts](network-and-accounts.md)).
+3. Point Blue Iris at port 32168 ([Blue Iris setup](#blue-iris-setup)).
+
+The installers are not code-signed yet; each OS below says how to get past its warning. The Windows and macOS
+installers also add a tray / menu bar icon ([Tray / menu bar icon](#tray--menu-bar-icon)).
+
+Every installer has a `.sha256` file and a build attestation (`gh attestation verify <file> --repo
+patrickgods1/blue-onyx-prism`). The archives ([Quick start (archive)](#quick-start-archive)) remain the
+portable option. Upgrading a Windows MSI install of 0.2.0 or earlier: follow
+[Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) first.
+
+### Windows installer (MSI)
+
+1. Run `blue-onyx-prism-<version>-windows-x86_64.msi`. SmartScreen may show "Windows protected your PC":
+   click *More info*, then *Run anyway*.
+2. Or install silently: `msiexec /i <file>.msi /qn /norestart`.
+
+What the MSI installs:
+
+- The `BlueOnyxPrismService` service. It runs as its own virtual account `NT SERVICE\BlueOnyxPrismService`
+  and starts automatically. Versions up to 0.2.x ran it as Local Service; an upgrade switches it.
+- Firewall rules for TCP 32168 and 32169, for the local subnet on Domain and Private networks only. For other
+  ports' rules install with `msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>`. Blue Iris on another subnet, or
+  a PC on a Public network, needs the manual rule in
+  [packaging/windows/README.md](../../packaging/windows/README.md).
+- A Start Menu shortcut to the web UI.
+- 75 s for the service to stop at an OS shutdown (its preshutdown timeout; Windows' default is 10 s).
+
+Uninstall from *Settings > Apps*; it keeps `C:\ProgramData\BlueOnyxPrism`
+([Uninstalling keeps your data](#uninstalling-keeps-your-data)). Upgrading to a newer MSI keeps it too.
+
+**Program folder.** The program always goes to `C:\Program Files\Blue Onyx Prism`. Setup runs programs from
+there with full rights, so it must be a folder only administrators can change: an `INSTALLFOLDER=` is
+refused, and an older install in a folder you chose moves there on upgrade.
+
+**Data folder.** Setup makes `C:\ProgramData\BlueOnyxPrism` so that only administrators, SYSTEM and the
+service can change it. Every user can read the folder and the files directly in it, such as the config the
+tray reads, but nothing below. If that folder already exists and other accounts could have changed it
+(versions 0.1.0 and 0.2.0 left it that way), setup stops, changes nothing and keeps the installed version
+running: see [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier). The reason
+is in the setup log (`msiexec /i <file>.msi /l*v setup.log`), on a line starting
+`Blue Onyx Prism setup stopped:`.
+
+**Over a script install.** If you installed the service earlier with `scripts\install_service.ps1`, run
+`scripts\uninstall_service.ps1` first: the MSI refuses to install over it, and the script refuses while the
+MSI is installed. Both use the same data folder and rule, so the data stays.
+
+**Console program.** The console `blue-onyx-prism.exe` in Program Files still looks for a config next to
+itself, so pass `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` to work on the
+service's config (stop the service first).
+
+### Linux packages (deb, rpm)
+
+Install with `sudo apt install ./blue-onyx-prism_*.deb` (Debian, Ubuntu) or
+`sudo dnf install ./blue-onyx-prism-*.rpm` (Fedora, RHEL). The package creates the `blueonyx` user and
+enables `blue-onyx-prism.service`.
+
+`apt remove` and `dnf remove` keep the data and the user for a reinstall; `apt purge` removes everything
+([Uninstalling keeps your data](#uninstalling-keeps-your-data)).
+
+### macOS package
+
+1. macOS blocks the unsigned package on first open. Open *System Settings > Privacy & Security*.
+2. Click *Open Anyway* next to the message about the package, and run it again.
+
+To uninstall, open *Uninstall Blue Onyx Prism* in *Applications*: choose *Keep My Data* or
+*Delete Everything*, and enter your password. From Terminal:
+`sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh` keeps the data, and `--purge` also deletes
+it, with the logs and the `_blueonyx` account.
+
+macOS may not let the uninstaller app delete the hidden `_blueonyx` account; it then offers
+*Remove in Terminal*, where you enter your password once more. The account is harmless if you leave it,
+and a reinstall reuses it.
+
+### Tray / menu bar icon
+
+The Windows and macOS installers also install a small icon app that starts at login (Windows: system
+tray, macOS: menu bar) and shows whether the service is running. Its menu has *Start*, *Stop* and
+*Restart* (each asks for administrator rights: UAC on Windows, your password on macOS), *Open Web UI*,
+and *Quit Tray*, which only closes the icon and leaves the service running. To bring it back after
+quitting, open *Blue Onyx Prism* from the Start Menu (Windows) or from *Applications* (macOS). Linux has
+no tray; use `systemctl`.
+
+### Uninstalling keeps your data
+
+An uninstall removes the program and the service. It keeps the folder in the *Config and data* column of the
+[installer table](#install-with-an-installer), and on Linux and macOS the service account too, so a
+reinstall carries on where you left. That folder holds the config, the downloaded runtimes and models and,
+unless you pointed them elsewhere, your dataset, reviewed labels and training runs, which no download brings
+back (macOS keeps `/var/log/blue-onyx-prism` as well).
+
+To delete it too, which cannot be undone:
+
+| OS | Delete the data |
+|---|---|
+| Windows | Uninstall with `msiexec /x <file>.msi REMOVEDATA=1`, using the MSI you installed. After a plain uninstall: `Remove-Item -LiteralPath C:\ProgramData\BlueOnyxPrism -Recurse -Force` in an elevated PowerShell |
+| Debian / Ubuntu | `sudo apt purge blue-onyx-prism`, also after `apt remove` |
+| Fedora / RHEL | After `dnf remove`, which prints this: `sudo rm -rf /var/lib/blue-onyx-prism && sudo userdel blueonyx` |
+| macOS | *Delete Everything* in the uninstaller app, or the script's `--purge`. After keeping the data: `sudo rm -rf /usr/local/var/blue-onyx-prism /var/log/blue-onyx-prism; sudo dscl . -delete /Users/_blueonyx; sudo dscl . -delete /Groups/_blueonyx` |
+
+**Version 0.2.0 and older** worked the other way round on two of these, and an installed version uninstalls
+by its own rules: its MSI deletes the data unless you pass `KEEPDATA=1`, and `dnf remove` deletes it with no
+option to keep it. Upgrade to a newer version first, then uninstall that one. `KEEPDATA=1` is still
+accepted by newer MSIs, and wins over `REMOVEDATA=1`.
+
+## Quick start (archive)
+
+The archive is the portable option: no installer, nothing registered until you
+[install the service](#running-as-a-service).
+
+1. Download the archive for your OS from the
+   [releases page](https://github.com/patrickgods1/blue-onyx-prism/releases)
+   (`blue-onyx-prism-<version>-<os>-<arch>.zip|tar.gz`, with a `.sha256` file). It already contains the
+   OpenVINO runtime in `openvino/`, the default ONNX Runtime in `onnxruntime/` (CPU on Linux, CoreML on
+   macOS, DirectML on Windows), the binaries and the helper scripts.
+2. Extract it, download the default model and start the service.
+
+   Windows (PowerShell):
+
+   ```powershell
+   Expand-Archive blue-onyx-prism-*-windows-x86_64.zip .; cd blue-onyx-prism-*-windows-x86_64
+   .\blue-onyx-prism.exe download-models --name IPcam-general --add-to-config
+   .\blue-onyx-prism.exe            # device "auto" (best GPU found); add --force-cpu to use the CPU for this run
+   ```
+
+   Linux / macOS:
+
+   ```sh
+   tar xzf blue-onyx-prism-*-linux-x86_64.tar.gz && cd blue-onyx-prism-*-linux-x86_64
+   ./blue-onyx-prism download-models --name IPcam-general --add-to-config
+   ./blue-onyx-prism                 # device "auto": CoreML on Apple silicon, Intel GPU or CUDA where present, else CPU
+   ```
+
+3. Check it: open `https://127.0.0.1:32169/` and create the first account (*Signing in* in
+   [Network and accounts](network-and-accounts.md)), or run `./test-blue-onyx-prism` (*Test client* in
+   [Monitoring](monitoring.md)).
+
+The first GPU start compiles each model (20-60 s on an iGPU) and stores the result in `cache/`; later
+starts take seconds. The HTTP server is up immediately and answers `Model initializing` until the model is
+ready.
+
+**Other ways in.**
+
+- Build from source instead (see [Developer setup](../../README.md#developer-setup)) and run
+  `blue-onyx-prism setup-openvino`.
+- For NVIDIA, DirectML or CoreML devices run `blue-onyx-prism setup-onnxruntime`
+  (`--flavor auto|cpu|cuda|directml`, default `auto`; installs into `onnxruntime/` next to the executable,
+  `--dir` to change).
+- `setup-openvino --dest` and `setup-onnxruntime --dir` add their files to a folder that already holds other
+  files, file by file, and never replace that folder or delete what else is in it (the Resources card does
+  not offer to remove it either).
+- `--model <path> --family yolo5|yolo26|yolo8|rtdetr|detr|rfdetr|auto` enables that model (adding it to the
+  config when it is not there yet).
+- `blue-onyx-prism --help` lists every option (all of them are in the
+  [command line reference](../reference/cli.md)); `list-models` shows the downloadable catalog.
+
+**About the default model's license:** `IPcam-general` (the model the commands above download, and the
+one a config with no models is seeded with) has AGPL-3.0 weights. In one sentence: you may run and use it
+under that license, which carries conditions if you redistribute it or offer it as a network service to
+others; read the license text and ask a lawyer if that matters for you, this is not legal advice. Every
+model shows its license on the Config page (Resources, under each model's name). To use a model under
+another license, pick it from the Resources list (RF-DETR and RT-DETRv2 are Apache-2.0; some models are
+non-commercial) or add your own with `add-model`, and remove `IPcam-general` from the Models card.
+
+## First run
+
+A fresh install can be just the binary and a config that names a model:
+
+```json
+{ "device": "auto", "models": [ { "path": "models/IPcam-general.onnx" } ] }
+```
+
+On start the service works out what the config and the hardware need, downloads only what is missing in the
+background, and serves HTTP right away. Until they are ready, models answer `Model initializing` with the
+download progress, e.g. `downloading OpenVINO runtime 42% (18/44 MB)`.
+
+- **What gets downloaded:** the model files (if the name matches the catalog, `list-models`), the
+  runtime of the best device for this machine (`auto`: CUDA on NVIDIA, OpenVINO GPU on Intel,
+  DirectML on other Windows GPUs, CoreML on Apple silicon, else CPU) and the runtime of its CPU
+  fallback. On a Mac that is the model (29 MB), ONNX Runtime CoreML (31 MB) and OpenVINO (44 MB).
+  Device selection is explained in [Devices](devices.md).
+- **When:** models load on a CPU option as soon as one is installed, then the server restarts its
+  registry (in the same process, a few seconds) to switch to the better runtime when that arrives.
+  A second ONNX Runtime flavor (a process can load only one) is downloaded next to the first and
+  used after the process restarts.
+- **Where:** next to the executable (`openvino/`, `onnxruntime/<flavor>/` with `active.txt` naming
+  the active flavor, `onnxruntime/cuda-libs/`, `models/`), or under `download_dir`. Every file is
+  pinned by URL, size and SHA-256 in the binary (`src/resources/catalog/`), downloads resume after
+  an interruption, and only whitelisted files are extracted. Downloaded libraries (OpenVINO, ONNX
+  Runtime, DirectML, the NVIDIA CUDA libraries) are SHA-256 pinned and loaded into the service's
+  process, so they run with its rights; no downloaded program is run except by a model export you
+  start (*Exporting models* in [Models](models.md)).
+
+The settings that control it (all rows: [config reference](../reference/config.md#the-config-file)):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `auto_download` | `true` | Download what the config needs at startup. `false` (air-gapped, Docker): only report it; affected models are `Failed` with the command to run |
+| `allow_large_downloads` | `false` | Allow downloads over 500 MB, in practice the NVIDIA CUDA libraries |
+| `download_dir` | `null` | Root for runtimes and relative model paths (default: the executable's directory). Config file only: see *Library folders* in [Network and accounts](network-and-accounts.md) |
+
+### Downloading ahead and offline installs
+
+The commands use the same code the service uses:
+
+```sh
+blue-onyx-prism list-resources          # what is installed, needed by the config, or available, with sizes
+blue-onyx-prism fetch --for-config      # download everything the config needs now (default without flags)
+blue-onyx-prism fetch --resource model:ipcam-bird --resource onnxruntime-cpu
+blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large ones need --allow-large)
+```
+
+- **Offline / air-gapped:** set `"auto_download": false`, run `fetch --for-config` on a machine with
+  network (same OS/arch and config), then copy the whole directory. `list-resources` on the target
+  shows anything still missing.
+- **Web UI:** the Config page has a *Resources* card, grouped into Runtimes, GPU libraries, Models
+  by family (YOLOv5, RT-DETRv2, D-FINE, RF-DETR) and *Local models (not in config)* (`.onnx` / `.xml`
+  files in `models_dir` that no config entry uses, e.g. exports made by hand), with state, size,
+  Download / Remove, a live progress bar and *Add to config*. `GET /v1/resources` returns the same as
+  JSON (each row has a `group`; local files are in `localModels`). Device options that need a download
+  show "will download ... (size)" in the Device dropdown; choosing one and saving starts the download and
+  switches when it is installed.
+
+### Runtime versions and sources
+
+- **Versions:** the `cpu`, `directml` and `coreml` flavors are ONNX Runtime 1.24.4, the last release
+  Microsoft publishes with the DirectML provider (the 1.25+ Windows packages have none; DirectML itself is
+  in sustained engineering). The `cuda` flavor is 1.32.0 (the CUDA 12 build of
+  `Microsoft.ML.OnnxRuntime.Gpu.*`), whose Windows build has Pascal kernels again. A process loads one
+  flavor, so the versions need not match; an installed flavor older than the catalog's shows
+  *update to ...* on the Resources card and `list-resources`.
+- **Sources:** all flavors are Microsoft's signed NuGet packages.
+  - `cpu` and `coreml` come from `Microsoft.ML.OnnxRuntime` on nuget.org (125 MB, because it holds every
+    platform's build; only this platform's libraries are kept).
+  - `directml` comes from `Microsoft.ML.OnnxRuntime.DirectML` + `Microsoft.AI.DirectML`.
+  - `cuda` comes from `Microsoft.ML.OnnxRuntime.Gpu.Windows` / `.Gpu.Linux` on Microsoft's
+    `onnxruntime-cuda-12` feed (`aiinfra.pkgs.visualstudio.com`, in the PublicPackages project whose feeds
+    [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 291 MB on Windows, 446 MB on Linux),
+    because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards.
+
+  These used to be GitHub release archives (github.com/microsoft/onnxruntime answered 404 from
+  2026-11-18 until mid-December 2026; the pins stay on NuGet and the CUDA 12 feed). An install of the same version made from those archives stays installed: nothing is
+  downloaded again.
+- **NVIDIA CUDA libraries (opt-in):** `ort:cuda` needs CUDA 12.8 and cuDNN 9. If they are not
+  installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
+  cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
+  from NVIDIA's PyPI wheels) provides them. It is only downloaded with `allow_large_downloads`,
+  `fetch --allow-large` or `fetch --resource nvidia-cuda-libs`, and the libraries are covered by the
+  [NVIDIA Software License Agreement](https://docs.nvidia.com/cuda/eula/) (CUDA, cuDNN
+  redistributables). TensorRT is never downloaded.
+
+### Models that need an export
+
+- **Exported models**: Ultralytics YOLOv8/v9/v10/11/12/26 (AGPL-3.0, cannot be redistributed),
+  RF-DETR large (current 704 px release) and DEIMv2 are only published as PyTorch weights, so the
+  service exports them to ONNX on request (Config page, *Models · exported on this machine*, or
+  `fetch --resource model:yolo11s --allow-large`; see *Exporting models* in [Models](models.md)). A
+  config entry pointing at such a file that is not exported yet (or is outdated, like the earlier
+  `rfdetr-large` download) shows "needs export"; nothing is exported automatically.
+
+## Blue Iris setup
+
+1. In Blue Iris, Settings -> AI: enable the AI server, choose CodeProject.AI Server, address `127.0.0.1`
+   (or the host running this service), port `32168`. (Older versions: the "Use AI server on IP/port"
+   fields.)
+
+   Blue Iris on another machine: add its address to `detection_clients` in this service's config
+   file (`"detection_clients": ["this machine", "192.168.1.20"]`); by default only this machine may
+   call the detection API (*Detection clients* in [Network and accounts](network-and-accounts.md)).
+2. Per camera: Camera settings -> Alerts -> Artificial Intelligence.
+   - Leave the custom models field empty to use the default object detection (`/v1/vision/detection`,
+     served by `default_model`).
+   - Or enter the configured model names comma separated, e.g. `ipcam-general,yolo26s`. Each is served via
+     `/v1/vision/custom/<name>`; matching is case-insensitive and ignores a file extension.
+3. Click "Trigger now" on the camera (or use the AI test in Blue Iris); the alert shows the label.
+4. Check `https://127.0.0.1:32169/stats` (signed in): per-model request counters rise and `dropped` should
+   stay 0. If it does not, lower the number of models on the GPU or move one to `"device": "CPU"`.
+
+The detection routes are in the [HTTP API reference](../reference/http-api.md#routes).
+
+## Running as a service
+
+The installers register the service for you. With the archive, the scripts below install it on Windows,
+Linux (systemd) and macOS (launchd), and the same binary then controls it; Docker is started and stopped
+with `docker compose` ([Docker](#docker)).
+
+### Controlling the service
+
+1. Check it: `blue-onyx-prism service status` prints the state (`running`, `stopped`, `starting`,
+   `stopping`, `not installed`) and exits 0 when it is running, 3 otherwise, so scripts can test it.
+2. Start, stop or restart it, with administrator rights: run `sudo blue-onyx-prism service start|stop|restart`
+   on macOS and Linux, or `blue-onyx-prism service start|stop|restart` from an administrator terminal on
+   Windows.
+
+The command waits until the service has actually started or stopped (up to 75 s for a start and 85 s for a
+stop) and prints the result. It drives the platform's own service manager, so `sc`/`services.msc`,
+`launchctl` and `systemctl` keep working as before:
+
+| Platform | Service manager entry | `stop` |
+|---|---|---|
+| Windows | the Windows service `BlueOnyxPrismService` | start type unchanged: it starts again at boot |
+| macOS | the launchd daemon `com.blueonyx.prism` | unloads the daemon until the next `start` or reboot |
+| Linux | the systemd unit `blue-onyx-prism` | start type unchanged: it starts again at boot |
+
+On Windows and macOS the tray / menu bar icon (`blue-onyx-prism-tray`) does the same from a menu. Every
+option is in the [command line reference](../reference/cli.md#blue-onyx-prism-service).
+
+### Stopping
+
+A stop (Ctrl-C, SIGTERM, `service stop`, an OS shutdown) tells everything at once:
+
+- a running training, auto-label or model export ends its processes and keeps its checkpoint (retry it
+  later);
+- a benchmark is cancelled;
+- Blue Iris requests in flight get up to 10 s to finish before their connections are closed.
+
+The process then ends within 60 s (`runner::SHUTDOWN_DEADLINE`) even when a model is still compiling on the
+GPU: past that it ends its own child processes, writes the last log lines and exits with code 1 (the log
+says what was still running). A second Ctrl-C exits at once the same way.
+
+The service managers wait 75 s (`runner::SERVICE_MANAGER_STOP`) before they kill it (systemd
+`TimeoutStopSec`, launchd `ExitTimeOut`, Docker `stop_grace_period`, the Windows preshutdown timeout), so its
+own end always runs. Keep that if you edit the unit, plist or compose file.
+
+### Windows service (archive)
+
+Run these in an elevated PowerShell, from the archive extracted as administrator into a folder only
+administrators can change, such as `C:\Program Files\Blue Onyx Prism`:
+
+```powershell
+.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (local subnet; Domain and Private networks)
+.\scripts\install_service.ps1 -CheckOnly   # only the checks below; changes nothing, needs no administrator rights
+.\scripts\install_service.ps1 -DataRoot D:\BlueOnyxPrism   # another data root (default %ProgramData%\BlueOnyxPrism)
+.\scripts\uninstall_service.ps1      # remove the service; the data root and the program stay (it prints how to delete them)
+```
+
+The script checks first and changes nothing when a check fails; the message names the folder and the reason.
+[What the script checks](#what-the-script-checks) lists every check.
+
+#### Where the data lives
+
+The service starts with `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`. That
+folder is the data root: the MSI's data folder, under the same rule. `-DataRoot` names another, which must
+also pass the name rule of the folders the config names
+([Folders the service writes](#folders-the-service-writes)): never in the Windows folder, Program Files,
+ProgramData or any profile Windows lists.
+
+| Folder | Holds |
+|---|---|
+| Data root | Its config, downloads, models, logs, cache, accounts and HTTPS key, and by default the dataset and training runs |
+| Install dir | Only the program; the service gets no permission on it |
+
+- The config's `download_dir` must be the data root and it must name a `cache_dir` (without one the
+  service caches beside its exe). A new config made at the first start does both.
+- The console `blue-onyx-prism.exe` looks for a config next to itself, so pass that `--config` to work on
+  the service's config (stop the service first).
+- The MSI and the archive's script exclude each other: the script refuses while the MSI is installed.
+
+Refusals about the data root:
+
+- A data root that gives LocalService permissions is refused, because LocalService is shared with Windows
+  services that keep running. `-Account` LocalService or NetworkService is refused for the same reason
+  (accounts Windows services share).
+- Every file and folder in an existing data root is checked too (a line every 10,000 entries; paths of any
+  length), never entering a link (`Get-BopDataRootWalk`, `Get-BopUntrustedEntry`):
+  - no junction or symbolic link anywhere in it except inside `tools` (uv's caches and environments);
+  - no permission entry of its own for another account than Administrators, SYSTEM, TrustedInstaller, the
+    administrators' own accounts and the service (OWNER RIGHTS only reading permissions, CREATOR OWNER only
+    for what is made inside);
+  - no inherited entry letting another account change it (a file moved in keeps the entries it had);
+  - no NULL DACL and no conditional entry.
+
+  What the MSI, the script and the service write passes.
+- An MSI install from before the service had its own account left LocalService on folders with permissions
+  of their own, such as `auth\tls`: use a new `-DataRoot`, or have an administrator remove those entries (the
+  message names the first ones found; `icacls <path> /reset` makes one inherit the data root's).
+- A folder or permissions the script cannot read refuse too.
+
+#### Upgrading an archive install
+
+An earlier version of the script kept the config and the data beside the exe, in a folder the old service
+could write, so neither the program nor anything else there is trusted any more. This version moves nothing
+out of it: the old service's account could redirect a move made as administrator.
+
+**When the script refuses.** It refuses before any change when the install dir, or the folder of the exe
+the installed service runs, holds a `blue_onyx_prism_config*.json` or a `models`, `dataset`, `auth` or
+`training` folder with anything in it (`Get-BopOldLayout`). Empty ones, such as the archive's own `models`,
+do not count.
+
+- A config alone beside the program with no service installed is most likely from running
+  `blue-onyx-prism.exe` without `--config`: move it away, or follow the steps below if it is from an earlier
+  install.
+- The installed service's command line is read only when it is the full path of an `.exe` with its drive in
+  double quotes, with no `%`, optionally followed by arguments (`Get-BopImagePathExe`). Any other is
+  refused: copy what you want to keep from its folder as below, then remove the service as administrator
+  with `sc.exe delete BlueOnyxPrismService`.
+
+Upgrade by hand:
+
+1. As administrator, stop and remove the old service: run `scripts\uninstall_service.ps1` from the old
+   folder (or `net stop BlueOnyxPrismService`, then `sc.exe delete BlueOnyxPrismService`). It keeps the old
+   folder and its data.
+2. Extract the new release to a new folder (for example `C:\Program Files\Blue Onyx Prism`, as
+   administrator) and run its `scripts\install_service.ps1 -NoStart`. It makes the data root
+   (`%ProgramData%\BlueOnyxPrism`, or `-DataRoot`) and leaves the service disabled: it runs as the same
+   account the old one did, which can still change the old folder, so it must not start (at a reboot, say)
+   while you copy from there.
+
+   If the old service ran as another account (the refusal names it), deal with it first:
+   - a named account: disable it (`net user <name> /active:no` for a local one) and sign it out everywhere,
+     so none of its programs runs while you copy;
+   - LocalService (or NetworkService), which Windows services that always run share: take the old folder
+     from it as administrator, `icacls "<old folder>" /setowner *S-1-5-32-544 /t /c /l` then
+     `icacls "<old folder>" /remove *S-1-5-19 /t /c /l` (`*S-1-5-20` for NetworkService), and copy only if
+     both report no failure.
+3. Check that `sc.exe query BlueOnyxPrismService` says `STOPPED`. Then, as yourself (an administrator),
+   copy what you want to keep from the old folder into the data root with `robocopy`. `/XJD /XJF` skip every
+   junction and symbolic link, to folders and to files, so nothing the old service's account linked there is
+   copied or followed (an exit code below 8 is success):
+
+   ```powershell
+   robocopy "<old folder>\dataset"  "<data root>\dataset"  /E /XJD /XJF
+   robocopy "<old folder>\models"   "<data root>\models"   /E /XJD /XJF
+   robocopy "<old folder>\training" "<data root>\training" /E /XJD /XJF /XD work
+   ```
+
+   A run's `work` folder holds scratch files and a failed run's checkpoint (retry the export before
+   upgrading if you want it).
+
+   Then copy the config to `<data root>\blue_onyx_prism_config_service.json` and read it:
+   - set `download_dir` to the data root (without one the service would keep its data beside the program,
+     which is refused);
+   - set `cache_dir` to `<data root>\cache` and `log_path` to `<data root>\logs` (a relative value, or no
+     `cache_dir` at all, names the program's folder, where the service gets no permission; without
+     `log_path` the service writes no log file);
+   - change a relative `save_image_path`, which named the old folder;
+   - change `models[].path`, `models[].classes` and `training.datasets` that name files in the old folder to
+     the copies in the data root (a file or folder the service reads outside the install dir and the data
+     root must be in a folder only administrators and the service can change, never in a profile, or the
+     next step refuses it, naming the key);
+   - check the keys only the file sets (`download_dir`, `allowed_networks`, `detection_clients`,
+     `tls_cert_path`, `tls_key_path`, `onnxruntime_dir`, `openvino_dir`).
+
+   Keys are written as the [config reference](../reference/config.md#the-config-file) names them (the
+   service reads `cache_dir`, never `Cache_Dir`; the script refuses another case). What you copy inherits
+   the data root's permissions.
+
+   Never copy `openvino`, `onnxruntime`, `tools`, `cache` or `auth`: the service downloads or rebuilds the
+   first four, and sign-in data is not carried over. A download over 500 MB, such as the CUDA libraries or
+   the training environment, needs `allow_large_downloads` or
+   `blue-onyx-prism --config <data root>\blue_onyx_prism_config_service.json fetch --for-config --allow-large`;
+   a gated model needs `hf-login` again.
+4. Run `scripts\install_service.ps1 -NoStart` again: it checks every folder and file the copied config
+   names.
+   - `openvino_dir` and `onnxruntime_dir` outside the install dir and the data root must pass the data
+     root's rule and be in no profile ([Runtime folders](#runtime-folders)).
+   - The other folder keys (`models_dir`, `cache_dir`, `save_image_path`, `log_path`, `collect.dir`,
+     `collect.review_dir`, `training.dir`) follow [Folders the service writes](#folders-the-service-writes).
+   - `models[].path`, `models[].classes`, `tls_cert_path`, `tls_key_path`, `training.datasets` and
+     `benchmark.datasets` folders follow [Files the service reads](#files-the-service-reads).
+   - `download_dir` must be the data root and `cache_dir` must be there.
+   - It also walks the data root (see [Where the data lives](#where-the-data-lives)): a junction or symbolic
+     link a copy made some other way brought along is refused.
+
+   Fix what it names and run it again until it passes; the service stays disabled.
+5. Delete the old folder, before the service first starts, with the new release's link-safe delete, which
+   removes a link as the link and never what it points to (a delete by path, such as `Remove-Item` or
+   `rd /s`, could be sent elsewhere by a link the old service's account made):
+   `& "<new folder>\blue-onyx-prism-service.exe" --remove-data-folder "<old folder>"`. If it cannot delete
+   everything, run the same command again; never delete the rest by hand.
+6. Create your account again, as administrator, with
+   `blue-onyx-prism.exe --config <data root>\blue_onyx_prism_config_service.json user add <name>`. The
+   service makes a new HTTPS certificate and API token too, so scripts need the new token and browsers warn
+   once about the new certificate.
+7. Run `scripts\install_service.ps1` without `-NoStart`: after the same checks it sets the service to start
+   automatically and starts it.
+
+#### What the script checks
+
+The script checks first and changes nothing when a check fails (the rule of the MSI's data folder,
+`scripts\data_folder.ps1`; the message names the folder and the reason). `-CheckOnly` runs only the checks.
+Fix what a refusal names and run the script again.
+
+##### Paths
+
+- `-InstallDir` and `-DataRoot` must be full paths with their drive, written with their full names (not
+  short 8.3 ones).
+- Every path must be a plain drive path (`D:\...`), checked by `Get-BopPathProblem`:
+  - no `\\?\`, `\\.\` or `\??\` prefix and no network path;
+  - no `:` after the drive letter;
+  - no leading `\` or `/` without one (`\ProgramData\x` names a folder on the drive of whichever program
+    reads it, so the script could check one folder and the service use another);
+  - no space at either end and no control character.
+
+##### The install dir
+
+- It is never in the users' profiles (`C:\Users`, the folder Windows keeps them in, or any profile Windows
+  lists, wherever it lives; `Get-BopProfileRoots`): the walk below trusts the administrators' own accounts,
+  and a profile is its user's to change.
+- It must be a real folder (no junction or link) owned by Administrators, SYSTEM, TrustedInstaller or an
+  administrator, and nobody else may be able to write to it. The service runs its exe and the DLLs shipped
+  beside it (the Visual C++ runtime) from there, so a folder in a user profile or straight under `C:\`
+  (every signed-in user may write there) is refused, while one an earlier run of the script set up passes.
+- Everything below it is checked too (`Get-BopProgramTreeProblems`): no junction or link, no owner other
+  than those accounts, no permission entry letting another account write (an inherited one counts: a folder
+  made under `C:\` and moved in keeps the Modify every user had there), no exe or DLL with a second name (a
+  hard link) and no file with a name outside it.
+- The script runs the service's exe only after the install dir has passed these checks and got its
+  permissions.
+- No folder above the install dir or the data root may let another account rename or delete it.
+
+##### The data root
+
+- It must be on a local NTFS or ReFS drive (exFAT and FAT keep no permissions).
+- It is neither the install dir, in it nor above it, and it must hold no `blue-onyx-prism-service.exe` or
+  `scripts` folder (that is a program folder).
+- One that exists must be owned by Administrators, SYSTEM or an administrator, have a protected DACL and let
+  nobody but those and the service write. Rename one that does not (for example to `<name>.old`), run the
+  script again, which then makes the folder with those permissions, and copy back what you trust.
+- `auth`, `tools\hf` and the folders the config names must not be junctions or links.
+- Its contents are walked as [Where the data lives](#where-the-data-lives) says.
+
+##### Runtime folders
+
+The OpenVINO and ONNX Runtime DLLs are loaded from `<data root>\openvino` and `<data root>\onnxruntime`
+(downloaded there), or from the folder `openvino_dir` / `onnxruntime_dir` names. Such a folder outside the
+install dir and the data root must pass the data root's rule and be in no profile (an administrator's own
+programs could put DLLs in one).
+
+##### Files the service reads
+
+A file or folder the service reads that the config names (`models[].path`, `models[].classes`,
+`tls_cert_path`, `tls_key_path`, `training.datasets`, `benchmark.datasets` folders), outside the install
+dir and the data root:
+
+- must be in no profile;
+- its folder must exist (a missing one, such as `C:\blue-onyx` once deleted, could be made by anyone), be
+  owned by Administrators, SYSTEM, TrustedInstaller or an administrator, let nobody but those and the
+  service write, and have no folder above it another account could rename;
+- a file there must be no link and writable only by them.
+
+##### Folders the service writes
+
+A `models_dir`, `cache_dir`, `save_image_path`, `log_path`, `collect.dir`, `collect.review_dir` or
+`training.dir`:
+
+- in the install dir is refused;
+- inside the data root follows its rule, and no folder from there down to it may be a junction or link
+  (`Assert-BopNoLinkSoFar`);
+- outside the data root gets Modify, so it passes the data root's rule too (`Get-BopNamedFolderProblem`):
+  - never a drive root or anything in the Windows folder, Program Files, Program Files (x86), ProgramData or
+    a profile (`C:\Users`, or any profile Windows lists, wherever it lives; for example the all-users StartUp
+    folder, which every logon runs, or a vendor's ProgramData plug-in folder);
+  - never a path through a folder named `AppData` or `Start Menu`, nor one written with a short (8.3) name or
+    a trailing dot or space;
+  - no folder above it another account could rename;
+  - when it exists: owned by Administrators, SYSTEM or an administrator with nobody else able to write to it,
+    and either empty, which the script then protects, or with permissions of its own (a protected DACL, as
+    the data root) that already give the service Modify on what is inside (an allow entry that files and
+    folders inherit, with at least Modify: the grant an earlier run gave it; `Test-BopServiceGranted`);
+  - one that holds files without that grant is refused, naming the key: a folder that inherits, such as
+    `C:\inetpub\wwwroot`, an administrators' folder a scheduled task runs from, or one whose entry for the
+    service is read-only or a deny. The grant would hand the service everything in it, so name a new or
+    empty folder;
+  - a missing one is made with Administrators, SYSTEM and the service only.
+- None of them may be the install dir or the data root, or a folder above them, nor in `<data root>\auth`
+  or `<data root>\tools\hf`, which keep permissions of their own.
+
+##### Reinstalling and failures
+
+- A reinstall needs the service stopped first (`net stop BlueOnyxPrismService`). The script refuses while
+  it runs, then waits up to 60 s for every process of the service to end (any process running as
+  `NT SERVICE\BlueOnyxPrismService`, and `blue-onyx-prism-service.exe` running as the account the service
+  runs or ran as) and refuses while one is left, so nothing of the service changes the folders while they
+  are checked and their permissions written.
+- A reinstall fails with a clear message, instead of half-registering the service, when services.msc or
+  Event Viewer keeps the old one open.
+- A failure after the checks (sc.exe, icacls) is not undone, and the old service may already be removed:
+  fix the cause and run the script again. With `-NoStart` the service stays disabled.
+
+#### Service account and permissions
+
+The service runs as the virtual account `NT SERVICE\BlueOnyxPrismService`, not LocalSystem. The script
+sets these permissions:
+
+| Folder | Permissions the script sets |
+|---|---|
+| Install dir | Exactly Administrators and SYSTEM full control, Users read and execute, and an OWNER RIGHTS entry that leaves an owner only reading permissions (the service gets nothing there). Every file and folder below it with permissions of its own is reset to inherit that; a failure stops the script with the service disabled |
+| Data root | The MSI's DACL: the service's SID Modify on what is inside but not DELETE on the folder itself, an OWNER RIGHTS entry that leaves an owner only reading permissions, and Users read on the files directly in it (the tray reads the port from the config) |
+| `auth`, `tools\hf` | Protected DACLs of their own |
+| A `models_dir`, `cache_dir`, `save_image_path`, `log_path`, `collect.dir`, `collect.review_dir` or `training.dir` outside the data root | Modify |
+
+Such a folder set later needs the same grant: run the script again, which checks it first, or
+`icacls <dir> /grant "NT SERVICE\BlueOnyxPrismService:(OI)(CI)M"` on a folder that passes the rule in
+[Folders the service writes](#folders-the-service-writes).
+
+**Another account.** If GPU access fails under the virtual account, reinstall with `-Account LocalSystem`
+(full control of the machine) or `-Account DOMAIN\user` (you are prompted for the password; the account
+needs the "Log on as a service" right). `-Account` LocalService or NetworkService is refused: Windows
+services that always run share those accounts.
+
+**Token.** The service token carries the service SID (`sc.exe sidtype unrestricted`, so the grants above
+apply under any account) and only `SeChangeNotifyPrivilege` (`sc.exe privs`: every other privilege is
+removed, LocalSystem included).
+
+**Timeouts.** The script raises the machine-wide `ServicesPipeTimeout` to 600000 ms (applies after a
+reboot; a larger value is kept) so the first start can compile models; it records the previous value and
+`uninstall_service.ps1` restores it. It also sets the service's preshutdown timeout to 75 s
+(`blue-onyx-prism-service.exe --set-preshutdown-timeout`, elevated), so an OS restart waits for the
+service's stop instead of Windows' default 10 s.
+
+**Event log.** INFO and above go to the Application event log (source `BlueOnyxPrism`): at most one INFO or
+WARN line per log statement per 10 s, every ERROR, never a model export's child-process output. With
+`log_path` every line goes to files.
+
+### Linux service (systemd)
+
+```sh
+sudo cp -r blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism
+sudo /opt/blue-onyx-prism/scripts/install_systemd.sh      # creates user blueonyx (render, video groups)
+journalctl -u blue-onyx-prism -f
+sudo /opt/blue-onyx-prism/scripts/uninstall_systemd.sh    # stop and remove the unit, keep the data (--purge: also data and user)
+```
+
+Re-running `install_systemd.sh` after copying a new release over `/opt/blue-onyx-prism` restarts the
+service on the new binary.
+
+**Folders.** The program in `/opt/blue-onyx-prism` stays owned by root. The service user `blueonyx` writes
+only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), models, cache, downloads,
+`benchmark.json` and the model-export tools.
+
+- The script seeds that config with `download_dir` and `cache_dir` pointing there and with `openvino_dir` /
+  `onnxruntime_dir` pointing at the bundled runtimes. Runtimes named that way are never downloaded or
+  replaced by the service.
+- To use another ONNX Runtime flavor (CUDA), remove `onnxruntime_dir` from the config, and the service
+  downloads it into `/var/lib/blue-onyx-prism`.
+- An existing `/opt/blue-onyx-prism/blue_onyx_prism_config.json` and `models/` are copied over on the first
+  install.
+- Run other commands against that config as the service user, e.g.
+  `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json fetch --for-config`.
+
+**Memory.** On Linux the program limits glibc to two malloc arenas and fixes its mmap threshold at 8 MiB (so
+large buffers go back to the system when freed) unless `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` or
+`GLIBC_TUNABLES` already set them; the unit and the Docker image set the same values, which a change there
+overrides.
+
+**Sandbox.** The unit is sandboxed (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`,
+`DevicePolicy=closed` with only `/dev/dri`, a system-call filter). `deploy/blue-onyx-prism.service` explains
+each line, which ones to relax for NVIDIA (`DeviceAllow` lines to uncomment) and where to add a
+`save_image_path` or `log_path` outside `/var/lib/blue-onyx-prism` (`ReadWritePaths=`).
+
+### macOS service (launchd)
+
+```sh
+sudo cp -r blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism
+sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh   # KeepAlive; runs as _blueonyx
+sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh # unload, remove the daemon and the program dir, keep the data (--purge: also data, logs, account; --keep-program: keep the program dir)
+```
+
+- The daemon runs as the hidden role account `_blueonyx` (created by the script, UID below 500).
+- The program in `/usr/local/blue-onyx-prism` stays owned by root.
+- The daemon writes only to `/usr/local/var/blue-onyx-prism` (config, models, cache, downloads; seeded like
+  the Linux one) and `/var/log/blue-onyx-prism`, where `log_path` writes daily files (the newest 14 are
+  kept).
+- stdout/stderr go to `/var/log/blue-onyx-prism/stdout.log`, rotated by
+  `/etc/newsyslog.d/blue-onyx-prism.conf`.
+
+### Docker
+
+On a Linux host, with an Intel GPU through `/dev/dri`; the image is based on `openvino/ubuntu24_runtime`.
+
+1. Create the `cache` and `config` folders yourself and start the stack:
+
+   ```sh
+   cd deploy && mkdir -p cache config
+   RENDER_GID=$(getent group render | cut -d: -f3) docker compose up -d --build
+   ```
+
+   The container runs as the image's non-root `openvino` user, and a directory docker creates for a missing
+   bind mount is owned by root. If your user's uid differs from the image user's
+   (`docker run --rm --entrypoint id blue-onyx-prism:latest` prints it), either
+   `sudo chown -R <uid>:<gid> deploy/cache deploy/config` or set `user: "<uid>:<gid>"` (the directories'
+   owner) in `deploy/docker-compose.yml`. The entrypoint checks this and exits with the uid in the message
+   instead of starting with a config it cannot save.
+2. Create the first account. On the first start the log says no account exists yet; get the setup code
+   with
+   `docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code`
+   and open `https://127.0.0.1:32169/setup` on the host.
+3. Check it: the container's health check polls `/v1/status`; `docker ps` shows `healthy` once a model can
+   serve (a second model still downloading or compiling does not make it unhealthy).
+
+**Volumes.** The compose file runs the container with a read-only root filesystem (`read_only: true`, a
+tmpfs at `/tmp`, `no-new-privileges`, all capabilities dropped). The service writes only to its volumes:
+`config` (the config file and `benchmark.json`), `cache`, `models` and the named volume `data` at
+`/app/data`, which the shipped config names as `download_dir` (web UI downloads, benchmark datasets, the
+model-export toolchain).
+
+- A config created by an older image has no `download_dir`: add `"download_dir": "/app/data"` to it (the
+  entrypoint warns until you do).
+- The entrypoint needs no network; the image's default config has `auto_download: false`.
+- The accounts, the API token (`... admin-token`) and the certificate live in the `data` volume, so they
+  survive a new container.
+
+**Models.** The image contains IPcam-general; the compose file mounts it through the named volume `models`
+(at `/app/models`), so it is there on first start. To bring your own models, replace `models:/app/models`
+in `deploy/docker-compose.yml` with `./models:/app/models`, put the files in `deploy/models` and name them
+in `deploy/config/blue_onyx_prism_config.json` (copied there from `deploy/docker-config.json` on first
+start; edit it, then `docker compose restart`).
+
+**Ports and sign-in.** The compose file publishes both ports on the host's loopback only
+(`127.0.0.1:32168:32168` for HTTP, `127.0.0.1:32169:32169` for the HTTPS web UI). The certificate lives in
+the `data` volume, and
+`docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint`
+prints its fingerprint. Inside Docker every client, the host's browser included, arrives from the bridge
+network, so the web UI is behind sign-in like everywhere (*Signing in* in
+[Network and accounts](network-and-accounts.md)).
+
+- Blue Iris on another machine: publish 32168 on a LAN address of the host instead of `127.0.0.1` in
+  `deploy/docker-compose.yml` (`"192.168.1.10:32168:32168"`, never all interfaces): detection is then
+  reachable from the LAN (the image's config sets `"detection_clients": "lan"`).
+- The web UI from your PC: publish 32169 on a LAN address of the host the same way, or use an SSH tunnel
+  (`ssh -L 32169:127.0.0.1:32169 <docker host>`, then open `https://127.0.0.1:32169/`). Docker's proxy
+  hides the client's address (*Local network only* in [Network and accounts](network-and-accounts.md)), so
+  the published binding is the gate; passwords and the lockout still apply.
+
+**Stopping the container.** The image starts the service under `tini`, which reaps the processes a
+cancelled export or training leaves, and the compose file gives a stop 75 s (`stop_grace_period`). With
+plain `docker run` / `docker stop`, pass `--stop-timeout 75` / `-t 75`, since Docker's default 10 s cuts the
+service's own stop short.
+
+## Coming from Blue Onyx OpenVINO
+
+Formerly **Blue Onyx OpenVINO**. Existing `blue_onyx_openvino_config*.json` files are renamed to the new
+names on first start, and `scripts/install_service.ps1` removes the old `BlueOnyxOpenVINOService`.
+Prometheus metrics are now prefixed `blue_onyx_prism_` ([metrics reference](../reference/metrics.md)).
+
+## Reference
+
+- Commands: [command line reference](../reference/cli.md), in particular
+  [`service`](../reference/cli.md#blue-onyx-prism-service),
+  [`fetch`](../reference/cli.md#blue-onyx-prism-fetch),
+  [`list-resources`](../reference/cli.md#blue-onyx-prism-list-resources),
+  [`setup-openvino`](../reference/cli.md#blue-onyx-prism-setup-openvino),
+  [`setup-onnxruntime`](../reference/cli.md#blue-onyx-prism-setup-onnxruntime) and
+  [`download-models`](../reference/cli.md#blue-onyx-prism-download-models).
+- Config keys: [config reference](../reference/config.md#the-config-file) (`auto_download`,
+  `allow_large_downloads`, `download_dir`, `cache_dir`, `log_path`, `detection_clients`, `default_model`).
+- Routes: [HTTP API reference](../reference/http-api.md#routes) (`/v1/status`, `/v1/resources`,
+  `/v1/vision/detection`, `/v1/vision/custom/<name>`).
+
+## Related
+
+- [Devices](devices.md): which device `auto` picks and why.
+- [Models](models.md): catalog models, your own models, exports.
+- [Network and accounts](network-and-accounts.md): HTTPS, the local-network rule, detection clients,
+  sign-in.
+- [Monitoring](monitoring.md): the Stats page, metrics and the test client.
+- [Troubleshooting](troubleshooting.md).
+- [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) (Windows MSI).

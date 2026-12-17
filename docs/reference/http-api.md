@@ -21,7 +21,7 @@ route without one, and on a row naming a route that does not exist.
 | GET | `/`, `/stats`, `/v1/stats`, `/prometheus` | UI and metrics (sign-in or the API token; `/prometheus` also the metrics token) |
 | GET | `/logs`, `/v1/logs?after=<seq>&level=<min>` | log page; recent log events newer than `after` at `level` (`trace`..`error`) or more severe, with `last` as the next cursor |
 | GET, POST | `/test`, `/config` | test page, config editor |
-| GET | `/train`, `/train/collect`, `/train/import`, `/train/autolabel`, `/train/review`, `/train/refine`, `/train/dataset`, `/train/train`, `/train/models`, `/train/jobs`, `/benchmark`, `/benchmark/run`, `/benchmark/compare`, `/benchmark/tune`, `/benchmark/history`, `/benchmark/images` | the Train area's tabs and the Benchmark pages (see [Web UI](../../README.md#web-ui)) |
+| GET | `/train`, `/train/collect`, `/train/import`, `/train/autolabel`, `/train/review`, `/train/refine`, `/train/dataset`, `/train/train`, `/train/models`, `/train/jobs`, `/benchmark`, `/benchmark/run`, `/benchmark/compare`, `/benchmark/tune`, `/benchmark/history`, `/benchmark/images` | the Train area's tabs and the Benchmark pages (see [Web UI](../guides/web-ui.md)) |
 | POST | `/config/models` | the Config page's Models card: `enabled` (repeated), `default_model`, `device.<name>` / `threshold.<name>` (`""` = global), `action` (`save`, or `restart` to save and then restart like `/config/restart`) |
 | POST | `/v1/models/remove` | `name`: the Models card's Remove: drops the config entry of a disabled model, then deletes its files when they are ours (inside `models_dir`, not a catalog model, not used by another entry); 404 for an unknown name, 409 for an enabled model |
 | POST | `/config/restart`, `/v1/logs/level` | reload config; `level` (form or query, for example `level=debug`): the log level, applied at once and saved as `log_level` |
@@ -102,9 +102,9 @@ The detection response is byte-compatible with CodeProject.AI: `success, message
 canUseGPU, inferenceMs, processMs, analysisRoundTripMs`.
 
 Open routes (no sign-in, on both ports): `/v1/vision/*` (for `detection_clients` only, see
-[Detection clients](../../README.md#detection-clients)), `/v1/status`, `/v1/status/updateavailable`,
+[Detection clients](../guides/network-and-accounts.md#detection-clients)), `/v1/status`, `/v1/status/updateavailable`,
 `/v1/config` (the minimal answer unless signed in), `/static/*`, `/favicon.ico`,
 `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`. Every other route is
 HTTPS only and needs a session or `Authorization: Bearer <API token>`: without one a browser goes
 to `/login` (or `/setup` before the first account), anything else gets a JSON 401 with
-`WWW-Authenticate: Bearer`, and a damaged accounts file answers 503 (see [Signing in](../../README.md#signing-in)).
+`WWW-Authenticate: Bearer`, and a damaged accounts file answers 503 (see [Signing in](../guides/network-and-accounts.md#signing-in)).

@@ -1,0 +1,263 @@
+# Models
+
+How to serve several models at once, get models from the catalog, add your own by path, export more models
+on demand or by hand, and convert ONNX models to OpenVINO IR. For anyone choosing what the service detects
+with.
+
+## Quick path
+
+1. Download a catalog model and add it to the config:
+   `blue-onyx-prism download-models --name IPcam-general --add-to-config`
+   ([Catalog models](#catalog-models)).
+2. Or export one on this machine: Config page, *Resources*, *Export* next to the model
+   ([Exporting models](#exporting-models)).
+3. Or add a model file you already have: *Add a model by path* or `blue-onyx-prism add-model`
+   ([Adding a model by path](#adding-a-model-by-path)).
+4. Choose which models load and which one is the default on the Config page's **Models** card
+   ([Multiple models](#multiple-models)).
+
+## Multiple models
+
+List any number of models in `models[]` of the config file:
+
+```json
+{
+  "default_model": "yolo26s",
+  "models": [
+    { "name": "yolo26s", "path": "models/yolo26s.xml", "family": "yolo26" },
+    { "path": "models/IPcam-general.onnx", "family": "yolo5", "device": "CPU",
+      "confidence_threshold": 0.4, "object_filter": ["person", "car"] },
+    { "path": "models/rt-detrv2-s.onnx", "family": "rtdetr", "lazy": true, "gpu_precision": "f32" },
+    { "path": "models/ipcam-animal.onnx", "family": "yolo5", "enabled": false }
+  ]
+}
+```
+
+Every per-model key, its default and when a change applies is in the configuration reference,
+[Model entries](../reference/config.md#model-entries). The Models card on the Config page edits the common
+per-model settings (load, default, device, threshold per device, night model, classes); every key is in
+the *Models JSON* under it.
+
+### Choosing which models load
+
+- Only models with `enabled: true` (the default) are compiled and served.
+- Pick them on the Config page: the **Models** card has a *Load* checkbox and a *Default* radio per model.
+  **Save models** applies the selection at once; only the models that changed are loaded or stopped.
+- Disabled models stay listed, so switching is a click.
+- `--model <path>` always enables that model: an entry whose path resolves to the same file is enabled,
+  otherwise the model is appended as a new enabled entry. Other entries are left as they are.
+
+### Names and the default model
+
+- A model's name is `name`, else the file stem. Matching is case-insensitive and a `.onnx`/`.xml` suffix is
+  ignored, so `/v1/vision/custom/IPcam-General.onnx` reaches `IPcam-general`.
+- `default_model` (or `--default-model <name>`) serves `/v1/vision/detection`. The default is the first
+  enabled entry; that is also used when `default_model` names a disabled model.
+- `GET`/`POST /v1/vision/custom/list` returns the loaded (enabled) model names.
+- An unknown model name returns HTTP 200 with `success: false` and an error message.
+
+The routes are in the [HTTP API reference](../reference/http-api.md#routes).
+
+### Per-model overrides
+
+A model entry can override `device`, `confidence_threshold`, `object_filter`, `lazy`, `gpu_precision` and
+`inflight` (see [Model entries](../reference/config.md#model-entries)). How devices are chosen is in
+[Devices and hardware](devices.md).
+
+### Memory
+
+Each model gets its own worker thread and compiled copy in memory. Expect a few hundred MB per model on the
+iGPU (shared system RAM). Use `lazy` for rarely used models and `device: "CPU"` to keep the GPU free for the
+primary model.
+
+## Catalog models
+
+`blue-onyx-prism download-models --name IPcam-general --add-to-config` downloads and appends the model
+(family and classes file filled in) to the config, skipping names or paths already present.
+
+- Paths under the data root (`download_dir`, default the exe dir) are written relative to it, as the
+  service reads them.
+- New entries are added disabled when the config already has an enabled model (otherwise the first one is
+  enabled), so `download-models --all --add-to-config` does not load every model.
+
+`list-models` lists the downloadable models; both commands are in the
+[command line reference](../reference/cli.md).
+
+## Adding a model by path
+
+A model anywhere on the machine (e.g. a fine-tuned RF-DETR `inference_model.onnx`) can be added by path,
+in one of three ways:
+
+- the Config page's *Add a model by path* form;
+- `POST /v1/models/add` (form fields `path`, `name`, `family`, `classes`);
+- `blue-onyx-prism add-model --path <file|dir> [--name n] [--family rfdetr] [--classes c.yaml]`.
+
+Rules:
+
+- `path` is a `.onnx` / `.xml` file or a directory holding exactly one model (a Hugging Face `onnx/`
+  subfolder is searched too).
+- A `<model>.yaml`, or a lone `classes.yaml` / `data.yaml` / `names.yaml` beside it, supplies the class
+  names.
+- Fine-tuned RF-DETR needs `--family rfdetr` (`auto` treats DETR ports as D-FINE).
+- Duplicate names or files are refused.
+
+## Exporting models
+
+You can export more models on this machine, from the Config page or the command line (on demand), or with a
+Python environment of your own (by hand).
+
+**On demand (no repo or Python needed).** On the Config page, *Resources*, section
+*Models · exported on this machine*: click *Export* next to a model. The confirmation names the download,
+what runs and the license.
+
+1. The first export sets up a private toolchain (see [The export toolchain](#the-export-toolchain)).
+2. It downloads the model's official weights and runs the export
+   (see [What an export does](#what-an-export-does)).
+3. The row shows the stage (1/6 ... 6/6) and a progress bar; the output goes to the Logs page.
+4. A running export can be cancelled. One export runs at a time.
+5. *and add to config* (checked by default) appends the model to `models` when it is done (enabled when no
+   other model is; restart to load it).
+
+Later exports reuse the toolchain: only the weights are downloaded (the first export took 60 s on an M1,
+later ones 3-30 s).
+
+Headless: `blue-onyx-prism fetch --resource model:yolo11s --allow-large` (`--allow-large`, or
+`allow_large_downloads`, is only needed while the toolchain is not installed).
+
+### Exportable models
+
+Each is the resource `model:<name>`:
+
+| Models | Recipe | Family | License |
+|---|---|---|---|
+| `yolov8{n,s,m,l,x}`, `yolov9{t,s,m,c,e}`, `yolo11{n,s,m,l,x}`, `yolo12{n,s,m,l,x}` | Ultralytics exporter, official `.pt` (assets v8.4.0) | `yolo8` (NMS in the service) | AGPL-3.0 |
+| `yolov10{n,s,m,b,l,x}`, `yolo26{n,s,m,l,x}` | same | `yolo26` (end-to-end `[1,300,6]`) | AGPL-3.0 |
+| `rfdetr-large` (RF-DETR L, 704x704) | transformers `RfDetrForObjectDetection` + `torch.onnx`, `Roboflow/rf-detr-large` safetensors | `rfdetr` | Apache-2.0 |
+| `deimv2-{atto,femto,pico,n,s,m,l,x}` (320 / 416 / 640 px) | official DEIMv2 code (commit `add5bcd`) + `torch.onnx`, `Intellindust/DEIMv2_*_COCO` safetensors | `rtdetr` | Non-commercial / personal use (see [Licences](#licences)) |
+| `mdv6-rtdetr-c` (MegaDetector v6 RT-DETR compact, 640 px; `animal`, `person`, `vehicle`) | RT-DETRv2 modules of the same DEIMv2 code + `torch.onnx`, Microsoft's `MDV6-apa-rtdetr-c.pth` (Zenodo 15398270, 322 MB with training state) | `rtdetr` | Apache-2.0 |
+| `mdv6-yolov9-c`, `mdv6-yolov10-c` (MegaDetector v6, 640 px; `animal`, `person`, `vehicle`) | Ultralytics exporter, Microsoft's `.pt` (Zenodo 15398270) | `yolo8` / `yolo26` | AGPL-3.0 |
+| `exdark-rfdetr-small`, `exdark-rfdetr-nano` (RF-DETR fine-tuned on ExDark, 512 / 384 px, 12 classes) | transformers `RfDetrForObjectDetection` + `torch.onnx`, `dronefreak/exdark-rfdetr-*` rfdetr checkpoints | `rfdetr` | Non-commercial / personal use (ExDark) |
+
+MegaDetector (camera-trap animal / person / vehicle detector) and the ExDark fine-tunes are night-model
+candidates; see [Night and IR](night-ir.md) for what they score on the night sets. MegaDetector's `vehicle`
+is its own class, not COCO's `car`.
+
+**Half precision.** RF-DETR large and DEIMv2 L/X overflow half precision (NaN or garbage with OpenVINO's
+f16, the GPU default and the CPU default on ARM). OpenVINO runs them in f32 (`gpu_precision` still overrides
+on GPU), which is slower; prefer the smaller DEIMv2 / RF-DETR models on an iGPU.
+
+### The export toolchain
+
+The first export sets up a private toolchain: about 375 MB download and 1.3 GB on disk on macOS arm64, up
+to ~495 MB / 1.7 GB on Linux x86_64. It holds:
+
+- the pinned [uv](https://github.com/astral-sh/uv) release (SHA-256 checked);
+- Python 3.11 installed by uv;
+- the hashed package locks in `scripts/model-export/locks/` (Ultralytics, PyTorch CPU, ONNX, transformers;
+  installed with `--require-hashes --only-binary :all:`).
+
+The YOLO26-only toolchain of earlier versions (`yolo26-env/` ...) is replaced by the first export.
+
+Supported where PyTorch 2.14 has CPU wheels: Windows x86_64, Linux x86_64 / aarch64, macOS arm64 (14+).
+
+**Where things live.** Everything is under `<download_dir or exe dir>/tools/`:
+
+| Folder | Holds |
+|---|---|
+| `uv/` | the pinned uv |
+| `python/` | Python 3.11 |
+| `export-env/` | the virtual environment |
+| `export-weights/<name>/` | each model's downloaded weights |
+| `export-work/` | scratch space of a running export |
+| `export-config/` | Ultralytics / Hugging Face settings |
+| `deimv2-src/` | the DEIMv2 source |
+
+**Removing it.** *Remove export toolchain* on the `tool:uv` row (or deleting `tools/` while nothing runs)
+frees it; exported models stay.
+
+- It is refused while an export, a training or its environment setup runs (in the service or a `fetch` /
+  `train` command).
+- It leaves the two zero-byte lock files `tools/.model-export.lock` and `tools/.train.lock`.
+
+**Removing an exported model.** Removing an exported row deletes its `.onnx` / `.yaml`.
+
+### What an export does
+
+1. It downloads the model's official weights (SHA-256 pinned). DEIMv2 also downloads the SHA-256 pinned
+   source archive, of which only `engine/**/*.py` and the training configs `configs/**/*.yml` are extracted.
+2. It runs the embedded `scripts/export_model.py` offline (Ultralytics and Hugging Face network access and
+   auto-install off).
+3. It checks the output against the PyTorch model with ONNX Runtime.
+4. It moves `<name>.onnx` + `.yaml` into `models_dir`.
+
+### Security of exports
+
+This is the one feature that runs downloaded code (everything else is data loaded by whitelist). It only
+runs when you click *Export* or name the resource on the command line.
+
+- Export subprocesses run with a minimal environment: `PATH`, `HOME`, the temp dir, locale,
+  `HTTP(S)_PROXY`/`NO_PROXY` and, if you set them, `SSL_CERT_FILE`/`SSL_CERT_DIR`. Nothing else from the
+  service's environment reaches uv or Python.
+- Cancelling an export kills every helper process it started.
+- Runtime libraries (OpenVINO, ONNX Runtime, CUDA) are loaded only from the configured runtime directories
+  (`openvino_dir`, `onnxruntime_dir`, `<download root>/openvino`, `onnxruntime/<flavor>`,
+  `onnxruntime/cuda-libs`) or the OS library directories, never from the working directory. Anyone who can
+  write those directories can run code as the service, so keep them writable by the service account and
+  administrators only.
+
+### Licences
+
+- YOLO (Ultralytics) exports and the MegaDetector YOLO models are AGPL-3.0; RF-DETR L and the MegaDetector
+  RT-DETR are Apache-2.0; the ExDark fine-tunes are non-commercial / personal use (ExDark). The
+  [Exportable models](#exportable-models) table lists each.
+- DEIMv2 license: **non-commercial / personal use only.** The DEIMv2 repository moved from Apache-2.0 to the
+  non-commercial DEIMv2 License (2026-08-24), which also covers the model weights. The export pins the last
+  Apache-2.0 source commit (`add5bcd`) and weights published in 2025-10, but treat DEIMv2 as personal use
+  (e.g. your own cameras); commercial use needs a license from Intellindust. The DINOv3-based variants
+  (`deimv2-s/m/l/x`) also carry Meta's DINOv3 License for the backbone.
+- Weights are never committed (YOLO weights are AGPL-3.0); `models/`, `cache/` and `openvino/` are
+  git-ignored.
+
+### Exporting by hand
+
+**By hand** (also makes OpenVINO IR): from a repository checkout, make a virtual environment from the
+service's hashed lock and run the export script.
+
+```sh
+uv venv --python 3.11 .venv
+# The service's lock, every package checked against its SHA-256 (Linux and Windows; on macOS arm64
+# use scripts/model-export/locks/macos-arm64.txt and drop --torch-backend cpu):
+uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt
+uv pip install openvino==2026.5.0                         # the OpenVINO IR step (not in the lock; --no-openvino skips it)
+.venv/bin/python scripts/export_model.py --name yolo26n yolo26s   # Linux / macOS (Windows: .venv/Scripts/python.exe)
+.venv/bin/python scripts/export_model.py --name deimv2-n --weights <dir with model.safetensors + config.json> --source <DEIMv2 checkout>
+```
+
+1. This writes `<name>.{xml,bin,onnx,yaml}` and prints the `"models"` snippet for the config file (`--help`
+   lists the recipes and options).
+2. The output directory is `--out-dir`: by default `target/release/models` when it exists (that is, next to
+   the release exe), else `models/`. Point it at the `models` directory next to the exe you run (the Config
+   page names it).
+3. The files then appear under *Local models (not in config)* with an *Add to config* button. The `.onnx` is
+   preferred: it also runs on ONNX Runtime, incl. CoreML.
+
+To change the pinned export packages, edit `scripts/requirements-model-export.txt` and regenerate the locks
+with `scripts/model-export/gen_locks.sh <path to the pinned uv>`.
+
+## Converting ONNX models to OpenVINO IR
+
+ONNX models (the YOLOv5 ipcam and RT-DETRv2 catalogs) load directly. If one fails on the ONNX frontend, or to
+ship FP16 weights, convert it with the same venv as [Exporting by hand](#exporting-by-hand):
+
+```sh
+.venv/bin/python scripts/convert_onnx_to_ir.py models/rt-detrv2-s.onnx   # -> models/rt-detrv2-s.{xml,bin}
+```
+
+## Related
+
+- [Devices and hardware](devices.md): which device each model runs on
+- [Benchmark](benchmark.md): comparing models and devices on your images
+- [Night and IR](night-ir.md): night models, night thresholds and verifiers
+- [Configuration reference, Model entries](../reference/config.md#model-entries): every per-model key
+- [Command line reference](../reference/cli.md): `download-models`, `list-models`, `add-model`, `fetch`
+- [Training](../TRAINING.md): training a model on your own reviewed frames
