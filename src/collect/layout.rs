@@ -1603,6 +1603,21 @@ mod tests {
 
     #[test]
     fn an_append_of_another_process_during_compaction_is_never_lost() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        /// Set when the appender's thread ends, a panic included, so the compactor stops waiting.
+        struct Ended<'a>(&'a AtomicBool);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        // The writers take turns: after each compaction the compactor waits for the appender's
+        // next line. Without it the compactor took the lock again within microseconds, 600 times
+        // in a row, and the appender, which polls every 2 ms, could wait out its whole
+        // QUEUE_LOCK_WAIT on a slow Windows runner (CI, 2026-12-17). A service compacts once a
+        // sweep, never back to back. Each append still waits through a compaction.
+        let appended = AtomicUsize::new(0);
+        let ended = AtomicBool::new(false);
         let dir = tmp("two-writers");
         const N: usize = 300;
         let frames: Vec<String> = (0..N).map(frame).collect();
@@ -1611,10 +1626,18 @@ mod tests {
         std::thread::scope(|s| {
             // "Another process": the folder lock only, never this process's mutex.
             s.spawn(|| {
-                for f in &frames {
+                let _ended = Ended(&ended);
+                for (i, f) in frames.iter().enumerate() {
+                    let started = std::time::Instant::now();
                     let lock = queue_lock(&dir, QUEUE_LOCK_WAIT, false);
-                    assert!(lock.folder.is_some());
+                    assert!(
+                        lock.folder.is_some(),
+                        "append {i}: no lock after {:?} (busy: {})",
+                        started.elapsed(),
+                        lock.busy
+                    );
                     append_review_lines(&dir, vec![review_line(f)]).unwrap();
+                    appended.fetch_add(1, Ordering::SeqCst);
                 }
             });
             s.spawn(|| {
@@ -1626,7 +1649,12 @@ mod tests {
                         append_line(&queue, &serde_json::to_string(&review_line(&gone)).unwrap())
                             .unwrap();
                     }
+                    let before = appended.load(Ordering::SeqCst);
                     compact_review(&dir).unwrap();
+                    while appended.load(Ordering::SeqCst) == before && !ended.load(Ordering::SeqCst)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
                 }
             });
         });
