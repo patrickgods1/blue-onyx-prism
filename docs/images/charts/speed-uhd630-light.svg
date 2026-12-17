@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="240" viewBox="0 0 760 240" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Time per image on an Intel UHD 630 (openvino:gpu)</title>
+<desc id="d">Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0: YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.</desc>
+<rect x="0.5" y="0.5" width="759" height="239" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24.0" y="38.0" font-size="16" fill="#191919" text-anchor="start" font-weight="600">Time per image on an Intel UHD 630 (openvino:gpu)</text>
+<text x="24.0" y="58.0" font-size="12" fill="#666666" text-anchor="start">Intel UHD 630 integrated GPU, f16 · OpenVINO 2026.5.0 · as reported in the CHANGELOG · lower is faster</text>
+<line x1="190.6" y1="80.0" x2="190.6" y2="192.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="190.6" y="206.0" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="356.4" y1="80.0" x2="356.4" y2="192.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="356.4" y="206.0" font-size="11" fill="#666666" text-anchor="middle">50</text>
+<line x1="522.2" y1="80.0" x2="522.2" y2="192.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="522.2" y="206.0" font-size="11" fill="#666666" text-anchor="middle">100</text>
+<line x1="688.0" y1="80.0" x2="688.0" y2="192.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="688.0" y="206.0" font-size="11" fill="#666666" text-anchor="middle">150</text>
+<text x="704.0" y="206.0" font-size="11" fill="#666666" text-anchor="start">ms</text>
+<text x="180.6" y="95.0" font-size="12" fill="#191919" text-anchor="end">YOLO26s</text>
+<path d="M190.6,84.0 H339.1 Q343.1,84.0 343.1,88.0 V94.0 Q343.1,98.0 339.1,98.0 H190.6 Z" fill="#257de0"/>
+<text x="349.1" y="95.0" font-size="11" fill="#191919" text-anchor="start">46</text>
+<text x="180.6" y="125.0" font-size="12" fill="#191919" text-anchor="end">D-FINE-S</text>
+<path d="M190.6,114.0 H448.5 Q452.5,114.0 452.5,118.0 V124.0 Q452.5,128.0 448.5,128.0 H190.6 Z" fill="#257de0"/>
+<text x="458.5" y="125.0" font-size="11" fill="#191919" text-anchor="start">79</text>
+<text x="180.6" y="155.0" font-size="12" fill="#191919" text-anchor="end">RT-DETRv2-S</text>
+<path d="M190.6,144.0 H567.9 Q571.9,144.0 571.9,148.0 V154.0 Q571.9,158.0 567.9,158.0 H190.6 Z" fill="#257de0"/>
+<text x="577.9" y="155.0" font-size="11" fill="#191919" text-anchor="start">115</text>
+<text x="180.6" y="185.0" font-size="12" fill="#191919" text-anchor="end">MegaDetector v6 RT-DETR</text>
+<path d="M190.6,174.0 H607.7 Q611.7,174.0 611.7,178.0 V184.0 Q611.7,188.0 607.7,188.0 H190.6 Z" fill="#257de0"/>
+<text x="617.7" y="185.0" font-size="11" fill="#191919" text-anchor="start">127</text>
+<line x1="190.6" y1="80.0" x2="190.6" y2="192.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="24.0" y="228.0" font-size="11" fill="#666666" text-anchor="start">Source: CHANGELOG.md · blue-onyx-prism 0.3.0 (development build) · 2026-12</text>
+</svg>

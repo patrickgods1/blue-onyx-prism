@@ -1,0 +1,185 @@
+{
+  "charts": [
+    {
+      "id": "speed-m1",
+      "kind": "bars",
+      "title": "Time per image, by model and device",
+      "subtitle": "Apple M1 · p50 per image, 340 images (COCO-CCTV + ExDark-night) · lower is faster",
+      "unit": "ms",
+      "decimals": 0,
+      "categories": [
+        "IPcam-general",
+        "D-FINE-S",
+        "RF-DETR nano",
+        "RT-DETRv2-S",
+        "RF-DETR small"
+      ],
+      "series": [
+        {
+          "name": "ort:coreml (Apple GPU / Neural Engine)",
+          "device": "ort:coreml",
+          "values": [
+            23.8,
+            49.6,
+            53.4,
+            66.4,
+            89.1
+          ]
+        },
+        {
+          "name": "openvino:cpu",
+          "device": "openvino:cpu",
+          "values": [
+            41.8,
+            91.2,
+            90.0,
+            111.2,
+            151.3
+          ]
+        },
+        {
+          "name": "ort:cpu",
+          "device": "ort:cpu",
+          "values": [
+            83.4,
+            140.4,
+            130.0,
+            259.1,
+            232.9
+          ]
+        }
+      ],
+      "alt": "Bar chart of the p50 time per image on an Apple M1. On ort:coreml: IPcam-general 24 ms, D-FINE-S 50 ms, RF-DETR nano 53 ms, RT-DETRv2-S 66 ms, RF-DETR small 89 ms. On openvino:cpu: 42, 91, 90, 111 and 151 ms. On ort:cpu: 83, 140, 130, 259 and 233 ms.",
+      "source": {
+        "page": "docs/research/performance-m1-2026-12.md",
+        "device": "Apple M1, 16 GB: ort:coreml, openvino:cpu, ort:cpu",
+        "set": "coco-cctv (180 images) + exdark-night (160 images)",
+        "version": "blue-onyx-prism 0.3.0, OpenVINO 2026.5.0, ONNX Runtime 1.24.4 (CoreML flavor)",
+        "date": "2026-12-17"
+      }
+    },
+    {
+      "id": "accuracy-speed-m1",
+      "kind": "scatter",
+      "title": "Accuracy against speed on COCO-CCTV",
+      "subtitle": "Apple M1, ort:coreml · AP50 on 180 COCO images of CCTV classes · up and left is better",
+      "x_label": "p50 ms per image",
+      "y_label": "AP50",
+      "y_decimals": 2,
+      "points": [
+        {
+          "label": "IPcam-general (person, vehicle)",
+          "x": 23.8,
+          "y": 0.637
+        },
+        {
+          "label": "D-FINE-S",
+          "x": 49.6,
+          "y": 0.764,
+          "label_dx": -10,
+          "label_dy": -8
+        },
+        {
+          "label": "RF-DETR nano",
+          "x": 53.4,
+          "y": 0.76,
+          "label_dx": -8,
+          "label_dy": 20
+        },
+        {
+          "label": "RT-DETRv2-S",
+          "x": 66.4,
+          "y": 0.752,
+          "label_dx": 10,
+          "label_dy": 4
+        },
+        {
+          "label": "RF-DETR small",
+          "x": 89.1,
+          "y": 0.796
+        }
+      ],
+      "alt": "Scatter chart of AP50 on COCO-CCTV against the p50 time per image on an Apple M1 with ort:coreml: IPcam-general 0.64 at 24 ms (scored on person and vehicle only), D-FINE-S 0.76 at 50 ms, RF-DETR nano 0.76 at 53 ms, RT-DETRv2-S 0.75 at 66 ms, RF-DETR small 0.80 at 89 ms.",
+      "source": {
+        "page": "docs/research/performance-m1-2026-12.md",
+        "device": "Apple M1, 16 GB: ort:coreml",
+        "set": "coco-cctv (180 images; AP over the classes with at least 20 boxes)",
+        "version": "blue-onyx-prism 0.3.0, ONNX Runtime 1.24.4 (CoreML flavor)",
+        "date": "2026-12-17"
+      }
+    },
+    {
+      "id": "speed-uhd630",
+      "kind": "bars",
+      "title": "Time per image on an Intel UHD 630 (openvino:gpu)",
+      "subtitle": "Intel UHD 630 integrated GPU, f16 · OpenVINO 2026.5.0 · as reported in the CHANGELOG · lower is faster",
+      "unit": "ms",
+      "decimals": 0,
+      "categories": [
+        "YOLO26s",
+        "D-FINE-S",
+        "RT-DETRv2-S",
+        "MegaDetector v6 RT-DETR"
+      ],
+      "series": [
+        {
+          "name": "openvino:gpu",
+          "device": "openvino:gpu",
+          "values": [
+            46,
+            79,
+            115,
+            127
+          ]
+        }
+      ],
+      "alt": "Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0: YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.",
+      "source": {
+        "page": "CHANGELOG.md",
+        "device": "Intel UHD 630 (openvino:gpu, f16)",
+        "set": "not recorded: the CHANGELOG entry gives each model's time per image on this GPU, not the image set",
+        "version": "blue-onyx-prism 0.3.0 (development build), OpenVINO 2026.5.0",
+        "date": "2026-12"
+      }
+    },
+    {
+      "id": "fine-tune",
+      "kind": "bars",
+      "title": "Fine-tuned on one camera setup: RF-DETR nano",
+      "subtitle": "In-domain: one home's 4 cameras, 318 held-out frames · Apple M1, ort:coreml · higher is better",
+      "unit": "score",
+      "decimals": 2,
+      "categories": [
+        "AP50",
+        "AP50-95",
+        "F1"
+      ],
+      "series": [
+        {
+          "name": "Stock RF-DETR nano",
+          "values": [
+            0.628,
+            0.497,
+            0.607
+          ]
+        },
+        {
+          "name": "Fine-tuned",
+          "values": [
+            0.909,
+            0.743,
+            0.858
+          ]
+        }
+      ],
+      "alt": "Bar chart: stock RF-DETR nano against the same model fine-tuned on one home's cameras, scored on 318 held-out frames from those cameras. AP50 0.63 to 0.91, AP50-95 0.50 to 0.74, F1 0.61 to 0.86.",
+      "source": {
+        "page": "docs/research/fine-tune-own-cameras-2026-11.md",
+        "device": "Apple M1, ort:coreml",
+        "set": "318 held-out frames of one installation (private; numbers only)",
+        "version": "blue-onyx-prism 0.2.0, ONNX Runtime 1.24.4 (CoreML flavor)",
+        "date": "2026-11-23"
+      }
+    }
+  ]
+}

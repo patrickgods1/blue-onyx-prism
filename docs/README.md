@@ -55,6 +55,8 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | Dataset check: static spots, fold replays, closer look (2026-11) | [Dataset check measurements](research/dataset-check-2026-11.md) |
 | Training on an M1: MPS smoke runs, speed and memory, export retries (2026-10, 2026-11) | [Training on an Apple M1](research/training-m1-2026-10.md) |
 | Training: data loader workers, memory commit check, convergence replay (2026-11) | [Training memory and convergence](research/training-memory-and-convergence-2026-11.md) |
+| Fine-tuning RF-DETR nano on one camera setup: stock against fine-tuned (2026-11) | [Fine-tuning on one camera setup](research/fine-tune-own-cameras-2026-11.md) |
+| Model speed and accuracy per device on an Apple M1 (2026-12) | [Speed and accuracy on an Apple M1](research/performance-m1-2026-12.md) |
 | Prepared image size and seed reuse (2026-11) | [Training dataset measurements](research/training-dataset-2026-11.md) |
 
 ## Work on the code
