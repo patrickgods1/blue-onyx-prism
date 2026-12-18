@@ -765,6 +765,7 @@ impl Run<'_> {
                     .listeners
                     .take()
                     .context("the HTTP listener was already used")?;
+                server::begin_training(&sh);
                 self.server_task = Some(self.rt.spawn(server::serve_on(
                     listeners,
                     sh.clone(),

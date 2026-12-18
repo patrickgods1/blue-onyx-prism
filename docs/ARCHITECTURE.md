@@ -244,8 +244,8 @@ One way each, never a local copy in a handler:
   `sdnotify.rs`) use it. User view: [guides/monitoring.md](guides/monitoring.md#readiness-v1status).
 - Every connection has a 30 s write-stall deadline below TLS (`WriteStall`), so a client that stops reading
   gives its connection slot back.
-- Signed-in and login routes have a 30 s body idle deadline (`server/deadline.rs`, `IdleBody`); the detection
-  routes keep their own total read deadline instead.
+- Signed-in routes have a 30 s body idle deadline (`server/deadline.rs`, `IdleBody`). The sign-in routes have
+  10 s in total for the body (`TotalBody`), and the detection routes keep their own total read deadline.
 
 ## Model registry and workers
 
@@ -545,7 +545,7 @@ flowchart TD
     authn -->|"session cookie, API token, or metrics token on GET or HEAD /prometheus"| csrf["guard::csrf"]
     lhost --> lcsrf["guard::csrf"]
     csrf --> admin["deadline::idle_body, then the admin route"]
-    lcsrf --> login["deadline::idle_body, then the sign-in pages"]
+    lcsrf --> login["deadline::total_body, then the sign-in pages"]
 ```
 
 Outside `guard::network_rule` sit only layers that act on the answer or catch a panic (`guard::legacy_cookie`,
@@ -697,6 +697,11 @@ User view:
 - a `Logins` permit;
 - the result written after the answer (`auth::record_later`);
 - a new session id each time.
+
+**Reading the body.** Anyone on the network reaches these routes before signing in, so the whole body has
+10 s from the first read of it (`deadline::total_body`, `BODY_TOTAL_TIMEOUT`), however it trickles in. Past
+that the answer is 408 and the connection closes. Hashing and the wait for a permit come after the body and
+are not counted.
 
 **IPv6 /64 tier.** It keeps `NET_RETAIN` (16) failures and refuses at `NET_MAX_FAILURES` (10) from
 `NET_MIN_ADDRESSES` (4) addresses; fe80 is per address.
@@ -1315,6 +1320,17 @@ flowchart LR
   untried: the folder uses the process lock alone for 60 s (`LOCK_RETRY`) before it is tried again, with one
   warning per folder.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
+- A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
+  not use. The file sent is checked first, so a refused save changes nothing; then:
+  - a stored file that cannot be read refuses the save and is left alone;
+  - so does one of a newer `version`: it is not damaged. `labels::parse_bytes` lets the version decide even
+    when the rest does not parse, since a newer version may change its shape;
+  - one that does not parse is copied aside as `<stem>.labels.json.corrupt-<time>`
+    (`json_aside::keep_copy`), then replaced. When no copy can be kept, the save is refused. It is a copy, not
+    a move, so a write that then fails leaves the frame protected as before.
+- Every other writer (`labels::update`) leaves all three kinds alone and reports the frame as failed.
+- A label file set aside ends in no suffix a dataset walk takes: it is no label file, goes into no export, and
+  retention never deletes it.
 
 ### `runs.json` and `tasks.json`
 
@@ -1379,6 +1395,9 @@ Key files: `src/collect/labels/` (`mod.rs`, `queue.rs`, `recommend.rs`, `need.rs
 - Each frame has a per-frame `<stem>.labels.json` (v1), written only through `labels::update`.
 - A save checks `revision`: a frame changed since the page read it answers 409
   ([Saving, revisions and bulk accept](training/review.md#saving-revisions-and-bulk-accept)).
+- Only a stale revision answers 409, because the page offers to reload the frame on any 409. A stored file
+  that cannot be read answers 503, one of a newer version 422 (`server::review::not_saved`;
+  [One label write path](#one-label-write-path)).
 - A save whose body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value
   (`server::review::SentLists`); a present key, `[]` included, is the client's.
 
@@ -1542,6 +1561,10 @@ Key files: `collect/labels/overlaps.rs` (pure rules), `training/overlaps/` (the 
 
 - The run writes through `overlaps::apply` under `labels::update`.
 - It never changes a box's state, the frame's status, `reviewed_at` or `overlaps_checked`.
+- A suggestion's `why` has at most `MAX_WHY_LEN` (300) characters: `overlaps::suggest` cuts a longer one after
+  a whole word, and `overlaps::shorten` does the same to a stored one wherever a label file is read. The page
+  sends suggestions back as served, so a longer one would make its frame impossible to save. The check of
+  what clients send (`overlaps::check`) stays strict.
 
 ### Answering a suggestion
 
@@ -1720,7 +1743,7 @@ step you take. The user view is [training/train.md](training/train.md); the data
 [training/export.md, "Dataset"](training/export.md#dataset).
 
 Key files: `src/training/`, `scripts/train_model.py`, `training/job.rs`, `training/job/stages.rs`,
-`training/dataset.rs`, `training/service.rs`, `training/switch.rs`.
+`training/dataset.rs`, `training/service.rs`, `training/ledger.rs`, `training/switch.rs`.
 
 From a camera frame to a model in use: frames enter the dataset folder, labels are written under the
 label write lock, reviewed frames leave as a review export, and a training run reads exports, trains,
@@ -1736,7 +1759,7 @@ flowchart TD
     DS --> AL["Auto-label: pending auto boxes (labels::update)"]
     AL --> LF["Label files (stem.labels.json)"]
     DS --> RV
-    RV["Review save (labels::write_checked / update_with_read, label write lock)"] --> LF
+    RV["Review save (labels::write_checked, label write lock)"] --> LF
     LF --> RF["Dataset check / Refine: writes only LabelFile.refine"]
     RF -->|"suggestions answered on Review"| RV
     LF --> EX["Review export: reviewed frames, held out by camera day"]
@@ -1816,6 +1839,42 @@ flowchart TD
 - A host OOM halves the loader workers, never the batch (`training::workers_for`).
 - The rule is pure: `job/attempt.rs::next_attempt`; the stages are in `job/stages.rs`.
 - `check_disk` refuses up front.
+
+### Training ledger
+
+`<data root>/.training-runs.json` (`src/training/ledger.rs`, format in
+[reference/file-formats.md](reference/file-formats.md#training-ledger)) is the only thing that decides whether
+a run may be retried. Retry export unpickles a checkpoint, which can run code from it with the service's
+rights, and a training folder can be prepared or edited by someone else, so nothing in that folder is asked,
+`runs.json` least of all.
+
+- An entry holds the run ID, the training folder and the family. It is **open** from the start of the training
+  (`service::record_start`) and changes exactly once, before `runs.json` is written (`service::record_end`): to
+  **failed** with the SHA-256 of every file the trainer's export reads, or with "no checkpoint"; or to
+  **closed** (done, cancelled). Files that cannot be read count as no checkpoint.
+- Retries never write to it, whether they work, fail, are cancelled or are interrupted.
+- An entry still open when a queue that owns the folder starts (after a crash or a stop) becomes failed then,
+  on a thread of its own (`service::settle_open`), so neither the start nor the request behind it waits. Until
+  then a retry is refused with "try again shortly"; `train retry-export` waits instead
+  (`TrainingService::wait_settled`).
+- The web queue usually starts at its first use, because it then owns the folder and `train` commands are
+  refused. When the ledger has open entries of the configured folder, the service starts it at once instead
+  (`train::runs::begin`, from `runner.rs`, on a thread of its own), so the files are trusted no longer than
+  until the next start.
+- Only a start does that. A switch of the training folder while the service runs (before the queue's first use
+  too: `TrainingService::start_unsettled`), a guest, and a guest that becomes the owner leave entries as they
+  are, and so does a start while the run's `.busy` marker is Live.
+- Nothing is hashed during the stop (it has a deadline) or while a lock of the queue is held.
+- `enqueue_retry` requires `run_dir` = `<training folder>/<id>` (`retry::is_run_dir`, shared with
+  `delete_run_files`) and compares the hash. `stages::export_retry` compares it again just before the script
+  starts, after it removed the script's own scratch, which the script would read back.
+- The Retry export button asks the ledger on every view, by file names and sizes only (`ledger::Offers`).
+- A run without an entry (an earlier version's, or from another installation's folder) is refused: train it
+  again.
+- Every change holds `<data root>/.training-runs.lock` (fs4), since the service and a `train` command may both
+  write. A file that cannot be read, or a newer version's, is never written over; a damaged one goes through
+  `json_aside`, and its runs are then unknown.
+- Known limit: a file changed between a crash or stop and the next start is trusted.
 
 ### Training worker count
 

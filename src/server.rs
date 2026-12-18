@@ -90,7 +90,7 @@ use resources::{
     models_add, resources_add_to_config, resources_download, resources_export,
     resources_export_cancel, resources_json, resources_remove,
 };
-pub(crate) use train::runs::stop_for_exit as stop_training_for_exit;
+pub(crate) use train::runs::{begin as begin_training, stop_for_exit as stop_training_for_exit};
 
 pub struct AppState {
     pub(crate) registry: Arc<ModelRegistry>,
@@ -416,7 +416,7 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
         admin = admin.route(path, method);
     }
     // RA-032: a request body that stops arriving ends after `deadline::BODY_IDLE_TIMEOUT` (the
-    // detection routes, open ones, keep their own total read deadline instead).
+    // detection routes, open ones, and the sign-in routes have a total read deadline instead).
     let admin = admin
         .route_layer(axum::middleware::map_request(deadline::idle_body))
         .route_layer(axum::middleware::from_fn(guard::csrf))
@@ -429,7 +429,7 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
         login = login.route(path, method);
     }
     let login = login
-        .route_layer(axum::middleware::map_request(deadline::idle_body))
+        .route_layer(axum::middleware::from_fn(deadline::total_body))
         .route_layer(axum::middleware::from_fn(guard::csrf))
         .route_layer(axum::middleware::from_fn_with_state(
             shared.clone(),

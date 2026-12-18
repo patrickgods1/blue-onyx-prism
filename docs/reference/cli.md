@@ -76,7 +76,8 @@ Model labels: `yolo26n`..`yolo26x`, `yolo11n`.., `yolov8n`.., `rfdetr-nano|small
 
 **Beside the service.** A training folder has one writer of `runs.json` and `tasks.json`: the queue
 that holds `<training dir>/.queue.lock` (a zero-byte lock file that stays). The service's queue takes
-it when it starts (the first visit to a Train page or any queue action) and keeps it while it runs;
+it when it starts (the first visit to a Train page or any queue action; with the service when its last
+stop or a crash interrupted a training run) and keeps it while it runs;
 a `train` command takes it for as long as it runs. So `train run`, `train retry-export`,
 `train import`, `train autolabel`, `train overlaps` and `train refine` refuse while the service's queue
 owns the folder ("the service's training queue owns <dir>; queue it on the Train tab, or stop the

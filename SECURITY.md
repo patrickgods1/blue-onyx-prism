@@ -27,7 +27,9 @@ The security model (docs/guides/network-and-accounts.md, *Signing in*, *HTTPS* a
 - **Plain HTTP (port 32168) is for Blue Iris**: the detection API, `/v1/status`,
   `/v1/status/updateavailable`, a minimal `/v1/config` and static files, unauthenticated by design
   (Blue Iris cannot sign in or speak TLS). Its images and detections are unencrypted, as with
-  CodeProject.AI. It accepts no credential and redirects browsers to HTTPS.
+  CodeProject.AI. It accepts no credential and redirects browsers to HTTPS. A `GET /` that does not
+  come from a browser page (Blue Iris's check that the AI server is online) gets a short JSON answer:
+  the program's name and version, and the web UI's HTTPS address.
 - **HTTPS (port 32169) is everything else**, behind a sign-in from every address: username and
   password accounts (all administrators; Argon2id, 15 to 128 characters, a blocklist), server-side
   sessions in `__Host-` cookies (`Secure`, `HttpOnly`, `SameSite=Strict`; 1 h idle, 12 h
@@ -47,6 +49,9 @@ The security model (docs/guides/network-and-accounts.md, *Signing in*, *HTTPS* a
 - **Secrets** (password hashes, sessions, devices, the setup code, the API token, the metrics
   token, the TLS key) live in `<data root>/auth/`, readable by the service's account and
   administrators only; nothing logs or returns them.
+- **Training checkpoints:** loading one can run code from it with the service's rights. Retry export
+  therefore loads only files whose SHA-256 matches what this installation recorded when the run
+  failed, in a list in the data folder, never in the training folder.
 - **Commands run as administrator or root** never load a runtime library or start a tool (uv,
   Python) from a folder anyone but administrators and this account can change, the service's
   account included: such a run refuses (docs/guides/network-and-accounts.md, *Commands run as administrator or root*). That
@@ -59,7 +64,9 @@ The security model (docs/guides/network-and-accounts.md, *Signing in*, *HTTPS* a
   that account's own business: run it as the service's account. Limits: macOS ACL entries (`chmod +a`) are not read, only owner and mode
   bits; under `sudo`, folders above a runtime owned by the user who ran it are trusted, which
   matters when that user has only a narrow `sudo` rule.
-- **Known limits:** Docker Desktop, rootless Docker and the userland proxy hide client addresses
+- **Known limits:** after a crash or a stop during training, the checkpoint is recorded at the next
+  start with that training folder, so a file changed before then is trusted: let only people you
+  trust write in the training folder; Docker Desktop, rootless Docker and the userland proxy hide client addresses
   (bind the published ports to loopback or a LAN address); a reverse proxy's clients share its
   address for the limits; cookies are per host, not per port, so another HTTPS service on the same
   host name could read the session cookie; a Windows firewall scope of `localSubnet` is narrower

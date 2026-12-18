@@ -23,6 +23,7 @@ use crate::training::capability::Capability;
 use crate::training::compare::{self, CompareRun, Comparison};
 use crate::training::dataset::{Balance, BalanceAxis, SceneFilter};
 use crate::training::job::BenchSummary;
+use crate::training::ledger::Offers;
 use crate::training::recipe;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::TaskKind;
@@ -108,7 +109,8 @@ pub(super) struct RunRow {
     pub(super) dataset: String,
     /// The dataset's warnings, shown on the row.
     pub(super) warnings: Vec<String>,
-    /// A failed run with a checkpoint: the Retry export button.
+    /// A failed run with a checkpoint the training ledger knows ([`Offers::retry`]): the Retry
+    /// export button.
     pub(super) can_retry: bool,
     /// What the retry exports when training did not end, else empty.
     pub(super) retry_note: String,
@@ -1354,7 +1356,7 @@ pub(super) fn tab_view(
         }
         JOBS => JobsTab {
             shared: page,
-            history: history(&all, &tasks, filter),
+            history: history(&all, &tasks, filter, &Offers::of(&config)),
         }
         .render(),
         _ => page.render(),
@@ -1812,9 +1814,10 @@ fn warnings_of(r: &RunRecord) -> Vec<String> {
         .map_or_else(Vec::new, |d| d.warnings.clone())
 }
 
-/// The Jobs tab's row of run `r` ([`super::history`]).
-pub(super) fn run_row(r: &RunRecord) -> RunRow {
-    let can_retry = retry::retry_checkpoint(r).is_ok();
+/// The Jobs tab's row of run `r` ([`super::history`]); `offers`: the training ledger, which decides
+/// on the Retry export button.
+pub(super) fn run_row(r: &RunRecord, offers: &Offers) -> RunRow {
+    let can_retry = offers.retry(r);
     // Measured only where deleting the files is the row's question: a failed or cancelled run
     // (a finished model's files are the Models tab's). The history lists up to 100 finished
     // runs, and each measure walks the run's folder.
@@ -2531,6 +2534,7 @@ mod tests {
         failed.log = (1..=8).map(|i| format!("line {i}")).collect();
         let queued = record("q1", SceneFilter::DAY, None, RunState::Queued, None);
         let all = vec![done, failed, no_model, queued];
+        let run_row = |r: &RunRecord| super::run_row(r, &Offers::default());
         let (q, f) = (run_row(&all[3]), run_row(&all[1]));
         assert_eq!(f.log_tail, "line 3\nline 4\nline 5\nline 6\nline 7\nline 8");
         assert!(q.busy && !f.busy);

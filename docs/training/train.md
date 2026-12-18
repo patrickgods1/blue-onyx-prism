@@ -746,17 +746,31 @@ What happens depends on when it fails:
 One process trains and exports. So that a failure late in a run does not take the checkpoints with it,
 `<run>/work` goes only once the model is installed, or when you cancel; a failed run keeps it.
 
-1. When `work` holds a best checkpoint, the run's row (or `train retry-export <run>`) offers **Retry export**:
-   a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install, config and
-   benchmark as usual, under the run's own name.
+1. When `work` holds the best checkpoint the run left, the run's row (or `train retry-export <run>`) offers
+   **Retry export**: a new process with `train_model.py --export-only <checkpoint>`, on the CPU, then install,
+   config and benchmark as usual, under the run's own name.
 2. The checkpoints go when that succeeds, or with **Remove and delete files**; the row states their size.
-3. Cancelling a retry returns the run to its failure.
+3. Cancelling a retry returns the run to its failure. You can retry a run as often as you need.
 
 | Family | Checkpoint | From a run that died while training |
 |---|---|---|
 | YOLO26, YOLO11, YOLOv8 | `run/weights/best.pt`, else `last.pt` | yes, the best epoch so far |
 | RF-DETR | `rfdetr-out/checkpoint_best_total.pth`, else the running `checkpoint_best_ema.pth` / `_regular.pth` | yes, the best epoch so far |
 | RT-DETRv2, D-FINE | `hf-best/` (saved at every new best epoch; `save_strategy="no"` keeps nothing else; after a crash between saves, `hf-best.old`, else `hf-best.tmp`) | yes, the best epoch so far; not for runs of older versions |
+
+**Only checkpoints this installation made are loaded.** Loading a checkpoint can run code from it, so the data
+root keeps a list of the runs trained here and the SHA-256 of what each failed run left
+([Training ledger](../reference/file-formats.md#training-ledger)). A retry is refused, whatever the run's row or
+`runs.json` says, when:
+
+| The message says | Why | What to do |
+|---|---|---|
+| no record of training run ... | A version without the list trained it, or the training folder comes from another machine or was moved | Train it again |
+| the checkpoint ... is not the one this run's training left there | A file was changed, added or removed since the run failed | Put the original back, or train it again |
+| left no checkpoint when it failed | The file there now was added later | Train it again |
+| finished or was cancelled, it did not fail | Such a run has no checkpoint to export | Train it again |
+| is still being checked after the last stop | After a crash or a stop, the next start reads the checkpoint once, in the background | Try again shortly |
+| has not been checked yet | The service was already running when you switched to this training folder, or when a `train` command crashed in it | Restart the service, then try again |
 
 **What a failed run keeps.** Once a run has failed and its trainer has exited, it deletes the scratch that no
 retry reads: RF-DETR's dataset layout with its augmented copies (`work/rfdetr-data`), its per-epoch

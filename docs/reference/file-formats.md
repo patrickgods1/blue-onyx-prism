@@ -1,8 +1,9 @@
 # Dataset file formats
 
 What the dataset collector, the footage import and the Review tab write on disk: the folder layout,
-the sidecar JSON beside each frame, the index files and the label file. For how collection and
-review work, see [Collecting frames](../training/collect.md).
+the sidecar JSON beside each frame, the index files and the label file; and the
+[training ledger](#training-ledger). For how collection and review work, see
+[Collecting frames](../training/collect.md).
 
 ## Layout
 
@@ -451,3 +452,30 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   the box list. They change what saving does in one case only: see the save rule.
 - **Writes** go through a temporary file and a rename. A newer `version` is refused. Unknown fields are
   ignored.
+
+## Training ledger
+
+`<data root>/.training-runs.json` lists the training runs of this installation and what each failed one left. It
+alone decides whether a run may be exported again ([Retry export](../training/train.md#retry-export)). The
+service and the `train` commands write it; do not edit it. Deleting it deletes no run, but no earlier failed run
+can be retried afterwards.
+
+```json
+{"format": 1, "runs": [
+  {"run": "20261218-101500-3f2a", "folder": "D:\\prism\\training", "family": "rfdetr", "state": "failed",
+   "checkpoint": {"path": "rfdetr-out/checkpoint_best_ema.pth", "files": {
+     "rfdetr-out/checkpoint_best_ema.pth": {"size": 121634816, "sha256": "9c1f..."},
+     "rfdetr-out/training_config.json": {"size": 2310, "sha256": "41ab..."}}}},
+  {"run": "20261218-140200-90bc", "folder": "D:\\prism\\training", "family": "yolo26", "state": "closed"}]}
+```
+
+- **`run`**, **`folder`**: the run's ID and its training folder as configured. The run's files are in
+  `<folder>/<run>`; after the folder is moved or renamed, its runs are unknown.
+- **`family`**: `yolo26`, `yolo11`, `yolov8`, `rfdetr`, `rtdetrv2` or `dfine`.
+- **`state`**: `open` while it trains (and after a crash or a stop, until the next start), then once `failed`
+  or `closed` (finished or cancelled).
+- **`checkpoint`** (`failed` only): the file or folder the export loads and every file it reads, by path
+  relative to the run's `work` folder, each with its size in bytes and SHA-256. `null`: the run left none.
+- **Writes** hold `.training-runs.lock` beside it (zero bytes, never deleted) and go through a temporary file and
+  a rename. A newer `format` is refused and left alone; a damaged file is set aside as
+  `.training-runs.json.corrupt-<time>`.

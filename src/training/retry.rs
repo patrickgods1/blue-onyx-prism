@@ -14,6 +14,10 @@
 //! the training itself is not offered: Convergence, the selection and the learning-rate bends all
 //! live in the trainer's process.
 //!
+//! Whether a run may be retried is not read from the training folder: [`super::ledger`] decides, when
+//! the retry is queued ([`super::service::TrainingService::enqueue_retry`]) and again just before the
+//! checkpoint is loaded.
+//!
 //! The rest is what a run leaves on disk: [`disk_use`] for the row's sizes (hard links counted
 //! once, on Windows too), [`delete_run_files`] for Remove.
 
@@ -71,8 +75,9 @@ pub fn best_checkpoint(trainer: Trainer, work: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Why `r` cannot export again, or the checkpoint it can export. The reasons are for the CLI and
-/// the route; the page simply shows no button.
+/// Why `r` cannot export again as far as its record and its folder tell, or the checkpoint there.
+/// Necessary, never enough: both can be edited, and the ledger decides ([`super::ledger`]). The
+/// reasons are for the CLI and the route; the page simply shows no button.
 pub fn retry_checkpoint(r: &RunRecord) -> Result<PathBuf, String> {
     if r.state != RunState::Failed {
         return Err(format!(
@@ -170,6 +175,7 @@ pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<Tr
         keep_work: false,
         export_only: Some(ExportRetry {
             checkpoint,
+            kept: None,
             train_seconds,
             device: r.device.clone(),
         }),
@@ -292,12 +298,16 @@ fn link_id(_path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
     None
 }
 
-/// Delete the folder of run `id`, which must be `<root>/<id>`: a record edited by hand or moved
-/// with another training folder never deletes anything else.
+/// Whether `run_dir` is the folder of run `id` under the training folder `root`, `<root>/<id>`: a
+/// record edited by hand or moved with another training folder names another one.
+pub fn is_run_dir(run_dir: &Path, id: &str, root: &Path) -> bool {
+    run_dir.parent() == Some(root) && !id.is_empty() && run_dir.file_name().is_some_and(|n| n == id)
+}
+
+/// Delete the folder of run `id`, which must be its own ([`is_run_dir`]): nothing else is ever
+/// deleted.
 pub fn delete_run_files(run_dir: &Path, id: &str, root: &Path) -> Result<()> {
-    let inside = run_dir.parent() == Some(root);
-    let named = !id.is_empty() && run_dir.file_name().is_some_and(|n| n == id);
-    if !inside || !named {
+    if !is_run_dir(run_dir, id, root) {
         bail!(
             "{} is not this run's folder under the training folder {}; nothing was deleted, \
              delete it by hand if you no longer need it",

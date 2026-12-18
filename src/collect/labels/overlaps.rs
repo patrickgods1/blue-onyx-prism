@@ -79,6 +79,31 @@ pub const MAX_SUGGESTIONS: usize = 64;
 /// Longest [`Suggestion::why`], in characters.
 pub const MAX_WHY_LEN: usize = 300;
 
+/// `why` in at most [`MAX_WHY_LEN`] characters: a longer one ends after its last whole word that
+/// fits (in the middle of a word only when that one is very long), with an ellipsis.
+fn fit_why(why: &mut String) {
+    if why.chars().count() <= MAX_WHY_LEN {
+        return;
+    }
+    let mut head: String = why.chars().take(MAX_WHY_LEN - 1).collect();
+    if let Some((words, last)) = head.rsplit_once(char::is_whitespace)
+        && last.chars().count() < MAX_WHY_LEN / 2
+    {
+        head = words.trim_end_matches([' ', ',', ';', ':']).to_string();
+    }
+    head.push('\u{2026}');
+    *why = head;
+}
+
+/// Bring the reasons of stored suggestions within [`MAX_WHY_LEN`]. The Review tab sends a frame's
+/// suggestions back as it was served them, so a longer stored one would make every save of the
+/// frame fail [`check`].
+pub(super) fn shorten(list: &mut [Suggestion]) {
+    for s in list {
+        fit_why(&mut s.why);
+    }
+}
+
 /// What a suggestion proposes for its pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -340,15 +365,18 @@ fn found_by(w: &[String]) -> String {
 /// The suggestion for `pair` (see the module docs' table). `witnesses`: of `a` and `b`.
 pub fn suggest(pair: &Pair, witnesses: &[Vec<String>; 2], zoom: &Zoom<'_>) -> Suggestion {
     let [wa, wb] = witnesses;
-    let base = |verdict: Verdict, why: String| Suggestion {
-        a: pair.a.bbox,
-        b: pair.b.bbox,
-        verdict,
-        why,
-        kept_score: None,
-        other_score: None,
-        low_confidence: false,
-        weak: false,
+    let base = |verdict: Verdict, mut why: String| {
+        fit_why(&mut why);
+        Suggestion {
+            a: pair.a.bbox,
+            b: pair.b.bbox,
+            verdict,
+            why,
+            kept_score: None,
+            other_score: None,
+            low_confidence: false,
+            weak: false,
+        }
     };
     let drop_of = |drop_a: bool| {
         if drop_a {
@@ -832,6 +860,37 @@ mod tests {
             assert!(!s.why.is_empty() && s.why.chars().count() <= MAX_WHY_LEN);
             assert!(!s.why.contains(char::is_control), "{}", s.why);
         }
+    }
+
+    /// D2: many detectors with long names make a long reason, which is cut after a whole word, so
+    /// the suggestion passes the check a save makes.
+    #[test]
+    fn a_long_reason_is_cut_to_what_a_save_takes() {
+        let names: Vec<String> = (0..16)
+            .map(|i| format!("d\u{e9}tecteur-jardin-{i:02}"))
+            .collect();
+        let none: &[Det] = &[];
+        for zoom in [Zoom::Unavailable, Zoom::Looked(none)] {
+            for wit in [
+                [names.clone(), names[..15].to_vec()],
+                [names.clone(), names.clone()],
+            ] {
+                let s = suggest(&pair(), &wit, &zoom);
+                check(std::slice::from_ref(&s)).unwrap();
+                let cut = s.why.strip_suffix('\u{2026}').expect("cut");
+                assert!(cut.chars().count() > MAX_WHY_LEN / 2, "{cut}");
+                let last = cut.rsplit(' ').next().unwrap().trim_start_matches('(');
+                assert!(names.iter().any(|n| n == last), "not a whole word: {last}");
+            }
+        }
+        // At the limit nothing is cut; one endless word is cut where the limit is.
+        let fit = |n: usize| {
+            let mut w = "\u{e9}".repeat(n);
+            fit_why(&mut w);
+            w
+        };
+        assert_eq!(fit(MAX_WHY_LEN), "\u{e9}".repeat(MAX_WHY_LEN));
+        assert_eq!(fit(MAX_WHY_LEN + 1).chars().count(), MAX_WHY_LEN);
     }
 
     #[test]

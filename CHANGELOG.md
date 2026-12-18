@@ -314,6 +314,9 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   two upstream changes so its proposals stay as they were: its RF-DETR keeps the traced inference
   (rfdetr 1.12 changed `inference()`), and its MegaDetector keeps Ultralytics' NMS overlap of 0.7
   (Ultralytics lowered the default to 0.5 in 8.4.208).
+- **Retry export needs a run trained by this version.** Training runs that failed earlier can no longer
+  be exported again with **Retry export** or `train retry-export`: there is no record of what they
+  left. Train them again. The same goes for runs in a training folder that was moved or renamed.
 
 ### Added
 
@@ -571,6 +574,8 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - The training folder gets a protected ACL when it is created. A folder that Everyone, Users, Authenticated Users or Interactive may write in (on Unix: world-writable) is refused; a drive without ACLs (exFAT, FAT32) is accepted with a warning.
 - Dependencies: Pillow 13.0.0 for the benchmark helpers; rustix and pin-project-lite updated; the release job's checkout keeps no Git credentials; and the by-hand export steps install from the hashed lock.
 - RF-DETR training loads its base checkpoint with `torch.load(weights_only=True)`: tensors, plain values and an `argparse.Namespace` only. A `--weights` file holding other Python objects is refused with a message saying how to re-save it, where it was loaded with pickle before.
+- **Retry export** loads only a checkpoint that this installation's own training left. Loading a checkpoint can run code from it, so the data folder now keeps a list of the runs trained here (`.training-runs.json`) with the SHA-256 of what each failed run left. A retry is refused when a file was changed or added since, when the run finished or was cancelled, or when the training folder comes from another machine.
+- The sign-in and first-account forms must arrive within 10 seconds. A client that sends one slower gets a 408 answer and its connection is closed, so slow senders cannot hold the HTTPS connections.
 
 ### Data safety
 - Uninstalling keeps your dataset, reviewed labels and training runs. Removing them takes `REMOVEDATA=1`, `--purge` or `apt purge`; `KEEPDATA=1` wins. An installed 0.2.0 still uninstalls by its old rules: upgrade first, or pass `KEEPDATA=1`.
@@ -580,6 +585,8 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - Exports are built hidden and appear only when complete, and report lost frames and unreadable folders. A label read error is an error, not "no objects".
 - `<dataset root>/.labels.lock` covers label writes from the CLI and the service together; a held lock is never given up on.
 - An unavailable review folder is its own state on Review and the Train strip.
+- Saving a frame, on the Review tab or from a script, no longer replaces a label file that cannot be read or that a newer version of Blue Onyx Prism wrote: the save is refused and says why. A damaged label file is kept beside the new one as `<stem>.labels.json.corrupt-<time>`. 0.2.0 replaced such files and kept no copy.
+- A frame whose overlap suggestion had a very long explanation can be saved again.
 
 ### Reliability
 - **ONNX Runtime downloads work again.** github.com/microsoft/onnxruntime has answered 404 since
@@ -622,7 +629,7 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - A newer ONNX Runtime pin no longer fails the models that run on the installed flavor: with `auto_download: false`, an outdated installed flavor (e.g. CUDA 1.31.0 under the 1.31.1 pin) left every model planned on it `Failed` with "updates available, the installed versions keep working". It is now an update that blocks nothing. Only an installed CUDA build with no kernels for the GPU still blocks, and the message says why. A `Failed` message now names only what blocks that model.
 - Dataset scans skip macOS AppleDouble files (`._<name>`) and `.DS_Store` from a folder copied off a Mac. They were read as damaged label files, flooding the debug log, and counted as frames and strays. Retention could also delete them. They are left on disk.
 - The benchmark runs each model's own device by default; several GPUs need `confirm_gpus=1` (CLI: `--confirm-gpus`), a queue job refuses it, and a breadcrumb names the last device after a hang. An empty `benchmark.devices` no longer sweeps every device.
-- An RF-DETR trained at a size other than its default (Nano 384, Small 512, ...) no longer fails at the export check ("the ONNX export's boxes and rfdetr's PyTorch model's disagree by 10.17 px" at 320): the check built rfdetr's reference model at the default size, which resized the trained position embeddings. The export itself was right; `train retry-export <run>` exports such a run now.
+- An RF-DETR trained at a size other than its default (Nano 384, Small 512, ...) no longer fails at the export check ("the ONNX export's boxes and rfdetr's PyTorch model's disagree by 10.17 px" at 320): the check built rfdetr's reference model at the default size, which resized the trained position embeddings. The export itself was right. A run that failed this way before this version must be trained again (see Upgrading).
 - A bug in the label lock (a lock held over 5 s was treated as broken) is fixed.
 - The test suite no longer has the flaky races found in phase 4; CI installs Python and node explicitly so a skipped test fails instead of passing.
 

@@ -645,7 +645,16 @@ order inside a need keeps real ones ahead.
 its bytes, `""` when it is not saved yet. `POST /v1/review/labels?frame=...&revision=<rev>` saves only if the
 file is still at that revision (checked and written under one lock, which auto-label runs take too); otherwise
 it answers 409 `{"success": false, "conflict": true, "message": ...}` and writes nothing. Without `revision` a
-save always overwrites (X-AnyLabeling and scripts).
+save overwrites whatever was saved meanwhile (X-AnyLabeling and scripts).
+
+With or without `revision`, a save never loses a label file it could not use (`labels::write_checked`):
+
+- A file that cannot be read stays as it is, and the save answers 503. Another program may be using the file:
+  try again, then check the file and its permissions.
+- A file written by a newer version of Blue Onyx Prism stays as it is, and the save answers 422. Update first.
+- A damaged file is kept beside the new one as `<stem>.labels.json.corrupt-<time>`, and the answer's `message`
+  names it. When that copy cannot be made, the save answers 500 and changes nothing.
+- A save whose labels are refused (422) changes nothing on the disk.
 
 **Bulk accept.** `POST /v1/review/accept-auto` (JSON
 `{bucket?, scene?, camera?, label?, source?, dry_run, limit?}`, empty = any, `limit` 1..20000, default 500)

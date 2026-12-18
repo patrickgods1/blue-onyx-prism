@@ -1104,6 +1104,7 @@ fn a_second_queue_on_a_folder_is_a_guest_until_the_owner_is_gone() {
         Arc::new(NoFetch),
         Arc::new(super::super::job::NoHooks),
         store.clone(),
+        Ledger::memory(),
     )
     .unwrap_err();
     assert_eq!(e, owner_refusal(&dir));
@@ -1311,6 +1312,7 @@ fn a_queue_of_another_process_makes_this_one_a_guest() {
         Arc::new(NoFetch),
         Arc::new(super::super::job::NoHooks),
         store.clone(),
+        Ledger::memory(),
     )
     .unwrap_err();
     assert_eq!(e, owner_refusal(&dir));

@@ -747,6 +747,7 @@ fn run_tasks_cli(
         fetcher,
         Arc::new(super::job::NoHooks),
         super::runs_file(config),
+        super::ledger::Ledger::in_root(&config.data_root()),
     )
     .map_err(anyhow::Error::msg)?;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1332,6 +1333,7 @@ fn cmd_run(config: &Config, path: &Path, a: RunArgs) -> Result<bool> {
         fetcher,
         hooks,
         super::runs_file(&config),
+        super::ledger::Ledger::in_root(&config.data_root()),
     )
     .map_err(anyhow::Error::msg)?;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1625,12 +1627,16 @@ fn cmd_retry_export(
         fetcher,
         hooks,
         super::runs_file(config),
+        super::ledger::Ledger::in_root(&config.data_root()),
     )
     .map_err(anyhow::Error::msg)?;
     let rec = svc
         .get(run)
         .with_context(|| format!("no run {run} (train list shows the runs)"))?;
     let job = super::retry::plan_retry(config, &rec, &super::capability_now())?;
+    // A run that stopped with its process is hashed as this queue starts: wait for it, since a
+    // second command would start over.
+    svc.wait_settled(&rec.id);
     let cancel = Arc::new(AtomicBool::new(false));
     let _ctrl_c = crate::resources::export::CtrlC::cancels_named(cancel.clone(), "the export");
     let id = svc.enqueue_retry(job).map_err(anyhow::Error::msg)?;

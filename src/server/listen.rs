@@ -22,7 +22,8 @@
 //! - **A peer that stops reading** (audit 2026-11, RA-032): every accepted socket is wrapped,
 //!   below TLS, in [`super::deadline::WriteStall`], so a write that waits on the peer for
 //!   [`super::deadline::WRITE_STALL_TIMEOUT`] closes the connection and gives its slot back. A
-//!   request body that stops arriving is ended by the router ([`super::deadline::IdleBody`]).
+//!   request body that stops arriving is ended by the router ([`super::deadline::IdleBody`]; on
+//!   the sign-in routes a slow one too, [`super::deadline::TotalBody`]).
 //! - **Repeated failures stay cheap** (audit 2026-11, phase 6): while the HTTPS port stays taken,
 //!   what holds it is looked up ([`crate::port_holder`], which runs `netstat` + `tasklist` on
 //!   Windows) only when the bind error changes or the last lookup is [`HOLDER_REFRESH`] old

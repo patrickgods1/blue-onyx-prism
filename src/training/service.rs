@@ -52,15 +52,28 @@
 //! recording them; a job whose message cannot reach the thread is recorded as failed, never left
 //! queued.
 //!
+//! The training ledger ([`super::ledger`], in the data root) alone decides whether a failed run may
+//! export its checkpoint again. The queue's thread opens a run's entry before the training starts
+//! and settles it once the run ended, before `runs.json` says so ([`record_start`], [`record_end`]):
+//! a failure with the hash of what it left, read with no lock of the queue held. A run that ends
+//! because the process is stopping is not hashed (the stop has a deadline): its entry stays open,
+//! and the next start of an owner settles the folder's open entries on a thread of its own
+//! ([`settle_open`]), so a start never waits for it. Only a start does that: a guest, a guest that
+//! became the owner and a move to another folder ([`TrainingService::set_store`]) leave the entries
+//! alone, and so does a start for a run whose busy marker is held (another process trains it still).
+//! A retry reads the ledger and writes nothing to it. The ledger's lock and file are only touched
+//! with no lock of the queue held.
+//!
 //! Panics. A panic in a job (dataset assembly, an import, an auto-label, the progress parser) is
 //! caught on the queue's thread: the job's record fails with the panic's message, `current` is
 //! cleared (a drop guard, so every exit path clears it), its files are kept, and the next job runs.
 
 use super::eta::{JobClock, JobTiming};
 use super::job::{
-    BenchSummary, Hooks, TrainError, TrainJob, TrainOutput, TrainReport, TrainRequest, TrainStage,
-    not_in_config,
+    BenchSummary, Hooks, RunOutcome, TrainError, TrainJob, TrainOutput, TrainReport, TrainRequest,
+    TrainStage, not_in_config,
 };
+use super::ledger::{self, Ledger};
 use super::progress::{EpochPoint, TrainProgress};
 use super::task::{self, Task, TaskContext, TaskRecord, TaskReport};
 use crate::model::name::same_model_name;
@@ -525,6 +538,9 @@ pub type IdleRule<'a> = dyn Fn(&[RunRecord], &[TaskRecord]) -> Option<String> + 
 /// Why a stopped queue takes no job.
 const STOPPED: &str = "the training queue has stopped (the service is stopping or restarting); \
                        queue it again once the service is back";
+/// Why a retry is refused while the start still hashes what the run left ([`settle_open`]).
+const CHECKING: &str = "is still being checked after the last stop, which can take a minute for a \
+                        large one; try again shortly";
 /// Why a job whose message could not reach the queue's thread failed.
 const THREAD_GONE: &str = "the training thread has stopped, so this job never ran; restart the \
                            service and queue it again";
@@ -639,6 +655,11 @@ struct Inner {
     run_log_seq: Mutex<HashMap<String, u64>>,
     /// The same per task id, taken under `tasks`.
     task_log_seq: Mutex<HashMap<String, u64>>,
+    ledger: Ledger,
+    /// The runs [`settle_open`] has not hashed yet. A leaf lock.
+    settling: Mutex<HashSet<String>>,
+    /// Waited on with `settling` only ([`TrainingService::wait_settled`]).
+    settled: Condvar,
 }
 
 /// The job on the queue's thread and its flags.
@@ -955,6 +976,14 @@ impl Inner {
         self.notify_all();
     }
 
+    /// The training folder of the run in `run_dir`: the store's, or the one it lies in for a queue
+    /// without files (or one that let go of them).
+    fn training_folder(&self, run_dir: &Path) -> Option<PathBuf> {
+        let stores = self.stores.lock_recover();
+        let dir = stores.runs.as_deref().unwrap_or(run_dir).parent();
+        dir.map(Path::to_path_buf)
+    }
+
     /// The stage run `id`'s record is in.
     fn stage_of(&self, id: &str) -> Option<TrainStage> {
         self.runs
@@ -1069,17 +1098,45 @@ impl std::fmt::Debug for TrainingService {
 }
 
 impl TrainingService {
-    /// Start the worker thread. `store`: the `runs.json` to load and keep (None = memory only).
-    #[allow(
-        clippy::expect_used,
-        reason = "invariant: one more thread at first use; without it training cannot work, so \
-                  failing to spawn is a controlled abort"
-    )]
+    /// [`Self::start_with`] a ledger in memory.
+    #[cfg(test)]
     pub fn start(
         runner: Arc<dyn CommandRunner>,
         fetcher: Arc<dyn Fetcher>,
         hooks: Arc<dyn Hooks>,
         store: Option<PathBuf>,
+    ) -> Arc<Self> {
+        Self::start_with(runner, fetcher, hooks, store, Ledger::memory())
+    }
+
+    /// [`Self::start_unsettled`], then the folder's open ledger entries are settled when this queue
+    /// owns it ([`settle_open`]).
+    pub fn start_with(
+        runner: Arc<dyn CommandRunner>,
+        fetcher: Arc<dyn Fetcher>,
+        hooks: Arc<dyn Hooks>,
+        store: Option<PathBuf>,
+        ledger: Ledger,
+    ) -> Arc<Self> {
+        let svc = Self::start_unsettled(runner, fetcher, hooks, store, ledger);
+        settle_open(&svc.inner);
+        svc
+    }
+
+    /// Start the worker thread. `store`: the `runs.json` to load and keep (None = memory only);
+    /// `ledger`: the data root's training ledger, whose open entries are left as they are: for a
+    /// folder the service was switched to while it runs.
+    #[allow(
+        clippy::expect_used,
+        reason = "invariant: one more thread at first use; without it training cannot work, so \
+                  failing to spawn is a controlled abort"
+    )]
+    pub fn start_unsettled(
+        runner: Arc<dyn CommandRunner>,
+        fetcher: Arc<dyn Fetcher>,
+        hooks: Arc<dyn Hooks>,
+        store: Option<PathBuf>,
+        ledger: Ledger,
     ) -> Arc<Self> {
         let opened = Stores::open(store, crate::resources::export::train::LOCK_GRACE);
         let inner = Arc::new(Inner {
@@ -1101,6 +1158,9 @@ impl TrainingService {
             stop: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
             tasks: Mutex::new(opened.tasks),
+            ledger,
+            settling: Mutex::new(HashSet::new()),
+            settled: Condvar::new(),
         });
         {
             let _order = inner.persist_lock.lock_recover();
@@ -1127,8 +1187,9 @@ impl TrainingService {
         fetcher: Arc<dyn Fetcher>,
         hooks: Arc<dyn Hooks>,
         store: PathBuf,
+        ledger: Ledger,
     ) -> Result<Arc<Self>, String> {
-        let svc = Self::start(runner, fetcher, hooks, Some(store));
+        let svc = Self::start_with(runner, fetcher, hooks, Some(store), ledger);
         let guest = svc.inner.stores.lock_recover().guest_dir();
         match guest {
             Some(dir) => {
@@ -1206,6 +1267,9 @@ impl TrainingService {
                 stop: AtomicBool::new(true),
                 exiting: AtomicBool::new(true),
                 tasks: Mutex::new(Vec::new()),
+                ledger: Ledger::memory(),
+                settling: Mutex::new(HashSet::new()),
+                settled: Condvar::new(),
             }),
             tx,
             thread: Mutex::new(None),
@@ -1302,36 +1366,110 @@ impl TrainingService {
         Ok(id)
     }
 
+    /// Block until the start has checked what run `id` left ([`settle_open`]): for a command, whose
+    /// queue ends with it.
+    pub fn wait_settled(&self, id: &str) {
+        let mut settling = self.inner.settling.lock_recover();
+        while settling.contains(id) {
+            settling = self
+                .inner
+                .settled
+                .wait(settling)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The record of the failed run `job` would export again, or why it cannot as the queue
+    /// stands.
+    fn retryable<'a>(
+        &self,
+        runs: &'a mut [RunRecord],
+        job: &TrainJob,
+    ) -> Result<&'a mut RunRecord, String> {
+        let id = &job.id;
+        if self.stopped() {
+            return Err(STOPPED.into());
+        }
+        self.inner.refuse_guest()?;
+        if runs
+            .iter()
+            .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
+        {
+            return Err(format!(
+                "a run training {} is already queued or running",
+                job.name
+            ));
+        }
+        let Some(r) = runs.iter_mut().find(|r| r.id == *id) else {
+            return Err(format!("no run {id}"));
+        };
+        if r.state != RunState::Failed {
+            return Err(format!("run {id} is {}, not failed", r.describe()));
+        }
+        match run_in_use(r) {
+            Some(why) => Err(why),
+            None => Ok(r),
+        }
+    }
+
+    /// The checkpoint the ledger has for the retry `job` and where it is, compared with the disk
+    /// now; or why it is not loaded. Hashes it: no lock of the queue is held.
+    fn kept_checkpoint(&self, job: &TrainJob) -> Result<(ledger::Checkpoint, PathBuf), String> {
+        let (id, family) = (&job.id, job.request.recipe.family);
+        let folder = self
+            .inner
+            .training_folder(&job.run_dir)
+            .filter(|f| super::retry::is_run_dir(&job.run_dir, id, f))
+            .ok_or_else(|| {
+                format!(
+                    "{} is not the folder of run {id} under the training folder, so nothing in it \
+                     is loaded; train it again",
+                    job.run_dir.display()
+                )
+            })?;
+        // Before the ledger is read: a run that is not in here any more has its answer there.
+        if self.inner.settling.lock_recover().contains(id) {
+            return Err(format!("the checkpoint of run {id} {CHECKING}"));
+        }
+        let entries = self
+            .inner
+            .ledger
+            .entries()
+            .map_err(|e| format!("{e}. Without it no checkpoint is loaded"))?;
+        let kept = ledger::kept(&entries, id, &folder, family)?.clone();
+        let work = super::retry::work_dir(&job.run_dir);
+        let path = kept
+            .verify(family.trainer(), &work, &self.inner.stop)
+            .map_err(|e| {
+                if self.stopped() {
+                    STOPPED.into()
+                } else {
+                    format!("{e:#}")
+                }
+            })?;
+        Ok((kept, path))
+    }
+
     /// Queue the export of a failed run's checkpoint ([`super::retry::plan_retry`]) on its own
-    /// record: same id, folder and history. A cancelled retry goes back to the failure it came from.
-    pub fn enqueue_retry(&self, job: TrainJob) -> Result<String, String> {
+    /// record: same id, folder and history. Refused unless the training ledger has the run as
+    /// failed with exactly the checkpoint that is there ([`super::ledger`]), whatever the record
+    /// says. A cancelled retry goes back to the failure it came from.
+    pub fn enqueue_retry(&self, mut job: TrainJob) -> Result<String, String> {
         let id = job.id.clone();
+        if job.export_only.is_none() {
+            return Err(format!("the job of run {id} trains, it is no export retry"));
+        }
+        // Asked before the hash as well as after it: a refusal should not take that long.
+        self.retryable(&mut self.inner.runs.lock_recover(), &job)?;
+        let (kept, path) = self.kept_checkpoint(&job)?;
+        if let Some(x) = job.export_only.as_mut() {
+            (x.kept, x.checkpoint) = (Some(kept), path);
+        }
         let _admit = self.inner.admit.lock_recover();
         let before;
         {
             let mut runs = self.inner.runs.lock_recover();
-            if self.stopped() {
-                return Err(STOPPED.into());
-            }
-            self.inner.refuse_guest()?;
-            if runs
-                .iter()
-                .any(|r| r.state.is_busy() && same_model_name(&r.name, &job.name))
-            {
-                return Err(format!(
-                    "a run training {} is already queued or running",
-                    job.name
-                ));
-            }
-            let Some(r) = runs.iter_mut().find(|r| r.id == id) else {
-                return Err(format!("no run {id}"));
-            };
-            if r.state != RunState::Failed {
-                return Err(format!("run {id} is {}, not failed", r.describe()));
-            }
-            if let Some(why) = run_in_use(r) {
-                return Err(why);
-            }
+            let r = self.retryable(&mut runs, &job)?;
             before = (r.percent, std::mem::take(&mut r.detail), r.finished.take());
             r.state = RunState::Queued;
             r.retrying = true;
@@ -2081,6 +2219,134 @@ fn contain_panic(inner: &Inner, id: &str, is_task: bool, panic: &str) {
     }
 }
 
+/// The start of a training, on the ledger: its training folder, for [`record_end`]. None for an
+/// export retry (it never writes there), and for a run that could not be recorded: it trains, but
+/// has no Retry export.
+fn record_start(inner: &Inner, job: &TrainJob) -> Option<PathBuf> {
+    if job.export_only.is_some() {
+        return None;
+    }
+    let folder = inner
+        .training_folder(&job.run_dir)
+        .filter(|f| super::retry::is_run_dir(&job.run_dir, &job.id, f));
+    let Some(folder) = folder else {
+        tracing::warn!(
+            run = %job.id,
+            "{} is not this run's folder under the training folder: it gets no Retry export",
+            job.run_dir.display()
+        );
+        return None;
+    };
+    match inner
+        .ledger
+        .open(&job.id, &folder, job.request.recipe.family)
+    {
+        Ok(true) => Some(folder),
+        Ok(false) => {
+            tracing::warn!(run = %job.id, "the training ledger has this run already: it gets no Retry export");
+            None
+        }
+        Err(e) => {
+            tracing::error!(run = %job.id, "the training ledger was not written ({e:#}): if this run fails, it gets no Retry export");
+            None
+        }
+    }
+}
+
+/// The end of a training, on the ledger: closed when it finished or was cancelled, failed with the
+/// hash of what it left. A run ended by the process's stop stays open: the next start settles it
+/// ([`settle_open`]). On the queue's thread, no lock of the queue held.
+fn record_end(
+    inner: &Inner,
+    job: &TrainJob,
+    folder: &Path,
+    result: &Result<RunOutcome, TrainError>,
+) {
+    let done = match result {
+        Err(_) if inner.exiting.load(Ordering::SeqCst) => return,
+        Ok(_)
+        | Err(TrainError {
+            cancelled: true, ..
+        }) => inner.ledger.close(&job.id, folder),
+        Err(_) => {
+            let trainer = job.request.recipe.family.trainer();
+            let work = super::retry::work_dir(&job.run_dir);
+            // A stop during the hash ends it, and the entry stays open.
+            let Some(left) = ledger::read_failed(&job.id, trainer, &work, &inner.exiting) else {
+                return;
+            };
+            inner.ledger.fail(&job.id, folder, left)
+        }
+    };
+    if let Err(e) = done {
+        tracing::error!(run = %job.id, "the end of the run was not written to the training ledger ({e:#}); the next start of the service does it");
+    }
+}
+
+/// An owner's start: the folder's runs whose ledger entries are still open (the process crashed or
+/// stopped under them) become failed, with the hash of what they left. Hashed on a thread of its
+/// own, so the start (a request's, or the service's) never waits; until a run's turn came, its
+/// retry is refused ([`CHECKING`]). Nothing for a guest. A run another process still trains keeps
+/// its open entry ([`STILL_RUNNING`]), as does one not reached when the queue stops.
+fn settle_open(inner: &Arc<Inner>) {
+    let folder = {
+        let stores = inner.stores.lock_recover();
+        if stores.guest {
+            return;
+        }
+        stores
+            .runs
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    };
+    let Some(folder) = folder else { return };
+    let mut open = match inner.ledger.unsettled(&folder) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("{e}. Until that is solved, no failed training run can be retried");
+            return;
+        }
+    };
+    open.retain(|e| !matches!(busy::probe(&folder.join(&e.run)), busy::State::Live));
+    if open.is_empty() {
+        return;
+    }
+    *inner.settling.lock_recover() = open.iter().map(|e| e.run.clone()).collect();
+    /// However the thread ends, nobody waits for it any more.
+    struct Over(Arc<Inner>);
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.settling.lock_recover().clear();
+            self.0.settled.notify_all();
+        }
+    }
+    let over = Over(Arc::clone(inner));
+    let spawned = std::thread::Builder::new()
+        .name("training-ledger".into())
+        .spawn(move || {
+            let inner = &over.0;
+            for e in open {
+                let work = super::retry::work_dir(&folder.join(&e.run));
+                let Some(left) =
+                    ledger::read_failed(&e.run, e.family.trainer(), &work, &inner.stop)
+                else {
+                    return;
+                };
+                if let Err(x) = inner.ledger.fail(&e.run, &folder, left) {
+                    tracing::error!(run = %e.run, "the training ledger was not written ({x:#}): restart the service to retry this run's export");
+                }
+                inner.settling.lock_recover().remove(&e.run);
+                inner.settled.notify_all();
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!(
+            "checking the checkpoints of interrupted training runs did not start ({e}); restart the service to retry them"
+        );
+    }
+}
+
 /// Run one training run on the queue's thread (see [`worker_loop`]).
 fn run_job(inner: &Inner, mut job: TrainJob) {
     if inner.cancelled.lock_recover().remove(&job.id) {
@@ -2091,6 +2357,8 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
     let Some(claimed) = claim(inner, &id, |flip| inner.update(&id, |r| flip(&mut r.state))) else {
         return;
     };
+    // Before anything of the run is on disk, and before `runs.json` says it runs.
+    let recorded = record_start(inner, &job);
     inner.persist();
     job.reuse_from = group_data_dirs(&inner.runs.lock_recover(), &job);
     inner.start_clock(&id);
@@ -2200,6 +2468,10 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
         claim.finish();
     }
     drop(claimed);
+    // Before `runs.json` says how it ended; the record stays Running meanwhile.
+    if let Some(folder) = recorded {
+        record_end(inner, &job, &folder, &result);
+    }
     match result {
         Ok(out) => {
             tracing::info!(run = %id, model = %job.name, "training finished in {:.0} s: {}", started.elapsed().as_secs_f64(), out.output.onnx.display());
