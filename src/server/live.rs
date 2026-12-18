@@ -1419,7 +1419,7 @@ pub(super) mod tests {
         );
     }
 
-    /// RR-C1 end to end: while a save from a page is inside its file write (holding
+    /// RR-Q3 end to end: while a save from a page is inside its file write (holding
     /// `apply_lock` and the store's writer lock), `GET /v1/config` (full and minimal) and the
     /// request handlers' config reads answer with the previous config; after it, the new one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

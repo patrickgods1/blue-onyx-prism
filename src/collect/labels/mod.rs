@@ -1458,8 +1458,8 @@ const LOCK_FILE: &str = ".labels.lock";
 /// waiting, and the next one waits again.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How long a folder whose lock cannot work (it will not open or lock) goes without one before it
-/// is tried again. A lock that is merely held is never given up on: the next write would then
-/// race the holder, with its work lost.
+/// is tried again. A lock that is merely held never gets this pause: every write tries it again,
+/// or the next write would race the holder, with its work lost.
 const LOCK_RETRY: Duration = Duration::from_secs(60);
 /// Wait for a lock that outlasted [`LOCK_WAIT`] until it is next taken: writes still respect it
 /// the moment it frees, without each costing the long wait while a process stays stopped.

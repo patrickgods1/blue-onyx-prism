@@ -23,7 +23,7 @@ elsewhere; never keep two copies that can drift apart.
 |---|---|---|---|
 | How-to guide | `docs/guides/`, `docs/training/` | What a reader does and why, step by step, with the settings that matter for the task | Installing, connecting Blue Iris, training a model |
 | Reference | `docs/reference/` | Complete, exact lists: every key, route, command, metric, file format, term | `config.md`, `http-api.md` |
-| Explanation | `CLAUDE.md`, *Architecture* (moving to a guide of its own) | How the parts fit, the rules that keep them correct, and why it was built this way | The request path, the design decisions |
+| Explanation | `docs/ARCHITECTURE.md` (and `docs/DEVELOPMENT.md` for building and testing) | How the parts fit, the rules that keep them correct, and why it was built this way | The request path, the design decisions |
 | Evidence | `docs/research/` | Measurements and studies, each dated, with its hardware, version and method | Auto-label tier measurements |
 
 Two more folders hold what is not maintained as current documentation:
@@ -147,3 +147,5 @@ Some tests read the docs, so these formats are fixed:
 
 - [Docs index](README.md)
 - [`CLAUDE.md`](../CLAUDE.md): the map AI agents start from
+- [ARCHITECTURE.md](ARCHITECTURE.md): the explanation pages' home; a change to a flow, a rule or a design decision
+  updates it in the same pull request

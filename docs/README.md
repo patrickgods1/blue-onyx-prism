@@ -61,7 +61,8 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 
 | To | Read |
 |---|---|
-| Build, test, find your way around the source | [Developer setup](../README.md#developer-setup) |
+| Build, test, follow the code conventions | [Development](DEVELOPMENT.md) |
+| Understand how the parts fit, their rules and the design decisions | [Architecture](ARCHITECTURE.md) |
 | Write or move documentation | [Writing the docs](WRITING_DOCS.md) |
 | Release a version | [Release checklist](RELEASE_CHECKLIST.md) |
 | Audit records and plans | [`history/`](history/) |
