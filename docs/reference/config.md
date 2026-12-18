@@ -155,7 +155,7 @@ and the default model; every key is in the *Models JSON* under it):
 |---|---|---|
 | `name` | file stem | Name in `/v1/vision/custom/{name}` and Blue Iris; unique, case-insensitive. Applies: model reload (a rename is a remove plus an add). UI: Models JSON |
 | `path` | (required) | `.onnx` or OpenVINO IR `.xml` (with its `.bin`); relative paths resolve against the executable directory (or `download_dir`). Applies: model reload. UI: Models JSON, *Add a model by path* |
-| `family` | `"auto"` | `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr` (see [Features](../../README.md#features); fine-tuned RF-DETR needs `rfdetr`). Applies: model reload. UI: Models JSON, *Add a model by path* |
+| `family` | `"auto"` | `auto`, `yolo26`, `yolo5`, `yolo8`, `rtdetr`, `detr`, `rfdetr` (see [Families and their tensors](../ARCHITECTURE.md#families-and-their-tensors); fine-tuned RF-DETR needs `rfdetr`). Applies: model reload. UI: Models JSON, *Add a model by path* |
 | `classes` | `null` | YAML with `NAMES:`; default `<stem>.yaml` beside the model, then COCO-80. Path. Applies: model reload. UI: Models JSON, *Add a model by path* |
 | `device` | `null` | Device spec for this model (any spec of `list-devices`); `null` = the global `device`. Applies: model reload. UI: yes (Models card) |
 | `confidence_threshold` | `null` | Minimum confidence for this model; `null` = the global one. Number 0-1. Applies: at once. UI: yes (Models card) |

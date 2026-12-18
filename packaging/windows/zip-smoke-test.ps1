@@ -364,7 +364,7 @@ foreach ($n in @('dataset', 'dataset\smoke', 'dataset\smoke\frame.labels.json', 
 if (Test-Path -LiteralPath (Join-Path $Root 'training\r1\work')) { Fail 'robocopy /XD work copied a run''s work folder' }
 # The test's models file is no model: the service is to start on the one it downloads.
 Remove-Item -LiteralPath (Join-Path $Root 'models\IPcam-general.onnx')
-# The config copied as it was, then the second run (README's step 4) checks what it names: no
+# The config copied as it was, then the second run (step 4 of docs/guides/install.md "Upgrading an archive install") checks what it names: no
 # download_dir (the service would keep its data in the install dir), then a relative cache_dir and
 # log_path (the old folder's, now the install dir's), and then no cache_dir (the service's default
 # is beside its exe), are refused; with both in the data root it passes.
@@ -398,7 +398,7 @@ if ($r.Text -match 'WARNING') { Fail "the run with the reviewed config warned: $
 if ((Get-Svc).StartMode -ne 'Disabled') { Fail "after the second -NoStart run the service starts $((Get-Svc).StartMode), not Disabled" }
 $x = @(Get-Explicit (Join-Path $Root $Cfg))
 if ($x.Count -gt 0) { Fail "the copied config has entries of its own ($($x -join ', '))" }
-# README's step 5, before the service first starts: the old folder goes through the new program's
+# Step 5 of docs/guides/install.md "Upgrading an archive install", before the service first starts: the old folder goes through the new program's
 # link-safe delete; its links are deleted as links, their targets stay.
 & (Join-Path $Inst 'blue-onyx-prism-service.exe') --remove-data-folder $Old | ForEach-Object { Write-Host $_ }
 if (Test-Path -LiteralPath $Old) { Fail "$Old was not deleted" }

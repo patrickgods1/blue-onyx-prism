@@ -294,10 +294,11 @@ function Get-BopOldLayout([string]$Dir) {
     return $found.ToArray()
 }
 
-# The steps by hand from an earlier version's install in $Dir to the data root $DataRoot (README
-# "Upgrading an archive install" lists the same). The new service stays Disabled from step 2 to
-# step 7: it runs as the same virtual account the old one did, which can still change $Dir, so it
-# must not run while data is copied out of there, and $Dir is deleted (step 5) before it starts.
+# The steps by hand from an earlier version's install in $Dir to the data root $DataRoot
+# (docs/guides/install.md "Upgrading an archive install" lists the same). The new service stays
+# Disabled from step 2 to step 7: it runs as the same virtual account the old one did, which can still
+# change $Dir, so it must not run while data is copied out of there, and $Dir is deleted (step 5)
+# before it starts.
 function Get-BopUpgradeSteps([string]$Dir, [string]$DataRoot, [string]$ServiceName, [string]$StartName = '') {
     $cfg = Join-Path $DataRoot $BopConfigName
     return ("Upgrade by hand: " +
