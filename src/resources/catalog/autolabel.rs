@@ -686,7 +686,7 @@ pub fn autolabel_weights(key: &str) -> Option<&'static Resource> {
 /// Licence of the pinned MEVA sample.
 pub const MEVA_LICENSE: &str = "CC-BY-4.0";
 /// Attribution of the MEVA sample (CC BY 4.0 asks for it).
-pub const MEVA_ATTRIBUTION: &str = "MEVA (Multiview Extended Video with Activities), Kitware Inc. and     IARPA DIVA, https://mevadata.org, CC BY 4.0";
+pub const MEVA_ATTRIBUTION: &str = "MEVA (Multiview Extended Video with Activities), Kitware Inc. and IARPA DIVA, https://mevadata.org, CC BY 4.0";
 
 /// Pinned open footage: six five-minute MEVA clips (CC BY 4.0, fixed outdoor surveillance cameras at
 /// 1920x1072 or 352x240): a night IR camera (G639, monochrome), two thermal cameras (G475, G476), a
@@ -826,6 +826,10 @@ mod autolabel_tests {
         assert!(autolabel_weights("gdino").is_none());
         let meva = import_dataset("meva-sample").unwrap();
         assert_eq!(meva.license, MEVA_LICENSE);
+        assert!(
+            !MEVA_ATTRIBUTION.contains("  "),
+            "a run of spaces in {MEVA_ATTRIBUTION:?}"
+        );
         assert_eq!(meva.parts.len(), 6);
         assert!(meva.size() < 1_000_000_000);
         // The four docs/training/autolabel.md lists as large downloads are over the gate.
