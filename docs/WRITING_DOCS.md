@@ -32,7 +32,7 @@ Two more folders hold what is not maintained as current documentation:
   finding IDs (`RR-*`, `RA-*`). Do not rewrite them; a new audit appends its findings and
   measurements to `history/PRODUCTION_REVIEW.md`, and a fact that readers need today goes into a
   current page as well.
-- `docs/images/`: screenshots and charts. Charts are generated (`scripts/gen_readme_charts.py`).
+- `docs/images/`: screenshots and charts. Charts are generated (`scripts/docs/gen_readme_charts.py`).
 
 `README.md` at the root is the front page: what the project is, how to start, and where to read
 on. It links into the docs rather than repeating them.
@@ -85,7 +85,13 @@ Reference pages skip the quick path and say how the page is ordered instead.
   - put a one-line prose summary right before the diagram: offline copies show Mermaid as text.
 - Images: PNG screenshots in `docs/images/screenshots/` as `<name>-light.png` / `<name>-dark.png`,
   shown through `<picture>` so the reader's theme picks one, each with alt text that says what it
-  shows. Keep each under 400 KB.
+  shows. Keep each under 400 KB. Screenshots show public demo data only (the pinned MEVA clips and
+  the public benchmark sets): never a private model name, a camera frame of yours, a host name or a
+  local path.
+- Charts: edit `docs/images/charts/data.json`, then run `python3 -I scripts/docs/gen_readme_charts.py`
+  (CI runs it with `--check`). Every chart names its source page, device, image set, version and
+  date; a chart compares models or devices on one machine, never machines with each other. The
+  chart's full table lives in that source page, and the alt text carries the key numbers.
 
 ## Section pointers
 

@@ -77,6 +77,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --all                             # CI checks with: cargo fmt --check
 npm ci --ignore-scripts; node node_modules/eslint/bin/eslint.js assets   # ESLint (CI job lint-js; eslint.config.js)
 python3 -I scripts/docs/check_refs.py --check   # doc links and section pointers (CI job supply-chain)
+python3 -I scripts/docs/gen_readme_charts.py --check   # README charts match docs/images/charts/data.json (supply-chain)
 ```
 
 The CI jobs:
@@ -85,7 +86,7 @@ The CI jobs:
 |---|---|
 | `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build, integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
-| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), the shipped README's pinned links |
+| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
 
 `packaging.yml` builds and smoke-tests the native installers on pushes to main and on pull requests that touch
 the code (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `templates/`), packaging, `deploy/`, the install

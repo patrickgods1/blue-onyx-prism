@@ -267,5 +267,7 @@ jobs:
         run: python3 -I scripts/ci/check_deps.py consistency
       - name: Doc links and section pointers
         run: python3 -I scripts/docs/check_refs.py --check
+      - name: README charts match their data
+        run: python3 -I scripts/docs/gen_readme_charts.py --check
       - name: The shipped README's pinned links
         run: python3 -I scripts/docs/pin_readme.py --self-test
