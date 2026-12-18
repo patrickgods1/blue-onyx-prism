@@ -27,10 +27,10 @@ OpenVINO and ONNX Runtime models are served side by side (one ONNX Runtime flavo
   global device), shows the execution provider in use and links the latest benchmark
   recommendation.
 
-Which device suits a model differs per model and machine (on an M1, `ort:cpu` took 1.4 to 2.3 times as long as
-`openvino:cpu` depending on the model;
-[Speed and accuracy on an Apple M1](../research/performance-m1-2026-12.md)). The benchmark measures it: each
-model on each runnable device over a set of images, graded for accuracy and speed, with a detection check
+Which device suits a model, and by how much, differs per model and machine (on an M1, `ort:coreml` was fastest
+for every model measured, while `ort:cpu` took 1.4 to 2.3 times as long as `openvino:cpu` depending on the
+model; [Speed and accuracy on an Apple M1](../research/performance-m1-2026-12.md)). The benchmark measures it:
+each model on each runnable device over a set of images, graded for accuracy and speed, with a detection check
 against the CPU when the run includes a CPU device. Device specs and the `auto` pick: [Devices](devices.md).
 
 ## Run a benchmark

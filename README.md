@@ -466,6 +466,14 @@ them as a sample. The benchmark image sets and their licences:
 This page used to hold the whole manual. Links into its old sections land here; each points at the section's
 new home.
 
+### Configuration
+
+[Configuration reference](docs/reference/config.md): every key of the config file.
+
+### Upgrading an archive install
+
+[Upgrading an archive install](docs/guides/install.md#upgrading-an-archive-install) in the install guide.
+
 ### Running as a service
 
 [Running as a service](docs/guides/install.md#running-as-a-service) in the install guide.
