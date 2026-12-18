@@ -1045,7 +1045,10 @@ fn forwarded_requests_are_never_forwarded_again() {
     assert_eq!(label(&r), "c2");
     assert_eq!(day.script.submits(), 0);
     assert_eq!(night.script.submits(), 1);
-    assert_eq!(day.handle.metrics.night_routed(), 1);
+    // The primary counts the frame after handing it over, so the night model's reply can come first.
+    wait_until("the primary to count the routed frame", || {
+        day.handle.metrics.night_routed() == 1
+    });
     assert_eq!(night.handle.metrics.night_routed(), 0);
     for r in RouteFallback::ALL {
         assert_eq!(night.handle.metrics.night_fallback(r), 0, "{r:?}");
