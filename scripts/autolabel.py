@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Auto-label dataset frames for review (Blue Onyx Prism, `blue-onyx-prism train autolabel`).
 
-Labelers, per frame (docs/TRAINING.md, "Auto-label"):
+Labelers, per frame (docs/training/autolabel.md):
 
   1. MM-Grounding-DINO (open vocabulary, Hugging Face transformers, Apache-2.0): one text prompt per
      class plus its synonyms ("raccoon", "Virginia opossum", ...), batched so each prompt stays under
@@ -60,7 +60,7 @@ next one is on the GPU; the output is the same without it. The
 service runs this file (embedded in the binary) in its training environment
 (<data root>/tools/train-env), offline, with weights it downloaded and SHA-256 checked.
 
---zoom-pairs is the overlap check's detector (`blue-onyx-prism train overlaps`, docs/TRAINING.md,
+--zoom-pairs is the overlap check's detector (`blue-onyx-prism train overlaps`, docs/training/autolabel.md,
 "Overlap suggestions"): RF-DETR L on a padded crop of each union, detections in frame coordinates.
 Input: JSONL, one object per frame: `{"frame": "<rel>", "path": "<image>", "crops": [{"id": 0,
 "union": [x0, y0, x1, y1]}]}`. Output (`--out`): JSONL, one line per finished crop, flushed after each
@@ -365,7 +365,7 @@ def vlm_question(label: str) -> str:
     """The VLM's question about a box of class `label`. A seven-way "what is this" prompt called 75
     of 171 real people "plant"; this wording, measured on the same crops, confirmed 169 of 173 real
     objects and 50 of 1,352 false boxes on one camera; on public sets its yes is 77% real and its no
-    still 40% real, so it ranks boxes and never hides one (docs/TRAINING.md, "Measuring auto-label").
+    still 40% real, so it ranks boxes and never hides one (docs/training/autolabel.md, "Measuring auto-label").
     Do not reword it without measuring."""
     return f"Is there a real {label.replace('_', ' ')} in this image? Answer yes or no."
 

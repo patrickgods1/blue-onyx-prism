@@ -1,5 +1,5 @@
 //! The per-frame record (the sidecar JSON next to every saved frame, schema
-//! [`RECORD_VERSION`], documented in `docs/DATASET.md`) and the pure bucket decision
+//! [`RECORD_VERSION`], documented in `docs/reference/file-formats.md`) and the pure bucket decision
 //! [`decide`].
 
 use crate::model::filters::SuppressReason;
@@ -172,7 +172,7 @@ pub struct ImageInfo {
     pub original: bool,
 }
 
-/// The sidecar JSON of one saved frame (`docs/DATASET.md`).
+/// The sidecar JSON of one saved frame (`docs/reference/file-formats.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub version: u32,
@@ -240,7 +240,7 @@ pub struct Record {
     pub peer: Option<String>,
 }
 
-/// The dedup's view of a kept frame (`docs/DATASET.md`, "Sidecar JSON"): small, additive, for
+/// The dedup's view of a kept frame (`docs/reference/file-formats.md`, "Sidecar JSON"): small, additive, for
 /// tuning the rule on live data later.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DedupInfo {
@@ -275,7 +275,7 @@ impl DedupInfo {
     pub const SKIPS_DEDUP: &str = "skips_dedup";
 }
 
-/// Provenance of an imported frame (`docs/DATASET.md`, "Imported frames").
+/// Provenance of an imported frame (`docs/reference/file-formats.md`, "Imported frames").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Provenance {
     /// The import's id (`<UTC time>-<4 hex>`).

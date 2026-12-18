@@ -14,8 +14,9 @@ Where detail lives: `docs/README.md` is the index. `docs/reference/` holds the e
 benchmark image set `bench-images.md`, generated `glossary.md`). `docs/guides/` holds the user guides (`install.md`
 incl. services and Docker, `devices.md`, `models.md` incl. exports, `network-and-accounts.md`: HTTPS / accounts /
 network rule / elevated runs, `web-ui.md`, `benchmark.md`, `night-ir.md`, `monitoring.md`, `troubleshooting.md`);
-`docs/research/` dated measurements. `docs/TRAINING.md` (import, auto-label, overlaps, dataset check, Refine tab,
-Train area, training), `docs/DATASET.md` (collector, buckets, Review queue, export), `docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
+`docs/research/` dated measurements. `docs/training/` the training journey (`README.md` overview + Train area,
+`collect.md`, `import.md`, `autolabel.md` incl. overlaps, `review.md` incl. the queue); `docs/TRAINING.md` (dataset
+check, Refine tab, dataset assembly, runs) and `docs/DATASET.md` (export) hold what has not moved yet; `docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
 any doc). `docs/history/` (PLAN, REVIEW_PLAN, PRODUCTION_REVIEW: audit findings, measurements) is history and may
 not match the code. Every source file starts with a
 `//!` doc stating its responsibility (constants and their rationale are documented there); `src/lib.rs` has the module map.
@@ -55,7 +56,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 npm ci --ignore-scripts; node node_modules/eslint/bin/eslint.js assets   # ESLint (CI job lint-js; eslint.config.js)
 python3 -I scripts/ci/check_deps.py consistency|upstream|audit|conflicts   # Python pins (docs/RELEASE_CHECKLIST.md)
-python scripts/research/eval_autolabel.py --self-test   # auto-label scoring (docs/TRAINING.md, "Measuring auto-label")
+python scripts/research/eval_autolabel.py --self-test   # auto-label scoring (docs/training/autolabel.md, "Measuring auto-label")
 ```
 
 Commands that act on a service (`admin-token`, `user`, `setup-code`, `tls-*`, `hf-login`) take `--config <file>` and
@@ -385,7 +386,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     Python (`inherited()` drops `HF_*`); the bearer goes only to huggingface.co; a 401/403 there is a typed refusal
     (`Refusal::NeedsLogin|NeedsAccess`); `without_url()` keeps signed CDN URLs out of logs and state.
 
-- **Collector** (`src/collect/`, `collect` config, default off; docs/DATASET.md): after the reply the worker `try_send`s the
+- **Collector** (`src/collect/`, `collect` config, default off; docs/training/collect.md): after the reply the worker `try_send`s the
   upload + a v1 sidecar to one collector thread (buckets, per-camera rate limits (shorter `empty.night_interval` for
   night/IR) and dedup keyed by `camera@peer_group(client)` (`store::limit_key`, likewise `static_memory::memory_key`;
   the dataset folder and `camera_key` ignore the client; the sidecar `peer` is only written), dedup that most buckets skip: dHash + `blockdiff` thumbnail both must agree, `collect.dedup_mode`,
@@ -414,8 +415,8 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `<dataset root>/.index.lock` (`layout::append_index`, `rewrite_index`).
   - An unavailable review folder is `folder_missing`, never an empty dataset. Uninstall keeps data unless asked.
 
-- **Review labels** (`src/collect/labels/`, `/train/review`, `assets/review.js`; formats and rules in docs/DATASET.md
-  "Review labels", tiers and labelers in docs/TRAINING.md "Auto-label").
+- **Review labels** (`src/collect/labels/`, `/train/review`, `assets/review.js`; formats in docs/reference/file-formats.md,
+  rules in docs/training/review.md, tiers and labelers in docs/training/autolabel.md).
   - Per-frame `<stem>.labels.json` (v1), written only through `labels::update`. A save checks `revision` (409). A save whose
     body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value (`server::review::SentLists`); a
     present key, `[]` included, is the client's.
@@ -458,7 +459,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `INDEX_CEILING_BYTES`, then walking. Walks use `layout::Walker` and `crate::parallel::map_all`; label writes stay on
     one thread. Its row sizes are asserted in tests (keep them compact).
   - Repeats (`repeats.rs`), rejected spots (`spots.rs`, `triage::apply_spots`) and parked spots (`<review_dir>/spots/`,
-    own mutex, never under the label write lock): docs/TRAINING.md "Spot memory of fixed cameras". Parking a spot
+    own mutex, never under the label write lock): docs/training/autolabel.md "Spot memory of fixed cameras". Parking a spot
     (`POST /v1/review/spots/parked`) refuses a label that never parks (`statics::may_be_static`, 400); the labels
     answer lists `parkable` (wanted classes plus this frame's box labels) for the page's Real, parked. Spots parked
     before that rule still apply until retired.
@@ -469,7 +470,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `ignoreOverlap`, ...) are tested in `tests/it/js_review_refine.rs`; Shift+Q looks in zoomed quarters
     (`ReviewTouch.quarterView`).
 
-- **Overlap suggestions** (`collect/labels/overlaps.rs`, job `training/overlaps/`, `train overlaps`; docs/TRAINING.md
+- **Overlap suggestions** (`collect/labels/overlaps.rs`, job `training/overlaps/`, `train overlaps`; docs/training/autolabel.md
   "Overlap suggestions"): assist mode only, because a blind test of automatic drops removed a real object 13 of 99
   times. **Only ever writes `LabelFile.overlap_suggestions`** (`overlaps::apply` under `labels::update`; no box state,
   status, `reviewed_at` or `overlaps_checked`). The page's `e` (`acceptOverlap`, twin `overlaps::accept`) rejects as
@@ -499,7 +500,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `floor.rs`, `coverage.rs`); pure page sentences in `globalThis.RefineFloor` (`assets/train-refine.js`,
     node-tested).
 
-- **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/TRAINING.md "Train area"):
+- **Train area** (`server/train/`, `templates/train/`, `assets/train-area.js`; docs/training/README.md "Train area"):
   nine tabs `/train/{collect,import,autolabel,review,refine,dataset,train,models,jobs}`, each a side-rail item; a tab's
   form posts are under it (`/train/<tab>/<action>`). Every tab includes `templates/train/head.html` (sr-only h1, the
   strip, train-area.js). The rail names `/train/models` "Trained models" (Review's narrow rail "Trained",
@@ -510,7 +511,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
   the rail's `?rail=1` ask off the Train tabs starts a walk at most every `RAIL_GAP` (5 min), also past `keep_for` or a
   rescan; `job.state` running|paused|queued, `jobs` counted from the Jobs tab's own list (`jobs::view`, memory only);
   the check steps' counts come from `server::refine::open_cached`, never waited for). Counts: one definition per word
-  (docs/TRAINING.md "Counts"): collected = the dataset index count; to review = `Tally.queued_to_review` (Review's
+  (docs/training/README.md "Counts"): collected = the dataset index count; to review = `Tally.queued_to_review` (Review's
   default Remaining plus frames whose details file does not read; a test pins it); `frames_not_sent` = unreviewed,
   never queued. A changed meaning gets a new JSON key, never an old key repurposed. `train::next_step` continues past
   training: `benchmark_model` (the only step that leaves the area; `benchmark.json` names cached per file stamp,
@@ -564,7 +565,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     not count toward timeouts. Epoch history is `<run dir>/history.jsonl`; readers that draw no charts use
     `TrainingService::records` (runs without history).
 
-- **Import and auto-label** (`training/import/`, `training/autolabel/`; docs/TRAINING.md "Footage import",
+- **Import and auto-label** (`training/import/`, `training/autolabel/`; docs/training/import.md,
   "Auto-label"): import selects frames by scene change + dHash + SigLIP k-center, licence confirmed, free-space checked.
   Auto-label proposes pending `auto` boxes (MM-Grounding-DINO + RF-DETR L, VLM / SigLIP checks); a VLM no ranks, never
   hides.
@@ -717,7 +718,7 @@ loaded library's version (the resolver's hypothetical probe carries the version 
     `fill` with `{action}` placeholders; `js_review_keys.rs` checks placeholders, card actions and `review.html`'s
     `<kbd>`s; every card / save sentence goes through `K.fill`). Buttons show their key in `kbd.rv-key` (hidden
     under `hover: none`).
-  - Review layout (docs/DATASET.md): the work area fits the window, so a frame never scrolls the page on load.
+  - Review layout (docs/training/review.md): the work area fits the window, so a frame never scrolls the page on load.
     `sizeStage` measures what is around the frame (the bars, `cardPeek`, an `aboveSizes` ResizeObserver; the Review
     strip's place is reserved before it fills). Two columns: `--rv-fit`, and with no width kept the panel's automatic
     width `--rv-side-auto`: at least `sideNeed` (its buttons and question line at their natural width), at most

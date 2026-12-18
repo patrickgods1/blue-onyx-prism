@@ -1,65 +1,12 @@
 # Training custom models
 
-Blue Onyx Prism can fine-tune a detection model on frames from your own cameras: frames the
-[dataset collector](DATASET.md) saved, reviewed on the **Review** page and exported in YOLO format.
-The result is a static ONNX model next to the others, added to the config and benchmarked on frames
-it did not train on: whole camera days when there are several (other days of the same camera may
-train), a share of the frames when there is only one. Use it as the default model, as the `night_model` of
-another model (IR and dark frames) or as a `verify` model.
-
-Training runs only when you start it (the Train area's Train tab or `blue-onyx-prism train run`), never from
-`auto_download`.
+Training on your own cameras starts at [docs/training/README.md](training/README.md), the overview of
+the steps. The sections below that are not yet moved to `docs/training/` are still here; moved ones keep
+their heading and a link.
 
 ## Can this machine train?
 
-`blue-onyx-prism train capability` and the top of the Train tab answer this. Training needs one
-of:
-
-| Hardware | PyTorch build | Notes |
-|---|---|---|
-| NVIDIA GPU, compute capability 6.1-9.0 (GTX 10xx Pascal to Hopper), Windows or Linux x86_64 | CUDA 12.6 (`cu126`) | Any driver that supports CUDA 12. The 12.6 wheels carry kernels for 5.0, 6.0, (6.1 on Windows), 7.0, 7.5, 8.0, 8.6, 9.0; a GPU uses the kernels of its major version with the highest minor not above its own (8.9 Ada runs the 8.6 kernels). |
-| NVIDIA GPU, compute capability 10.0 / 12.0 (Blackwell, RTX 50xx) | CUDA 13.0 (`cu130`) | Needs a CUDA 13 driver; the 12.6 build has no Blackwell kernels. |
-| Apple silicon, macOS 14+ | PyPI (MPS) | The families that passed a 1-epoch MPS smoke run (below). |
-
-Not supported: Intel and AMD GPUs (no pinned PyTorch build), Intel Macs, Linux arm64, CPU-only
-machines. When training is
-not available the page and the CLI say why for every GPU and give the by-hand path. The scripts are
-in the `scripts` folder of the release archives and installers. The service does not read those copies:
-it runs the ones embedded in the binary. On a machine with a GPU, or slowly on this one's CPU:
-
-```sh
-blue-onyx-prism train prepare --out prepared   # the same data options as `train run`
-uv venv --python 3.11 .venv
-uv pip install -r scripts/requirements-model-train.txt
-# yolo26n.pt from https://github.com/ultralytics/assets/releases (AGPL-3.0, so is the result)
-.venv/bin/python scripts/train_model.py --trainer ultralytics --family yolo26 --size n --name my-model \
-  --weights yolo26n.pt --data prepared --out-dir models --work train-work \
-  --export-script scripts/export_model.py --allow-cpu    # Windows: .venv\Scripts\python.exe
-```
-
-Then add `models/my-model.onnx` with its `.yaml` on the Config page (*Add a model by path*).
-`--allow-cpu` lets the run fall back to the CPU and changes nothing when PyTorch sees a GPU. It ran end to
-end, on a small synthetic set: 18 images, 1 epoch at 640 px, ONNX export and its check, 9 s on an Apple
-M-series CPU with `--device cpu`. A real dataset on a CPU takes far longer than that suggests, and the
-pinned environment is a large download. Docker images do not hold these scripts.
-
-Sizes whose estimated memory does not fit the GPU even at batch 1 are shown but cannot be ticked.
-
-**Several NVIDIA GPUs.** Every qualifying GPU is an option (`cuda_options` in `GET /v1/train`
-and `train capability --json`, the one with the most VRAM first); that first one is the automatic
-pick. With more than one, the Auto-label tab shows a **GPU** select under Advanced (labelers
-mode) and the Train tab shows one under Advanced, and the CLI takes `--gpu cuda:N` (`train run`,
-`train autolabel`; `train capability` lists them). The choice is checked when the run is queued: an
-unknown ordinal, a GPU PyTorch cannot run on (with its reason) or a CUDA ordinal on a Mac is an
-error naming the usable GPUs; on Apple silicon and with one GPU there is nothing to choose (`mps` /
-empty only). The run records the device it resolved to (`gpu` in `runs.json` / the task's request;
-the auto-label title says `auto-label on cuda:N`), trains with `--device cuda:N`, and the self-check
-runs its test kernel on that GPU. A GPU on the other PyTorch build (a Blackwell `cu130` card next to
-a `cu126` one) sets up that build's environment, which replaces the other one in `tools/train-env`
-(the large-download confirmation names it). The batch is suggested for the chosen GPU's memory; the
-page's size grid shows the automatic pick's estimates. `N` is the CUDA driver's ordinal, which is
-PyTorch's because the child process inherits the service's `CUDA_VISIBLE_DEVICES` and
-`CUDA_DEVICE_ORDER` (the only GPU variables the export runner passes through).
+Moved to [Can this machine train?](training/README.md#can-this-machine-train).
 
 ## Families
 
@@ -250,7 +197,7 @@ The Train tab lists the folders in `training.datasets` and the Dataset tab's exp
    does not parse stops the export and every run (`train run`, the Train tab, `train prepare`) until it
    reads; nothing moves or rewrites it. The dataset check's fold runs ignore it (their split is the fold).
    The Review queue's Recommended order reads the list too (read only), with the hash split's days, and
-   steers each camera's class and scene to 20 held-out boxes before its training days (docs/DATASET.md
+   steers each camera's class and scene to 20 held-out boxes before its training days (docs/training/review.md
    "Recommended (default)", *Held-out steering*): per-class recall per camera then has enough objects
    to be scored. The held-out set leans to the frames that order serves; the random picks
    (`heldout:random`, below) stay the unbiased figure.
@@ -340,7 +287,7 @@ Before the Export button, the Dataset tab's Export card can show two lines (`ass
    use `night+ir` for both (what `night` used to mean). Saved requests and configs with the old
    spellings still load. In-scope frames with [ignore regions](#ignore-regions) leave the pool next.
    **Parked-spot cap**: frames whose only boxes a labelers run accepted at a parked spot
-   ([Spot memory](#spot-memory-of-fixed-cameras)) are nearly the same crop again and again, so at most
+   ([Spot memory](training/autolabel.md#spot-memory-of-fixed-cameras)) are nearly the same crop again and again, so at most
    20 of them per spot stay for training and validation together, by seeded rank
    (`dataset::PARKED_CAP`). A frame with several spots stays while one of them has room. The rest
    count as `parked_capped` in `dataset.json`, with a warning. Held-out frames are not capped. The
@@ -1598,903 +1545,87 @@ one (at most 8).
 
 ## Footage import
 
-`blue-onyx-prism train import` and the **Import** tab put frames from other
-sources into the dataset folder (`collect.dir`), in the collector's layout, so they show on the
-Collect tab (*Imported footage*) and on the Review tab (they are queued for review) like collected
-frames.
-
-`--out-dir <dir>` (the page's *Save frames to*, with a native folder picker) writes them to another
-folder instead, in the same layout with its own `imports.jsonl` and review queue. The Collect tab
-shows only `collect.dir`; to review the frames, choose the folder on the Review tab (*Folder under
-review*, `collect.review_dir`). The page accepts a browsable folder or one picked in the native
-dialog, like the source path.
+Moved to [Footage import](training/import.md).
 
 ### Sources
 
-| Source | How | Licence |
-|---|---|---|
-| A video (`.mp4`, `.mkv`, `.avi`, `.mov`), an image, or a folder of them | `--path`; the page's *Browse...* lists folders and videos (`GET /v1/fs/browse?kind=video`). Folders are walked 6 levels deep, up to 20 000 files. | You confirm it (`--confirm-license`; default text "own footage") |
-| Blue Iris clip and alert folders | the same `--path`: `Cam.20240315_083012.mp4` clips and `Cam.20240315_083012.123456.jpg` alert snapshots. The camera folder and the recording time come from the file name (wall time, read in the configured `timezone`). `.bvr` clips cannot be read (Blue Iris's own format): they are counted and the report says to export them to MP4 in Blue Iris. | You confirm it |
-| A video URL | `--url`, downloaded with yt-dlp (pinned in the environment): loopback, private and other internal addresses are refused, by name and after resolving it (a redirect to one is not checked, because yt-dlp follows redirects itself); no playlists, no live streams, a video-only format up to 1080 p (so no ffmpeg binary is needed to merge streams), at most 2 GB. What the site reports (title, uploader, page URL, licence) goes into the provenance next to your confirmation; a different site licence is a warning. | `--license` (required) and `--confirm-license` |
-| Pinned open footage | `--dataset meva-sample`: six five-minute MEVA clips (Kitware / IARPA, mevadata.org, **CC BY 4.0**; fixed outdoor cameras: a night IR camera, two thermal cameras, a lit night camera, two day cameras; 307 MB), SHA-256 pinned, downloaded by the download manager into `<data root>/train-data/meva-sample`. Frames carry the attribution. The full MEVA corpus (328 h, 516 GB, `s3://mevadata-public-01/drops-123-r13/`) is not pinned; more clips can be added to the catalog the same way. | Pinned (CC BY 4.0) |
-
-**Refused**: URLs of sites that list unsecured or private cameras without their owners' consent
-(Insecam and the like: `insecam.*`, `opentopia.com`, `shodan.io`, ... `training::import::source::DENYLIST`,
-subdomains included) whatever licence is claimed, and anything but `http://` / `https://` (a camera's
-`rtsp://` stream: record a clip and import the file). Scraping of cameras is not supported.
+Moved to [Sources](training/import.md#sources).
 
 ### Preview and the candidate budget
 
-An import reads at most 20 000 candidate frames (`MAX_CANDIDATES_TOTAL`). Before anything is
-extracted, `select::budget` shares them fairly: the cameras of the videos (from the file names, or
-`--camera`) and the images (one more group) get equal shares, water-filled (a group that cannot use
-its share leaves the rest to the others); a camera's share is split equally by its videos, each at
-most `--max-candidates` (1500) and at least 1. Each video's share is its `--max-frames`. Images over
-their share are an even spread (stride-sampled, not cut from the end); with more videos than the
-budget has frames, a camera reads one frame of an even spread of its videos and the report warns.
-So 200 clips of four cameras plus 5 000 alert snapshots read 80 frames per clip and 4 000 snapshots,
-where before the first clips by name took everything and the snapshots none. The final cut to
-20 000 stays as a guard only.
-
-`GET /v1/import/preview?path=<p>[&camera=<c>][&max_candidates=<n>]` (admin, the same path
-check as the import, so natively picked folders work) answers what an import would read: the video
-and image counts, videos per camera, the total size, the `.bvr` and other files skipped, whether
-the listing was cut at 20 000 files, the largest and smallest per-video share, skipped videos, images
-used, the warnings and one `summary` line. The Import tab shows that line under the path field
-(debounced, also after *Browse...* fills it), e.g. "12 videos from 4 cameras, 240 images (3.1 GB);
-2 .bvr skipped; up to 1,500 frames per video". *Candidates per video* in the page's Sampling options
-is `--max-candidates`.
+Moved to [Preview and the candidate budget](training/import.md#preview-and-the-candidate-budget).
 
 ### Parallel extraction and hardware decoding
 
-Videos are extracted `--workers` at a time (default 0 = half the physical cores, 1 to 4; at most 16;
-never more than the videos), one `import_footage.py extract` process each, on scoped threads. The
-workers send their output lines and results to the job thread, which alone reports progress
-("videos 3/12 done; reading a.mp4, b.mp4"); the results are put back in video order before the dedup
-(which keeps the first of near duplicates), so the outcome does not depend on which video finished
-first. A video that fails is a warning (`<file>: not read (...)`); a cancel stops every worker (the
-running helpers are killed, no further video starts). The full-resolution pass of the kept frames
-(`import_footage.py frames`, below) runs the same way, as many videos at a time; its frames, warnings
-and progress ("full resolution: 40 of 120 frames") come back in video order too, and its log lines
-carry the video's name. Measured on a GTX 1070 Ti box (i5-8500, D3D11VA, three Blue Iris clips of
-0.5-2.7 GB on a second drive, 33 kept frames, the same bytes either way, a game using the GPU
-meanwhile): 81 and 80 s one video after another, 74 and 76 s three at once. The videos share the
-hardware decoder and the drive, so the gain there is small. The SigLIP embedding step (`embed`)
-decodes and preprocesses the next batch on a thread while the GPU embeds the current one (220
-candidate frames on the same box: 6.0 and 6.3 s before, 5.5 s after, the embeddings identical to
-the byte). The helpers run below normal priority,
-like every training-environment helper ([System load](#system-load-during-training)).
-
-`--hwaccel auto` (default) decodes on the platform's hardware decoder when PyAV's FFmpeg has it
-(`av.codec.hwaccel.hwdevices_available()`): D3D11VA on Windows, CUDA then VAAPI on Linux (macOS
-decodes in software, see the measurement below), opened with `HWAccel(device_type=..., allow_software_fallback=True)` (PyAV 18.1.0,
-pinned in the `train-*` locks); a stream the hardware decoder cannot take is decoded in software by
-PyAV itself. A decoder that cannot open the video makes it try the next one of the platform's list,
-then software; a hardware decode error decodes the video again in software from the start (no seek;
-frames already passed are skipped by time, or by count when frames carry none) and sends a `decoder`
-event. `done` reports `capped` only when the video had more to give than its share: a further frame
-passed the filter within 12 s of video after the quota, or decoding stopped there with frames left. The filter graph's buffer takes the first decoded
-frame's size and pixel format (a hardware context reports the device's format, the frames arrive
-downloaded, e.g. `nv12`); a frame that differs is converted to it. The `start` event names the
-decoder (`hw:d3d11va`, `hw:cuda`, ... or `sw`), shown per video in the job's log with its candidate count; the
-self-check lists the hardware decoders this FFmpeg has. `--hwaccel off` decodes in software.
-
-Measured on an M1 (PyAV 18.1.0 wheel, whose FFmpeg has `videotoolbox` only; synthetic 40 s 1080p
-15 fps clips at 4 Mbit/s with sensor-like noise; the helper's whole run): VideoToolbox decodes the
-same frames and keeps the same candidates, but one clip takes longer and uses about a third of the
-CPU: H.264 4.0 s wall / 1.8 s CPU against 1.1 s / 4.6 s in software, HEVC 3.8 s / 1.7 s against
-1.7 s / 4.7 s; four H.264 clips at once (4 workers) 4.0 s / 2.9 s against 2.6 s / 20 s. VideoToolbox is
-therefore not used: on Apple silicon `auto` decodes in software, the faster import. D3D11VA, CUDA and VAAPI are not measured yet.
-
-The analysis (decode, dHash, scene of every candidate) runs on all physical cores but one
-(work-stealing by index, results by index, so the order and the result are the same as on one
-thread). Measured on an M1 (4 performance + 4 efficiency cores, release build, 2 000 synthetic
-1280x720 JPEGs, `--select dhash`, 200 frames, stage times from `GET /v1/train`): analysis and
-selection 2.95-3.34 s on one thread, 0.65-0.66 s on seven; the whole job 5.0-5.4 s, then 2.7 s, of
-which writing the 200 frames (an fsync per file) is 2.0 s either way (3 runs each).
+Moved to [Parallel extraction and hardware decoding](training/import.md#parallel-extraction-and-hardware-decoding).
 
 ### Disk space
 
-An import first writes candidate frames into its work folder (`<training dir>/imports/<id>`). These are JPEGs at
-most 640 px on the long side, which is all the dedup, scene stats and SigLIP selection need. Each one records its
-time and frame index in the video. Only the kept frames are then extracted again from the video at full resolution
-and written to the dataset folder, so the stored frames are the same as before (byte-identical in a PyAV check)
-while the work folder is about 5-6x smaller for 1080p footage (much more for 4K). Image folders are read in place.
-
-Before an import is queued, after the downloads, and again before the full-resolution pass, it estimates the space
-it needs (`import/disk.rs`): about 190 kB per 1080p candidate, plus about 0.5 byte per pixel for each kept frame in
-both the work folder and the dataset (the two add up when they share a volume). It refuses to start unless each
-volume keeps 5 % of its size free (at least 1 GiB, at most 5 GiB), and the message says what to lower (Candidates per
-video, the sampling rate, Frames to keep) or where to move `training.dir` / Save frames to. While it runs it stops
-the helpers once free space falls below half that margin; a full disk (ENOSPC from Rust or the helper) ends the
-import with the same advice. The work folder is removed in both cases (unless keep work; one that cannot be
-removed is left to the next storage sweep), and frames already
-written to the dataset stay complete and are queued for review. If a source video is gone or one of its kept
-frames cannot be found again, that frame is skipped with a warning; a downscaled candidate is never written to the
-dataset.
+Moved to [Disk space](training/import.md#disk-space).
 
 ### Frame selection
 
-1. **Extraction** (`scripts/import_footage.py extract`, PyAV): FFmpeg's `select` filter keeps the
-   first frame, a frame whose scene-change score is above `--scene` (default 0.01) at most
-   `--max-fps` times a second (1), and one frame every `--every` seconds anyway (10), at most the
-   video's share of the budget (above; at most `--max-candidates`, 1500):
-   `if(isnan(prev_selected_t),1,gt(scene,0.01)*gte(t-prev_selected_t,1)+gte(t-prev_selected_t,10))`.
-   FFmpeg's score is the mean frame difference: a person crossing a fixed 1080 p camera scores about
-   0.002-0.015 (measured on the MEVA day clip: p99 0.012, maximum 0.014), a cut in edited footage
-   0.3 or more, so 0.3 would only ever keep the periodic frames of surveillance video.
-2. **Analysis** (Rust, all cores but one): every candidate is decoded once for its dHash (the
-   collector's) and its scene (`day | night | ir`, `image_stats`).
-3. **Dedup**: a frame is dropped when its dHash is within `--dedup` bits (6) of a kept frame of the
-   same camera at most `--dedup-window` seconds apart (10; 0 = any time). The window matters: a
-   fixed camera's frames are near duplicates by dHash whatever moves in them (a person flips a few of
-   the 64 bits), so without it a long clip keeps a single frame (measured: 3 clips, 90 candidates, 3
-   frames).
-4. **Selection**: SigLIP 2 (`google/siglip2-base-patch16-224`, Apache-2.0, pinned) image embeddings
-   of the unique frames (`import_footage.py embed`, L2-normalized) and k-center greedy on the cosine
-   distance (Gonzalez; exact; starting at the frame closest to the mean), per scene with equal quotas
-   (water-filled when a scene has fewer frames) unless `--no-balance`. `--select dhash` runs k-center
-   on the dHash Hamming distance instead (no embeddings; an image-folder import then needs no Python,
-   no GPU and no download). On Windows a SigLIP 2 import needs about 4.6 GB of memory commit (plus 1 GB
-   spare), checked before its first Python process: short, it is refused and the message offers the
-   dHash selection (*Memory commit check before a job* in [A run](#a-run)). If the embeddings fail
-   (for example on an image the embedder cannot read), the import warns and picks by dHash instead; a
-   Cancel still cancels.
-5. **Writing**: each frame becomes `<scene>/<camera>/<date>/<ts>_imp-<id>-<n>.jpg`, the date and
-   `<ts>` (`20240315T083012500-0700`) in the configured `timezone` (the JPEG copied as is), with a
-   version-1 sidecar without detections, `source: "import:<id>"` and its
-   `provenance` (docs/reference/file-formats.md, "Imported frames"), an `index.jsonl` line, a `review-queue.jsonl`
-   line and the import's line in `<dataset>/imports.jsonl`. The date is the recording time (Blue Iris
-   / MEVA file names, else the file's modification time; a URL: the import time). A Blue Iris name is
-   its computer's wall time and is read in the configured `timezone`, so set that to Blue Iris's zone
-   (imports before the key read it as UTC); a MEVA name is UTC. The parts of a Blue Iris recording
-   exported in segments (`Back.20261010_160000_1.mp4`, `_2`, ...: every part named after the
-   recording's start) follow each other in part order, each after the lengths of the lower parts
-   present, so they neither claim the same minute nor dedup each other away. A frame imported before
-   (same camera, millisecond and dHash) is skipped, also when it was named in another zone or in UTC.
-   The extracted candidates (`<training dir>/imports/<id>`) are deleted (`--keep-work` keeps them).
-
-Imported frames count against `collect.max_gb` and age out after `collect.max_age_days` like collected
-ones until they are reviewed (a reviewed frame or one with a human decision is never pruned; a label
-file from auto-labelling alone does not protect a frame, see Disk in `docs/DATASET.md`).
-
-**ffmpeg**: not a separate tool. The PyAV wheels of the environment's lock bundle an FFmpeg build that
-reports LGPL-3.0-or-later (`av._core.library_meta`; it includes the GPL x264/x265 *encoders*, which the
-import never uses), the filter graph runs in-process, and the wheels are pinned by the lock's SHA-256
-like every other package. A `tool:ffmpeg` resource would have needed per-OS static builds (BtbN's
-Windows / Linux builds, a third party for macOS), their hashes and an extractor for each; PyAV was
-already in the lock (a dependency of the trainers) and decodes every format the import reads.
+Moved to [Frame selection](training/import.md#frame-selection).
 
 ### Auto-label after import
 
-The Import tab's **Auto-label the imported frames when the import finishes** box queues an
-[auto-label](#auto-label) run right behind the import, with the settings of your last Auto-label tab run, or the defaults, and the classes picked on the Import tab (labelers or model),
-classes and run options (the page posts them as `al.<field>`); the card's *Which frames* fields are
-ignored: the run takes this import's frames (`import=<id>, status=any, source=all`, limit = Frames to
-keep) in the folder the import writes. Both are planned before anything is queued, so a bad auto-label
-setting (no labeler, no model chosen, a class outside the list, a GPU it cannot use) refuses the import
-too ("Not imported: auto-label: ..."). Follow-up options, after the run, in this order and scoped to the
-import's frames:
-
-- *Then reject auto boxes scoring below* (0.3): the pending auto boxes under that score on the unreviewed
-  frames become `rejected` with `reason: low_score` (hard negatives; a reviewer can still change them);
-- *Then accept frames whose boxes are all auto: accept* (off by default): those frames are saved as
-  reviewed, like the Review tab's bulk accept; after the reject, a frame left with only `accept` boxes
-  qualifies;
-- *Show this folder on the Review tab when done* (needs *Save frames to*; also without auto-label): sets
-  `collect.review_dir` to the import's folder.
-
-A failing step is a `warning:` line in the job's summary, not a failed job. The auto-label waits for the
-import (`Task::after`; the queue shows "queued (after import <id>)") and runs only when it ended Done
-with new frames: when the import failed or was cancelled it ends Cancelled "not run: the import it
-follows failed / was cancelled", when it wrote no new frame (all imported before) "not run: the import
-wrote no new frames"; cancelling the queued or running import cancels it too. The follow-up steps run
-after the last job of the chain, and only when it ended Done.
-
-**Recent imports** (under the card) lists the imports of the folder auto-label works on (the Review
-page's, `collect.review_dir` or the dataset folder); a row's **Auto-label** button fills the Auto-label
-card's filter with `import=<id>`, status `any` and the import's frame count.
-
-On the command line: `train import ... --autolabel` (the labelers with their defaults) or
-`--autolabel-with-model <name|local:<file>|resource:<id>>` (implies it), `--reject-below <0.01..1>` and
-`--accept-auto` (both need one of those), `--review-folder` (needs `--out-dir`; a model entry the run
-adds and the folder switch are saved to the config file). It runs the import, then the auto-label, and
-exits non-zero when either fails (a run skipped because nothing new was imported is not a failure).
+Moved to [Auto-label after import](training/import.md#auto-label-after-import).
 
 ### M1 run (debug build, MPS)
 
-| Import | Time | Result |
-|---|---|---|
-| one MEVA night IR clip (G639, 5 min, 1072x1920) | 3 min 40 s, of it the environment rebuild for the new lock (95 packages, 37 s from the uv cache) and the SigLIP 2 download (1.5 GB) | before the dedup window: 30 candidates, 1 unique (a static night scene) |
-| three MEVA clips (G419 day, G423 lit night, G475 thermal; 15 min) | 71 s | 331 candidates, 68 unique, 24 frames: 12 day, 12 IR (SigLIP 2 k-center) |
-| 40 LILA night camera-trap images (CDLA-Permissive-1.0), `--camera lila-cct` | 24 s | 40 candidates, 27 unique, 10 IR frames |
-| a public-domain parking-lot camera video on Wikimedia Commons, `--url https://commons.wikimedia.org/wiki/File:...webm` (yt-dlp's Wikimedia extractor, 68 MB WebM) | 58 s | 133 candidates, 58 unique, 12 frames (10 day, 2 IR); the site's licence ("Public domain"), title and uploader in the provenance |
-
-Decoding ran at about 1400 frames/s (PyAV with threads, the 5-minute 1072x1920 H.264 clip in 6.2 s).
+Moved to [Sample imports on an M1 (debug build, MPS)](research/footage-import-2026-10.md#sample-imports-on-an-m1-debug-build-mps).
 
 ## Auto-label
 
-`blue-onyx-prism train autolabel` and the **Auto-label** tab (from the Review tab, *Auto-label these frames* passes the frames
-its filters select) propose boxes for dataset frames. They land in the frames' label files as
-**pending `source: auto` boxes** through `labels::merge_proposals` (the service writes every label file;
-the script only returns proposals as JSONL), so the reviewer decides. Nothing is accepted, rejected or
-deleted automatically; confirmed empty frames (hard negatives) come only from the review.
-
-**Frames**: `--frames` takes the Review queue's filters as `key=value` pairs: `bucket`, `scene`, `camera`, `label`,
-`status` (default `unreviewed`), `source` (default `all`), `auto` (`review`, `accept`, `nothing`, `none`;
-`label=person|car` = frames with any of these classes; the queue's `label=` takes a comma list;
-docs/DATASET.md "Queue"), `date_from` / `date_to` (`YYYY-MM-DD`) with optional `time_from` / `time_to` (`HH:MM`, To minute inclusive): the frame's own time in the configured zone, inclusive; the Review tab's Date filter, `import=<id>|any`, `again=1`, `limit` (default 200). They are taken in the
-queue's uncertainty order (most uncertain first), not the Review tab's default *Recommended* order, which only
-`GET /v1/review/next` uses. The Review tab's button sends its own filters.
-
-**Marker**: every frame the labelers return (boxes or not) gets `auto_run: {at, labeler, classes}` in its label
-file (a frame without one gets its pre-fill plus the marker). Only frames whose boxes changed are queued
-for review. A later run with the same labelers (`labeler`, e.g. `mm-gdino-tiny + rfdetr-large +
-qwen3-vl-2b + siglip2-base`) skips those frames (`skipped_done` in the report) unless the filter has
-`again=1` (Review tab: **Label again**); when every matching frame was skipped the run fails saying so.
-A run with a model writes the marker too, with `labeler: "model:<name>@<device>"` (the device it asked
-for), so the same model on the same device skips the frames it looked at unless `again=1`, and `auto=`
-filters see them. Writes take the label write lock,
-so a Review save with a stale `revision` gets a 409 instead of overwriting merged boxes.
-
-**Run options** (Auto-label tab, Advanced):
-
-| Option | Default | CLI | Script flag |
-|---|---|---|---|
-| Batch the VLM check: up to 8 of a frame's boxes per Qwen3-VL call | on | `--no-vlm-batch` | `--vlm-batch 8` (off: `1`) |
-| Skip the VLM check below a fused score (0 < x <= 1); 2% of those boxes are asked anyway, to audit the cutoff | on, 0.15 | `--vlm-min-score X`, `--vlm-all-boxes` | `--vlm-min-score X --vlm-sample 0.02` |
-| Load the next frame on a background thread while the GPU works; finish the frame before (WBF, SigLIP, the output line) on another | on | `--no-prefetch` | `--prefetch` |
-| Keep finished frames if cancelled (both modes) | on | `--discard-on-cancel` | - |
-| GPU of the labelers (shown with more than one usable NVIDIA GPU) | automatic (most VRAM) | `--gpu cuda:N` | `--device cuda:N` |
-| Night and IR frames: also look at an enhanced copy ([Night and IR frames](#night-and-ir-frames)) | on, `clahe` | `--night-enhance <mode>` (`none` = off) | `--night-enhance clahe` |
-| MegaDetector v6 on night and IR frames (AGPL-3.0 weights, needs SigLIP 2) | off | `--mdv6 [--mdv6-threshold 0.2]` | `--mdv6 <MDV6-yolov9-c.pt> --mdv6-threshold 0.2` |
-
-The VLM flags are left out when the VLM is off. Measured per frame on an M1 (MPS, median, one box per
-call): Qwen3-VL check 7.6 s (about 1 s per box, ~8 boxes), MM-Grounding-DINO 1.9 s, RF-DETR 0.2 s,
-SigLIP 0.07 s; 89% of the checked boxes had a fused score below 0.2, which is what the minimum score
-skips (such a box is triaged without a VLM answer).
-
-**Memory** (Windows): a labelers run keeps every labeler loaded, so their host memory commit adds up:
-about 2.6 GB for PyTorch and RF-DETR L, 2.0 GB for SigLIP 2, 6.4 GB for SAM 3 and twice the checkpoint for
-MM-Grounding-DINO and Qwen3-VL (the default run about 13.8 GB). A run that would grow the paging file into
-the last 16 GB of its drive is refused before its first Python process, naming the labelers to turn off
-(largest first); the preview says so first. A run with a model labels in this process and is not
-checked. See *Memory commit check before a job* in [A run](#a-run), after *Data loader workers*.
-
-Finishing a frame on another thread was measured on the GTX 1070 Ti box (MM-Grounding-DINO tiny +
-RF-DETR L + SigLIP on its CPU path, no VLM, 220 day and IR frames, 2,259 proposals): 0.72 s per
-frame before (two runs), 0.61 s after, with every proposal, score, source and species score
-identical to both runs before.
+Moved to [Auto-label](training/autolabel.md).
 
 ### Measuring auto-label
 
-`scripts/research/eval_autolabel.py` scores the labelers' proposals against known boxes. Use it before
-changing a threshold, a prompt or the question the VLM is asked; it changes no label file.
-
-Measured on MM-Grounding-DINO tiny + RF-DETR L + Qwen3-VL 2B, the default 14 classes. A proposal is real
-when it has the label of a known box at IoU >= 0.5. *Public* is 588 frames of `coco-cctv`, `bmd45-cctv`,
-`exdark-night` and `nir-night`. *One camera* is 188 reviewed frames of a fixed overhead camera, nearly all
-people, so a figure there says nothing about vehicles or animals.
-
-| Proposals | Public: per frame, real | One camera: per frame, real |
-|---|---|---|
-| All | 7.24, 39% | 7.20, 13% |
-| Score >= 0.25, VLM yes | 2.74, 77% | 0.92, 96% |
-| The rest at score >= 0.15 | 2.59, 24% | 2.35, 1.8% |
-| Score < 0.15 | 1.91, 5.3% | 3.93, 0% |
-
-- **A VLM no ranks a box; it does not disprove one.** On public sets 40% of the boxes at score >= 0.25 it
-  said no to were real. Small, distant and dark objects are where it fails.
-- **One camera does not generalize.** Score >= 0.25 with a VLM yes hid 3% of the real objects on the fixed
-  camera, 25% on the public sets and 45% of the people on `exdark-night`.
-- **Score < 0.15** holds 3.6% of the real objects the labelers found on public sets, per class: `truck` 10.7%,
-  `cat` 5.1%, `bicycle` 5.0%, `motorcycle` 4.9%, `person` 3.1%, `car` 2.9%, `bird` 2.4%, `dog` 0%.
-- **The question matters.** The earlier "What is in this image: a person, a vehicle, ..., a plant, or
-  nothing?" called 75 of 171 real people `plant` (the same at batch size 1). "Is there a real person in this
-  image? Answer yes or no." said yes to 169 of 173 real objects and 50 of 1,352 false boxes on the same crops.
+Moved to [Measuring auto-label](training/autolabel.md#measuring-auto-label).
 
 ### Likely, unlikely and hidden boxes
 
-A labelers run uses those figures to sort the new boxes of frames nobody has reviewed. The constants are
-in `training/autolabel/triage.rs`; change them only after measuring again.
-
-| Tier | Rule | What the page does |
-|---|---|---|
-| Hidden | Pending auto box, score < 0.15, not a `truck`, not found by SAM 3 | Rejected with `reason: "auto_dismissed"`: not drawn or listed until you ask |
-| Likely | Pending auto box, score >= 0.25, the VLM said yes to the yes/no question | Marked with a star, first in the list, and its frame first in the queue. `c` or *Accept likely (N)* accepts them all |
-| Unlikely | Everything else | Drawn quieter, listed after the likely boxes. `Shift+D` clears them |
-
-- **Only the score hides a box.** A VLM no never does, because 40% of those boxes were real on public sets.
-  With the VLM off nothing is likely, and the score still hides boxes.
-- **`truck` is never hidden.** 10.7% of the real trucks scored below 0.15.
-- **SAM 3 never hides a box.** A box it found stays, and so does anything else on a SAM 3 run, because
-  these thresholds were measured with MM-Grounding-DINO. A run with a model and `--missing-only` hide nothing.
-- **Classes only one labeler can report are safe.** The fusion does not halve them, so their score is at
-  least that labeler's own threshold: 0.2 for MM-Grounding-DINO. A test holds a raccoon at 0.2 to this.
-- **Hidden boxes are recoverable.** They stay in the label file. *Show N hidden* or `i` shows a frame's
-  boxes dimmed, `auto=dismissed` finds the frames, and accepting one makes it a label. They are no hard
-  negatives and teach no spot memory, since nobody judged them. Before you save, *Anything missing?* says
-  how many are hidden; `Shift+Q` (or *Look in quarters*) then zooms to each quarter of the frame in turn
-  (`QUARTER_SHARE` 0.55 of each side, so an object on a centre line is whole in one; Esc or a fifth
-  press shows the whole frame), because missed objects are mostly small or distant. No bulk save takes a frame with hidden boxes: a saved frame claims it is complete,
-  so a real object nobody looked at would train as background.
-- **The filter is checked.** About 2% of the boxes that would be hidden stay visible, marked *audit sample:
-  normally hidden*. The same box gets the same answer on a rerun. Your verdicts show on the Review tab
-  as *Hidden-box check: 1 of 40 was real*, with a percentage from 20 boxes on.
-- **A rerun can bring a box back.** A later proposal of the same label on a hidden box takes its place and is
-  sorted again: the same score hides it again, a higher one or SAM 3's shows it. A run with a model shows it too.
-- **Only new boxes are sorted.** Boxes of older runs stay as they are, an old seven-way VLM answer is
-  never likely, and reviewed, sent-back, skipped and confirmed-empty frames follow the rules under
-  [Rerunning labeling](#rerunning-labeling-on-part-of-the-dataset) with no tiers.
-
-The run's summary and report give the counts: `likely`, `dismissed` (left out of `added`) and `audit`.
+Moved to [Likely, unlikely and hidden boxes](training/autolabel.md#likely-unlikely-and-hidden-boxes).
 
 ### Spot memory of fixed cameras
 
-On one fixed camera, 87% of the false boxes sat in 33 fixed spots. In a time-split test on that camera,
-spots learned from the first 53 frames hid 657 of the 1,008 later false boxes and 0 of the 111 real ones.
-Real parked objects there were also being rejected frame after frame, which teaches the model that a
-real car is background. One camera is all the evidence so far, so treat these numbers as a first
-result. The run does two things with what you decided, in Rust, after the tiers above, on boxes of
-frames nobody has reviewed. Serving does not change: alerts are as before.
-
-**Rejected spots.** A place is a rejected spot when you rejected a box there on at least 2 frames: same
-camera and frame size, IoU >= 0.6, the same object class (vehicle classes count as one). Spot edits, bulk
-rejects, and duplicates and too-small rejects do not count, as in the repeats history. A new box at such
-a spot is hidden with `reason: "spot_dismissed"`, which every reader treats like `auto_dismissed`, and
-the page says *hidden: you rejected this spot N times*.
-
-- Only rejections of the 30 days up to the frame's date count (`spots::REJECTED_WINDOW_DAYS`). One dated
-  after the frame does not. Dates are day folders; the Review tab's list of rejected spots is as of today in
-  the configured `timezone` and also takes a folder dated the day after (a UTC folder named before the
-  `timezone` key, on an evening west of UTC).
-- A place where a box of that object was ever accepted is no spot, however often you rejected it there.
-- A box with a fused score of 0.5 or more stays visible, and so does a likely box (0.25 or more with a
-  VLM yes): a real object at a bad spot on an unlucky frame must not disappear.
-- `truck` may be hidden here: that exception is for the score rule, and a spot rests on your own look.
-- A SAM 3 run and a run with a model use no spots, and a box SAM 3 found is never hidden.
-- The same 1 in 50 stays visible, marked `audit`. Its verdict counts in the *Hidden-box check* with the
-  score filter's samples.
-- A box below 0.15 is hidden by the score first, so it reads as `auto_dismissed`.
-
-**Parked spots.** *Real, parked* (`Shift+T` on the decision card) accepts the box and adds a spot to
-`<review folder>/spots/<camera>.json` ([docs/DATASET.md](DATASET.md#spots)). It is offered only for classes that
-park (`statics::may_be_static`: vehicles and other known inanimate COCO classes; never a person, an animal or
-a class this build cannot place, the labels answer's `parkable`), and `POST /v1/review/spots/parked` refuses
-the others with a 400 (retiring a spot takes any label). A spot of a person or an animal saved by an
-earlier build is still read and still accepts boxes until it is retired: *Forget this spot* on the card of a
-box accepted there (*Parked here since ...*), or *Camera moved: forget spots* for every spot of the camera.
-This store exists because the repeats history is capped and forgets. Later a pending auto box of the exact same label at IoU >= 0.8 is
-accepted with `reason: "parked_spot"` and keeps its evidence; its frame stays unreviewed. If the VLM said
-no to the yes/no question, the box stays flagged instead, so a car that left is not labelled. A box the
-VLM was not asked about is accepted. *Accept repeat-only frames* follows the same rule: it does not save
-a frame with an accepted box the VLM said no to. A SAM 3 run accepts nothing here, because a bulk accept
-reaches the exports. An existing box from an older run is taken too, but an audit sample and a box with
-another class suggested are not. A model box from the pre-fill stays pending, even when the labelers
-confirm it.
-
-**The camera moved.** *Camera moved: forget spots* in Panel options retires every parked spot and sets
-`moved_at`, so that rejections and accepts from frames before that moment stop counting. The time in the
-frame's name decides, an old UTC name and a name in the configured `timezone` alike; a frame name with no
-time counts as before the move unless its day folder is later than the move's date (UTC and zone both).
-A run reads the spots once, at its start, so a run already going keeps what it read. It also learns
-nothing from its own writes.
-
-The run's summary and report give `spot_dismissed` (left out of `added`) and `parked_accepted`.
-
-**Cancel** while the frames are labelled, with *Keep finished frames* on: the frames finished so far
-are not thrown away. The labelers' script writes `proposals.jsonl` line by line (flushed per frame);
-the run triages and writes those frames exactly like a finished run's (pending boxes, the `auto_run`
-marker, the review queue; a line cut off by the kill is skipped), removes its work folder and ends with
-`stopped by Cancel after 412 of 2,098 frames; those 412 were saved for review (...)`; its report has
-`cancelled: true`, `frames_done`, `frames_total`. A run with a model does the same with the frames the
-model finished. Running the same auto-label again **resumes**: the marker makes it skip the saved frames
-(`skipped_done`), and the frame limit counts only the frames it labels. A cancel before any frame
-finished, or in another stage (selecting frames, environment, downloads, installing a model), discards
-the run as before; so does any cancel with the option off.
+Moved to [Spot memory of fixed cameras](training/autolabel.md#spot-memory-of-fixed-cameras).
 
 ### Choosing classes
 
-A run looks for `collect.classes` unless it names some of them (`--classes a,b`; the pages' class
-picker): each must be in the list (matched case-insensitively, the list's spelling kept), anything else
-is refused before the run starts, because the reviewer could not accept its boxes. Proposals of other
-classes are dropped and counted (`dropped_other_class` in the report). A detection label is first
-mapped onto the list's spelling (`triage::map_label`: the same name, else the same name ignoring case,
-else the same COCO class through the aliases): a VOC-spelled model's `motorbike`, `tvmonitor`,
-`pottedplant`, `aeroplane`, `sofa`, `diningtable` count as the list's `motorcycle`, `tv`, `potted plant`,
-`airplane`, `couch`, `dining table`. The box gets the list's class and keeps the model's spelling in
-`model_label` (the Review tab shows "was motorbike"); the report lists the renames (`renamed`) and
-counts boxes per mapped class (`by_label`). The marker records the run's classes (`auto_run.classes`; files written before
-runs could pick classes have none, which counts as the whole list), and the skip rule above becomes:
-a frame is skipped only when the same labelers looked at it for **every** class of this run. A run
-for `raccoon` after one for `person, car` labels the frames again; a run for `car` after the full list
-skips them. `auto=nothing` still means "auto-labelled, no auto evidence"; the Review tab reads
-`auto_run.classes` to say which classes were found absent, which says nothing about the others.
-Self-training with `--classes` compares only detections and reviewed boxes of those classes (a
-detection of one may still match a reviewed box of another class: a class change).
-
-RF-DETR L proposes only COCO classes (`coco_class`, mirrored in Rust by
-`training::autolabel::catalog::coco_class` with a parity test against `scripts/autolabel.py`); every
-other class (`raccoon`, `opossum`, `package`) comes from MM-Grounding-DINO alone. Such boxes can never
-have both labelers agree, so the triage always says `review` for them: pick them for a run when there
-is time to review. `GET /v1/review/class-catalog` (admin) lists every class worth offering: the review
-list, the default phrases, vehicle and animal names, the 80 COCO classes and every configured model's
-classes, each with its category, prompt phrases, `coco` flag and the models that emit it, plus
-`relevant` (the review classes the enabled models report after their `object_filter`).
-
-`collect.hidden_classes` (subset of `collect.classes`; `POST /v1/review/classes` with `hidden`; the
-Review tab's *don't want*) are classes you do not review: hidden from the Review tab, left out of the
-pre-fill and of auto-label runs (a run of hidden classes only is refused), and their pending boxes are
-rejected (`reason: other_class`) when a class becomes hidden; they stay in the list and keep their YOLO
-class ids (docs/DATASET.md, "Unwanted classes"). Removing a class from the list drops it from the hidden
-list too.
+Moved to [Choosing classes](training/autolabel.md#choosing-classes).
 
 ### Labelers
 
-| Step | Model | Licence | Pin | Download |
-|---|---|---|---|---|
-| 1. Open vocabulary | MM-Grounding-DINO tiny (Swin-T, O365 + GoldG + V3Det) by default; base (Swin-B) or large (Swin-L, all data) with `--gdino` | Apache-2.0 | `openmmlab-community/mm_grounding_dino_tiny_o365v1_goldg_v3det` at `ef2053aa`, `..._base_o365v1_goldg_v3det` at `6f52a617`, `..._large_all` at `0445d0a0` | 0.7 / 0.9 / 1.4 GB |
-| 2. Closed set (COCO classes) | RF-DETR L | Apache-2.0 | `train-base:rfdetr-large` (the training base pin) | 0.14 GB |
-| 4. Crop check | Qwen3-VL 2B Instruct by default; 4B / 8B with `--vlm`, `off` | Apache-2.0 | `Qwen/Qwen3-VL-2B-Instruct` at `89644892`, `-4B-` at `ebb281ec`, `-8B-` at `0c351dd0` | 4.3 / 8.9 / 17.5 GB |
-| 4. Species ranking | SigLIP 2 base | Apache-2.0 | `google/siglip2-base-patch16-224` at `75de2d55` | 1.5 GB |
-| Night and IR frames, opt-in | MegaDetector v6 YOLOv9 compact ([below](#night-and-ir-frames)) | AGPL-3.0 | `model:mdv6-yolov9-c`'s Zenodo file (`MDV6-yolov9-c.pt`) | 0.05 GB |
-
-Every file is pinned by commit and SHA-256 (`src/resources/catalog/autolabel.rs`; the LFS SHA-256 of the
-safetensors, the small files downloaded and hashed) and downloaded by the download manager into
-`tools/train-weights/<key>`; downloads over 500 MB need `--allow-large` (page: the download box) or
-`allow_large_downloads`.
-
-1. **MM-Grounding-DINO**: one prompt phrase per class plus its synonyms (built in for the default
-   classes, e.g. `opossum` -> "opossum", "Virginia opossum"; `training.synonyms` replaces a class's
-   phrases), joined as `a. b. c.` and split into batches of at most 200 text tokens (the encoder takes
-   256); a phrase it reports partly or run together is mapped back to its class by the most shared
-   words. Boxes at or above 0.2, class-aware NMS at IoU 0.6. transformers 5.17 declares the per-layer
-   decoder box heads of `MMGroundingDinoForObjectDetection` tied to layer 0's, but the checkpoints
-   have one head per layer: loaded as is, every box came out a few pixels wide and the full frame
-   high. The script loads each layer's head from the checkpoint again (`untie_decoder_heads`); after
-   that the boxes are right (checked against the same image on CPU and MPS).
-2. **RF-DETR L** for the classes that are COCO classes (with aliases: `motorbike` -> `motorcycle`), at
-   or above 0.3.
-3. **Fusion**: weighted boxes fusion (Solovyev et al., `conf_type="avg"`, IoU 0.55, weights 1:1), per
-   class, written in the script and covered by its `--self-test` (also run by `cargo test` when a
-   Python 3 is on PATH, and by every auto-label run). A class only MM-Grounding-DINO knows
-   (`raccoon`) is fused over it alone; a box only one of two labelers found keeps half its score.
-   Each box records each labeler's score (`labelers`) and whether both found it (`agree`).
-4. **Checks**: Qwen3-VL answers "Is there a real <label> in this image? Answer yes or no." for the
-   crop (20% padding, at most 448 px) of every box at or above `--vlm-min-score` (default 0.15), plus
-   2% of the boxes below it for the audit (`vlm`, with `expected: "yes"`). A reply that is neither yes
-   nor no leaves the box unchecked, never a no. Older label files hold the earlier seven-way answer
-   (`plant`, expected `person`), which still loads and shows. SigLIP 2 ranks the animal classes on the crop
-   (prompt ensembles; at night "an infrared night-vision photo of a ...") and stores the probabilities
-   (`species_scores`).
-5. **Triage** (the service, `training::autolabel::triage`): `accept` only when both labelers agree, the
-   fused score is at least 0.6, the VLM did not object and SigLIP ranks the box's own species first;
-   a person or an animal on a night or IR frame is always `review`. Every box gets `triage` and the
-   reasons (`why`). A proposal that matches an existing box of the same label (IoU >= 0.5) is dropped
-   by the merge rule, but its evidence (VLM answer, species) is put on that box: a model box the VLM
-   calls a rock shows it on the Review tab, and a suppressed / below-threshold / verifier-found box
-   triaged `accept` is accepted on save instead of rejected. A proposal on a *pending* box of another
-   label (and no box of its own label) becomes a **class suggestion** on that box (`auto_label`,
-   `auto_score`, triage `review`; `class_suggestions` in the report) instead of being lost. New boxes on
-   unreviewed frames are then sorted into [likely, unlikely and hidden](#likely-unlikely-and-hidden-boxes).
-6. **Bulk accept**: frames whose triage alone settles them (`auto=accept`: boxes `accept`, nothing else
-   pending but unconfirmed model hints, no hidden box) can be saved as reviewed in one go from the Review tab
-   (`POST /v1/review/accept-auto`, `bulk_accepted: true` in the file); everything else waits for a
-   reviewer.
-
-On Apple silicon everything runs on MPS (float16 for Qwen3-VL); `PYTORCH_ENABLE_MPS_FALLBACK=1` covers
-missing ops.
+Moved to [Labelers](training/autolabel.md#labelers).
 
 ### SAM 3 as the open-vocabulary labeler
 
-SAM 3 (`facebook/sam3`) can take MM-Grounding-DINO's seat (step 1): `train autolabel --sam3`, or *SAM 3*
-in the open-vocabulary select under Advanced on the Auto-label tab. It is **opt-in**: the default stays MM-Grounding-DINO,
-and the full comparison of the two has not been run, so nothing here says SAM 3 is better. Steps 2 to 5
-are unchanged, with one exception: **a SAM 3 box is never triaged `accept`** (the 0.6 rule was tuned for
-MM-Grounding-DINO + RF-DETR), so *Accept auto-labeled frames* never takes a frame on SAM 3's word. It
-cannot be combined with *Label with a model*.
-
-**Threshold.** `--sam3-threshold` (needs `--sam3`), or the *SAM 3 threshold* field on the Training and
-Review cards, shown while SAM 3 is the chosen labeler (form field `sam3_threshold`; an import's chained
-auto-label takes it too). It is SAM 3's own score before fusion, from 0.01 to 1, default 0.3: a higher
-value means fewer boxes and missed faint objects. A box only one labeler found scores half that after
-fusion. The value appears in the run's summary. The frames' marker names the labelers, not the threshold,
-so a rerun at a new value skips the frames already looked at unless the filter has `again=1` (*Label
-again*); Preview says so. A rerun adds boxes and removes none, so a higher value does not clear the boxes
-of an earlier, lower one.
-
-**Cost.** About 5 s per frame on a GTX 1070 Ti with 22 prompt phrases (about 2 s plus 0.2 s per phrase),
-against 0.55 s for MM-Grounding-DINO tiny. It was not measured on Apple GPUs. *Preview* (below) gives a
-rough time before you start.
-
-**Licence.** The SAM License allows commercial use and modification; redistribution must carry the licence,
-and it bars military and ITAR uses. The app does not ship the weights: it downloads them (3.4 GB, pinned
-by commit and SHA-256) after you accept the licence on Hugging Face.
-
-**Getting the weights.** The repository is gated, so the download needs a Hugging Face account that has
-been approved:
-
-1. Open <https://huggingface.co/facebook/sam3> (the Auto-label tab links it, under Advanced) and request access. Approval
-   can take a while.
-2. On the Auto-label tab, under Advanced, click **I have access, download**. This is also your consent to the 3.4 GB. If
-   the files are already in the weights folder (a copy you made by hand), they are checked by hash and
-   used with no login and no network.
-3. If the page asks for a login, run the command it shows, from the account the service runs as (below).
-   It asks for a Hugging Face token without echoing it and checks it; a **read-only** token is enough
-   (make one at <https://huggingface.co/settings/tokens>). A fine-grained token also needs read access to
-   public gated repos. Click **Try again**.
-
-What a refusal means:
-
-| The page says | Cause | What to do |
-|---|---|---|
-| needs login | No token found, or Hugging Face refused it (expired, revoked, mistyped) | Run the shown command with a new token |
-| token unreadable | A token file exists but this process cannot read it (often the service account) | Run the command as the service's account |
-| needs access | The token is valid but the account is not approved for `facebook/sam3` yet, or a fine-grained token lacks the gated-repos permission | Request access, wait for approval, then Try again |
-
-A refusal is final for that attempt: the app does not retry a 401 or 403 from Hugging Face. The token is
-never shown, logged or passed to Python. It is looked up as `HF_TOKEN`, then the token saved by
-`hf-login` (`<data root>/tools/hf/token`), then the `hf` CLI's own file; the page says which one is in
-use and warns when `HF_TOKEN` hides a saved login. `blue-onyx-prism hf-logout` deletes the saved token.
-
-**Service accounts.** `hf auth login` alone does not reach a service: the `hf` tool exists only after the
-training environment is built, and a service account cannot read your profile's login file. Run the
-app's own `hf-login` as the account that runs the service, with the service's config: (on Windows it gives
-`tools\hf` a protected ACL: Administrators, SYSTEM, you, and the service account read-only; a failure is a warning):
-
-- Windows, MSI install (service runs as its virtual account `NT SERVICE\BlueOnyxPrismService`): an elevated PowerShell (Run as administrator) and
-  the command the page shows, which names the installed `blue-onyx-prism.exe` by full path and passes
-  `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` (the page prints the exact
-  path) before `hf-login`.
-- Linux and macOS: `sudo -u <service account> /path/to/blue-onyx-prism --config <config> hf-login`.
-- Docker: `docker exec -it <container> blue-onyx-prism hf-login`, or start the container with
-  `HF_TOKEN` set.
-
-**Remove** (the panel's button) deletes the whole SAM 3 weights folder and is refused while any job
-of the service's queue is queued or running (the decision and the delete happen with new jobs held
-off, so no auto-label run is queued in between) and while a `train` command in another process
-holds `tools/.train.lock`.
+Moved to [SAM 3 as the open-vocabulary labeler](training/autolabel.md#sam-3-as-the-open-vocabulary-labeler).
 
 ### Night and IR frames
 
-The camera's model misses most at night, and the Review queue can only rank an object some labeler
-proposed. A labelers run gives frames whose scene is `night` or `ir` two extras
-(`training::autolabel::night`, `scripts/autolabel.py`):
-
-**Enhanced copy** (on by default; Advanced: *Night and IR frames: also look at an enhanced copy*; CLI
-`--night-enhance <mode>`, `none` turns it off): every labeler (MM-Grounding-DINO or SAM 3, RF-DETR L,
-MegaDetector) also runs on a copy of the frame enhanced by CLAHE (clip 2, 8 x 8 tiles; any
-`preprocess` mode of [docs/guides/night-ir.md](NIGHT_IR.md) works). The boxes of both copies are kept per labeler,
-then fused as usual: a box of the copy that is the same object as one of the original's (the same label,
-or two animal classes, or two vehicle classes, at IoU 0.5 or more or with 80% of the smaller box inside
-the other) is that box, the higher score wins; a person on a bicycle stays two. The copy has the frame's size, so
-its boxes are boxes of the frame; the VLM and SigLIP 2 crop the original, and the frame and label file
-keep the original. The copy is *added*, never put in the original's place: CLAHE and gamma on every frame
-lowered the service models' person recall by 3 to 13 points on ExDark (NIGHT_IR.md), so the union keeps
-what the original finds and adds what the copy finds. The open-vocabulary labeler takes about twice its
-time on those frames (Preview counts it). The script's `enhance_array` is the byte-for-byte twin of
-`model::enhance::apply` (a Rust test feeds both the same synthetic frames: colour and monochrome, black
-pixels, frames smaller than the tile grid). Whether the copy finds more real objects than false ones on
-your cameras has not been measured, so every box says where it came from: the script's line gives each box
-`views` (`original`, `enhanced`) and `enhanced_raised` (its score came from the copy), and a box the copy
-alone found, or whose score came from it:
-
-- is **never triaged `accept`** and never hidden for its score (the thresholds were measured on original
-  frames), nor accepted at a parked spot;
-- carries the reason *found on the enhanced night copy only: always reviewed* or *its score came from the
-  enhanced night copy: always reviewed* (`triage::ENHANCED_ONLY_WHY`, `ENHANCED_RAISED_WHY`), which a review
-  keeps, so your accepts and rejects of those boxes can be counted later.
-
-The report's `enhanced_boxes` gives, per labeler, the boxes only the copy found. A request stored without
-the option (a queued job, an import's chained run) reads as on, CLAHE, like a new one; an explicit off
-stays off.
-
-**MegaDetector v6** (opt-in; Advanced: *MegaDetector v6 on night and IR frames*; CLI `--mdv6
-[--mdv6-threshold 0.2]`): Microsoft's camera-trap detector (`MDV6-yolov9-c.pt`, YOLOv9 compact, trained on
-camera-trap images including night IR; classes `animal`, `person`, `vehicle`), from the catalog's pin of
-the `mdv6-yolov9-c` export (Zenodo record 15398270, SHA-256 pinned, 52 MB, into
-`tools/export-weights/mdv6-yolov9-c`), run by the training environment's Ultralytics. Its weights are
-**AGPL-3.0**: ticking the box accepts that licence (nothing is redistributed). It needs SigLIP 2, which
-names its animals.
-
-| MegaDetector box | Becomes |
-|---|---|
-| `animal`, SigLIP 2's top species of the run's animal classes at 0.5 or more | a box of that species |
-| `animal`, top species below 0.5 | a box of that best guess, reason *animal? MegaDetector found an animal; SigLIP's best guess is raccoon (0.32)*, with the scores |
-| `animal`, the run has one animal class | that class, as *animal? ... dog is this run's only animal class, nothing ranked the species* |
-| `person` | the run's person class (none: left out) |
-| `vehicle` | a vote only, unless the run has a `vehicle` class |
-
-A box on one of the other labelers' fused boxes of the same object (IoU over 0.55; for an animal any
-animal class, for a vehicle any vehicle class) is a **vote**: `labelers["mdv6"]` on that box, its score
-and `agree` unchanged, so agreement and *found by 2+ labelers* count it. Any other box joins with
-MegaDetector's own score and `labelers: {"mdv6": s}`. Such a box (only MegaDetector found it):
-
-- is **never triaged `accept`** (*found by MegaDetector only: always reviewed*): the accept rule was tuned on
-  MM-Grounding-DINO + RF-DETR, and a bulk accept reaches the exports;
-- is never hidden for its score (its score is MegaDetector's, not a fused one), but a spot you rejected
-  hides it like any box;
-- is never accepted at a parked spot.
-
-A vote of MegaDetector on another labeler's box keeps that box from being hidden for its score too (a
-raccoon MM-Grounding-DINO found at 0.1 that MegaDetector saw stays visible), and never moves it toward
-`accept`: `agree` is about MM-Grounding-DINO and RF-DETR alone.
-
-The frames' marker names the extras on night and IR frames only (`... + mdv6-yolov9-c + night-clahe`), as the
-script reports it ran them on that frame: a frame whose enhanced copy failed gets no `night-clahe`, so the
-next run labels it again. A marker with more extras than a run asks for covers it (after a MegaDetector
-run, a run without MegaDetector skips those frames); a run with an extra the marker lacks, or another
-enhancement mode, labels the night frames again, and skips its day frames. Preview counts MegaDetector's
-time (an estimate, 0.05 s per view, not measured) and, with the VLM on, one box of its own per night frame
-for the VLM (1 s). The
-summary and report give `night_enhance`, `mdv6`, `frames_enhanced`, `enhanced_boxes`, `mdv6_votes`,
-`mdv6_added`, `mdv6_guesses`. A run with a model uses neither extra.
+Moved to [Night and IR frames](training/autolabel.md#night-and-ir-frames).
 
 ### Rerunning labeling on part of the dataset
 
-The Auto-label tab's **Which frames** select (under Advanced) picks the frames: *Unreviewed*, *Reviewed*, *Reviewed with
-overlaps or duplicates*, *Unreviewed with overlaps or duplicates*, *All*, or *Custom* (the existing
-fields). On the command line the same is `--frames "status=reviewed,auto=overlaps"` (`auto=overlaps`
-selects frames with overlapping boxes you have not yet checked; frames whose overlaps a reviewer already
-checked stay out). A frame the same labelers already looked at is skipped unless the filter has `again=1`
-(Review tab: *Label again*).
-
-**Found by two.** `auto=both` (Review tab's Auto filter and the card's Custom *Auto-labelled* select:
-*found by 2+ labelers*) selects frames with a pending box that two or more labelers found, most such boxes
-first, so the likely real and still unsettled boxes come up early. Only pending boxes count, so a reviewed
-frame has none, and boxes of unwanted classes do not count on the page or in a run.
-
-**Preview** (the button on the card; `train autolabel ... --dry-run` on the command line; nothing is
-run or written, and no GPU, download or login is needed) shows how many frames match, how many a run
-takes after `limit`, how many are skipped because the labelers already ran, the split by status, and a
-rough time (SAM 3: 2 s + 0.2 s per phrase per frame; MM-Grounding-DINO 0.55 s; both before the VLM
-check, on a GTX 1070 Ti). It warns when reviewed frames are in scope, adds with the VLM off that a box
-only one labeler found cannot reopen them, and warns when `limit` is below the match count (the preset
-never changes `limit` for you).
-
-**What happens to reviewed frames.** A rerun never changes a box you decided: accepted and rejected
-boxes stay as they are. On a reviewed frame the run adds a proposal only when it is a confident new
-object: the labelers agree, or one of them scored it 0.5 or more and Qwen3-VL said yes to it; no check
-(Qwen3-VL, SigLIP 2) objected; and it does not sit on a box you decided as another class or on one you
-rejected. A check that did not run counts for nothing: a box only one labeler found cannot reopen a frame
-at any score when the VLM is off, when *Skip boxes scoring below* skipped it, or when its reply was unclear.
-The report counts these as
-`filtered_unchecked`, which also takes in such boxes that only repeat one already on the frame. In a real
-run with both checks off, 22 of 41 reviewed frames reopened, mostly on false boxes; with them on, 0 of 16.
-A frame that gains a box goes back to **unreviewed** with a note ("re-label by sam3: ...") and **leaves
-the exports until you save it again**; exports you already made are unaffected. Frames you skipped and
-frames you confirmed empty, reviewed or not, never gain a box; the run only records its scores and its
-marker. These rules also apply to a frame an earlier re-label sent back.
-
-**Undo.** *Restore reopened frames...* on the Review tab (`POST /v1/review/restore-reopened`, with a
-dry-run count first) puts back to reviewed every frame the run reopened that has no pending box left,
-for example after you rejected the proposals (*Reject auto boxes below...*). Frames with a pending box are left alone.
-A frame you had checked for overlaps gets that check back, so *Reject stacked duplicates* still leaves your
-kept boxes alone, unless *Accept this spot* took a new box on it: that box was not part of your check.
-
-**Votes and overlap suggestions.** When a rerun's labeler finds a box that is already there, its score is
-added to that box's list of labelers (an extra witness for [Overlap suggestions](#overlap-suggestions));
-nothing else on the box changes. New votes only count in the suggestions of frames that are not yet
-checked, and pairs already answered stay answered, so tick **Ask again** on *Suggest overlaps...*
-(`again=1` on the command line) after a rerun. Suggestions stay for you to confirm; how useful SAM 3 is
-as a witness has not been measured.
-
-**If a run fails.** A labelers run that fails after some frames finished (a crash, a reset GPU) writes
-those frames like a Cancel does, then still reports the failure; run it again and it resumes. After a crash
-of the service itself, the storage sweep writes the finished frames at the next start (it waits while the
-folder under review is unavailable) and renames them `proposals.jsonl.applied`, so they are never written twice.
+Moved to [Rerunning labeling on part of the dataset](training/autolabel.md#rerunning-labeling-on-part-of-the-dataset).
 
 ### Label with any model
 
-`train autolabel --with-model <id>` (the Auto-label tab's *Label with a model*, under Advanced; `POST /train/autolabel/start`
-`with_model`) labels the frames with a detection model through the service's own pipeline (the
-benchmark's decode, preprocess, infer, postprocess; no Python, no training GPU needed), default
-threshold 0.3, by default over the **unreviewed** frames (first-pass labelling). Its boxes are pending
-`source: auto` boxes like the labelers'. When it finds an existing box again, the merge drops its proposal
-as for the labelers, and the model's name and score join that box's labelers: a vote for overlap
-suggestions and `auto=both`, counted in the run's summary. The vote takes the best box of the same object
-at IoU 0.7 or more and changes nothing else on it: no state, frame status, disagreement note or review
-queue. A pending box with no evidence gets the model's evidence as before, not a vote.
-
-**Sources** (`GET /v1/autolabel/models`, admin, `training::autolabel::models`):
-
-| `source` | What | `id` |
-|---|---|---|
-| `config` | every entry of `models`, enabled or not | its name |
-| `local` | a model file in `models_dir` no entry uses (the Config page's *Local models*), family `auto` | `local:<file>` |
-| `catalog` | a model resource of this platform no entry uses: downloaded, or exported on this machine (`needs_export`) | `resource:<catalog id>`, e.g. `resource:model:rfdetr-large` |
-
-```json
-{"success": true,
- "models": [{"id": "rfdetr-large", "source": "config", "name": "rfdetr-large", "installed": true,
-             "in_config": true, "enabled": false, "family": "rfdetr", "classes": 80, "coco": true,
-             "size_bytes": 135795376, "needs_export": false, "large": false, "license": "Apache-2.0",
-             "note": "", "device": "auto"}],
- "devices": [{"value": "auto", "label": "auto (openvino:gpu)"}, {"value": "openvino:cpu", "label": "..."}],
- "default_threshold": 0.3}
-```
-
-Sorted config (enabled first), local, then catalog by size (bigger is usually more accurate).
-`classes` is null when the class names are not known before a download (the YOLOv5 models with their
-own class file); `coco` says every class is a COCO class (aliases applied). `size_bytes` is the file
-size, or for a catalog model the download (an export: its weights). `large` means installing it needs
-the large-download permission: over 500 MB, or an export whose toolchain is not set up yet. `devices`
-are `auto` (with what it picks now) and every runnable device option. The CLI also takes a catalog
-model's plain name (`--with-model rfdetr-base`).
-
-**Install on demand**: a catalog model that is not on disk is installed by the run itself, in its stage
-2, *installing the model*: downloaded by the download manager (SHA-256, resume), or exported with the
-export toolchain (`resources::export::run_export`, the export lock: one export at a time with the Config
-page's), with progress on the task and cancel. It is gated like the Config page: a large download needs
-`allow_large` (page: the download box; CLI `--allow-large`) or `allow_large_downloads`, an export this
-platform cannot run is refused, and a non-commercial / personal-use licence (DEIMv2, the ExDark
-RF-DETRs) needs `confirm_license` (CLI `--confirm-license`), refused before the run starts. Stage 3
-then adds a local or catalog model to the config **disabled** (the Config page's Add to config rules,
-through `save_config` in the service, the config file in the CLI), so it is never loaded for serving and
-the next run finds it as a config model. Nothing is downloaded outside a run the user started. A local
-model has family `auto` (detected from its outputs when it loads); when that fails the run says to set
-the family on the Config page (Models card).
-
-**Device per run**: `device` (CLI `--device`, any device spec, `auto` included) overrides the model's
-configured device for this run only (not saved); empty = the model's device. The report records the
-device asked for (`requested_device`) and the one that ran (`device`), and the marker uses the asked one
-(`model:<name>@<device>`). On a CPU, large models are slow: RF-DETR L takes about 1 s per frame, so
-pick a GPU device or a smaller model for big batches.
-
-**Pre-accept**: `model_accept_score` (CLI `--accept-score-model`, 0.01..1, at least the threshold;
-default off) triages boxes at or above it `accept` (why: "model <name> at 0.87 >= 0.80"), the others
-`review` ("score 0.55 below 0.80"); a person or an animal on a night or IR frame stays `review` (the
-labelers' rule). Without it every box is `review`. Pre-accepted frames are what the bulk accept
-(`auto=accept`, `POST /v1/review/accept-auto`) takes.
+Moved to [Label with any model](training/autolabel.md#label-with-any-model).
 
 ### Self-training
 
-Self-training is a run with a trained model over the reviewed frames too: an explicit `status=any`
-(the Auto-label tab's preset). For a frame that was reviewed, its detections (labels mapped onto the
-list) are compared with the training labels (accepted and added boxes): a detection matching
-none at IoU 0.5 is *new*, one whose best match has another label a *class change*, a training box no
-detection matches *missed*. Any of them puts the frame back to `unreviewed` with
-`disagreement: "re-label by <model>: 1 new box, 1 missed"`, and the Review queue lists such frames
-first. The detections are merged as pending auto boxes (`review`, or `accept` at a pre-accept score).
-Train, re-label, review the disagreements, train again: 2-3 rounds, IR frames and rare species first.
+Moved to [Self-training](training/autolabel.md#self-training).
 
 ### Find missing labels
 
-`train autolabel --with-model <id> --missing-only` (the *Find missing labels* box on the Training and
-Review tabs; `POST /train/autolabel/start` `missing_only`) looks for real objects with no box on frames
-you already reviewed, and nothing else. An unlabelled object teaches a model that the object is
-background and counts as a false alarm in validation. Existing boxes get no evidence and no vote. Run it
-once per model, one task each, then review the proposals. The self-training loop above does not fit this job: it also reopens frames for missed
-boxes and class changes (with `truck=car`, every truck), asks a model about frames it trained on, and
-its merge drops any proposal on a rejected box, so a real car under an automatic reject stays hidden.
-
-**Frames:** every frame of the folder under review (`status` and `source` of the filter are set to `any`
-and `all`, other filters apply) that is `reviewed`, or `unreviewed` with a `disagreement` note, so a
-second model can add to the first one's proposals. Frames confirmed empty are left out. So are the
-frames the model trained on: `<model>.provenance.json` beside the model file gives the run,
-`<training dir>/<run_id>/data/train.txt` the frames; validation and held-out frames stay in. A model
-without that record (a catalog or plain local model) gets a warning and no frames are left out. When
-the record is there but `train.txt` is gone the run refuses to start, since it can no longer tell.
-
-**Defaults:** the threshold 0.3 becomes 0.5 and the limit 200 becomes 20000; any other value is used as
-given, so `--threshold 0.3` cannot be asked for (0.31 can). `--accept-score-model` is refused: you check
-every box.
-
-**Rules** (`triage::apply_missing`), per detection, highest score first, against the boxes of the same
-object (the same class, or two of car, truck, bus, van, so a car on a labelled truck is no new object):
-
-| Existing box | Result |
-|---|---|
-| Accepted, added or pending, at IoU >= 0.3, or with at least 50% of the detection inside it (this run's boxes count) | Dropped. |
-| Rejected at IoU >= 0.5 by a reviewer: by hand, as a repeat spot, as a duplicate, or with a reject reason | Dropped, whatever else matches. |
-| Rejected at IoU >= 0.5 with no judgement: `reason: low_score`, or a model hint (suppressed, below threshold, verifier find) the save default rejected | The detection takes that box's place (other such boxes there are removed), so `hard_negatives.json` does not call the object a false positive. |
-| None of these | Added. |
-
-Boxes are pending `source: auto`, triaged `review`; existing boxes get no evidence and no class
-suggestion. A frame that gains a box goes back to `unreviewed` with a `disagreement` note
-(`re-label by <models>: N new boxes`, first in the queue), loses `overlaps_checked` until a restore
-gives it back (`checked_before_reopen`) and is queued for review. **It leaves exports until you save it again**, because exports take reviewed frames only; the
-summary says so. Every other frame is not written at all.
-
-No `auto_run` marker is written: it is one slot, and several models run in turn. A rerun detects again,
-and the pending boxes keep it from adding anything twice. The report adds `missing_only`, `candidates`
-(`added` + `overwritten`), `overwritten`, `dropped_judged`, `skipped_trained` to `reopened`.
-
-**Unreviewed frames** (on by default; *Also unreviewed frames it never trained or validated on*; CLI
-`--missing-reviewed-only` turns it off): the run also looks at the frames nobody reviewed, skipped,
-confirmed empty or sent back (`triage::unreviewed_scope`), leaving out the frames the model trained
-**or validated** on (`<run>/data/valid.txt` too: a model's boxes there repeat what it saw). There the
-model is one more labeler, as in a first-pass run with a model (`triage::apply_relabel_at`): its boxes join
-as pending `source: auto` boxes with `labelers: {"<model>": score}`, triaged `review`; a box it finds again
-gets its vote, so agreement and the Review queue's "missed by the camera model" cue can use it. Nothing
-reopens and no marker is written there either, so a labelers run's marker stays. The reviewed and
-sent-back frames come first and keep the limit to themselves, exactly as before; the unreviewed frames come
-after them, up to 2,000 (`autolabel::MISSING_UNREVIEWED_LIMIT`; CLI `--missing-unreviewed-limit N`), so
-a large folder never pushes reviewed frames out. A rerun takes the same unreviewed frames first (nothing
-marks them), so raise the cap rather than rerunning to reach more. The write checks the model's frames
-again: a frame it trained or validated on that a reviewer reopened while the model ran never takes the
-unreviewed path. The summary says how many of each kind it took; the report adds `taken_reviewed`,
-`taken_unreviewed`, `unreviewed_frames` and `unreviewed_added`.
-
-*Accept this spot on all frames* takes the proposals like any pending box (parked cars), `t` (unsure) marks an
-unclear one. For a labelers run, see [Spot memory](#spot-memory-of-fixed-cameras).
+Moved to [Find missing labels](training/autolabel.md#find-missing-labels).
 
 ### Overlap suggestions
 
-`train overlaps` (the Review tab's *Suggest overlaps...*; `POST /v1/review/suggest-overlaps`) takes a
-closer look at the nested and partly overlapping boxes that `Reject stacked duplicates` leaves to a
-reviewer, and writes a suggestion for each pair. **It changes no box, frame status, `reviewed_at` or
-`overlaps_checked`**: a box changes when you accept a suggestion on the Review tab. An automatic rule
-failed a blind test (13 of 99 drops removed a real object), while it named the right box on 86 of 99, so
-it saves looking, not deciding. Run *Reject stacked duplicates* first: a stack is no open pair.
-
-**Frames:** every label file of the folder under review with an open pair, reviewed frames too (382 of
-the 1,169 frames measured were reviewed); `bucket`, `scene`, `camera`, `label`, `import` and `limit`
-narrow it, `status` and `source` do not. Skipped frames and frames a reviewer checked
-(`overlaps_checked`) are passed over.
-
-**The check.** RF-DETR L runs on a crop of the pair's union (20% padding, so a small pair fills the
-model's input) at score 0.1, and its detections are matched one-to-one to the two boxes of the same
-object (car, truck, bus and van are one object) at IoU >= 0.6 and score >= 0.5, the point the research
-picked (`labels/overlaps.rs` holds these once). The other signal is the *witnesses* of a box: the
-independent detectors that found it (the serving model and each auto-labeler, counted once, in any state,
-at IoU >= 0.7).
-
-| The zoom sees | Witnesses | Suggestion |
-|---|---|---|
-| Both boxes | Any | Two objects |
-| Only X | X has more, or a tie | Drop the other |
-| Only X | The other has more | None |
-| Neither, or it cannot look | One box has more | Drop the other, marked lower confidence |
-| Neither, or it cannot look | A tie | None |
-
-It cannot look at a class outside RF-DETR's COCO label space (raccoon, opossum, ...) or an unreadable frame.
-
-**Guards.** A drop never takes a drawn box, a box you moved (`orig_bbox`) or one you relabelled; that pair
-gets no suggestion. `model_label` alone is not the mark of a relabel: an auto-label run and the pre-fill
-set it too when they map a spelling (`motorbike` on a `motorcycle` box), so a label that names the box's
-own class does not guard; another class (`truck` on a `car` box) or none of the list does.
-
-**What was measured** (the 99 + 45 judged pairs at this point): the right box on 86 of 99 drops; 13 removed
-a real object. By the best other detection on the dropped box: none 2 of 31 failed, under 0.2 3 of 35,
-under 0.3 2 of 17, 0.3 or more 6 of 17, which the page warns about. Two-object suggestions were right on
-36 of 45. Drops from the witnesses alone were not judged; on 197 settled pairs they went 187 right, 10
-wrong, a set that cannot show a real second object removed.
-
-**A run** is a task of the training queue, like an auto-label run: one job at a time, the training lock,
-low priority, pause, and Cancel keeps the finished crops (a rerun skips every pair with an answer, `unclear`
-ones too, so it resumes; `again=1` in the filter looks afresh). A frame keeps at most 64 suggestions; without `again=1` a run judges only as many new pairs as its list has room for, and the rest wait until a reviewer settles some (the dry run and the job summary count them). The stages are *selecting pairs*, *setting
-up the environment* (the training environment, RF-DETR L's weights through the pinned download if they are
-missing), *zoom check* (`scripts/autolabel.py --zoom-pairs`) and *writing suggestions*. A failed script
-keeps what finished too. It needs an NVIDIA GPU or Apple silicon, about 500 MB of VRAM and on Windows about
-2.6 GB of memory commit (plus 1 GB kept spare, the paging file's growth counted with its 16 GB drive margin),
-checked before the environment's first process when there is a crop to check (*Memory commit check before a
-job* in [A run](#a-run)); the dry run and the Review tab's confirmation say first when a start now
-would be refused. Measured on a GTX 1070 Ti: 79 ms per crop, about 5
-minutes for 3,578 crops. The reader thread cuts the crops beside the decode and the output is flushed once per
-frame; on 528 crops of 186 frames that gave the same bytes and no difference beyond run-to-run noise (72 and
-84 ms per crop before, 75 ms after, RF-DETR L's load not counted).
-
-**Live reviews.** Each frame is judged again under the label write lock with the file as it stands: a pair
-whose box moved or went is passed over, a frame you skipped or checked meanwhile is left alone, and only a
-frame that gained a suggestion is written. A frame open on the page when the job writes it answers its
-save with the usual "changed since you opened it" conflict.
-
-**Review tab filters and orders.** Besides Bucket, Scene, Camera, Class, Auto, Status and Frames, *Date* (presets
-or *From* / *To* days with optional times, by the time each frame was taken in the configured time zone, not its day folder) narrows the queue; bulk actions and
-*Auto-label these frames* follow it. *Order* offers Recommended, Most uncertain first, *Newest first* / *Oldest first*
-(by the frame's time, over an Auto filter's own order, not combinable with the balance orders) and the balance orders; random picks are off under a date range
-(docs/DATASET.md "Queue").
-
-**On the Review tab**, *Auto: overlapping boxes* (which sets Status to any and Frames to all collected)
-lists the frames strongest suggestion first. A frame opens on the box it would drop, marked `drop?` on the
-frame and in the list, with its partner marked `keep`, and the decision bar says why. `e` accepts: the box
-is rejected as a duplicate (out of `hard_negatives.json` and the repeats history), and a keeper that is a
-hint a save would reject is accepted, so the object keeps a box. On a two-object suggestion `e` keeps both,
-and the save records `overlaps_checked`. To turn a suggestion down, press `r` or do anything else: decide the
-boxes yourself, or save with both kept. `r` only stops showing it on this visit (the next suggestion, or
-the dataset check's, comes up); the file keeps it unanswered and the save sends it unchanged. The twin rules are `liveSuggestions` / `acceptOverlap` in
-`assets/review-rules.js` and `live` / `accept` in `collect/labels/overlaps.rs`.
+Moved to [Overlap suggestions](training/autolabel.md#overlap-suggestions).
 
 ### Dataset check (cross-check)
 
@@ -3253,7 +2384,7 @@ web UI and shows its results; the check itself is the one above and changes no b
   among them; a frame whose sidecar does not read is listed nowhere and counted nowhere (a test builds the queue
   per row and compares, frames without a label file included). That build reads every candidate's sidecar
   (synthetic frames of `tests/it/review_walk.rs`, warm: 1.65 s at 50,000 frames on an M1, release build,
-  docs/PRODUCTION_REVIEW.md; on Windows, debug build, 20,000 frames: 3.4 s, against 2.0 s for the label-file
+  docs/history/PRODUCTION_REVIEW.md; on Windows, debug build, 20,000 frames: 3.4 s, against 2.0 s for the label-file
   walk the table made alone before), kept with the table's other counts. The counts can be up to a minute old after a Review save (the card says so). The rules
   (`RefineFloor.coverageAdvice`, node-tested; each reason is a named constant):
   - fewer than `MIN_PERSON_BOXES` 20 person boxes: *Few persons: review the N unreviewed frames with a person
@@ -3298,188 +2429,31 @@ no `labeler_ms`.
 
 ## Train area
 
+Moved to [Train area](training/README.md#train-area).
+
 ### Counts
 
-Each count word means one thing wherever it shows (the strip, the rail's badge, Collect, Dataset, Refine,
-`GET /v1/train/summary`), and each has a `?` from the glossary (`assets/glossary.js`, `frames_*` keys):
-
-| Word | What it counts | Computed by |
-|---|---|---|
-| Frames collected | frames the dataset folder's index files list (collected and imported) | `collect::global().brief_of(dir).summary.frames` (Home and Collect too) |
-| Frames to review | unreviewed frames in the Review list (`review-queue.jsonl`), the Review tab's default list, including frames whose details file (sidecar) is missing or unreadable, which Review lists as unreadable | `queue::Tally::queued_to_review`; a test pins it to Review's *Left in this view* without filters plus those frames (the walk reads no sidecar) |
-| Not sent to review | unreviewed frames that are not in the Review list (Review lists them with `source=all`) | `Tally::to_review - queued_to_review` |
-| Frames reviewed | every reviewed frame of the folder under review, whatever brought it there | `Tally::reviewed` |
-| Boxes reviewed | accepted and drawn boxes of every reviewed frame, unsure ones left out, by class in the class list (aliases merged, unwanted and hidden classes out); an export can train on fewer (it leaves out reopened frames, frames it cannot read and boxes under the size floor) | `Tally::coverage` mapped through `bulk::Wanted` (Dataset), Refine's Coverage card likewise |
-| Exports | the dataset folders the Train tab offers: `training.datasets` plus the newest 20 exports under the training folder | `training::offered_exports` |
-
-A count specific to one page has another name: Review's counts are *Reviewed, these filters* and *Left,
-these filters* (its filters apply; its Counts details also say *Reviewed in the folder*, the strip's
-number), Collect's disk line names the frames retention never deletes (reviewed, or
-with boxes waiting for a decision). The counts can still differ for a moment after a save: the strip keeps
-the last walk (at most one every 5 minutes for the rail) and the collector's brief summary is kept briefly.
+Moved to [Counts](training/README.md#counts).
 
 ### Forms
 
-The main button of Import, Auto-label, Refine and Train sits in a bar that stays at the bottom of the
-screen while its form scrolls (`.action-bar`), with one line beside it saying what pressing it does with
-what the form holds: *Up to 200 frames from D:\Clips, then auto-label them.*, *Looks at up to 200
-unreviewed frames in D:\dataset, most uncertain first ...*, *Full check: trains 5 fold models of 30
-epochs each on night frames; about 5 hours, changes no box.*, *Queues 2 runs: day-yolo26s, night-yolo26s
-(compared on the same held-out frames).* (the Train tab's one line of its runs; `TrainArea.importLine` /
-`refineLine` / `trainLine`, node-tested; the Auto-label line is `train-autolabel.js`'s scope line). A
-button that cannot act yet says why on that line and waits: Import until a file, folder or URL is given
-and its licence confirmed, a video's licence also stated (*Choose a file or folder and confirm the
-licence.*; pinned footage needs no confirmation), Queue training until a dataset is ticked or given and
-a model is ticked (*No dataset yet: export your reviewed frames first.*, also in the page as served when
-none is listed; *The listed exports are missing: ...* when every listed one is gone), the Collect
-tab's Send to review until a frame is ticked. Only the page's script makes a button wait: the server
-serves it enabled and refuses the same requests itself, so without JS a form still sends (an *Another
-folder* path, for one).
-The full check's time scales the Refine card's figure (4 folds of 8 epochs, about an hour on a mid-range
-GPU) by folds times epochs. Auto-label's Advanced section is above its
-button, and its class picker is the drop-down at every width. On the Train tab, Enter in a text field
-queues training: the saved folders' Remove buttons post a form of their own
-(`form="train-datasets-form"`).
+Moved to [Forms](training/README.md#forms).
 
 ### Text on the tabs
 
-A card's long explanation is one line with a **More** that opens the rest (`details.more-line`: Collect's
-privacy note, Refine's cards). A card still reading or counting says what it is doing beside a small spinner
-(`.working`) instead of *Loading...*. Frames whose label file or sidecar does not read are one line on
-Refine (*1 label file could not be read; its frame was left out*) with the errors under **Details**, Windows'
-`\\?\` path prefix taken out. An empty table says what fills it and links there (Collect: collection or
-Import; Dataset's coverage: Review; an empty Jobs tab: Import or Auto-label). Collect's *Frames by detected class* shows two spellings of one class
-as one row under its COCO name (a VOC-spelled model's `motorbike` is `motorcycle`, `coco::same_class`).
+Moved to [Text on the tabs](training/README.md#text-on-the-tabs).
 
 ### Next step
 
-The strip at the top of each Train tab (`GET /v1/train/summary`, `server::train::next_step`) shows the counts and
-one suggested action, the first rule that applies: a job on the queue, the folder under review missing, a
-finished model nobody decided about, nothing collected yet, then the numbered rules below. A finished model
-nobody uses (the newest run's model: not the default, no night model or verifier) is first *Benchmark it*
-(`benchmark_model`, linking `/benchmark/run`, the one step that leads out of the area, `tab` `benchmark`; `GET /train` opens the Trained models tab then)
-while `benchmark.json` holds no result of it (the benchmark at the end of a run writes one, so this shows
-when it was turned off, failed or was cancelled), then *Make it the default* (`use_model`, linking its row,
-`/train/models#run-<id>`):
-
-1. **Answer the dataset check** (`answer_check`): open `relabel` and `add` suggestions (every label file's
-   live ones, as the Refine tab counts them), e.g. *The refine check found 5 likely fixes (2 wrong classes,
-   3 missing boxes). Answer them before you export: wrong classes hurt a model most.* (a zero part is left out), linking
-   `/train/review?auto=refine`. It comes before both export rules: a wrong class costs a model the most per
-   error, a missing box is the commonest error, and both would reach the export as they are. Verify and
-   tighten suggestions get no nudge. The count is the Refine tab's `open` (`server::refine::open_cached`):
-   the strip never waits for its walk. It takes a kept count up to 10 minutes old (`STRIP_OPEN_TTL`; the
-   strip polls every 30 s on every Train tab), shows none once a review save changed a frame's unanswered
-   suggestions (`save_changes_open` drops the kept counts) or a check started or ended, and an older or
-   missing one starts a walk on its own thread (one per folder and class list, at most one started a
-   minute, never two walks at once), so the step appears on a later poll.
-2. **Auto-label where the camera's model is blind** (`autolabel_gap`, only when this machine can run the
-   labelers): 200 or more frames to review that the labelers never looked at are night or IR
-   (`ENOUGH_NIGHT_TO_AUTOLABEL`, one default run's worth), e.g. *240 night and IR frames have no proposed
-   boxes yet (40 night, 200 IR) ...*, linking `/train/autolabel?scene=ir` (the scene with more of them, so
-   the run takes those first, where [the enhanced copy and MegaDetector](#night-and-ir-frames) apply); else
-   200 or more such frames arrived since the last auto-label run that finished (`ENOUGH_NEW_TO_AUTOLABEL`;
-   the time in the frame's name after that run's start, so imported footage counts at its capture time;
-   every such frame when none has run), linking `/train/autolabel`. Only the labelers' `auto_run` marker
-   counts as looked at: a run with a model (its `model:` marker, its votes) does not, since the labelers
-   are what finds what the camera's model missed. The queue's `auto=none` counts any marker or auto
-   evidence as labelled, so the links leave it out and let the run's own marker check skip the frames the
-   labelers looked at. It comes before the export rules: only a labeler's box
-   brings a frame the camera's model missed up in the Review queue. The counts come from the same
-   background walk as the strip's other counts (`server::train::auto_gap`, after `queue::tally`, kept with it),
-   never from the request. The link only fills the Auto-label tab; a run still starts only when you press it.
-3. Enough new reviewed frames to export (50), then frames to auto-label or review. The review step counts
-   the Review list's frames and effort in boxes: *M boxes on N frames to review.* when every frame to
-   review has a label file, else *N frames (M boxes) to review.*, since boxes only a sidecar proposes are
-   not counted (`Tally.queued_unfiled`). With an empty Review list it says *N unreviewed frames were never
-   sent to the Review list.* and links `/train/review?source=all`.
-4. **Run the dataset check** (`run_check`), once nothing is left to review: when this machine can train, at
-   least `refine::MIN_FRAMES` (40) reviewed frames on 2 camera days or more (`Tally::reviewed_camera_days`,
-   (camera, date) from the frame's path as the check groups them), and no check yet or the last one judged
-   under three quarters of the reviewed frames (`frames_checked` of the newer of `refine/report.json` and
-   `refine/report-quick.json` by `created`: a quick check judges only the frames its model never saw, a
-   cancelled check only its finished folds; the reports are read again only when one changes):
-   *N reviewed frames the last refine check did not judge. A check finds some wrong labels before you train.* With a model trained here that the quick check can use, the link is
-   *Quick check* (`/train/refine#quick-check` opens the form on it) and the text adds that it takes minutes;
-   else *Run the check* (`/train/refine#refine-check`).
-5. Any reviewed frames not exported, a failed run, an export not trained on, and otherwise *All caught up*.
-
-The *Suggested next* line shows only where it leads somewhere (`TrainArea.nextShown`): not on the tab it
-links to unless it asks for a list or card the page is not on (Review's `?auto=refine`, Refine's
-`#quick-check`), not on the Jobs tab for a job (the tab shows it), not a model decision (*benchmark it*,
-*make it the default*) on Collect, Import, Auto-label or Refine, whose work it does not continue, and
-never on Review (the frame keeps the room).
+Moved to [Next step](training/README.md#next-step).
 
 ### Jobs tab
 
-The Jobs tab (`/train/jobs`) is where the queue's jobs live: their controls, logs and charts. Import,
-Auto-label and Train show one line of their own jobs at the top (*Import running: ...*, *Last training
-run: queued <time>, done: made <model>.*, *No import yet.*), linking to the Jobs tab filtered to that kind
-(`?kind=import`, at the job's row while one is busy); Auto-label's line also names a busy overlap check,
-which Review starts (`?kind=overlaps`). The line holds the outcome's first sentence, a long one cut at a
-clause boundary (or a space) with "…", never inside a word (`history::first_line`). A task record has no
-field for the dataset or review folder it ran on (only a finished import's summary names its folder in
-words and a finished dataset check's result its report's path; auto-label, overlap checks and failed
-jobs say nothing), so a job of another folder is not marked as such. While that line names a busy job the tab asks the job list every
-3 s (memory only on the server; the strip's summary does not poll while a job runs, and costs more) and
-reloads once the job has left it, so an import's new frames show.
-
-**Running and queued** (top, `GET /v1/train/jobs`, `server/train/jobs.rs`) lists every job a person
-started that is still working, with its step, percent, time left and a link to where it lives. The
-side rail's Jobs badge, on every signed-in page, says whether any of them runs, is paused or waits
-(`jobs` of `GET /v1/train/summary`, counted from the same list). Everything is read from memory (the
-page asks every 3 s; while the history follows a busy job, in the same 3 s tick, `TrainArea.ride`, so
-the tab runs one poll):
-
-| Kind | Source | Link |
-|---|---|---|
-| Import, Auto-label, Overlap check, Training | the one-at-a-time queue (`runs.json`, `tasks.json`), running, paused or queued | the job's row in the history below, `/train/jobs#job-<id>` |
-| Refine check | the same queue | the Refine tab's check card, `/train/refine#job-<id>` (the card follows the check by this link) |
-| Dataset export, X-AnyLabeling import | side jobs (`server/side_jobs.rs`): the Dataset tab's `POST /v1/review/export` and `/import`, registered while they work | the Dataset tab's Export or Import card |
-| Benchmark | the benchmark runner's progress (`GET /v1/benchmark`): run *n* of *m* (model x device), the runner's own estimate | `/benchmark` |
-| Model export | the exporter's state (Config page, Resources), queued or running | `/config#res-models-export` |
-
-A side job runs inside its request, never behind the queue: the answer still comes when it is done, and
-a browser that leaves the page does not stop it, so the Jobs tab shows it until it ends (a guard removes
-it then, also after an error). An export moves through *selecting frames* (label files read), *writing
-files* (every image placed and per-frame label file written) and *publishing*; an import counts its
-files. While it waits, the Dataset tab shows the same line under its form. A training run's own
-benchmark step uses the benchmark runner, so it also shows as a Benchmark line with its progress.
-
-**History** (`server/train/runs/history.rs`) is one table of the queue's jobs, runs and tasks alike, read
-from the records the queue holds (`runs.json`, `tasks.json`): the busy ones first (running and paused,
-then queued, each in queue order) with Pause / Resume / Finish now / Cancel, then the finished ones,
-newest end first. A busy row names the kind, what it is and when it was queued; a training run also its
-model, dataset split, warnings, run files and *Training charts* (open while it runs; a queued run has none
-yet, and its row shows once it starts). A finished row is one line (kind, what, when it ended, the
-outcome's first sentence and a chip counting its warnings) until its *More* opens the rest: the outcome,
-model, dataset split, queued time, id, warnings, run files and Log (a training run's charts row shows only
-while it is open). A finished row keeps its Log, *Retry export* for a
-failed run with a checkpoint, and a row menu (**...**) with *Remove from list* (asks first: *Remove run X
-from the list? Its files stay.*) and, for a failed or cancelled run with files, *Remove and delete files*
-(asks first, naming the size; only those runs' folders are measured, a finished model's files are the
-Trained models tab's). A run that made a model links to its row on the Trained models tab. A finished row's Progress is
-the outcome's first sentence with the rest behind *More* (`history::outcome`), without the "done:" the
-State column already says; a failed row's State is a red chip and its line the cause: the trainer's last
-output line when the message joins its lines with " | ", else the first sentence, followed by the next
-sentence (the messages say what happened, then what to do), with the whole message, one output line per
-line and the stage it failed in, behind *More*.
-`?kind=import|autolabel|overlaps|refine|training` keeps one kind, `?failed=1` the failed jobs only (the
-Kind and Failed only fields apply on change; *Show* is there for a browser without scripts); the newest
-25 finished jobs are listed (`HISTORY_SHOWN`), *Show 25 more* adds the next 25 (`?shown=50`, ...), `?all=1`
-(*Show all*) lists every one. The rows' forms post `tab=jobs` and the filter (`shown` too), so their answer is this tab under the same filter (the address bar
-keeps it, and so does the reload when a job ends).
+Moved to [Jobs tab](training/README.md#jobs-tab).
 
 ### Review pace in boxes
 
-The Review tab's session line counts effort in boxes, since active-learning gains largely vanish when
-effort is counted in boxes rather than images: *Session 23 frames · 64 boxes, 2.8 a minute · 82% accepted
-· 37 min*. Boxes = boxes pending when the frame was served that the save decides, a box made by accepting a
-suggestion, and boxes drawn by hand (`ReviewRules.boxDecisions`, node-tested); a box decided before the
-visit (a frame seen again with `Shift+G`), a duplicate, a too-small box, a dismissal, a parked spot's accept and a
-"don't want" box the save rejects unseen are no decision. A minute is the frames' own time (load to save,
-at most 10 min each), so breaks do not count. *% accepted* is over the same decided boxes. The *Going fast*
-note (the last 10 frames much faster while accepting more) and the break note every 45 min are unchanged.
+Moved to [Review pace in boxes](training/README.md#review-pace-in-boxes).
 
 ## Command line
 

@@ -284,7 +284,7 @@ impl<'de> Deserialize<'de> for Buckets {
     }
 }
 
-/// `collect` in the config (see `docs/reference/config.md` and `docs/DATASET.md`). A key this version does not
+/// `collect` in the config (see `docs/reference/config.md` and `docs/training/collect.md`). A key this version does not
 /// know, here or in a bucket, is ignored and named once in a warning ([`unknown_keys`]): a
 /// config written by a later version with a new `collect.*` setting still loads, and a typo
 /// still shows in the log.

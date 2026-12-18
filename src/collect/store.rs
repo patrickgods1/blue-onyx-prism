@@ -16,7 +16,7 @@
 //! is a near duplicate when a reference of the same camera within [`DEDUP_WINDOW`] is within
 //! `dedup_hamming` dHash bits and, in `both` mode (default), that same reference is of the same
 //! scene, still has its thumbnail and the block test ([`blockdiff::Params::COLLECTOR`]) finds no
-//! change against it. The offline evaluation (`tests/it/dedup_eval.rs`, docs/DATASET.md) found the
+//! change against it. The offline evaluation (`tests/it/dedup_eval.rs`, docs/research/collector-dedup-2026-11.md) found the
 //! dHash test alone missed 56% of labelled object changes on 1,009 reviewed pairs (76% in imported
 //! footage); requiring both missed none, and confirmed no drop on those frames either (rain,
 //! insects, IR flicker and foliage differ by more than a small animal), so volume is held by the

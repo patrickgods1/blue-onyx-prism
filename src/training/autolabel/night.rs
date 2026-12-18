@@ -1,4 +1,4 @@
-//! Night and IR frames in a labelers run (docs/TRAINING.md "Night and IR frames"): the two extras
+//! Night and IR frames in a labelers run (docs/training/autolabel.md "Night and IR frames"): the two extras
 //! `scripts/autolabel.py` applies to frames whose scene is `night` or `ir`, and what the frames'
 //! marker says about them.
 //!

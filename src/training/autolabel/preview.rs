@@ -25,7 +25,7 @@ pub const MDV6_SECONDS: f64 = 0.05;
 /// traps hold one or two animals a frame, and most of its boxes vote on the other labelers'), at
 /// [`VLM_SECONDS_PER_BOX`].
 pub const MDV6_VLM_BOXES: f64 = 1.0;
-/// The VLM check per box (measured on an M1, docs/TRAINING.md "Auto-label").
+/// The VLM check per box (measured on an M1, docs/training/autolabel.md).
 pub const VLM_SECONDS_PER_BOX: f64 = 1.0;
 /// Where the rates come from: every estimate names it, since another GPU differs a lot.
 pub const RATE_HARDWARE: &str = "a GTX 1070 Ti";

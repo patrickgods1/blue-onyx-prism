@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Measure auto-label proposals against known boxes (docs/TRAINING.md, "Measuring auto-label").
+"""Measure auto-label proposals against known boxes (docs/training/autolabel.md, "Measuring auto-label").
 
 Answers two questions with the same numbers on every run: how many proposals are real (precision),
 and how many real objects a filter would hide from the reviewer (recall lost). Nothing here changes
@@ -36,7 +36,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 MATCH_IOU = 0.5
-# Below this fused score a proposal is hidden (docs/TRAINING.md, "Measuring auto-label").
+# Below this fused score a proposal is hidden (docs/training/autolabel.md, "Measuring auto-label").
 HIDE_BELOW = 0.15
 # At or above this, with a VLM yes, a proposal is likely right.
 LIKELY_SCORE = 0.25
