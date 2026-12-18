@@ -18,7 +18,7 @@ Trainers (`--trainer`):
                 `pixel_values [1,3,S,S]` (RGB 0..1, no normalization) -> `logits [1,Q,C]`,
                 `pred_boxes [1,Q,4]` (family `detr`).
 
-Prepared dataset (`--data`, written by the service, see docs/TRAINING.md):
+Prepared dataset (`--data`, written by the service, see docs/training/export.md "What a run writes"):
 
     classes.txt                 one class per line; class id = line number (0-based)
     images/<file>               every image, unique names

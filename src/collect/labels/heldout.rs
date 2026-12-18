@@ -1,5 +1,5 @@
-//! Camera days held out for good: `<review dir>/heldout-days.json` ([`FILE`], docs/DATASET.md
-//! "Export"). The split of an export ([`super::export::assign_splits`]) hashes each camera day, so
+//! Camera days held out for good: `<review dir>/heldout-days.json` ([`FILE`], docs/training/export.md
+//! "Camera days held out for good"). The split of an export ([`super::export::assign_splits`]) hashes each camera day, so
 //! by chance a camera can have no held-out day at all, and a benchmark of a custom model then never
 //! sees it. This list makes the held-out set grow only: a day once held out stays held out in every
 //! later export of the default split, and a training run holds it out even from an older export

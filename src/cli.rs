@@ -118,7 +118,7 @@ pub enum Command {
     /// `--apply` also writes the recommended per-model `device` into the config file.
     Benchmark(Box<crate::benchmark::cli::BenchArgs>),
     /// Train a custom model on reviewed frames (needs an NVIDIA GPU or Apple silicon; see
-    /// docs/TRAINING.md): `train capability`, `train estimate`, `train prepare`, `train run
+    /// docs/training/train.md): `train capability`, `train estimate`, `train prepare`, `train run
     /// --model yolo26n --dataset <review export>`, `train list`, `train remove-env`.
     Train(Box<crate::training::cli::TrainArgs>),
     /// Show detected GPUs, every device option (runnable or why not) and what `auto` picks.

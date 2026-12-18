@@ -43,11 +43,11 @@ flowchart LR
     C["Collect frames (collect.md)"] --> A["Auto-label (autolabel.md)"]
     I["Import footage (import.md)"] --> A
     A --> R["Review (review.md)"]
-    R --> D["Dataset check (../TRAINING.md)"]
-    D --> E["Export (../DATASET.md)"]
-    E --> T["Train (../TRAINING.md)"]
+    R --> D["Dataset check (dataset-check.md)"]
+    D --> E["Export (export.md)"]
+    E --> T["Train (train.md)"]
     T --> B["Benchmark (../guides/benchmark.md)"]
-    B --> U["Use the model (../TRAINING.md)"]
+    B --> U["Use the model (trained-models.md)"]
     U -.->|new frames| C
 ```
 
@@ -57,11 +57,11 @@ flowchart LR
 | Import footage | Import (`/train/import`) | [Footage import](import.md) |
 | Auto-label | Auto-label (`/train/autolabel`) | [Auto-label](autolabel.md) |
 | Review | Review (`/train/review`) | [Review](review.md) |
-| Dataset check | Refine (`/train/refine`) | [Dataset check](../TRAINING.md#dataset-check-cross-check), [Refine tab](../TRAINING.md#refine-tab) |
-| Export | Dataset (`/train/dataset`) | [Export](../DATASET.md#export) |
-| Train | Train (`/train/train`) | [A run](../TRAINING.md#a-run), [Dataset](../TRAINING.md#dataset) |
+| Dataset check | Refine (`/train/refine`) | [Dataset check](dataset-check.md), [Refine tab](dataset-check.md#refine-tab) |
+| Export | Dataset (`/train/dataset`) | [Export](export.md#export) |
+| Train | Train (`/train/train`) | [Training runs](train.md), [Dataset](export.md#dataset) |
 | Benchmark | none: *Benchmark it* opens `/benchmark/run` | [Benchmark](../guides/benchmark.md), [Your cameras](../guides/benchmark.md#your-cameras) |
-| Use the model | Trained models (`/train/models`) | [A run](../TRAINING.md#a-run) (*Use as*), [Comparing day, night/IR and mixed models](../TRAINING.md#comparing-day-nightir-and-mixed-models) |
+| Use the model | Trained models (`/train/models`) | [Use as](trained-models.md#use-as), [Comparing day, night/IR and mixed models](trained-models.md#comparing-day-nightir-and-mixed-models) |
 | Every job | Jobs (`/train/jobs`) | [Jobs tab](#jobs-tab) |
 
 Every `train` command and its options: [Training commands](../reference/cli.md#training-commands).
@@ -74,7 +74,7 @@ Every `train` command and its options: [Training commands](../reference/cli.md#t
 |---|---|---|
 | NVIDIA GPU, compute capability 6.1-9.0 (GTX 10xx Pascal to Hopper), Windows or Linux x86_64 | CUDA 12.6 (`cu126`) | Any driver that supports CUDA 12. The 12.6 wheels carry kernels for 5.0, 6.0, (6.1 on Windows), 7.0, 7.5, 8.0, 8.6, 9.0; a GPU uses the kernels of its major version with the highest minor not above its own (8.9 Ada runs the 8.6 kernels). |
 | NVIDIA GPU, compute capability 10.0 / 12.0 (Blackwell, RTX 50xx) | CUDA 13.0 (`cu130`) | Needs a CUDA 13 driver; the 12.6 build has no Blackwell kernels. |
-| Apple silicon, macOS 14+ | PyPI (MPS) | The families that passed a 1-epoch MPS smoke run ([Apple MPS smoke runs](../TRAINING.md#apple-mps-smoke-runs-m1-macos-pytorch-2140-1-epoch)). |
+| Apple silicon, macOS 14+ | PyPI (MPS) | The families that passed a 1-epoch MPS smoke run ([Apple MPS smoke runs](../research/training-m1-2026-10.md#apple-mps-smoke-runs-m1-macos-pytorch-2140-1-epoch)). |
 
 Not supported: Intel and AMD GPUs (no pinned PyTorch build), Intel Macs, Linux arm64, CPU-only machines.
 When training is not available, the page and the CLI say why for every GPU and give the by-hand path
@@ -367,7 +367,7 @@ from the records the queue holds (`runs.json`, `tasks.json`).
   its warnings) until its *More* opens the rest: the outcome, model, dataset split, queued time, id,
   warnings, run files and Log (a training run's charts row shows only while it is open).
 - A finished row keeps its Log, *Retry export* for a failed run with a checkpoint
-  ([Retry export](../TRAINING.md#retry-export)), and a row menu (**...**) with:
+  ([Retry export](train.md#retry-export)), and a row menu (**...**) with:
   - *Remove from list* (asks first: *Remove run X from the list? Its files stay.*);
   - for a failed or cancelled run with files, *Remove and delete files* (asks first, naming the size;
     only those runs' folders are measured, a finished model's files are the Trained models tab's).

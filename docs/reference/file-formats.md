@@ -2,7 +2,7 @@
 
 What the dataset collector, the footage import and the Review tab write on disk: the folder layout,
 the sidecar JSON beside each frame, the index files and the label file. For how collection and
-review work, see the [dataset collector](../DATASET.md).
+review work, see [Collecting frames](../training/collect.md).
 
 ## Layout
 
@@ -10,7 +10,7 @@ review work, see the [dataset collector](../DATASET.md).
 <dir>/                                   collect.dir, default <data root>/dataset
   review-queue.jsonl                     frames sent to review (the review page consumes it)
   spots/<camera>.json                    parked spots of the camera (below, Review labels: Spots)
-  refine/report.json                     report of the last full dataset check (TRAINING.md, Dataset check)
+  refine/report.json                     report of the last full dataset check (training/dataset-check.md)
   refine/report-quick.json               report of the last quick check (`mode: model`; each mode keeps its own)
   <scene>/                               day | night | ir (src/image_stats.rs)
     <camera>/                            camera folder (see below)
@@ -257,7 +257,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
 - **`orig_bbox`:** the proposed box before the reviewer moved or resized it (set by the page; checked
   and clamped like `bbox`, dropped when equal to it).
 - **`difficult`** (written only when true): the reviewer marked the box *unsure* (Review tab `t`), a
-  real object they cannot name for sure (PASCAL VOC `difficult`). It is an [ignore region](../DATASET.md#ignore-regions):
+  real object they cannot name for sure (PASCAL VOC `difficult`). It is an [ignore region](../training/export.md#ignore-regions):
   left out of the YOLO labels and listed in `ignore.json`, `ignore` in the benchmark manifest. It carries
   `"attributes": {"difficult": true}` in COCO and `difficult` in X-AnyLabeling (both ways). Cleared on a
   rejected box.
@@ -268,11 +268,11 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   one it is sent). Separate from `reason`, which is provenance. Copied to `hard_negatives.json`, which
   leaves out `duplicate` and `too_small` boxes (they sit on real objects). `too_small` (the *Too small*
   button of the decision card, or its reason chip) also makes the box an
-  [ignore region](../DATASET.md#ignore-regions), and like `duplicate` it says nothing about the spot, so the repeats
+  [ignore region](../training/export.md#ignore-regions), and like `duplicate` it says nothing about the spot, so the repeats
   history and "rejected here N times" skip it. Frames reviewed earlier follow this without a rewrite.
 - **`reason: "auto_dismissed"`** (a *hidden* box on the Review tab): a labelers run found the box at a
   fused score below 0.15 on a frame nobody had reviewed. Those boxes were 5% real on public sets and 0% on
-  a fixed camera, so they do not take a reviewer's time ([docs/TRAINING.md](../training/autolabel.md#likely-unlikely-and-hidden-boxes)).
+  a fixed camera, so they do not take a reviewer's time ([Likely, unlikely and hidden boxes](../training/autolabel.md#likely-unlikely-and-hidden-boxes)).
   The box is `rejected` so that it is no label and no live box, but nobody judged it: it is left out of
   `hard_negatives.json` and the repeats history, and a later run may replace it. Nothing is lost. Press
   `i` or *Show N hidden* on the page, or filter by `auto=dismissed`; accepting the box clears the reason, and
@@ -281,12 +281,12 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   has been told how many are hidden, and a real object among them then counts as background, like any
   object left unlabelled.
 - **`reason: "spot_dismissed"`** (a *hidden* box too): a labelers run found the box at a spot you rejected
-  on at least 2 frames ([docs/TRAINING.md](../training/autolabel.md#spot-memory-of-fixed-cameras)). Every reader treats
+  on at least 2 frames ([Spot memory of fixed cameras](../training/autolabel.md#spot-memory-of-fixed-cameras)). Every reader treats
   it exactly like `auto_dismissed`: no hard negative, not in the repeats history, `auto=dismissed` finds
   it, a later run may replace it, no bulk save takes its frame. `spot_rejections` holds the frames rejected
   there when the run looked, for the page's *hidden: you rejected this spot N times*.
 - **`reason: "size_floor"`** (a *hidden* box too, *hidden: under the size floor*): the Refine tab's *Too
-  small* rule set aside a pending model or auto proposal under the saved [size floor](../DATASET.md#size-floor) on an
+  small* rule set aside a pending model or auto proposal under the saved [size floor](../training/export.md#size-floor) on an
   unreviewed frame. Every reader treats it exactly like `auto_dismissed`: no ignore region (nobody looked,
   so it is not known to be a real object), no hard negative, not in the repeats history, no reviewer's
   decision, `auto=dismissed` finds it, no bulk save takes its frame; accepting or rejecting it by hand
@@ -360,7 +360,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   whose body has no `overlap_suggestions` key keeps the stored list (a key that is there, `[]` too, is
   the client's list).
 - **`refine`** (written only when not empty, at most 64): what the dataset check (`train refine`,
-  [Dataset check](../TRAINING.md#dataset-check-cross-check)) suggests. Suggestions only: the check changes no
+  [Dataset check](../training/dataset-check.md)) suggests. Suggestions only: the check changes no
   box, status or `reviewed_at`, and nothing but this list.
 
   ```json
@@ -371,7 +371,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   `kind`: `add` (a box for an object no box labels: `bbox`, `label`), `relabel` (another class for a
   training box: `target` and `label`), `verify` (a training box no model found: `target`) or `tighten` (a
   better-fitting `bbox` for a loose label `target`, written by the check's closer look: RF-DETR L on a crop
-  of the label and the fold model's box, docs/TRAINING.md "Closer look at loose labels"; `score` is RF-DETR
+  of the label and the fold model's box, docs/training/dataset-check.md "Closer look at loose labels (`tighten`)"; `score` is RF-DETR
   L's, `label` absent; the box may be tighter than the label, larger or shifted).
   `target` names an existing box by its exact `bbox`: that is the key. `target_label` (written by the check
   for `verify`, `relabel` and `tighten`; same bounds as `label`): the label of that box when the check ran, compared
@@ -381,7 +381,7 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   plain words, at most 300 characters (a quick check's names its model: *mine (never trained on this frame)
   found a person here, score 0.82*). `spot`: an opaque group
   name, at most 200 bytes; the check writes it on an `add` at a static spot, the spot's id
-  `<camera>/<object>/<x0>-<y0>-<x1>-<y1>` (`collect::labels::statics`, docs/TRAINING.md "Static spots"):
+  `<camera>/<object>/<x0>-<y0>-<x1>-<y1>` (`collect::labels::statics`, docs/training/dataset-check.md "Static spots"):
   the check's evidence, shown with the suggestion. It names a spot of that check's own table; the Refine
   tab's Static objects card and its bulk accept place an `add` by its box among the folder's spots now,
   never by this id. `run`: the id of the check that wrote it, at most 64 bytes. A suggestion whose box

@@ -21,8 +21,8 @@ Modeled on [blue-onyx](https://github.com/xnorpx/blue-onyx) (MIT), adding multi-
 - Several models served at once, each with its own worker and metrics; per-model device, threshold, class filter and lazy loading.
 - Model families: YOLO26 / YOLOv10 (end-to-end), YOLOv5 (the blue-onyx IPcam models), YOLOv8/9/11/12, RT-DETRv2 and DEIMv2, D-FINE, RF-DETR. ONNX or OpenVINO IR.
 - Compiled-model cache (fast restarts), HTTP served while models compile, web UI (stats, test page, config editor), Prometheus metrics.
-- In-app training of custom models on your own reviewed frames (YOLO26 / YOLO11 / YOLOv8, RF-DETR, RT-DETRv2, D-FINE) on an NVIDIA GPU or Apple silicon, with a held-out benchmark ([docs/TRAINING.md](docs/TRAINING.md)).
-- Footage import (videos, Blue Iris clip and alert folders, a video URL with a licence confirmation, pinned MEVA clips) with scene-change, dHash and SigLIP 2 k-center frame selection, and auto-labelling for review (MM-Grounding-DINO + RF-DETR L fused, checked by Qwen3-VL and SigLIP 2; self-training re-label with a trained model). SAM 3 is an opt-in alternative to MM-Grounding-DINO: its weights are gated on Hugging Face, so the Auto-label tab walks you through requesting access and `blue-onyx-prism hf-login`. Night and IR frames are also labelled on an enhanced copy, and MegaDetector v6 (opt-in, AGPL-3.0 weights) adds a camera-trap detector whose animals SigLIP 2 names ([docs/TRAINING.md](docs/training/autolabel.md#night-and-ir-frames)). Auto-labelling can be rerun on a chosen subset (for example reviewed frames with overlapping boxes) with a preview first; reviewed boxes are never changed ([docs/TRAINING.md](docs/training/autolabel.md#sam-3-as-the-open-vocabulary-labeler)).
+- In-app training of custom models on your own reviewed frames (YOLO26 / YOLO11 / YOLOv8, RF-DETR, RT-DETRv2, D-FINE) on an NVIDIA GPU or Apple silicon, with a held-out benchmark ([docs/training/](docs/training/README.md)).
+- Footage import (videos, Blue Iris clip and alert folders, a video URL with a licence confirmation, pinned MEVA clips) with scene-change, dHash and SigLIP 2 k-center frame selection, and auto-labelling for review (MM-Grounding-DINO + RF-DETR L fused, checked by Qwen3-VL and SigLIP 2; self-training re-label with a trained model). SAM 3 is an opt-in alternative to MM-Grounding-DINO: its weights are gated on Hugging Face, so the Auto-label tab walks you through requesting access and `blue-onyx-prism hf-login`. Night and IR frames are also labelled on an enhanced copy, and MegaDetector v6 (opt-in, AGPL-3.0 weights) adds a camera-trap detector whose animals SigLIP 2 names ([Night and IR frames](docs/training/autolabel.md#night-and-ir-frames)). Auto-labelling can be rerun on a chosen subset (for example reviewed frames with overlapping boxes) with a preview first; reviewed boxes are never changed ([SAM 3](docs/training/autolabel.md#sam-3-as-the-open-vocabulary-labeler)).
 - Runs as a Windows service, systemd unit, launchd daemon or Docker container.
 
 ## Supported platforms
@@ -287,7 +287,7 @@ static ONNX (checked against PyTorch with ONNX Runtime), installs `models/<name>
 `<name>.provenance.json`, adds it to the config (disabled until you enable it or use it) and benchmarks
 it on the held-out frames. The pinned training environment (PyTorch CUDA 12.6 / 13.0 or macOS, the
 trainers; about 3 GB with CUDA) is set up under `<data root>/tools/train-env` on the first run. Families,
-licences, the dataset layout and the MPS results: [docs/TRAINING.md](docs/TRAINING.md). A run stops
+licences, the dataset layout and the MPS results: [Training runs](docs/training/train.md). A run stops
 once the validation mAP has not improved for `--patience` epochs (`--epochs` is a cap; both default to
 the family's recommendation) and keeps its best checkpoint; Finish now on the page, or the file
 `<run dir>/work/stop-request`, ends it early. `--scene night` is night frames only and `--scene ir` IR

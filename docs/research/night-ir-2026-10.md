@@ -7,12 +7,12 @@ how those candidates were exported and scored. The features and how to set them 
 - **Date**: 2026-10.
 - **Hardware and device**: Apple M1, `openvino:cpu`.
 - **Threshold**: 0.5.
-- **Version**: the source gives no version.
+- **Version**: not recorded.
 - **Sets**: `exdark-night`, `exdark-ir` and `nir-night`, described in the guide's
   [Benchmark sets](../guides/night-ir.md#benchmark-sets).
 - **Method**: `blue-onyx-prism benchmark` on those sets, each model scored on its own (the
   `night_model` switch was not run end to end). The variant names in the tables are the
-  benchmark's `--variants`; the source gives no exact command line.
+  benchmark's `--variants`; the exact command line was not recorded.
 
 ## Results (2026-10, Apple M1, `openvino:cpu`, threshold 0.5)
 

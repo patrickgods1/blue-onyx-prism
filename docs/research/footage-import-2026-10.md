@@ -4,18 +4,18 @@ How long footage imports took, and what parallel extraction, hardware decoding a
 changed, on an Apple M1 and on a box with an i5-8500 and a GTX 1070 Ti. How an import works and how to run one
 is in [the footage import guide](../training/import.md).
 
-- **Dates**: the source gives no measurement dates. The text entered the docs on 2026-10-22 (the M1 sample
+- **Dates**: not recorded. The text entered the docs on 2026-10-22 (the M1 sample
   imports and the decode rate), 2026-10-23 (the M1 VideoToolbox and analysis measurements), 2026-11-18 (the
   GTX 1070 Ti box's parallel extraction) and 2026-11-19 (its SigLIP embedding numbers), by the commits that
   added it.
-- **Version**: the source gives no program version. PyAV 18.1.0 (pinned in the `train-*` locks) where named
+- **Version**: not recorded. PyAV 18.1.0 (pinned in the `train-*` locks) where named
   below.
 - **Hardware and method**: per section below.
 
 ## Sample imports on an M1 (debug build, MPS)
 
 - **Hardware**: Apple M1, debug build, MPS.
-- **Method**: one import per row; the source gives the sources, not the command lines.
+- **Method**: one import per row; the sources are recorded, not the command lines.
 
 | Import | Time | Result |
 |---|---|---|
@@ -63,7 +63,7 @@ Writing the 200 frames (an fsync per file) is 2.0 s of the whole job either way.
 
 ## Videos in parallel and embedding on a GTX 1070 Ti box
 
-Videos in parallel (the source does not say which stage was timed):
+Videos in parallel (which stage was timed was not recorded):
 
 - **Hardware**: i5-8500 with a GTX 1070 Ti, D3D11VA decoding, a game using the GPU meanwhile.
 - **Input**: three Blue Iris clips of 0.5-2.7 GB on a second drive, 33 kept frames, the same bytes either way.

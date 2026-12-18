@@ -1,4 +1,4 @@
-//! Learned data loader worker counts (docs/TRAINING.md, "Learned worker count").
+//! Learned data loader worker counts (docs/training/train.md, "Learned worker count").
 //!
 //! [`super::workers_for`] gives a safe start from the cores and the memory free when a run starts,
 //! not the best count: on a GTX 1070 Ti / i5-8600K box it allowed 4, and 4 were no faster than 2
@@ -36,7 +36,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 /// waited 35% with 0 workers and 15% with 2.
 pub const DATA_WAIT_SHARE: f64 = 0.10;
 /// How much faster (images per second) more workers must be to be worth their memory: repeats of
-/// one setting varied by about 4% in `img_s` (docs/TRAINING.md, the M1 table).
+/// one setting varied by about 4% in `img_s` (docs/research/training-m1-2026-10.md, "Speed and memory on an M1 (measured)").
 pub const FASTER_BY: f64 = 0.05;
 
 /// The machine a measurement holds for: another CPU, core count, RAM size or GPU starts over

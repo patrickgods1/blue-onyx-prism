@@ -1,5 +1,5 @@
 //! Step 6 of [`super::plan`]: the validation split, as whole camera days ([`pick_valid_groups`];
-//! docs/TRAINING.md "Dataset"). Frames of one camera day are near-duplicates, so validation on
+//! docs/training/export.md "Dataset"). Frames of one camera day are near-duplicates, so validation on
 //! them cannot see overfitting. A class of [`VALID_CLASS_FLOORS`] gets more days until validation
 //! holds that many of its boxes (a noisy checkpoint choice otherwise). Pure.
 

@@ -1,5 +1,5 @@
 //! Dataset assembly: review exports (YOLO layout) plus an optional public subset in, the
-//! trainer's input out (docs/TRAINING.md "Dataset").
+//! trainer's input out (docs/training/export.md "Dataset").
 //!
 //! 1. **Read** ([`read_export`], [`read_public_set`]): class list, frames with their boxes
 //!    (normalized YOLO boxes), scene, camera and day. Two export layouts are read:

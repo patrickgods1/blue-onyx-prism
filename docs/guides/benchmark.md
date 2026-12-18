@@ -666,4 +666,4 @@ frame for the saved goal, its target judged on the 95% bound).
 - [Models](models.md): adding and choosing models
 - [Web UI](web-ui.md): the other pages, and how tables sort (*Best first* on Compare)
 - [Night and IR](night-ir.md): night models, night thresholds and filters that *As served* measures
-- [docs/TRAINING.md](../TRAINING.md): training a model and comparing it on Your cameras
+- [Trained models](../training/trained-models.md): a trained model compared on Your cameras

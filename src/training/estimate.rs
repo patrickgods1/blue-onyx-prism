@@ -1,7 +1,7 @@
 //! Rough VRAM and time estimates per family and size ([`estimate`]), and the largest batch that
 //! fits a GPU ([`suggest_batch`]). **Estimates, not measurements**: the constants below are round
 //! numbers from public reports (Ultralytics and Roboflow issue threads, transformers fine-tuning
-//! notes) and the 1-epoch smoke runs on an Apple M1 (docs/TRAINING.md); they are good to a factor
+//! notes) and the 1-epoch smoke runs on an Apple M1 (docs/research/training-m1-2026-10.md); they are good to a factor
 //! of about 1.5 and only meant to hide choices that cannot fit and to set expectations. On CUDA the
 //! memory of RF-DETR nano and D-FINE S follows full runs on a GTX 1070 Ti instead
 //! ([`cuda_memory`]).
@@ -42,7 +42,7 @@ const fn c(base_mb: u32, per_image_mb: u32, pascal_img_s: f32, m1_img_s: f32) ->
 }
 
 /// The cost table. M1 numbers of yolo26n, rfdetr-nano, rfdetr-base and rt-detrv2-s were measured
-/// (1 epoch, 31-38 images, docs/TRAINING.md; RF-DETR trains multi-scale above its input size), the
+/// (1 epoch, 31-38 images, docs/research/training-m1-2026-10.md; RF-DETR trains multi-scale above its input size), the
 /// other sizes scaled by their compute.
 pub fn cost(family: TrainFamily, size: &str) -> Option<Cost> {
     use TrainFamily::*;

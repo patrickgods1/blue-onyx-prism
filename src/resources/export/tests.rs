@@ -1954,7 +1954,7 @@ fn the_export_script_names_every_catalog_model_like_the_catalog() {
 /// anywhere it can enter a graph (inputs, outputs, listed values, initializers, sparse ones, tensor
 /// attributes, `Cast to` / `dtype` naming DOUBLE, subgraphs) is found, a float32 graph passes, and
 /// the export fails naming the places. The ONNX Runtime the service ships for the CPU, DirectML and
-/// CoreML has no float64 `Cos`, which D-FINE exports had (docs/TRAINING.md, "No float64 in an export"). The
+/// CoreML has no float64 `Cos`, which D-FINE exports had (docs/training/train.md, "No float64 in an export"). The
 /// graphs are stand-ins with the protobuf field names and `onnx` itself is faked, so this runs
 /// without the onnx package (CI has none); the enum values are compared with onnx's own in
 /// [`the_float64_guard_uses_onnx_enum_values`] where onnx is installed.

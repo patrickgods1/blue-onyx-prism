@@ -1,5 +1,5 @@
 //! Step 7 of [`super::plan`]: balance the training frames by class, scene, camera and / or
-//! camera + day (docs/TRAINING.md "Balance"). Off by default; never touches the held-out or
+//! camera + day (docs/training/export.md "Balance"). Off by default; never touches the held-out or
 //! validation frames.
 //!
 //! - **Cap** (optional, `cap_dominant = r`): a group above `r x` the median group size drops

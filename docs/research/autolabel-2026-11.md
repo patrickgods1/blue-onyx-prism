@@ -5,10 +5,10 @@ what spot memory hid on one fixed camera, how reruns behaved on reviewed frames,
 suggestions did in a blind test. The features these numbers shaped are in
 [the auto-label guide](../training/autolabel.md).
 
-- **Date**: 2026-11. The source text gives no dates; the commits that added these measurements are
+- **Date**: 2026-11. The measurement dates were not recorded; the commits that added these measurements are
   dated 2026-11-04 (overlap suggestions) to 2026-11-19 (the finisher thread).
 - **Hardware**: named per study below (an Apple M1 on MPS, a machine with an NVIDIA GTX 1070 Ti).
-- **Version**: the source gives no app version. MM-Grounding-DINO was loaded with transformers 5.17
+- **Version**: not recorded. MM-Grounding-DINO was loaded with transformers 5.17
   (see the guide's [Labelers](../training/autolabel.md#labelers)).
 
 ## Labelers' proposals against known boxes

@@ -48,7 +48,7 @@ pub struct TrainingConfig {
     /// Folder of the training runs (prepared datasets, logs, held-out sets). None =
     /// `<data root>/training`; relative paths resolve against the data root.
     pub dir: Option<PathBuf>,
-    /// Review export folders (YOLO layout, see docs/TRAINING.md) offered on the Train tab
+    /// Review export folders (YOLO layout, see docs/training/export.md) offered on the Train tab
     /// and used by `train run` without `--dataset`.
     pub datasets: Vec<PathBuf>,
     /// Epochs of every run (a cap while early stopping is on); None = the family's

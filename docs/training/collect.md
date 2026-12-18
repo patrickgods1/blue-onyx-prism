@@ -314,7 +314,7 @@ The collector's Prometheus series (all names are also in the
   - uses a frame once when several ticked exports hold it (by the flat image name; the held-out copy
     wins);
   - balances by scene, class, camera or camera day only when asked (off by default,
-    [Assembly](../TRAINING.md#assembly-srctrainingdatasetrs) step 7).
+    [Assembly](export.md#assembly) step 7).
 
   `dhash` is not used here: the collector and the import drop near duplicates when frames are saved,
   each within its own window ([Imported frames](../reference/file-formats.md#imported-frames)), and

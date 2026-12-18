@@ -5,7 +5,7 @@ a frame starts with, how saving decides each box, the queue and the orders it se
 tools, unwanted classes, duplicates, parked spots and every key. For anyone labelling frames for training or
 for the *Your cameras* benchmark. The label file's format is in [Dataset file
 formats](../reference/file-formats.md#label-file-version-1); exporting the reviewed frames is
-[Export](../DATASET.md#export).
+[Export](export.md#export).
 
 ## Quick path
 
@@ -19,7 +19,7 @@ formats](../reference/file-formats.md#label-file-version-1); exporting the revie
    accept](#saving-revisions-and-bulk-accept)).
 5. Hide the classes you do not review ([Unwanted classes](#unwanted-classes)).
 6. Mark the cars that stay put with *Real, parked* ([Spots](#spots)).
-7. Export the reviewed frames for training ([Export](../DATASET.md#export)).
+7. Export the reviewed frames for training ([Export](export.md#export)).
 
 ## The Review tab
 
@@ -255,7 +255,7 @@ It accepts these filters: `bucket`, `scene`, `camera`, `label`, `status` (defaul
 `auto=overlaps` obeys `status` and `source` like the other filters, and most frames with overlaps need
 `status=any&source=all`: a reviewed frame is often not in `review-queue.jsonl`, and reviewed frames need this
 cleaning too. Choosing *overlapping boxes* on the page sets both. The dataset check behind `auto=refine`:
-[Dataset check](../TRAINING.md#dataset-check-cross-check).
+[Dataset check](dataset-check.md).
 
 A frame is **accept-ready** (`labels::auto_accept_eligible`) when all of these hold:
 
@@ -482,7 +482,7 @@ The terms:
   the benchmark scores a class from 20 held-out objects (`MIN_CLASS_GT`), so each cell (camera, class, scene)
   is steered to 20 held-out boxes (`HELDOUT_FLOOR`) and then to training.
   - A camera day is **held out** (`Need::heldout_day`) when `heldout-days.json` in the review folder lists it
-    ([Export](../DATASET.md#export)) or the export's hash split holds it out at the default `holdout_fraction`
+    ([Export](export.md#export)) or the export's hash split holds it out at the default `holdout_fraction`
     (`export::hash_heldout`, the per-day rule of `assign_splits`): what the next export of the default split,
     and a training run from it, hold out.
   - They can differ only where that export looks at more than one day: its "one group on each side" guard (a
@@ -785,7 +785,7 @@ filters select, reviewed frames too. How the check works: [Auto-label](autolabel
   `{success, frames, pairs, no_zoom, crops, answered, passed_over, message, memory}`. `memory`: on Windows,
   `{refusal, override_label}` when a start now would be refused for memory commit, null when it fits or there
   is no crop; the page then shows *Start anyway*, which sends `ignore_memory_check: true`
-  (*Memory commit check before a job* in [A run](../TRAINING.md#a-run)).
+  ([Memory commit check before a job](train.md#memory-commit-check-before-a-job-windows)).
 - Otherwise it answers `{success, message, id}`, the task's id in `GET /v1/train`.
 
 `GET /v1/review/labels` carries `overlap_live`, the indices of the frame's `overlap_suggestions` a reviewer
@@ -839,10 +839,10 @@ both kinds is in [Auto-label](autolabel.md) (spot memory of fixed cameras).
 
 Two rules decide which real objects a model is not trained on. Both are described with the export:
 
-- **Ignore regions** ([Ignore regions](../DATASET.md#ignore-regions)): a box you mark unsure (`t`,
+- **Ignore regions** ([Ignore regions](export.md#ignore-regions)): a box you mark unsure (`t`,
   `difficult`) or reject as *Too small* is a real object kept out of training and no negative either. On this
   page such boxes are left out of the need's candidates and of the hard-negative counts.
-- **Size floor** ([Size floor](../DATASET.md#size-floor), `collect.size_floor`): the Refine tab's *Too small*
+- **Size floor** ([Size floor](export.md#size-floor), `collect.size_floor`): the Refine tab's *Too small*
   rule sets aside pending model or auto proposals under it on unreviewed frames as dismissed
   (`reason: "size_floor"`, listed by `auto=dismissed`).
 
@@ -902,8 +902,8 @@ How keys behave:
   `<stem>.labels.json`.
 - [Auto-label](autolabel.md): the boxes the auto-labelers propose, likely / flagged / hidden boxes, spot
   memory.
-- [Export](../DATASET.md#export): turning the reviewed frames into a training set.
-- [Dataset check](../TRAINING.md#dataset-check-cross-check) and the [Refine tab](../TRAINING.md#refine-tab):
+- [Export](export.md#export): turning the reviewed frames into a training set.
+- [Dataset check](dataset-check.md) and the [Refine tab](dataset-check.md#refine-tab):
   suggestions answered here with `e` / `r`.
 - [HTTP API routes](../reference/http-api.md#routes): every `/v1/review/*` route.
 - [Training overview](README.md)

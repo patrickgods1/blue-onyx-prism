@@ -86,8 +86,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// IoU (normalised boxes) from which a box lies at a spot: with the spot's representative box,
-/// and between two boxes of a cluster's seed. Measured on 851 reviewed frames (docs/TRAINING.md,
-/// "Static spots").
+/// and between two boxes of a cluster's seed. Measured on 851 reviewed frames (docs/training/dataset-check.md,
+/// "Why these values").
 pub const SPOT_IOU: f32 = 0.6;
 /// Fewest distinct frames with a box at a place that make it a spot.
 pub const MIN_FRAMES: usize = 10;
@@ -95,7 +95,7 @@ pub const MIN_FRAMES: usize = 10;
 pub const MIN_DAYS: usize = 2;
 /// Share of a camera's frames of a day with any training box on which a spot must be labelled for
 /// that day to count toward [`MIN_DAYS`] (the dwell rule, see the module docs). Measured on the 851
-/// reviewed frames of one installation (docs/TRAINING.md, "Static spots").
+/// reviewed frames of one installation (docs/training/dataset-check.md, "Static spots").
 pub const MIN_DAY_SHARE: f32 = 0.3;
 /// Most boxes of classes that may be static clustered per camera (a sample of its frames, see the
 /// module docs). A spot needs [`MIN_FRAMES`] frames on [`MIN_DAYS`] days, so a place labelled on

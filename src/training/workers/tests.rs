@@ -1,6 +1,6 @@
 //! [`super::learned`] rule by rule, with the dev box's measurements as the fixture (GTX 1070 Ti,
 //! i5-8600K, 16 GB, growable 24 GB paging file; RF-DETR nano 384, batch 8, 2 epochs, workers
-//! forced; docs/TRAINING.md "Data loader workers"): everything else committed ~17.9 GB and 7.6 GB
+//! forced; docs/training/train.md "Data loader workers"): everything else committed ~17.9 GB and 7.6 GB
 //! of RAM was available before a run; the trainer 8.0 GB commit, 2.6 GB working set; per worker
 //! process ~1.43 GB commit, ~0.75 GB working set.
 //! - 0 workers: 8.6 img/s, data wait 35%;

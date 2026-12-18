@@ -58,18 +58,18 @@ blue-onyx-prism train remove-env
 ```
 
 `--epochs` and `--patience` default to the family's recommendation ([Starting points and
-convergence](../TRAINING.md#starting-points-and-convergence)). A running training is finished early, keeping its best
+convergence](../training/train.md#starting-points-and-convergence)). A running training is finished early, keeping its best
 checkpoint, by creating `<run dir>/work/stop-request` (or Finish now on the page). `--scene` is
 repeatable: several scenes (or models x scenes) run one after another on the same held-out frames and the
 comparison table is printed at the end. `night` alone is night frames only; use `night+ir` for both.
 `--balance` takes axes comma-separated and/or repeated (no flag: `training.balance`, else off); the
-strength, max repeat and cap flags change that default's values. See [Assembly](../TRAINING.md#assembly-srctrainingdatasetrs)
+strength, max repeat and cap flags change that default's values. See [Assembly](../training/export.md#assembly)
 step 7. `--static-cap N` (`prepare`, `run`) overrides `training.static_cap` for this command (0 = off; see
 the static cap in step 3). `prepare --dry-run` writes nothing and prints images per epoch before -> after, boxes and frames per
 class, frames per scene, the top cameras (and camera-days), dropped frames and warnings; `prepare` and
 `run` print the balance summary. `--ignore-memory-check` (`run`, `import`, `autolabel`, `overlaps`,
 `refine`) starts a job the memory commit check would refuse on Windows ([Memory commit check before a
-job](../TRAINING.md#a-run)); `prepare --dry-run` says when a run would be refused now.
+job](../training/train.md#memory-commit-check-before-a-job-windows)); `prepare --dry-run` says when a run would be refused now.
 
 Model labels: `yolo26n`..`yolo26x`, `yolo11n`.., `yolov8n`.., `rfdetr-nano|small|medium|base|large`,
 `rt-detrv2-s|m|l|x`, `dfine-s|m|l|x`.
@@ -249,7 +249,7 @@ Benchmark models with the production pipeline (same flags as `blue-onyx-prism-be
 
 ### `blue-onyx-prism train`
 
-Train a custom model on reviewed frames (needs an NVIDIA GPU or Apple silicon; see docs/TRAINING.md): `train capability`, `train estimate`, `train prepare`, `train run --model yolo26n --dataset <review export>`, `train list`, `train remove-env`
+Train a custom model on reviewed frames (needs an NVIDIA GPU or Apple silicon; see docs/training/train.md): `train capability`, `train estimate`, `train prepare`, `train run --model yolo26n --dataset <review export>`, `train list`, `train remove-env`
 
 ### `blue-onyx-prism train capability`
 
@@ -261,7 +261,7 @@ Show whether this machine can train, on which GPU, and which families and sizes 
 
 ### `blue-onyx-prism train estimate`
 
-Estimate GPU memory and time of a run (rough constants, see docs/TRAINING.md)
+Estimate GPU memory and time of a run (rough constants, see docs/training/train.md "Estimates")
 
 | Option | Meaning |
 |---|---|

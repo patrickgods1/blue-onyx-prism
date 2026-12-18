@@ -107,7 +107,7 @@ more than the videos. Each is one `import_footage.py extract` process, on scoped
 - **Embedding.** The SigLIP embedding step (`embed`) decodes and preprocesses the next batch on a thread while
   the GPU embeds the current one.
 - **Priority.** The helpers run below normal priority, like every training-environment helper
-  ([System load](../TRAINING.md#system-load-during-training)).
+  ([System load](train.md#system-load-during-training)).
 
 On the measured box the videos share the hardware decoder and the drive, so the gain was small
 ([Measured](#measured)).
@@ -205,7 +205,7 @@ An import keeps up to *Frames to keep* frames out of the candidates, in five ste
      import then needs no Python, no GPU and no download.
    - On Windows a SigLIP 2 import needs about 4.6 GB of memory commit (plus 1 GB spare), checked before its
      first Python process. When it is short, the import is refused and the message offers the dHash selection
-     (*Memory commit check before a job* in [A run](../TRAINING.md#a-run)).
+     ([Memory commit check before a job](train.md#memory-commit-check-before-a-job-windows)).
    - If the embeddings fail (for example on an image the embedder cannot read), the import warns and picks by
      dHash instead. A Cancel still cancels.
 5. **Writing**: each frame becomes `<scene>/<camera>/<date>/<ts>_imp-<id>-<n>.jpg` (the JPEG copied as is),

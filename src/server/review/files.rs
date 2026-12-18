@@ -39,7 +39,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The folder of the page's default exports, `<UTC time>` under it unless `out_dir` is given: where the Train tab looks for them
+/// The folder of the page's default exports, a folder named by `clock::frame_stamp` (the configured zone) under it unless `out_dir` is given: where the Train tab looks for them
 /// ([`crate::training::discover_exports`]), so a custom `training.dir` moves it too.
 pub(super) fn exports_dir(config: &crate::config::Config) -> std::path::PathBuf {
     crate::training::training_dir(config).join("exports")
