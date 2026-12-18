@@ -99,6 +99,13 @@ pub(crate) fn stop_for_exit(deadline: std::time::Instant) {
     QUEUE.stop_for_exit(deadline);
 }
 
+/// A run of the service starts serving (called before it answers a request): the training runs its
+/// last stop or crash interrupted are checked now, not at the first use of the queue, so that what
+/// they left is recorded as soon as possible ([`QueueSlot::begin`]).
+pub(crate) fn begin(shared: &Shared) {
+    QUEUE.begin(shared);
+}
+
 /// The process's training queue, started on first use. A run that is stopping gets a closed
 /// queue ([`TrainingService::closed`]) that refuses every job: a late request never starts a
 /// queue that would outlive its run.
@@ -123,6 +130,10 @@ struct Queue {
 #[derive(Default)]
 struct Slot {
     queue: Option<Queue>,
+    /// `runs.json` of the training folder configured when the run began ([`QueueSlot::begin`]):
+    /// only a queue started on it settles open ledger entries
+    /// ([`TrainingService::start_with`]), never one on a folder switched to since.
+    begun_on: Option<std::path::PathBuf>,
     /// The run whose queue was stopped last (compared by address only, never upgraded): a late
     /// request of that run gets a closed queue.
     stopped: Option<std::sync::Weak<std::sync::RwLock<Arc<AppState>>>>,
@@ -138,6 +149,7 @@ impl QueueSlot {
         Self {
             slot: std::sync::Mutex::new(Slot {
                 queue: None,
+                begun_on: None,
                 stopped: None,
             }),
         }
@@ -151,10 +163,60 @@ impl QueueSlot {
             .map(|q| q.svc.clone())
     }
 
+    /// `shared`'s run begins. When the training ledger has open entries of its training folder, the
+    /// queue starts now, which settles them; else it waits for its first use, because a started
+    /// queue owns the folder and `train` commands are then refused. On a thread of its own: opening
+    /// the folder can wait for another process, and the HTTP server must not.
+    pub(in crate::server) fn begin(&'static self, shared: &Shared) {
+        let (store, folder, ledger) = {
+            let state = shared.current();
+            let config = state.config_read();
+            (
+                crate::training::runs_file(&config),
+                crate::training::training_dir(&config),
+                crate::training::ledger::Ledger::in_root(&config.data_root()),
+            )
+        };
+        self.slot.lock_recover().begun_on = Some(store);
+        let shared = shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("training-begin".into())
+            .spawn(move || match ledger.unsettled(&folder) {
+                Ok(open) if open.is_empty() => {}
+                Ok(open) => {
+                    tracing::info!(
+                        "checking what {} interrupted training run(s) left in {}",
+                        open.len(),
+                        folder.display()
+                    );
+                    let mut slot = self.slot.lock_recover();
+                    // None: the run stopped meanwhile ([`Self::stop_for_exit`]).
+                    if slot.begun_on.is_some() {
+                        Self::start_in(&mut slot, &shared);
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "{e}. Until that is solved, no failed training run can be retried"
+                    );
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::error!(
+                "checking interrupted training runs did not start ({e}); the first use of the \
+                 training queue does it"
+            );
+        }
+    }
+
     /// The queue, started on `shared`'s run when there is none (a closed one while that run
     /// stops).
     pub(in crate::server) fn get_or_start(&self, shared: &Shared) -> Arc<TrainingService> {
-        let mut slot = self.slot.lock_recover();
+        Self::start_in(&mut self.slot.lock_recover(), shared)
+    }
+
+    /// [`Self::get_or_start`] with the slot held.
+    fn start_in(slot: &mut Slot, shared: &Shared) -> Arc<TrainingService> {
         if let Some(q) = &slot.queue {
             return q.svc.clone();
         }
@@ -172,15 +234,27 @@ impl QueueSlot {
                 Arc::new(ServerHooks { target }),
             );
         }
-        let store = crate::training::runs_file(&state.config_read());
+        let (store, ledger) = {
+            let config = state.config_read();
+            (
+                crate::training::runs_file(&config),
+                crate::training::ledger::Ledger::in_root(&config.data_root()),
+            )
+        };
         drop(state);
-        let svc = TrainingService::start(
+        let start = if slot.begun_on.as_ref() == Some(&store) {
+            TrainingService::start_with
+        } else {
+            TrainingService::start_unsettled
+        };
+        let svc = start(
             Arc::new(crate::resources::export::SystemRunner),
             Arc::new(RunFetcher::new(target.clone())),
             Arc::new(ServerHooks {
                 target: target.clone(),
             }),
             Some(store),
+            ledger,
         );
         slot.queue = Some(Queue {
             svc: svc.clone(),
@@ -193,6 +267,7 @@ impl QueueSlot {
     pub(in crate::server) fn stop_for_exit(&self, deadline: std::time::Instant) {
         let q = {
             let mut slot = self.slot.lock_recover();
+            slot.begun_on = None;
             let q = slot.queue.take();
             if let Some(sh) = q.as_ref().and_then(|q| q.target.shared()) {
                 slot.stopped = Some(Arc::downgrade(&sh.current));

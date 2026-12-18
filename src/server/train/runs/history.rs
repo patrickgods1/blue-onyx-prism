@@ -12,6 +12,7 @@
 use super::view::{RunRow, run_row};
 use crate::server::train::tasks::{TaskRow, task_row};
 use crate::text::capitalized;
+use crate::training::ledger::Offers;
 use crate::training::service::{RunRecord, RunState};
 use crate::training::task::{TaskKind, TaskRecord};
 
@@ -227,7 +228,7 @@ impl Job<'_> {
         }
     }
 
-    fn row(&self, tasks: &[TaskRecord]) -> HistoryRow {
+    fn row(&self, tasks: &[TaskRecord], offers: &Offers) -> HistoryRow {
         let ended = self
             .finished()
             .filter(|_| !self.state().is_busy())
@@ -238,7 +239,7 @@ impl Job<'_> {
                 kind: HistoryKind::Training.label(),
                 when,
                 ended,
-                run: Some(run_row(r)),
+                run: Some(run_row(r, offers)),
                 task: None,
             },
             Job::Task(t) => HistoryRow {
@@ -252,11 +253,13 @@ impl Job<'_> {
     }
 }
 
-/// The history of `runs` and `tasks` (oldest first, as the queue keeps them) under `filter`.
+/// The history of `runs` and `tasks` (oldest first, as the queue keeps them) under `filter`;
+/// `offers` decides which failed runs have a Retry export button.
 pub(in crate::server) fn history(
     runs: &[RunRecord],
     tasks: &[TaskRecord],
     filter: HistoryFilter,
+    offers: &Offers,
 ) -> History {
     let jobs: Vec<Job<'_>> = runs
         .iter()
@@ -279,7 +282,7 @@ pub(in crate::server) fn history(
     let rows = busy
         .iter()
         .chain(done.iter().take(keep))
-        .map(|j| j.row(tasks))
+        .map(|j| j.row(tasks, offers))
         .collect();
     let what = filter
         .kind
@@ -564,6 +567,10 @@ mod tests {
     use super::*;
     use crate::server::train::runs::tests::record;
     use crate::training::dataset::SceneFilter;
+
+    fn history(runs: &[RunRecord], tasks: &[TaskRecord], filter: HistoryFilter) -> History {
+        super::history(runs, tasks, filter, &Offers::default())
+    }
 
     fn task(id: &str, kind: TaskKind, state: RunState, created: &str) -> TaskRecord {
         TaskRecord {

@@ -67,6 +67,76 @@ fn a_stopped_run_leaves_no_queue_and_keeps_no_state_alive() {
     slot.stop_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(10));
 }
 
+/// S7: the service's start checks what an interrupted training run left, without waiting for the
+/// first use of the queue; with nothing to check no queue starts (it would own the folder and
+/// refuse `train` commands); and a folder switched to before the queue's first use stays as it is.
+#[test]
+fn a_run_that_begins_checks_its_folders_interrupted_runs_only() {
+    use crate::training::ledger::{Ledger, State};
+    let family = crate::resources::catalog::TrainFamily::Yolo26;
+    let root = crate::test_dirs::TempDir::new("runs-begin");
+    let state_on = |folder: &str| {
+        let folder = root.join(folder);
+        crate::server::test_util::test_state_with(|c| {
+            c.download_dir = Some(root.to_path_buf());
+            c.training.dir = Some(folder);
+        })
+    };
+    let open = |folder: &str, run: &str| {
+        let weights = root.join(folder).join(run).join("work/run/weights");
+        std::fs::create_dir_all(&weights).unwrap();
+        std::fs::write(weights.join("best.pt"), b"trained").unwrap();
+        let ledger = Ledger::in_root(&root);
+        assert!(ledger.open(run, &root.join(folder), family).unwrap());
+    };
+    let entry = |run: &str| {
+        let v = Ledger::in_root(&root).entries().unwrap();
+        v.into_iter().find(|e| e.run == run).unwrap().state
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let end = || std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let new_slot = || -> &'static QueueSlot { Box::leak(Box::new(QueueSlot::new())) };
+    // The begin thread holds a clone of the run's `Shared` until it is done.
+    let begun = |slot: &'static QueueSlot, state: &Arc<AppState>| {
+        let shared = Shared::from(state.clone());
+        slot.begin(&shared);
+        until("the check", &|| {
+            Arc::strong_count(&shared.current) == 1 || slot.get().is_some()
+        });
+        shared
+    };
+
+    // Nothing interrupted in `a`: no queue, whatever other folders have.
+    open("b", "run-b");
+    let (slot, a) = (new_slot(), state_on("a"));
+    let shared = begun(slot, &a);
+    assert!(slot.get().is_none());
+    // Switched to `b` before the first use: its entry stays open.
+    shared.swap(state_on("b"));
+    let svc = slot.get_or_start(&shared);
+    svc.wait_settled("run-b");
+    assert_eq!(entry("run-b"), State::Open);
+    slot.stop_for_exit(end());
+
+    // A service that starts with `b` checks it at once.
+    let (slot, b) = (new_slot(), state_on("b"));
+    let _shared = begun(slot, &b);
+    until("the hash", &|| entry("run-b") != State::Open);
+    assert!(matches!(
+        entry("run-b"),
+        State::Failed {
+            checkpoint: Some(_)
+        }
+    ));
+    slot.stop_for_exit(end());
+}
+
 /// A run whose stop request came (its `shutdown` token) never starts a queue.
 #[test]
 fn a_stopping_run_gets_a_closed_queue() {
@@ -2297,6 +2367,39 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     std::fs::write(dir.join("data/dataset.json"), "{}").unwrap();
     std::fs::write(dir.join("work/run/weights/best.pt"), vec![0u8; 3000]).unwrap();
     let cap = crate::training::capability::host_for_tests();
+    let row_of = |recs: &[RunRecord]| {
+        let page = view_with(&state, JOBS, None, None, recs.to_vec(), cap.clone()).unwrap();
+        let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
+        row.split("tr-metrics-row").next().unwrap().to_string()
+    };
+    // The training ledger decides on the button: none for a run it does not know, a finished one, or
+    // one that left no checkpoint, whatever the record and the folder say.
+    let offered = |recs: &[RunRecord]| row_of(recs).contains("/train/jobs/retry-export");
+    assert!(!offered(&recs), "no entry");
+    let (folder, work) = (root.join("training"), dir.join("work"));
+    let family = recs
+        .iter()
+        .find(|r| r.id == "r9")
+        .unwrap()
+        .request
+        .recipe
+        .family;
+    let ledger = crate::training::ledger::Ledger::in_root(&root);
+    let file = root.join(crate::training::ledger::FILE);
+    ledger.open("r9", &folder, family).unwrap();
+    ledger.close("r9", &folder).unwrap();
+    assert!(!offered(&recs), "finished");
+    std::fs::remove_file(&file).unwrap();
+    ledger.open("r9", &folder, family).unwrap();
+    ledger.fail("r9", &folder, None).unwrap();
+    assert!(!offered(&recs), "no checkpoint");
+    std::fs::remove_file(&file).unwrap();
+    ledger.open("r9", &folder, family).unwrap();
+    assert!(offered(&recs), "not checked yet: the click says what to do");
+    let left =
+        crate::training::ledger::Checkpoint::read(family.trainer(), &work, &AtomicBool::new(false))
+            .unwrap();
+    ledger.fail("r9", &folder, left).unwrap();
     let page = view_with(&state, JOBS, None, None, recs.clone(), cap.clone()).unwrap();
     let row = page.split("<tr data-run=\"r9\"").nth(1).unwrap();
     let row = row.split("tr-metrics-row").next().unwrap();
@@ -2334,6 +2437,10 @@ async fn a_failed_run_shows_its_warnings_files_and_retry_export() {
     assert!(row.contains("Remove and delete files"), "{row}");
     assert!(row.contains("data-confirm="), "{row}");
     assert!(row.contains("name=\"delete_files\""), "{row}");
+    // Another checkpoint in its place: no button.
+    let best = dir.join("work/run/weights/best.pt");
+    std::fs::write(&best, vec![0u8; 3001]).unwrap();
+    assert!(!offered(&recs), "changed");
     // The checkpoint gone: no button, the files line stays.
     std::fs::remove_dir_all(dir.join("work")).unwrap();
     let page = view_with(&state, JOBS, None, None, recs, cap).unwrap();

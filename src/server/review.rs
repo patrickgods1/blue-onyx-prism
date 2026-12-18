@@ -576,28 +576,23 @@ impl SentLists {
     }
 }
 
-/// What [`save`] did.
+/// What [`save`] wrote.
 #[derive(Debug)]
-enum Saved {
-    /// Written as this file; whether the save can change the open count
-    /// ([`super::refine::save_changes_open`]).
-    Written(Box<LabelFile>, bool),
-    /// Refused: the revision is no longer the one sent (the current one).
-    Conflict(String),
-    /// Refused: the file sent does not pass [`labels::normalize`].
-    Invalid(anyhow::Error),
-    /// The read or write failed.
-    Failed(anyhow::Error),
+struct Saved {
+    file: LabelFile,
+    /// Whether the save can change the open count ([`super::refine::save_changes_open`]).
+    open_changes: bool,
+    /// The copy of the damaged file it replaced ([`labels::Checked::aside`]).
+    aside: Option<std::path::PathBuf>,
 }
 
 /// A review save of the frame whose label file is `path` (`rel` its image): `file` as sent,
 /// completed from the stored file ([`SentLists::keep_from`], [`drop_foreign_pick`]) and checked
-/// ([`labels::normalize`] for a `width` x `height` frame at `now`). With `expected` (the revision
-/// the client read), the file is read once and written only when its revision is still that one
-/// ([`labels::write_checked`]). Without, everything happens under the write lock
-/// ([`labels::update_with_read`]): a job's suggestions written since the client read the frame
-/// are kept, never replaced by an older copy (QA-090). `before_write` runs just before the write
-/// lock is taken (tests: a job writing meanwhile).
+/// ([`labels::normalize`] for a `width` x `height` frame at `now`), all under the write lock
+/// ([`labels::write_checked`]): a job's suggestions written since the client read the frame are
+/// kept, never replaced by an older copy (QA-090). With `expected` (the revision the client read)
+/// it is written only when the stored file is still at that revision. `before_write` runs just
+/// before the write lock is taken (tests: a job writing meanwhile).
 #[allow(
     clippy::too_many_arguments,
     reason = "one save's inputs, called from one route"
@@ -605,71 +600,90 @@ enum Saved {
 fn save(
     path: &std::path::Path,
     rel: &str,
-    file: LabelFile,
+    mut file: LabelFile,
     sent: &SentLists,
     expected: Option<&str>,
     classes: &[String],
     (width, height): (u32, u32),
     now: &str,
     before_write: impl FnOnce(),
-) -> Saved {
-    let check = |mut file: LabelFile, stored: Option<&LabelFile>| {
+) -> Result<Saved, labels::NotWritten> {
+    before_write();
+    let mut open_changes = false;
+    let done = labels::write_checked(path, expected, |stored| {
         sent.keep_from(stored, &mut file);
         drop_foreign_pick(&mut file, rel);
-        labels::normalize(file, classes, width, height, now)
-    };
-    if let Some(rev) = expected {
-        // Read once, outside the lock: the write is refused when the file changed since.
-        let stored = labels::read(path).ok().flatten();
-        let f = match check(file, stored.as_ref()) {
-            Ok(f) => f,
-            Err(e) => return Saved::Invalid(e),
-        };
-        let open_changes = super::refine::save_changes_open(stored.as_ref(), &f);
-        before_write();
-        return match labels::write_checked(path, &f, rev) {
-            Ok(Ok(())) => Saved::Written(Box::new(f), open_changes),
-            Ok(Err(current)) => Saved::Conflict(current),
-            Err(e) => Saved::Failed(e),
-        };
-    }
-    before_write();
-    let mut outcome = None;
-    let written = labels::update_with_read(path, |current| {
-        let stored = match current {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::debug!(
-                    "review save: the stored label file did not read ({e:#}); its suggestions are not kept"
-                );
-                None
-            }
-        };
-        match check(file, stored.as_ref()) {
-            Ok(f) => {
-                let open_changes = super::refine::save_changes_open(stored.as_ref(), &f);
-                outcome = Some(Saved::Written(Box::new(f.clone()), open_changes));
-                Ok(Some(f))
-            }
-            Err(e) => {
-                outcome = Some(Saved::Invalid(e));
-                Ok(None)
-            }
+        let f = labels::normalize(file, classes, width, height, now)?;
+        open_changes = super::refine::save_changes_open(stored, &f);
+        Ok(f)
+    })?;
+    Ok(Saved {
+        file: done.file,
+        open_changes,
+        aside: done.aside,
+    })
+}
+
+/// The answer to a save that was not made; the stored file is as it was. Only a conflict is a
+/// 409: the page offers to reload the frame on any 409, which helps with none of the others.
+fn not_saved(rel: &str, why: labels::NotWritten) -> Response {
+    use labels::NotWritten;
+    let (status, message) = match why {
+        NotWritten::Conflict(current) => {
+            tracing::debug!(frame = %rel, current = %current, "review save refused: stale revision");
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "success": false,
+                    "conflict": true,
+                    "message": CONFLICT_MESSAGE,
+                })),
+            )
+                .into_response();
         }
-    });
-    match (written, outcome) {
-        (Err(e), _) => Saved::Failed(e),
-        (Ok(_), Some(o)) => o,
-        (Ok(_), None) => Saved::Failed(anyhow::anyhow!("the save did not run")),
+        NotWritten::Invalid(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Not saved: {e:#}"),
+        ),
+        NotWritten::Newer(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Not saved: {e:#}. The file was left as it is; update Blue Onyx Prism."),
+        ),
+        NotWritten::Unreadable(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "Not saved: this frame's stored labels could not be read ({e:#}), so they were \
+                 left as they are. Another program may be using the file: try again in a moment. \
+                 If it keeps failing, check the file and its permissions."
+            ),
+        ),
+        NotWritten::NotSetAside(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "Not saved: this frame's stored label file is damaged and no copy of it could be \
+                 kept, so it was left as it is ({e:#}). Check the free space and the folder's \
+                 permissions, then save again."
+            ),
+        ),
+        NotWritten::Failed(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Not saved: {e:#}"),
+        ),
+    };
+    if status != StatusCode::UNPROCESSABLE_ENTITY {
+        tracing::warn!(frame = %rel, "review save: {message}");
     }
+    json_fail(status, message)
 }
 
 /// `POST /v1/review/labels?frame=...[&revision=<rev>]` with a label file as JSON: checked
 /// ([`labels::normalize`]) and saved atomically; answers like the GET. With `revision` (the one
 /// the GET answered; empty = not saved then) the save is refused with 409 and `conflict: true`
-/// when the file changed meanwhile; without it, it always overwrites (X-AnyLabeling and other
-/// clients). A body without a `refine` or `overlap_suggestions` key keeps the stored file's list
-/// ([`SentLists`], read under the write lock when there is no revision: [`save`]): the suggestions and their answers are the jobs' and the reviewer's, not the
+/// when the file changed meanwhile; without it, it overwrites whatever was saved meanwhile
+/// (X-AnyLabeling and other clients). Neither replaces a stored file that cannot be read or is of
+/// a newer version, and a damaged one is kept beside the new one ([`labels::write_checked`],
+/// [`not_saved`]). A body without a `refine` or `overlap_suggestions` key keeps the stored file's list
+/// ([`SentLists`], read under the write lock: [`save`]): the suggestions and their answers are the jobs' and the reviewer's, not the
 /// client's to drop by leaving them out. So does one without `review_pick`; `random` on a frame
 /// out of the random-pick pool is dropped ([`drop_foreign_pick`]). A save around an unanswered
 /// suggestion drops the kept open counts ([`super::refine::save_changes_open`]).
@@ -707,39 +721,29 @@ pub(super) async fn labels_post(
             &now(),
             || {},
         );
-        let (f, open_changes) = match saved {
-            Saved::Written(f, open_changes) => (f, open_changes),
-            Saved::Conflict(current) => {
-                tracing::debug!(frame = %rel, current = %current, "review save refused: stale revision");
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "conflict": true,
-                        "message": CONFLICT_MESSAGE,
-                    })),
-                )
-                    .into_response();
-            }
-            Saved::Invalid(e) => {
-                return json_fail(StatusCode::UNPROCESSABLE_ENTITY, format!("Not saved: {e:#}"));
-            }
-            Saved::Failed(e) => {
-                return json_fail(StatusCode::INTERNAL_SERVER_ERROR, format!("Not saved: {e:#}"));
-            }
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(why) => return not_saved(&rel, why),
         };
         // The dataset check's open count may have changed (an answer, a box moved under a
         // suggestion): the Train strip shows none until the next walk.
-        if open_changes {
+        if saved.open_changes {
             super::refine::forget_counts();
         }
-        tracing::debug!(frame = %rel, status = status.as_str(), boxes = f.boxes.len(), "review labels saved");
+        tracing::debug!(frame = %rel, status = status.as_str(), boxes = saved.file.boxes.len(), "review labels saved");
+        let mut message = format!("Saved as {}.", status.as_str());
+        if let Some(name) = saved.aside.as_deref().and_then(std::path::Path::file_name) {
+            message.push_str(&format!(
+                " The old label file was damaged; it is kept beside the new one as {}.",
+                name.to_string_lossy()
+            ));
+        }
         labels_answer(
             &frame,
             &ctx.classes,
             &ctx.hidden,
             ctx.size_floor(),
-            Some(format!("Saved as {}.", status.as_str())),
+            Some(message),
         )
     })
     .await)
@@ -2131,8 +2135,151 @@ mod tests {
                 .unwrap();
             },
         );
-        assert!(matches!(saved, Saved::Written(..)), "{saved:?}");
+        assert!(saved.is_ok(), "{saved:?}");
         assert_eq!(labels::read(&path).unwrap().unwrap().refine, meanwhile);
+    }
+
+    /// D1: a stored label file that cannot be read, or is of a newer version, answers a save with
+    /// its own status and stays as it is; a damaged one is kept beside the new file, and no export
+    /// ships it. A save the check refuses changes nothing in any of these cases.
+    #[tokio::test]
+    async fn a_save_never_loses_a_stored_file_it_could_not_read() {
+        let d = ds();
+        let rel = put_frame(&d.dir, "drive", "2026-10-21", "20261021T010203004Z_a", 0.9);
+        let q = encode_uri_component(&rel);
+        let path = Frame::resolve(&d.dir, &rel).unwrap().labels;
+        let (_, l) = json(&d.state, get(&format!("/v1/review/labels?frame={q}"))).await;
+        let mut good = l["labels"].clone();
+        good["status"] = "reviewed".into();
+        let mut bad = good.clone();
+        bad["boxes"][0]["label"] = "".into();
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let too_big = vec![b' '; usize::try_from(labels::MAX_LABEL_FILE_BYTES).unwrap() + 1];
+        let newer = br#"{"version": 2, "boxes": {"0": "car"}}"#.to_vec();
+        let damaged = b"{\"version\": 1, \"boxes\": [{".to_vec();
+        for (stored, answer, says) in [
+            (
+                &too_big,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not be read",
+            ),
+            (
+                &newer,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "update Blue Onyx Prism",
+            ),
+            (&damaged, StatusCode::OK, "The old label file was damaged"),
+        ] {
+            std::fs::write(&path, stored).unwrap();
+            let before = names();
+            let uri = format!("/v1/review/labels?frame={q}");
+            let (s, v) = json(&d.state, post_json(&uri, &bad.to_string())).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+            assert!(v["message"].as_str().unwrap().contains("box 1"), "{v}");
+            // The revision the page read before: a conflict while the file can be read.
+            let (s, v) = json(
+                &d.state,
+                post_json(&format!("{uri}&revision="), &good.to_string()),
+            )
+            .await;
+            if answer == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!((s, &v["conflict"]), (answer, &serde_json::Value::Null));
+            } else {
+                assert_eq!((s, &v["conflict"]), (StatusCode::CONFLICT, &true.into()));
+            }
+            assert_eq!(&std::fs::read(&path).unwrap(), stored);
+            assert_eq!(names(), before);
+            let (s, v) = json(&d.state, post_json(&uri, &good.to_string())).await;
+            assert_eq!(s, answer, "{v}");
+            assert!(v["message"].as_str().unwrap().contains(says), "{v}");
+            if answer != StatusCode::OK {
+                assert_eq!(&std::fs::read(&path).unwrap(), stored);
+                assert_eq!(names(), before);
+            }
+        }
+        let aside = names()
+            .into_iter()
+            .find(|n| n.contains(".labels.json.corrupt-"))
+            .expect("set aside");
+        assert_eq!(std::fs::read(path.with_file_name(&aside)).unwrap(), damaged);
+        assert_eq!(
+            labels::read(&path).unwrap().unwrap().status,
+            labels::Status::Reviewed
+        );
+        // Exported as a reviewed frame, without the aside.
+        let out = d.root.join("out");
+        let body = serde_json::json!({
+            "formats": ["yolo", "coco", "xanylabeling"], "out_dir": out
+        });
+        let (s, v) = json(&d.state, post_json("/v1/review/export", &body.to_string())).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let (mut dirs, mut files) = (vec![out], Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    dirs.push(e.path());
+                } else {
+                    files.push(e.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        assert!(files.iter().any(|f| f.ends_with(".jpg")), "{files:?}");
+        assert!(!files.iter().any(|f| f.contains("corrupt")), "{files:?}");
+    }
+
+    /// D2: the page sends a frame's overlap suggestions back as served, so one stored with too
+    /// long a reason is served within the bound and saves; a client's own long one is refused.
+    #[tokio::test]
+    async fn a_frame_with_a_long_stored_suggestion_saves_as_the_page_sends_it() {
+        use crate::collect::labels::overlaps::{MAX_WHY_LEN, Suggestion, Verdict};
+        let d = ds();
+        let rel = put_frame(&d.dir, "drive", "2026-10-21", "20261021T010203004Z_a", 0.9);
+        let path = Frame::resolve(&d.dir, &rel).unwrap().labels;
+        let f = LabelFile {
+            overlap_suggestions: vec![Suggestion {
+                a: [0.0, 0.0, 40.0, 40.0],
+                b: [5.0, 5.0, 25.0, 25.0],
+                verdict: Verdict::Unclear,
+                why: "detector ".repeat(60),
+                kept_score: None,
+                other_score: None,
+                low_confidence: false,
+                weak: false,
+            }],
+            ..LabelFile::default()
+        };
+        labels::write(&path, &f).unwrap();
+        let uri = format!("/v1/review/labels?frame={}", encode_uri_component(&rel));
+        let (_, l) = json(&d.state, get(&uri)).await;
+        let with_rev = format!("{uri}&revision={}", l["revision"].as_str().unwrap());
+        let mut body = l["labels"].clone();
+        body["status"] = "skipped".into();
+        let mut own = body.clone();
+        own["overlap_suggestions"][0]["why"] = "x".repeat(MAX_WHY_LEN + 1).into();
+        let (s, v) = json(&d.state, post_json(&with_rev, &own.to_string())).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+        // Left out of the body (a script), the stored one is kept, shortened too.
+        let mut without = body.clone();
+        without
+            .as_object_mut()
+            .unwrap()
+            .remove("overlap_suggestions");
+        for (uri, body) in [(&with_rev, &body), (&uri, &without)] {
+            labels::write(&path, &f).unwrap();
+            let (s, v) = json(&d.state, post_json(uri, &body.to_string())).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            let kept = labels::read(&path).unwrap().unwrap().overlap_suggestions;
+            assert_eq!(kept.len(), 1);
+            assert!(kept[0].why.chars().count() <= MAX_WHY_LEN);
+        }
     }
 
     /// QA-091: a bulk write that changed a frame drops the Refine tab's kept counts, as a review

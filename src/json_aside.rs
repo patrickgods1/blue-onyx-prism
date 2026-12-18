@@ -2,8 +2,10 @@
 //! its file cannot be used (audit 2026-11, phase 7: QA-126). Training's `runs.json` /
 //! `tasks.json` ([`crate::training::task`], tag `corrupt`) and the benchmark's `benchmark.json`,
 //! `benchmark-history.json` and `benchmark-preds.json` ([`crate::benchmark::report`], tag `bad`)
-//! use these primitives; each keeps its own contract around them (training never fails a load,
-//! the benchmark refuses the save).
+//! use these primitives; so do the training ledger ([`crate::training::ledger`], tag `corrupt`) and
+//! a review save of a label file ([`crate::collect::labels::write_checked`], tag `corrupt`). Each
+//! keeps its own contract around them (training never fails a load, the benchmark refuses the save,
+//! a label file is copied aside, never moved).
 //!
 //! The policy:
 //!

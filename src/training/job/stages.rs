@@ -428,6 +428,12 @@ fn export_retry(
     let (paths, models) = (&job.paths, job.install_dir());
     let data_dir = job.run_dir.join("data");
     let prepared = dataset::read_prepared(&data_dir)?;
+    let work = super::super::retry::work_dir(&job.run_dir);
+    // The script reads its own scratch back (RF-DETR's copy of the checkpoint), and a link in its
+    // place would make it load another file: it starts without any.
+    for scratch in ["export", "rfdetr-export-weights"] {
+        manager::remove_any(&work.join(scratch))?;
+    }
     let staging = staging_dir(models, &job.name);
     // Held until this returns, then removed: a crash leaves it to the storage sweep.
     let _staging = crate::storage::Busy::hold(&staging).remove_target_on_drop();
@@ -442,7 +448,7 @@ fn export_retry(
     let dirs = Dirs {
         data: data_dir,
         staging,
-        work: super::super::retry::work_dir(&job.run_dir),
+        work,
     };
     let mut args = common_args(
         &job.request.recipe,
@@ -452,8 +458,15 @@ fn export_retry(
         None,
         Vec::new(),
     );
+    // Last, just before the script loads it: the environment's setup above can take minutes.
+    let Some(kept) = &retry.kept else {
+        bail!("this export was not checked against the training ledger; queue it again");
+    };
+    let trainer = job.request.recipe.family.trainer();
+    let checkpoint = kept.verify(trainer, &dirs.work, s.cancel);
+    check(s.cancel)?;
     args.push("--export-only".into());
-    args.push(retry.checkpoint.clone().into_os_string());
+    args.push(checkpoint?.into_os_string());
     let cmd = env::train_python_cmd(
         paths,
         job.platform,

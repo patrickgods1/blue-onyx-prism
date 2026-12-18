@@ -7,6 +7,7 @@ use crate::backend::detect::ComputeCapability;
 use crate::resources::export::fake::{Fake, arg_after};
 use crate::resources::export::train::TrainLane;
 use crate::resources::export::{ChildFailed, Cmd};
+use crate::training::ledger::{Checkpoint, Ledger};
 use crate::training::service::{self, RunState, TrainingService};
 use std::sync::{Arc, Mutex};
 
@@ -1827,11 +1828,22 @@ fn finish_now_writes_the_stop_file_and_the_run_exports_its_best_epoch() {
     svc.shutdown();
 }
 
+/// What `j`'s training left, as the ledger would have it.
+fn kept_of(j: &TrainJob) -> Option<Checkpoint> {
+    Checkpoint::read(
+        j.request.recipe.family.trainer(),
+        &super::super::retry::work_dir(&j.run_dir),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
 /// `j` as the failed run it would become: the checkpoint it would export.
 fn retry_of(j: &TrainJob) -> TrainJob {
     let mut j = j.clone();
     j.export_only = Some(ExportRetry {
         checkpoint: super::super::retry::work_dir(&j.run_dir).join("run/weights/best.pt"),
+        kept: kept_of(&j),
         train_seconds: Some(3600.0),
         device: "NVIDIA RTX".into(),
     });
@@ -2004,6 +2016,7 @@ fn a_failed_run_frees_its_scratch_and_keeps_what_a_retry_reads() {
     let mut again = j.clone();
     again.export_only = Some(ExportRetry {
         checkpoint: ckpt.clone(),
+        kept: kept_of(&j),
         train_seconds: None,
         device: "mps".into(),
     });
@@ -2156,9 +2169,18 @@ fn a_run_stopped_for_exit_keeps_its_checkpoint_and_can_be_retried() {
 #[test]
 fn a_run_that_finds_no_thread_fails_and_a_retry_goes_back_to_its_failure() {
     let t = tmp("gone");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
+    // A run the ledger has as failed with this checkpoint: the retry gets as far as the thread.
+    let weights = j.run_dir.join("work/run/weights");
+    std::fs::create_dir_all(&weights).unwrap();
+    std::fs::write(weights.join("best.pt"), b"w").unwrap();
+    let (ledger, folder) = (Ledger::in_root(&t.0), t.0.join("training"));
+    assert!(ledger.open(&j.id, &folder, TrainFamily::Yolo26).unwrap());
+    assert!(ledger.fail(&j.id, &folder, kept_of(&j)).unwrap());
     let fake = Arc::new(TrainFake::new());
-    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let svc =
+        TrainingService::start_with(fake.clone(), fake.clone(), Arc::new(NoHooks), None, ledger);
     svc.end_thread_only();
     let id = j.id.clone();
     let e = svc.enqueue(j.clone()).unwrap_err();
@@ -2242,7 +2264,8 @@ fn a_run_that_panics_fails_in_its_stage_and_the_next_one_runs() {
 #[test]
 fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
     let t = tmp("retry-svc");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
@@ -2275,13 +2298,21 @@ fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
 
     // A cancelled retry: back to failed, checkpoint there, ready for another.
     let t = tmp("retry-cancel");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
         ..TrainFake::new()
     });
-    let svc = TrainingService::start(fake.clone(), fake.clone(), Arc::new(NoHooks), None);
+    let ledger = || Ledger::in_root(&t.0);
+    let svc = TrainingService::start_with(
+        fake.clone(),
+        fake.clone(),
+        Arc::new(NoHooks),
+        None,
+        ledger(),
+    );
     let again = retry_of(&j);
     let id = svc.enqueue(j).unwrap();
     assert_eq!(
@@ -2292,11 +2323,17 @@ fn a_retry_cancelled_goes_back_to_the_failure_with_its_checkpoint() {
         hang: true,
         ..TrainFake::new()
     });
-    let svc2 = TrainingService::start(hang.clone(), hang.clone(), Arc::new(NoHooks), None);
+    let svc2 = TrainingService::start_with(
+        hang.clone(),
+        hang.clone(),
+        Arc::new(NoHooks),
+        None,
+        ledger(),
+    );
     // The record moves with the store in real use; here a second queue gets the same run.
     let mut rec = svc.get(&id).unwrap();
     rec.state = RunState::Failed;
-    let store = t.0.join("runs.json");
+    let store = t.0.join("training/runs.json");
     std::fs::write(&store, serde_json::to_vec(&vec![rec]).unwrap()).unwrap();
     svc2.set_store(&store).unwrap();
     svc2.enqueue_retry(again).unwrap();
@@ -2672,7 +2709,8 @@ fn a_cancel_during_the_benchmark_keeps_the_registered_model() {
     svc.shutdown();
 
     let t = tmp("cancel-bench-retry");
-    let j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    let mut j = job(&t.0, TrainFamily::Yolo26, "n", mps(), Platform::MACOS_ARM64);
+    j.run_dir = t.0.join("training").join(&j.id);
     let fake = Arc::new(TrainFake {
         checkpoint: true,
         export_fails: vec!["RuntimeError: disagree"],
@@ -3423,6 +3461,7 @@ fn a_finish_request_carries_over_to_the_out_of_memory_retry() {
     );
 }
 
+mod retries;
 mod transcript;
 
 /// The log cap: lines up to the cap are written, the line that crosses it becomes the one cut

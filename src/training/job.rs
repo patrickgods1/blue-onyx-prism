@@ -269,6 +269,10 @@ pub struct TrainJob {
 pub struct ExportRetry {
     /// `train_model.py --export-only` ([`super::retry::best_checkpoint`]).
     pub checkpoint: PathBuf,
+    /// What the ledger says that checkpoint is ([`super::ledger`]), compared again just before the
+    /// script loads it. Filled by the queue ([`super::service::TrainingService::enqueue_retry`]);
+    /// None is refused.
+    pub kept: Option<super::ledger::Checkpoint>,
     /// Time the training took, for the provenance (the script reports the export's).
     pub train_seconds: Option<f64>,
     /// What it trained on, for the provenance (the export runs on the CPU).
@@ -741,6 +745,8 @@ fn run_training_with(
                 }
                 _ if cancelled => "cancelled".into(),
                 Some(note) => format!("{e:#}. {note}"),
+                // Refused as not its own: nothing to offer.
+                None if e.downcast_ref::<super::ledger::Changed>().is_some() => format!("{e:#}"),
                 None => format!("{e:#}{}", kept_note(job, &work)),
             },
             cancelled,

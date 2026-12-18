@@ -7,7 +7,8 @@
 //! ([`auto_accept_eligible`]), and which boxes a labelers run set aside
 //! ([`LabelBox::is_dismissed`]). IO: [`Frame::resolve`], [`Frame::resolve_in`] on a walk (every frame reference goes through
 //! [`super::layout::parse_rel`] / [`super::layout::resolve`]), [`read`], [`revision`] and the
-//! atomic writes under one process-wide lock ([`write`], [`update`], [`write_checked`]). The
+//! atomic writes under one process-wide lock ([`write`], [`update`], and [`write_checked`], which replaces
+//! a whole file and never loses one it could not read). The
 //! review queue is in [`queue`] (its default order, Recommended, in [`recommend`]), with a background index of it for the Review tab in [`index`], the bulk accept and the low-score and unwanted-class rejects in
 //! [`bulk`], the YOLO / COCO / benchmark exporters in [`export`] (the camera days held out for good
 //! in [`heldout`]), the X-AnyLabeling interop in
@@ -1432,17 +1433,60 @@ pub fn read(path: &Path) -> Result<Option<LabelFile>> {
     }
 }
 
-fn parse(path: &Path, bytes: &[u8]) -> Result<LabelFile> {
-    let f: LabelFile =
-        serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
-    if f.version > LABELS_VERSION {
-        bail!(
-            "{}: label file version {} is newer than this build understands",
-            path.display(),
-            f.version
-        );
+/// Why the bytes of a label file are no [`LabelFile`] of this build.
+#[derive(Debug)]
+enum Unparsed {
+    /// Its `version` (this text) is newer than [`LABELS_VERSION`]: the file is whole, whatever the
+    /// shape of the rest, and an updated build reads it.
+    Newer(String),
+    /// Anything else that does not parse.
+    Damaged(serde_json::Error),
+}
+
+impl Unparsed {
+    /// The error of a reader of `path`.
+    fn at(self, path: &Path) -> anyhow::Error {
+        match self {
+            Self::Newer(v) => anyhow::anyhow!(
+                "{}: label file version {v} is newer than this build understands",
+                path.display()
+            ),
+            Self::Damaged(e) => {
+                anyhow::Error::new(e).context(format!("parsing {}", path.display()))
+            }
+        }
     }
+}
+
+/// The version of a label file that does not parse as this build's, when it is a newer one: the
+/// shape of the rest may have changed, so only `version` is looked at.
+fn newer_version(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Head {
+        version: serde_json::Number,
+    }
+    let v = serde_json::from_slice::<Head>(bytes).ok()?.version;
+    v.as_f64()
+        .is_some_and(|n| n > f64::from(LABELS_VERSION))
+        .then(|| v.to_string())
+}
+
+/// The label file in `bytes`. The version decides before anything else does: a file of a newer
+/// version is [`Unparsed::Newer`] even when the rest does not parse here (`version` alone is read
+/// only then, so a good file is parsed once). Stored overlap suggestions are brought within their
+/// bounds ([`overlaps::shorten`]), so a frame that holds a longer one can be saved.
+fn parse_bytes(bytes: &[u8]) -> Result<LabelFile, Unparsed> {
+    let mut f: LabelFile = serde_json::from_slice(bytes)
+        .map_err(|e| newer_version(bytes).map_or_else(|| Unparsed::Damaged(e), Unparsed::Newer))?;
+    if f.version > LABELS_VERSION {
+        return Err(Unparsed::Newer(f.version.to_string()));
+    }
+    overlaps::shorten(&mut f.overlap_suggestions);
     Ok(f)
+}
+
+fn parse(path: &Path, bytes: &[u8]) -> Result<LabelFile> {
+    parse_bytes(bytes).map_err(|e| e.at(path))
 }
 
 /// Serializes label writes within the process (a save, an import and an auto-label run of the
@@ -1630,38 +1674,121 @@ pub fn write(path: &Path, f: &LabelFile) -> Result<()> {
 
 /// Read-modify-write of the label file at `path` under the write lock: `f` gets the current
 /// file (None when there is none) and returns the file to write (None = leave it). Returns
-/// whether it wrote. `f` holds up every writer of the folder, other processes too: keep it short.
+/// whether it wrote; a file that does not read is an error and stays as it is. `f` holds up every
+/// writer of the folder, other processes too: keep it short.
 pub fn update(
     path: &Path,
     f: impl FnOnce(Option<LabelFile>) -> Result<Option<LabelFile>>,
 ) -> Result<bool> {
-    update_with_read(path, |current| f(current?))
-}
-
-/// [`update`] that also hands `f` a file that does not read (damaged, or of a newer version) as
-/// the error, for a writer that replaces the whole file anyway (a review save without a revision)
-/// and only takes a few fields of the current one when it reads.
-pub fn update_with_read(
-    path: &Path,
-    f: impl FnOnce(Result<Option<LabelFile>>) -> Result<Option<LabelFile>>,
-) -> Result<bool> {
     let _held = write_lock(path);
-    match f(read(path))? {
+    match f(read(path)?)? {
         Some(new) => write_locked(path, &new).map(|()| true),
         None => Ok(false),
     }
 }
 
-/// Write `f` to `path` only when the file's [`revision`] is still `expected` (the one the
-/// client read; `""` = it did not exist). `Ok(Err(current))` when it changed meanwhile:
-/// nothing is written.
-pub fn write_checked(path: &Path, f: &LabelFile, expected: &str) -> Result<Result<(), String>> {
+/// What [`write_checked`] wrote.
+#[derive(Debug)]
+pub struct Checked {
+    pub file: LabelFile,
+    /// Where the bytes of the file it replaced are kept, when those did not parse.
+    pub aside: Option<PathBuf>,
+}
+
+/// Why [`write_checked`] did not write. The label file is as it was in every case.
+#[derive(Debug)]
+pub enum NotWritten {
+    /// The new file was refused by the caller's check.
+    Invalid(anyhow::Error),
+    /// The stored file is no longer at the expected revision (this is the current one).
+    Conflict(String),
+    /// The stored file could not be read, which says nothing about what is in it.
+    Unreadable(anyhow::Error),
+    /// The stored file is of a newer version: not damaged, only unknown to this build.
+    Newer(anyhow::Error),
+    /// The stored file does not parse and no copy of it could be kept.
+    NotSetAside(anyhow::Error),
+    /// The write failed.
+    Failed(anyhow::Error),
+}
+
+/// Tag of a damaged label file set aside: `<stem>.labels.json.corrupt-<YYYYmmdd-HHMMSS>`
+/// ([`crate::json_aside`]). The name ends in none of the suffixes a dataset walk takes, so an
+/// aside is no label file, goes into no export and is deleted by nothing.
+const ASIDE_TAG: &str = "corrupt";
+
+/// Replace the whole label file at `path` (a review save) under the write lock: `check` gets the
+/// stored file (None when there is none, or none that reads) and returns the file to write. With
+/// `expected` (the [`revision`] the client read; `""` = there was no file) only a file still at
+/// that revision is replaced.
+///
+/// A stored file is never lost: one that cannot be read or is of a newer version refuses the
+/// write, and one that does not parse is copied aside first ([`crate::json_aside::keep_copy`]: a
+/// copy, so that a write that then fails leaves the frame as it was). `check` runs before all of
+/// that, so a file it refuses changes nothing on the disk.
+pub fn write_checked(
+    path: &Path,
+    expected: Option<&str>,
+    check: impl FnOnce(Option<&LabelFile>) -> Result<LabelFile>,
+) -> Result<Checked, NotWritten> {
+    write_checked_with(path, expected, check, &|path, bytes| {
+        crate::json_aside::keep_copy(path, bytes, ASIDE_TAG).map(|(aside, _)| aside)
+    })
+}
+
+/// [`write_checked`] with the step that keeps a damaged file's bytes given (tests make it fail).
+fn write_checked_with(
+    path: &Path,
+    expected: Option<&str>,
+    check: impl FnOnce(Option<&LabelFile>) -> Result<LabelFile>,
+    keep: &dyn Fn(&Path, &[u8]) -> std::io::Result<PathBuf>,
+) -> Result<Checked, NotWritten> {
     let _held = write_lock(path);
-    let current = revision(path)?;
-    if current != expected {
-        return Ok(Err(current));
+    let bytes = read_bytes_retrying(path);
+    let stored = match &bytes {
+        Ok(Some(b)) => Some(parse_bytes(b)),
+        _ => None,
+    };
+    let file = check(stored.as_ref().and_then(|s| s.as_ref().ok())).map_err(NotWritten::Invalid)?;
+    let bytes = bytes.map_err(NotWritten::Unreadable)?;
+    let current = revision_of(bytes.as_deref());
+    if expected.is_some_and(|e| e != current) {
+        return Err(NotWritten::Conflict(current));
     }
-    write_locked(path, f).map(Ok)
+    let aside = match (stored, bytes) {
+        (Some(Err(e @ Unparsed::Newer(_))), _) => return Err(NotWritten::Newer(e.at(path))),
+        (Some(Err(e @ Unparsed::Damaged(_))), Some(b)) => {
+            let e = e.at(path);
+            let aside = keep(path, &b).map_err(|io| {
+                NotWritten::NotSetAside(
+                    anyhow::Error::new(io).context(format!("{e:#}; keeping a copy of it failed")),
+                )
+            })?;
+            tracing::warn!(
+                "a save replaces a damaged label file ({e:#}); what was in it is kept as {}",
+                aside.display()
+            );
+            Some(aside)
+        }
+        _ => None,
+    };
+    write_locked(path, &file).map_err(NotWritten::Failed)?;
+    Ok(Checked { file, aside })
+}
+
+/// [`read_bytes`], tried again as [`crate::json_aside::read_retrying`] does while the system
+/// refuses the read (antivirus or a backup can hold a file for a moment).
+fn read_bytes_retrying(path: &Path) -> Result<Option<Vec<u8>>> {
+    use crate::json_aside::{READ_RETRY, READ_TRIES};
+    for _ in 1..READ_TRIES {
+        match read_bytes(path) {
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
+                std::thread::sleep(READ_RETRY);
+            }
+            r => return r,
+        }
+    }
+    read_bytes(path)
 }
 
 /// The label file of the frame image `jpg` (`<stem>.jpg` -> `<stem>.labels.json`).
@@ -2894,7 +3021,10 @@ mod tests {
         assert_eq!(read_with_revision(&p).unwrap(), (None, String::new()));
         // A checked write against "no file yet".
         let f = LabelFile::default();
-        assert_eq!(write_checked(&p, &f, "").unwrap(), Ok(()));
+        assert_eq!(
+            write_checked(&p, Some(""), |_| Ok(f.clone())).unwrap().file,
+            f
+        );
         let r1 = revision(&p).unwrap();
         assert_eq!(r1.len(), 16);
         assert_eq!(
@@ -2906,7 +3036,8 @@ mod tests {
             status: Status::Skipped,
             ..LabelFile::default()
         };
-        assert_eq!(write_checked(&p, &g, "").unwrap(), Err(r1.clone()));
+        let stale = write_checked(&p, Some(""), |_| Ok(g.clone()));
+        assert!(matches!(stale, Err(NotWritten::Conflict(now)) if now == r1));
         assert_eq!(read(&p).unwrap(), Some(f));
         // update: None leaves the file, Some writes it; the revision follows the bytes.
         assert!(
@@ -2920,10 +3051,11 @@ mod tests {
         assert!(update(&p, |_| Ok(Some(g.clone()))).unwrap());
         let r2 = revision(&p).unwrap();
         assert_ne!(r1, r2);
-        assert_eq!(
-            write_checked(&p, &LabelFile::default(), &r2).unwrap(),
-            Ok(())
-        );
+        let checked = write_checked(&p, Some(&r2), |stored| {
+            assert_eq!(stored, Some(&g));
+            Ok(LabelFile::default())
+        });
+        assert_eq!(checked.unwrap().aside, None);
         // An error inside update writes nothing.
         assert!(update(&p, |_| -> Result<Option<LabelFile>> { bail!("no") }).is_err());
         assert_eq!(revision(&p).unwrap(), r1);
@@ -3208,6 +3340,217 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What a save sends in the tests below.
+    fn skipped() -> LabelFile {
+        LabelFile {
+            status: Status::Skipped,
+            ..LabelFile::default()
+        }
+    }
+
+    /// The file names beside `path`, sorted, the lock file aside.
+    fn beside(path: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != LOCK_FILE)
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A stored file of `bytes` that a save must leave alone, with and without its revision:
+    /// `refused` is the answer, and nothing beside it is made.
+    fn never_replaced(tag: &str, bytes: &[u8], refused: fn(&NotWritten) -> bool) {
+        let dir = crate::test_dirs::TempDir::new(tag);
+        let p = dir.join("a.labels.json");
+        std::fs::write(&p, bytes).unwrap();
+        let revision = revision_of(Some(bytes));
+        for expected in [None, Some(revision.as_str())] {
+            let e = write_checked(&p, expected, |stored| {
+                assert!(stored.is_none());
+                Ok(skipped())
+            })
+            .expect_err("saved over it");
+            assert!(refused(&e), "{expected:?}: {e:?}");
+            assert_eq!(std::fs::read(&p).unwrap(), bytes, "{expected:?}");
+            assert_eq!(beside(&p), ["a.labels.json"], "{expected:?}");
+        }
+    }
+
+    /// D1: a file that cannot be read is never replaced or moved. One over the size a label file
+    /// is read to fails the same way on every system.
+    #[test]
+    fn a_save_leaves_a_label_file_it_cannot_read() {
+        let big = vec![b' '; usize::try_from(MAX_LABEL_FILE_BYTES).unwrap() + 1];
+        never_replaced("labels-unreadable", &big, |e| {
+            matches!(e, NotWritten::Unreadable(_))
+        });
+    }
+
+    /// The same for one the system refuses to open.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_leaves_a_label_file_it_may_not_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let dir = crate::test_dirs::TempDir::new("labels-denied");
+        let p = dir.join("a.labels.json");
+        write(&p, &LabelFile::default()).unwrap();
+        let (before, rev) = (std::fs::read(&p).unwrap(), revision(&p).unwrap());
+        mode(&p, 0o000);
+        if std::fs::read(&p).is_ok() {
+            return; // root reads it anyway
+        }
+        for expected in [None, Some(rev.as_str())] {
+            let e = write_checked(&p, expected, |_| Ok(skipped())).expect_err("saved over it");
+            assert!(matches!(e, NotWritten::Unreadable(_)), "{e:?}");
+        }
+        mode(&p, 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        assert_eq!(beside(&p), ["a.labels.json"]);
+    }
+
+    /// D1: a newer build's file is whole, not damaged: whether this build can parse the rest or
+    /// not, it is neither replaced nor set aside, and every reader says it is newer.
+    #[test]
+    fn a_save_leaves_a_label_file_of_a_newer_version() {
+        for text in [
+            r#"{"version": 2, "status": "reviewed", "boxes": []}"#,
+            r#"{"version": 2, "status": {"by": "ann"}, "boxes": {"0": "car"}}"#,
+            r#"{"boxes": "packed", "version": 4294967296}"#,
+        ] {
+            never_replaced("labels-newer", text.as_bytes(), |e| {
+                matches!(e, NotWritten::Newer(_))
+            });
+            let e = parse(Path::new("a"), text.as_bytes()).unwrap_err();
+            assert!(e.to_string().contains("is newer than this build"), "{e}");
+        }
+        // No newer version: a damaged file, whatever else is wrong with it.
+        for text in [
+            "",
+            "{",
+            r#"{"version": 1, "boxes": 3}"#,
+            r#"{"version": "2"}"#,
+            r#"{"version": 2, "boxes": ["#,
+            "[]x",
+        ] {
+            let r = parse_bytes(text.as_bytes());
+            assert!(matches!(r, Err(Unparsed::Damaged(_))), "{text}: {r:?}");
+        }
+    }
+
+    /// D1: a file that does not parse is kept beside the new one, byte for byte, once per content.
+    #[test]
+    fn a_save_sets_a_damaged_label_file_aside_first() {
+        let dir = crate::test_dirs::TempDir::new("labels-damaged");
+        let p = dir.join("a.labels.json");
+        let damaged = br#"{"version": 1, "status": "reviewed", "boxes": [{"la"#;
+        let rev = revision_of(Some(damaged));
+        for expected in [None, Some(rev.as_str())] {
+            std::fs::write(&p, damaged).unwrap();
+            let done = write_checked(&p, expected, |stored| {
+                assert!(stored.is_none());
+                Ok(skipped())
+            })
+            .unwrap();
+            let aside = done.aside.expect("set aside");
+            assert_eq!(std::fs::read(&aside).unwrap(), damaged);
+            assert_eq!(read(&p).unwrap(), Some(skipped()));
+            let names = beside(&p);
+            assert_eq!(names.len(), 2, "{names:?}");
+            assert!(names[1].starts_with("a.labels.json.corrupt-"), "{names:?}");
+        }
+        // A stale revision stays a conflict: nothing is written or set aside.
+        std::fs::write(&p, b"other damage").unwrap();
+        let e = write_checked(&p, Some(&rev), |_| Ok(skipped())).unwrap_err();
+        assert!(matches!(e, NotWritten::Conflict(_)), "{e:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), b"other damage");
+        assert_eq!(beside(&p).len(), 2);
+    }
+
+    /// D1: when no copy can be kept, or the sent file is refused, the damaged file stays and
+    /// nothing is made beside it.
+    #[test]
+    fn a_damaged_label_file_stays_when_the_save_does_not_go_ahead() {
+        let dir = crate::test_dirs::TempDir::new("labels-damaged-kept");
+        let p = dir.join("a.labels.json");
+        std::fs::write(&p, b"damaged").unwrap();
+        let rev = revision(&p).unwrap();
+        for expected in [None, Some(rev.as_str())] {
+            let full = |_: &Path, _: &[u8]| Err(std::io::Error::other("disk full"));
+            let e = write_checked_with(&p, expected, |_| Ok(skipped()), &full)
+                .expect_err("saved over it");
+            assert!(matches!(e, NotWritten::NotSetAside(_)), "{e:?}");
+            let e = write_checked(&p, expected, |_| bail!("no")).unwrap_err();
+            assert!(matches!(e, NotWritten::Invalid(_)), "{e:?}");
+            assert_eq!(std::fs::read(&p).unwrap(), b"damaged");
+            assert_eq!(beside(&p), ["a.labels.json"]);
+        }
+    }
+
+    /// D1: an aside is no label file, no stray image and nothing retention deletes, and the
+    /// frame it lies beside still ages out.
+    #[test]
+    fn a_damaged_file_set_aside_is_taken_for_nothing_else() {
+        use bulk::test_support::put_frame;
+        let dir = crate::test_dirs::TempDir::new("labels-aside-walks");
+        let rel = put_frame(&dir, "20261021T010203004Z_a", None, vec![]);
+        let frame = Frame::resolve(&dir, &rel).unwrap();
+        std::fs::write(&frame.labels, b"damaged").unwrap();
+        let done = write_checked(&frame.labels, None, |_| Ok(LabelFile::default())).unwrap();
+        let aside = done.aside.expect("set aside");
+        let scan = scan_labels(&dir);
+        let listed: Vec<&String> = scan.files.iter().map(|(rel, _)| rel).collect();
+        assert_eq!(listed, [&rel]);
+        assert!(scan.orphans.is_empty(), "{scan:?}");
+        let found = strays::find(&dir);
+        assert_eq!((found.count, found.unlisted), (0, 0), "{found:?}");
+        crate::retention::prune_dataset(&dir, 0, 1).unwrap();
+        assert!(!frame.jpg.exists() && !frame.labels.exists());
+        assert_eq!(std::fs::read(aside).unwrap(), b"damaged");
+    }
+
+    /// D2: an overlap suggestion stored with too long a reason reads shortened, so its frame
+    /// saves; the revision is of the bytes as they are.
+    #[test]
+    fn a_stored_reason_that_is_too_long_no_longer_blocks_the_save() {
+        let dir = crate::test_dirs::TempDir::new("labels-long-why");
+        let p = dir.join("a.labels.json");
+        let long = overlaps::Suggestion {
+            a: [0.0, 0.0, 40.0, 40.0],
+            b: [5.0, 5.0, 25.0, 25.0],
+            verdict: overlaps::Verdict::Unclear,
+            why: "detecteur_\u{e9} ".repeat(60),
+            kept_score: None,
+            other_score: None,
+            low_confidence: false,
+            weak: false,
+        };
+        let stored = LabelFile {
+            overlap_suggestions: vec![long.clone()],
+            ..LabelFile::default()
+        };
+        write(&p, &stored).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        let (served, rev) = read_with_revision(&p).unwrap();
+        let served = served.unwrap();
+        assert_eq!(rev, revision_of(Some(&bytes)));
+        let why = &served.overlap_suggestions[0].why;
+        assert!(why.chars().count() <= overlaps::MAX_WHY_LEN, "{why}");
+        assert!(long.why.starts_with(why.trim_end_matches('\u{2026}')));
+        let done = write_checked(&p, Some(&rev), |_| {
+            normalize(served.clone(), &classes(), 64, 48, "now")
+        });
+        assert_eq!(
+            done.unwrap().file.overlap_suggestions,
+            served.overlap_suggestions
+        );
+    }
+
     /// A label file in the dataset layout under a new folder: (dataset folder, its path).
     fn laid_out_label_file(tag: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("bop-labels-{tag}-{}", uuid::Uuid::new_v4()));
@@ -3327,9 +3670,7 @@ mod tests {
         // The folder is remembered, so the warning above was the only one.
         assert!(!folder_lock_failed(&lock_path(&path)));
         let revision = revision(&path).unwrap();
-        write_checked(&path, &LabelFile::default(), &revision)
-            .unwrap()
-            .unwrap();
+        write_checked(&path, Some(&revision), |_| Ok(LabelFile::default())).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

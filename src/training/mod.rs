@@ -16,6 +16,8 @@
 //! - [`preflight`]: the report shown before a run, the refusals and the disk check.
 //! - [`commit`]: the memory commit check before a job starts a Python model process (Windows).
 //! - [`retry`]: a failed run's kept checkpoints: Retry export, disk use, deleting run files.
+//! - [`ledger`]: the runs this installation trained and the hash of what each failed one left, in
+//!   the data root: the only thing that decides whether a run may be retried.
 //! - [`self_check`]: when a run may skip its separate self-check process (nothing it checked
 //!   changed since the last one passed); [`file_id`]: the file identity the reuse checks compare.
 //! - [`service`]: the queue (one run at a time, cancellable, records in `runs.json`).
@@ -49,6 +51,7 @@ pub mod file_id;
 pub mod finish;
 pub mod import;
 pub mod job;
+pub mod ledger;
 pub mod oom;
 pub mod overlaps;
 pub mod preflight;
