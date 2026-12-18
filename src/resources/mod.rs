@@ -1,4 +1,4 @@
-//! On-demand resources (docs/PLAN.md, "On-demand resources"): the runtimes, provider libraries
+//! On-demand resources (docs/history/PLAN.md, "On-demand resources"): the runtimes, provider libraries
 //! and model files the service can download, and what the current config needs.
 //!
 //! - [`catalog`]: pinned URLs, SHA-256 and sizes per resource and platform (pure data).

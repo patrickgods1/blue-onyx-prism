@@ -47,12 +47,16 @@ pub enum TrainCommand {
         /// Model label: yolo26n, yolo11s, yolov8m, rfdetr-nano, rt-detrv2-s, dfine-s, ...
         #[arg(long)]
         model: String,
+        /// Training images.
         #[arg(long, default_value_t = 1000)]
         images: usize,
+        /// Epochs (default: the family's, config `training.epochs`).
         #[arg(long)]
         epochs: Option<u32>,
+        /// Images per batch (default: 8).
         #[arg(long)]
         batch: Option<u32>,
+        /// Square input size (default: the size's own, 640 for YOLO).
         #[arg(long)]
         imgsz: Option<u32>,
     },
@@ -171,10 +175,16 @@ pub struct RunArgs {
     /// Night augmentation preset: darkness 0.5, noise 0.3, grayscale 0.5.
     #[arg(long)]
     pub night_aug: bool,
+    /// Probability, 0-1, of the synthetic darkness augmentation per image (default: 0, or the
+    /// --night-aug preset's).
     #[arg(long)]
     pub aug_dark: Option<f32>,
+    /// Probability, 0-1, of the sensor noise augmentation per image (default: 0, or the
+    /// --night-aug preset's).
     #[arg(long)]
     pub aug_noise: Option<f32>,
+    /// Probability, 0-1, of the grayscale (IR-like) augmentation per image (default: 0, or the
+    /// --night-aug preset's).
     #[arg(long)]
     pub aug_gray: Option<f32>,
     /// Repeat every run with N (1-3) different training seeds on the same frames; the

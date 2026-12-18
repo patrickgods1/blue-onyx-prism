@@ -1,0 +1,81 @@
+# Glossary
+
+The terms the web pages explain behind their `?` buttons, one sentence each. Generated from
+`assets/glossary.js` by `node scripts/docs/gen_glossary.mjs`; edit that file, not this page.
+
+## Benchmark
+
+| Term | Meaning |
+|---|---|
+| `oof` | Cross-validated: the threshold is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames. |
+| `ci` | ± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in. |
+| `rank` | Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero. |
+| `fa100` | False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one. |
+| `confidence` | The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris). |
+| `p95` | 95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster. |
+| `recall` | Share of the labelled objects of every scored class on these images found at the threshold shown (the Trained models tab's Person R counts people on held-out frames only). |
+| `precision` | Share of the detections that were a labelled object at the threshold shown. |
+| `f1` | Precision and recall with equal weight. |
+| `f2` | Recall counts more than precision: fewer missed objects. |
+| `f05` | Precision counts more than recall: fewer false alerts. |
+| `ap50` | Average precision over every confidence, a box counting at IoU 0.5. |
+| `ap50_95` | Average precision over IoU 0.5 to 0.95: rewards tight boxes too. |
+| `roc_auc` | How well a frame's top confidence separates frames with an object from empty ones (0.5 = chance). |
+| `first_load` | Compile (or cache load) plus warm-up of this model on this device when it starts. |
+| `cpu` | Detections compared image by image with the CPU device's, at this device's served threshold: catches a broken device path. |
+| `burst` | p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included. |
+| `last_answer` | Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers. |
+| `low_confidence` | Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide. |
+
+## Stats
+
+| Term | Meaning |
+|---|---|
+| `fell_back` | Yes when the model runs on another device than the one configured, because the model failed to load or warm up on that device; the Device column names the one it uses. |
+| `dropped` | Requests answered without detections because the model had failed, its queue was full, the request timed out or its worker stopped; answers while it was still loading are not counted. |
+| `queue` | Requests waiting for this model now, out of the most its queue holds; a request that finds it full is answered at once without detections. |
+
+## Config > Server
+
+| Term | Meaning |
+|---|---|
+| `bind_address` | The address the server listens on: 0.0.0.0 is every network adapter of this machine, 127.0.0.1 this machine only, and the local-network rule applies either way. |
+| `dns_rebinding` | A trick where a web page you visit points its own name at this server, so your browser talks to the server as that page; refusing names that are not listed stops it. |
+| `nms_iou` | How much two boxes of one class may overlap (intersection over union, 0 to 1) before the weaker one is dropped as the same object, for YOLOv5 and YOLOv8-style models whose raw output repeats each object. |
+| `static_suppression` | Drops a person box that stays at the same place in 5 requests in a row of one camera (a rock or plant read as a person), so a person standing perfectly still is dropped too. |
+
+## Training and labels
+
+| Term | Meaning |
+|---|---|
+| `fold` | One part of a refine check: a model trained without that part's camera days judges its frames, so it judges frames it never saw. |
+| `epoch` | One pass of training over every training frame. |
+| `heldout` | Frames kept out of training and validation, so a model's scores on them say how it does on frames it never saw. |
+| `person_r` | Share of the people on every held-out frame the model finds at the threshold it runs with (a box counting at IoU 0.5); the Benchmark's Recall pools every class on its images. |
+| `vehicle_r` | Share of the cars, trucks and buses on every held-out frame the model finds at its threshold, a car found as a truck counting. |
+| `speed_p50` | Median time per held-out image on the device its benchmark ran on. |
+| `siglip` | SigLIP 2, an image model that describes each frame as numbers, used here to pick frames unlike each other and to check auto-label boxes. |
+| `gdino` | The open-vocabulary labeler (MM-Grounding-DINO, or SAM 3 once downloaded): a model that finds objects from their class names alone, run by auto-label beside RF-DETR. |
+| `vlm` | A vision-language model that answers whether an auto-label box shows its class; its no ranks a box lower and never hides it. |
+| `frames_collected` | Frames listed in the dataset folder's index files (collected and imported), the count Home and the Collect tab show too. |
+| `frames_to_review` | Unreviewed frames in the Review list, the Review tab's default list (unreviewed frames never sent to it count as not sent to review). |
+| `frames_not_sent` | Unreviewed frames of the dataset folder that are not in the Review list (auto-label still looks at them, and Review lists them with source all). |
+| `frames_reviewed` | Frames saved as reviewed in the folder under review, whether they came through the Review list or not: what an export takes. |
+| `boxes_reviewed` | Accepted and drawn boxes on every reviewed frame, by class in your class list (spellings of one class merged, unsure boxes and unwanted classes left out); an export can train on fewer, as it leaves out reopened frames, frames it cannot read and boxes under the size floor. |
+| `exports` | Export folders training is offered: the Dataset tab's exports in the training folder plus dataset folders saved on the Train tab. |
+| `hard_negative` | A rejected box kept as an example of what is not an object, so the model learns to stay quiet there. |
+| `label_rules` | A tight box around the visible part; parked cars are cars; a cyclist is a person box plus a bicycle box; a person in a vehicle, or an object cut by the frame's edge, only when you can still recognise it; dark frames brightened before you decide; and look over the whole frame for missed objects, the commonest error. |
+| `legend` | Proposed boxes are accepted on save and the dashed ones below the threshold rejected unless you accept them, likely and flagged ones wait for your answer, rejected and hidden boxes are dashed too (hidden: set aside unseen), and a check box is a dataset check's suggestion, not a box until you accept it. |
+| `decide` | A flagged box a save would make a label, so it needs your yes or no first. |
+| `to_accept` | Pending: a save accepts this box unless you reject it. |
+| `to_reject` | Pending below the threshold or suppressed: a save rejects it unless you accept it. |
+| `to_check` | Accepted or rejected before, not confirmed on this visit: a save asks about it first. |
+| `dup` | A second box on the same object; rejecting it as a duplicate keeps the other box. |
+| `overlap` | Boxes that overlap or sit inside each other without being near-identical: two objects, or one boxed twice, your call. |
+| `auto_accept` | Both auto-labelers agree at 0.6 or more with no objection, so a save accepts it. |
+| `auto_review` | The auto-labelers flagged this box for the reason given, so it needs your decision before a save. |
+| `likely` | An auto box scoring 0.25 or more that the VLM confirmed: it comes first, and Accept likely takes them all. |
+| `flagged` | An auto box the labelers are not sure of: it needs your decision before a save. |
+| `hidden_box` | An auto box set aside unseen (a score under 0.15, a spot you keep rejecting, or the size floor); Show hidden brings it back, and accepting it makes it a label. |
+| `unsure` | A real object you cannot name for sure: kept out of training, its frame held out only, ignored by the benchmark. |
+| `seen` | How often you accepted (✓) or rejected (✗) a box at this spot on this camera before. |

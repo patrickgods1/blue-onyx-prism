@@ -149,7 +149,12 @@ jobs:
           cp scripts/train_model.py scripts/autolabel.py scripts/requirements-model-train.txt "$STAGE/scripts/"
           # LICENSE (this project) and the notices of everything the archive bundles: OpenVINO,
           # ONNX Runtime, DirectML, the embedded font and the Rust crates in the binaries.
-          cp README.md LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
+          cp LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
+          # The README's links point into docs/ and assets/: pinned to this release's tag, so a
+          # reader of the shipped copy lands on the files this version has (the tag is the bare
+          # version). The Windows runner's Python is `python`, not `python3`.
+          PY="$(command -v python3 || command -v python)"
+          "$PY" -I scripts/docs/pin_readme.py "$VERSION" "$STAGE/README.md"
           mkdir -p "$STAGE/models"
           # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
           scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-openvino --dest "$STAGE/openvino"

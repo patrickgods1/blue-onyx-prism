@@ -9,11 +9,14 @@ auto-labelling and training pipeline for custom models.
 
 Primary target: Windows 11, Intel i5-8500 + UHD 630 iGPU. Must also build/run on Linux x86_64 and macOS arm64.
 
-Where detail lives: `README.md` (users: install, every config key, HTTPS / accounts / network rule, devices, API,
-benchmark), `docs/TRAINING.md` (import, auto-label, overlaps, dataset check, Refine tab, Train area, training, CLI),
-`docs/DATASET.md` (collector layout, sidecar and label file formats, Review queue, export), `docs/NIGHT_IR.md`,
-`docs/BENCH_IMAGES.md`, `docs/RELEASE_CHECKLIST.md`, `docs/PRODUCTION_REVIEW.md` (audit findings, measurements).
-`docs/PLAN.md` and `docs/REVIEW_PLAN.md` are history and may not match the code. Every source file starts with a
+Where detail lives: `docs/README.md` is the index. `docs/reference/` holds the exact lists (every config key
+`config.md`, route `http-api.md`, command `cli.md`, metric `metrics.md`, dataset file format `file-formats.md`,
+benchmark image set `bench-images.md`, generated `glossary.md`). `README.md` (users: install, HTTPS / accounts /
+network rule, devices, models, benchmark), `docs/TRAINING.md` (import, auto-label, overlaps, dataset check, Refine
+tab, Train area, training), `docs/DATASET.md` (collector, buckets, Review queue, export), `docs/NIGHT_IR.md`,
+`docs/RELEASE_CHECKLIST.md`. `docs/WRITING_DOCS.md`: how docs are organised and written (read it before editing
+any doc). `docs/history/` (PLAN, REVIEW_PLAN, PRODUCTION_REVIEW: audit findings, measurements) is history and may
+not match the code. Every source file starts with a
 `//!` doc stating its responsibility (constants and their rationale are documented there); `src/lib.rs` has the module map.
 
 ## Build & run
@@ -32,7 +35,7 @@ cargo run -- --model models/IPcam-general.onnx --family yolo5 --force-cpu
 cargo run -- --model models/IPcam-general.onnx --family yolo5 --device ort:cpu
 cargo run -- benchmark --all-devices [--apply] [--report r.html] [--dataset coco-cctv|bmd45-cctv|exdark-night|dir:<p>] [--max-images 20]
 cargo run -- benchmark --list-datasets       # built-in image sets (assets/bench/*.json, resource bench:<id>)
-cargo run -- train refine [--dry-run] [--with-model <name>]   # every `train` subcommand: docs/TRAINING.md, "Command line"
+cargo run -- train refine [--dry-run] [--with-model <name>]   # every `train` subcommand: docs/reference/cli.md, "Training commands"
 cargo run -- train autolabel --sam3 [--dry-run]   # --dry-run previews frames and a rough time, runs nothing
 cargo run -- train retry-export <run>        # a failed run's kept checkpoint: export, install, benchmark again
 cargo run -- admin-token [--rotate] [--metrics] [--config <file>]   # API token for scripts; --metrics: the /prometheus-only token (stdout holds nothing else)
@@ -846,9 +849,12 @@ loaded library's version (the resolver's hypothetical probe carries the version 
 - Keep the Blue Iris response shape byte-compatible with CodeProject.AI: `success, message, error,
   predictions[{x_min,y_min,x_max,y_max,confidence,label}], count, command, moduleId, executionProvider, canUseGPU,
   inferenceMs, processMs, analysisRoundTripMs`.
-- A new config key needs a `| `key` |` row in README.md's config tables: tests in `src/config.rs`,
-  `src/training/config.rs` and `src/collect/config.rs` fail on a missing one. A new route needs a row in README's
-  "HTTP API" table (`server::tests::readme_api_table_names_every_route`).
+- A new config key needs a `| `key` |` row in `docs/reference/config.md`: tests in `src/config.rs`,
+  `src/training/config.rs` and `src/collect/config.rs` fail on a missing one. A new route needs a row in
+  `docs/reference/http-api.md`'s "Routes" table (`server::tests::api_doc_names_every_route`). A new or changed
+  command or option: `BOP_UPDATE_DOCS=1 cargo test --lib cli_reference` regenerates `docs/reference/cli.md`; a
+  changed `assets/glossary.js`: `node scripts/docs/gen_glossary.mjs`. A moved or renamed doc heading: run
+  `python3 -I scripts/docs/check_refs.py --check` (CI runs it) and keep the pointers to it working.
 - Twins must stay equal: rules that decide what reaches exports live in `assets/review-rules.js` (pure, no DOM,
   `globalThis.ReviewRules`) with Rust twins, checked through `node` by `tests/it/js_rules.rs`; Python twins
   (`Convergence`, COCO tables) have parity tests.

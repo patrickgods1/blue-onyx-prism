@@ -2,7 +2,7 @@
 <!--
   Per-machine MSI for Blue Onyx Prism (WiX Toolset v7, v4+ schema).
   Build with build-msi.ps1; preprocessor variables: Version, BinDir, RepoRoot, LicenseRtf,
-  VcRuntimeDir.
+  VcRuntimeDir, ReadmePinned (the README with its links pinned to the version's tag).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
@@ -406,7 +406,7 @@
         <File Id="ThirdPartyFile" Source="$(var.RepoRoot)\THIRD_PARTY_LICENSES.md" KeyPath="yes" />
       </Component>
       <Component Id="ReadmeComponent" Bitness="always64">
-        <File Id="ReadmeFile" Source="$(var.RepoRoot)\README.md" KeyPath="yes" />
+        <File Id="ReadmeFile" Source="$(var.ReadmePinned)" KeyPath="yes" />
       </Component>
       <!-- By-hand training where the service cannot train (capability::BY_HAND in src/training). -->
       <Component Id="TrainScriptComponent" Subdirectory="scripts" Bitness="always64">

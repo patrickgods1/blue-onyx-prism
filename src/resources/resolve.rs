@@ -1,4 +1,4 @@
-//! Resolver (docs/PLAN.md, "Resolver"): what the config needs that is not installed yet.
+//! Resolver (docs/history/PLAN.md, "Resolver"): what the config needs that is not installed yet.
 //!
 //! [`needed`] is pure over plain data: the [`Config`], the detected [`HardwareInfo`] and an
 //! [`Installed`] snapshot. [`detect_installed`] is the small I/O step that builds the snapshot

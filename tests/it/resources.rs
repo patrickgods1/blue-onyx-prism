@@ -1,4 +1,4 @@
-//! Resource catalog and resolver (docs/PLAN.md, "On-demand resources"). Synthetic hardware and
+//! Resource catalog and resolver (docs/history/PLAN.md, "On-demand resources"). Synthetic hardware and
 //! install snapshots; no network, no runtime libraries.
 
 use blue_onyx_prism::backend::detect::{

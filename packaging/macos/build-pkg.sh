@@ -30,7 +30,10 @@ PROG="$ROOT/usr/local/blue-onyx-prism"
 mkdir -p "$PROG/scripts" "$ROOT/Library/LaunchDaemons" "$ROOT/Library/LaunchAgents" "$ROOT/Applications" "$WORK/resources" "$WORK/pkgs"
 
 install -m 0755 "$BIN_DIR/blue-onyx-prism" "$BIN_DIR/blue-onyx-prism-benchmark" "$PROG/"
-install -m 0644 "$REPO/LICENSE" "$REPO/THIRD_PARTY_LICENSES.md" "$REPO/README.md" "$PROG/"
+install -m 0644 "$REPO/LICENSE" "$REPO/THIRD_PARTY_LICENSES.md" "$PROG/"
+# The README with its links pinned to this version's tag (they point into docs/ in the repository).
+python3 -I "$REPO/scripts/docs/pin_readme.py" "$VERSION" "$PROG/README.md"
+chmod 0644 "$PROG/README.md"
 install -m 0755 "$REPO/scripts/uninstall_launchd.sh" "$PROG/scripts/"
 install -m 0644 "$REPO/scripts/launchd_common.sh" "$REPO/scripts/install_common.sh" "$PROG/scripts/"
 # By-hand training where the service cannot train (capability::BY_HAND in src/training).

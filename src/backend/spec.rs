@@ -1,4 +1,4 @@
-//! Device spec strings: `auto` or `runtime:target[:index]` (see docs/PLAN.md, "Device spec").
+//! Device spec strings: `auto` or `runtime:target[:index]` (see docs/history/PLAN.md, "Device spec").
 //!
 //! | Spec                                   | Meaning                                  |
 //! |----------------------------------------|------------------------------------------|

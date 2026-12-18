@@ -1,4 +1,4 @@
-//! Device options and the `auto` ranking (docs/PLAN.md, "Auto ranking"). Pure: the inputs are
+//! Device options and the `auto` ranking (docs/history/PLAN.md, "Auto ranking"). Pure: the inputs are
 //! the detected [`HardwareInfo`], a [`RuntimeProbe`] of what each runtime offers, and whether the
 //! model has an `.onnx` file; no runtime library is touched here.
 //!

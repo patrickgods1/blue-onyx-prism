@@ -605,11 +605,11 @@ mod tests {
         }
     }
 
-    /// Every `training.*` key has a row in the README's configuration table: serde's field list
+    /// Every `training.*` key has a row in docs/reference/config.md: serde's field list
     /// ([`crate::config::serde_fields`]), so keys written only while set are covered too.
     #[test]
-    fn readme_documents_every_training_key() {
-        let readme = include_str!("../../README.md");
+    fn config_reference_documents_every_training_key() {
+        let readme = include_str!("../../docs/reference/config.md");
         assert!(readme.contains("| `training` |"));
         let fields = crate::config::serde_fields(TrainingConfig::deserialize);
         let c = TrainingConfig {
@@ -628,7 +628,7 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "README.md lacks rows for training.{missing:?}"
+            "docs/reference/config.md lacks rows for training.{missing:?}"
         );
     }
 

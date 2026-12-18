@@ -2002,7 +2002,7 @@ pub fn validate_models(models: &[ModelConfig]) -> Result<()> {
 }
 
 impl Config {
-    /// Range-check every field (see the README's Configuration table). Each error names the key
+    /// Range-check every field (see docs/reference/config.md). Each error names the key
     /// and the accepted range, e.g. `confidence_threshold: must be between 0 and 1, got 5`.
     /// An empty models list is fine here (first start); [`validate_config`] adds the checks a
     /// config the server runs with must pass.
@@ -2767,7 +2767,7 @@ pub fn validate_config(c: &Config) -> Result<()> {
 }
 
 /// The key names a derived `Deserialize` of the struct `T` reads (serde's own field list,
-/// renames applied), so a test can hold every key against the README, including the ones the
+/// renames applied), so a test can hold every key against docs/reference/config.md, including the ones the
 /// serializer leaves out while they are unset or default (`skip_serializing_if`,
 /// `skip_serializing`). Only for structs whose `deserialize` asks for a struct (no `flatten`).
 #[cfg(test)]
@@ -5084,13 +5084,13 @@ mod tests {
         assert_eq!(c.models.len(), 1);
     }
 
-    /// Every config key (top level, model entry, `benchmark.*`) has a row `| `key` |` in the
-    /// README's configuration tables. The keys are serde's field lists ([`serde_fields`]), so a
+    /// Every config key (top level, model entry, `benchmark.*`) has a row `| `key` |` in
+    /// docs/reference/config.md. The keys are serde's field lists ([`serde_fields`]), so a
     /// key written only while set (`skip_serializing_if`) or never written (a retired one still
     /// read) is covered too.
     #[test]
-    fn readme_documents_every_config_key() {
-        let readme = include_str!("../README.md");
+    fn config_reference_documents_every_key() {
+        let readme = include_str!("../docs/reference/config.md");
         let mut missing = Vec::new();
         let mut check = |key: String| {
             if !readme.contains(&format!("| `{key}` |")) {
@@ -5131,7 +5131,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "README.md has no `| `key` |` row for: {missing:?}"
+            "docs/reference/config.md has no `| `key` |` row for: {missing:?}"
         );
     }
 
