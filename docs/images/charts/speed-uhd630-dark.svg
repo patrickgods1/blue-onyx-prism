@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="240" viewBox="0 0 760 240" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">Time per image on an Intel UHD 630 (openvino:gpu)</title>
-<desc id="d">Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0: YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.</desc>
+<desc id="d">Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0, as reported in the CHANGELOG (statistic and image set not recorded): YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.</desc>
 <rect x="0.5" y="0.5" width="759" height="239" rx="8" fill="#0d1117" stroke="#30363d"/>
 <text x="24.0" y="38.0" font-size="16" fill="#efefef" text-anchor="start" font-weight="600">Time per image on an Intel UHD 630 (openvino:gpu)</text>
 <text x="24.0" y="58.0" font-size="12" fill="#9c9c9c" text-anchor="start">Intel UHD 630 integrated GPU, f16 · OpenVINO 2026.5.0 · as reported in the CHANGELOG · lower is faster</text>

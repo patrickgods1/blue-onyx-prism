@@ -113,7 +113,7 @@ if ($DataRoot) {
     # it, so it may hold links; only the link-safe delete (never into a link) of a newer release's
     # blue-onyx-prism-service.exe is named, never a delete by path.
     Write-Host "Done. Kept ${InstallDir}: the program and, from an install by an earlier version of install_service.ps1,"
-    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as README"
+    Write-Host "its config, models, downloads, dataset, reviewed labels and training runs. Copy what you keep as docs/guides/install.md"
     Write-Host """Upgrading an archive install"" says; to delete it afterwards (as administrator), with the new release's program:"
     Write-Host "  & '<new install dir>\blue-onyx-prism-service.exe' --remove-data-folder $(Get-Quoted $InstallDir)"
 }

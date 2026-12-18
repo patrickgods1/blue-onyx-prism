@@ -145,6 +145,8 @@ Some tests read the docs, so these formats are fixed:
    must keep resolving:
    - `README.md#upgrading-from-020-or-earlier` (linked from `scripts/data_folder.ps1`, which
      installed MSIs run);
+   - every heading under the README's "Moved sections" (old README anchors that released text and
+     release notes link to; each holds a one-line link to the section's new home);
    - every heading of a forwarding page (`docs/TRAINING.md`, `docs/DATASET.md` and the other
      files left at an old path);
    - `docs/RELEASE_CHECKLIST.md#verifying-a-download-for-users-link-it-from-the-release-notes`.

@@ -20,10 +20,10 @@ Upgrading a Windows MSI install of 0.2.0 or earlier needs one step by hand first
 
 ## Install with an installer
 
-Each [release](https://github.com/patrickgods1/blue-onyx-prism/releases) also ships native
-installers that register the background service. They are small: the service downloads OpenVINO,
-ONNX Runtime and the default model on its first start (`auto_download`), so the machine needs
-internet access the first time, and the web UI shows the download progress.
+Each [release](https://github.com/patrickgods1/blue-onyx-prism/releases) also ships native installers that
+register the background service. They are small: the service downloads the runtimes this machine needs and the
+default model on its first start (`auto_download`, see [First run](#first-run)), so the machine needs internet
+access the first time, and the web UI shows the download progress.
 
 | OS | File | Program | Config and data |
 |---|---|---|---|
@@ -180,7 +180,7 @@ ready.
 
 **Other ways in.**
 
-- Build from source instead (see [Developer setup](../../README.md#developer-setup)) and run
+- Build from source instead (see [Development](../DEVELOPMENT.md)) and run
   `blue-onyx-prism setup-openvino`.
 - For NVIDIA, DirectML or CoreML devices run `blue-onyx-prism setup-onnxruntime`
   (`--flavor auto|cpu|cuda|directml`, default `auto`; installs into `onnxruntime/` next to the executable,
@@ -277,9 +277,9 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
     [onnxruntime.ai](https://onnxruntime.ai/docs/install/) links; 291 MB on Windows, 446 MB on Linux),
     because nuget.org only carries the CUDA 13 build, which drops GTX 10-series cards.
 
-  These used to be GitHub release archives (github.com/microsoft/onnxruntime answered 404 from
-  2026-11-18 until mid-December 2026; the pins stay on NuGet and the CUDA 12 feed). An install of the same version made from those archives stays installed: nothing is
-  downloaded again.
+  These used to be GitHub release archives (github.com/microsoft/onnxruntime answered 404 from 2026-11-18
+  until mid-December 2026; the pins stay on NuGet and the CUDA 12 feed). An install of the same version made
+  from those archives stays installed: nothing is downloaded again.
 - **NVIDIA CUDA libraries (opt-in):** `ort:cuda` needs CUDA 12.8 and cuDNN 9. If they are not
   installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
   cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
@@ -485,8 +485,8 @@ Upgrade by hand:
    the data root's permissions.
 
    Never copy `openvino`, `onnxruntime`, `tools`, `cache` or `auth`: the service downloads or rebuilds the
-   first four, and sign-in data is not carried over. A download over 500 MB, such as the CUDA libraries or
-   the training environment, needs `allow_large_downloads` or
+   first four, and sign-in data is not carried over. A download over 500 MB, such as the CUDA libraries or the
+   training environment, needs `allow_large_downloads` or
    `blue-onyx-prism --config <data root>\blue_onyx_prism_config_service.json fetch --for-config --allow-large`;
    a gated model needs `hf-login` again.
 4. Run `scripts\install_service.ps1 -NoStart` again: it checks every folder and file the copied config
@@ -721,8 +721,7 @@ On a Linux host, with an Intel GPU through `/dev/dri`; the image is based on `op
    `sudo chown -R <uid>:<gid> deploy/cache deploy/config` or set `user: "<uid>:<gid>"` (the directories'
    owner) in `deploy/docker-compose.yml`. The entrypoint checks this and exits with the uid in the message
    instead of starting with a config it cannot save.
-2. Create the first account. On the first start the log says no account exists yet; get the setup code
-   with
+2. Create the first account. On the first start the log says no account exists yet; get the setup code with
    `docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code`
    and open `https://127.0.0.1:32169/setup` on the host.
 3. Check it: the container's health check polls `/v1/status`; `docker ps` shows `healthy` once a model can
@@ -747,8 +746,8 @@ in `deploy/config/blue_onyx_prism_config.json` (copied there from `deploy/docker
 start; edit it, then `docker compose restart`).
 
 **Ports and sign-in.** The compose file publishes both ports on the host's loopback only
-(`127.0.0.1:32168:32168` for HTTP, `127.0.0.1:32169:32169` for the HTTPS web UI). The certificate lives in
-the `data` volume, and
+(`127.0.0.1:32168:32168` for HTTP, `127.0.0.1:32169:32169` for the HTTPS web UI). The certificate lives in the
+`data` volume, and
 `docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint`
 prints its fingerprint. Inside Docker every client, the host's browser included, arrives from the bridge
 network, so the web UI is behind sign-in like everywhere (*Signing in* in

@@ -133,7 +133,7 @@
           ]
         }
       ],
-      "alt": "Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0: YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.",
+      "alt": "Bar chart of the time per image on an Intel UHD 630 with openvino:gpu and OpenVINO 2026.5.0, as reported in the CHANGELOG (statistic and image set not recorded): YOLO26s 46 ms, D-FINE-S 79 ms, RT-DETRv2-S 115 ms, MegaDetector v6 RT-DETR 127 ms.",
       "source": {
         "page": "CHANGELOG.md",
         "device": "Intel UHD 630 (openvino:gpu, f16)",

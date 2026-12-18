@@ -108,6 +108,11 @@ A device spec names one runtime and device:
 
 The old `GPU`, `GPU.N` and `CPU` still work and mean `openvino:*`.
 
+A spec you set also has a fallback when the model fails to compile or warm up there (`src/backend/plan.rs`):
+`openvino:gpu` falls back to `openvino:cpu`, and an `ort:*` device to the best CPU option (OpenVINO CPU, else
+ONNX Runtime CPU). `openvino:cpu` and `openvino:npu` use just that device, with ONNX Runtime CPU only when
+OpenVINO cannot run at all (its runtime missing).
+
 Set it in one of three places:
 
 - globally: the `device` key ([config reference](../reference/config.md));

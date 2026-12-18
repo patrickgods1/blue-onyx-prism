@@ -1476,7 +1476,7 @@ mod tests {
         }
     }
 
-    /// One path the URL unification moved (`old` -> `new`; the README's HTTP API table lists
+    /// One path the URL unification moved (`old` -> `new`; docs/reference/http-api.md lists
     /// the routes): the one method it serves and the body limit its POST keeps (`None`: a GET, a
     /// POST whose handler reads no body, or one that answers 400 for any unreadable form, a body
     /// over the limit included: `/v1/models/remove`, `/v1/logs/level`). Every one is an admin

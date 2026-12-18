@@ -828,7 +828,7 @@ mod autolabel_tests {
         assert_eq!(meva.license, MEVA_LICENSE);
         assert_eq!(meva.parts.len(), 6);
         assert!(meva.size() < 1_000_000_000);
-        // The four the README lists as large downloads are over the gate.
+        // The four docs/training/autolabel.md lists as large downloads are over the gate.
         assert!(autolabel_weights("qwen3-vl-2b").unwrap().is_large());
     }
 

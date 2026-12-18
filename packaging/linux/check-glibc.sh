@@ -55,7 +55,7 @@ for bin in "$@"; do
       }' | sort -u | head -n 20)"
     echo "::error::$bin needs glibc $max, newer than the $FLOOR docs/guides/install.md promises ($FLOOR_FILE). Symbols:" >&2
     echo "$syms" >&2
-    echo "Either keep the build on an older glibc (the runner image, or a dependency that pulled the symbol in), or raise the claim: $FLOOR_FILE together with the README's installer table." >&2
+    echo "Either keep the build on an older glibc (the runner image, or a dependency that pulled the symbol in), or raise the claim: $FLOOR_FILE together with the installer tables of README.md and docs/guides/install.md." >&2
     bad=1
   else
     echo "$bin: needs glibc $max (floor $FLOOR): OK"

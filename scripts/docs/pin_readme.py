@@ -39,6 +39,7 @@ DEFINITION = re.compile(r"^(\s{0,3}\[[^\]]+\]:\s*)(<[^>]*>|\S+)", re.MULTILINE)
 HTML_ATTR = re.compile(r"""\b(src|srcset|href)\s*=\s*("[^"]*"|'[^']*')""", re.IGNORECASE)
 ABSOLUTE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
 CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1", re.DOTALL)
+HIDDEN = "\x00"  # brackets a code span's placeholder while links are pinned
 
 
 def blob(version: str, path: str) -> str:
@@ -51,7 +52,7 @@ def raw(version: str, path: str) -> str:
 
 def pin(target: str, version: str, image: bool) -> str:
     """One link or image target, pinned; an absolute target comes back unchanged."""
-    if not target or ABSOLUTE.match(target):
+    if not target or ABSOLUTE.match(target) or HIDDEN in target:
         return target
     if target.startswith("#"):
         return blob(version, "README.md") + target if not image else target
@@ -113,13 +114,16 @@ def pin_markdown(markdown: str, version: str) -> str:
     def flush() -> None:
         text = "".join(prose)
         prose.clear()
-        pieces, last = [], 0
-        for span in CODE_SPAN.finditer(text):
-            pieces.append(pin_text(text[last : span.start()], version))
-            pieces.append(span.group(0))
-            last = span.end()
-        pieces.append(pin_text(text[last:], version))
-        out.append("".join(pieces))
+        # Code spans are kept as they are, but a link's text may be one (`[`CLAUDE.md`](CLAUDE.md)`):
+        # each span stands in as a placeholder while the links are pinned, then comes back.
+        spans: list[str] = []
+
+        def hide(span: re.Match[str]) -> str:
+            spans.append(span.group(0))
+            return f"{HIDDEN}{len(spans) - 1}{HIDDEN}"
+
+        pinned = pin_text(CODE_SPAN.sub(hide, text), version)
+        out.append(re.sub(f"{HIDDEN}(\\d+){HIDDEN}", lambda m: spans[int(m.group(1))], pinned))
 
     for line in markdown.splitlines(keepends=True):
         marker = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
@@ -177,6 +181,8 @@ def self_test() -> None:
     check("[![a](p.png)](docs/a.md)", f"[![a]({r}p.png)]({b}docs/a.md)")
     check("[x]: docs/a.md", f"[x]: {b}docs/a.md")
     check("a `[t](docs/a.md)` b [u](docs/b.md)", f"a `[t](docs/a.md)` b [u]({b}docs/b.md)")
+    check("[`CLAUDE.md`](CLAUDE.md) `x`", f"[`CLAUDE.md`]({b}CLAUDE.md) `x`")
+    check("[t](`a.md`)", "[t](`a.md`)")
     check("```md\n[t](docs/a.md)\n```\n[u](x.md)\n", f"```md\n[t](docs/a.md)\n```\n[u]({b}x.md)\n")
     check("line one\r\n[t](a.md)\r\n", f"line one\r\n[t]({b}a.md)\r\n")
     assert VERSION_RE.match("0.3.0") and not VERSION_RE.match("v0.3.0")
