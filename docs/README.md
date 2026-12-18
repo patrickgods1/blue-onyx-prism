@@ -7,15 +7,15 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 
 | To | Read |
 |---|---|
-| Install it (installer, archive, service, Docker) | [Install with an installer](../README.md#install-with-an-installer), [Quick start](../README.md#quick-start), [Running as a service](../README.md#running-as-a-service) |
-| Connect Blue Iris | [Blue Iris setup](../README.md#blue-iris-setup) |
-| Choose the GPU or CPU a model runs on | [Hardware and device selection](../README.md#hardware-and-device-selection) |
-| Serve several models, add your own, export more | [Multiple models](../README.md#multiple-models), [Exporting models](../README.md#exporting-models) |
-| Sign in, HTTPS, who may connect | [HTTPS](../README.md#https), [Local network only](../README.md#local-network-only), [Detection clients](../README.md#detection-clients), [Signing in](../README.md#signing-in) |
-| Use the web pages | [Web UI](../README.md#web-ui) |
-| Compare models and devices, tune thresholds | [Per-model devices and benchmarking](../README.md#per-model-devices-and-benchmarking) |
-| Night and infrared cameras | [Night / IR detection](NIGHT_IR.md) |
-| Fix a problem | [Troubleshooting](../README.md#troubleshooting) |
+| Install it (installer, archive, service, Docker) and connect Blue Iris | [Installing and running](guides/install.md) |
+| Choose the GPU or CPU a model runs on | [Devices and hardware](guides/devices.md) |
+| Serve several models, add your own, export more | [Models](guides/models.md) |
+| Sign in, HTTPS, who may connect | [HTTPS, network access and accounts](guides/network-and-accounts.md) |
+| Use the web pages | [Web UI](guides/web-ui.md) |
+| Compare models and devices, tune thresholds | [Benchmark](guides/benchmark.md) |
+| Night and infrared cameras | [Night / IR detection](guides/night-ir.md) |
+| Watch it run: readiness, metrics, logs, load tests | [Monitoring](guides/monitoring.md) |
+| Fix a problem | [Troubleshooting](guides/troubleshooting.md) |
 
 ## Train on your own cameras
 
@@ -35,6 +35,12 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | Files the collector and the Review tab write | [Dataset file formats](reference/file-formats.md) |
 | The built-in benchmark image sets | [Benchmark image sets](reference/bench-images.md) |
 | Terms the pages use | [Glossary](reference/glossary.md) |
+
+## Measurements
+
+| What | Page |
+|---|---|
+| Night / IR filters, verifier and night models (2026-10) | [Night / IR measurements](research/night-ir-2026-10.md) |
 
 ## Work on the code
 

@@ -19,7 +19,7 @@ Only the latest release gets security fixes.
 
 ## Scope notes
 
-The security model (README, *Signing in*, *HTTPS* and *Local network only*):
+The security model (docs/guides/network-and-accounts.md, *Signing in*, *HTTPS* and *Local network only*):
 
 - **Local network only.** Every route, on both ports, answers loopback, private and link-local
   addresses only, plus the networks listed in `allowed_networks`; others are closed at accept or
@@ -49,7 +49,7 @@ The security model (README, *Signing in*, *HTTPS* and *Local network only*):
   administrators only; nothing logs or returns them.
 - **Commands run as administrator or root** never load a runtime library or start a tool (uv,
   Python) from a folder anyone but administrators and this account can change, the service's
-  account included: such a run refuses (README, *Commands run as administrator or root*). That
+  account included: such a run refuses (docs/guides/network-and-accounts.md, *Commands run as administrator or root*). That
   covers the console server run elevated too, and a container run as user 0; the Windows service
   executable is not checked, and a service running as its own account is not elevated. Such a
   run also swaps in no staged update or set-aside install, reads no compiled-model cache and

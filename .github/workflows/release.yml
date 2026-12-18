@@ -101,7 +101,7 @@ jobs:
         timeout-minutes: 40
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
 
-      # The README promises RHEL 9 (glibc 2.34); this runner has 2.35 (packaging/linux/glibc-floor).
+      # docs/guides/install.md promises RHEL 9 (glibc 2.34); this runner has 2.35 (packaging/linux/glibc-floor).
       - name: Check the glibc the binaries need
         if: runner.os == 'Linux'
         run: |

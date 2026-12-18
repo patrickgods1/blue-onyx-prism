@@ -74,7 +74,7 @@ fn set_preshutdown_requested() -> bool {
 /// ([`remove_data`]): the MSI's uninstall (`REMOVEDATA=1`, run as SYSTEM by
 /// `scripts\data_folder.ps1` after its trust check passed), and an administrator deleting an
 /// archive install's data root or an earlier version's install folder (`uninstall_service.ps1`
-/// and README "Upgrading an archive install" name the command). Any folder below a drive root.
+/// and docs/guides/install.md "Upgrading an archive install" name the command). Any folder below a drive root.
 #[cfg(windows)]
 const REMOVE_DATA_FOLDER: &str = "--remove-data-folder";
 

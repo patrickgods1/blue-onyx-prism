@@ -173,8 +173,8 @@ pub(super) fn clients_line(clients: &crate::config::DetectionClients) -> String 
     use crate::config::DetectionClients;
     match clients {
         DetectionClients::ThisMachine => "Answers Blue Iris on this machine only: for a Blue Iris \
-             on another machine, set detection_clients to \"lan\" in the config file (README \
-             \"Detection clients\")."
+             on another machine, set detection_clients to \"lan\" in the config file \
+             (docs/guides/network-and-accounts.md \"Detection clients\")."
             .to_string(),
         DetectionClients::Lan => "Answers Blue Iris from the local network \
              (detection_clients \"lan\")."
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(
             clients_line(&DetectionClients::ThisMachine),
             "Answers Blue Iris on this machine only: for a Blue Iris on another machine, set \
-             detection_clients to \"lan\" in the config file (README \"Detection clients\")."
+             detection_clients to \"lan\" in the config file (docs/guides/network-and-accounts.md \"Detection clients\")."
         );
         assert_eq!(
             clients_line(&DetectionClients::Lan),

@@ -15,7 +15,7 @@ gid=$(id -g)
 not_writable() {
     echo "blue-onyx-prism: $1 is not writable by the container user (uid $uid, gid $gid)." >&2
     echo "Most likely the host directory mounted there is owned by another user (docker creates missing bind-mount directories as root)." >&2
-    echo "Fix: on the host run 'sudo chown -R $uid:$gid <host dir>' for that mount, or set 'user: \"<uid>:<gid>\"' in docker-compose.yml to the owner of the directory (see README, Docker)." >&2
+    echo "Fix: on the host run 'sudo chown -R $uid:$gid <host dir>' for that mount, or set 'user: \"<uid>:<gid>\"' in docker-compose.yml to the owner of the directory (see docs/guides/install.md, \"Docker\")." >&2
     exit 1
 }
 for d in "$CONFIG_DIR" /app/cache; do
@@ -39,7 +39,7 @@ fi
 
 # Inside a container every client arrives from the bridge network, so the service keeps the
 # private ranges as its network rule (no gateway refusal) and lets the LAN call the detection API
-# by default; the published port is the gate (README, "Local network only").
+# by default; the published port is the gate (docs/guides/network-and-accounts.md, "Local network only").
 export BOP_IN_CONTAINER=1
 
 exec /app/blue-onyx-prism --config "$CONFIG" --cache-dir /app/cache "$@"

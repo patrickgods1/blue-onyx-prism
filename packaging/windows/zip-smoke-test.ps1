@@ -29,7 +29,7 @@
        inherited Modify for Authenticated Users), and one with a junction, are refused.
     6. A fresh install: the data root and auth exactly their DACLs, the install dir exactly its
        DACL with no entry of its own below it, the old folder as it was, the service disabled
-       with --config (-NoStart). Then README's steps: robocopy /E /XJD /XJF of dataset, models
+       with --config (-NoStart). Then the steps of docs/guides/install.md "Upgrading an archive install": robocopy /E /XJD /XJF of dataset, models
        and training (/XD work) inherits the data root's DACL and copies or follows none of a
        junction, a directory and a file symbolic link (what /XJ alone does is printed); the old
        config copied in is refused by the next run (no download_dir, then a relative cache_dir,
@@ -37,7 +37,7 @@
        passes and the service stays disabled. Then --remove-data-folder deletes the old folder
        (its links as links, their targets kept).
     7. A run without -NoStart sets it to start automatically and starts it as its virtual
-       account from the data root's config (the one README's steps copied in); a second install
+       account from the data root's config (the one those steps copied in); a second install
        run passes and leaves that config alone.
     8. uninstall_service.ps1 removes the service and keeps the data root; --remove-data-folder
        deletes the data root; the test then deletes the other folders.

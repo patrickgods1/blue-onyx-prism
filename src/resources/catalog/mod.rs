@@ -912,12 +912,12 @@ pub fn model(name: &str) -> Option<&'static Resource> {
 mod tests {
     use super::*;
 
-    /// The by-hand export instructions (README "Exporting models", the release archive's
+    /// The by-hand export instructions (docs/guides/models.md "Exporting models", the release archive's
     /// `scripts/requirements-export.txt`) name the OpenVINO the service loads, and no other.
     #[test]
     fn by_hand_export_instructions_pin_the_service_openvino() {
         let want = format!("openvino=={OPENVINO_VERSION}");
-        for rel in ["README.md", "scripts/requirements-export.txt"] {
+        for rel in ["docs/guides/models.md", "scripts/requirements-export.txt"] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));

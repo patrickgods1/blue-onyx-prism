@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail when a Linux binary needs a newer glibc than the one the README promises
+# Fail when a Linux binary needs a newer glibc than the one docs/guides/install.md promises
 # (packaging/linux/glibc-floor). The release builds on ubuntu-22.04 (glibc 2.35), so a new
 # dependency or a toolchain change can pull in a GLIBC_2.35 symbol, and the rpm would then stop
 # starting on RHEL 9 (2.34) with "version `GLIBC_2.35' not found".
@@ -53,7 +53,7 @@ for bin in "$@"; do
         v = substr($0, RSTART + 6, RLENGTH - 6)
         if (gt(v, floor)) print "  " $NF " (GLIBC_" v ")"
       }' | sort -u | head -n 20)"
-    echo "::error::$bin needs glibc $max, newer than the $FLOOR the README promises ($FLOOR_FILE). Symbols:" >&2
+    echo "::error::$bin needs glibc $max, newer than the $FLOOR docs/guides/install.md promises ($FLOOR_FILE). Symbols:" >&2
     echo "$syms" >&2
     echo "Either keep the build on an older glibc (the runner image, or a dependency that pulled the symbol in), or raise the claim: $FLOOR_FILE together with the README's installer table." >&2
     bad=1

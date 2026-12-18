@@ -18,7 +18,7 @@
 //! accounts' password hashes in `users.json`, `sessions.json`, `devices.json`, the setup code,
 //! the HTTPS key) live in their own files and are never read into a part; as a second line every
 //! part is scrubbed of their values ([`known_secrets`]) before it is written. Camera names and file paths do stay (they are in the config and the logs, and
-//! support needs them); the README's troubleshooting section says so.
+//! support needs them); docs/guides/troubleshooting.md says so.
 
 use crate::config::Config;
 use anyhow::{Context, Result};

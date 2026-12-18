@@ -12,7 +12,7 @@
     and never what it leads to) and the install folder, which holds only the program. A dir the
     config names outside the data root stays too. An install by an earlier version of
     install_service.ps1 (no --config) kept its data in the install folder, which stays as well
-    (README "Upgrading an archive install" says what to copy from it).
+    (docs/guides/install.md "Upgrading an archive install" says what to copy from it).
 #>
 param([int]$Port = 32168, [int]$HttpsPort = 32169)
 # First: modules only from this shell's own folder and Windows PowerShell's (as

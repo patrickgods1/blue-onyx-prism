@@ -96,8 +96,8 @@ jobs:
         timeout-minutes: 10
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-openvino --dest target/release/openvino
       # Hosted Windows runners run elevated, so the Windows smoke loads its runtimes from Program Files.
-      # An elevated server refuses runtime folders others can change (S1d, README "Commands run as
-      # administrator or root"), and the workspace's volume lets every signed-in user change them.
+      # An elevated server refuses runtime folders others can change (S1d, docs/guides/network-and-accounts.md "Commands run
+      # as administrator or root"), and the workspace's volume lets every signed-in user change them.
       # The folder is made first: Program Files' inherited DACL lets Users only read what is made
       # in it; should a runner image grant more, the folder gets a protected DACL of its own here
       # (administrators and SYSTEM full, Users read and run). The server's own check is the test.
