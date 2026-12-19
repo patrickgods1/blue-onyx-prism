@@ -179,7 +179,7 @@ and its context are in the linked section.
 - Frozen fixtures: `tests/data/overlaps_parity.json` and `tests/data/0.2.0/`. A difference is a change in the code,
   never a reason to edit them.
 - CI sets `BOP_REQUIRE_PYTHON=1` and `BOP_REQUIRE_NODE=1`: a test that would skip for a missing Python, numpy or node
-  fails there (local runs skip). Tests run scripts through `progress::test_python`. CI installs Python 3.11.9 and
+  fails there (local runs skip). Tests run scripts through `progress::test_python`. CI installs Python 3.13.9 and
   `scripts/ci/requirements-test.txt` (base install, because tests use `-I`) and runs `scripts/ci/python_self_tests.sh`.
 - Tests: integration tests are one binary, `tests/it/` (`cargo test --test it`; `tests/pipeline.rs` stays apart, it
   installs a global tracing subscriber). Pure post-processing tests use synthetic tensors (`tests/it/postprocess.rs`).

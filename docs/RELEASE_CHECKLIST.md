@@ -16,9 +16,9 @@ when a bump is due, each in one issue kept current:
 - **Upstream updates available** (`scripts/ci/check_deps.py upstream`): catalog runtimes, uv, VC++
   runtime and the Python pins with a release that is due: newer than the pin, from before the day two
   weeks ago (what a lock cutoff of that day admits) and, for Python, one that installs on the
-  environments' Python 3.11 and fits what the other pins declare (Requires-Dist, e.g. rfdetr's
+  environments' Python 3.13 and fits what the other pins declare (Requires-Dist, e.g. rfdetr's
   `train` extra caps torchmetrics, hotcoco and vernier); torch and torchvision, which the CUDA train
-  locks take from download.pytorch.org, also need a cp311 wheel on every lane of those locks (`cu126`,
+  locks take from download.pytorch.org, also need a cp313 wheel on every lane of those locks (`cu126`,
   `cu130`, read from their file names) for each platform the lane's locks cover, so a release built only for
   newer CUDA (torch 2.15) waits, while a patch that ships for the lanes is due. Newer releases that are not due yet are listed
   with the reason and the day they become due, and do not keep the issue open. Pins held back on

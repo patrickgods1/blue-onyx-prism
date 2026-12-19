@@ -1,4 +1,4 @@
-//! The training environment: the export's trust model ([`super`]: pinned uv, Python 3.11 and
+//! The training environment: the export's trust model ([`super`]: pinned uv, Python 3.13 and
 //! hashed wheels, minimal child environment, process-tree kill, bounded output) applied to a
 //! second virtual environment, `tools/train-env`, with GPU builds of PyTorch and the trainers
 //! (`scripts/requirements-model-train.txt`, locks `scripts/model-export/locks/train-*.txt`).

@@ -14,6 +14,9 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
   huggingface-hub 2.6.0; for training also rfdetr 1.13.0, ultrafast-pycocotools 0.1.20 and yt-dlp 2026.11.23; the
   toolchain's uv is 0.13.13. Both environments rebuild once, at their next use. Models you exported stay valid:
   the new exporters write the same graphs.
+- **Both environments run Python 3.13 instead of 3.11**, which gets security fixes only until October 2027 (3.13:
+  October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
+  touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
 
 ### Security
 

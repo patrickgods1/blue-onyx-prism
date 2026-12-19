@@ -11,7 +11,7 @@
 //!   its license) or `blue-onyx-prism fetch --resource model:<name>`. A config entry pointing at a
 //!   missing (or outdated) exported file is reported as "needs export"; `auto_download` never
 //!   exports.
-//! - **Pinned toolchain**: `tool:uv` (catalog, SHA-256 checked), Python 3.11 installed by that uv,
+//! - **Pinned toolchain**: `tool:uv` (catalog, SHA-256 checked), Python 3.13 installed by that uv,
 //!   and the packages of `scripts/model-export/locks/*.txt`, installed with
 //!   `--require-hashes --no-deps --only-binary :all:` (every wheel hash-checked, nothing built from
 //!   source). On Linux and Windows torch comes from the PyTorch CPU index. On Windows the export
@@ -118,7 +118,7 @@ pub(crate) static LOCK_TORCH_CPU_INDEX: &str =
     include_str!("../../../scripts/model-export/locks/torch-cpu-index.txt");
 
 /// Python version of the export environment.
-pub const PYTHON_VERSION: &str = "3.11";
+pub const PYTHON_VERSION: &str = "3.13";
 /// Directory under the data root that holds the whole toolchain.
 pub const TOOLS_DIR: &str = "tools";
 /// Marker written into the environment once every package is installed.
@@ -725,7 +725,7 @@ impl Stage {
     pub fn label(self) -> &'static str {
         match self {
             Stage::Uv => "downloading uv",
-            Stage::Python => "installing Python 3.11",
+            Stage::Python => "installing Python 3.13",
             Stage::Packages => "installing the pinned Python packages",
             Stage::Runtime => "checking the Visual C++ runtime",
             Stage::SelfCheck => "checking the Python environment",

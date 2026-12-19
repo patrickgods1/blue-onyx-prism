@@ -2263,7 +2263,7 @@ fn a_full_check_with_the_look_ends_as_it_did() {
         "looking closer at 12 loose labels 6/7 71% setting up the environment",
         "looking closer at 12 loose labels 6/7 71% downloading uv: checking the toolchain",
         "looking closer at 12 loose labels 6/7 71% downloading uv: uv is installed",
-        "looking closer at 12 loose labels 6/7 71% installing Python 3.11: reusing the Python environment",
+        "looking closer at 12 loose labels 6/7 71% installing Python 3.13: reusing the Python environment",
         "looking closer at 12 loose labels 6/7 73% installing the pinned Python packages: packages already installed",
     ]
     .map(String::from)

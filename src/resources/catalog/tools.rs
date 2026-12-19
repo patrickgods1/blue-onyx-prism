@@ -34,7 +34,7 @@ const fn uv(platform: Platform, parts: &'static [Part]) -> Resource {
         dest: UV_DEST,
         provides: Provides::Tool { name: "uv" },
         title: "uv (model export toolchain)",
-        description: "Astral's uv: sets up Python 3.11 and the pinned export packages in \
+        description: "Astral's uv: sets up Python 3.13 and the pinned export packages in \
                       tools/export-env; only runs when you export a model",
         license: "MIT OR Apache-2.0",
     }

@@ -93,7 +93,7 @@ Use this path on another machine with a GPU, or, slowly, on this machine's CPU.
 
    ```sh
    blue-onyx-prism train prepare --out prepared   # the same data options as `train run`
-   uv venv --python 3.11 .venv
+   uv venv --python 3.13 .venv
    uv pip install -r scripts/requirements-model-train.txt
    # yolo26n.pt from https://github.com/ultralytics/assets/releases (AGPL-3.0, so is the result)
    .venv/bin/python scripts/train_model.py --trainer ultralytics --family yolo26 --size n --name my-model \
