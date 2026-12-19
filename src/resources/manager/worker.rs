@@ -512,7 +512,7 @@ fn install_archives(run: &JobRun<'_>, progress: &mut dyn FnMut(u64, bool)) -> Re
             let keep = super::leftovers::keep_marker(a);
             if job.keep_downloads {
                 // Kept on purpose: the cleanup leaves an archive with this marker alone.
-                if let Err(e) = std::fs::write(&keep, b"") {
+                if let Err(e) = super::leftovers::write_keep_marker(&keep) {
                     tracing::debug!("{}: {e}", keep.display());
                 }
             } else {
@@ -776,6 +776,28 @@ fn size_mismatch(
     })
 }
 
+/// Open `partial` to write to, and the bytes it holds: at its end with `append`, else a new file
+/// in its place. Never through a link ([`crate::private_dir::nofollow`]).
+fn open_partial(partial: &Path, append: bool) -> std::io::Result<(std::fs::File, u64)> {
+    use crate::private_dir::nofollow;
+    use std::io::{Seek, SeekFrom};
+    if !append {
+        return nofollow::create_new(partial).map(|f| (f, 0));
+    }
+    let mut f = nofollow::open_or_create(partial)?;
+    let have = f.seek(SeekFrom::End(0))?;
+    Ok((f, have))
+}
+
+/// The bytes of an unfinished download at `partial` to go on from. One that cannot be gone on with
+/// (a link, a file with a second name seen by root) counts as none: it is replaced.
+fn resumable(partial: &Path) -> u64 {
+    match crate::private_dir::nofollow::open_read(partial).and_then(|f| f.metadata()) {
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
 /// Stream `part` into `partial`, resuming from its current length with a `Range` request.
 /// `progress` gets the bytes of this part on disk.
 ///
@@ -798,7 +820,7 @@ async fn download_part(
 ) -> Result<()> {
     use futures_util::StreamExt;
     check_url(part.url)?;
-    let mut have = std::fs::metadata(partial).map_or(0, |m| m.len());
+    let mut have = resumable(partial);
     if have > part.size {
         std::fs::remove_file(partial).ok();
         have = 0;
@@ -876,13 +898,14 @@ async fn download_part(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append)
-        .truncate(!append)
-        .open(partial)
-        .with_context(|| format!("opening {}", partial.display()))?;
+    let (mut f, at) =
+        open_partial(partial, append).with_context(|| format!("opening {}", partial.display()))?;
+    if at != have {
+        bail!(
+            "{} changed while its download was starting; trying again",
+            partial.display()
+        );
+    }
     progress(have);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -2631,5 +2654,61 @@ mod tests {
         drop(w);
         assert!(live(&key));
         m.shutdown();
+    }
+
+    /// Links planted at the names a download writes: the lock refuses, the manifest's temporary
+    /// file and the keep marker replace the link; what a link names stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_download_never_writes_through_a_planted_link() {
+        let d = tmp("links");
+        let target = d.join("theirs");
+        let plant = |name: &str| {
+            let at = d.join(name);
+            std::os::unix::fs::symlink(&target, &at).unwrap();
+            at
+        };
+        let unchanged = |what: &str| {
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep me", "{what}");
+        };
+        std::fs::write(&target, b"keep me").unwrap();
+
+        plant(LOCK_FILE);
+        let e = format!("{:#}", DownloadLock::try_acquire(&d).unwrap_err());
+        assert!(e.contains("is a link"), "{e}");
+        unchanged("the lock");
+
+        let manifest = d.join(MANIFEST_FILE);
+        plant(&format!("{MANIFEST_FILE}.tmp"));
+        let m = Manifest {
+            id: "x".into(),
+            version: "1".into(),
+            sha256: Vec::new(),
+            files: Vec::new(),
+        };
+        write_manifest(&manifest, &m, &d).unwrap();
+        unchanged("the manifest");
+        assert!(std::fs::symlink_metadata(&manifest).unwrap().is_file());
+
+        let keep = plant("a.zip.keep");
+        super::super::leftovers::write_keep_marker(&keep).unwrap();
+        unchanged("the keep marker");
+    }
+
+    /// A planted `.partial` link is replaced by a file of our own; its target is neither resumed
+    /// nor overwritten.
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_that_is_a_link_is_downloaded_afresh() {
+        let d = tmp("partial-link");
+        let target = d.join("theirs");
+        std::fs::write(&target, b"keep me").unwrap();
+        let partial = d.join("m.onnx.partial");
+        std::os::unix::fs::symlink(&target, &partial).unwrap();
+        let (mut f, have) = open_partial(&partial, false).unwrap();
+        f.write_all(b"model").unwrap();
+        assert_eq!(have, 0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(&partial).unwrap(), b"model");
     }
 }

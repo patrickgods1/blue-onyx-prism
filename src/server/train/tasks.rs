@@ -403,6 +403,11 @@ pub(in crate::server) async fn import(
                 let allowed =
                     crate::server::review::allowed_folder(&state, &config, &d.to_string_lossy())
                         .map_err(|(_, m)| anyhow::anyhow!("save frames to: {m}"))?;
+                crate::config::check_output_folder(
+                    "save frames to",
+                    &allowed,
+                    &config.data_root(),
+                )?;
                 req.out_dir = Some(allowed);
             }
             let chained = checked(&f, "autolabel");
@@ -1677,6 +1682,50 @@ mod tests {
         assert_eq!(by("al2"), "queued (after al)");
         assert_eq!(by("al3"), "queued (after gone)");
         assert!(by("al4").starts_with("done"), "{}", by("al4"));
+    }
+
+    /// *Save frames to* takes no folder inside the data root's protected folders, also through a
+    /// link; the folder holding the data root passes (a later step refuses these posts, so
+    /// nothing is queued).
+    #[tokio::test]
+    async fn import_into_a_protected_folder_is_refused() {
+        let _queue = crate::server::train::runs::QUEUE_TEST_LOCK.lock().await;
+        use crate::server::test_util::{call, post_form, test_state_with};
+        let outer = crate::test_dirs::TempDir::new("import-protected");
+        let root = outer.join("data");
+        for d in ["clips", "tools/x", "openvino"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("clips/Gate.20240101_120000.jpg"), b"x").unwrap();
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+        crate::server::pick::record_pick(&outer.display().to_string());
+        let r = root.clone();
+        let state = test_state_with(move |c| c.download_dir = Some(r));
+        let post = |out: PathBuf| {
+            let state = state.clone();
+            let enc =
+                |p: &std::path::Path| crate::server::encode_uri_component(&p.display().to_string());
+            let body = format!(
+                "source=path&path={}&out_dir={}&confirm_license=on&select=dhash&frames=5\
+                 &after_reject=on",
+                enc(&root.join("clips")),
+                enc(&out)
+            );
+            async move {
+                let (_, _, b) = call(&state, post_form("/train/import/start", &body, true)).await;
+                String::from_utf8(b).unwrap()
+            }
+        };
+        for bad in ["tools", "tools/x", "openvino", "link", "link/x"] {
+            let html = post(root.join(bad)).await;
+            assert!(
+                html.contains("Not imported: save frames to: ")
+                    && html.contains("the programs it runs"),
+                "{bad}: {html}"
+            );
+        }
+        let html = post(outer.to_path_buf()).await;
+        assert!(html.contains("needs Auto-label after import"), "{html}");
     }
 
     #[tokio::test]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install the pkg, check the daemon answers (plain HTTP and the web UI's HTTPS, the setup code), the uninstaller app and the tray app are in place, uninstall keeping
 # the data (program and app gone, data kept, a seeded dataset file included), reinstall over it with
-# the account's id changed (the data follows and survives), then purge. For a macOS CI runner
+# the account's id changed (the data follows and survives; no file of root's that a link in the data
+# or log folder names does), then purge. For a macOS CI runner
 # (passwordless sudo). Usage: packaging/macos/smoke-test.sh <pkg>
 set -euo pipefail
 
@@ -11,6 +12,15 @@ CONFIG="$DATA/blue_onyx_prism_config.json"
 # Stands for what no download brings back (dataset frames, reviewed labels, training runs). In a
 # folder of its own: nothing the service prunes walks it.
 SEED="$DATA/dataset/smoke-test/frame.labels.json"
+# A frame, and its second name (a hard link) as the training area makes one in an export.
+FRAME="$DATA/dataset/smoke-test/frame.jpg"
+EXPORTED="$DATA/training/exports/smoke-test/frame.jpg"
+# Files of root's, outside the data root but on its volume, that links planted in the data and log
+# folders name: no install may change their owner or mode.
+TARGETS=/usr/local/bop-smoke-targets
+LOGS=/var/log/blue-onyx-prism
+# stdout.log, in a folder of root's (newsyslog rotates it as root).
+STDOUT_DIR=/var/log/blue-onyx-prism-launchd
 PROG=/usr/local/blue-onyx-prism
 APP="/Applications/Uninstall Blue Onyx Prism.app"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,7 +31,9 @@ fail() {
     | grep -E '^\s*(state|runs|pid|last exit|immediate reason|job state)' >&2 || true
   id _blueonyx >&2 || true
   sudo ls -ldn "$DATA" "$CONFIG" >&2 || true
-  sudo sh -c 'cd /var/log/blue-onyx-prism && ls -la && for f in $(ls -t | head -3); do echo "== $f"; tail -n 40 "$f"; done' >&2 || true
+  for dir in "$LOGS" "$STDOUT_DIR"; do
+    sudo sh -c 'cd "$1" && ls -la && for f in $(ls -t | head -3); do echo "== $1/$f"; tail -n 40 "$f"; done' _ "$dir" >&2 || true
+  done
   exit 1
 }
 
@@ -53,6 +65,9 @@ check_daemon() {
   runs="$(sudo launchctl print system/com.blueonyx.prism | awk '/^\truns = / { print $3 }')"
   [ "$runs" = 1 ] || fail "the daemon was started $runs times (expected 1)"
   echo "daemon ready, started once"
+  [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR")" = "root:wheel 755" ] || fail "$STDOUT_DIR is not root's, 755"
+  [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR/stdout.log")" = "_blueonyx:_blueonyx 640" ] || fail "$STDOUT_DIR/stdout.log is not _blueonyx's, 640"
+  grep -q "^$STDOUT_DIR/stdout.log " /etc/newsyslog.d/blue-onyx-prism.conf || fail "newsyslog does not rotate $STDOUT_DIR/stdout.log"
 
   # The web UI: HTTPS on 32169 behind a sign-in, the plain port sends browsers there.
   "$REPO/scripts/ci/check_https.sh" 32168 32169 || fail "the HTTPS port"
@@ -88,7 +103,10 @@ plutil -lint "$TRAY_PLIST" >/dev/null || fail "$TRAY_PLIST is not a valid plist"
 
 sudo install -d -o _blueonyx -g _blueonyx "$DATA/dataset" "$(dirname "$SEED")"
 sudo sh -c "echo 'reviewed labels' > '$SEED'"
-sudo chown _blueonyx:_blueonyx "$SEED"
+sudo install -d -o _blueonyx -g _blueonyx "$DATA/training" "$DATA/training/exports" "$(dirname "$EXPORTED")"
+echo frame | sudo tee "$FRAME" >/dev/null
+sudo chown _blueonyx:_blueonyx "$SEED" "$FRAME"
+sudo ln "$FRAME" "$EXPORTED"
 
 # What the app runs for "Keep My Data".
 sudo "$PROG/scripts/uninstall_launchd.sh"
@@ -129,15 +147,55 @@ done
 [ -n "$new_uid" ] || fail "no free id below 500"
 sudo dscl . -create /Users/_blueonyx UniqueID "$new_uid"
 sudo dscacheutil -flushcache
+# Links to files of root's, as the service account could have left them.
+sudo install -d -m 0755 "$TARGETS"
+for t in linked hard log config; do
+  echo "root: $t" | sudo tee "$TARGETS/$t" >/dev/null
+  sudo chmod 0600 "$TARGETS/$t"
+done
+sudo ln -s "$TARGETS/linked" "$DATA/dataset/smoke-test/link"
+sudo ln "$TARGETS/hard" "$DATA/dataset/smoke-test/hard"
+# At the place where versions up to 0.2.0 had stdout.log.
+sudo rm -f "$LOGS/stdout.log"
+sudo ln -s "$TARGETS/log" "$LOGS/stdout.log"
+check_targets() { # check_targets WHAT
+  local t
+  for t in linked hard log config; do
+    [ "$(sudo stat -f '%u:%g %Lp' "$TARGETS/$t")" = "0:0 600" ] || fail "$1 changed $TARGETS/$t: $(sudo ls -ln "$TARGETS/$t")"
+    [ "$(sudo cat "$TARGETS/$t")" = "root: $t" ] || fail "$1 wrote to $TARGETS/$t"
+  done
+}
+sudo chown root:wheel "$TARGETS"/*
 sudo installer -pkg "$PKG" -target / -verbose
 check_daemon
 [ "$(sudo stat -f %u "$SEED")" = "$new_uid" ] || fail "$SEED was not given to the new id $new_uid"
 [ "$(sudo cat "$SEED")" = "reviewed labels" ] || fail "$SEED changed over the reinstall"
+for f in "$FRAME" "$EXPORTED"; do
+  [ "$(sudo stat -f '%u %l' "$f")" = "$new_uid 2" ] || fail "$f (two names, both in the data) was not given to the new id $new_uid"
+done
+check_targets "the reinstall"
+
+# The postinstall's steps over a config that links to a file of root's, with the daemon stopped (it
+# could not start with that config) and loaded again after the config is back.
+sudo bash -c '
+  set -euo pipefail
+  . "$1/scripts/launchd_common.sh"
+  bop_stop_service
+  mv "$CONFIG" "$CONFIG.aside"
+  ln -s "$2/config" "$CONFIG"
+  bop_prepare_dirs
+  bop_seed_config
+  rm "$CONFIG"
+  mv "$CONFIG.aside" "$CONFIG"
+  bop_bootstrap' _ "$PROG" "$TARGETS" || fail "the install steps failed for a config they cannot use"
+check_targets "an install over a config that is a link"
 
 # What the app runs for "Delete Everything".
 sudo "$PROG/scripts/uninstall_launchd.sh" --purge
 [ ! -e "$PROG" ] || fail "$PROG left behind"
 [ ! -e "$DATA" ] || fail "data root left behind"
+check_targets "the purge"
+sudo rm -rf /usr/local/bop-smoke-targets
 
 if sudo launchctl print system/com.blueonyx.prism >/dev/null 2>&1; then fail "daemon still loaded"; fi
 [ ! -e /Library/LaunchDaemons/com.blueonyx.prism.plist ] || fail "plist still present"

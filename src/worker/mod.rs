@@ -1072,6 +1072,29 @@ pub fn initializing_message(name: &str, detail: Option<&str>) -> String {
     }
 }
 
+/// The answer texts of a model that cannot serve, why included and as an open route gives it
+/// ([`crate::api::VisionDetectionResponse::public`]).
+pub(crate) struct FailedText {
+    pub(crate) full: String,
+    pub(crate) public: String,
+}
+
+/// [`FailedText`] of model `name`, `Failed` with `reason`: "failed to load", or "is unavailable"
+/// after its inferences got `stuck`, which is no load failure.
+pub(crate) fn failed_text(name: &str, stuck: bool, reason: &str) -> FailedText {
+    let what = if stuck {
+        "is unavailable"
+    } else {
+        "failed to load"
+    };
+    FailedText {
+        full: format!("Model '{name}' {what}: {reason}"),
+        public: format!(
+            "Model '{name}' {what}; the server's log and its Home page (signed in) say why"
+        ),
+    }
+}
+
 /// Generic display text for a device spec when no option label is known: "ONNX Runtime CoreML",
 /// "OpenVINO GPU.1", "auto".
 pub(crate) fn planned_spec_label(spec: &DeviceSpec) -> String {

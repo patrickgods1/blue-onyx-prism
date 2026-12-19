@@ -36,7 +36,7 @@
 
 use super::metrics::{BBox, GtBox};
 use crate::config::DatasetRef;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -874,7 +874,14 @@ struct CocoCat {
 
 /// Parse a COCO instances JSON into `file name -> boxes` (crowd annotations become `ignore`).
 pub fn parse_coco(text: &str) -> Result<Vec<(String, Vec<GtBox>)>> {
-    let f: CocoFile = serde_json::from_str(text).context("parsing COCO JSON")?;
+    // Not serde's own message: it quotes the value at fault.
+    let f: CocoFile = serde_json::from_str(text).map_err(|e| {
+        anyhow!(
+            "not a COCO instances file (line {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })?;
     let cats: std::collections::HashMap<u64, &str> = f
         .categories
         .iter()
@@ -1022,7 +1029,7 @@ pub const MAX_YOLO_CLASS_INDEX: u64 = 10_000;
 /// `names:` of a YOLO dataset YAML, as a list or an `index: name` map. A map index above
 /// [`MAX_YOLO_CLASS_INDEX`] or above 4x the entry count (at least 16) is an error.
 pub fn parse_yolo_yaml(text: &str) -> Result<Vec<String>> {
-    let v: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+    let v = crate::model::classes::parse_yaml(text)?;
     let names = v.get("names").context("no `names` in the dataset YAML")?;
     if let Some(seq) = names.as_sequence() {
         return Ok(seq
@@ -1041,7 +1048,7 @@ pub fn parse_yolo_yaml(text: &str) -> Result<Vec<String>> {
         let bound = MAX_YOLO_CLASS_INDEX.min((pairs.len() as u64).saturating_mul(4).max(16));
         if max_index > bound {
             bail!(
-                "class index {max_index} in `names` is too large ({} entries; at most {bound} allowed)",
+                "a class index in `names` is too large ({} entries; at most {bound} allowed)",
                 pairs.len()
             );
         }
@@ -1067,7 +1074,7 @@ const YOLO_TOLERANCE: f32 = 1e-3;
 /// Parse one YOLO label file into boxes for a `w x h` image: `class cx cy w h` (normalized),
 /// or a YOLO segmentation polygon `class x1 y1 x2 y2 x3 y3 ...` (normalized, at least three
 /// points), taken as its bounding box. Every value must be a finite number in [0, 1]; errors
-/// name the line (BQ-09).
+/// name the line and the value's place, never its text (BQ-09).
 pub fn parse_yolo(text: &str, names: &[String], w: u32, h: u32) -> Result<Vec<GtBox>> {
     let (w, h) = (w as f32, h as f32);
     let mut out = Vec::new();
@@ -1079,17 +1086,19 @@ pub fn parse_yolo(text: &str, names: &[String], w: u32, h: u32) -> Result<Vec<Gt
         };
         let cls: usize = c
             .parse()
-            .with_context(|| format!("line {n}: bad class '{c}'"))?;
+            .map_err(|_| anyhow!("line {n}: the class is not a number"))?;
         let v = values
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let x: f32 = s
                     .parse()
-                    .with_context(|| format!("line {n}: bad number '{s}'"))?;
+                    .map_err(|_| anyhow!("line {n}: value {} is not a number", i + 1))?;
                 if !x.is_finite() || !(-YOLO_TOLERANCE..=1.0 + YOLO_TOLERANCE).contains(&x) {
                     bail!(
-                        "line {n}: '{s}' is not a normalized coordinate (YOLO labels hold \
-                         values in 0..1, relative to the image size)"
+                        "line {n}: value {} is not a normalized coordinate (YOLO labels hold \
+                         values in 0..1, relative to the image size)",
+                        i + 1
                     );
                 }
                 Ok(x.clamp(0.0, 1.0))
@@ -1622,6 +1631,19 @@ mod tests {
         assert_eq!(b[0].bbox, [80.0, 30.0, 120.0, 70.0]);
         assert!(parse_yolo("0 0.1 0.1", &names, 1, 1).is_err());
         assert!(parse_yolo("x 0.1 0.1 0.1 0.1", &names, 1, 1).is_err());
+        // Any text file of the right name is read as labels: errors say where, never what.
+        for text in [
+            "hunter2 1 1 1 1",
+            "0 0.1 hunter2 0.1 0.1",
+            "0 0.1 -22.25 0.1 0.1",
+        ] {
+            let e = format!("{:#}", parse_yolo(text, &names, 1, 1).unwrap_err());
+            assert!(e.contains("line 1"), "{e}");
+            assert!(!e.contains("hunter2") && !e.contains("22.25"), "{e}");
+        }
+        let coco = r#"{"images": "hunter2", "annotations": [], "categories": []}"#;
+        let e = format!("{:#}", parse_coco(coco).unwrap_err());
+        assert!(e.contains("line 1") && !e.contains("hunter2"), "{e}");
         assert_eq!(
             parse_yolo("5 .5 .5 .1 .1", &names, 10, 10).unwrap()[0].label,
             "class5"
@@ -1640,6 +1662,22 @@ mod tests {
         for huge in ["100000000000", "18446744073709551615", "10001"] {
             let e = parse_yolo_yaml(&format!("names:\n  {huge}: x\n")).unwrap_err();
             assert!(format!("{e:#}").contains("too large"), "{huge}: {e:#}");
+        }
+    }
+
+    /// A dataset's `data.yaml` is a file someone chose: its errors do not repeat it.
+    #[test]
+    fn dataset_class_file_errors_never_quote_the_file() {
+        for text in [
+            "s3cr3t: 1\ns3cr3t: 2\n",
+            "names: [a, s3cr3t\n",
+            "names: {77349999: s3cr3t}\n",
+        ] {
+            let e = format!("{:?}", parse_yolo_yaml(text).unwrap_err());
+            assert!(
+                !e.contains("s3cr3t") && !e.contains("7734"),
+                "{text:?}: {e}"
+            );
         }
     }
 

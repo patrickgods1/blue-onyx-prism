@@ -1,8 +1,9 @@
 # Builds the Docker image (Dockerfile, no push) and starts it: the entrypoint must accept the
 # volumes and GET /v1/status must answer 200 (a model compiled and ready); then the web UI over
 # HTTPS on 32169 (scripts/ci/check_https.sh: answers, needs a sign-in, the plain port 32168 sends
-# browsers there) and `setup-code` in the container. Runs only when the image's inputs change, on
-# PRs and on main. The Rust build inside the image dominates (~15 min).
+# browsers there) and `setup-code` in the container; then once more as user 0. Runs only when the
+# image's inputs, or the code that decides what root may do, change, on PRs and on main. The Rust
+# build inside the image dominates (~15 min).
 name: docker
 
 on:
@@ -13,6 +14,16 @@ on:
       - ".dockerignore"
       - "deploy/**"
       - "src/resources/catalog/**"
+      - "src/accounts/**"
+      - "src/admin_token.rs"
+      - "src/backend/load_guard.rs"
+      - "src/backend/load_guard/**"
+      - "src/bin/**"
+      - "src/children.rs"
+      - "src/cli.rs"
+      - "src/cli/**"
+      - "src/private_dir.rs"
+      - "src/private_dir/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -87,6 +98,34 @@ jobs:
           [ "$(docker exec bop stat -c %a /app/data/auth)" = 700 ] || { echo "::error::/app/data/auth is not 0700"; exit 1; }
           [ "$(docker exec bop stat -c %a /app/data/auth/setup-code)" = 600 ] || { echo "::error::the setup-code file is not 0600"; exit 1; }
 
+      # `docker run --user 0` with Docker's default capabilities: the service starts, and `setup-code`
+      # (the only way to the first account) works although /app/data belongs to the image's user. No
+      # host folders, so that no file of root's is left on the runner.
+      - name: The same as user 0
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          docker rm -f bop
+          docker run -d --name bop-root --user 0 -p 127.0.0.1:32168:32168 blue-onyx-prism:ci
+          ok=0
+          for i in $(seq 1 120); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:32168/v1/status || true)"
+            echo "attempt $i: /v1/status -> $code"
+            if [ "$code" = "200" ]; then ok=1; break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' bop-root)" != "true" ]; then
+              echo "::error::the container exited"
+              break
+            fi
+            sleep 5
+          done
+          docker logs bop-root 2>&1 | tail -n 100
+          [ "$ok" = 1 ] || { echo "::error::/v1/status never answered 200 as user 0"; exit 1; }
+          [ "$(docker exec bop-root id -u)" = 0 ] || { echo "::error::not running as user 0"; exit 1; }
+          [ "$(docker exec bop-root stat -c %u /app/data)" != 0 ] || { echo "::error::/app/data belongs to root, so this run proves nothing"; exit 1; }
+          out="$(docker exec bop-root /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code)"
+          echo "$out" | grep -v '^Setup code:'
+          echo "$out" | grep -Eq '^Setup code: [A-Z2-7-]{20,}' || { echo "::error::setup-code printed no code as user 0"; exit 1; }
+
       - name: Stop
         if: always()
-        run: docker rm -f bop || true
+        run: docker rm -f bop bop-root || true

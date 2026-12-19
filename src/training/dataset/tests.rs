@@ -4609,3 +4609,18 @@ fn a_scene_tag_picks_its_count() {
         }
     );
 }
+
+/// Any text file of the right name is read as labels: errors say where, never what.
+#[test]
+fn label_errors_do_not_quote_the_file() {
+    let classes = vec!["car".to_string()];
+    for text in [
+        "hunter2 1 1 1 1",
+        "0 0.1 hunter2 0.1 0.1",
+        "0 0.1 -22.25 0.1 0.1",
+    ] {
+        let e = format!("{:#}", parse_labels(text, &classes).unwrap_err());
+        assert!(e.contains("line 1"), "{e}");
+        assert!(!e.contains("hunter2") && !e.contains("22.25"), "{e}");
+    }
+}

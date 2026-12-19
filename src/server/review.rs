@@ -1155,6 +1155,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
+    /// An export never goes inside the data root's protected folders, also through a link or as
+    /// a folder the server already works on; the folder holding the data root stays fine.
+    #[tokio::test]
+    async fn export_into_a_protected_folder_is_refused() {
+        let outer = crate::test_dirs::TempDir::new("review-protected");
+        let root = outer.join("data");
+        // `tools` on another disk, under review there: outside the browsable folders, trusted as
+        // the folder under review.
+        let disk = outer.join("disk");
+        for d in [root.join("dataset"), root.join("openvino"), disk.join("x")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        crate::test_dirs::link_dir(&disk, &root.join("tools"));
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+        crate::test_dirs::link_dir(&root.join("openvino"), &root.join("link-ov"));
+        let (r, d) = (root.clone(), root.join("dataset"));
+        let state = test_state_with(move |c| {
+            c.download_dir = Some(r);
+            c.collect.dir = Some(d);
+        });
+        let mut d = Ds {
+            state,
+            dir: root.join("dataset"),
+            root: root.clone(),
+            _indexed: None,
+        };
+        reviewed_frame(&d).await;
+        let export = |state: Arc<AppState>, out: PathBuf| async move {
+            let body = serde_json::json!({"format": "coco", "out_dir": out}).to_string();
+            json(&state, post_json("/v1/review/export", &body)).await
+        };
+        for bad in [
+            root.join("tools"),
+            root.join("tools/x"),
+            root.join("tools/new/deep"),
+            root.join("link/x"),
+            root.join("link/new"),
+            root.join("openvino/new"),
+            root.join("link-ov"),
+            root.join("link-ov/new"),
+            root.join("onnxruntime"),
+            PathBuf::from("tools/x"),
+        ] {
+            let (s, v) = export(d.state.clone(), bad.clone()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{}: {v}", bad.display());
+            let m = v["message"].as_str().unwrap();
+            assert!(m.contains("out_dir: "), "{m}");
+        }
+        let (r, dir, x) = (root.clone(), root.join("dataset"), disk.join("x"));
+        d.state = test_state_with(move |c| {
+            c.download_dir = Some(r);
+            c.collect.dir = Some(dir);
+            c.collect.review_dir = Some(x);
+        });
+        let (s, v) = export(d.state.clone(), disk.join("x")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+        let m = v["message"].as_str().unwrap();
+        assert!(m.contains("the programs it runs"), "{m}");
+        assert_eq!(std::fs::read_dir(disk.join("x")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 1);
+
+        // The folder holding the data root, picked at the server's screen.
+        super::super::pick::record_pick(&outer.display().to_string());
+        let (r, dir) = (root.clone(), root.join("dataset"));
+        d.state = test_state_with(move |c| {
+            c.download_dir = Some(r);
+            c.collect.dir = Some(dir);
+        });
+        let (s, v) = export(d.state.clone(), outer.to_path_buf()).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let out = PathBuf::from(v["report"]["out_dir"].as_str().unwrap());
+        assert!(out.join("export.json").is_file(), "{v}");
+    }
+
     /// Exports still work where they worked: the default location, a folder in a root, a new
     /// folder in a root (the form's text field), and the data root's relative paths.
     #[tokio::test]

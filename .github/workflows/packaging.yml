@@ -120,6 +120,32 @@ jobs:
           packaging/linux/check-glibc.sh target/${{ matrix.target }}/release/blue-onyx-prism \
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
+      # release.yml's "Archive" step, with the programs and scripts of the real archive: its files
+      # must belong to root, whoever packed them. First the check itself, on an archive packed plainly.
+      - name: Pack an archive as release.yml does, owned by root
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p pack/blue-onyx-prism-test/scripts unpacked
+          cp "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/blue-onyx-prism" pack/blue-onyx-prism-test/
+          cp "$GITHUB_WORKSPACE"/scripts/*.sh pack/blue-onyx-prism-test/scripts/
+          PACK="$GITHUB_WORKSPACE/packaging/release/pack-archive.sh"
+          tar -czf plain.tar.gz -C pack blue-onyx-prism-test
+          if "$PACK" --check plain.tar.gz; then
+            echo "::error::The owner check passed an archive with this runner's owner." >&2
+            exit 1
+          fi
+          "$PACK" pack/blue-onyx-prism-test
+          # Unpacked by root, every file is root's.
+          sudo tar -xzf pack/blue-onyx-prism-test.tar.gz -C unpacked
+          if [ -n "$(sudo find unpacked/blue-onyx-prism-test \( ! -uid 0 -o ! -gid 0 \) -print)" ]; then
+            echo "::error::Files unpacked by root do not belong to root." >&2
+            exit 1
+          fi
+          sudo rm -rf pack unpacked plain.tar.gz
       - name: Build installers
         shell: bash
         timeout-minutes: 15

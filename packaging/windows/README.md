@@ -108,13 +108,16 @@ cargo build --release --locked --bins
 ## Firewall
 
 The rules `Blue Onyx Prism (<PORT>)` (plain HTTP, Blue Iris) and `Blue Onyx Prism HTTPS (<HTTPS_PORT>)` (the web UI)
-allow their TCP port from the local subnet only, on the Domain and Private network profiles. A Blue Iris on the same subnet, or on the same PC, needs nothing more. Two cases do:
+allow their TCP port for the service's program (`blue-onyx-prism-service.exe`) only, from the local subnet only, on
+the Domain and Private network profiles. Another program that listens on the port, the console `blue-onyx-prism.exe`
+included, gets no rule from setup. A Blue Iris on the same subnet, or on the same PC, needs nothing more. Two cases do:
 
 - **Blue Iris on another subnet or VLAN.** Add your own rule, for that machine's address, in an elevated PowerShell:
 
   ```powershell
   New-NetFirewallRule -DisplayName "Blue Onyx Prism (Blue Iris)" -Direction Inbound -Action Allow `
-      -Protocol TCP -LocalPort 32168 -RemoteAddress 192.168.20.5 -Profile Domain,Private
+      -Protocol TCP -LocalPort 32168 -RemoteAddress 192.168.20.5 -Profile Domain,Private `
+      -Program "C:\Program Files\Blue Onyx Prism\blue-onyx-prism-service.exe"
   ```
 
   An uninstall does not remove this rule: `Remove-NetFirewallRule -DisplayName "Blue Onyx Prism (Blue Iris)"`.
@@ -125,7 +128,17 @@ allow their TCP port from the local subnet only, on the Domain and Private netwo
 ## Properties
 
 `PORT` (default 32168) and `HTTPS_PORT` (default 32169): firewall rule ports only; also set `port` / `https_port` in the
-config if you change them. They must differ (the install refuses otherwise). Example:
+config if you change them. They must differ (the install refuses otherwise).
+
+- Setup remembers both ports (`HKLM\SOFTWARE\BlueOnyxPrism`, `Port` and `HttpsPort`). An upgrade keeps them; one given
+  on its command line wins, each port for itself. An uninstall removes the rules of the remembered ports.
+- A repair (`msiexec /f`) keeps the remembered ports and ignores `PORT` and `HTTPS_PORT`. To change a port without
+  upgrading, uninstall (the data stays) and install again with the new one.
+- 0.2.0 and earlier did not remember `PORT`. If you installed one with a port of your own, pass `PORT` once more when you
+  install this version: the old version's rule is then replaced. Otherwise it stays, open to any program on that
+  port: `Remove-NetFirewallRule -DisplayName "Blue Onyx Prism (<port>)"`.
+
+Example:
 `msiexec /i blue-onyx-prism.msi /qn /norestart PORT=8080 HTTPS_PORT=8443` (without `/norestart`, a silent install that finds a file in use may restart the machine). The install folder cannot be changed: `INSTALLFOLDER=` is refused before anything is installed (`RefuseInstallFolder`), and an upgrade of an install in a folder an older version let you pick goes to `C:\Program Files\Blue Onyx Prism`. `MsiLogging` is on (`voicewarmup`), so even an install without `/l*v` leaves a log (`%TEMP%\MSI*.LOG`) that the error dialog names.
 
 `REMOVEDATA=1` on uninstall deletes the data folder (below), and only when it passes the same check; a folder that
@@ -140,7 +153,7 @@ that folder before it became the default: it is still accepted, so old scripts w
 
 ## Uninstall
 
-An uninstall removes the program files, the service, the firewall rule, the event source, the Run
+An uninstall removes the program files, the service, both firewall rules, the event source, the Run
 value, the shortcuts, `HKLM\SOFTWARE\BlueOnyxPrism` and, when the program folder is the default
 `C:\Program Files\Blue Onyx Prism`, anything the program created there (a folder the user picked
 keeps files the MSI did not install).
@@ -173,7 +186,7 @@ The MSI does not change `ServicesPipeTimeout`.
 
 `smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6,7,8] [-RebuiltDir <dir>]` (elevated): installs, checks service/account/HTTP/config, the
 data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
-`auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
+`auth` folder's protected DACL (no Users), the required privileges, both firewall rules' program, port, scope and profiles and the tray
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
 
 - Refused with exit 1603, the reason in the log, no product and the folder unchanged (owner, DACL and SHA-256 of every
@@ -200,7 +213,13 @@ the service running, as a user would run it; 8: an upgrade from a LocalService b
 nothing; 9: a second build of the same version over this MSI, from nothing to nothing: one product, the second build's
 program files and the data are left). Round 9 takes the second build from `-RebuiltDir` (`SMOKE_REBUILT_DIR`), so it is
 not in the default list. Rounds 2 to 5 start from what the one before left on disk.
-`packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
+
+Every install checks that there are exactly the two firewall rules, for the expected ports, and that the registry
+remembers them; every uninstall, which is never given a port, that no rule is left. Round 2 installs without ports (the
+defaults); 6 and 7 repair an install with ports of its own, 6 with other ports on its command line and 7 with none,
+and both keep the installed ones; 8 upgrades without ports and keeps the old version's; 9 passes `PORT` only, which
+wins over the remembered one, while the HTTPS port stays.
+`packaging.yml` runs each round as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
 `release.yml` runs rounds 1 to 7 in one step and round 8 in the next, and not round 9, since it makes one build. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
@@ -235,7 +254,8 @@ lines that are not a quoted full `.exe` path (`\??\`, an unquoted path, an unclo
 `sc.exe delete`; after the old folder's
 `uninstall_service.ps1` (which must leave that folder as it was), an install dir holding a folder moved in from one
 that let Authenticated Users modify (an inherited entry) and one holding a junction. Then a fresh install: the data
-root, `auth` and the install dir exactly their DACLs, nothing below the install dir with an entry of its own, the old
+root, `auth` and the install dir exactly their DACLs, both firewall rules for the service's exe only (one of them made
+before for any program), nothing below the install dir with an entry of its own, the old
 folder unchanged, the service disabled (`-NoStart`) with `--config`. Then README's steps: `sc.exe query` says
 STOPPED; a probe copies the old dataset's junction, directory symbolic link and file symbolic link with
 `robocopy /E /XJ` and with `/E /XJD /XJF` and prints (`::notice`) which of them each copied; `robocopy /E /XJD /XJF` of

@@ -11,6 +11,7 @@
 //! The lock is per open file, so it also orders threads of one process (each call opens its own
 //! handle) on every OS.
 
+use crate::private_dir::nofollow;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -79,39 +80,30 @@ pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
     }
 }
 
-/// Open (creating) the lock file. Another account's file (root made it) locks through a read
+/// Open (creating) the lock file, never through a link ([`nofollow`]). Another account's file (root made it) locks through a read
 /// handle too. Made by root, it is handed to the folder's owner, as every file in `auth/`.
 fn open(path: &Path) -> std::io::Result<std::fs::File> {
-    let rw = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path);
-    let file = match rw {
+    let file = match nofollow::open_or_create(path) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            return std::fs::File::open(path).map_err(|_| e);
+            return nofollow::open_read(path).map_err(|_| e);
         }
         r => r?,
     };
     #[cfg(unix)]
-    hand_over(path);
+    hand_over(path, &file);
     Ok(file)
 }
 
 /// Run as root, the lock file goes to the owner of its folder (the service's account), which
 /// could otherwise only lock it through a read handle. A failure only costs that.
 #[cfg(unix)]
-fn hand_over(path: &Path) {
-    use std::os::unix::fs::{MetadataExt, chown};
-    let (Ok(me), Some(Ok(dir))) = (
-        std::fs::metadata(path),
-        path.parent().map(std::fs::metadata),
-    ) else {
-        return;
-    };
-    if let Some((uid, gid)) = crate::private_dir::chown_to(me.uid(), (dir.uid(), dir.gid())) {
-        let _ = chown(path, Some(uid), Some(gid));
+fn hand_over(path: &Path, file: &std::fs::File) {
+    let owner = path
+        .parent()
+        .and_then(|dir| nofollow::open_dir(dir).ok())
+        .and_then(|dir| nofollow::owner(&dir).ok());
+    if let Some(owner) = owner {
+        let _ = nofollow::hand_over(file, owner);
     }
 }
 
@@ -137,5 +129,17 @@ mod tests {
         drop(again);
         assert!(dir.join(LOCK_FILE).is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lock file is never opened through a link: what it names is neither made nor changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_lock_is_refused() {
+        let d = crate::test_dirs::TempDir::new("authlock-link");
+        let target = d.join("elsewhere");
+        std::os::unix::fs::symlink(&target, d.join(LOCK_FILE)).unwrap();
+        let e = format!("{:#}", lock(&d).unwrap_err());
+        assert!(e.contains("is a link"), "{e}");
+        assert!(!target.exists(), "the link's target was made");
     }
 }

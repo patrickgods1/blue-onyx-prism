@@ -11,7 +11,10 @@ Unsigned arm64 `.pkg` that installs the same layout as `scripts/install_launchd.
 - uninstaller: `/Applications/Uninstall Blue Onyx Prism.app` (compiled from `uninstaller.applescript` with
   `osacompile`, ad-hoc signed, bundle id `com.blueonyx.prism.uninstaller`, not relocatable)
 - data: `/usr/local/var/blue-onyx-prism` (config, models, cache, downloads, dataset, reviewed labels, training runs), owned by the role account `_blueonyx`
-- logs: `/var/log/blue-onyx-prism` (rotated through `/etc/newsyslog.d/blue-onyx-prism.conf`)
+- logs: `/var/log/blue-onyx-prism` (daily files, owned by `_blueonyx`), and `stdout.log`, what the daemon prints
+  before logging starts, in `/var/log/blue-onyx-prism-launchd`. That folder is root's, because newsyslog rotates the
+  file as root (`/etc/newsyslog.d/blue-onyx-prism.conf`); the daemon only writes the file, so the postinstall makes it.
+  A `stdout.log` of an earlier version stays in `/var/log/blue-onyx-prism`
 - daemon: `/Library/LaunchDaemons/com.blueonyx.prism.plist`
 
 Runtimes are not bundled. The service downloads OpenVINO / ONNX Runtime and the default model on
@@ -29,8 +32,18 @@ packaging/macos/build-pkg.sh <version> <bin-dir> blue-onyx-prism-<version>-macos
 
 Test on a macOS machine with sudo: `packaging/macos/smoke-test.sh <pkg>` (installs, waits for
 `/v1/status`, checks the uninstaller and menu bar apps and the LaunchAgent, uninstalls keeping the data, reinstalls over it
-with the account's id changed, then purges). A kept data root or log dir holding anything (the folder
-or a file deep inside) of another owner or group is chowned as a whole (`bop_own_kept_dirs`).
+with the account's id changed and links to root's files planted in the data and log folders, then purges).
+
+The postinstall and `install_launchd.sh` first unload the daemon, wait until it has exited (80 s at most), and end
+everything else that runs as `_blueonyx` (`bop_stop_service`). An install that fails after that loads the daemon
+again when it was loaded; the preinstall, which stops it first, leaves a mark in `/var/run` for that. Only then is the data root touched, and what is made
+or changed inside it is done as `_blueonyx` (`sudo -u`), not as root. The exception is a kept data root or log dir
+that holds anything (the folder or a file deep inside) of another owner or group: root gives everything in it to
+`_blueonyx` (`bop_own_tree` in `scripts/install_common.sh`), following no link and leaving out a file that also has
+a name outside the folder (a hard link), and changing nothing while something still runs as the system account the
+files belong to. Those are counted and up to five are named. A folder the account cannot use
+is a warning, not a failed install.
+
 `packaging/upgrade-test.sh` (packaging.yml) installs the latest published pkg, seeds a config edit, a
 root-owned label file, a frame and a training `runs.json`, upgrades to the new pkg and checks the
 daemon, one detection and that all of it is unchanged.
@@ -64,7 +77,7 @@ hands the data root and the log dir to `_blueonyx` when the account's id changed
 also removes the script itself, so it prints what deletes them later:
 
 ```sh
-sudo rm -rf /usr/local/var/blue-onyx-prism /var/log/blue-onyx-prism; sudo dscl . -delete /Users/_blueonyx; sudo dscl . -delete /Groups/_blueonyx
+sudo rm -rf /usr/local/var/blue-onyx-prism /var/log/blue-onyx-prism /var/log/blue-onyx-prism-launchd; sudo dscl . -delete /Users/_blueonyx; sudo dscl . -delete /Groups/_blueonyx
 ```
 
 The script stops the daemon and removes its plist, the newsyslog entry, the installer receipt

@@ -785,6 +785,45 @@ fn folder_settings_are_checked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// *Install the model in* takes no folder inside the data root's protected folders, also through a
+/// link; the folder holding the data root passes (no dataset is ticked, so nothing is queued).
+#[tokio::test]
+async fn install_into_a_protected_folder_is_refused() {
+    use crate::server::test_util::{call, post_form, test_state_with};
+    let _queue = QUEUE_TEST_LOCK.lock().await;
+    let outer = crate::test_dirs::TempDir::new("install-protected");
+    let root = outer.join("data");
+    for d in ["tools/x", "onnxruntime"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+    crate::server::pick::record_pick(&outer.display().to_string());
+    let r = root.clone();
+    let state = test_state_with(move |c| c.download_dir = Some(r));
+    let post = |dir: PathBuf| {
+        let state = state.clone();
+        let enc = crate::server::encode_uri_component(&dir.display().to_string());
+        async move {
+            let body = format!("model=yolo26n&install_dir={enc}");
+            let (_, _, b) = call(&state, post_form("/train/train/queue", &body, true)).await;
+            String::from_utf8(b).unwrap()
+        }
+    };
+    for bad in ["tools", "tools/x", "onnxruntime", "link", "link/x"] {
+        let html = post(root.join(bad)).await;
+        assert!(
+            html.contains("Not queued: install the model in: ")
+                && html.contains("the programs it runs"),
+            "{bad}: {html}"
+        );
+    }
+    let html = post(outer.to_path_buf()).await;
+    assert!(
+        html.contains("Not queued: ") && !html.contains("install the model in: "),
+        "{html}"
+    );
+}
+
 /// S1: the training folder is refused when other accounts may write in it, or when it is the
 /// data root or one of its protected folders; an owner-only folder and a drive without
 /// permissions (exFAT, warned) are accepted.

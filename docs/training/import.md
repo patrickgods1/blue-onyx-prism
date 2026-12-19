@@ -28,6 +28,7 @@ To write them to another folder instead, use `--out-dir <dir>` (the page's *Save
 folder picker):
 
 - The folder gets the same layout, with its own `imports.jsonl` and review queue.
+- The page refuses a folder inside the data root's `auth`, `tools`, `openvino` or `onnxruntime`.
 - The Collect tab shows only `collect.dir`. To review the frames, choose the folder on the Review tab
   (*Folder under review*, `collect.review_dir`).
 - The page accepts a browsable folder or one picked in the native dialog, like the source path.
@@ -43,10 +44,24 @@ folder picker):
 
 A video URL is downloaded under these rules:
 
-- Loopback, private and other internal addresses are refused, by name and after resolving it. A redirect to
-  one is not checked, because yt-dlp follows redirects itself.
+- Loopback, private and other internal addresses are refused: by name, after resolving it, and again for
+  every connection of the download, so a redirect, a playlist segment or a changed DNS answer cannot lead
+  there. For a video on your own network, copy it to this machine and import the file.
+- Behind a proxy (`HTTP_PROXY` and the like, or the system's setting) only the connection to the proxy is
+  made here. The proxy may be on your network; which sites it reaches is for the proxy to limit.
+- No user name or password in the URL (`https://name:password@...`): download such a video yourself.
+- The query of the URL (everything after `?`, where signatures and tokens are) is used for the download but
+  not shown or stored: titles, logs, `imports.jsonl` and the provenance have the URL without it. The video ID
+  of YouTube, Facebook and Dailymotion links stays. For a site yt-dlp knows, the provenance also keeps
+  the site's name, the video's ID and the page URL as the site reports it, because the licence belongs to
+  that page. A token in the path of a URL is not recognised, nor is
+  a very short value of the query once a site repeats it in a message, and a URL typed after `--url` is in your
+  shell's history.
 - No playlists and no live streams.
-- A video-only format up to 1080 p, so no ffmpeg binary is needed to merge streams; at most 2 GB.
+- A video-only format up to 1080 p, so no streams have to be merged; at most 2 GB.
+- yt-dlp downloads it alone: plugins are not loaded and no other program is started, also when ffmpeg or a
+  JavaScript runtime is installed. Formats that need one (RTMP, some encrypted streams) are passed over for
+  the next best; when there is no other, the import fails.
 - What the site reports (title, uploader, page URL, licence) goes into the provenance next to your
   confirmation. A site licence that differs from yours is a warning.
 

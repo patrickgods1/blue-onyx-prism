@@ -4,10 +4,11 @@
 #
 # Unloads the daemon and removes its plist, newsyslog entry, installer receipt, the program dir
 # (the one the daemon ran from, e.g. /usr/local/blue-onyx-prism, including runtimes bundled there)
-# the menu bar app ("Blue Onyx Prism" and its LaunchAgent) and the "Uninstall Blue Onyx Prism" app. The data root /usr/local/var/blue-onyx-prism (config,
-# models, downloads, and by default the dataset, reviewed labels and training runs), the logs in
-# /var/log/blue-onyx-prism and the role account _blueonyx are kept for a reinstall unless --purge
-# is given. --keep-program leaves the program dir in place. Never
+# the menu bar app ("Blue Onyx Prism" and its LaunchAgent) and the "Uninstall Blue Onyx Prism" app.
+# The data root /usr/local/var/blue-onyx-prism (config, models, downloads, and by default the
+# dataset, reviewed labels and training runs), the logs in /var/log/blue-onyx-prism and
+# /var/log/blue-onyx-prism-launchd and the role account _blueonyx are kept for a reinstall unless
+# --purge is given. --keep-program leaves the program dir in place. Never
 # prompts, so it runs unattended (CI, scripts, the uninstaller app); it needs no other file.
 # Exit status 4: everything was removed except the account, which macOS refused to delete
 # (eDSPermissionError: the calling app, e.g. the uninstaller app, may not change user accounts;
@@ -16,6 +17,7 @@ set -euo pipefail
 
 DATA_DIR=/usr/local/var/blue-onyx-prism
 LOG_DIR=/var/log/blue-onyx-prism
+STDOUT_DIR=/var/log/blue-onyx-prism-launchd
 SVC=_blueonyx
 LABEL=com.blueonyx.prism
 PLIST_DST="/Library/LaunchDaemons/$LABEL.plist"
@@ -109,10 +111,19 @@ else
 fi
 
 if [ "$PURGE" -eq 1 ]; then
-  rm -rf "$DATA_DIR" "$LOG_DIR"
+  # What else runs as the account (a command run by hand) would write on while its data goes.
+  if id -u "$SVC" >/dev/null 2>&1; then
+    for _ in 1 2 3 4 5; do
+      pkill -KILL -u "$SVC" >/dev/null 2>&1 || true
+      pkill -KILL -U "$SVC" >/dev/null 2>&1 || true
+      pgrep -u "$SVC" >/dev/null 2>&1 || break
+      sleep 1
+    done
+  fi
+  rm -rf "$DATA_DIR" "$LOG_DIR" "$STDOUT_DIR"
   # The parent the install created on a Mac without Homebrew; never one that holds anything.
   rmdir "$(dirname "$DATA_DIR")" 2>/dev/null || true
-  echo "Deleted $DATA_DIR and $LOG_DIR."
+  echo "Deleted $DATA_DIR, $LOG_DIR and $STDOUT_DIR."
   # Best effort: macOS lets only some apps change user accounts, whatever the user id.
   account_left=0
   if dscl . -read "/Users/$SVC" >/dev/null 2>&1 && ! dscl . -delete "/Users/$SVC"; then
@@ -129,6 +140,6 @@ if [ "$PURGE" -eq 1 ]; then
   echo "Deleted the account $SVC."
 else
   # Commands, not "run with --purge": this script has just deleted itself with the program dir.
-  echo "Kept $DATA_DIR (config, models, dataset, reviewed labels, training runs), $LOG_DIR and the account $SVC for a reinstall. To delete them too:"
-  echo "  sudo rm -rf $DATA_DIR $LOG_DIR; sudo dscl . -delete /Users/$SVC; sudo dscl . -delete /Groups/$SVC"
+  echo "Kept $DATA_DIR (config, models, dataset, reviewed labels, training runs), $LOG_DIR, $STDOUT_DIR and the account $SVC for a reinstall. To delete them too:"
+  echo "  sudo rm -rf $DATA_DIR $LOG_DIR $STDOUT_DIR; sudo dscl . -delete /Users/$SVC; sudo dscl . -delete /Groups/$SVC"
 fi

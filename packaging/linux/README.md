@@ -22,7 +22,8 @@ Build (after `cargo build --release --locked --bins --target T`):
 
 Smoke test (Ubuntu with sudo + systemd): `packaging/linux/smoke-test.sh dist/*.deb dist/*.rpm`.
 `packaging/linux/test-scriptlets.sh` runs the maintainer scripts' decisions against a temp folder with
-stubbed system commands: no root, no package, any OS with bash.
+stubbed system commands: no root, no package, any OS with bash. Links, hard links and owners are real there;
+it needs a user with a second group (or root) to make a file "of another account".
 
 Files:
 
@@ -39,8 +40,8 @@ Files:
 - No `systemd-units` in cargo-deb: the scriptlet does enable/start itself, so nothing is handled
   twice (`#DEBHELPER#` stays in the scripts but expands to nothing).
 
-Behavior: config is never overwritten; install enables and starts, upgrade only `try-restart`s, so a
-unit the admin disabled stays disabled; removal stops and disables (not on upgrade).
+Behavior: config is never overwritten; install enables and starts, upgrade only starts again what
+was up, so a unit the admin stopped or disabled stays so; removal stops and disables (not on upgrade).
 
 `apt remove` and `dnf remove` delete `/opt/blue-onyx-prism`, with what the program created there, and
 keep `/var/lib/blue-onyx-prism` (config, models, dataset, reviewed labels, training runs) and the
@@ -52,11 +53,8 @@ data on an erase, and an installed package erases by its own scripts: upgrade fi
 A reinstall over kept data works like a first install, and `apt` needs help for it: `apt remove` leaves
 the package in dpkg's config-files state, so the postinst gets the old version as on an upgrade,
 though the unit was disabled. `debian/preinst` sees `install <old-version>` and leaves
-`/opt/blue-onyx-prism/.reinstall` for the postinst. A data root holding anything (the folder itself or a file deep inside) whose owner or group is not
-the current `blueonyx` (the user was deleted by hand and made again, the folder came from a backup, a
-file was copied in with `sudo cp`) is chowned as a whole first (`bop_own_data_root` in
-`scripts/systemd_common.sh`, shared with `install_systemd.sh`), before `install -d` corrects only its
-top folders and hides the mismatch from `StateDirectory=` as well.
+`/opt/blue-onyx-prism/.reinstall` for the postinst. A kept data root of another `blueonyx` is handed over
+([What the install does in the data root](#what-the-install-does-in-the-data-root)).
 
 Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` symbol than
 `glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
@@ -67,5 +65,40 @@ reviewed label file (root-owned), a frame and a training `runs.json`, upgrades t
 checks the service, one detection and that all of it is unchanged.
 
 `smoke-test.sh` checks all of this, the RPM in a Fedora container, including a reinstall with another
-uid, and searches the filesystem for leftovers (names and files owned by the deleted user).
+uid and with links to root's files planted in the data, and searches the filesystem for leftovers (names and files
+owned by the deleted user).
 Scriptlets skip `systemctl` when systemd is not running (containers, chroots).
+
+## What the install does in the data root
+
+`/var/lib/blue-onyx-prism` belongs to `blueonyx`, which can put any link in it, so the order is fixed
+(`scripts/systemd_common.sh` and `scripts/install_common.sh`, the same for `install_systemd.sh`):
+
+1. `bop_stop_service` stops the unit and the pre-rename one, then ends every other process of `blueonyx`
+   (`SIGTERM`, after 10 s `SIGKILL`), found in `/proc`. Only processes of the installer's own PID namespace and
+   root folder: a container, or the host seen from a chroot, may use the same numeric uid for another account.
+   Removing the package does the same, so a purge finds nothing running.
+2. `bop_own_tree` looks for anything in the data root (the folder itself or a file deep inside) whose owner or
+   group is not the current `blueonyx`: the user was deleted by hand and made again, the folder came from a
+   backup, a file was copied in with `sudo cp`. If there is one, everything that differs is given to
+   `blueonyx`. No link is followed. A file with several names (hard links) is changed only when all of them are
+   in the data root, as the frames are that training links into `training/exports`; one with a name
+   outside keeps its owner, and the warning gives their number and up to five names. When something still runs as
+   the system account (an id below 1000) that the files belong to, it is not ended: the files keep their owner, and
+   the warning names its pid. This runs before
+   `install -d` corrects the top folder, which would hide the mismatch from `StateDirectory=` as well.
+3. Everything else in there (`models`, `cache`, the config and its mode, the archive's models) is made and
+   changed as `blueonyx`, through `setsid` (off the administrator's terminal) and `runuser`. `models` or `cache` may be a link to another disk.
+4. An upgrade starts the unit again only when it was active, starting, or waiting to be restarted after a crash;
+   a script that fails half-way does the same.
+
+A folder or file that cannot be used is a warning. It never fails the package.
+
+Where something is missing, as in a package build, a container or a chroot:
+
+| Missing | What happens |
+|---|---|
+| systemd | No unit is stopped or started. The processes of `blueonyx` are still ended. |
+| `/proc` | Nothing is ended. Files of another owner keep it, with a warning; without such files nothing is printed. |
+| The installer's root folder, for a process of that uid (it has another) | That process is not ended, the others are. Files of another owner keep it, with a warning. |
+| `runuser` or `setsid` (both packages require `util-linux`) | The data root is made, nothing in it: the warning says so and the service makes what it needs at its first start. `install_systemd.sh` refuses before it changes anything. |

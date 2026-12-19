@@ -20,8 +20,8 @@ use super::verify::{Lane, LaneCtx, Pending};
 use super::watch::{SlowCompile, StuckWatch, collect_watched, watch_slow_compile};
 use super::{
     COMPILING_ON, Decoded, LoadGate, ORDER_TARGET, POLL, Purpose, Reply, WorkItem, WorkerConfig,
-    WorkerHandle, auto_queue_size, effective_threshold, initializing_message, loaded_provider,
-    millis_u64, ms, new_request_id,
+    WorkerHandle, auto_queue_size, effective_threshold, failed_text, initializing_message,
+    loaded_provider, millis_u64, ms, new_request_id,
 };
 use crate::api::VisionDetectionResponse;
 use crate::backend::plan::{Better, LoadFailure, lesser_device};
@@ -363,7 +363,7 @@ impl WorkerCtx {
     /// (instead of letting its HTTP handler wait for the request timeout).
     fn answer_remaining(&self, p: Pipeline, rx: &Receiver<WorkItem>) {
         let msg = format!("Model '{}' is shutting down", self.cfg.name);
-        self.answer_all(p, &msg);
+        self.answer_all(p, &msg, None);
         while let Ok(item) = rx.try_recv() {
             let reply = match item {
                 WorkItem::Detect(_, reply, _) | WorkItem::DetectWithId(_, reply, _, _) => {
@@ -376,8 +376,9 @@ impl WorkerCtx {
         }
     }
 
-    /// Answer every request in the pipeline with `msg` at once.
-    fn answer_all(&self, p: Pipeline, msg: &str) {
+    /// Answer every request in the pipeline with `msg` at once (`public`: what an open route
+    /// says instead).
+    fn answer_all(&self, p: Pipeline, msg: &str, public: Option<&str>) {
         let mut metas: Vec<Meta> = Vec::new();
         for d in p.order {
             match d {
@@ -388,27 +389,30 @@ impl WorkerCtx {
         metas.extend(p.slots.into_iter().flatten().map(|f| f.meta));
         metas.extend(p.pending.into_iter().map(|j| j.meta));
         for m in metas {
-            let _ = m.reply.send(self.error_response(msg.to_string(), 0, 0));
+            let _ = m.reply.send(VisionDetectionResponse {
+                public: public.map(str::to_string),
+                ..self.error_response(msg.to_string(), 0, 0)
+            });
         }
     }
 
     /// The engine was parked as stuck: answer the requests in the pipeline with the model's
     /// `Failed` text now instead of letting them time out.
     fn fail_pipeline(&self, p: &mut Pipeline) {
-        let msg = self.unavailable_message();
-        self.answer_all(std::mem::take(p), &msg);
+        let (msg, public) = self.unavailable_message();
+        self.answer_all(std::mem::take(p), &msg, public.as_deref());
     }
 
-    /// The answer of a failed model: "failed to load" or, after a stuck inference,
-    /// "is unavailable".
-    fn unavailable_message(&self) -> String {
+    /// The answer of a failed model ([`failed_text`]) and what an open route says instead (None:
+    /// the same).
+    fn unavailable_message(&self) -> (String, Option<String>) {
         let name = &self.cfg.name;
         match self.state.get() {
-            ModelState::Failed(msg) if self.stuck.load(Ordering::Acquire) => {
-                format!("Model '{name}' is unavailable: {msg}")
+            ModelState::Failed(msg) => {
+                let text = failed_text(name, self.stuck.load(Ordering::Acquire), &msg);
+                (text.full, Some(text.public))
             }
-            ModelState::Failed(msg) => format!("Model '{name}' failed to load: {msg}"),
-            _ => format!("Model '{name}' is unavailable"),
+            _ => (format!("Model '{name}' is unavailable"), None),
         }
     }
 
@@ -454,16 +458,20 @@ impl WorkerCtx {
         let Some(eng) = engine.as_ref() else {
             // Only reachable for a lazy model (between the server's trigger and the state
             // update) or after a failed load: answer at once, never block.
-            let (reason, msg) = match self.state.get() {
+            let (reason, (msg, public)) = match self.state.get() {
                 ModelState::Failed(_) => (DropReason::Failed, self.unavailable_message()),
                 _ => (
                     DropReason::Initializing,
-                    initializing_message(name, self.state.detail().as_deref()),
+                    (
+                        initializing_message(name, self.state.detail().as_deref()),
+                        None,
+                    ),
                 ),
             };
             self.metrics.record_drop(reason);
             let _ = meta.reply.send(VisionDetectionResponse {
                 dropped: Some(reason),
+                public,
                 ..self.error_response(msg, 0, 0)
             });
             return;
@@ -761,7 +769,8 @@ impl WorkerCtx {
         })
     }
 
-    /// The error answer for a request that failed before inference (bad image, ...).
+    /// The error answer for a request that failed before inference for a reason of the server's
+    /// own (no preprocessing thread); open routes do not give the reason.
     fn failure(&self, meta: &Meta, provider: &str, e: &anyhow::Error) -> VisionDetectionResponse {
         warn!(
             model = %self.cfg.name,
@@ -769,14 +778,26 @@ impl WorkerCtx {
             image = %meta.image_name,
             "detection failed: {e:#}"
         );
-        self.failure_answer(provider, e)
+        VisionDetectionResponse {
+            public: Some(self.public_failure()),
+            ..self.failure_answer(provider, e)
+        }
+    }
+
+    /// What an open route says of a request that failed here for an internal reason.
+    fn public_failure(&self) -> String {
+        format!(
+            "Detection failed on model '{}'; the server's log says why",
+            self.cfg.name
+        )
     }
 
     /// [`Self::failure`] for an image that could not be decoded or was refused by its size:
     /// counted, and warned at most once per [`crate::metrics::LOG_THROTTLE_INTERVAL`] (bad input
     /// never marks the model broken, so nothing else stops a camera that sends broken frames
     /// from logging one line per frame). The line that gets through keeps the request id and the
-    /// image name, so the camera can still be found.
+    /// image name, so the camera can still be found. The reason is about the client's own image,
+    /// so open routes give it.
     fn decode_failure(
         &self,
         meta: &Meta,
@@ -1592,6 +1613,7 @@ impl WorkerCtx {
                 );
                 let mut r = self.error_response(format!("{e:#}"), ms(infer_d), ms(process_d));
                 r.executionProvider = eng.provider.clone();
+                r.public = Some(self.public_failure());
                 r
             }
         };
@@ -1719,6 +1741,7 @@ impl WorkerCtx {
             processMs: ms(process_d),
             analysisRoundTripMs: 0,
             dropped: None,
+            public: None,
         }
     }
 

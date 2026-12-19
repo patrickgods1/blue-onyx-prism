@@ -45,6 +45,25 @@ impl Drop for TempDir {
     }
 }
 
+/// `link` as a folder link to `target`: a symlink, on Windows a junction (needs no privilege).
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // mklink takes `/link` in a path joined from `a/link` for a switch.
+        let backslashes = |p: &Path| p.to_str().unwrap().replace('/', "\\");
+        let out = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(backslashes(link))
+            .arg(backslashes(target))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
 /// Where the real-runtime unit tests find `openvino/`, `onnxruntime/` and `models/`:
 /// `$BLUE_ONYX_TEST_ROOT` (CI points it at `target/release`, as for `tests/common`), else the
 /// repo root.

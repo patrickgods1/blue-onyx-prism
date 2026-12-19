@@ -312,6 +312,25 @@ pub(crate) fn remember_data_root(root: &Path) {
 /// did). Call it before anything that trusts a job's lock or busy marker (the retention
 /// sweeper's storage sweep).
 pub(crate) fn sweep_orphans_once(data_root: &Path) {
+    use crate::backend::load_guard;
+    // Only here, at a server's start: a command leaves it to the service without a word.
+    let left = || {
+        Registry::new(data_root)
+            .entries()
+            .is_ok_and(|e| !e.is_empty())
+    };
+    let rights = load_guard::rights();
+    if rights == load_guard::Elevation::Root
+        && !crate::children::may_sweep(rights, || load_guard::ownership(data_root))
+        && left()
+    {
+        tracing::warn!(
+            "an earlier run may have left processes behind ({}). They are not ended: this server has \
+             administrator rights in a folder of another account, which may have written that list. \
+             End them by hand, or run the server as the folder's own account",
+            data_root.join(crate::children::FILE).display()
+        );
+    }
     let _ = crate::children::sweep_orphans_once(data_root);
 }
 

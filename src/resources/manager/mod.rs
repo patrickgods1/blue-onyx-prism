@@ -277,7 +277,9 @@ fn write_manifest_as(path: &Path, m: &Manifest, dir: &Path, merged: bool) -> Res
         merged,
     };
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&written)?)
+    let bytes = serde_json::to_vec_pretty(&written)?;
+    crate::private_dir::nofollow::create_new(&tmp)
+        .and_then(|mut f| f.write_all(&bytes))
         .with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
@@ -342,12 +344,7 @@ impl DownloadLock {
     pub fn try_acquire(root: &Path) -> Result<Option<Self>> {
         std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         let path = root.join(LOCK_FILE);
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
+        let mut file = crate::private_dir::nofollow::open_or_create(&path)
             .with_context(|| format!("opening {}", path.display()))?;
         let waited = crate::fsx::lock_wait_with(
             &file,
@@ -583,7 +580,9 @@ fn retry_in_at(retry_at: Option<u64>, now: u64) -> Option<u64> {
 
 impl State {
     /// Model-state text naming the resource: "downloading OpenVINO runtime 42% (18/44 MB)",
-    /// "download of OpenVINO runtime failed: ...; retrying in 60 s", ...
+    /// "download of OpenVINO runtime failed; retrying in 60 s", ... The open `/v1/status` shows
+    /// it while the model waits, so a try that is repeated gives no error (the log and
+    /// [`Self::describe`] do); a final failure, which open routes never show, does.
     pub fn describe_for(&self, title: &str) -> String {
         match self {
             State::Queued => format!("waiting to download {title}"),
@@ -594,10 +593,13 @@ impl State {
             State::Extracting => format!("installing {title}"),
             State::Installed => format!("{title} installed"),
             State::Failed {
-                error, retry_at, ..
-            } => match retry_in(*retry_at) {
-                Some(s) => format!("download of {title} failed: {error}; retrying in {s} s"),
-                None => format!("download of {title} failed: {error}"),
+                error,
+                retry_at: None,
+                ..
+            } => format!("download of {title} failed: {error}"),
+            State::Failed { retry_at, .. } => match retry_in(*retry_at) {
+                Some(s) => format!("download of {title} failed; retrying in {s} s"),
+                None => format!("download of {title} failed; retrying"),
             },
         }
     }
@@ -1428,11 +1430,11 @@ mod describe_tests {
                 "failed: HTTP 404",
                 "download of OpenVINO runtime failed: HTTP 404",
             ),
-            // A retry that is due (or past) is no longer announced, in either text.
+            // A retry that is due (or past) has no countdown, in either text.
             (
                 failed(Some(1)),
                 "failed: HTTP 404",
-                "download of OpenVINO runtime failed: HTTP 404",
+                "download of OpenVINO runtime failed; retrying",
             ),
         ];
         for (state, plain, named) in cases {
@@ -1448,7 +1450,7 @@ mod describe_tests {
         assert!(text.ends_with(" s)"), "{text}");
         let text = later.describe_for(t);
         assert!(
-            text.starts_with("download of OpenVINO runtime failed: HTTP 404; retrying in 3"),
+            text.starts_with("download of OpenVINO runtime failed; retrying in 3"),
             "{text}"
         );
     }

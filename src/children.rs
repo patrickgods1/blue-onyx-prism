@@ -43,6 +43,7 @@
 //! [`sweep_orphans_once`] is what the service (`runner`) and the CLI commands that run jobs
 //! (`fetch`, `train ...`) call before they take a job lock or trust a busy marker.
 
+use crate::backend::load_guard::{Elevation, Ownership};
 use crate::backend::process;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -449,12 +450,7 @@ impl Registry {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating the data root {}", self.root.display()))?;
         let lock_path = self.root.join(LOCK_FILE);
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
+        let lock = crate::private_dir::nofollow::open_or_create(&lock_path)
             .with_context(|| format!("opening {}", lock_path.display()))?;
         let deadline = Instant::now() + LOCK_WAIT;
         match crate::fsx::lock_wait(&lock, crate::fsx::LockKind::Exclusive, deadline, LOCK_POLL) {
@@ -545,6 +541,19 @@ fn kill_members(
     }
 }
 
+/// Whether a process with `rights` may act on the list in a data root whose owners are `owners`.
+/// Who can write the list names the processes a sweep stops, so a process with administrator
+/// rights trusts only a list in a data root of root or the user `sudo` ran for
+/// ([`crate::backend::load_guard::ownership`]), and on Windows none. Nothing is lost there: the
+/// Job has ended the children, as the end of a container has.
+pub fn may_sweep(rights: Elevation, owners: impl FnOnce() -> Ownership) -> bool {
+    match rights {
+        Elevation::None => true,
+        Elevation::Administrator | Elevation::System => false,
+        Elevation::Root => owners() == Ownership::Ours,
+    }
+}
+
 /// Data roots already swept by [`sweep_orphans_once`] in this process.
 static SWEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
@@ -554,7 +563,20 @@ static SWEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// busy marker: the service before its retention sweeper starts, the CLI's `fetch` and `train`
 /// commands before they run (their job locks die with a crashed process while its children may
 /// still write; the sweep ends those children first).
+///
+/// A process with administrator rights does nothing here unless [`may_sweep`] says so: no process
+/// is stopped and no entry dropped.
 pub fn sweep_orphans_once(data_root: &Path) -> Option<SweepReport> {
+    let rights = crate::backend::load_guard::rights();
+    if !may_sweep(rights, || crate::backend::load_guard::ownership(data_root)) {
+        tracing::debug!(
+            "the check of {} for processes an earlier run left is skipped: this process has \
+             administrator rights, and another account may have written the list. A start as the \
+             folder's own account does it",
+            data_root.display()
+        );
+        return None;
+    }
     {
         let mut swept = SWEPT
             .lock()
@@ -1129,5 +1151,60 @@ mod tests {
         let _ = ours.wait();
         drop(kept);
         assert!(reg.entries().expect("entries").is_empty());
+    }
+
+    /// Root in a data root of another account stops nothing and leaves the list as it is: that
+    /// account writes the list.
+    #[cfg(unix)]
+    #[test]
+    fn an_elevated_process_does_not_sweep_another_accounts_data_root() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        if crate::backend::load_guard::elevation().is_elevated() {
+            return; // The temp folder would be root's own.
+        }
+        let dir = temp();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        process::prepare(&mut cmd);
+        let mut child = cmd.spawn().expect("sleep");
+        let reg = Registry::new(dir.path());
+        // Its owner is gone, everything else matches: an ordinary sweep stops it.
+        std::mem::forget(
+            reg.record_as("export", child.id(), u32::MAX - 2, 1, &OsProbe)
+                .expect("record"),
+        );
+        let before = std::fs::read(reg.path()).expect("list");
+        with_test_policy(
+            "blue-onyx-prism fetch",
+            Class::RunsTools,
+            Elevation::Root,
+            || {
+                sweep_orphans_once(dir.path());
+            },
+        );
+        let running = child.try_wait().expect("wait").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running, "the process was stopped");
+        assert_eq!(std::fs::read(reg.path()).expect("list"), before);
+    }
+
+    #[test]
+    fn who_may_sweep() {
+        let foreign = || Ownership::Foreign {
+            path: PathBuf::from("/data"),
+            uid: 501,
+        };
+        let unread = || Ownership::Unreadable {
+            path: PathBuf::from("/data"),
+            error: "denied".to_string(),
+        };
+        let asked = || -> Ownership { panic!("the owner is not asked") };
+        assert!(may_sweep(Elevation::None, asked));
+        assert!(!may_sweep(Elevation::Administrator, asked));
+        assert!(!may_sweep(Elevation::System, asked));
+        assert!(may_sweep(Elevation::Root, || Ownership::Ours));
+        assert!(!may_sweep(Elevation::Root, foreign));
+        assert!(!may_sweep(Elevation::Root, unread));
     }
 }

@@ -192,6 +192,11 @@ pub struct SystemRunner;
 /// terminal) does not have it and does not watch.
 pub const PARENT_PIPE_ENV: &str = "BOP_PARENT_PIPE";
 
+/// Set to `1` in every child's environment: yt-dlp (the footage import) then loads no plugins. It
+/// looks for them in the home folder and in `/etc/yt-dlp*`, which on Windows is a folder of the
+/// current drive that any account may create, and runs what it finds.
+pub(super) const NO_YTDLP_PLUGINS_ENV: &str = "YTDLP_NO_PLUGINS";
+
 /// After a child exited, how long its helpers may keep the output pipes open before the rest
 /// of the tree is killed.
 const ORPHAN_GRACE: Duration = Duration::from_secs(2);
@@ -338,6 +343,7 @@ impl Tree {
             c.env(k, v);
         }
         c.env(PARENT_PIPE_ENV, "1");
+        c.env(NO_YTDLP_PLUGINS_ENV, "1");
         // Own process group (pgid = pid) so the tree can be signalled as one; Linux: SIGKILL
         // when this (spawning and waiting) thread dies.
         crate::backend::process::prepare(&mut c);
@@ -861,7 +867,7 @@ impl Fetcher for ManagerFetcher {
                 ) => {
                     if told_retry != Some(attempts) {
                         told_retry = Some(attempts);
-                        // "download of X failed: ...; retrying in N s", the model-state text.
+                        // "download of X failed; retrying in N s", the model-state text.
                         tracing::info!("{} (cancel to stop it)", state.describe_for(res.title));
                     }
                 }
@@ -1362,6 +1368,19 @@ mod tree_tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(status.code(), Some(7), "{status}");
+    }
+
+    /// Every child is told to load no yt-dlp plugins, whatever its command's environment says.
+    #[cfg(unix)]
+    #[test]
+    fn children_load_no_yt_dlp_plugins() {
+        let t = Ticker::new("plugins");
+        let mut cmd = sh_cmd(&t.dir, "echo \"plugins off: $YTDLP_NO_PLUGINS\"");
+        cmd.env = vec![("YTDLP_NO_PLUGINS".into(), "".into())];
+        let mut tree = Tree::spawn(&cmd).unwrap();
+        assert_eq!(first_line(&mut tree), "plugins off: 1");
+        tree.child.wait().unwrap();
+        tree.exited();
     }
 
     /// The same through the real script watcher: `watch_parent()` of each script, started with

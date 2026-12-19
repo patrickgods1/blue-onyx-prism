@@ -45,6 +45,11 @@ RestartSec=5
 # commands get them too); these lines make the values visible here, and an edit to them wins.
 Environment=MALLOC_ARENA_MAX=2
 Environment=MALLOC_MMAP_THRESHOLD_=8388608
+# Open files, soft:hard. systemd's usual soft limit of 1024 would hold the HTTP port to 512
+# connections; 4096 fits its largest total (2048), HTTPS (256) and the rest of the service
+# (src/server/listen.rs, a test there checks this value). The hard limit is systemd's default,
+# stated so that child processes (training, model export) may still raise theirs.
+LimitNOFILE=4096:524288
 User=blueonyx
 Group=blueonyx
 # Needed for Intel GPU inference via /dev/dri (install intel-opencl-icd on the host).

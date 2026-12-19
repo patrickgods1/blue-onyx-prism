@@ -80,6 +80,11 @@ pub(super) fn keep_marker(archive: &Path) -> PathBuf {
     archive.with_file_name(name)
 }
 
+/// Write the marker at `keep` ([`keep_marker`]), an empty file of our own.
+pub(super) fn write_keep_marker(keep: &Path) -> std::io::Result<()> {
+    crate::private_dir::nofollow::create_new(keep).map(drop)
+}
+
 /// The storage sweep's part: [`clean`] of `config`'s data root, with the model folders of the
 /// config (`models_dir` and every entry's folder) as extra places to look.
 pub(crate) fn sweep_stale(

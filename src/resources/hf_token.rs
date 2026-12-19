@@ -272,35 +272,35 @@ pub fn env_overrides_login(data_root: &Path) -> bool {
 }
 
 #[cfg(unix)]
-use crate::private_dir::chown_to;
+use crate::private_dir::{chown_to, nofollow};
 
 /// Unix: the token's folder `dir` (`tools/hf`) is 0700, and run as root (`sudo hf-login`) it and
 /// `tools` are handed to the data root's owner when root owns them, or the service could not
 /// read the token (nor add its own folders to a `tools` that root created). Who we are is read
 /// from the folder (no libc call): a folder made by root is root's. The token file itself is
 /// handed to the folder's owner by [`crate::private_dir::write_file`].
+///
+/// Both folders are opened as themselves ([`nofollow`]). A `tools` that is a link (to another
+/// disk) is fine for the service's account, but root does not work through one.
 #[cfg(unix)]
 fn hand_over_folder(data_root: &Path, dir: &Path) -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    use std::os::unix::fs::MetadataExt;
+    let folder = nofollow::open_dir(dir)
+        .and_then(|f| nofollow::set_mode(&f, 0o700).map(|()| f))
         .with_context(|| format!("restricting {}", dir.display()))?;
-    let me = std::fs::metadata(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .uid();
+    let (me, _) = nofollow::owner(&folder).with_context(|| format!("reading {}", dir.display()))?;
     let root_meta =
         std::fs::metadata(data_root).with_context(|| format!("reading {}", data_root.display()))?;
-    let Some((uid, gid)) = chown_to(me, (root_meta.uid(), root_meta.gid())) else {
+    let owner = (root_meta.uid(), root_meta.gid());
+    if chown_to(me, owner).is_none() {
         return Ok(());
-    };
-    let tools = dir.parent().unwrap_or(data_root);
-    for p in [tools, dir] {
-        let owned_by_root = std::fs::metadata(p).is_ok_and(|m| m.uid() == 0);
-        if owned_by_root {
-            chown(p, Some(uid), Some(gid))
-                .with_context(|| format!("giving {} to uid {uid}", p.display()))?;
-        }
     }
-    Ok(())
+    let tools = dir.parent().unwrap_or(data_root);
+    nofollow::open_dir(tools)
+        .and_then(|f| nofollow::hand_over(&f, owner))
+        .with_context(|| format!("giving {} to uid {}", tools.display(), owner.0))?;
+    nofollow::hand_over(&folder, owner)
+        .with_context(|| format!("giving {} to uid {}", dir.display(), owner.0))
 }
 
 /// What the user reads when the token's folder could not be protected (Windows; `why` from
@@ -361,7 +361,15 @@ fn save_with(
     let dir = path
         .parent()
         .context("the token file has no parent directory")?;
+    let tools = dir.parent().unwrap_or(data_root);
+    std::fs::create_dir_all(tools).with_context(|| format!("creating {}", tools.display()))?;
+    if crate::backend::load_guard::rights().is_elevated() {
+        // Not through a link another account may have put there.
+        crate::private_dir::refuse_link(tools)?;
+    }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // Held until the token is written; before any permission is read.
+    let _held = crate::private_dir::hold(&[tools, dir])?;
     let warning = protect(dir);
     if let Some(w) = &warning {
         tracing::warn!("{w}");
@@ -378,6 +386,12 @@ fn save_with(
 /// Delete the saved login. Returns whether there was one.
 pub fn remove_saved(data_root: &Path) -> Result<bool> {
     let path = saved_token_path(data_root);
+    let dir = path.parent().unwrap_or(data_root);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    // An elevated command deletes nothing behind a link the service's account put there.
+    let _held = crate::private_dir::hold(&[dir.parent().unwrap_or(data_root), dir])?;
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -1524,5 +1538,108 @@ mod tests {
         assert!(!text.contains(TOKEN), "{text}");
         assert!(!saved_token_path(&root).exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `tools/hf` that is a link: the login is refused, the target keeps its mode and gets no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_never_goes_through_a_linked_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::test_dirs::TempDir::new("hf-link");
+        let target = d.join("theirs");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(d.join("tools")).unwrap();
+        std::os::unix::fs::symlink(&target, d.join("tools/hf")).unwrap();
+        let token = HfToken::new("hf_x", TokenSource::Saved).unwrap();
+        let e = format!("{:#}", save(&d, &token).unwrap_err());
+        assert!(e.contains("is a link"), "{e}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+    }
+
+    /// Run as root, a linked `tools` is refused before anything is made behind it; the service's own
+    /// account may keep `tools` on another disk.
+    #[cfg(unix)]
+    #[test]
+    fn root_does_not_log_in_through_a_linked_tools_folder() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let d = crate::test_dirs::TempDir::new("hf-tools-link");
+        let other = d.join("other-disk");
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, d.join("tools")).unwrap();
+        let token = HfToken::new("hf_x", TokenSource::Saved).unwrap();
+        let root = Elevation::Root;
+        let e = with_test_policy("blue-onyx-prism hf-login", Class::NoRuntime, root, || {
+            save(&d, &token).unwrap_err()
+        });
+        assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+        assert!(!other.join("hf").exists());
+        save(&d, &token).unwrap();
+        assert!(other.join("hf/token").is_file());
+    }
+
+    /// `tools\hf` is held while an elevated login sets its permissions, up to the last write.
+    #[cfg(windows)]
+    #[test]
+    fn an_elevated_login_holds_its_folder() {
+        use crate::backend::acl::assert_held;
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let d = crate::test_dirs::TempDir::new("hf-hold");
+        let target = d.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let token = HfToken::new("hf_x", TokenSource::Saved).unwrap();
+        let asked = std::cell::Cell::new(false);
+        let protect = |dir: &Path| {
+            let run = |tool: &str, _: &[std::ffi::OsString]| -> Result<String, String> {
+                if tool == "whoami.exe" {
+                    asked.set(true);
+                    assert_held(dir, &target);
+                    assert_held(dir.parent().unwrap(), &target);
+                    return Ok("\"pc\\me\",\"S-1-5-21-9-1001\"\r\n".to_string());
+                }
+                Ok(String::new())
+            };
+            acl::protect(dir, Ok(None), &run, acl::ServiceAccess::Read).err()
+        };
+        let admin = Elevation::Administrator;
+        let saved = with_test_policy("blue-onyx-prism hf-login", Class::NoRuntime, admin, || {
+            save_with(&d, &token, &protect).unwrap()
+        });
+        assert!(asked.get());
+        assert!(saved.path.is_file());
+        assert_eq!(
+            std::fs::read_dir(saved.path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    /// A junction inside `tools\hf` does not pass the folder's new permissions on to its target.
+    #[cfg(windows)]
+    #[test]
+    fn new_permissions_stay_out_of_a_junction_in_the_folder() {
+        use crate::backend::acl::{junction_in_place, read_dacl};
+        let d = crate::test_dirs::TempDir::new("hf-inner");
+        let target = d.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("file"), b"x").unwrap();
+        let inner = d.join("tools").join("hf").join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        junction_in_place(&inner, &target).unwrap();
+        let before = (
+            read_dacl(&target).unwrap(),
+            read_dacl(&target.join("file")).unwrap(),
+        );
+        let token = HfToken::new("hf_x", TokenSource::Saved).unwrap();
+        save(&d, &token).unwrap();
+        let after = (
+            read_dacl(&target).unwrap(),
+            read_dacl(&target.join("file")).unwrap(),
+        );
+        assert_eq!(after, before);
+        std::fs::remove_dir(&inner).unwrap();
     }
 }

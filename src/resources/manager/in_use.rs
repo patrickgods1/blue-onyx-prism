@@ -93,12 +93,7 @@ fn open_lock(target: &Path) -> std::io::Result<File> {
             format!("{} has no directory name", target.display()),
         )
     })?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
+    crate::private_dir::nofollow::open_or_create(&path)
 }
 
 /// Exclusive use of a runtime directory: no process (this one included) has it loaded, and none

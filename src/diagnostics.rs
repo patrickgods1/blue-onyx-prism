@@ -503,7 +503,7 @@ pub fn command(config_path: &Path, out: Option<&Path>) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("creating {} for the diagnostics zip", dir.display()))?;
     let path = dir.join(file_name());
-    std::fs::write(&path, bytes).with_context(|| {
+    write_zip(&path, &bytes).with_context(|| {
         format!(
             "writing {}; choose a writable folder with --out <dir>",
             path.display()
@@ -512,10 +512,37 @@ pub fn command(config_path: &Path, out: Option<&Path>) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Write the zip as a new file that only this account may read: it holds the config and the logs, and
+/// in a folder others may write to (`/tmp`) a link of its name could lead elsewhere.
+fn write_zip(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use crate::private_dir::nofollow;
+    use std::io::Write;
+    let mut f = nofollow::create_new(path)?;
+    #[cfg(unix)]
+    nofollow::set_mode(&f, 0o600)?;
+    f.write_all(bytes)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::io::Read;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_zip_is_a_new_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Scratch::new();
+        let other = d.0.join("other");
+        std::fs::write(&other, "keep me").unwrap();
+        let zip = d.0.join("d.zip");
+        std::os::unix::fs::symlink(&other, &zip).unwrap();
+        write_zip(&zip, b"zip").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep me");
+        let m = std::fs::symlink_metadata(&zip).unwrap();
+        assert!(m.is_file());
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    }
 
     /// A fresh folder, removed on drop (also when the test fails).
     pub(crate) struct Scratch(pub(crate) PathBuf);

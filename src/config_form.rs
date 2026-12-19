@@ -438,20 +438,25 @@ pub struct NewModelPath {
     pub path: PathBuf,
 }
 
-/// The `path` / `classes` values of `after`'s models that no model of `before` uses (in either
-/// field): what a models JSON edit added or changed. Unchanged entries (and paths only moved
-/// between entries) are not listed, so existing configs are never re-checked.
+/// The `path` / `classes` values of `after`'s models that no model of `before` uses in the same
+/// field: what a models JSON edit added or changed. Unchanged entries (and values only moved
+/// between entries) are not listed, so existing configs are never re-checked. The fields are
+/// compared apart because they have rules of their own: a file known as a `path` is new as
+/// `classes` ([`check_classes_file`]).
 pub fn new_model_paths(before: &Config, after: &Config) -> Vec<NewModelPath> {
-    let known: std::collections::HashSet<&std::path::Path> = before
+    let known: std::collections::HashSet<(&str, &std::path::Path)> = before
         .models
         .iter()
-        .flat_map(|m| std::iter::once(m.path.as_path()).chain(m.classes.as_deref()))
+        .flat_map(|m| {
+            std::iter::once(("path", m.path.as_path()))
+                .chain(m.classes.as_deref().map(|c| ("classes", c)))
+        })
         .collect();
     let mut out = Vec::new();
     for m in &after.models {
         for (field, p) in [("path", Some(&m.path)), ("classes", m.classes.as_ref())] {
             if let Some(p) = p
-                && !known.contains(p.as_path())
+                && !known.contains(&(field, p.as_path()))
             {
                 out.push(NewModelPath {
                     model: m.effective_name(),
@@ -462,6 +467,41 @@ pub fn new_model_paths(before: &Config, after: &Config) -> Vec<NewModelPath> {
         }
     }
     out
+}
+
+/// The rule of a classes file chosen in the web UI: a `.yaml` / `.yml` by name, and not inside a
+/// protected folder of the data root, also through a link ([`crate::config::inside_protected`]).
+/// Never the loader's rule: a config file (and `add-model`) may name any file.
+pub fn check_classes_file(p: &std::path::Path, data_root: &std::path::Path) -> Result<()> {
+    if !crate::resources::actions::is_classes_file(p) {
+        anyhow::bail!(
+            "the classes file {} must be a .yaml or .yml file; rename it, or set `classes` in the \
+             config file",
+            p.display()
+        );
+    }
+    if let Some(d) = crate::config::inside_protected(p, data_root) {
+        anyhow::bail!(
+            "the classes file {} is inside {}, which keeps the service's secrets or the programs \
+             it runs; move it beside the model",
+            p.display(),
+            d.display()
+        );
+    }
+    Ok(())
+}
+
+/// [`check_classes_file`] for every `classes` of `after` that is new against `before`
+/// ([`new_model_paths`]), as typed or as found beside a model added by path.
+pub fn check_new_classes(before: &Config, after: &Config) -> Result<()> {
+    let root = after.data_root();
+    for n in new_model_paths(before, after) {
+        if n.field == "classes" {
+            check_classes_file(&after.data_path(&n.path), &root)
+                .map_err(|e| anyhow::anyhow!("models: model '{}': {e:#}", n.model))?;
+        }
+    }
+    Ok(())
 }
 
 /// The "Night / IR" fieldset: `night_confidence_threshold` and `night_person_threshold`
@@ -1760,6 +1800,42 @@ mod tests {
                     "/far/away/other.yaml".into()
                 ),
                 ("c".to_string(), "path", "/x/c.onnx".into()),
+            ]
+        );
+    }
+
+    /// A file saved first as a `path` is still new as `classes`, and the other way round; within
+    /// one field a value may move between entries.
+    #[test]
+    fn class_file_known_as_a_path_is_still_new() {
+        let entry = |path: &str, classes: Option<&str>| ModelConfig {
+            path: path.into(),
+            classes: classes.map(Into::into),
+            ..Default::default()
+        };
+        let config = |models| Config {
+            models,
+            ..Default::default()
+        };
+        let before = config(vec![
+            entry("notes.txt", None),
+            entry("a.onnx", Some("a.yaml")),
+            entry("b.onnx", None),
+        ]);
+        let after = config(vec![
+            entry("a.onnx", Some("notes.txt")),
+            entry("b.onnx", Some("a.yaml")),
+            entry("a.yaml", None),
+        ]);
+        let got: Vec<(&str, PathBuf)> = new_model_paths(&before, &after)
+            .into_iter()
+            .map(|n| (n.field, n.path))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("classes", PathBuf::from("notes.txt")),
+                ("path", PathBuf::from("a.yaml"))
             ]
         );
     }

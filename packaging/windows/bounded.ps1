@@ -342,6 +342,26 @@ function Get-BopUninstallWait([string]$Log, $End) {
     return [pscustomobject]@{ Line = $line; Problem = $problem }
 }
 
+# What is wrong with the firewall rules of an install, '' when nothing is: exactly the two rules
+# for these ports (a rule left from another port counts as wrong), each for its TCP port and for
+# the service's exe $Program only. Windows may keep the program's path with a variable in it.
+function Get-BopFirewallProblem([int]$HttpPort, [int]$HttpsPort, [string]$Program) {
+    $want = @{ "Blue Onyx Prism ($HttpPort)" = "$HttpPort"; "Blue Onyx Prism HTTPS ($HttpsPort)" = "$HttpsPort" }
+    $rules = @(Get-NetFirewallRule -DisplayName 'Blue Onyx Prism*' -ErrorAction SilentlyContinue)
+    $have = @($rules | ForEach-Object { $_.DisplayName } | Sort-Object) -join ', '
+    $expect = @($want.Keys | Sort-Object) -join ', '
+    if ($have -cne $expect) { return "the firewall rules are '$have', expected '$expect'" }
+    foreach ($rule in $rules) {
+        $name = $rule.DisplayName
+        $filter = $rule | Get-NetFirewallPortFilter
+        $port = @($filter.LocalPort) -join ','
+        if ($filter.Protocol -ne 'TCP' -or $port -ne $want[$name]) { return "the firewall rule '$name' is for $($filter.Protocol) port '$port'" }
+        $app = [Environment]::ExpandEnvironmentVariables([string]($rule | Get-NetFirewallApplicationFilter).Program)
+        if ($app -ine $Program) { return "the firewall rule '$name' is for the program '$app', expected '$Program'" }
+    }
+    return ''
+}
+
 # Stop-Service, then wait (at most 60 s) for its process to end. Returns Wait-ServiceProcessEnd's
 # answer; the caller prints Text as a notice and fails when Ended is false.
 function Stop-ServiceAndWait([string]$Service, [string]$What) {

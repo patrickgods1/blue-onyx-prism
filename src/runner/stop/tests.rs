@@ -288,6 +288,8 @@ fn kill_own_in_ends_a_recorded_child() {
 }
 
 /// The orphan sweep runs once per data root and process: a second call does not sweep again.
+/// With normal rights: an elevated process may not sweep at all ([`crate::children::may_sweep`]), and
+/// Windows CI runs elevated.
 #[test]
 fn the_orphan_sweep_runs_once_per_data_root() {
     let root = std::env::temp_dir().join(format!("bop_sweep_{}", uuid::Uuid::new_v4()));
@@ -300,11 +302,17 @@ fn the_orphan_sweep_runs_once_per_data_root() {
         });
         std::fs::write(root.join(crate::children::FILE), file.to_string()).unwrap();
     };
+    let sweep = || {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        with_test_policy("test", Class::NoRuntime, Elevation::None, || {
+            sweep_orphans_once(&root)
+        })
+    };
     stale();
-    sweep_orphans_once(&root);
+    sweep();
     assert!(Registry::new(&root).entries().unwrap().is_empty());
     stale();
-    sweep_orphans_once(&root);
+    sweep();
     assert_eq!(
         Registry::new(&root).entries().unwrap().len(),
         1,
@@ -382,7 +390,9 @@ fn service_manager_stop_budgets_cover_the_app_s_hard_bound() {
     // RA-027: the MSI runs it too, scheduled after the service is installed, and its smoke test
     // checks the value the SCM stored (milliseconds).
     let wxs = repo_file("packaging/windows/main.wxs");
-    assert!(wxs.contains(r#"ExeCommand="--set-preshutdown-timeout""#));
+    assert!(wxs.contains(
+        "&quot;[INSTALLFOLDER]blue-onyx-prism-service.exe&quot; --set-preshutdown-timeout"
+    ));
     assert!(wxs.contains(r#"<Custom Action="SetServicePreshutdownTimeout""#));
     let smoke = repo_file("packaging/windows/smoke-test.ps1");
     assert_eq!(
@@ -406,6 +416,22 @@ fn the_install_scripts_open_the_firewall_on_domain_and_private_only() {
         wxs.matches(r#"Profile="[BOP_FIREWALL_PROFILES]""#).count(),
         2
     );
+    // Both for the service's program only, so nothing else that listens on a port gets a rule.
+    assert_eq!(ps1.matches("-Program $exe").count(), 2);
+    assert_eq!(wxs.matches("<fire:FirewallException ").count(), 2);
+    assert_eq!(
+        wxs.matches(r#"Program="[INSTALLFOLDER]blue-onyx-prism-service.exe""#)
+            .count(),
+        2
+    );
+}
+
+/// The MSI starts no program in a console of its own: an EXE custom action would open one that
+/// runs as SYSTEM on the signed-in user's desktop. Everything goes through `WixQuietExec`.
+#[test]
+fn the_msi_runs_no_program_in_a_visible_console() {
+    let wxs = repo_file("packaging/windows/main.wxs");
+    assert!(!wxs.contains("ExeCommand="));
 }
 
 #[test]

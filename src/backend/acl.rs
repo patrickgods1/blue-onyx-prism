@@ -15,9 +15,241 @@
 //! secrets that inherits its DACL from an installer-made data root is private already: an
 //! allowlist of Administrators, SYSTEM, the service's SID, this account, OWNER RIGHTS and
 //! inherit-only CREATOR OWNER ([`crate::private_dir`], audit S1c N2 and its review's S1).
+//!
+//! [`hold_folders`] keeps folders of secrets from being swapped for links while an elevated command
+//! sets their permissions and writes in them.
 
 use anyhow::Result;
 use std::path::Path;
+
+/// Folders held by [`hold_folders`] until this is dropped (off Windows: nothing).
+#[derive(Debug, Default)]
+pub struct Held {
+    #[cfg(windows)]
+    _placeholder: Option<std::fs::File>,
+    #[cfg(windows)]
+    _folders: Vec<std::fs::File>,
+}
+
+/// Hold `folders`, each one directly in the one before it, as plain folders of their own: while
+/// the answer lives none of them can be renamed, deleted or turned into a junction, so what is done
+/// to them by path reaches them and nothing else. An error when one is a link. Windows only; a
+/// no-op elsewhere.
+///
+/// The service's account may write in these folders, and an *empty* folder it may write in can be
+/// made a junction in place. So, in this order:
+/// 1. each folder is opened as itself (never through a link), for listing (Windows ignores the
+///    share mode of a handle that only reads attributes) and without sharing deletion;
+/// 2. a placeholder file is made in the innermost one and held the same way (a folder with
+///    something in it cannot become a junction); it goes when its handle closes, a crash included;
+/// 3. only then is it checked on the handles that each one lies in the one before it, the
+///    placeholder in the last (a link that was there for a moment had sent it elsewhere), and that
+///    none is a link.
+///
+/// The folder above the first one is the caller's: the data root may be a junction an administrator
+/// made.
+pub fn hold_folders(folders: &[&Path]) -> Result<Held> {
+    #[cfg(windows)]
+    {
+        windows_hold(folders)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folders;
+        Ok(Held::default())
+    }
+}
+
+#[cfg(windows)]
+fn windows_hold(folders: &[&Path]) -> Result<Held> {
+    use anyhow::Context as _;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let mut held = Vec::with_capacity(folders.len());
+    for dir in folders {
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(dir)
+            .with_context(|| format!("holding {} while it is changed", dir.display()))?;
+        held.push(handle);
+    }
+    let Some(innermost) = folders.last() else {
+        return Ok(Held::default());
+    };
+    let name = innermost.join(format!(".hold-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let placeholder = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(&name)
+        .with_context(|| format!("making {} to hold its folder", name.display()))?;
+    let mut above: Option<std::path::PathBuf> = None;
+    for (dir, handle) in folders.iter().zip(&held) {
+        let real = final_path(handle)?;
+        let link = handle
+            .metadata()
+            .with_context(|| format!("reading {}", dir.display()))?
+            .file_attributes()
+            & FILE_ATTRIBUTE_REPARSE_POINT.0
+            != 0;
+        if link || above.as_deref().is_some_and(|a| real.parent() != Some(a)) {
+            return Err(is_a_link(dir));
+        }
+        above = Some(real);
+    }
+    if final_path(&placeholder)?.parent() != above.as_deref() {
+        return Err(is_a_link(innermost));
+    }
+    // Once more, now that the placeholder is known to be in the innermost folder: from here on none
+    // can change.
+    for (dir, handle) in folders.iter().zip(&held) {
+        let attributes = handle
+            .metadata()
+            .with_context(|| format!("reading {}", dir.display()))?
+            .file_attributes();
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(is_a_link(dir));
+        }
+    }
+    Ok(Held {
+        _placeholder: Some(placeholder),
+        _folders: held,
+    })
+}
+
+#[cfg(windows)]
+fn is_a_link(dir: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} is a link (a symlink, junction or other reparse point), or was swapped for one just \
+         now, so no secret is written there and no permission changed; remove the link and run the \
+         command again",
+        dir.display()
+    )
+}
+
+/// Where the open file or folder really is (`\Device\HarddiskVolume3\...`, which every volume has),
+/// for comparing two open handles.
+#[cfg(windows)]
+fn final_path(file: &std::fs::File) -> Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_NT};
+    // The longest path Windows has.
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: the handle is open for as long as `file` is borrowed; `buf` is writable and the binding
+    // passes its length along.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, VOLUME_NAME_NT)
+    } as usize;
+    match buf.get(..len) {
+        Some(path) if len > 0 => Ok(std::ffi::OsString::from_wide(path).into()),
+        _ => Err(anyhow::Error::new(std::io::Error::last_os_error())
+            .context("asking where an open folder is")),
+    }
+}
+
+/// Turn the empty folder `dir` into a junction to `target` in place, as any account that may write
+/// in it can (`packaging/windows/junction-racer.ps1` does the same): what the tests of
+/// [`hold_folders`] try.
+#[cfg(all(test, windows))]
+pub(crate) fn junction_in_place(dir: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(
+            device: *mut core::ffi::c_void,
+            code: u32,
+            input: *const core::ffi::c_void,
+            input_len: u32,
+            output: *mut core::ffi::c_void,
+            output_len: u32,
+            returned: *mut u32,
+            overlapped: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const MOUNT_POINT: u32 = 0xA000_0003;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const SHARE_ALL: u32 = 0x7;
+    const AS_ITSELF: u32 = 0x0200_0000 | 0x0020_0000;
+    let bytes = |text: &std::ffi::OsStr| -> Vec<u8> {
+        text.encode_wide().flat_map(u16::to_le_bytes).collect()
+    };
+    let mut nt = std::ffi::OsString::from(r"\??\");
+    nt.push(target);
+    let (real, shown) = (bytes(&nt), bytes(target.as_os_str()));
+    let short = |n: usize| u16::try_from(n).unwrap().to_le_bytes();
+    let mut b = Vec::new();
+    b.extend(MOUNT_POINT.to_le_bytes());
+    b.extend(short(8 + real.len() + 2 + shown.len() + 2));
+    b.extend(short(0));
+    b.extend(short(0));
+    b.extend(short(real.len()));
+    b.extend(short(real.len() + 2));
+    b.extend(short(shown.len()));
+    b.extend(&real);
+    b.extend([0, 0]);
+    b.extend(&shown);
+    b.extend([0, 0]);
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(AS_ITSELF)
+        .open(dir)?;
+    let mut returned = 0u32;
+    // SAFETY: `handle` is open; `b` is a complete REPARSE_DATA_BUFFER of the length given, alive for
+    // the call; there is no output buffer, and `returned` is a live out value.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            b.as_ptr().cast(),
+            u32::try_from(b.len()).unwrap(),
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// What the service's account could try on a folder of secrets: a rename, a delete and a junction in
+/// place, each of which must fail.
+#[cfg(all(test, windows))]
+pub(crate) fn assert_held(dir: &Path, target: &Path) {
+    let aside = dir.with_file_name("moved-aside");
+    assert!(
+        std::fs::rename(dir, &aside).is_err(),
+        "{} was renamed",
+        dir.display()
+    );
+    assert!(
+        std::fs::remove_dir(dir).is_err(),
+        "{} was deleted",
+        dir.display()
+    );
+    assert!(
+        junction_in_place(dir, target).is_err(),
+        "{} became a junction",
+        dir.display()
+    );
+}
 
 /// Whether `dir`'s DACL is protected from inheritance (Windows: `GetNamedSecurityInfoW` with
 /// `DACL_SECURITY_INFORMATION`, then `SE_DACL_PROTECTED` in the descriptor's control bits). An
@@ -1167,5 +1399,48 @@ mod tests {
         assert!(dacl_protected(&dir).unwrap());
         std::fs::remove_dir_all(&dir).ok();
         assert!(dacl_protected(&dir).is_err());
+    }
+
+    /// Held folders cannot be renamed, deleted or made a junction, and leave nothing behind; let go,
+    /// an empty one can (the control), and is then refused.
+    #[cfg(windows)]
+    #[test]
+    fn held_folders_stay_what_they_are() {
+        let d = crate::test_dirs::TempDir::new("hold");
+        let target = d.join("target");
+        let (tools, hf) = (d.join("tools"), d.join("tools").join("hf"));
+        std::fs::create_dir_all(&hf).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let held = hold_folders(&[&tools, &hf]).unwrap();
+        assert_held(&hf, &target);
+        assert_held(&tools, &target);
+        // Writing in them goes on.
+        std::fs::write(hf.join("token.tmp"), b"x").unwrap();
+        std::fs::rename(hf.join("token.tmp"), hf.join("token")).unwrap();
+        std::fs::remove_file(hf.join("token")).unwrap();
+        drop(held);
+        assert!(std::fs::read_dir(&hf).unwrap().next().is_none());
+
+        junction_in_place(&hf, &target).unwrap();
+        let e = hold_folders(&[&tools, &hf]).unwrap_err().to_string();
+        assert!(e.contains("is a link"), "{e}");
+        // A link further up sends the inner folder elsewhere.
+        std::fs::create_dir(target.join("hf")).unwrap();
+        let linked = d.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        junction_in_place(&linked, &target).unwrap();
+        assert!(hold_folders(&[&linked, &linked.join("hf")]).is_err());
+        assert!(
+            std::fs::read_dir(target.join("hf"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn holding_folders_does_nothing_elsewhere() {
+        hold_folders(&[Path::new("/not/there")]).unwrap();
     }
 }

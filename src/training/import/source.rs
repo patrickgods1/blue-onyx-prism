@@ -2,8 +2,9 @@
 //! included), a video URL, or pinned open footage. Pure planning plus a directory walk:
 //! [`discover`] lists the videos and images under a path (Blue Iris `.bvr` clips are counted and
 //! explained, never read), [`check_url`] refuses URLs of unsecured-camera aggregators, internal
-//! hosts and anything but http(s), [`check_resolved`] refuses names that resolve to an internal
-//! address, [`check_license`] enforces the per-import licence confirmation, and
+//! hosts, user names and passwords, and anything but http(s), [`check_resolved`] refuses names that
+//! resolve to an internal address, [`redact_url`] is how a URL is shown and recorded,
+//! [`check_license`] enforces the per-import licence confirmation, and
 //! [`blue_iris_time`] (wall time in the configured zone) / [`camera_of`] read Blue Iris file names
 //! (`Driveway.20240315_083012.mp4`).
 
@@ -51,14 +52,15 @@ pub enum ImportSource {
 }
 
 impl ImportSource {
-    /// Short text for titles and the provenance (`clip.mp4`, `https://...`, `meva-sample`).
+    /// Short text for titles and the provenance (`clip.mp4`, `https://...` as [`redact_url`]
+    /// shows it, `meva-sample`).
     pub fn describe(&self) -> String {
         match self {
             ImportSource::Path(p) => p.file_name().map_or_else(
                 || p.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            ImportSource::Url(u) => u.clone(),
+            ImportSource::Url(u) => redact_url(u),
             ImportSource::Dataset(d) => d.clone(),
         }
     }
@@ -349,6 +351,50 @@ fn host_of(url: &str) -> Option<String> {
     (!h.is_empty()).then_some(h)
 }
 
+/// Sites whose page URL names the video in its query: the host (and its subdomains) and the
+/// parameter with the ID.
+const SITE_ID_PARAMS: [(&str, &str); 4] = [
+    ("youtube.com", "v"),
+    ("youtube-nocookie.com", "v"),
+    ("facebook.com", "v"),
+    ("dailymotion.com", "video"),
+];
+
+/// `url` as titles, logs and records show it: without a user name, query and fragment, where
+/// passwords, signatures and tokens are. The video ID of a site in [`SITE_ID_PARAMS`] stays, or
+/// the text would not say which video it is.
+pub fn redact_url(url: &str) -> String {
+    let no_fragment = url.split('#').next().unwrap_or_default();
+    let (page, query) = no_fragment.split_once('?').unwrap_or((no_fragment, ""));
+    let mut out = match page.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = authority.rsplit('@').next().unwrap_or_default();
+            format!("{scheme}://{host}{path}")
+        }
+        None => page.to_string(),
+    };
+    let host = host_of(&url.to_ascii_lowercase()).unwrap_or_default();
+    let param = SITE_ID_PARAMS
+        .iter()
+        .find(|(site, _)| host == *site || host.ends_with(&format!(".{site}")))
+        .map(|(_, p)| *p);
+    let id = param.and_then(|p| {
+        query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == p)
+    });
+    if let Some((k, v)) = id
+        && (1..=64).contains(&v.len())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        out.push_str(&format!("?{k}={v}"));
+    }
+    out
+}
+
 /// The site a URL import names its camera after when none is given: the URL's host without
 /// credentials, port, brackets or a leading `www.` ([`host_of`]; QA-107: never the user name of
 /// `https://user:pw@host/`), else `web`.
@@ -464,7 +510,8 @@ fn is_internal_v6(ip: Ipv6Addr) -> bool {
         || embedded_v4(ip).is_some_and(is_internal_v4)
 }
 
-/// `ip` is not on the public internet.
+/// `ip` is not on the public internet. Its twin in `scripts/import_footage.py` checks each
+/// connection of the download (a parity test keeps them equal).
 fn is_internal_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_internal_v4(v4),
@@ -532,14 +579,16 @@ fn check_host(url: &str, host: &str) -> Result<()> {
     Ok(())
 }
 
-/// Check a video URL: http(s) only,/// Check a video URL: http(s) only, a host, not on the [`DENYLIST`] of unsecured-camera
-/// aggregators (the host or any parent domain), and not an internal host (see [`check_host`]).
-/// Returns the URL trimmed. Pure: no network, so it also runs when a queued job starts.
+/// Check a video URL: http(s) only, a host, not on the [`DENYLIST`] of unsecured-camera
+/// aggregators (the host or any parent domain), not an internal host (see [`check_host`]), and no
+/// user name or password, which would end up in the dataset's records. Returns the URL trimmed. No
+/// error repeats more of the URL than its host or scheme. Pure: no network, so it also runs when a
+/// queued job starts.
 ///
 /// This stops a URL from pointing at the service's own network; [`check_resolved`] does the same
-/// for a name that resolves there. Neither covers redirects: yt-dlp follows them in Python, so a
-/// public URL that redirects to a private address still gets there, and so does a name whose
-/// DNS answer changes after the plan. Closing that needs a hook inside yt-dlp.
+/// for a name that resolves there. Both answer before anything is queued; what decides is
+/// `ConnectGuard` in `scripts/import_footage.py`, which applies [`is_internal_ip`]'s rules to
+/// every connection of the download: redirects, playlist segments, a DNS answer that changed.
 pub fn check_url(url: &str) -> Result<String> {
     let u = url.trim();
     if u.is_empty() {
@@ -550,10 +599,16 @@ pub fn check_url(url: &str) -> Result<String> {
     }
     let lower = u.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        // Only a scheme is repeated: the text before a colon can also be a user name.
+        let got = u.split_once("://").map_or("no scheme", |(s, _)| s);
+        let got = if got.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
+            got
+        } else {
+            "something else"
+        };
         bail!(
-            "only http:// and https:// video URLs can be imported (got {}); for a camera stream, \
-             record a clip and import the file",
-            u.split(':').next().unwrap_or("?")
+            "only http:// and https:// video URLs can be imported (got {got}); for a camera \
+             stream, record a clip and import the file"
         );
     }
     let Some(host) = host_of(&lower) else {
@@ -570,6 +625,13 @@ pub fn check_url(url: &str) -> Result<String> {
         );
     }
     check_host(&lower, &host)?;
+    if authority_of(&lower).is_some_and(|a| a.contains('@')) {
+        bail!(
+            "the URL has a user name or password (before the @), which the import would have to \
+             keep in its records; give the URL without it, or download the video yourself and \
+             import the file"
+        );
+    }
     Ok(u.to_string())
 }
 
@@ -939,12 +1001,145 @@ mod tests {
             "https://1.example.com/v.mp4",
             "https://xn--bcher-kva.example/v.mp4",
             "https://example.com:8443/v.mp4",
-            "https://user:pw@example.com/v.mp4",
+            "https://example.com/@user:pw/v.mp4",
             "https://example.com/127.0.0.1/\\x",
             "https://example.com/?u=http://127.0.0.1/",
         ] {
             assert!(check_url(ok).is_ok(), "{ok}: {:?}", check_url(ok));
         }
+    }
+
+    /// A user name or password in the URL is refused, in words that do not repeat it.
+    #[test]
+    fn user_info_is_refused_and_never_repeated() {
+        for bad in [
+            "https://alice:hunter2@example.com/v.mp4",
+            "https://hunter2@example.com/v.mp4",
+            "https://@example.com/v.mp4",
+            "https://alice:hunter2@example.com:8443/v.mp4?x=1",
+            "https://alice:hunter2@8.8.8.8/",
+        ] {
+            let e = check_url(bad).unwrap_err().to_string();
+            assert!(e.contains("user name or password"), "{bad}: {e}");
+            assert!(!e.contains("hunter2") && !e.contains("alice"), "{e}");
+        }
+        // Neither does any other refusal.
+        for bad in [
+            "alice:hunter2@example.com/v.mp4",
+            "hunter2@example.com/v.mp4",
+            "example.com/v.mp4?sig=hunter2",
+            "ftp://alice:hunter2@example.com/v.mp4",
+            "https://alice:hunter2@192.168.1.1/",
+            "https://alice:hunter2@insecam.org/",
+            "https://alice:hunter2@bad host/",
+        ] {
+            let e = check_url(bad).unwrap_err().to_string();
+            assert!(!e.contains("hunter2") && !e.contains("alice"), "{e}");
+        }
+        let e = check_url("rtsp://192.168.1.10/stream").unwrap_err();
+        assert!(e.to_string().contains("got rtsp"), "{e}");
+    }
+
+    /// Titles and records name the video without what the URL may keep secret.
+    #[test]
+    fn a_shown_url_has_no_query_but_a_known_sites_video_id() {
+        for (url, shown) in [
+            (
+                "https://cdn.example.com/a/v.mp4?X-Amz-Signature=abc&v=1#t=3",
+                "https://cdn.example.com/a/v.mp4",
+            ),
+            ("https://example.com?sig=abc", "https://example.com"),
+            ("https://example.com#tok", "https://example.com"),
+            ("https://u:p@Example.com/@me/v", "https://Example.com/@me/v"),
+            (
+                "https://www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&si=tok#x",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ),
+            (
+                "https://YouTube.com./watch?v=dQw4w9WgXcQ",
+                "https://YouTube.com./watch?v=dQw4w9WgXcQ",
+            ),
+            (
+                "https://youtu.be/dQw4w9WgXcQ?si=tok",
+                "https://youtu.be/dQw4w9WgXcQ",
+            ),
+            (
+                "https://www.facebook.com/watch/?v=123&tok=x",
+                "https://www.facebook.com/watch/?v=123",
+            ),
+            // Not that site, and not an ID.
+            (
+                "https://youtube.com.example.org/watch?v=abc",
+                "https://youtube.com.example.org/watch",
+            ),
+            (
+                "https://www.youtube.com/watch?v=a%20b",
+                "https://www.youtube.com/watch",
+            ),
+            (
+                "https://www.youtube.com/watch?v=",
+                "https://www.youtube.com/watch",
+            ),
+        ] {
+            assert_eq!(redact_url(url), shown);
+            assert_eq!(ImportSource::Url(url.into()).describe(), shown);
+        }
+    }
+
+    /// `is_internal_ip` and its twin in `scripts/import_footage.py`, which checks every connection
+    /// of the download, agree: on the shared table, and on both sides of every bit boundary around
+    /// its addresses.
+    #[test]
+    fn the_connect_time_check_has_the_same_rules() {
+        #[derive(serde::Deserialize)]
+        struct Table {
+            internal: Vec<IpAddr>,
+            public: Vec<IpAddr>,
+        }
+        let t: Table =
+            serde_json::from_str(include_str!("../../../tests/data/import_internal_ips.json"))
+                .unwrap();
+        let mut ips = Vec::new();
+        for (list, want) in [(&t.internal, true), (&t.public, false)] {
+            assert!(list.len() > 20);
+            for ip in list {
+                assert_eq!(is_internal_ip(*ip), want, "{ip}");
+                ips.push(*ip);
+                match ip {
+                    IpAddr::V4(v) => {
+                        ips.extend((0..32).map(|b| IpAddr::V4((u32::from(*v) ^ (1 << b)).into())))
+                    }
+                    IpAddr::V6(v) => {
+                        ips.extend((0..128).map(|b| IpAddr::V6((u128::from(*v) ^ (1 << b)).into())))
+                    }
+                }
+            }
+        }
+        let Some(python) = crate::training::progress::test_python::python3("internal addresses")
+        else {
+            return;
+        };
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/import_footage.py");
+        let code = "import importlib.util, sys\n\
+                    s = importlib.util.spec_from_file_location('m', sys.argv[1])\n\
+                    m = importlib.util.module_from_spec(s)\n\
+                    s.loader.exec_module(m)\n\
+                    for l in sys.stdin.read().split():\n    print(int(m.is_internal_ip(l)))\n";
+        let input: String = ips.iter().map(|ip| format!("{ip}\n")).collect();
+        let out = crate::training::progress::test_python::run(
+            python,
+            &["-I", "-B", "-c", code, script],
+            &input,
+        );
+        let said = String::from_utf8(out.stdout).unwrap();
+        let said: Vec<bool> = said.lines().map(|l| l.trim() == "1").collect();
+        assert_eq!(said.len(), ips.len());
+        let differ: Vec<_> = ips
+            .iter()
+            .zip(&said)
+            .filter(|(ip, py)| is_internal_ip(**ip) != **py)
+            .collect();
+        assert!(differ.is_empty(), "Python answers otherwise for {differ:?}");
     }
 
     /// The number forms read as `inet_aton` reads them.

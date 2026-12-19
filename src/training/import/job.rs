@@ -337,14 +337,63 @@ fn self_check_line(ev: &serde_json::Value, hwaccel: &str) -> String {
     )
 }
 
+/// The file with the URL for `import_footage.py fetch-url` (`{"url", "shown"}`), readable by this
+/// account only and removed when dropped: an argument would show a signed URL to every account of
+/// the machine, and a kept work folder must not hold it.
+struct UrlFile(PathBuf);
+
+impl UrlFile {
+    fn write(dir: &Path, url: &str) -> Result<Self> {
+        let path = dir.join("url.json");
+        let text = serde_json::json!({"url": url, "shown": source::redact_url(url)}).to_string();
+        let options = crate::fsx::Options {
+            create_parent: true,
+            private: true,
+            ..Default::default()
+        };
+        crate::fsx::write_atomic_with(&path, text.as_bytes(), &options)
+            .with_context(|| format!("writing {}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for UrlFile {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0) {
+            tracing::warn!("could not remove {}: {e}", self.0.display());
+        }
+    }
+}
+
 /// The provenance's site metadata of yt-dlp's `fetched` event `ev` (the event without its
-/// `event` and `file`), and a warning when the licence it reports is neither the confirmed
+/// `event` and `file`; the page URL and ID without the query unless yt-dlp knows the site, whose
+/// page and ID say what the licence belongs to; a page that is the URL `asked` for loses it
+/// always, as `import_footage.py` has done already), and a warning when the licence it reports is neither the confirmed
 /// `license` nor contains it (or is contained in it), case aside.
-fn site_info(ev: &serde_json::Value, license: &str) -> (serde_json::Value, Option<String>) {
+fn site_info(
+    ev: &serde_json::Value,
+    asked: &str,
+    license: &str,
+) -> (serde_json::Value, Option<String>) {
+    let bare = |u: &str| u.split('#').next().unwrap_or_default().to_string();
     let mut site = ev.clone();
     if let Some(o) = site.as_object_mut() {
         o.remove("event");
         o.remove("file");
+        let known = o
+            .get("extractor")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|e| !e.is_empty() && !e.eq_ignore_ascii_case("generic"));
+        if let Some(serde_json::Value::String(u)) = o.get_mut("webpage_url") {
+            *u = if !known || bare(u) == bare(asked) {
+                source::redact_url(u)
+            } else {
+                bare(u)
+            };
+        }
+        if !known && let Some(serde_json::Value::String(id)) = o.get_mut("id") {
+            id.truncate(id.find(['?', '#']).unwrap_or(id.len()));
+        }
     }
     let warning = site
         .get("license")
@@ -394,7 +443,7 @@ impl ImportJob {
                 c.kind.into()
             },
             path: (url.is_none()).then(|| c.origin.display().to_string()),
-            url: url.map(|(u, _)| u.clone()),
+            url: url.map(|(u, _)| source::redact_url(u)),
             attribution: dataset
                 .as_ref()
                 .map(|_| catalog::MEVA_ATTRIBUTION.to_string()),
@@ -825,6 +874,7 @@ impl ImportJob {
         self.step(report, 3, 50, "downloading the video with yt-dlp");
         let dl = self.work.join("download");
         let mut fetched: Option<serde_json::Value> = None;
+        let url_file = UrlFile::write(&self.work, u)?;
         pyenv::run_script(
             runner,
             &self.paths,
@@ -834,8 +884,8 @@ impl ImportJob {
             vec![
                 script()?,
                 "fetch-url".into(),
-                "--url".into(),
-                u.into(),
+                "--url-file".into(),
+                url_file.0.clone().into_os_string(),
                 "--out".into(),
                 dl.clone().into_os_string(),
                 "--max-bytes".into(),
@@ -873,6 +923,7 @@ impl ImportJob {
             &guard.stop,
         )
         .context("downloading the video")?;
+        drop(url_file);
         let ev = fetched.ok_or_else(|| anyhow!("yt-dlp reported no downloaded file"))?;
         let file = PathBuf::from(
             ev.get("file")
@@ -884,7 +935,7 @@ impl ImportJob {
         }
         let host = source::site_of(u);
         let camera = source::camera_of(&file, self.request.camera.as_deref().or(Some(&host)));
-        let (site, warning) = site_info(&ev, license);
+        let (site, warning) = site_info(&ev, u, license);
         Ok(FetchedUrl {
             video: Video {
                 path: file,

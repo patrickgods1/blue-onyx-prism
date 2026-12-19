@@ -146,6 +146,9 @@ tao = "0.37"
 [target.'cfg(unix)'.dependencies]
 # `setpriority` for low-priority CLI benchmarks (`backend::priority`).
 libc = "0.2"
+# The soft limit of open files (`server::listen`), read without `unsafe`; already in the tree
+# through fs4, same version.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 # Router tests (`ServiceExt::oneshot`); already a transitive dependency of axum.
@@ -171,7 +174,8 @@ copyright = "Patrick Yu"
 section = "net"
 priority = "optional"
 revision = "1"
-depends = "$auto, systemd"
+# util-linux: `runuser`, which the install scriptlet does its work in the data root with.
+depends = "$auto, systemd, util-linux"
 extended-description = """\
 Object-detection HTTP service for Blue Iris (CodeProject.AI-compatible API) on OpenVINO and \
 ONNX Runtime. Installs a systemd service running as the blueonyx user; config and data live in \
@@ -218,3 +222,4 @@ post_uninstall_script = "packaging/linux/rpm/post_uninstall.sh"
 
 [package.metadata.generate-rpm.requires]
 systemd = "*"
+util-linux = "*"

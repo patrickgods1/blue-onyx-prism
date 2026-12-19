@@ -12,6 +12,7 @@ PY=${PYTHON:-python}
 "$PY" -I -c 'import sys, numpy, PIL; print(sys.executable, sys.version.split()[0], "numpy", numpy.__version__, "pillow", PIL.__version__)'
 "$PY" -I scripts/autolabel.py --self-test --parity tests/data/overlaps_parity.json
 "$PY" -I scripts/import_footage.py --self-test
+"$PY" -I scripts/ci/test_import_fetch.py
 "$PY" -I scripts/research/eval_autolabel.py --self-test
 "$PY" -I packaging/release/ci_green.py --self-test
 "$PY" -I scripts/ci/check_deps.py --self-test

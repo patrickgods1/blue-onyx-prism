@@ -572,7 +572,7 @@ Print the one-time setup code that creates the first account in the web UI (made
 
 ### `blue-onyx-prism tls-fingerprint`
 
-Print the SHA-256 fingerprint of the HTTPS certificate (to compare with what the browser shows before accepting it) and the HTTPS addresses of the web UI. Makes the generated certificate when there is none yet; reads `tls_cert_path` when that is set
+Print the SHA-256 fingerprint of the HTTPS certificate (to compare with what the browser shows before accepting it) and the HTTPS addresses of the web UI. Makes the generated certificate when there is none yet; reads `tls_cert_path` when that is set. Run it as the service's account, with the service's config
 
 | Option | Meaning |
 |---|---|
@@ -596,7 +596,7 @@ Write a diagnostics zip for a bug report: version, OS, devices, resources, the c
 
 ### `blue-onyx-prism repair-index`
 
-Write the `index.jsonl` lines a copy of a dataset folder left out, from the sidecars of the frames (a frame with its image and sidecar and no line). Only lines are added; nothing is changed or removed. Safe while the service runs (the index lock is shared); its Review tab shows the frames after a Rescan folder
+Write the `index.jsonl` lines a copy of a dataset folder left out, from the sidecars of the frames (a frame with its image and sidecar and no line). Only lines are added; nothing is changed or removed. Safe while the service runs (the index lock is shared); its Review tab shows the frames after a Rescan folder. On Linux and macOS run it as the service's account, not as root
 
 | Option | Meaning |
 |---|---|

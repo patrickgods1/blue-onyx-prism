@@ -129,6 +129,11 @@ pub fn admit_checkpoint(run_dir: &Path) -> Result<()> {
 /// The job that exports the failed run `r` again: its own name, folder, request and classes.
 /// `cap` supplies the environment's PyTorch build (the export itself runs on the CPU).
 pub fn plan_retry(config: &Config, r: &RunRecord, cap: &Capability) -> Result<TrainJob> {
+    // The record is a file of the training folder: its install folder is checked like a typed one.
+    if let Some(d) = &r.request.install_dir {
+        let d = config.data_path(d);
+        crate::config::check_output_folder("install the model in", &d, &config.data_root())?;
+    }
     admit_checkpoint(&r.run_dir)?;
     let checkpoint = retry_checkpoint(r).map_err(|e| anyhow!(e))?;
     let cap = &cap.for_gpu(r.request.gpu.as_deref())?;
@@ -563,6 +568,41 @@ print("RESULT: " + json.dumps(out))
         assert!(retry_checkpoint(&record(&d, RunState::Cancelled)).is_err());
         assert!(retry_checkpoint(&record(&d, RunState::Running)).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The record's install folder is checked again: the record is a file in the training folder.
+    #[test]
+    fn retry_into_a_protected_folder_is_refused() {
+        let root = crate::test_dirs::TempDir::new("retry-protected");
+        std::fs::create_dir_all(root.join("tools/x")).unwrap();
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+        let run = root.join("training/r1");
+        put(&run.join("data/dataset.json"), 2);
+        put(&run.join("work/run/weights/best.pt"), 2);
+        let config = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        let cap = crate::training::capability::capability(
+            &crate::backend::detect::HardwareInfo::new(
+                "macos",
+                "aarch64",
+                vec![crate::backend::detect::apple_gpu("Apple M1")],
+            ),
+            Some(16.0),
+        );
+        let plan = |dir: Option<PathBuf>| {
+            let mut r = record(&run, RunState::Failed);
+            r.request.install_dir = dir;
+            plan_retry(&config, &r, &cap).map_err(|e| format!("{e:#}"))
+        };
+        for bad in ["tools", "tools/x", "tools/new", "link/x", "openvino"] {
+            let e = plan(Some(root.join(bad))).err().unwrap();
+            assert!(e.contains("the programs it runs"), "{bad}: {e}");
+        }
+        for ok in [None, Some(root.join("mine")), root.parent().map(Into::into)] {
+            plan(ok).unwrap();
+        }
     }
 
     #[test]

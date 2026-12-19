@@ -61,11 +61,20 @@ the address and the certificate's fingerprint:
 
 - TLS 1.2 and 1.3, HTTP/1.1, no client certificates. No HSTS: with a self-signed certificate it would
   make the warning impossible to click through.
-- **Connection limits.** Each port keeps at most 256 connections open, and 32 per address on HTTPS (an
-  IPv6 client counts by its /64); on HTTP the per-address cap is at least the detection in-flight cap, so a
-  busy Blue Iris gets the detection API's own 503 rather than a closed connection. A TLS handshake has
-  10 s. A client that takes no data for 30 s while an answer is being sent is disconnected, and a web UI
-  request body that sends nothing for 30 s is ended (the detection API keeps its 10 s upload deadline).
+- **Connection limits.** A connection past a limit is closed at once.
+  - HTTPS keeps at most 256 connections open, and 32 per address (an IPv6 client counts by its /64).
+  - HTTP keeps at least 256 and grows with the detection in-flight cap, up to 2048. 64 of them are kept
+    for this machine itself (loopback and its own addresses), so other hosts cannot shut out a Blue Iris
+    on the server.
+  - On HTTP a client that `detection_clients` allows may hold 16 connections more than the in-flight cap (at
+    least 32), so a busy Blue Iris gets the detection API's own 503 rather than a closed connection. Any
+    other address may hold 32. No address holds more than half of what is not kept for this machine.
+  - The HTTP total also stays within the process's open-file limit (`ulimit -n`): the limit minus 512, but
+    never under 256. The installed services set 4096, which fits the whole 2048. A container or a copy you
+    start by hand has the limit of its shell or runtime; 1024 gives 512 connections.
+- **Time limits.** A TLS handshake has 10 s. A client that takes no data for 30 s while an answer is being
+  sent is disconnected, and a web UI request body that sends nothing for 30 s is ended (the detection API
+  keeps its 10 s upload deadline).
 - **Detection limits.**
   - Uploads being received hold at most 1 GiB in all (every byte the parser buffers counts, part headers
     included; past it the answer is 503 `upload_budget`).
@@ -267,8 +276,13 @@ it was made; a target under another address needs `tls_config.server_name` set t
   IP address, `localhost`, or a name you list in `allowed_hosts`; any other `Host` gets **403** naming the
   host, and the plain port does not redirect to it. If you open the service by name
   (`https://nas.local:32169/`, or a name a reverse proxy passes on), add that name to `allowed_hosts`.
-  Names match exactly: a subdomain needs its own entry. The detection API and the other open routes
-  accept any `Host`.
+  Names match exactly: a subdomain needs its own entry.
+- **Web pages that use the detection API.** Blue Iris and other programs may call the detection API under
+  any name. A POST that a browser sends (it carries `Origin` or `Sec-Fetch-Site`) is answered only under an
+  IP address, `localhost` or a name in `allowed_hosts`, and only from a page of that same address; anything
+  else gets **403**. So a page of your own, served by a proxy under a host name in front of this server,
+  needs that name in `allowed_hosts`. The open GET routes (`/v1/status`, `/v1/status/updateavailable`,
+  `/v1/vision/custom/list` and the short `/v1/config`) answer under any name.
 - **Reverse proxies.** A proxy is one more client: its users sign in like everyone else.
   - A proxy on this machine makes every request arrive from `127.0.0.1`, so they share its address for the
     wrong-password limit.
@@ -422,7 +436,7 @@ gateway in; a wider network does not.
 
 - **Docker:** Docker Desktop, rootless Docker and the userland proxy replace the client's address with a
   private bridge address, so there the rule cannot tell your LAN from the internet. In the image
-  (`BOP_IN_CONTAINER=1`, set by its entrypoint) the rule is therefore the private ranges (`10.0.0.0/8`,
+  (`BOP_IN_CONTAINER=1`, set in the image) the rule is therefore the private ranges (`10.0.0.0/8`,
   `172.16.0.0/12`, `192.168.0.0/16`, link-local, `fc00::/7`) with no gateway refusal, and every client
   shares one address for the wrong-password limit (passwords and the account lockout still apply). The
   published port is the real gate there: bind it to `127.0.0.1` or to a LAN address of the host
@@ -532,7 +546,8 @@ could have changed. Each command line command is therefore one of two kinds:
   `hf-login`, `hf-logout`, `service ...`, `repair-index`, `list-models`, `add-model`, `download-models`,
   `setup-openvino`, `setup-onnxruntime`, `fetch` without a model export, `list-resources`, `diagnostics`,
   `benchmark --list-datasets`, `train capability|estimate|prepare|classes|list|remove-env`): runs
-  anywhere, elevated or not.
+  elevated or not, on Linux and macOS within the limit of
+  [Commands that write, run as root](#commands-that-write-run-as-root).
   - It loads no runtime and starts no tool; of the system libraries it loads only the GPU drivers' (the
     NVIDIA driver and NVML, DXGI), and it looks for a CUDA toolkit by its files only (so does a command
     that only runs tools, such as `fetch --resource model:<name>`).
@@ -599,6 +614,33 @@ Use one of these instead:
   would load ONNX Runtime with it there is refused; install CUDA 12 and cuDNN 9 system-wide and remove
   `cuda-libs`, or use one of the ways above.
 
+### Commands that write, run as root
+
+On Linux and macOS, a command that writes to the service's data is refused when it runs as root (`sudo`)
+and another account owns the way there. The service's account can edit its own config and put links in its
+own folders, so it could send what root writes somewhere else.
+
+- **Which commands:** every one that changes something, the ones that only create a file in passing
+  included (plain `admin-token`, `tls-fingerprint`). Not asked: the service itself, `service ...`, and what
+  only reads (`list-models`, `list-resources`, `list-devices`, `benchmark --list-datasets`,
+  `repair-index --dry-run`, `train capability|estimate|classes|list`, `train prepare --dry-run`).
+  `diagnostics` is asked too: it packs the config file and the logs into a zip, and a link in their place could
+  name a file that only root may read.
+- **What is asked:** who owns the config file, the data root and each folder the command writes to
+  (`--dir`, `--dest` and the like, else the one the config names), each with every folder above it and
+  every link on the way. Root and the user who ran `sudo` pass. Only the owner counts here, not the mode.
+- **What to do:** the message names the account. Run the command as that account:
+  `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json setup-code`
+  (macOS: `sudo -u _blueonyx`).
+- **When the program's own folder is named:** an archive unpacked as root can keep the owner it was packed
+  with. Give the folder to root: `sudo chown -R root: <folder>`.
+- **In a container** (`BOP_IN_CONTAINER=1`, set in the image) nothing is asked, so `docker exec ...
+  setup-code` works as any user.
+
+On Windows an elevated command holds the folders of secrets (`auth`, `tools\hf`) while it sets their
+permissions and writes in them, so that they cannot be swapped for a link; one that is already a link is
+refused.
+
 ### Services and containers
 
 The Windows service and a service running as its own account (systemd, launchd, Docker's default user) are
@@ -606,7 +648,7 @@ never refused: they are not elevated, or (the Windows service executable) are no
 
 A container run as user 0 (`--user 0`, `user: "0"`) is root and is checked:
 
-- the image's OpenVINO (`/opt/intel/openvino`, installed by the base image as root) and `/app/onnxruntime`
+- the image's OpenVINO (`/opt/intel/openvino`, which the image build gives to root) and `/app/onnxruntime`
   (made by the image build as root) pass while root owns them and neither group nor others may write them;
 - `/app/data` and what the service put there belong to the image user, so
   `/app/data/onnxruntime/cuda-libs`, if there, and any job's tools in `/app/data/tools` are refused.

@@ -262,7 +262,8 @@ pub(super) async fn models_add(
     posted: Result<Form<HashMap<String, String>>, FormRejection>,
 ) -> Response {
     blocking(move || {
-        use crate::resources::actions::{ActionError, CUSTOM_MODEL_ROW, CustomModel};
+        use crate::config_form::{check_classes_file, check_new_classes};
+        use crate::resources::actions::{ActionError, CUSTOM_MODEL_ROW, CustomModel, unquote};
         let fields = match posted {
             Ok(Form(f)) => f,
             Err(e) => {
@@ -303,6 +304,16 @@ pub(super) async fn models_add(
                 }
                 super::browse::allowed_path(&cfg, raw).map_err(|e| e.into_parts())?;
             }
+            // Before the file is read.
+            if let Some(c) = req
+                .classes
+                .as_deref()
+                .map(unquote)
+                .filter(|c| !c.is_empty())
+            {
+                check_classes_file(&cfg.data_path(std::path::Path::new(c)), &cfg.data_root())
+                    .map_err(|e| refused(ActionError::BadRequest(format!("{e:#}"))))?;
+            }
             Ok(req)
         });
         let result = match req {
@@ -310,9 +321,12 @@ pub(super) async fn models_add(
             Ok(req) => {
                 let mut outcome = String::new();
                 let saved = save_config(&state, "config page (add model by path)", |c| {
+                    let before = c.clone();
                     outcome = crate::resources::actions::add_custom_model(c, &req)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    Ok(())
+                    // Also the one found beside the model.
+                    check_new_classes(&before, c)
+                        .map_err(|e| anyhow::anyhow!(ActionError::BadRequest(format!("{e:#}"))))
                 });
                 match saved {
                     Ok(msg) => Ok(format!("{outcome}. {msg}")),
@@ -811,6 +825,50 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
         assert!(b["message"].as_str().unwrap().contains("rfdetr"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// *Add a model by path* takes a `.yaml` / `.yml` classes file outside the protected folders,
+    /// typed or found beside the model, and shows nothing of a file it refuses.
+    #[tokio::test]
+    async fn class_file_rules_of_add_model_by_path() {
+        let (state, root) = resources_state();
+        for d in ["rf", "tools/m"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("m.onnx"), b"x").unwrap();
+        }
+        for f in ["rf/names.txt", "tools/c.yaml", "tools/m/classes.yaml"] {
+            std::fs::write(root.join(f), "names: [a]\n").unwrap();
+        }
+        std::fs::write(root.join("rf/broken.yaml"), "s3cr3t: 1\ns3cr3t: 2\n").unwrap();
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("rf/link"));
+        let add = |path: &str, classes: &str| {
+            let enc = |s: &str| crate::server::encode_uri_component(s);
+            let body = format!("path={}&name=mine&classes={}", enc(path), enc(classes));
+            let state = state.clone();
+            async move {
+                let (s, b) = post_action(&state, "/v1/models/add", &body).await;
+                (s, b["message"].as_str().unwrap_or_default().to_string())
+            }
+        };
+        for (path, classes, want) in [
+            ("rf/m.onnx", "rf/names.txt", ".yaml or .yml"),
+            ("rf/m.onnx", "\"rf/names.txt\"", ".yaml or .yml"),
+            ("rf/m.onnx", "tools/c.yaml", "the programs it runs"),
+            ("rf/m.onnx", "rf/link/c.yaml", "the programs it runs"),
+            ("tools/m", "", "the programs it runs"),
+            ("rf/m.onnx", "rf/broken.yaml", "invalid YAML"),
+        ] {
+            let (s, m) = add(path, classes).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{path} {classes}: {m}");
+            assert!(m.contains(want), "{path} {classes}: {m}");
+            assert!(!m.contains("s3cr3t"), "{m}");
+            let saved = state.config_read().clone();
+            assert!(saved.model("mine").is_none(), "{path} {classes}");
+        }
+        std::fs::write(root.join("rf/ok.YML"), "names: [a]\n").unwrap();
+        let (s, m) = add("rf/m.onnx", "rf/ok.YML").await;
+        assert_eq!(s, StatusCode::OK, "{m}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

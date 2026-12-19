@@ -171,7 +171,8 @@ jobs:
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a -tzip "$NAME.zip" "$NAME" >/dev/null
           else
-            tar -czf "$NAME.tar.gz" "$NAME"
+            # Root's files, whatever this runner's user is, and checked (packaging.yml runs it too).
+            ../packaging/release/pack-archive.sh "$NAME"
           fi
           if command -v sha256sum >/dev/null; then
             sha256sum "$NAME.${{ matrix.ext }}" > "$NAME.${{ matrix.ext }}.sha256"

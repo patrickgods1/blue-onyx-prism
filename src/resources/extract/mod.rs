@@ -441,9 +441,10 @@ fn uv_check(windows: bool, dest: &Path, got: &BTreeSet<String>) -> Result<Vec<St
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::private_dir::nofollow;
         let path = dest.join(name);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        nofollow::open_read(&path)
+            .and_then(|f| nofollow::set_mode(&f, 0o755))
             .with_context(|| format!("making {} executable", path.display()))?;
     }
     #[cfg(not(unix))]
@@ -494,7 +495,8 @@ pub(crate) fn finalize(
 }
 
 fn write_marker(dest: &Path, name: &str, value: &str, got: &mut BTreeSet<String>) -> Result<()> {
-    std::fs::write(dest.join(name), format!("{value}\n"))
+    crate::private_dir::nofollow::create_new(&dest.join(name))
+        .and_then(|mut f| f.write_all(format!("{value}\n").as_bytes()))
         .with_context(|| format!("writing {}", dest.join(name).display()))?;
     got.insert(name.to_string());
     Ok(())
@@ -581,8 +583,8 @@ pub(crate) fn write_entry(
         name.push(".partial");
         name
     });
-    let mut f =
-        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let mut f = crate::private_dir::nofollow::create_new(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
     let allowance = budget.allowance();
     // One byte more than allowed: reaching it proves the entry is too large.
     let mut stoppable = StopRead {
@@ -1446,5 +1448,22 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["libonnxruntime.so.1.24.4"]);
+    }
+
+    /// Only the extracted file itself is made executable, never what a link in its place names.
+    #[cfg(unix)]
+    #[test]
+    fn uv_is_made_executable_through_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::test_dirs::TempDir::new("uv-link");
+        let target = d.join("theirs");
+        std::fs::write(&target, b"x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, d.join("uv")).unwrap();
+        let got = BTreeSet::from(["uv".to_string()]);
+        let e = format!("{:#}", uv_check(false, &d, &got).unwrap_err());
+        assert!(e.contains("is a link"), "{e}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
