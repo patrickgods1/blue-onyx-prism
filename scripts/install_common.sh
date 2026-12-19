@@ -60,6 +60,7 @@ bop_end_processes() {
 # the folders while root works in them. Never ended: the id may be another service's by now. The
 # files of a person (a backup) say nothing about who runs: the one who installs is logged in.
 bop_owner_runs() {
+  # shellcheck disable=SC2044 # the words are numbers, not names
   for _bop_id in $(find "$1/." \( ! -user "$BOP_ACCOUNT" -o ! -group "$BOP_ACCOUNT_GROUP" \) \
     -exec stat "$_bop_opt" %u {} + 2>/dev/null | sort -u); do
     case "$_bop_id" in "" | *[!0-9]* | 0) continue ;; esac

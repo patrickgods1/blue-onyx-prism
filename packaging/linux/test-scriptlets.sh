@@ -652,12 +652,12 @@ PATH="$BIN:$PATH" "$SH" -c '. "$1"; bop_print_urls "$2" /x/blue-onyx-prism' _ \
 grep -q 'https://<this machine>:32169/' "$WORK/urls" || fail "default HTTPS port missing: $(cat "$WORK/urls")"
 grep -q "http://<this machine's IP>:32168 " "$WORK/urls" || fail "default HTTP port missing: $(cat "$WORK/urls")"
 
-setup "bop_print_urls reads no more than the start of a huge file"
-python3 -I -c 'import sys; open(sys.argv[1], "wb").truncate(1 << 42)' "$WORK/huge.json" 2>/dev/null || : > "$WORK/huge.json"
+setup "bop_print_urls reads only the first MiB of a config"
+{ head -c 1048576 /dev/zero | tr '\0' ' '; printf '\n  "port": 9999,\n  "https_port": 9998\n'; } > "$WORK/huge.json"
 PATH="$BIN:$PATH" "$SH" -c '. "$1"; bop_print_urls "$2" /x/blue-onyx-prism' _ \
   "$OPT/scripts/systemd_common.sh" "$WORK/huge.json" > "$WORK/urls" 2>&1 || fail "bop_print_urls failed: $(cat "$WORK/urls")"
-grep -q 'https://<this machine>:32169/' "$WORK/urls" || fail "default HTTPS port missing: $(cat "$WORK/urls")"
-rm "$WORK/huge.json"
+grep -q 'https://<this machine>:32169/' "$WORK/urls" || fail "read past the first MiB: $(cat "$WORK/urls")"
+grep -q "http://<this machine's IP>:32168 " "$WORK/urls" || fail "read past the first MiB: $(cat "$WORK/urls")"
 
 setup "bop_print_urls in launchd wording"
 printf '{\n  "port": 1234,\n  "https_port": 4321\n}\n' > "$WORK/ports.json"
