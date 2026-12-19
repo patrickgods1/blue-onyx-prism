@@ -405,6 +405,13 @@ fn stuck_inference_fails_the_model_and_later_requests_fail_fast() {
         "{}",
         rb.message
     );
+    // Open routes get neither the runtime's error nor why the model is unavailable, whichever
+    // way the request was answered.
+    assert!(ra.public.is_some());
+    assert!(!ra.for_open_route().message.contains("device lost"));
+    let open = rb.for_open_route().message;
+    assert!(open.starts_with("Model 'fake' is unavailable;"), "{open}");
+    assert!(!open.contains("stuck"), "{open}");
     assert!(h.handle.is_stuck());
     // From now on the worker answers at once (the server answers 503 before even queuing): this
     // answer is no timeout's, and nothing reaches the engine.
@@ -416,6 +423,7 @@ fn stuck_inference_fails_the_model_and_later_requests_fail_fast() {
         "{}",
         rc.message
     );
+    assert!(!rc.for_open_route().message.contains("stuck"));
     h.send("later2.jpg").wait();
     assert_eq!(h.script.submits(), submits, "the parked engine is not used");
     h.stop();

@@ -235,7 +235,8 @@ complete set of training boxes:
   `/login` otherwise) and the cross-site check (403).
 - **Folders:** `out_dir` and the import `dir` are checked like the other folder settings (no system folders),
   and must be under a browse root or picked in the native dialog. An `out_dir` that does not exist yet must be
-  inside the browse roots or a picked folder.
+  inside the browse roots or a picked folder. An `out_dir` inside the data root's `auth`, `tools`, `openvino`
+  or `onnxruntime` is refused (403, `config::check_output_folder`).
 - **Build and report:** an export is built in a hidden folder and appears under its name only once complete,
   so a failed one is never offered to training.
   - The answer's `lost_frames` and `unreadable_folders` count reviewed frames left out because their image or

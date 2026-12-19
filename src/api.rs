@@ -58,6 +58,12 @@ pub struct VisionDetectionResponse {
     /// as the verify lane, read this instead of matching `message`.
     #[serde(skip)]
     pub dropped: Option<crate::metrics::DropReason>,
+    /// Set when `message` holds an internal reason (a runtime's error, why a model did not
+    /// load): what an open route says instead ([`Self::for_open_route`]). In-process only like
+    /// `dropped`; an answer without it, such as one about an image that cannot be read, is the
+    /// same everywhere.
+    #[serde(skip)]
+    pub public: Option<String>,
 }
 
 impl VisionDetectionResponse {
@@ -70,6 +76,17 @@ impl VisionDetectionResponse {
             moduleId: crate::MODULE_ID.to_string(),
             ..Default::default()
         }
+    }
+
+    /// The answer as a route without sign-in gives it: an internal reason in `message` and
+    /// `error` is replaced by its `public` text; the log has the reason.
+    #[must_use]
+    pub fn for_open_route(mut self) -> Self {
+        if let Some(text) = self.public.take() {
+            self.message.clone_from(&text);
+            self.error = Some(text);
+        }
+        self
     }
 }
 
@@ -241,7 +258,7 @@ mod tests {
         }
     }
 
-    /// The in-process `dropped` kind never reaches the wire: a dropped answer serializes to the
+    /// The in-process `dropped` kind and `public` text never reach the wire: a dropped answer serializes to the
     /// same bytes as one without it, with exactly the CodeProject.AI keys, and reads back as
     /// not dropped.
     #[test]
@@ -262,6 +279,7 @@ mod tests {
         };
         let dropped = VisionDetectionResponse {
             dropped: Some(DropReason::Timeout),
+            public: Some("for open routes".into()),
             ..plain.clone()
         };
         let a = serde_json::to_string(&plain).unwrap();
@@ -289,6 +307,11 @@ mod tests {
         assert_eq!(got, want, "{b}");
         let back: VisionDetectionResponse = serde_json::from_str(&b).unwrap();
         assert_eq!(back.dropped, None);
+        assert_eq!(back.public, None);
         assert_eq!(back.message, dropped.message);
+        let open = dropped.for_open_route();
+        assert_eq!(open.message, "for open routes");
+        assert_eq!(open.error, Some(open.message.clone()));
+        assert_eq!(plain.clone().for_open_route().message, plain.message);
     }
 }

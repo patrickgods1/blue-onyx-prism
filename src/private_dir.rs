@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(windows, test))]
 pub(crate) mod acl;
+pub(crate) mod nofollow;
 
 /// Folder name under the data root.
 pub const DIR_NAME: &str = "auth";
@@ -50,10 +51,42 @@ pub fn path(data_root: &Path) -> PathBuf {
     data_root.join(DIR_NAME)
 }
 
-/// Make sure `<data_root>/auth` exists and is private (see the module docs); its path. A Windows
+/// A private folder, ready to write in: its path (it derefs to one). Keep it until the last write:
+/// in an elevated Windows command it holds the folder, so that it cannot be swapped for a link
+/// meanwhile ([`crate::backend::acl::hold_folders`]).
+#[derive(Debug)]
+pub struct PrivateDir {
+    path: PathBuf,
+    _held: crate::backend::acl::Held,
+}
+
+impl std::ops::Deref for PrivateDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for PrivateDir {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// [`crate::backend::acl::hold_folders`] in an elevated command. The service needs none: it runs
+/// as the account that could swap them.
+pub(crate) fn hold(folders: &[&Path]) -> Result<crate::backend::acl::Held> {
+    if crate::backend::load_guard::checks_folders() {
+        crate::backend::acl::hold_folders(folders)
+    } else {
+        Ok(crate::backend::acl::Held::default())
+    }
+}
+
+/// Make sure `<data_root>/auth` exists and is private (see the module docs). A Windows
 /// DACL that could not be set is logged as a warning and the folder is used anyway (the files
 /// then keep the data root's permissions); everything else that fails is an error.
-pub fn ensure(data_root: &Path) -> Result<PathBuf> {
+pub fn ensure(data_root: &Path) -> Result<PrivateDir> {
     let (dir, warning) = ensure_with(data_root, &protect_new_folder, &first_check_protected)?;
     if let Some(w) = warning {
         tracing::warn!("{w}");
@@ -134,7 +167,7 @@ fn ensure_with(
     data_root: &Path,
     protect: &dyn Fn(&Path) -> Result<(), String>,
     protected: &dyn Fn(&Path) -> Result<bool>,
-) -> Result<(PathBuf, Option<String>)> {
+) -> Result<(PrivateDir, Option<String>)> {
     std::fs::create_dir_all(data_root).with_context(|| {
         format!(
             "creating the data folder {}; check that this account may write there",
@@ -143,6 +176,8 @@ fn ensure_with(
     })?;
     let dir = path(data_root);
     let created = make_dir(&dir)?;
+    // Before any permission is read.
+    let held = hold(&[&dir])?;
     let repair = !created
         && match protected(&dir) {
             Ok(p) => !p,
@@ -169,17 +204,25 @@ fn ensure_with(
     };
     #[cfg(unix)]
     close_unix(&dir, data_root)?;
+    let dir = PrivateDir {
+        path: dir,
+        _held: held,
+    };
     Ok((dir, warning))
 }
 
 /// Make sure `<auth>/<name>` exists, private like `auth` (0700 on Unix; on Windows it inherits
-/// the folder's DACL); its path.
-pub fn ensure_child(auth: &Path, name: &str) -> Result<PathBuf> {
+/// the folder's DACL).
+pub fn ensure_child(auth: &Path, name: &str) -> Result<PrivateDir> {
     let dir = auth.join(name);
     make_dir(&dir)?;
+    let held = hold(&[auth, &dir])?;
     #[cfg(unix)]
     close_unix(&dir, auth)?;
-    Ok(dir)
+    Ok(PrivateDir {
+        path: dir,
+        _held: held,
+    })
 }
 
 /// Create `dir` (its parent exists): true when made now. Something that is not a folder in its
@@ -205,7 +248,7 @@ fn make_dir(dir: &Path) -> Result<bool> {
 /// ([`is_link`]). Someone who could create `auth` before the service (an older install let every
 /// local account write in the data folder) could point it at a folder of theirs and receive every
 /// secret written there; this refuses such a link.
-fn refuse_link(dir: &Path) -> Result<()> {
+pub(crate) fn refuse_link(dir: &Path) -> Result<()> {
     let meta =
         std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
     #[cfg(windows)]
@@ -386,24 +429,23 @@ pub fn make_service_folder(dir: &Path) -> Result<()> {
 /// a data root of the service's account would lock the service out of its own secrets). Who we
 /// are is read from what we made (no libc call): a folder made by root is root's; a folder that
 /// existed and is root's in a data root that is not is given back too, which only root can do
-/// (any other account gets EPERM, ignored: such a folder is not this account's to fix).
+/// (any other account gets EPERM, ignored: such a folder is not this account's to fix). Mode and
+/// owner change through a handle on the folder itself, never through a link ([`nofollow`]).
 #[cfg(unix)]
 fn close_unix(dir: &Path, parent: &Path) -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(|| {
-        format!(
-            "restricting {} to its owner (mode 0700); run this as the account that owns it \
-             (the service's)",
-            dir.display()
-        )
-    })?;
-    let mine = std::fs::metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    use std::os::unix::fs::MetadataExt;
+    let folder = nofollow::open_dir(dir)
+        .and_then(|f| nofollow::set_mode(&f, 0o700).map(|()| f))
+        .with_context(|| {
+            format!(
+                "restricting {} to its owner (mode 0700); run this as the account that owns it \
+                 (the service's)",
+                dir.display()
+            )
+        })?;
     let up = std::fs::metadata(parent).with_context(|| format!("reading {}", parent.display()))?;
-    if let Some((uid, gid)) = chown_to(mine.uid(), (up.uid(), up.gid())) {
-        chown(dir, Some(uid), Some(gid))
-            .with_context(|| format!("giving {} to uid {uid}", dir.display()))?;
-    }
-    Ok(())
+    nofollow::hand_over(&folder, (up.uid(), up.gid()))
+        .with_context(|| format!("giving {} to uid {}", dir.display(), up.uid()))
 }
 
 /// Write `text` as `<dir>/<name>`, replacing what is there: a temporary file inside `dir`
@@ -453,16 +495,12 @@ pub(crate) fn chown_to(me: u32, owner: (u32, u32)) -> Option<(u32, u32)> {
 /// Run as root, `made` goes to the owner of `dir` (see `close_unix`).
 #[cfg(unix)]
 fn give_to_folder_owner(made: &Path, dir: &Path) -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, chown};
-    let me = std::fs::metadata(made)
-        .with_context(|| format!("reading {}", made.display()))?
-        .uid();
-    let owner = std::fs::metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if let Some((uid, gid)) = chown_to(me, (owner.uid(), owner.gid())) {
-        chown(made, Some(uid), Some(gid))
-            .with_context(|| format!("giving {} to uid {uid}", made.display()))?;
-    }
-    Ok(())
+    let owner = nofollow::open_dir(dir)
+        .and_then(|d| nofollow::owner(&d))
+        .with_context(|| format!("reading {}", dir.display()))?;
+    nofollow::open_read(made)
+        .and_then(|f| nofollow::hand_over(&f, owner))
+        .with_context(|| format!("giving {} to uid {}", made.display(), owner.0))
 }
 
 /// `rename(from, to)`, retried while Windows reports a sharing violation
@@ -480,6 +518,15 @@ pub(crate) fn rename_retrying(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::ensure_with`], letting the folder go at once.
+    fn ensure_with(
+        data_root: &Path,
+        protect: &dyn Fn(&Path) -> Result<(), String>,
+        protected: &dyn Fn(&Path) -> Result<bool>,
+    ) -> Result<(PathBuf, Option<String>)> {
+        super::ensure_with(data_root, protect, protected).map(|(d, w)| (d.to_path_buf(), w))
+    }
 
     struct Scratch(PathBuf);
 
@@ -891,5 +938,69 @@ mod tests {
         assert!(lines.contains(&"S-1-5-18"), "{text}");
         assert!(!lines.contains(&"S-1-5-32-545"), "{text}");
         assert!(!lines.contains(&"S-1-1-0"), "Everyone: {text}");
+    }
+
+    /// The folder's mode is set on the folder itself: a link in its place keeps its target as it
+    /// was.
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_folder_never_follows_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch();
+        let target = root.0.join("theirs");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = root.0.join("auth");
+        link_dir(&target, &link);
+        let e = close_unix(&link, &root.0).unwrap_err();
+        assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+    }
+
+    /// While an elevated command asks who it is (`whoami`, the step before `icacls`), `auth` can be
+    /// neither renamed, deleted nor made a junction; nor can `auth/tls` until its last write.
+    #[cfg(windows)]
+    #[test]
+    fn an_elevated_command_holds_the_folder_while_it_sets_permissions() {
+        use crate::backend::acl::{assert_held, junction_in_place};
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let root = scratch();
+        let target = root.0.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let asked = std::cell::Cell::new(false);
+        let protect = |dir: &Path| {
+            let run = |tool: &str, _: &[std::ffi::OsString]| -> Result<String, String> {
+                if tool == "whoami.exe" {
+                    asked.set(true);
+                    assert_held(dir, &target);
+                    return Ok("\"pc\\me\",\"S-1-5-21-9-1001\"\r\n".to_string());
+                }
+                Ok(String::new())
+            };
+            acl::protect(dir, Ok(None), &run, acl::ServiceAccess::Modify)
+        };
+        let admin = Elevation::Administrator;
+        with_test_policy(
+            "blue-onyx-prism setup-code",
+            Class::NoRuntime,
+            admin,
+            || {
+                let (auth, _) = super::ensure_with(&root.0, &protect, &protected).unwrap();
+                assert!(asked.get());
+                let tls = ensure_child(&auth, "tls").unwrap();
+                assert_held(&tls, &target);
+                write_file(&tls, "key.pem", "x").unwrap();
+                assert_held(&auth, &target);
+            },
+        );
+        // Let go, with nothing left behind; made a junction now, it is refused.
+        let auth = path(&root.0);
+        assert_eq!(names(&auth), ["tls"]);
+        assert_eq!(names(&auth.join("tls")), ["key.pem"]);
+        std::fs::remove_dir_all(auth.join("tls")).unwrap();
+        junction_in_place(&auth, &target).unwrap();
+        assert!(super::ensure_with(&root.0, &protect, &protected).is_err());
+        assert!(names(&target).is_empty());
     }
 }

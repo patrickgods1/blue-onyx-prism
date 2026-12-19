@@ -110,6 +110,12 @@ struct ImportFake {
     /// while it runs.
     embed_fails: bool,
     embed_cancel: bool,
+    /// What the `--url-file` of `fetch-url` said, and the file.
+    url_files: Mutex<Vec<(PathBuf, serde_json::Value)>>,
+    /// The site `fetched` names, when not the default one.
+    site: Option<serde_json::Value>,
+    /// `fetch-url` fails.
+    fetch_fails: bool,
 }
 
 /// `k` of a fake video `v<k>.mp4` (0 for any other name).
@@ -312,6 +318,18 @@ impl CommandRunner for ImportFake {
             std::fs::create_dir_all(&out).unwrap();
             let f = out.join("video.mp4");
             std::fs::write(&f, b"video").unwrap();
+            let url_file = arg_after(cmd, "--url-file").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(&url_file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "only the service reads the URL");
+            }
+            let asked = serde_json::from_slice(&std::fs::read(&url_file).unwrap()).unwrap();
+            self.url_files.lock().unwrap().push((url_file, asked));
+            if self.fetch_fails {
+                anyhow::bail!("exit code: 1");
+            }
             if self.url_progress {
                 for bytes in [1_500_000, 3_000_000] {
                     on_line(&format!(
@@ -319,12 +337,14 @@ impl CommandRunner for ImportFake {
                     ));
                 }
             }
-            on_line(&format!(
-                "@import {}",
-                serde_json::json!({"event": "fetched", "file": f, "size": 5, "title": "A street",
-                    "uploader": "someone", "license": "Creative Commons Attribution license (reuse allowed)",
-                    "webpage_url": "https://example.org/v/1", "extractor": "generic"})
-            ));
+            let mut ev = serde_json::json!({"event": "fetched", "file": f, "size": 5, "title": "A street",
+                "uploader": "someone", "license": "Creative Commons Attribution license (reuse allowed)",
+                "webpage_url": "https://example.org/v/1", "extractor": "generic"});
+            if let Some(site) = &self.site {
+                let o = ev.as_object_mut().unwrap();
+                o.extend(site.as_object().unwrap().clone());
+            }
+            on_line(&format!("@import {ev}"));
         } else if cmd.args.iter().any(|a| a == "embed") {
             if self.embed_cancel {
                 cancel.store(true, Ordering::SeqCst);
@@ -778,6 +798,79 @@ fn a_url_import_records_the_site_and_the_confirmed_licence() {
     assert!(fetch[0].display().contains("--max-height 1080"));
 }
 
+/// Every file under `dir` that holds `text`.
+fn files_with(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            hits.extend(files_with(&p, text));
+        } else if String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains(text) {
+            hits.push(p);
+        }
+    }
+    hits
+}
+
+/// A signed URL reaches the helper in a private file, removed after the download, and nothing
+/// else: no argument, report, result, title or file of the import names its query.
+#[test]
+fn a_url_imports_query_stays_out_of_arguments_reports_and_records() {
+    let t = tmp("url-secret");
+    let root = &t.0;
+    let url = "https://cdn.example.org/v/1.mp4?sig=s3cr3t&e=9#s3cr3t";
+    let shown = "https://cdn.example.org/v/1.mp4";
+    let request = || {
+        let mut req = ImportRequest::new(ImportSource::Url(url.into()));
+        req.license = Some("CC BY 4.0".into());
+        req.license_confirmed = true;
+        req.selection = Selection::Dhash;
+        req.frames = 2;
+        req.keep_work = true;
+        req
+    };
+    let job = plan_import(&config(root), request(), &host()).unwrap();
+    assert!(job.title().contains(shown), "{}", job.title());
+    let fake = ImportFake {
+        site: Some(serde_json::json!({"webpage_url": url, "id": "1.mp4?sig=s3cr3t&e=9#s3cr3t"})),
+        ..ImportFake::new(4, 0)
+    };
+    let (r, reports) = run_reports(&job, &fake);
+    let out = r.unwrap();
+    let (file, asked) = fake.url_files.lock().unwrap()[0].clone();
+    assert_eq!(asked, serde_json::json!({"url": url, "shown": shown}));
+    assert!(file.starts_with(&job.work) && job.work.is_dir());
+    assert!(
+        !file.exists(),
+        "the URL's file is removed after the download"
+    );
+    let said = format!(
+        "{}{}{}{reports:?}{:?}",
+        job.title(),
+        out.summary,
+        out.result,
+        fake.cmds.lock().unwrap()
+    );
+    assert!(!said.contains("s3cr3t"), "{said}");
+    let rec = &records(&root.join("dataset"))[0];
+    let p = rec.provenance.as_ref().unwrap();
+    assert_eq!(p.url.as_deref(), Some(shown));
+    assert_eq!(p.site.as_ref().unwrap()["webpage_url"], shown);
+    assert_eq!(p.site.as_ref().unwrap()["id"], "1.mp4");
+    assert_eq!(files_with(root, "s3cr3t"), Vec::<PathBuf>::new());
+
+    // Also when the download fails.
+    let job = plan_import(&config(root), request(), &host()).unwrap();
+    let fake = ImportFake {
+        fetch_fails: true,
+        ..ImportFake::new(4, 0)
+    };
+    let (r, reports) = run_reports(&job, &fake);
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(!format!("{e}{reports:?}").contains("s3cr3t"), "{e}");
+    assert_eq!(files_with(root, "s3cr3t"), Vec::<PathBuf>::new());
+}
+
 /// Audit 2026-11 phase 9 (Q:training-jobs-9), pinned before the self-check, URL download and
 /// embedding blocks moved out of `stages`: what a URL import with the SigLIP 2 selection reports
 /// from the self-check to the end of the selection, byte for byte.
@@ -850,7 +943,7 @@ fn the_self_check_line_names_the_versions_and_the_hardware_decoders() {
 fn the_site_info_leaves_out_the_event_and_file_and_warns_on_another_licence() {
     let ev = serde_json::json!({"event": "fetched", "file": "/w/download/v.mp4", "title": "A",
         "license": "Creative Commons Attribution license (reuse allowed)"});
-    let (site, warning) = site_info(&ev, "CC BY 4.0");
+    let (site, warning) = site_info(&ev, "", "CC BY 4.0");
     assert_eq!(
         site,
         serde_json::json!({"title": "A",
@@ -872,13 +965,38 @@ fn the_site_info_leaves_out_the_event_and_file_and_warns_on_another_licence() {
     ] {
         let ev = serde_json::json!({"event": "fetched", "license": reported});
         assert_eq!(
-            site_info(&ev, confirmed).1,
+            site_info(&ev, "", confirmed).1,
             None,
             "{reported} / {confirmed}"
         );
     }
-    let (site, warning) = site_info(&serde_json::json!({"event": "fetched"}), "CC BY 4.0");
+    let (site, warning) = site_info(&serde_json::json!({"event": "fetched"}), "", "CC BY 4.0");
     assert_eq!((site, warning), (serde_json::json!({}), None));
+}
+
+/// A site yt-dlp knows keeps its name, the video's ID and the page URL, which the licence belongs
+/// to; a file or page it does not know (or does not name) loses the query.
+#[test]
+fn the_site_info_keeps_a_known_sites_page_and_drops_other_queries() {
+    let page = "https://archive.example/details/x?item=7";
+    let ev = |extractor: Option<&str>| {
+        serde_json::json!({"event": "fetched", "extractor": extractor, "id": "x?item=7",
+            "webpage_url": page})
+    };
+    let known = site_info(&ev(Some("archive.org")), "https://other.example/x", "CC0").0;
+    assert_eq!(known["extractor"], "archive.org");
+    assert_eq!(known["id"], "x?item=7");
+    assert_eq!(known["webpage_url"], page);
+    // Many sites report no page of their own: yt-dlp gives the URL that was asked for.
+    for asked in [page.to_string(), format!("{page}#t=3")] {
+        let site = site_info(&ev(Some("archive.org")), &asked, "CC0").0;
+        assert_eq!(site["webpage_url"], "https://archive.example/details/x");
+    }
+    for other in [Some("generic"), Some("Generic"), Some(""), None] {
+        let site = site_info(&ev(other), "https://other.example/x", "CC0").0;
+        assert_eq!(site["id"], "x");
+        assert_eq!(site["webpage_url"], "https://archive.example/details/x");
+    }
 }
 
 #[test]

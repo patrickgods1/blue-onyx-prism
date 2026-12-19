@@ -13,9 +13,9 @@
 //!   later handler that sends a browser to HTTPS reads it there.
 //! - **Every accepted connection** passes the network rule first ([`guard::admit`]: a refused
 //!   peer is closed before a byte is read or written, before any TLS handshake), then the
-//!   connection caps ([`ConnCaps`]: [`MAX_CONNECTIONS`] open per listener, IPv4 and IPv6
-//!   together, and [`MAX_CONNECTIONS_PER_PEER`] per address, an IPv6 one by its /64; over a cap
-//!   the connection is closed at once).
+//!   connection caps ([`ConnCaps`]: on HTTPS [`MAX_CONNECTIONS`] open, IPv4 and IPv6 together,
+//!   and [`MAX_CONNECTIONS_PER_PEER`] per address, an IPv6 one by its /64; on HTTP the caps
+//!   below; over a cap the connection is closed at once).
 //! - **TLS**: the handshake runs in the connection's own task under [`HANDSHAKE_TIMEOUT`], so a
 //!   client that connects and never handshakes holds only its own slot. Then the same hyper
 //!   builder as HTTP takes over ([`HEADER_READ_TIMEOUT`], keep-alive, graceful shutdown).
@@ -38,19 +38,34 @@
 //!   request. A request whose handler runs on the blocking pool loses its answer, but the blocking
 //!   closure itself runs on (it cannot be interrupted from here).
 //!
-//! # The per-address cap and Blue Iris
+//! # The HTTP listener's caps and Blue Iris
 //!
 //! Blue Iris is one address that sends every camera's frames, possibly many at once: the
 //! detection path allows [`super::detect::BODY_READS_PER_PEER`] (32) uploads being read per
 //! address, and does not limit the frames past that stage (read, queued or being inferred), up to
 //! the server-wide in-flight cap (the models' queue room plus a margin, up to 64 + 16 for one
 //! model). Each of those requests holds a connection. A fixed 32 per address on the HTTP port
-//! would close connections the detection path would serve, so there the per-address cap is the
-//! larger of 32 and the current in-flight cap ([`plain_per_peer`]); a request beyond it gets the
-//! detection path's own 503 answer rather than a closed socket. The HTTPS port carries browsers
-//! (a handful of connections each), so 32 applies as is.
+//! would close connections the detection path would serve, so there the per-address cap of a
+//! client `detection_clients` permits is the larger of 32 and [`OVER_INFLIGHT`] more than the
+//! current in-flight cap ([`plain_per_peer`]): a request beyond the in-flight cap still finds a
+//! connection, and gets the detection path's own 503 answer rather than a closed socket. Any other address keeps 32: it reads the status, its detections are refused.
+//!
+//! One address must not fill the port for the others, least of all for a Blue Iris on this
+//! machine ([`PlainCaps::of`]):
+//!
+//! - [`KEPT_FOR_THIS_MACHINE`] connections are only ever given to this machine: loopback and its
+//!   own interface addresses. Those are counted one by one, every other IPv6 address by its /64,
+//!   so a neighbour in this machine's own /64 never uses its places.
+//! - The total grows with the in-flight cap, so that one address holds at most half of what is
+//!   not kept, from [`MAX_CONNECTIONS`] up to [`plain_ceiling`]: what the process's file limit
+//!   leaves beside the HTTPS listener, at most [`MAX_PLAIN_CONNECTIONS`]. At that limit the
+//!   per-address cap gives way.
+//!
+//! The HTTPS port carries browsers (a handful of connections each), so its fixed caps apply as
+//! they are.
 
 use super::{Shared, Transport, guard};
+use crate::config::DetectionClients;
 use crate::logthrottle::Throttle;
 use crate::sync::LockExt;
 use axum::Router;
@@ -109,12 +124,56 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pause between attempts to start the HTTPS listener.
 pub(crate) const HTTPS_RETRY: Duration = Duration::from_secs(30);
 
-/// Open connections per listener (its IPv4 and IPv6 sockets together).
+/// Open connections of the HTTPS listener (its IPv4 and IPv6 sockets together), and the least
+/// the HTTP one's total is.
 pub(crate) const MAX_CONNECTIONS: usize = 256;
 
 /// Open connections per address on the HTTPS listener, and the least on the HTTP one (see the
 /// module docs).
 pub(crate) const MAX_CONNECTIONS_PER_PEER: usize = 32;
+
+/// Connections of the HTTP listener kept for this machine itself (loopback and its own
+/// addresses, the two ways a Blue Iris on the server calls it): other hosts never hold them.
+pub(crate) const KEPT_FOR_THIS_MACHINE: usize = 64;
+
+/// The most connections the HTTP listener's total grows to with the detection path's in-flight
+/// cap, where the file limit allows it ([`plain_ceiling`]). The service files set that limit to
+/// 4096.
+pub(crate) const MAX_PLAIN_CONNECTIONS: usize = 2048;
+
+/// Connections a detection client gets beyond the detection path's in-flight cap: room for the
+/// requests that cap answers with 503, and for connections kept open between requests.
+const OVER_INFLIGHT: usize = 16;
+
+/// Open files left to everything but connections: the runtimes and their GPU devices, models,
+/// logs, the dataset, downloads and the pipes of child processes.
+const OTHER_FILES: usize = 256;
+
+/// The most connections the HTTP listener may keep open under a soft limit of `files` open files
+/// (None: no limit): what is left beside the HTTPS listener's [`MAX_CONNECTIONS`] and
+/// [`OTHER_FILES`], within [`MAX_CONNECTIONS`] to [`MAX_PLAIN_CONNECTIONS`]. Under a limit below
+/// 768 (a macOS shell's is 256) the files can still run out: the total is never below 256.
+fn plain_ceiling(files: Option<u64>) -> usize {
+    files
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(MAX_PLAIN_CONNECTIONS, |n| {
+            n.saturating_sub(MAX_CONNECTIONS + OTHER_FILES)
+                .clamp(MAX_CONNECTIONS, MAX_PLAIN_CONNECTIONS)
+        })
+}
+
+/// This process's soft limit of open files; None: no limit. Read rather than known from the
+/// service files, since a container or an archive started by hand has neither.
+#[cfg(unix)]
+fn open_file_limit() -> Option<u64> {
+    rustix::process::getrlimit(rustix::process::Resource::Nofile).current
+}
+
+/// Windows has no such limit on sockets.
+#[cfg(not(unix))]
+fn open_file_limit() -> Option<u64> {
+    None
+}
 
 /// At most one log line per this long about connections closed by a cap.
 const CAP_WARN_EVERY: Duration = Duration::from_secs(60);
@@ -125,8 +184,13 @@ static CAP_WARNS: Throttle = Throttle::new(CAP_WARN_EVERY);
 /// The timings and caps of the listeners (shorter ones in tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
+    /// Open connections of the HTTPS listener, and the least of the HTTP one's total.
     pub(crate) total: usize,
     pub(crate) per_peer: usize,
+    /// [`KEPT_FOR_THIS_MACHINE`].
+    pub(crate) kept: usize,
+    /// The most connections the HTTP listener's total grows to ([`plain_ceiling`]).
+    pub(crate) plain_max: usize,
     pub(crate) handshake_timeout: Duration,
     pub(crate) https_retry: Duration,
     /// [`GRACEFUL_SHUTDOWN_TIMEOUT`].
@@ -142,6 +206,8 @@ impl Default for Limits {
         Self {
             total: MAX_CONNECTIONS,
             per_peer: MAX_CONNECTIONS_PER_PEER,
+            kept: KEPT_FOR_THIS_MACHINE,
+            plain_max: plain_ceiling(open_file_limit()),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             https_retry: HTTPS_RETRY,
             graceful: GRACEFUL_SHUTDOWN_TIMEOUT,
@@ -525,10 +591,65 @@ struct Loop {
     accept: Accept,
 }
 
-/// The per-address cap of the HTTP listener: at least `floor`, else the detection path's
-/// current in-flight cap (see the module docs).
+/// The per-address cap of the HTTP listener for a client of the detection API: at least `floor`,
+/// else [`OVER_INFLIGHT`] more than the detection path's current in-flight cap (see the module
+/// docs).
 pub(crate) fn plain_per_peer(floor: usize, state: &super::AppState) -> usize {
-    floor.max(super::detect::max_inflight(state))
+    floor.max(super::detect::max_inflight(state).saturating_add(OVER_INFLIGHT))
+}
+
+/// A slot of the HTTP listener for a connection from `ip` under the current config, or the cap it
+/// would pass (see the module docs).
+fn plain_slot(
+    open: &Arc<ConnCaps>,
+    limits: &Limits,
+    state: &super::AppState,
+    ip: IpAddr,
+) -> Result<ConnSlot, CapHit> {
+    let lan = state.network.snapshot();
+    let ip = ip.to_canonical();
+    let own = ip.is_loopback() || lan.own.contains(&ip);
+    let client = {
+        let c = state.config_read();
+        let clients = DetectionClients::effective(c.detection_clients.as_ref(), lan.container);
+        super::network::clients::permits(&clients, ip, &lan)
+    };
+    let raised = plain_per_peer(limits.per_peer, state);
+    open.take_plain(ip, own, PlainCaps::of(limits, raised, own, client))
+}
+
+/// The HTTP listener's caps for one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlainCaps {
+    /// Open connections in all.
+    total: usize,
+    /// Those of them only this machine gets.
+    kept: usize,
+    /// Open connections of the connection's address.
+    per_peer: usize,
+}
+
+impl PlainCaps {
+    /// The caps for an address that is this machine's `own` or not, and a `client` of the
+    /// detection API or not, where one client may want `raised` connections
+    /// ([`plain_per_peer`]). The total and the share of one address follow `raised` alone, so
+    /// every address is judged by the same total.
+    fn of(limits: &Limits, raised: usize, own: bool, client: bool) -> Self {
+        let kept = limits.kept;
+        let total = raised
+            .saturating_mul(2)
+            .saturating_add(kept)
+            .max(limits.total)
+            .min(limits.plain_max);
+        // Half of what is not kept; this machine also has the kept ones.
+        let share = total.saturating_sub(kept) / 2 + if own { kept } else { 0 };
+        let wanted = if client { raised } else { limits.per_peer };
+        Self {
+            total,
+            kept,
+            per_peer: wanted.min(share),
+        }
+    }
 }
 
 /// The hyper connection builder: HTTP/1.1 only (as before: axum's `http1` feature), keep-alive,
@@ -577,14 +698,14 @@ async fn accept_loop(listener: tokio::net::TcpListener, l: Loop) {
             drop(stream);
             continue;
         }
-        let per_peer = match l.accept {
-            Accept::Plain => plain_per_peer(l.limits.per_peer, &l.shared.current()),
-            Accept::Tls(_) => l.limits.per_peer,
+        let taken = match l.accept {
+            Accept::Plain => plain_slot(&l.caps, &l.limits, &l.shared.current(), peer.ip()),
+            Accept::Tls(_) => l.caps.take(peer.ip(), l.limits.total, l.limits.per_peer),
         };
-        let slot = match l.caps.take(peer.ip(), l.limits.total, per_peer) {
+        let slot = match taken {
             Ok(slot) => slot,
             Err(hit) => {
-                note_cap(hit, peer, transport, l.limits.total, per_peer);
+                note_cap(hit, peer, transport);
                 drop(stream);
                 continue;
             }
@@ -720,7 +841,7 @@ fn note_accept_error(
 }
 
 /// Log a connection closed by a cap (throttled).
-fn note_cap(hit: CapHit, peer: SocketAddr, transport: Transport, total: usize, per_peer: usize) {
+fn note_cap(hit: CapHit, peer: SocketAddr, transport: Transport) {
     let Some(dropped) = CAP_WARNS.allow_now() else {
         return;
     };
@@ -729,14 +850,15 @@ fn note_cap(hit: CapHit, peer: SocketAddr, transport: Transport, total: usize, p
         Transport::Tls => "HTTPS",
     };
     match hit {
-        CapHit::Total => warn!(
+        CapHit::Total { most } => warn!(
             peer = %peer.ip().to_canonical(),
             dropped,
-            "closed a new {listener} connection: {total} connections are open already, the most \
-             this listener keeps; if these are real clients, they hold connections open for \
-             longer than they need (a client that never closes its sockets)"
+            "closed a new {listener} connection: {most} connections are open already, the most \
+             this listener keeps (for other machines, on HTTP); if these are real clients, they \
+             hold connections open for longer than they need (a client that never closes its \
+             sockets)"
         ),
-        CapHit::Peer => warn!(
+        CapHit::Peer { most: per_peer } => warn!(
             peer = %peer.ip().to_canonical(),
             dropped,
             "closed a new {listener} connection: this address has {per_peer} open already, the \
@@ -755,15 +877,24 @@ fn is_connection_error(e: &std::io::Error) -> bool {
     )
 }
 
-/// Which cap a connection hit.
+/// Which cap a connection hit, and how many connections it allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapHit {
-    Total,
-    Peer,
+    Total { most: usize },
+    Peer { most: usize },
 }
 
-/// Open connections of one listener: the total and per address ([`super::auth::peer_key`]: an
-/// IPv6 address by its /64, an IPv4-mapped one as IPv4).
+/// What connections are counted under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PeerKey {
+    /// One of this machine's own addresses, exactly (HTTP listener only).
+    Own(IpAddr),
+    /// Any other address ([`super::auth::peer_key`]: an IPv6 address by its /64, an IPv4-mapped
+    /// one as IPv4).
+    Other(IpAddr),
+}
+
+/// Open connections of one listener: the total, this machine's own, and per address.
 #[derive(Debug, Default)]
 pub(crate) struct ConnCaps {
     open: Mutex<Open>,
@@ -772,31 +903,61 @@ pub(crate) struct ConnCaps {
 #[derive(Debug, Default)]
 struct Open {
     total: usize,
-    by_peer: HashMap<IpAddr, usize>,
+    /// Those of [`PeerKey::Own`].
+    own: usize,
+    by_peer: HashMap<PeerKey, usize>,
 }
 
 impl ConnCaps {
-    /// A slot for a connection from `ip`, or the cap it would pass.
+    /// A slot for a connection from `ip`, or the cap it would pass (the HTTPS listener's rule).
     pub(crate) fn take(
         self: &Arc<Self>,
         ip: IpAddr,
         total: usize,
         per_peer: usize,
     ) -> Result<ConnSlot, CapHit> {
-        let key = super::auth::peer_key(ip);
+        let caps = PlainCaps {
+            total,
+            kept: 0,
+            per_peer,
+        };
+        self.take_plain(ip, false, caps)
+    }
+
+    /// A slot under `caps` for a connection from `ip`, this machine's `own` address or not, or
+    /// the cap it would pass. Other addresses together never hold the kept ones; this machine
+    /// always gets those, also while more than `caps.total` are open (the total shrinks with the
+    /// in-flight cap when a model is unloaded).
+    fn take_plain(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        own: bool,
+        caps: PlainCaps,
+    ) -> Result<ConnSlot, CapHit> {
+        let key = if own {
+            PeerKey::Own(ip.to_canonical())
+        } else {
+            PeerKey::Other(super::auth::peer_key(ip))
+        };
         let mut open = self.open.lock_recover();
-        if open.total >= total {
-            return Err(CapHit::Total);
+        let others = open.total.saturating_sub(open.own);
+        let most_others = caps.total.saturating_sub(caps.kept);
+        let room = open.total < caps.total;
+        if own && !room && open.own >= caps.kept {
+            return Err(CapHit::Total { most: caps.total });
         }
-        let n = open.by_peer.entry(key).or_insert(0);
-        if *n >= per_peer {
-            if *n == 0 {
-                open.by_peer.remove(&key);
-            }
-            return Err(CapHit::Peer);
+        if !own && (!room || others >= most_others) {
+            return Err(CapHit::Total { most: most_others });
         }
-        *n += 1;
+        let n = open.by_peer.get(&key).copied().unwrap_or(0);
+        if n >= caps.per_peer {
+            return Err(CapHit::Peer {
+                most: caps.per_peer,
+            });
+        }
+        open.by_peer.insert(key, n + 1);
         open.total += 1;
+        open.own += usize::from(own);
         Ok(ConnSlot {
             caps: self.clone(),
             key,
@@ -807,8 +968,12 @@ impl ConnCaps {
     #[cfg(test)]
     pub(crate) fn open(&self, ip: IpAddr) -> (usize, usize) {
         let open = self.open.lock_recover();
-        let key = super::auth::peer_key(ip);
-        (open.total, open.by_peer.get(&key).copied().unwrap_or(0))
+        let keys = [
+            PeerKey::Own(ip.to_canonical()),
+            PeerKey::Other(super::auth::peer_key(ip)),
+        ];
+        let of_ip = keys.iter().filter_map(|k| open.by_peer.get(k)).sum();
+        (open.total, of_ip)
     }
 }
 
@@ -816,13 +981,16 @@ impl ConnCaps {
 #[derive(Debug)]
 pub(crate) struct ConnSlot {
     caps: Arc<ConnCaps>,
-    key: IpAddr,
+    key: PeerKey,
 }
 
 impl Drop for ConnSlot {
     fn drop(&mut self) {
         let mut open = self.caps.open.lock_recover();
         open.total = open.total.saturating_sub(1);
+        if matches!(self.key, PeerKey::Own(_)) {
+            open.own = open.own.saturating_sub(1);
+        }
         if let Some(n) = open.by_peer.get_mut(&self.key) {
             *n = n.saturating_sub(1);
             if *n == 0 {

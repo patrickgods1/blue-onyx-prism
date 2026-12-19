@@ -122,44 +122,50 @@ pub enum Migrated {
     Moved,
     /// Both exist: the new one counts, the old one was left alone (a warning names it).
     BothKept,
+    /// The old one is no token file of ours to move (a link, a folder, a file with a second name
+    /// seen by root, something that is not a token); it was left alone. Why.
+    Left(String),
 }
 
 /// Move a token file from the data root (`old`) to `new` in the auth folder, under
-/// `auth/.lock`: when `new` is missing and `old` exists. On Windows (and wherever a rename
-/// fails) the content is written anew through [`crate::private_dir::write_file`] and the old file
-/// deleted, because a renamed file keeps its own permissions, which on Windows are the data
-/// root's (Users may read) rather than the auth folder's. On Unix a rename keeps the content and
-/// mode 0600 is set again. When both exist the new one wins and the old one is left as it is.
+/// `auth/.lock`: when `new` is missing and `old` exists. The content is written anew through
+/// [`crate::private_dir::write_file`] and the old file deleted, never renamed: a renamed file keeps
+/// its own permissions (on Windows the data root's, which Users may read), and a link put in its
+/// place would come along. The old file is opened without following a link
+/// ([`crate::private_dir::nofollow`]); one that cannot be used is left alone
+/// ([`Migrated::Left`]), since every start comes by here and has to get its token either way.
+/// When both exist the new one wins and the old one is left as it is.
 pub fn migrate(old: &Path, new: &Path) -> Result<Migrated> {
     let auth = new
         .parent()
         .context("the admin token file has no parent folder")?;
-    if !old.exists() {
+    let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    if !there(old) {
         return Ok(Migrated::Nothing);
     }
     let _held = crate::accounts::lock::lock(auth)?;
-    if !old.exists() {
+    if !there(old) {
         return Ok(Migrated::Nothing);
     }
     if new.exists() {
         return Ok(Migrated::BothKept);
     }
-    let renamed = if cfg!(windows) {
-        false
-    } else {
-        std::fs::rename(old, new).is_ok()
-    };
-    if renamed {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o600)).with_context(
-                || format!("restricting {} to its owner (mode 0600)", new.display()),
-            )?;
-        }
-        return Ok(Migrated::Moved);
+    if !std::fs::symlink_metadata(old).is_ok_and(|m| m.is_file()) {
+        return Ok(Migrated::Left("it is a link or no file".to_string()));
     }
-    let text = std::fs::read_to_string(old).map_err(|e| unreadable(old, &e))?;
+    let file = match crate::private_dir::nofollow::open_read(old) {
+        Ok(f) => f,
+        // A link, a second name, no right to read it.
+        Err(e) => return Ok(Migrated::Left(e.to_string())),
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = file.take(READ_LIMIT + 1).read_to_end(&mut bytes) {
+        return Ok(Migrated::Left(e.to_string()));
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(t) if is_token(t.as_bytes().trim_ascii()) => t,
+        _ => return Ok(Migrated::Left("it does not hold a token".to_string())),
+    };
     crate::private_dir::write_file(auth, FILE_NAME, &text)?;
     std::fs::remove_file(old).with_context(|| {
         format!(
@@ -174,7 +180,12 @@ pub fn migrate(old: &Path, new: &Path) -> Result<Migrated> {
 /// Make the auth folder of `config` and move an old token into it ([`migrate`]): the token's
 /// path. Both the service and the CLI go through this before they use the token.
 pub fn prepare(config: &Config) -> Result<PathBuf> {
-    crate::private_dir::ensure(&config.data_root())?;
+    prepare_held(config).map(|(path, _)| path)
+}
+
+/// [`prepare`], and the auth folder to keep until the token is written.
+fn prepare_held(config: &Config) -> Result<(PathBuf, crate::private_dir::PrivateDir)> {
+    let auth = crate::private_dir::ensure(&config.data_root())?;
     let (old, new) = (old_path(config), path(config));
     match migrate(&old, &new)? {
         Migrated::Nothing => {}
@@ -189,8 +200,13 @@ pub fn prepare(config: &Config) -> Result<PathBuf> {
             old.display(),
             new.display()
         ),
+        Migrated::Left(why) => warn!(
+            "{} is where an earlier version kept the admin token, but it was not used ({why}); \
+             delete it",
+            old.display()
+        ),
     }
-    Ok(new)
+    Ok((new, auth))
 }
 
 /// The token in `path`; `None` when there is no such file.
@@ -205,11 +221,7 @@ fn load(path: &Path) -> Result<Option<AdminToken>> {
         .read_to_end(&mut bytes)
         .map_err(|e| unreadable(path, &e))?;
     let text = bytes.trim_ascii();
-    let is_token = text.len() == TOKEN_LEN
-        && text
-            .iter()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
-    if !is_token {
+    if !is_token(text) {
         let (what, command) = names(path);
         bail!(
             "{} does not hold a token (64 hexadecimal characters), so no request passes with \
@@ -218,6 +230,14 @@ fn load(path: &Path) -> Result<Option<AdminToken>> {
         );
     }
     Ok(Some(AdminToken(String::from_utf8_lossy(text).into_owned())))
+}
+
+/// 64 lower-case hexadecimal characters.
+fn is_token(text: &[u8]) -> bool {
+    text.len() == TOKEN_LEN
+        && text
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
 }
 
 fn unreadable(path: &Path, e: &std::io::Error) -> anyhow::Error {
@@ -306,7 +326,7 @@ pub fn ensure(path: &Path) -> Result<(AdminToken, bool)> {
 /// ([`prepare`]). A failure is logged and leaves the token closed (the check fails on a missing
 /// file); sign-in with an account and detection are not affected.
 pub fn ensure_for(config: &Config) {
-    let path = match prepare(config) {
+    let (path, _auth) = match prepare_held(config) {
         Ok(p) => p,
         Err(e) => {
             warn!("the API token is not available (Bearer requests are refused): {e:#}");
@@ -332,7 +352,7 @@ pub fn rotate_once_after_remote_admin(config: &Config) -> Result<bool> {
     if !config.allow_remote_admin {
         return Ok(false);
     }
-    let path = prepare(config)?;
+    let (path, _auth) = prepare_held(config)?;
     let auth = path
         .parent()
         .context("the admin token file has no parent folder")?;
@@ -353,7 +373,7 @@ pub fn rotate_once_after_remote_admin(config: &Config) -> Result<bool> {
 /// `blue-onyx-prism admin-token [--rotate]` for `config`: the token to print (made when there is
 /// none, replaced with `rotate`), after an old file was moved ([`prepare`]).
 pub fn for_command(config: &Config, rotate_it: bool) -> Result<AdminToken> {
-    let path = prepare(config)?;
+    let (path, _auth) = prepare_held(config)?;
     if rotate_it {
         rotate(&path)
     } else {
@@ -364,7 +384,7 @@ pub fn for_command(config: &Config, rotate_it: bool) -> Result<AdminToken> {
 /// `blue-onyx-prism admin-token --metrics [--rotate]` for `config`: the metrics token to print
 /// (made when there is none, replaced with `rotate`), in the auth folder [`prepare`] makes.
 pub fn for_metrics_command(config: &Config, rotate_it: bool) -> Result<AdminToken> {
-    prepare(config)?;
+    let (_, _auth) = prepare_held(config)?;
     let path = metrics_path(config);
     if rotate_it {
         rotate(&path)
@@ -792,5 +812,44 @@ mod tests {
         let p = d.join(FILE_NAME);
         let (t, _) = ensure(&p).unwrap();
         assert!(!format!("{t:?}").contains(t.reveal()));
+    }
+
+    /// A file that holds no token, at the place where earlier versions kept it, is neither moved nor
+    /// an error: the start still gets its token.
+    #[test]
+    fn an_old_file_without_a_token_is_left_alone() {
+        for content in [&b"hunter2"[..], b"\xff\xfe not text", b""] {
+            let d = dir();
+            let config = config_in(&d);
+            std::fs::write(old_path(&config), content).unwrap();
+            ensure_for(&config);
+            assert_eq!(std::fs::read(old_path(&config)).unwrap(), content);
+            assert_ne!(read(&path(&config)).unwrap().reveal().as_bytes(), content);
+        }
+    }
+
+    /// A link where earlier versions kept the token (every start looks there) is left alone: it is
+    /// not moved into `auth/`, its target keeps its mode, and a token of our own is made.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_old_token_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir();
+        let config = config_in(&d);
+        let target = d.join("theirs");
+        std::fs::write(&target, "ab".repeat(32)).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, old_path(&config)).unwrap();
+        ensure_for(&config);
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "the target's mode changed");
+        let p = path(&config);
+        assert!(std::fs::symlink_metadata(&p).unwrap().is_file());
+        assert_ne!(read(&p).unwrap().reveal(), "ab".repeat(32));
+        assert!(
+            std::fs::symlink_metadata(old_path(&config))
+                .unwrap()
+                .is_symlink()
+        );
     }
 }

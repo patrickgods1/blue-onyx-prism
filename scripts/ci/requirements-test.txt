@@ -1,9 +1,9 @@
 # What CI installs into the pinned Python (actions/setup-python, ci.yml) so that no Python test
 # can skip: numpy for `mean_iou_matches_hand_computed_boxes`, Pillow for the JPEG part of
-# `import_footage.py --self-test`. Tests run Python with `-I`, so these must be in the base
-# install, never `--user`. Same versions as scripts/model-export/locks/train-*.txt; regenerate with
-#   printf 'numpy==2.4.6\npillow==13.0.0\n' | uv pip compile - --python-version 3.11 --universal \
-#     --generate-hashes --only-binary :all: --no-header --no-annotate -q -o scripts/ci/requirements-test.txt
+# `import_footage.py --self-test`, yt-dlp for `test_import_fetch.py`. Tests run Python with `-I`, so
+# these must be in the base install, never `--user`. Same versions as scripts/model-export/locks/train-*.txt; regenerate with
+#   printf 'numpy==2.4.6\npillow==13.0.0\nyt-dlp==2026.10.26\n' | uv pip compile - \
+#     --python-version 3.11 --universal --generate-hashes --only-binary :all: --no-header --no-annotate -q -o scripts/ci/requirements-test.txt
 # and put this header back. Install: pip install --require-hashes --only-binary :all: -r <this file>
 numpy==2.4.6 \
     --hash=sha256:001fbb8e08d942dd57599e781f2472269ee7f2755fae407b4f67b2f0b17da3f1 \
@@ -162,3 +162,6 @@ pillow==13.0.0 \
     --hash=sha256:fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:ffea6b2986a797c84b6d1d27d4f43e0b83c73fc16281a930891cd237cf0d08fe
+yt-dlp==2026.10.26 \
+    --hash=sha256:a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae \
+    --hash=sha256:abe5c6b94c3b2f0560500add1c42e0a97641752743a5b65588ac2007a6e23eb6

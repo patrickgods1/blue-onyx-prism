@@ -16,8 +16,8 @@ route without one, and on a row naming a route that does not exist.
 | POST | `/v1/models/add` | add a custom model by file or directory path to the config (`path`, `name`, `family`, `classes`) |
 | GET | `/v1/fs/browse` | read-only file browser behind the Config page's *Browse...* buttons and the Train tab's footage import: `?path=<dir>&kind=model`, `classes` or `video`; lists only folders and `.onnx`/`.xml` (or `.yaml`/`.yml`, or `.mp4`/`.mkv`/`.avi`/`.mov`) files of the machine running the service |
 | GET, POST | `/v1/fs/pick` | GET: whether a native file or folder dialog can open (opens nothing); POST `{kind: video\|folder\|model\|classes, start?}`: opens it on the server's screen and answers `{path}` or `{cancelled: true}`; 409 without a desktop, for a peer that is not this machine, or while another dialog is open |
-| GET | `/v1/status` | readiness for Blue Iris, Docker `HEALTHCHECK` or systemd: `{ready, status: ready/degraded/initializing/failed, models[{name,state,device,detail}], loading, uptimeSecs, generation, version, fileLogCapped}` (`loading`: the models still downloading or compiling; `fileLogCapped`: today's log file reached its cap); HTTP 200 when ready or degraded (a usable model next to one that failed or is still loading), 503 while no model is usable yet (`initializing`) or none can load (`failed`) |
-| GET | `/v1/status/updateavailable` | GitHub release check |
+| GET | `/v1/status` | readiness for Blue Iris, Docker `HEALTHCHECK` or systemd: `{ready, status: ready/degraded/initializing/failed, models[{name,state,device,detail}], loading, uptimeSecs, generation, version, fileLogCapped}` (`detail`: what a loading model is doing, such as the download progress, else `null`; why a model failed is in the log and on the signed-in pages, not here; `loading`: the models still downloading or compiling; `fileLogCapped`: today's log file reached its cap); HTTP 200 when ready or degraded (a usable model next to one that failed or is still loading), 503 while no model is usable yet (`initializing`) or none can load (`failed`) |
+| GET | `/v1/status/updateavailable` | GitHub release check; a failed one says so without the reason, which is in the log |
 | GET | `/`, `/stats`, `/v1/stats`, `/prometheus` | UI and metrics (sign-in or the API token; `/prometheus` also the metrics token) |
 | GET | `/logs`, `/v1/logs?after=<seq>&level=<min>` | log page; recent log events newer than `after` at `level` (`trace`..`error`) or more severe, with `last` as the next cursor |
 | GET, POST | `/test`, `/config` | test page, config editor |
@@ -87,7 +87,7 @@ route without one, and on a row naming a route that does not exist.
 | POST | `/v1/benchmark` | start (202; 409 while one runs); form fields, all optional with the `benchmark` config as default: `model`, `device`, `dataset` (repeated), `max_images`, `repeat`, `warmup`, `reference_model`, `accuracy_weight`, `low_priority`, `served`, `burst` (1/0) with `burst_cameras`, `burst_images`, `burst_interval_ms` (`benchmark.burst`'s ranges; also saved by `POST /v1/benchmark/settings`) |
 | POST | `/v1/benchmark/cancel`, `/v1/benchmark/settings` | cancel; save the form fields as the `benchmark` config defaults |
 | POST | `/v1/benchmark/datasets/remove` | `dataset`: the saved folder dataset to drop from `benchmark.datasets` (e.g. `dir:/srv/alerts`; the list may end up empty); 404 for a built-in id or a folder that is not saved |
-| POST | `/v1/benchmark/report` | `dir`: write the HTML report of the saved results there as `benchmark-report-<YYYYMMDD-HHMMSS>.html`, wall time in `timezone` (folder inside the browsable folders or natively picked); `{success, path}`, 404 without results |
+| POST | `/v1/benchmark/report` | `dir`: write the HTML report of the saved results there as `benchmark-report-<YYYYMMDD-HHMMSS>.html`, wall time in `timezone` (folder inside the browsable folders or natively picked, not inside the data root's `auth`, `tools`, `openvino` or `onnxruntime`: 403); `{success, path}`, 404 without results |
 | POST | `/v1/benchmark/apply` | `model` + `device` (`""`/`global` clears it), or `all=1` for every saved recommendation; `restart=1` restarts |
 | POST | `/v1/benchmark/apply-threshold` | `model` + `threshold` (pairs, repeatable; a following `device` writes that device's profile instead, `threshold=none` removes it), or `all=1` for every model's suggested confidence on its recommended device (the Tune view's pick for the saved goal; not savable ones are named, low-confidence ones need `confirm=1`); writes `confidence_threshold`; `restart=1` restarts |
 | POST | `/v1/benchmark/apply-profiles` | one config change: `all=1` (optionally with repeated `model`) saves the suggested confidence of every measured device (the Tune view's pick for the saved goal; not savable ones are named, low-confidence ones need `confirm=1`), `use=<device>\|<model>` sets a device, `profile=<device>\|<0.xx or none>\|<model>` sets or removes one profile; answers `changes`, `undo` (form pairs that restore the previous values), `needsRestart` |
@@ -100,6 +100,12 @@ route without one, and on a row naming a route that does not exist.
 The detection response is byte-compatible with CodeProject.AI: `success, message, error, predictions
 [{x_min, y_min, x_max, y_max, confidence, label}], count, command, moduleId, executionProvider,
 canUseGPU, inferenceMs, processMs, analysisRoundTripMs`.
+
+When a detection fails, `message` and `error` hold the same text. The open `/v1/vision/*` routes name the
+model and point to the log, without the reason a model did not load or the runtime's own error;
+`/v1/test/detect` gives the full text. An upload or image that cannot be read is explained on both. A POST
+that a browser sends to an open route under a host name that is not in `allowed_hosts` gets 403
+([Other sites, host names and proxies](../guides/network-and-accounts.md#other-sites-host-names-and-proxies)).
 
 Open routes (no sign-in, on both ports): `/v1/vision/*` (for `detection_clients` only, see
 [Detection clients](../guides/network-and-accounts.md#detection-clients)), `/v1/status`, `/v1/status/updateavailable`,

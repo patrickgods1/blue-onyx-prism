@@ -816,10 +816,14 @@ fn system_runner_streams_fails_times_out_and_cancels() {
                 inherited(key)
                     || key == "BOP_TEST"
                     || key == "PYTHONPATH"
-                    || key == PARENT_PIPE_ENV,
+                    || key == PARENT_PIPE_ENV
+                    || key == NO_YTDLP_PLUGINS_ENV,
                 "leaked {l}"
             );
         }
+        // Every child is told to load no yt-dlp plugins (`SystemRunner` sets it).
+        let no_plugins = format!("{NO_YTDLP_PLUGINS_ENV}=1");
+        assert!(lines.contains(&no_plugins), "{lines:?}");
         let mut lines = Vec::new();
         let script = format!(
             "head -c {} /dev/zero | tr '\\0' 'x'; echo; echo tail",

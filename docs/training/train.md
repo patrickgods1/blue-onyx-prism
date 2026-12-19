@@ -651,7 +651,8 @@ Performance > Virtual memory).
 
 **Install.** `<name>.onnx`, `<name>.yaml` and `<name>.provenance.json` go into the models folder, or the
 folder given in *Install the model in* / `--install-dir` (relative = under the data root; the page accepts a
-browsable folder or one picked in the native dialog).
+browsable folder or one picked in the native dialog, not one inside the data root's `auth`, `tools`,
+`openvino` or `onnxruntime`).
 
 - The config entry, the benchmark and *Use as* use the file where it was installed (an absolute path outside
   the data root).

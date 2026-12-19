@@ -19,6 +19,10 @@ pub const MAX_NOTES_CHARS: usize = 8 * 1024;
 /// Most characters of a tag name that are looked at.
 const MAX_TAG_CHARS: usize = 64;
 
+/// What a failed check answers. The route is open to the whole local network, so the reason (which
+/// may name a proxy) goes to the log only.
+const CHECK_FAILED: &str = "The update check failed; the server's log says why";
+
 const OK_TTL: Duration = Duration::from_secs(3600);
 const ERR_TTL: Duration = Duration::from_secs(300);
 
@@ -161,12 +165,15 @@ async fn check_with(
             current: current_v,
             latest,
         },
-        Err(e) => StatusUpdateResponse {
-            success: false,
-            message: format!("{e:#}"),
-            current: current_v.unwrap_or_default(),
-            ..Default::default()
-        },
+        Err(e) => {
+            tracing::warn!("update check failed: {e:#}");
+            StatusUpdateResponse {
+                success: false,
+                message: CHECK_FAILED.to_string(),
+                current: current_v.unwrap_or_default(),
+                ..Default::default()
+            }
+        }
     }
 }
 
@@ -271,7 +278,7 @@ mod tests {
             Err(anyhow::anyhow!("requesting latest release: timed out"))
         }));
         assert!(!r.success && !r.updateAvailable);
-        assert!(r.message.contains("timed out"), "{}", r.message);
+        assert_eq!(r.message, CHECK_FAILED, "the reason stays in the log");
         assert_eq!(
             (r.current.major, r.current.minor, r.current.patch),
             (0, 2, 0)

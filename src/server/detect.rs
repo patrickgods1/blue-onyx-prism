@@ -922,8 +922,48 @@ fn no_collect(headers: &axum::http::HeaderMap) -> bool {
     headers.contains_key(NO_COLLECT_HEADER)
 }
 
+/// Who reads a detection answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Audience {
+    /// Anyone the open routes serve: no internal reasons
+    /// ([`VisionDetectionResponse::for_open_route`]).
+    Open,
+    /// A signed-in user or the API token (`/v1/test/detect`): the full text.
+    SignedIn,
+}
+
+impl Audience {
+    fn shown(self, resp: VisionDetectionResponse) -> VisionDetectionResponse {
+        match self {
+            Self::Open => resp.for_open_route(),
+            Self::SignedIn => resp,
+        }
+    }
+}
+
+/// `POST /v1/vision/detection`, an open route.
 pub(super) async fn detection_default(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    upload: Upload,
+) -> Response {
+    detect_default_for(Audience::Open, state, headers, upload).await
+}
+
+/// `POST /v1/vision/custom/{model}`, an open route.
+pub(super) async fn detection_custom(
+    State(state): State<Arc<AppState>>,
+    Path(model): Path<String>,
+    headers: axum::http::HeaderMap,
+    upload: Upload,
+) -> Response {
+    detect_custom_for(Audience::Open, state, model, headers, upload).await
+}
+
+/// A detection on the default model, answered for `audience`.
+pub(super) async fn detect_default_for(
+    audience: Audience,
+    state: Arc<AppState>,
     headers: axum::http::HeaderMap,
     mut upload: Upload,
 ) -> Response {
@@ -944,12 +984,14 @@ pub(super) async fn detection_default(
     };
     let skip = no_collect(&headers);
     let (status, resp) = detect_on(&state, &handle, upload, start, "detect", &id, skip).await;
-    with_request_id((status, Json(resp)).into_response(), &id)
+    with_request_id((status, Json(audience.shown(resp))).into_response(), &id)
 }
 
-pub(super) async fn detection_custom(
-    State(state): State<Arc<AppState>>,
-    Path(model): Path<String>,
+/// A detection on `model`, answered for `audience`.
+pub(super) async fn detect_custom_for(
+    audience: Audience,
+    state: Arc<AppState>,
+    model: String,
     headers: axum::http::HeaderMap,
     mut upload: Upload,
 ) -> Response {
@@ -971,7 +1013,7 @@ pub(super) async fn detection_custom(
     };
     let skip = no_collect(&headers);
     let (status, resp) = detect_on(&state, &handle, upload, start, "custom", &id, skip).await;
-    with_request_id((status, Json(resp)).into_response(), &id)
+    with_request_id((status, Json(audience.shown(resp))).into_response(), &id)
 }
 
 /// Parse the upload, counting a rejection.
@@ -1178,12 +1220,11 @@ fn answer_without_inference(handle: &WorkerHandle) -> Option<VisionDetectionResp
             handle.metrics.record_drop(DropReason::Failed);
             // A stuck inference (worker::collect_watched) is reported with the worker's own
             // wording, not as a load failure.
-            let text = if handle.is_stuck() {
-                format!("Model '{name}' is unavailable: {m}")
-            } else {
-                format!("Model '{name}' failed to load: {m}")
-            };
-            return Some(refused(DropReason::Failed, text));
+            let text = crate::worker::failed_text(name, handle.is_stuck(), &m);
+            return Some(VisionDetectionResponse {
+                public: Some(text.public),
+                ..refused(DropReason::Failed, text.full)
+            });
         }
     }
     if handle.is_full() {
@@ -1315,6 +1356,145 @@ mod tests {
     /// Two LAN clients (`Blue Iris`, or a stalled sender) in the routing tests.
     const PEER_A: &str = "10.0.0.7:50000";
     const PEER_B: &str = "10.0.0.8:50000";
+
+    /// A detection upload to `uri` as Blue Iris sends it, on the plain port.
+    fn blue_iris(uri: &str, image: &[u8]) -> Request {
+        let mut req = multipart(&[("image", image)]);
+        *req.uri_mut() = uri.parse().unwrap();
+        plain(req)
+    }
+
+    /// The JSON answer to `req`, checked to have CodeProject.AI's keys and no others, and the
+    /// same text in `message` and `error`.
+    async fn refused_json(state: &Arc<AppState>, req: Request) -> serde_json::Value {
+        let (_, _, b) = call(state, req).await;
+        let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let want = "analysisRoundTripMs canUseGPU command count error executionProvider \
+                    inferenceMs message moduleId predictions processMs success";
+        assert_eq!(keys.join(" "), want, "{j}");
+        assert_eq!(j["success"], false, "{j}");
+        assert_eq!(j["message"], j["error"], "{j}");
+        j
+    }
+
+    /// Why a model did not load is for signed-in users and the log: the open routes name the
+    /// model and say where to look.
+    #[tokio::test]
+    async fn open_routes_do_not_say_why_a_model_failed() {
+        let state = test_state();
+        for uri in ["/v1/vision/detection", "/v1/vision/custom/ipcam-general"] {
+            for tls in [false, true] {
+                let mut req = blue_iris(uri, b"x");
+                if tls {
+                    req.extensions_mut().insert(crate::server::Transport::Tls);
+                }
+                let j = refused_json(&state, req).await;
+                let text = j["message"].as_str().unwrap();
+                assert!(!j.to_string().contains("x.onnx"), "{uri}: {j}");
+                assert!(text.contains("'ipcam-general' failed to load"), "{text}");
+                assert!(text.contains("log"), "{text}");
+            }
+        }
+        let mut req = multipart(&[("image", b"x")]);
+        *req.uri_mut() = "/v1/test/detect".parse().unwrap();
+        let j = refused_json(&state, req).await;
+        let text = j["message"].as_str().unwrap();
+        assert!(text.contains("model file not found: x.onnx"), "{text}");
+    }
+
+    /// A state serving one model, `fake`, on the scripted runtime.
+    fn fake_state(
+        script: &crate::backend::fake::FakeScript,
+    ) -> (Arc<AppState>, tokio_util::sync::CancellationToken) {
+        use crate::backend::{DeviceSpec, LoadRequest, Runtimes};
+        use crate::worker::{LiveSettings, Peers, TestFaults, WorkerConfig, spawn_worker};
+        let path = std::path::PathBuf::from("fake.onnx");
+        let cfg = WorkerConfig {
+            name: "fake".into(),
+            model: crate::config::ModelConfig {
+                path: path.clone(),
+                family: crate::model::ModelFamilyKind::Yolo26,
+                ..Default::default()
+            },
+            device: DeviceSpec::Auto,
+            load: LoadRequest {
+                path,
+                requested: "auto".into(),
+                gpu_precision: None,
+                no_cache: false,
+            },
+            classes: vec!["person".into()],
+            live: LiveSettings::default().shared(),
+            queue_size: 8,
+            lazy: false,
+            can_use_gpu: false,
+            wait: None,
+            concurrency: None,
+            prep: Some(crate::prep::PrepPool::new(1)),
+            peers: Peers::new(),
+            only: None,
+            make_room: None,
+            recovering_from: None,
+            faults: TestFaults::default(),
+        };
+        let stop = tokio_util::sync::CancellationToken::new();
+        let metrics = Arc::new(crate::metrics::ModelMetrics::new("fake", "auto", ""));
+        let runtimes = Arc::new(std::sync::Mutex::new(Runtimes::fake(script.clone())));
+        let handle = spawn_worker(runtimes, cfg, metrics, stop.clone());
+        let registry = crate::registry::ModelRegistry::from_handles(
+            vec![handle],
+            Some(0),
+            crate::registry::RuntimeInfo::default(),
+        );
+        let mut state = test_state();
+        Arc::get_mut(&mut state).unwrap().registry = Arc::new(registry);
+        (state, stop)
+    }
+
+    /// The runtime's error of a failed inference stays off the open routes, also once the
+    /// failures have marked the model broken; a picture that cannot be read is the client's own
+    /// and says so; the signed-in route keeps the runtime's text.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_routes_do_not_show_the_runtimes_error() {
+        use crate::backend::fake::{FakeScript, Step};
+        const RAW: &str = "CUDA failure 700 in /opt/private/lib.so";
+        let script = FakeScript::new(1, (64, 64));
+        let (state, stop) = fake_state(&script);
+        let handle = state.registry.default_model().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while handle.state.get() != ModelState::Ready {
+            assert!(Instant::now() < deadline, "the model did not load");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let gray = crate::image::RgbImage {
+            width: 64,
+            height: 48,
+            rgb: vec![90; 64 * 48 * 3],
+        };
+        let jpeg = crate::image::encode_jpeg(&gray, 90).unwrap();
+        let open = "/v1/vision/detection";
+
+        let j = refused_json(&state, blue_iris(open, b"not a jpeg")).await;
+        let text = j["message"].as_str().unwrap();
+        assert!(text.contains("unrecognized image format"), "{text}");
+
+        script.push(std::iter::repeat_n(Step::Fail(RAW.into()), 5));
+        let mut signed_in = multipart(&[("image", &jpeg)]);
+        *signed_in.uri_mut() = "/v1/test/detect".parse().unwrap();
+        let j = refused_json(&state, signed_in).await;
+        assert!(j["message"].as_str().unwrap().contains(RAW), "{j}");
+        // The fifth failure marks the model broken, with the runtime's text in its state.
+        for uri in [open, "/v1/vision/custom/fake", open, open, open, open] {
+            let j = refused_json(&state, blue_iris(uri, &jpeg)).await;
+            assert!(!j.to_string().contains("CUDA"), "{uri}: {j}");
+            let text = j["message"].as_str().unwrap();
+            assert!(text.contains("'fake'") && text.contains("log"), "{text}");
+        }
+        assert!(matches!(handle.state.get(), ModelState::Failed(m) if m.contains(RAW)));
+        stop.cancel();
+    }
 
     /// A multipart upload to `uri` that sends the start of its image and then stalls forever.
     fn stalled(uri: &str) -> Request {

@@ -1633,6 +1633,10 @@ fn cmd_retry_export(
     let rec = svc
         .get(run)
         .with_context(|| format!("no run {run} (train list shows the runs)"))?;
+    // The record is a file of the training folder: as root, the install folder it names is asked too.
+    if let Some(d) = &rec.request.install_dir {
+        crate::cli::check_root_folder("blue-onyx-prism train retry-export", &config.data_path(d))?;
+    }
     let job = super::retry::plan_retry(config, &rec, &super::capability_now())?;
     // A run that stopped with its process is hashed as this queue starts: wait for it, since a
     // second command would start over.

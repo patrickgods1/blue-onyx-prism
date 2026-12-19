@@ -27,6 +27,7 @@
 #![deny(unsafe_code)]
 
 use blue_onyx_prism::benchmark::cli::{BenchArgs, main as bench_main};
+use blue_onyx_prism::cli;
 use clap::Parser;
 use std::process::ExitCode;
 
@@ -50,6 +51,16 @@ fn main() -> ExitCode {
     // checks their folders first.
     use blue_onyx_prism::backend::load_guard::{self, Class};
     let class = Class::of(!args.list_datasets, false);
+    // First of all: root stays out of folders another account owns.
+    if let Err(e) = cli::check_root_run(
+        "blue-onyx-prism-benchmark",
+        &cli::benchmark_writes(&args),
+        args.config.as_deref(),
+        cli::RootRun::current(),
+    ) {
+        eprintln!("error: {e:#}");
+        return ExitCode::FAILURE;
+    }
     if load_guard::install("blue-onyx-prism-benchmark", class).is_elevated() {
         let file = args
             .config

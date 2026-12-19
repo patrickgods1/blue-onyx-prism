@@ -71,7 +71,7 @@ use crate::collect::labels::export::{
     IgnoreBox, IgnoreFile,
 };
 use crate::collect::labels::{SizeFloor, statics};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -487,7 +487,7 @@ pub fn read_classes(dir: &Path) -> Result<Vec<String>> {
 }
 
 /// Parse one YOLO label file (`class cx cy w h` or a polygon `class x1 y1 x2 y2 ...`,
-/// normalized). Errors name the line. Zero-size boxes are left out.
+/// normalized). Errors name the line and the value's place, never its text. Zero-size boxes are left out.
 pub fn parse_labels(text: &str, classes: &[String]) -> Result<Vec<YoloBox>> {
     const TOL: f32 = 1e-3;
     let mut out = Vec::new();
@@ -499,7 +499,7 @@ pub fn parse_labels(text: &str, classes: &[String]) -> Result<Vec<YoloBox>> {
         };
         let id: usize = c
             .parse()
-            .with_context(|| format!("line {n}: bad class '{c}'"))?;
+            .map_err(|_| anyhow!("line {n}: the class is not a number"))?;
         let Some(class) = classes.get(id) else {
             bail!(
                 "line {n}: class {id} is not in the class list ({} classes)",
@@ -508,12 +508,16 @@ pub fn parse_labels(text: &str, classes: &[String]) -> Result<Vec<YoloBox>> {
         };
         let v = rest
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let x: f32 = s
                     .parse()
-                    .with_context(|| format!("line {n}: bad number '{s}'"))?;
+                    .map_err(|_| anyhow!("line {n}: value {} is not a number", i + 1))?;
                 if !x.is_finite() || !(-TOL..=1.0 + TOL).contains(&x) {
-                    bail!("line {n}: '{s}' is not a normalized coordinate (0..1)");
+                    bail!(
+                        "line {n}: value {} is not a normalized coordinate (0..1)",
+                        i + 1
+                    );
                 }
                 Ok(x.clamp(0.0, 1.0))
             })

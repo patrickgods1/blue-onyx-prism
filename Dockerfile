@@ -57,6 +57,9 @@ USER openvino
 # system when freed. The binary sets both itself when unset; `docker run -e` values win.
 ENV MALLOC_ARENA_MAX=2 \
     MALLOC_MMAP_THRESHOLD_=8388608
+# What runs here is in a container, whoever starts it: `docker exec` does not see what the entrypoint
+# exports. The network rule and the root check of the commands that write data read it.
+ENV BOP_IN_CONTAINER=1
 # 32168: plain HTTP (Blue Iris, detection API); 32169: HTTPS (web UI, self-signed certificate in
 # the data volume, `tls-fingerprint` prints its fingerprint).
 EXPOSE 32168 32169

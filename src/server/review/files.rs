@@ -209,18 +209,23 @@ fn folder_refusal(key: &str, (status, message): (StatusCode, String)) -> (Status
 }
 
 /// Where a client-named export goes ([`named_folder`]). The export creates it, so a folder that
-/// does not exist yet is fine inside the browsable folders or a native pick.
+/// does not exist yet is fine inside the browsable folders or a native pick, but none inside the
+/// data root's protected folders ([`crate::config::check_output_folder`], 403).
 fn export_folder(
     state: &AppState,
     raw: &str,
     root: &std::path::Path,
 ) -> Result<PathBuf, (StatusCode, String)> {
-    if let Some(p) = named_folder(state, "out_dir", raw, root)? {
-        return Ok(p);
-    }
+    let named = named_folder(state, "out_dir", raw, root)?;
     let config = state.config_read().clone();
-    browse::allowed_or_missing_inside_roots(&config, raw)
-        .map_err(|e| folder_refusal("out_dir", e.into_parts()))
+    let p = match named {
+        Some(p) => p,
+        None => browse::allowed_or_missing_inside_roots(&config, raw)
+            .map_err(|e| folder_refusal("out_dir", e.into_parts()))?,
+    };
+    crate::config::check_output_folder("out_dir", &p, &config.data_root())
+        .map_err(|e| (StatusCode::FORBIDDEN, format!("{e:#}")))?;
+    Ok(p)
 }
 
 /// The Jobs tab's title of an export: its formats and where it goes.

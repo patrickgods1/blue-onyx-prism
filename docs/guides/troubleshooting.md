@@ -154,7 +154,16 @@ The log line `CoreML loads a rewritten copy (...)` shows the CoreML graph rewrit
 
 Run `blue-onyx-prism diagnostics [--out <dir>]`; for a service, pass its config with
 `--config <file>` before the subcommand. Or call `GET /v1/diagnostics` on this machine (admin).
-Either writes one zip:
+Either writes one zip, which only the account that ran the command can read. On Linux and macOS run it as the
+service's account, not as root, and into a folder that account may write to:
+
+```sh
+sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json diagnostics --out /tmp
+sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip    # yours, to attach it
+```
+
+(macOS: `sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config
+/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json diagnostics --out /tmp`.)
 
 - **It holds**: version and OS, devices, resources, the config, the newest 5 MB of the log files,
   metrics and a benchmark summary.

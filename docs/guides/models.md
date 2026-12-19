@@ -98,6 +98,11 @@ Rules:
   subfolder is searched too).
 - A `<model>.yaml`, or a lone `classes.yaml` / `data.yaml` / `names.yaml` beside it, supplies the class
   names.
+- A classes file chosen in the web UI (this form, its route, or a new or changed `classes` in the
+  *Models JSON*) must end in `.yaml` or `.yml` and may not lie inside the data folder's `auth`, `tools`,
+  `openvino` or `onnxruntime` (`config_form::check_classes_file`). `add-model` and the config file take any
+  file name, and an entry that already names another kind of file keeps working.
+- A classes file that cannot be read is reported with the line or the entry at fault, never with its text.
 - Fine-tuned RF-DETR needs `--family rfdetr` (`auto` treats DETR ports as D-FINE).
 - Duplicate names or files are refused.
 

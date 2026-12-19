@@ -288,6 +288,8 @@ fn kill_own_in_ends_a_recorded_child() {
 }
 
 /// The orphan sweep runs once per data root and process: a second call does not sweep again.
+/// With normal rights: an elevated process may not sweep at all ([`crate::children::may_sweep`]), and
+/// Windows CI runs elevated.
 #[test]
 fn the_orphan_sweep_runs_once_per_data_root() {
     let root = std::env::temp_dir().join(format!("bop_sweep_{}", uuid::Uuid::new_v4()));
@@ -300,11 +302,17 @@ fn the_orphan_sweep_runs_once_per_data_root() {
         });
         std::fs::write(root.join(crate::children::FILE), file.to_string()).unwrap();
     };
+    let sweep = || {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        with_test_policy("test", Class::NoRuntime, Elevation::None, || {
+            sweep_orphans_once(&root)
+        })
+    };
     stale();
-    sweep_orphans_once(&root);
+    sweep();
     assert!(Registry::new(&root).entries().unwrap().is_empty());
     stale();
-    sweep_orphans_once(&root);
+    sweep();
     assert_eq!(
         Registry::new(&root).entries().unwrap().len(),
         1,

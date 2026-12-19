@@ -315,16 +315,16 @@ fn caps_count_per_address_and_in_total_and_give_slots_back() {
     let a: IpAddr = "192.168.1.5".parse().unwrap();
     let b: IpAddr = "192.168.1.6".parse().unwrap();
     let held: Vec<_> = (0..3).map(|_| caps.take(a, 5, 3).unwrap()).collect();
-    assert_eq!(caps.take(a, 5, 3).unwrap_err(), CapHit::Peer);
+    assert_eq!(caps.take(a, 5, 3).unwrap_err(), CapHit::Peer { most: 3 });
     // The same address through a dual-stack socket counts as the same peer.
     assert_eq!(
         caps.take("::ffff:192.168.1.5".parse().unwrap(), 5, 3)
             .unwrap_err(),
-        CapHit::Peer
+        CapHit::Peer { most: 3 }
     );
     let b1 = caps.take(b, 5, 3).unwrap();
     let b2 = caps.take(b, 5, 3).unwrap();
-    assert_eq!(caps.take(b, 5, 3).unwrap_err(), CapHit::Total);
+    assert_eq!(caps.take(b, 5, 3).unwrap_err(), CapHit::Total { most: 5 });
     assert_eq!(caps.open(a), (5, 3));
     drop(held);
     assert_eq!(caps.open(a), (2, 0));
@@ -336,23 +336,205 @@ fn caps_count_per_address_and_in_total_and_give_slots_back() {
     let _y = caps.take(v6("fd00:1:2:3:ffff::9"), 9, 2).unwrap();
     assert_eq!(
         caps.take(v6("fd00:1:2:3::77"), 9, 2).unwrap_err(),
-        CapHit::Peer
+        CapHit::Peer { most: 2 }
     );
     assert!(caps.take(v6("fd00:1:2:4::1"), 9, 2).is_ok());
 }
 
-/// The HTTP port's per-address cap is never below the detection path's in-flight cap, so it
-/// never closes a connection the detection path would serve (Blue Iris is one address).
+/// The HTTP port's per-address cap is above the detection path's in-flight cap, so it never closes
+/// a connection the detection path would serve or answer with 503 (Blue Iris is one address).
 #[test]
 fn the_http_cap_follows_the_inflight_cap() {
     let state = test_state();
     let inflight = crate::server::detect::max_inflight(&state);
-    assert_eq!(plain_per_peer(32, &state), inflight.max(32));
+    assert_eq!(plain_per_peer(32, &state), (inflight + 16).max(32));
     state.metrics.inflight_limit.store(500, Ordering::Relaxed);
-    assert_eq!(plain_per_peer(32, &state), 500);
+    assert_eq!(plain_per_peer(32, &state), 516);
     state.metrics.inflight_limit.store(4, Ordering::Relaxed);
     assert_eq!(plain_per_peer(32, &state), 32);
     const { assert!(crate::server::detect::BODY_READS_PER_PEER <= MAX_CONNECTIONS_PER_PEER) };
+}
+
+/// A state on [`crate::server::network::Lan::for_tests`] (own addresses 10.0.0.1, 192.168.1.10
+/// and fd00::10 among others) with `clients` as `detection_clients` and an in-flight cap of
+/// `inflight`.
+fn plain_state(
+    clients: Option<crate::config::DetectionClients>,
+    inflight: usize,
+) -> Arc<crate::server::AppState> {
+    let state = test_state_on(crate::server::network::Lan::for_tests(), |c| {
+        c.detection_clients = clients;
+    });
+    state
+        .metrics
+        .inflight_limit
+        .store(inflight, Ordering::Relaxed);
+    state
+}
+
+/// [`Limits`] whose HTTP total may grow to `plain_max` (this machine's file limit aside).
+fn plain_limits(plain_max: usize) -> Limits {
+    Limits {
+        plain_max,
+        ..Limits::default()
+    }
+}
+
+/// Slots from `ip` until a cap refuses one.
+fn take_all(
+    caps: &Arc<ConnCaps>,
+    limits: &Limits,
+    state: &crate::server::AppState,
+    ip: &str,
+) -> Vec<ConnSlot> {
+    let ip = ip.parse().unwrap();
+    let mut held = Vec::new();
+    while let Ok(slot) = plain_slot(caps, limits, state, ip) {
+        held.push(slot);
+        assert!(held.len() < 100_000, "{ip} is never refused");
+    }
+    held
+}
+
+/// Two other hosts hold every connection they can; this machine still gets the ones kept for it,
+/// by loopback and by its LAN address. With the in-flight cap at 256 one address alone could
+/// fill a listener of 256.
+#[test]
+fn other_hosts_never_take_the_connections_kept_for_this_machine() {
+    use crate::config::DetectionClients;
+    for inflight in [80, 256, 1000] {
+        for plain_max in [256, 512, MAX_PLAIN_CONNECTIONS] {
+            let what = format!("in flight {inflight}, at most {plain_max}");
+            let state = plain_state(Some(DetectionClients::Lan), inflight);
+            let limits = plain_limits(plain_max);
+            for own in [
+                "192.168.1.10",
+                "::ffff:192.168.1.10",
+                "127.0.0.1",
+                "fd00::10",
+            ] {
+                let caps = Arc::new(ConnCaps::default());
+                let a = take_all(&caps, &limits, &state, "192.168.1.20");
+                let b = take_all(&caps, &limits, &state, "192.168.1.21");
+                let mine = take_all(&caps, &limits, &state, own);
+                assert!(
+                    mine.len() >= KEPT_FOR_THIS_MACHINE,
+                    "{what}: {own} got {} beside {} and {}",
+                    mine.len(),
+                    a.len(),
+                    b.len()
+                );
+                assert_eq!(
+                    a.len(),
+                    b.len(),
+                    "{what}: one host leaves the other its half"
+                );
+                assert!(a.len() + b.len() + mine.len() <= plain_max, "{what}");
+                drop((a, b, mine));
+                assert_eq!(caps.open(own.parse().unwrap()), (0, 0), "{what}");
+            }
+        }
+    }
+}
+
+/// One address holds at most half of what is not kept, whatever the in-flight cap; below that a
+/// detection client gets 16 more than the in-flight cap and any other address 32.
+#[test]
+fn one_address_holds_at_most_half_and_only_detection_clients_more_than_32() {
+    use crate::config::DetectionClients;
+    let held = |clients, inflight, plain_max, ip| {
+        let state = plain_state(clients, inflight);
+        take_all(
+            &Arc::new(ConnCaps::default()),
+            &plain_limits(plain_max),
+            &state,
+            ip,
+        )
+        .len()
+    };
+    let lan = || Some(DetectionClients::Lan);
+    let other = "192.168.1.20";
+    // The total grows with it.
+    assert_eq!(held(lan(), 80, 2048, other), 96);
+    assert_eq!(held(lan(), 256, 2048, other), 272);
+    assert_eq!(held(lan(), 976, 2048, other), 992);
+    // At the limit the per-address cap gives way: (2048 - 64) / 2 and (512 - 64) / 2.
+    assert_eq!(held(lan(), 5000, 2048, other), 992);
+    assert_eq!(held(lan(), 256, 512, other), 224);
+    assert_eq!(held(lan(), 256, 256, other), 96);
+    // This machine has the kept ones on top of its half.
+    assert_eq!(held(lan(), 5000, 2048, "192.168.1.10"), 992 + 64);
+    assert_eq!(held(None, 256, 2048, "127.0.0.1"), 272);
+    // The default, "this machine": another host's detections are refused, so 32 do.
+    assert_eq!(held(None, 256, 2048, other), 32);
+    let listed = Some(DetectionClients::List(vec![other.into()]));
+    assert_eq!(held(listed.clone(), 256, 2048, other), 272);
+    assert_eq!(held(listed, 256, 2048, "192.168.1.21"), 32);
+}
+
+/// A neighbour in this machine's own IPv6 /64 is another host: it counts by the /64 and uses
+/// neither the kept connections nor the count of this machine's address; two addresses of this
+/// machine count apart.
+#[test]
+fn a_neighbour_in_the_same_64_does_not_use_this_machines_places() {
+    let state = plain_state(Some(crate::config::DetectionClients::Lan), 80);
+    let limits = plain_limits(2048);
+    let caps = Arc::new(ConnCaps::default());
+    let near = take_all(&caps, &limits, &state, "fd00::99");
+    assert_eq!(near.len(), 96);
+    assert!(take_all(&caps, &limits, &state, "fd00::98").is_empty());
+    assert_eq!(take_all(&caps, &limits, &state, "fd00::10").len(), 96);
+    let mine = take_all(&caps, &limits, &state, "fd00::10");
+    assert_eq!(take_all(&caps, &limits, &state, "192.168.1.10").len(), 64);
+    drop((near, mine));
+    assert_eq!(caps.open("fd00::10".parse().unwrap()), (0, 0));
+}
+
+/// The total follows the in-flight cap down; connections opened before stay, and this machine
+/// still gets the kept ones beside them.
+#[test]
+fn the_kept_connections_stay_when_the_total_shrinks() {
+    let state = plain_state(Some(crate::config::DetectionClients::Lan), 500);
+    let limits = plain_limits(2048);
+    let caps = Arc::new(ConnCaps::default());
+    let a = take_all(&caps, &limits, &state, "192.168.1.20");
+    let b = take_all(&caps, &limits, &state, "192.168.1.21");
+    assert_eq!((a.len(), b.len()), (516, 516));
+    state.metrics.inflight_limit.store(80, Ordering::Relaxed);
+    assert!(take_all(&caps, &limits, &state, "192.168.1.22").is_empty());
+    let mine = take_all(&caps, &limits, &state, "127.0.0.1");
+    assert_eq!(mine.len(), KEPT_FOR_THIS_MACHINE);
+    assert!(a.len() + b.len() + mine.len() <= limits.plain_max);
+}
+
+/// The total grows to what the file limit leaves beside HTTPS and the rest of the service; the
+/// service files set a limit that leaves room for all of it.
+#[test]
+fn the_http_total_fits_the_file_limit() {
+    assert_eq!(plain_ceiling(None), MAX_PLAIN_CONNECTIONS);
+    assert_eq!(plain_ceiling(Some(u64::MAX)), MAX_PLAIN_CONNECTIONS);
+    assert_eq!(plain_ceiling(Some(1024)), 512);
+    assert_eq!(plain_ceiling(Some(256)), MAX_CONNECTIONS);
+    assert_eq!(plain_ceiling(Some(0)), MAX_CONNECTIONS);
+    let file = |name: &str| {
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+    };
+    let number_after = |text: &str, key: &str| -> u64 {
+        let rest = text.split_once(key).expect(key).1;
+        let digits = rest.trim_start_matches(|c: char| !c.is_ascii_digit());
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        digits[..end].parse().unwrap()
+    };
+    let unit = number_after(&file("deploy/blue-onyx-prism.service"), "\nLimitNOFILE=");
+    let plist = number_after(
+        &file("deploy/com.blueonyx.prism.plist"),
+        "<key>NumberOfFiles</key>",
+    );
+    for files in [unit, plist] {
+        assert_eq!(plain_ceiling(Some(files)), MAX_PLAIN_CONNECTIONS);
+    }
 }
 
 /// The pinned client (`tls::pinned_client`, what `diagnostics` and the load-test client use)

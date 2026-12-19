@@ -27,7 +27,7 @@
 //!
 //! A request with none of those headers passes. Non-browser clients (curl, scripts and tools on
 //! the machine, the CLI) send none of them, while a browser sends `Origin` on every cross-origin
-//! POST and `Sec-Fetch-Site` on every request, so the absence of all three means the request did
+//! POST, and on an HTTPS or `localhost` page `Sec-Fetch-Site` on every request, so the absence of all three means the request did
 //! not come from a browser page. GET requests are not checked here: they change nothing, and a
 //! cross-site page cannot read their answer (no CORS headers are sent).
 //!
@@ -51,6 +51,11 @@
 //! header, else the URI authority (HTTP/2). A request with neither passes: a browser always
 //! sends one, so this is not a page, and [`cross_site`] refuses a state change with no `Host`.
 //!
+//! The detection API has no session to protect, but a rebound page could feed images to the
+//! models and read the answers. Its clients may use any name, so there the same names are asked
+//! of a browser's requests only ([`open_post`]). Open GETs carry no reliable mark of a browser
+//! page and are answered under any name.
+//!
 //! # Response headers
 //!
 //! [`security_headers`] adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`
@@ -65,7 +70,8 @@
 //! # Open routes
 //!
 //! [`open_post`] refuses a browser's cross-site POST to the open routes (the detection API) on
-//! both ports: `Sec-Fetch-Site: cross-site` or an `Origin` other than `Host`.
+//! both ports: `Sec-Fetch-Site: cross-site`, an `Origin` other than `Host`, or either header on
+//! a request under a `Host` that [`host_allowed`] does not pass.
 //!
 //! # Log lines
 //!
@@ -106,6 +112,9 @@ pub(crate) enum CrossSite {
     /// `Origin`/`Referer` (first field) names another authority than `Host` (second field),
     /// both as shown ([`shown`]; the decision compared the full values).
     Mismatch(String, String),
+    /// A browser's request under a `Host` (as shown) that is not an IP address, `localhost` or
+    /// an `allowed_hosts` name ([`open_cross_site`] only).
+    ForeignHost(String),
 }
 
 impl std::fmt::Display for CrossSite {
@@ -125,6 +134,10 @@ impl std::fmt::Display for CrossSite {
             CrossSite::Mismatch(origin, host) => write!(
                 f,
                 "the request's origin ({origin}) is not this server's address ({host})"
+            ),
+            CrossSite::ForeignHost(host) => write!(
+                f,
+                "a web page sent it under the name {host}, which is not in allowed_hosts"
             ),
         }
     }
@@ -530,14 +543,38 @@ pub(super) async fn csrf(req: axum::extract::Request, next: Next) -> Response {
 }
 
 /// Why a browser's POST to an open route is refused ([`open_post`]): `Sec-Fetch-Site:
-/// cross-site`, or an `Origin` that is not this server's `Host` (`null` included). Narrower than
-/// [`cross_site`] on purpose: no `Referer`, no `same-site` and no missing `Host` refusal, so an
-/// odd but honest client (Blue Iris and other CodeProject.AI clients send none of these headers,
-/// curl and scripts neither) is never caught. `Ok` passes.
-pub(crate) fn open_cross_site(headers: &HeaderMap) -> Result<(), CrossSite> {
+/// cross-site`, an `Origin` that is not this server's `Host` (`null` included), or either header
+/// (whatever it says) with a `Host` that [`host_allowed`] refuses or none at all: a rebound page
+/// is same-origin with its own name, so only that name tells (module doc). Narrower than
+/// [`cross_site`] on purpose: no `Referer`, no `same-site`, and no look at the `Host` of a
+/// request with neither header, so an odd but honest client (Blue Iris and other CodeProject.AI
+/// clients send none of these headers, curl and scripts neither) is never caught. `Ok` passes.
+pub(crate) fn open_cross_site(
+    headers: &HeaderMap,
+    uri: &Uri,
+    allowed: &[String],
+) -> Result<(), CrossSite> {
     if fetch_site_cross(headers) {
         return Err(CrossSite::FetchSite);
     }
+    open_origin(headers)?;
+    if !from_browser(headers) {
+        return Ok(());
+    }
+    match request_host(headers, uri) {
+        None => Err(CrossSite::NoHost),
+        Some(host) if host_allowed(&host, allowed) => Ok(()),
+        Some(host) => Err(CrossSite::ForeignHost(shown(&host))),
+    }
+}
+
+/// Whether the request carries a header that only browsers send with a POST.
+fn from_browser(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site")
+}
+
+/// The `Origin` part of [`open_cross_site`]: none, or the request's own `Host`.
+fn open_origin(headers: &HeaderMap) -> Result<(), CrossSite> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let Some(origin) = text("origin").map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -559,19 +596,26 @@ pub(crate) fn open_cross_site(headers: &HeaderMap) -> Result<(), CrossSite> {
 /// visitor's frame).
 static OPEN_POST_WARNS: Throttle = Throttle::new(NETWORK_WARN_EVERY);
 
-/// Route layer of the open routes (both ports): a browser's POST from another site
-/// ([`open_cross_site`]) gets 403, so a page on any site cannot make a visitor's browser feed
-/// images to the models (filling their queues, the dataset and the saved images). Blue Iris
-/// sends no `Origin` and no `Sec-Fetch-Site` and passes; GETs pass (they change nothing, and no
-/// CORS header lets another site read an answer).
-pub(super) async fn open_post(req: axum::extract::Request, next: Next) -> Response {
+/// Route layer of the open routes (both ports): a browser's POST from another site, or under a
+/// name that is not this server's ([`open_cross_site`], with the current `allowed_hosts`), gets
+/// 403, so a page on any site cannot make a visitor's browser feed images to the models (filling
+/// their queues, the dataset and the saved images) or read what they see. Blue Iris sends no
+/// `Origin` and no `Sec-Fetch-Site` and passes under any `Host`; GETs pass (they change nothing,
+/// and no CORS header lets another site read an answer).
+pub(super) async fn open_post(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<super::AppState>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
     if !matches!(
         *req.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-    ) {
+    ) || !from_browser(req.headers())
+    {
         return next.run(req).await;
     }
-    let why = match open_cross_site(req.headers()) {
+    let checked = open_cross_site(req.headers(), req.uri(), &state.config_read().allowed_hosts);
+    let why = match checked {
         Ok(()) => return next.run(req).await,
         Err(why) => why,
     };
@@ -581,13 +625,20 @@ pub(super) async fn open_post(req: axum::extract::Request, next: Next) -> Respon
             %path,
             %why,
             dropped,
-            "a browser's cross-site POST to the detection API was refused (a page on another \
-             site made a visitor's browser send it); Blue Iris is not affected"
+            "a browser's POST to the detection API was refused (a page on another site made a \
+             visitor's browser send it, or a page uses a name for this server that is not in \
+             allowed_hosts); Blue Iris is not affected"
         );
     }
+    let fix = if matches!(why, CrossSite::ForeignHost(_)) {
+        " If this is your name for the server, add it to \"allowed_hosts\" in the config (on the \
+         Config page or in the config file), or use the server's IP address."
+    } else {
+        ""
+    };
     let msg = format!(
         "Cross-site request refused: {why}. The detection API takes uploads from Blue Iris and \
-         other programs, and from this server's own pages, not from pages of other sites."
+         other programs, and from this server's own pages, not from pages of other sites.{fix}"
     );
     super::auth::no_store(forbidden(req.headers(), msg))
 }

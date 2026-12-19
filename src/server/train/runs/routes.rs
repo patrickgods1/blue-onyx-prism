@@ -614,6 +614,9 @@ pub(in crate::server) async fn queue(
                 &config.data_root(),
                 &allow,
             )?;
+            if let Some(d) = &install_dir {
+                crate::config::check_output_folder("install the model in", d, &config.data_root())?;
+            }
             for r in &mut reqs {
                 r.datasets.clone_from(&datasets);
                 r.install_dir.clone_from(&install_dir);

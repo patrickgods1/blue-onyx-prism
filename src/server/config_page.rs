@@ -1254,7 +1254,8 @@ pub(super) async fn config_submit(
 /// folders, even when not downloaded yet, or covered by a recent native pick), like the
 /// "Add a model by path" form. It is checked against the roots of the saved config and of the
 /// edited one (a `models_dir` changed in the same post), and resolved under the edited
-/// config's data root. Unchanged entries are never re-checked.
+/// config's data root. A new `classes` must also be a classes file
+/// ([`crate::config_form::check_new_classes`]). Unchanged entries are never re-checked.
 fn check_new_model_paths<E>(
     before: &Config,
     after: &Config,
@@ -1275,7 +1276,7 @@ fn check_new_model_paths<E>(
             );
         }
     }
-    Ok(())
+    crate::config_form::check_new_classes(before, after)
 }
 
 /// The Models card: `enabled` (repeated, one per checked model), `default_model` (radio),
@@ -2436,6 +2437,61 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// Models JSON: a new `classes` must be a `.yaml` / `.yml` file outside the data root's
+    /// protected folders, also one saved before as a `path`; what the config already has stays.
+    #[test]
+    fn class_file_rules_of_the_models_json() {
+        use super::super::browse::allowed_or_missing_inside_roots as allowed;
+        let root = crate::test_dirs::TempDir::new("cfg-classes");
+        for d in ["models", "tools"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in ["models/c.yaml", "names.txt", "tools/c.yaml"] {
+            std::fs::write(root.join(f), "names: [a]\n").unwrap();
+        }
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("models/link"));
+        let entry = |path: &str, classes: Option<&str>| crate::config::ModelConfig {
+            path: path.into(),
+            classes: classes.map(Into::into),
+            ..Default::default()
+        };
+        let before = Config {
+            download_dir: Some(root.to_path_buf()),
+            models: vec![
+                entry("models/old.onnx", Some("names.txt")),
+                entry("notes.json", None),
+            ],
+            ..Default::default()
+        };
+        let save = |classes: &str| {
+            let mut after = before.clone();
+            after.models[0].lazy = true;
+            after.models.push(entry("models/new.onnx", Some(classes)));
+            check_new_model_paths(&before, &after, allowed).map_err(|e| format!("{e:#}"))
+        };
+        // Also one that is still to come, and the `.txt` the config already names.
+        for ok in ["models/c.yaml", "models/later.YML", "names.txt"] {
+            save(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in ["notes.json", "notes.txt", "models/c", "models/c.yaml.txt"] {
+            let e = save(bad).unwrap_err();
+            assert!(
+                e.contains(".yaml or .yml") && e.contains("'new'"),
+                "{bad}: {e}"
+            );
+        }
+        for bad in [
+            "tools/c.yaml",
+            "tools/later.yaml",
+            "models/link/c.yaml",
+            "openvino/c.yaml",
+            "onnxruntime/c.yml",
+        ] {
+            let e = save(bad).unwrap_err();
+            assert!(e.contains("the programs it runs"), "{bad}: {e}");
+        }
     }
 
     #[test]

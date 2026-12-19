@@ -2267,13 +2267,25 @@ fn folder_key(p: &Path) -> String {
             break;
         }
         match c.file_name() {
-            Some(name) => rest.push(name.to_os_string()),
+            Some(name) => rest.push(as_created(name)),
             None => break,
         }
         cur = c.parent();
     }
     let p = resolved.unwrap_or_else(|| p.to_path_buf());
     normalized(&strip_verbatim(&p.to_string_lossy()))
+}
+
+/// The name a folder `name` would get when it is made: Windows leaves out dots and spaces at the
+/// end, so `openvino.` makes `openvino`.
+fn as_created(name: &std::ffi::OsStr) -> std::ffi::OsString {
+    let text = name.to_string_lossy();
+    let kept = text.trim_end_matches(['.', ' ']);
+    if cfg!(windows) && !kept.is_empty() && kept.len() < text.len() {
+        kept.into()
+    } else {
+        name.to_os_string()
+    }
 }
 
 /// Whether the [`folder_key`] `inner` is `outer` or lies below it.
@@ -2378,6 +2390,24 @@ pub fn check_folder_edit(key: &str, dir: &Path, data_root: &Path) -> Result<()> 
         anyhow::bail!(
             "{key}: {} is, holds or lies inside {}, which keeps the service's secrets or the \
              programs it runs; choose another folder (for example {})",
+            dir.display(),
+            p.display(),
+            data_root.join("data").display()
+        );
+    }
+    Ok(())
+}
+
+/// The check of a folder the service only writes results into (a review export, an import's frames,
+/// a trained model, a benchmark report): not a protected folder of the data root, nor inside one
+/// ([`inside_protected`], through a link too). Weaker than [`check_folder_edit`] on purpose: a
+/// folder that holds the data root (a drive, `Downloads`) is a fine place for a report. `key` names
+/// the field. Give it the folder as resolved by the browse checks.
+pub fn check_output_folder(key: &str, dir: &Path, data_root: &Path) -> Result<()> {
+    if let Some(p) = inside_protected(dir, data_root) {
+        anyhow::bail!(
+            "{key}: {} is inside {}, which keeps the service's secrets or the programs it runs; \
+             choose another folder (for example {})",
             dir.display(),
             p.display(),
             data_root.join("data").display()
@@ -3270,6 +3300,11 @@ mod tests {
             Some(root.join("auth"))
         );
         assert_eq!(super::inside_protected(&root.join("models"), &root), None);
+        // A folder that is not there yet counts by the name Windows would make it with.
+        for name in ["openvino.", "openvino. .", "OpenVINO "] {
+            let found = super::inside_protected(&root.join(name).join("x"), &root);
+            assert_eq!(found.is_some(), cfg!(windows), "{name:?}: {found:?}");
+        }
         // A link to `auth` counts as `auth`.
         let link = root.join("link");
         #[cfg(unix)]

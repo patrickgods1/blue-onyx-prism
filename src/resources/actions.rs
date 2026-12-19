@@ -293,9 +293,10 @@ impl EntryRemoved {
     }
 }
 
-/// Whether `p` is a classes file a Remove may delete: `.yaml` / `.yml` only (a `classes` entry
-/// can name any file, and must not make Remove delete it).
-fn is_classes_file(p: &Path) -> bool {
+/// Whether `p` is a classes file a Remove may delete, and a page may add
+/// ([`crate::config_form::check_classes_file`]): `.yaml` / `.yml` only (a `classes` entry of a
+/// config file can name any file, and must not make Remove delete it).
+pub(crate) fn is_classes_file(p: &Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
@@ -686,7 +687,7 @@ pub struct CustomModel {
 }
 
 /// Trim and strip one pair of surrounding quotes ("Copy as path" on Windows).
-fn unquote(s: &str) -> &str {
+pub(crate) fn unquote(s: &str) -> &str {
     let s = s.trim();
     for q in ['"', '\''] {
         if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {

@@ -409,8 +409,12 @@ pub(crate) fn router(state: impl Into<Shared>) -> Router {
         };
         open = open.route(path, method);
     }
-    // A browser's cross-site POST to the detection API is refused; Blue Iris sends no such headers.
-    let open = open.route_layer(axum::middleware::from_fn(guard::open_post));
+    // A browser's cross-site POST to the detection API, or one under a name that is not this
+    // server's, is refused; Blue Iris sends no such headers.
+    let open = open.route_layer(axum::middleware::from_fn_with_state(
+        shared.clone(),
+        guard::open_post,
+    ));
     let mut admin = Router::new();
     for (path, method) in admin_routes() {
         admin = admin.route(path, method);
@@ -2214,24 +2218,69 @@ mod tests {
         assert!(!text.contains(&"a".repeat(101)), "{text}");
     }
 
-    /// S1: the open routes do not look at `Host`; Blue Iris may use any name it likes.
+    /// The open routes do not look at `Host` for a client that is no browser: Blue Iris may use
+    /// any name it likes. A browser's POST (it sends `Origin` and `Sec-Fetch-Site`) is answered
+    /// under an IP address, `localhost` or an `allowed_hosts` name only, on both ports: a page can
+    /// point a name of its own at this server, and then its `Origin` equals the `Host`.
     #[tokio::test]
     async fn open_routes_ignore_the_host() {
+        const POSTS: [&str; 3] = [
+            "/v1/vision/detection",
+            "/v1/vision/custom/ipcam-general",
+            "/v1/vision/custom/list",
+        ];
         let state = test_state();
         for host in [
             "rebind.attacker.test:32168",
             "blue-iris-target",
             "localhost",
         ] {
-            for (method, uri) in [
-                ("POST", "/v1/vision/detection"),
-                ("POST", "/v1/vision/custom/list"),
-                ("GET", "/v1/status"),
-                ("GET", "/favicon.ico"),
-            ] {
-                let (s, _, _) =
-                    call(&state, with_host(from(REMOTE, method, uri, false), host)).await;
+            let posts = POSTS.map(|uri| ("POST", uri));
+            for (method, uri) in posts
+                .into_iter()
+                .chain([("GET", "/v1/status"), ("GET", "/favicon.ico")])
+            {
+                let mut req = with_host(from(REMOTE, method, uri, false), host);
+                // `with_host` adds a browser's `Origin`; Blue Iris sends none.
+                req.headers_mut().remove(header::ORIGIN);
+                let (s, _, _) = call(&state, req).await;
                 assert_ne!(s, StatusCode::FORBIDDEN, "{method} {uri} {host}");
+            }
+        }
+        // What a page of `host` sends with a POST: both headers, or one of them.
+        let browser = |host: &str, uri: &str, tls: bool, which: usize| {
+            let mut req = with_host(from(REMOTE, "POST", uri, false), host);
+            let scheme = if tls { "https" } else { "http" };
+            let h = req.headers_mut();
+            h.remove(header::ORIGIN);
+            if which != 1 {
+                h.insert("origin", format!("{scheme}://{host}").parse().unwrap());
+            }
+            if which != 0 {
+                h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+            }
+            if tls { anonymous(req) } else { plain(req) }
+        };
+        let named = test_state_with(|c| c.allowed_hosts = vec!["nas.home.arpa".into()]);
+        for uri in POSTS {
+            for tls in [false, true] {
+                for which in 0..3 {
+                    let what = format!("{uri} tls {tls} headers {which}");
+                    for host in ["rebind.attacker.test:32168", "nas.home.arpa:32168"] {
+                        let (s, _, b) = call(&state, browser(host, uri, tls, which)).await;
+                        let text = String::from_utf8_lossy(&b);
+                        assert_eq!(s, StatusCode::FORBIDDEN, "{what} {host}: {text}");
+                        assert!(text.contains("allowed_hosts"), "{what}: {text}");
+                    }
+                    for host in ["192.168.1.5:32168", "[fd00::10]:32168", "localhost:32168"] {
+                        let (s, _, _) = call(&state, browser(host, uri, tls, which)).await;
+                        assert_ne!(s, StatusCode::FORBIDDEN, "{what} {host}");
+                    }
+                    let req = browser("nas.home.arpa:32168", uri, tls, which);
+                    assert_ne!(call(&named, req).await.0, StatusCode::FORBIDDEN, "{what}");
+                    let req = browser("x.nas.home.arpa:32168", uri, tls, which);
+                    assert_eq!(call(&named, req).await.0, StatusCode::FORBIDDEN, "{what}");
+                }
             }
         }
     }

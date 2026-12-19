@@ -2,7 +2,8 @@
 //! (`benchmark.json` beside the config, shown against the config now, the same view as the page
 //! and the CLI's `--report`) into a folder the admin chose, as
 //! `benchmark-report-<UTC time>.html`. The folder must pass [`crate::server::browse::allowed_path`]
-//! (inside the browsable folders or natively picked); the file is written atomically. The results
+//! (inside the browsable folders or natively picked) and not lie inside the data root's protected
+//! folders ([`crate::config::check_output_folder`]); the file is written atomically. The results
 //! themselves never move: `auto` device ordering reads them beside the config.
 
 use super::{devices_snapshot, json_fail, models_now};
@@ -18,7 +19,8 @@ use std::sync::Arc;
 use tracing::info;
 
 /// `POST /v1/benchmark/report` (urlencoded `dir`): 200 `{success, path, message}`; 400 without a
-/// folder or with a file, 403/404 for a folder outside the browsable folders or missing, 404 when
+/// folder or with a file, 403/404 for a folder outside the browsable folders (or inside a protected
+/// one) or missing, 404 when
 /// there are no saved results, 500 when the file cannot be written.
 pub(in crate::server) async fn save_report(
     State(state): State<Arc<AppState>>,
@@ -54,6 +56,12 @@ fn save_blocking(state: &AppState, raw: &str) -> Response {
             );
         }
     };
+    if let Err(e) = crate::config::check_output_folder("folder", &dir, &cfg.data_root()) {
+        return json_fail(
+            StatusCode::FORBIDDEN,
+            format!("The report was not saved: {e:#}."),
+        );
+    }
     if !dir.is_dir() {
         return json_fail(
             StatusCode::BAD_REQUEST,
@@ -215,6 +223,40 @@ mod tests {
             v["message"].as_str().unwrap().contains("not a folder"),
             "{v}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No report inside the data root's protected folders, also through a link; the folder
+    /// holding the data root stays fine.
+    #[tokio::test]
+    async fn report_into_a_protected_folder_is_refused() {
+        let (st, dir) = rooted();
+        let outer = crate::test_dirs::TempDir::new("report-protected");
+        let root = outer.join("data");
+        for d in ["tools/x", "openvino"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        crate::test_dirs::link_dir(&root.join("tools"), &root.join("link"));
+        crate::server::pick::record_pick(&outer.display().to_string());
+        let r = root.clone();
+        save_config(&st, "test", move |c| {
+            c.download_dir = Some(r);
+            Ok(())
+        })
+        .unwrap();
+        let (results, _) = crate::benchmark::search::tests::fixture();
+        results.save(&results_path(&st.config_path)).unwrap();
+        for bad in ["tools", "tools/x", "openvino", "link", "link/x"] {
+            let body = format!("dir={}", enc(&root.join(bad)));
+            let (s, v) = call(&st, post("/v1/benchmark/report", &body)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{bad}: {v}");
+            let m = v["message"].as_str().unwrap();
+            assert!(m.contains("the programs it runs"), "{bad}: {m}");
+        }
+        assert_eq!(std::fs::read_dir(root.join("tools/x")).unwrap().count(), 0);
+        let body = format!("dir={}", enc(&outer));
+        let (s, v) = call(&st, post("/v1/benchmark/report", &body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

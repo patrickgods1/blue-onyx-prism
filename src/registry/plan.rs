@@ -337,6 +337,30 @@ mod tests {
         assert!(!msg.contains("model file not found"), "{msg}");
     }
 
+    /// The rules of a classes file chosen on a page are not the loader's: a config file naming a
+    /// `.txt`, a `.json` or a file in a protected folder keeps its classes.
+    #[test]
+    fn class_file_of_any_name_in_a_config_file_loads() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("m.onnx"), b"x").unwrap();
+        std::fs::write(dir.join("names.txt"), "- person\n- car\n").unwrap();
+        std::fs::write(dir.join("names.json"), r#"{"names": ["person", "car"]}"#).unwrap();
+        std::fs::write(dir.join("tools/c.yaml"), "names: [person, car]\n").unwrap();
+        for classes in ["names.txt", "names.json", "tools/c.yaml"] {
+            let file = dir.join("config.json");
+            let json = serde_json::json!({
+                "download_dir": dir.to_path_buf(),
+                "models": [{ "path": "m.onnx", "classes": classes }],
+            });
+            std::fs::write(&file, json.to_string()).unwrap();
+            let config = Config::load(&file).unwrap();
+            let plan = plan_one(&config);
+            assert_eq!(plan.outcome, PlanOutcome::Spawn, "{classes}");
+            assert_eq!(plan.classes, ["person", "car"], "{classes}");
+        }
+    }
+
     #[test]
     fn unreadable_classes_fail() {
         let dir = temp_dir();

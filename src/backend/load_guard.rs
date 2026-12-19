@@ -41,9 +41,16 @@
 //! - Unix: the entry (and everything in a tree) is owned by root or this user and writable by
 //!   neither group nor others; every folder above it is owned by root, this user or the user
 //!   `sudo` ran for (`SUDO_UID`), and not writable by group or others unless sticky (`/tmp`).
+//!
+//! **Owner rule** ([`ownership`]): what root may *write* to is asked by owner alone, for commands
+//! that change the data root ([`crate::cli::command_writes`]) and the orphan sweep
+//! ([`crate::children::sweep_orphans_once`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+
+mod owner;
+pub use owner::{Ownership, account_name_of, ownership, ownership_for, sudo_user};
 
 /// What a choke point is about to do (for messages and [`preflight`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +221,15 @@ static POLICY: OnceLock<Policy> = OnceLock::new();
 thread_local! {
     /// A test's policy for its own thread (the process-wide one would reach parallel tests).
     static TEST_POLICY: std::cell::RefCell<Option<Policy>> = const { std::cell::RefCell::new(None) };
+}
+
+/// With what rights this process runs: [`elevation`], or a test's policy on its thread.
+pub(crate) fn rights() -> Elevation {
+    #[cfg(test)]
+    if let Some(p) = TEST_POLICY.with(|t| t.borrow().clone()) {
+        return p.elevation;
+    }
+    elevation()
 }
 
 /// The policy in force: a test's on its thread, else the installed one.

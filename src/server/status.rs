@@ -6,9 +6,11 @@
 //! failing, must not mark a container that serves Blue Iris unhealthy); `loading` names the
 //! models still initializing, so that case is told apart from a failed one. `fileLogCapped`
 //! says today's log file reached its cap ([`crate::cli::file_log_capped`]): only errors still
-//! reach it until tomorrow, so something logs far more than usual.
+//! reach it until tomorrow, so something logs far more than usual. A model's `detail` is its
+//! loading progress; why a model failed is not said here, since nobody has signed in (the log
+//! and the signed-in pages do).
 
-use super::{AppState, state_view};
+use super::AppState;
 use crate::startup::ModelState;
 use crate::tray::probe::label;
 use axum::Json;
@@ -110,14 +112,12 @@ pub(super) async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let mut models = Vec::with_capacity(workers.len());
     let mut loading = Vec::new();
     for w in &workers {
-        // One read of the state gives both the kind and its detail.
-        let st = w.state.get();
-        let kind = kind_in(&st, w);
-        let detail = match st {
-            ModelState::Failed(m) => Some(m),
-            _ if kind == Kind::Initializing => state_view(w).2,
-            _ => None,
-        };
+        let kind = kind_in(&w.state.get(), w);
+        // `detail()` answers for an initializing model only, so a failure that comes in between
+        // gives nothing.
+        let detail = (kind == Kind::Initializing)
+            .then(|| w.state.detail())
+            .flatten();
         kinds.push(kind);
         if kind == Kind::Initializing {
             loading.push(w.name.clone());
@@ -324,7 +324,10 @@ mod tests {
         .await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(v["status"], "degraded");
-        assert_eq!(v["models"][1]["detail"], "boom");
+        // The reason is for signed-in users and the log; the key stays.
+        assert_eq!(v["models"][1]["detail"], serde_json::Value::Null);
+        assert!(v["models"][1].as_object().unwrap().contains_key("detail"));
+        assert!(!v.to_string().contains("boom"), "{v}");
 
         let (code, v) = get(&state_with(&[
             ("a", ModelState::Ready),
@@ -347,6 +350,43 @@ mod tests {
         assert_eq!(v["status"], "initializing");
         assert_eq!(v["ready"], false);
         assert_eq!(v["loading"], json!(["b"]));
+    }
+
+    /// A model that waits for a download shows the progress, and of a failed try that it is
+    /// tried again, never the error (also once the retry is due and not started yet).
+    #[tokio::test]
+    async fn a_retrying_download_is_shown_without_its_error() {
+        use crate::resources::manager::State as Download;
+        let state = state_with(&[("a", ModelState::Initializing)]);
+        let worker = state.registry.workers().remove(0);
+        let shown = async |d: Download| {
+            worker
+                .state
+                .set_waiting_for_download(d.describe_for("OpenVINO runtime"));
+            let (_, v) = get(&state).await;
+            v["models"][0]["detail"].as_str().unwrap().to_string()
+        };
+        let progress = Download::Downloading {
+            bytes: 18_000_000,
+            total: 44_000_000,
+        };
+        assert_eq!(
+            shown(progress).await,
+            "downloading OpenVINO runtime 40% (18/44 MB)"
+        );
+        for retry_at in [1, u64::MAX / 2] {
+            let text = shown(Download::Failed {
+                error: "proxy http://user:pw@10.0.0.9 refused".into(),
+                retry_at: Some(retry_at),
+                attempts: 1,
+            })
+            .await;
+            assert!(!text.contains("10.0.0.9"), "{text}");
+            assert!(
+                text.starts_with("download of OpenVINO runtime failed; retrying"),
+                "{text}"
+            );
+        }
     }
 
     #[tokio::test]

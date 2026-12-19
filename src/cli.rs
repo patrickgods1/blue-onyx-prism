@@ -7,6 +7,11 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod root_run;
+pub use root_run::{
+    Place, RootRun, Writes, check as check_root_run, check_folder as check_root_folder,
+};
+
 use tracing_subscriber::{
     EnvFilter, Layer, Registry,
     layer::{Layered, SubscriberExt},
@@ -182,7 +187,8 @@ pub enum Command {
     },
     /// Print the SHA-256 fingerprint of the HTTPS certificate (to compare with what the browser
     /// shows before accepting it) and the HTTPS addresses of the web UI. Makes the generated
-    /// certificate when there is none yet; reads `tls_cert_path` when that is set.
+    /// certificate when there is none yet; reads `tls_cert_path` when that is set. Run it as the
+    /// service's account, with the service's config.
     TlsFingerprint {
         /// The service's config file (default: <exe_dir>/blue_onyx_prism_config.json;
         /// `--config` before the subcommand works too).
@@ -211,7 +217,8 @@ pub enum Command {
     /// Write the `index.jsonl` lines a copy of a dataset folder left out, from the sidecars of the
     /// frames (a frame with its image and sidecar and no line). Only lines are added; nothing is
     /// changed or removed. Safe while the service runs (the index lock is shared); its Review
-    /// tab shows the frames after a Rescan folder.
+    /// tab shows the frames after a Rescan folder. On Linux and macOS run it as the service's
+    /// account, not as root.
     RepairIndex {
         /// The dataset folder (default: the Review tab's folder from the config).
         #[arg(long)]
@@ -357,6 +364,127 @@ pub fn command_class(cmd: Option<&Command>) -> (String, crate::backend::load_gua
         Command::RepairIndex { .. } => ("repair-index", Class::NoRuntime),
     };
     (format!("blue-onyx-prism {name}"), class)
+}
+
+/// What a command changes, for the check of a run as root ([`check_root_run`]): which folders it
+/// writes to besides the config and the data root. Exhaustive on purpose, with no wildcard arm, like
+/// [`command_class`]. A command that only takes a lock file or sweeps orphans changes the data root
+/// too; so do `user list`, `tls-fingerprint` and a plain `admin-token`, which make `auth` and what
+/// is missing in it.
+pub fn command_writes(cmd: Option<&Command>) -> Writes {
+    use crate::training::cli::TrainCommand as T;
+    let Some(cmd) = cmd else {
+        return Writes::Exempt;
+    };
+    let named = |p: &Option<PathBuf>, default: Place| p.clone().map_or(default, Place::Named);
+    match cmd {
+        Command::Service { .. } => Writes::Exempt,
+        Command::ListModels { .. }
+        | Command::ListResources { .. }
+        | Command::ListDevices { .. } => Writes::Nothing,
+        Command::SetupOpenvino { dest, .. } => {
+            Writes::Data(vec![Place::Downloads, named(dest, Place::Openvino)])
+        }
+        Command::SetupOnnxruntime { dir, .. } => {
+            Writes::Data(vec![Place::Downloads, named(dir, Place::Onnxruntime)])
+        }
+        Command::DownloadModels { dir, .. } => {
+            Writes::Data(vec![Place::Downloads, named(dir, Place::Models)])
+        }
+        Command::AddModel { .. } => Writes::Data(Vec::new()),
+        Command::Fetch { .. } => Writes::Data(vec![
+            Place::Downloads,
+            Place::Openvino,
+            Place::Onnxruntime,
+            Place::Tools,
+            Place::BenchImages,
+            Place::Models,
+            Place::ModelEntries,
+        ]),
+        Command::Benchmark(args) => benchmark_writes(args),
+        Command::Train(args) => match &args.command {
+            T::Capability { .. } | T::Estimate { .. } | T::Classes(_) | T::List => Writes::Nothing,
+            T::Prepare { dry_run: true, .. } => Writes::Nothing,
+            T::Prepare { out, .. } => {
+                let mut places = vec![Place::Downloads, Place::BenchImages];
+                places.extend(out.clone().map(|p| Place::Named(from_cwd(&p))));
+                Writes::Data(places)
+            }
+            T::Run(a) => Writes::Data(vec![
+                Place::Downloads,
+                Place::BenchImages,
+                Place::Tools,
+                Place::Training,
+                named(&a.install_dir, Place::Models),
+            ]),
+            // The record's own install folder is asked once it is read ([`check_root_folder`]).
+            T::RetryExport { .. } => Writes::Data(vec![
+                Place::Downloads,
+                Place::BenchImages,
+                Place::Tools,
+                Place::Training,
+                Place::Models,
+            ]),
+            T::Import(a) => Writes::Data(vec![
+                Place::Downloads,
+                Place::Models,
+                Place::Tools,
+                Place::Training,
+                named(&a.out_dir, Place::Dataset),
+            ]),
+            T::Autolabel(_) | T::Overlaps(_) | T::Refine(_) => Writes::Data(vec![
+                Place::Downloads,
+                Place::Models,
+                Place::Tools,
+                Place::Training,
+                Place::Review,
+            ]),
+            T::RemoveEnv => Writes::Data(vec![Place::Tools]),
+        },
+        Command::HfLogin | Command::HfLogout => Writes::Data(vec![Place::Login]),
+        Command::AdminToken { .. }
+        | Command::User { .. }
+        | Command::SetupCode { .. }
+        | Command::TlsFingerprint { .. }
+        | Command::TlsRegenerate { .. } => Writes::Data(vec![Place::Auth]),
+        Command::Diagnostics { out } => {
+            Writes::Diagnostics(from_cwd(out.as_deref().unwrap_or(Path::new("."))))
+        }
+        Command::RepairIndex { dry_run: true, .. } => Writes::Nothing,
+        Command::RepairIndex { dir, .. } => Writes::Data(vec![named(dir, Place::Review)]),
+    }
+}
+
+/// [`command_writes`] of the benchmark, also as its own program (`blue-onyx-prism-benchmark`).
+pub fn benchmark_writes(args: &crate::benchmark::cli::BenchArgs) -> Writes {
+    if args.list_datasets {
+        return Writes::Nothing;
+    }
+    let mut places = vec![Place::Downloads, Place::BenchImages];
+    places.extend(args.report.as_deref().map(|p| Place::Named(from_cwd(p))));
+    Writes::Data(places)
+}
+
+/// `p` against the current folder, for paths [`Cli::absolutized`] leaves as typed.
+fn from_cwd(p: &Path) -> PathBuf {
+    std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| absolutize(p, &cwd))
+}
+
+/// The config file named on the command line: the command's own `--config` (the commands acting on
+/// a service, `benchmark`), else the global one. None: the default path.
+pub fn config_arg(cli: &Cli) -> Option<PathBuf> {
+    let own = match &cli.command {
+        Some(
+            Command::AdminToken { config, .. }
+            | Command::User { config, .. }
+            | Command::SetupCode { config }
+            | Command::TlsFingerprint { config }
+            | Command::TlsRegenerate { config },
+        ) => config.clone(),
+        Some(Command::Benchmark(a)) => a.config.clone(),
+        _ => None,
+    };
+    own.or_else(|| cli.config.clone())
 }
 
 /// The config an elevated run's preflight ([`guard_preflight`]) reads: the file the command reads
@@ -1896,6 +2024,133 @@ mod tests {
             class(&["train", "run", "--model", "x"]).0,
             "blue-onyx-prism train run"
         );
+    }
+
+    /// What each command writes, pinned like the load classes above: a command that changes the
+    /// service's data is never `Nothing`, and only the server and `service` are exempt.
+    #[test]
+    fn every_command_says_what_it_writes() {
+        let writes = |argv: &[&str]| -> Writes {
+            let mut v = vec!["blue-onyx-prism"];
+            v.extend_from_slice(argv);
+            let cli = Cli::try_parse_from(v).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            command_writes(cli.command.as_ref())
+        };
+        for argv in [&[][..], &["service", "status"], &["service", "restart"]] {
+            assert_eq!(writes(argv), Writes::Exempt, "{argv:?}");
+        }
+        for argv in [
+            &["list-models"][..],
+            &["list-resources"],
+            &["list-resources", "--check-urls"],
+            &["list-devices"],
+            &["benchmark", "--list-datasets"],
+            &["repair-index", "--dry-run", "--dir", "/d"],
+            &["train", "capability"],
+            &["train", "estimate", "--model", "yolo26n"],
+            &["train", "classes"],
+            &["train", "list"],
+            &["train", "prepare", "--dry-run"],
+        ] {
+            assert_eq!(writes(argv), Writes::Nothing, "{argv:?}");
+        }
+        let d = || Place::Named(PathBuf::from("/d"));
+        let data: Vec<(&[&str], Vec<Place>)> = vec![
+            (&["setup-openvino"], vec![Place::Downloads, Place::Openvino]),
+            (
+                &["setup-openvino", "--dest", "/d"],
+                vec![Place::Downloads, d()],
+            ),
+            (
+                &["setup-onnxruntime"],
+                vec![Place::Downloads, Place::Onnxruntime],
+            ),
+            (
+                &["setup-onnxruntime", "--dir", "/d"],
+                vec![Place::Downloads, d()],
+            ),
+            (
+                &["download-models", "--all"],
+                vec![Place::Downloads, Place::Models],
+            ),
+            (
+                &["download-models", "--all", "--dir", "/d"],
+                vec![Place::Downloads, d()],
+            ),
+            (&["add-model", "--path", "m.onnx"], vec![]),
+            (&["hf-login"], vec![Place::Login]),
+            (&["hf-logout"], vec![Place::Login]),
+            (&["admin-token"], vec![Place::Auth]),
+            (&["user", "list"], vec![Place::Auth]),
+            (&["setup-code"], vec![Place::Auth]),
+            (&["tls-fingerprint"], vec![Place::Auth]),
+            (&["tls-regenerate"], vec![Place::Auth]),
+            (&["repair-index"], vec![Place::Review]),
+            (&["repair-index", "--dir", "/d"], vec![d()]),
+            (&["benchmark"], vec![Place::Downloads, Place::BenchImages]),
+            (
+                &["benchmark", "--report", "/d"],
+                vec![Place::Downloads, Place::BenchImages, d()],
+            ),
+            (
+                &["train", "prepare", "--out", "/d"],
+                vec![Place::Downloads, Place::BenchImages, d()],
+            ),
+            (&["train", "remove-env"], vec![Place::Tools]),
+            (
+                &["train", "import", "--path", "clips"],
+                vec![
+                    Place::Downloads,
+                    Place::Models,
+                    Place::Tools,
+                    Place::Training,
+                    Place::Dataset,
+                ],
+            ),
+            (
+                &["train", "import", "--path", "clips", "--out-dir", "/d"],
+                vec![
+                    Place::Downloads,
+                    Place::Models,
+                    Place::Tools,
+                    Place::Training,
+                    d(),
+                ],
+            ),
+        ];
+        for (argv, places) in data {
+            assert_eq!(writes(argv), Writes::Data(places), "{argv:?}");
+        }
+        for (argv, place) in [
+            (&["fetch"][..], Place::Models),
+            (&["fetch"], Place::ModelEntries),
+            (&["train", "autolabel"], Place::Downloads),
+            (&["train", "retry-export", "r1"], Place::BenchImages),
+            (&["fetch", "--resource", "model:yolo26s"], Place::Tools),
+            (&["train", "run", "--model", "yolo26n"], Place::Models),
+            (
+                &["train", "run", "--model", "yolo26n", "--install-dir", "/d"],
+                d(),
+            ),
+            (&["train", "retry-export", "r1"], Place::Training),
+            (&["train", "autolabel"], Place::Review),
+            (&["train", "autolabel", "--dry-run"], Place::Review),
+            (&["train", "overlaps"], Place::Review),
+            (&["train", "refine"], Place::Review),
+        ] {
+            let Writes::Data(places) = writes(argv) else {
+                panic!("{argv:?}");
+            };
+            assert!(places.contains(&place), "{argv:?}: {places:?}");
+        }
+        assert_eq!(
+            writes(&["diagnostics", "--out", "/d"]),
+            Writes::Diagnostics(PathBuf::from("/d"))
+        );
+        let Writes::Diagnostics(cwd) = writes(&["diagnostics"]) else {
+            panic!("diagnostics writes to a folder");
+        };
+        assert!(cwd.is_absolute());
     }
 
     /// `--config` goes before the subcommand, and a token has no way in through argv (`Cmd`

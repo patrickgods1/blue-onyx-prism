@@ -20,7 +20,7 @@
 //! - [`test_detect`]: `POST /v1/test/detect[?model=<name>]`, the Test page's (and token
 //!   scripts') way to run a detection: an admin route (HTTPS, signed in or the API token), the
 //!   same handlers as `/v1/vision/detection` and `/v1/vision/custom/{model}`, not subject to the
-//!   allowlist.
+//!   allowlist, and its answer says why a detection failed ([`Audience::SignedIn`]).
 
 use super::Lan;
 use super::lan::NetworkState;
@@ -28,10 +28,10 @@ use crate::api::VisionDetectionResponse;
 use crate::config::DetectionClients;
 use crate::logthrottle::Throttle;
 use crate::server::AppState;
-use crate::server::detect::{Upload, detection_custom, detection_default};
+use crate::server::detect::{Audience, Upload, detect_custom_for, detect_default_for};
 use crate::sync::LockExt;
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -374,8 +374,8 @@ pub(crate) async fn test_detect(
     upload: Upload,
 ) -> Response {
     match q.model.filter(|m| !m.trim().is_empty()) {
-        Some(model) => detection_custom(State(state), Path(model), headers, upload).await,
-        None => detection_default(State(state), headers, upload).await,
+        Some(model) => detect_custom_for(Audience::SignedIn, state, model, headers, upload).await,
+        None => detect_default_for(Audience::SignedIn, state, headers, upload).await,
     }
 }
 

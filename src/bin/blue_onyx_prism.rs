@@ -245,17 +245,7 @@ fn config_path(cli: &Cli) -> PathBuf {
 /// The config file a command works with: its own `--config` (the commands acting on a service),
 /// else the global one, else the default path.
 fn command_config_path(cli: &Cli) -> PathBuf {
-    let own = match &cli.command {
-        Some(
-            Command::AdminToken { config, .. }
-            | Command::User { config, .. }
-            | Command::SetupCode { config }
-            | Command::TlsFingerprint { config }
-            | Command::TlsRegenerate { config },
-        ) => config.clone(),
-        _ => None,
-    };
-    own.unwrap_or_else(|| config_path(cli))
+    cli::config_arg(cli).unwrap_or_else(Config::default_config_path)
 }
 
 /// The config file (`--config` or the default path) if it exists, else defaults. Read-only.
@@ -405,6 +395,14 @@ fn list_devices(cli: &Cli, models: &[PathBuf]) -> Result<()> {
 
 /// Run the command line's subcommand (or the service); the process's exit code.
 fn run(cli: Cli) -> Result<ExitCode> {
+    let (name, class) = cli::command_class(cli.command.as_ref());
+    // Before anything is read or made there: root stays out of folders another account owns.
+    cli::check_root_run(
+        &name,
+        &cli::command_writes(cli.command.as_ref()),
+        cli::config_arg(&cli).as_deref(),
+        cli::RootRun::current(),
+    )?;
     // Every command (training, benchmark, accounts, diagnostics, the server) shows times and
     // names files in the config's `timezone`, from its first log line on. A file that does not
     // parse leaves `local`; the command itself reports it when it reads the config.
@@ -413,7 +411,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     // S1d: what this command may load or start, before anything does; an elevated run checks
     // the folders first.
-    let (name, class) = cli::command_class(cli.command.as_ref());
     if load_guard::install(&name, class).is_elevated() {
         guard_preflight(&cli, class)?;
     }

@@ -31,9 +31,18 @@ does what needs the training environment's libraries:
              found (the file is not written), then `done`. --hwaccel as for extract.
   fetch-url  Download one video with yt-dlp (no playlists, no live streams, video-only formats up to
              --max-height so no ffmpeg binary is needed to merge streams, at most --max-bytes).
+             --url-file is JSON: `url`, and `shown`, the text that stands for it in messages. A URL can
+             hold a password or a signature, so it is never an argument, and `Redactor` keeps its
+             query out of everything printed.
              Prints a `fetched` event with the file and what the site reports (title, uploader,
              licence, page URL) for the provenance record. The service checked the URL against its
              denylist and the user confirmed the licence before this runs.
+             The service's rules for addresses hold for every connection too (`ConnectGuard`):
+             redirects, playlist segments and a DNS answer that changed never reach an internal
+             address. Only the operator's proxy is exempt; what is behind it is not checked.
+             yt-dlp runs without plugins and starts no other program, ffmpeg included: only its own
+             http(s), HLS and DASH downloaders are used, since another program's connections could
+             not be checked.
   embed      SigLIP 2 image embeddings (L2-normalized float32, row-major) of the images listed in
              --list, written to --out; the service picks the frames (k-center greedy) from them.
 
@@ -46,7 +55,7 @@ written atomically (a temporary name, then renamed). A full disk ends the run wi
     python scripts/import_footage.py extract --video clip.mp4 --out frames/ --hwaccel auto \\
         --select "if(isnan(prev_selected_t),1,gt(scene,0.3)*gte(t-prev_selected_t,0.5)+gte(t-prev_selected_t,10))"
     python scripts/import_footage.py frames --video clip.mp4 --out full/ --list keep.json
-    python scripts/import_footage.py fetch-url --url https://example.org/v.mp4 --out dl/
+    python scripts/import_footage.py fetch-url --url-file url.json --out dl/
     python scripts/import_footage.py embed --list frames.txt --model <siglip2 dir> --out emb.f32
 """
 
@@ -54,11 +63,16 @@ from __future__ import annotations
 
 import argparse
 import errno
+import ipaddress
 import json
 import os
+import re
+import socket
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 
@@ -175,6 +189,7 @@ def watch_parent() -> None:
 def self_check() -> int:
     import importlib
 
+    no_plugins()
     info = {}
     for mod in ("numpy", "PIL", "av", "yt_dlp"):
         m = importlib.import_module(mod)
@@ -559,8 +574,119 @@ def refetch(a) -> int:
     return 0
 
 
+def self_test_addresses() -> None:
+    """The address rules and the guard on real sockets of this machine (no yt-dlp)."""
+    import http.server
+    import subprocess
+    import threading
+
+    for ip in ("127.0.0.1", "10.1.2.3", "::1", "::", "fe80::1%1", "::ffff:192.168.1.1", "2002:7f00:1::"):
+        assert is_internal_ip(ip), ip
+    for ip in ("8.8.8.8", "172.32.0.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"):
+        assert not is_internal_ip(ip), ip
+    try:
+        is_internal_ip("localhost")
+        raise AssertionError("a name is no address")
+    except ValueError:
+        pass
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(302 if self.path == "/go" else 200)
+            self.send_header("Location", f"http://127.0.0.1:{inner.server_address[1]}/inner")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    outer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    inner = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    for server in (outer, inner):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    port, inner_port = outer.server_address[1], inner.server_address[1]
+    get = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    guard = ConnectGuard([("localhost", port)])
+    try:
+        guard.start()
+        # The proxy's endpoint passes, also by its address; a redirect from it does not.
+        assert get(f"http://127.0.0.1:{port}/ok", timeout=10).status == 200
+        try:
+            get(f"http://127.0.0.1:{port}/go", timeout=10)
+            raise AssertionError("a redirect to an internal address was followed")
+        except OSError as e:
+            assert "private or local address" in str(e), e
+        assert guard.refused == [f"127.0.0.1 port {inner_port}"], guard.refused
+        assert f"127.0.0.1 port {inner_port}" in guard.why()
+        with socket.socket() as s:
+            for address in (("127.0.0.1", inner_port), ("localhost", inner_port)):
+                try:
+                    s.connect_ex(address)
+                    raise AssertionError(f"{address} was not refused")
+                except PermissionError:
+                    pass
+        try:
+            subprocess.run([sys.executable, "-I", "-c", "pass"], check=False)
+            raise AssertionError("a program was started")
+        except PermissionError as e:
+            assert "starts no other program" in str(e), e
+    finally:
+        ConnectGuard.active = None
+        for server in (outer, inner):
+            server.shutdown()
+            server.server_close()
+    assert seen == ["/ok", "/go"], seen
+
+    saved = dict(os.environ)
+    try:
+        for k in list(os.environ):
+            if k.lower().endswith("_proxy"):
+                del os.environ[k]
+        os.environ.update(HTTP_PROXY="proxy.lan:3128", HTTPS_PROXY="http://u:p@10.0.0.2", ALL_PROXY="socks5://[::1]",
+                          NO_PROXY="a.lan")
+        assert sorted(proxy_endpoints()) == [("10.0.0.2", 80), ("::1", 1080), ("proxy.lan", 3128)], proxy_endpoints()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def self_test_redactor() -> None:
+    secret = "tok/en.AbC+9%3D"
+    url = f"https://cdn.example.com/a/v.mp4?sig={secret}&t=3#frag-{secret}"
+    r = Redactor(url, "https://cdn.example.com/a/v.mp4")
+    assert r(f"cannot read {url}: 404") == "cannot read https://cdn.example.com/a/v.mp4: 404"
+    for text in (f"url: /a/v.mp4?sig={secret}&t=3 (x)", "value tok/en.AbC+9= here", f"id {generic_id(url)}",
+                 "[generic] en.AbC+9: failed", "https://u:hunter2@other.example/x?sig=tok/en.AbC#z",
+                 f"quoted {urllib.parse.quote(secret, safe='')}"):
+        got = r(text)
+        assert not any(x in got for x in ("AbC", "hunter2")), got
+    assert r("to https://u:p@h.example/x?a=b, then") == "to https://h.example/x then", r("to https://u:p@h.example/x?a=b, then")
+    info = {"extractor": "generic", "webpage_url": url, "id": generic_id(url), "title": "v", "duration": 3}
+    assert site_fields(info, r) == {"title": "v", "uploader": None, "channel": None, "license": None, "duration": 3,
+                                    "webpage_url": "https://cdn.example.com/a/v.mp4", "extractor": "generic",
+                                    "upload_date": None, "id": "v"}
+    # A known site keeps its page URL and ID, and messages name them.
+    page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    r = Redactor(page + "&si=sharetoken1", page)
+    info = {"extractor": "youtube", "webpage_url": page, "id": "dQw4w9WgXcQ"}
+    assert site_fields(info, r) | info == site_fields(info, r)
+    assert r("[youtube] dQw4w9WgXcQ: unavailable (sharetoken1)") == "[youtube] dQw4w9WgXcQ: unavailable (...)"
+    # A known site without a page of its own: yt-dlp reports the URL asked for.
+    r = Redactor("https://known.example/v/7?token=LONGsecretVALUE&t=12#frag", "https://known.example/v/7")
+    for page, kept in (("https://known.example/v/7?token=LONGsecretVALUE&t=12#frag", "https://known.example/v/7"),
+                       ("https://known.example/v/7?token=LONGsecretVALUE&t=12", "https://known.example/v/7"),
+                       ("https://known.example/watch?id=7#x", "https://known.example/watch?id=7")):
+        assert site_fields({"extractor": "known", "webpage_url": page, "id": "7"}, r)["webpage_url"] == kept, page
+    # A short value under a name of a secret, and another case; a short ordinary one stays.
+    r = Redactor("https://h.example/v.mp4?tok=ab12&t=1234&sig=AbCdEf99", "https://h.example/v.mp4")
+    assert r("ab12 1234 abcdef99") == "... 1234 ...", r("ab12 1234 abcdef99")
+
+
 def self_test() -> int:
-    """The pure helpers (no PyAV): sizes, disk-full errors, target planning."""
+    """The pure helpers (no PyAV): sizes, disk-full errors, target planning, addresses, redaction."""
     assert scaled_size(1920, 1080, 640) == (640, 360)
     assert scaled_size(1080, 1920, 640) == (360, 640)
     assert scaled_size(3840, 2160, 640) == (640, 360)
@@ -615,6 +741,9 @@ def self_test() -> int:
     assert not any(t.name == "embed-prefetch" for t in threading.enumerate()), "the thread stops on close"
     assert list(prefetched([])) == []
 
+    self_test_addresses()
+    self_test_redactor()
+
     # QA-105: a playlist is refused before any download; one video is read, then downloaded.
     class StubYdl:
         def __init__(self, probe, full=None):
@@ -661,38 +790,298 @@ def self_test() -> int:
     return 0
 
 
+def no_plugins() -> None:
+    """Call before yt-dlp is imported: it would otherwise run the plugins it finds in the home folder,
+    the program's folder and `/etc/yt-dlp*` (on Windows a folder of the current drive that any
+    account may create)."""
+    os.environ["YTDLP_NO_PLUGINS"] = "1"
+
+
+def is_internal_v4(packed: bytes) -> bool:
+    a, b = packed[0], packed[1]
+    return (a in (0, 10, 127) or a >= 224 or (a == 172 and 16 <= b < 32) or (a == 192 and b == 168)
+            or (a == 169 and b == 254) or (a == 100 and 64 <= b < 128))
+
+
+def embedded_v4(packed: bytes) -> bytes | None:
+    """The IPv4 address an IPv6 one carries: mapped, translated, compatible, NAT64 or 6to4."""
+    if packed[:12] in (b"\0" * 10 + b"\xff\xff", b"\0" * 8 + b"\xff\xff\0\0", b"\0" * 12,
+                       b"\0\x64\xff\x9b" + b"\0" * 8):
+        return packed[12:]
+    return packed[2:6] if packed[:2] == b"\x20\x02" else None
+
+
+def is_internal_ip(text: str) -> bool:
+    """Whether the address `text` is not on the public internet. The twin of `is_internal_ip` in
+    src/training/import/source.rs (a parity test compares them). ValueError when `text` is not an
+    address."""
+    packed = ipaddress.ip_address(text.split("%")[0]).packed
+    if len(packed) == 4:
+        return is_internal_v4(packed)
+    first = packed[0] << 8 | packed[1]
+    if first & 0xffc0 in (0xfe80, 0xfec0) or first & 0xfe00 == 0xfc00 or first >= 0xff00:
+        return True
+    # `::` and `::1` carry 0.0.0.0 and 0.0.0.1, which are internal.
+    v4 = embedded_v4(packed)
+    return v4 is not None and is_internal_v4(v4)
+
+
+PROXY_PORTS = {"http": 80, "https": 443}
+
+
+def proxy_endpoints() -> list[tuple[str, int]]:
+    """(host, port) of the operator's proxies, from the settings yt-dlp reads."""
+    out = []
+    for scheme, url in urllib.request.getproxies().items():
+        if scheme not in ("http", "https", "all") or not url:
+            continue
+        try:
+            u = urllib.parse.urlsplit(url if "://" in url else "http://" + url.removeprefix("//"))
+            host, port = u.hostname, u.port or PROXY_PORTS.get(u.scheme, 1080)
+        except ValueError:
+            continue
+        if host:
+            out.append((host, port))
+    return out
+
+
+# Audit events of a connection or a datagram (the address is the second argument), and of another
+# program being started.
+CONNECT_EVENTS = {"socket.connect", "socket.sendto", "socket.sendmsg"}
+PROCESS_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.startfile",
+                  "pty.spawn", "_winapi.CreateProcess"}
+
+
+class ConnectGuard:
+    """Refuses, for every Python socket of this process, a connection to an internal address, and any
+    attempt to start another program, whose connections it could not see. It is an audit hook: that
+    sits under every library's own connect code and sees the address that is really used, after the
+    DNS lookup and for each redirect and segment. A refusal is an OSError, so libraries handle it
+    like a connection that failed. `proxies` are the endpoints that may be internal."""
+
+    active = None
+    hooked = False
+
+    def __init__(self, proxies: list[tuple[str, int]]):
+        self.proxies = proxies
+        self.refused: list[str] = []
+
+    def start(self) -> None:
+        if not ConnectGuard.hooked:
+            sys.addaudithook(ConnectGuard.hook)
+            ConnectGuard.hooked = True
+        ConnectGuard.active = self
+
+    @staticmethod
+    def hook(name: str, args: tuple) -> None:
+        guard = ConnectGuard.active
+        if guard is None:
+            return
+        if name in CONNECT_EVENTS:
+            if args[1] is not None:
+                guard.check(args[1])
+        elif name in PROCESS_EVENTS:
+            raise PermissionError(errno.EACCES, "a URL import starts no other program")
+
+    def check(self, address) -> None:
+        try:
+            host, port = str(address[0]), int(address[1])
+            if isinstance(address, tuple) and not is_internal_ip(host):
+                return
+            if isinstance(address, tuple) and self.is_proxy(host, port):
+                return
+            where = f"{host} port {port}"
+        except (ValueError, TypeError, IndexError):
+            # A name (looked up out of sight of this check) or a local socket.
+            where = "an unchecked address"
+        self.refused.append(where)
+        raise PermissionError(errno.EACCES, f"refused to connect to {where}: a private or local address")
+
+    def is_proxy(self, host: str, port: int) -> bool:
+        ip = ipaddress.ip_address(host.split("%")[0])
+        for name, proxy_port in self.proxies:
+            if port != proxy_port:
+                continue
+            try:
+                found = socket.getaddrinfo(name, proxy_port, type=socket.SOCK_STREAM)
+            except OSError:
+                continue
+            if any(ipaddress.ip_address(f[4][0].split("%")[0]) == ip for f in found):
+                return True
+        return False
+
+    def why(self) -> str:
+        """What to add to a failed download's message."""
+        if not self.refused:
+            return ""
+        return (f"; the download led to a private or local address ({self.refused[0]}), which a URL import never "
+                "connects to")
+
+
+URL_TEXT = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*://)([^\s"'<>]*)""")
+QUERY_TEXT = re.compile(r"""\?[^\s"'<>?]*=[^\s"'<>]*""")
+# The generic extractor's messages start with its ID, which can be any piece of a query.
+GENERIC_ID_TEXT = re.compile(r"\[generic\] \S+: ")
+
+
+def generic_id(url: str) -> str:
+    """The ID yt-dlp's generic extractor gives `url`: its text after the last `/`, up to the last dot, so
+    a piece of the query when there is one."""
+    return urllib.parse.unquote(os.path.splitext(url.rstrip("/").split("/")[-1])[0])
+
+
+class Redactor:
+    """Takes the secrets of the import's URL out of a text: the URL itself becomes `shown`, every other
+    URL loses its user name, query and fragment (a redirect can carry a new signature), and so do the
+    URL's query, fragment and longer values wherever they stand alone, in any case. A value under a
+    name of a secret (`SECRET_NAME`) counts from 4 characters, any other from 6."""
+
+    SECRET_NAME = re.compile("tok|sig|key|pass|pwd|auth|secret|hash|cred", re.IGNORECASE)
+
+    def __init__(self, url: str, shown: str):
+        self.url, self.shown = url, shown
+        parts = url.split("#", 1)
+        query = parts[0].split("?", 1)[1] if "?" in parts[0] else ""
+        found = {query, *parts[1:]}
+        if len(parts) > 1 or query:
+            found.add(generic_id(url))
+        short = set()
+        for pair in re.split("[&;]", query):
+            name, _, value = pair.rpartition("=")
+            (short if len(value) < 6 and self.SECRET_NAME.search(name) else found).add(value)
+        found |= {urllib.parse.unquote(f) for f in found} | {urllib.parse.unquote_plus(f) for f in found}
+        found |= {urllib.parse.quote(f, safe=safe) for f in found for safe in ("", "/", "/=&")}
+        # A known site's video ID is part of `shown`.
+        secrets = {f for f in found if len(f) >= 6} | {f for f in short if len(f) >= 4}
+        secrets = sorted((f for f in secrets if f not in shown), key=len, reverse=True)
+        self.secrets = re.compile("|".join(map(re.escape, secrets)) or r"(?!)", re.IGNORECASE)
+
+    @staticmethod
+    def bare(m: re.Match) -> str:
+        rest = re.split(r"[?#]", m[2], maxsplit=1)[0]
+        host, slash, path = rest.partition("/")
+        return m[1] + host.rsplit("@", 1)[-1] + slash + path
+
+    def __call__(self, text: str) -> str:
+        pieces = []
+        for piece in str(text).split(self.url):
+            piece = self.secrets.sub("...", piece)
+            piece = GENERIC_ID_TEXT.sub("[generic] ", piece)
+            pieces.append(QUERY_TEXT.sub("", URL_TEXT.sub(self.bare, piece)))
+        return self.shown.join(pieces)
+
+
+class YdlLog:
+    """yt-dlp's warnings and errors as log lines without the URL's secrets."""
+
+    def __init__(self, redact: Redactor):
+        self.redact = redact
+
+    def debug(self, _msg: str) -> None:
+        pass
+
+    info = debug
+
+    def warning(self, msg: str) -> None:
+        log(f"yt-dlp: warning: {self.redact(msg)}")
+
+    def error(self, msg: str) -> None:
+        log(f"yt-dlp: {self.redact(msg)}")
+
+
 # What an unresolved yt-dlp result of more than one video says it is (`_type`).
 MANY_VIDEOS = ("playlist", "multi_video")
 
 
-def download_one(ydl, url: str, download_error=Exception) -> dict:
+def download_one(ydl, url: str, download_error=Exception, redact: Redactor | None = None) -> dict:
     """The info of the one video at `url`, downloaded by `ydl` (a `yt_dlp.YoutubeDL`). A playlist
     is refused before anything is downloaded: `process=False` returns the unresolved result at
     once, while `download=False` alone would still resolve every entry, and `noplaylist` only
     covers a video URL that carries a list."""
+    redact = redact or Redactor(url, url)
+    shown = redact.shown
+    guard = ConnectGuard.active
+    why = guard.why if guard else str
     try:
         probe = ydl.extract_info(url, download=False, process=False)
     except download_error as e:
-        fail(f"yt-dlp could not read {url}: {e}")
+        fail(f"yt-dlp could not read {shown}: {redact(e)}{why()}")
     if probe is None:
-        fail(f"{url}: nothing to download (a live stream or a filtered format)")
+        fail(f"{shown}: nothing to download (a live stream or a filtered format)")
     if probe.get("_type") in MANY_VIDEOS:
-        fail(f"{url} is a playlist; give the URL of one video")
+        fail(f"{shown} is a playlist; give the URL of one video")
     try:
         info = ydl.extract_info(url, download=True)
     except download_error as e:
-        fail(f"yt-dlp could not download {url}: {e}")
+        fail(f"yt-dlp could not download {shown}: {redact(e)}{why()}")
     if info is None:
-        fail(f"{url}: nothing to download (a live stream or a filtered format)")
+        fail(f"{shown}: nothing to download (a live stream or a filtered format)")
     # A URL that only redirects to a playlist resolves to one here (at most its first entry was
     # fetched: `playlist_items`).
     if info.get("_type") in MANY_VIDEOS:
-        fail(f"{url} is a playlist; give the URL of one video")
+        fail(f"{shown} is a playlist; give the URL of one video")
     return info
 
 
+SITE_FIELDS = ("title", "uploader", "channel", "webpage_url", "extractor", "license", "duration", "upload_date", "id")
+
+
+def site_fields(info: dict, redact: Redactor) -> dict:
+    """What the site reports, for the provenance. A site yt-dlp knows keeps its page URL (without the
+    fragment) and video ID as they are: they say which video the licence belongs to. Many sites
+    report no page of their own, and yt-dlp then gives the URL that was asked for: that one becomes
+    `shown`. The generic extractor takes both, and the title, from the URL, so there they lose its query."""
+    keep = {k: info.get(k) for k in SITE_FIELDS}
+    page = keep["webpage_url"]
+    if isinstance(page, str):
+        page = page.split("#", 1)[0]
+        keep["webpage_url"] = redact.shown if page == redact.url.split("#", 1)[0] else page
+    if (keep["extractor"] or "generic").lower() == "generic":
+        keep = {k: redact(v) if isinstance(v, str) else v for k, v in keep.items()}
+        page = URL_TEXT.sub(Redactor.bare, info.get("webpage_url") or redact.url)
+        keep.update(webpage_url=page, id=generic_id(page))
+    return keep
+
+
+# The protocols yt-dlp downloads itself over http(s). Others start a program (rtmpdump, ffmpeg).
+NATIVE_FORMATS = "[protocol~='^(https?|m3u8(_native)?|http_dash_segments)$']"
+
+
+def native_selector(ydl, spec: str):
+    """The format selector `spec` of `ydl`, trying each HLS format's first segment before taking it: only
+    its playlist says whether it uses an encryption that needs ffmpeg, and then the next best format
+    is taken."""
+    select = ydl.build_format_selector(spec)
+
+    def selector(ctx):
+        for f in ctx["formats"]:
+            if str(f.get("protocol")).startswith("m3u8"):
+                f["__needs_testing"] = True
+        return select(ctx)
+
+    return selector
+
+
 def fetch_url(a) -> int:
+    asked = json.loads(a.url_file.read_text(encoding="utf-8"))
+    url = asked["url"]
+    redact = Redactor(url, asked["shown"])
+    no_plugins()
+    # curl_cffi connects in C, out of the guard's sight.
+    sys.modules["curl_cffi"] = None
+    guard = ConnectGuard(proxy_endpoints())
+    guard.start()
+    try:
+        return fetch_with_ytdlp(a, url, redact)
+    except Exception as e:  # noqa: BLE001 - a traceback would print the URL
+        if is_disk_full(e):
+            fail("no space left on device downloading the video")
+        fail(f"yt-dlp could not download {redact.shown}: {type(e).__name__}: {redact(e)}{guard.why()}")
+
+
+def fetch_with_ytdlp(a, url: str, redact: Redactor) -> int:
     import yt_dlp
+    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
     a.out.mkdir(parents=True, exist_ok=True)
     state = {"last": 0.0}
@@ -703,8 +1092,14 @@ def fetch_url(a) -> int:
             event("progress", bytes=d.get("downloaded_bytes"), total=d.get("total_bytes") or d.get("total_bytes_estimate"))
 
     h = a.max_height
+    n = NATIVE_FORMATS
+    spec = f"bv*[height<={h}][ext=mp4]{n}/bv*[height<={h}]{n}/b[height<={h}]{n}/wv*{n}/w{n}"
+    # Not there: yt-dlp goes on without ffmpeg. Set for the parts that ask without the options too.
+    no_ffmpeg = str(a.out / "no-ffmpeg" / "ffmpeg")
+    FFmpegPostProcessor._ffmpeg_location.set(no_ffmpeg)
+    log_to = YdlLog(redact)
     opts = {
-        "format": f"bv*[height<={h}][ext=mp4]/bv*[height<={h}]/b[height<={h}]/wv*/w",
+        "format": spec,
         "outtmpl": str(a.out / "video.%(ext)s"),
         "noplaylist": True,
         "playlist_items": "1",
@@ -719,14 +1114,19 @@ def fetch_url(a) -> int:
         "cachedir": False,
         "socket_timeout": 30,
         "retries": 3,
+        "logger": log_to,
+        "external_downloader": "native",
+        "ffmpeg_location": no_ffmpeg,
+        "fixup": "never",
+        "js_runtimes": {},
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = download_one(ydl, a.url, yt_dlp.utils.DownloadError)
+        ydl.format_selector = native_selector(ydl, spec)
+        info = download_one(ydl, url, yt_dlp.utils.DownloadError, redact)
         files = [p for p in a.out.iterdir() if p.is_file() and p.name.startswith("video.") and not p.name.endswith((".part", ".ytdl"))]
         if not files:
-            fail(f"{a.url}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
-        keep = {k: info.get(k) for k in ("title", "uploader", "channel", "webpage_url", "extractor", "license", "duration", "upload_date", "id")}
-        event("fetched", file=str(files[0]), size=files[0].stat().st_size, **keep)
+            fail(f"{redact.shown}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
+        event("fetched", file=str(files[0]), size=files[0].stat().st_size, **site_fields(info, redact))
     return 0
 
 
@@ -856,7 +1256,7 @@ def parse_args() -> argparse.Namespace:
     r.add_argument("--list", type=Path, required=True, help='JSON: [{"name", "pts", "n"}]')
     r.add_argument("--hwaccel", default="auto")
     f = sub.add_parser("fetch-url")
-    f.add_argument("--url", required=True)
+    f.add_argument("--url-file", type=Path, required=True, help='JSON: {"url", "shown"}')
     f.add_argument("--out", type=Path, required=True)
     f.add_argument("--max-bytes", type=int, default=2_000_000_000)
     f.add_argument("--max-height", type=int, default=1080)
