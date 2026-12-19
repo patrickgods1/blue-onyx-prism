@@ -294,7 +294,7 @@ itself, on a protected `auth\tls` or on a file; permissions the walk cannot read
 NetworkService, by either name; a copied config's `openvino_dir` in an open folder or in a profile; a model, its
 classes, a TLS file, a training or benchmark image folder in a folder every user can write or that does not exist, a
 model file every user can change, and a model in an administrators' folder, which passes). `upgrade-test.ps1`
-installs the latest release; when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
+installs a published release (packaging.yml: the latest, then 0.2.0); when it is 0.2.0 or earlier, the upgrade must be refused by the launch condition before
 any change (its message in the log, no InstallInitialize, the old service's process untouched, the data unchanged),
 also with a file where the data folder was, then the manual step (without the config, whose one edit is typed in
 again; the dataset through robocopy past a planted junction) must make it succeed. Then the old release installed

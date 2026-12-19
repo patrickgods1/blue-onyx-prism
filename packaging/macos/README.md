@@ -44,8 +44,8 @@ a name outside the folder (a hard link), and changing nothing while something st
 files belong to. Those are counted and up to five are named. A folder the account cannot use
 is a warning, not a failed install.
 
-`packaging/upgrade-test.sh` (packaging.yml) installs the latest published pkg, seeds a config edit, a
-root-owned label file, a frame and a training `runs.json`, upgrades to the new pkg and checks the
+`packaging/upgrade-test.sh` (packaging.yml) installs a published pkg (the latest release, then 0.2.0), seeds a
+config edit, a root-owned label file, a frame and a training `runs.json`, upgrades to the new pkg and checks the
 daemon, one detection and that all of it is unchanged.
 
 ## Install an unsigned package
