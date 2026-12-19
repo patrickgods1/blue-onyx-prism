@@ -155,13 +155,13 @@ fn full_export_runs_every_stage_in_order() {
     let cmds = fake.cmds();
     assert_eq!(cmds.len(), 5, "{cmds:#?}");
     assert!(
-        cmds[0].contains(" python install 3.11 --install-dir "),
+        cmds[0].contains(" python install 3.13 --install-dir "),
         "{}",
         cmds[0]
     );
     assert!(cmds[0].contains("--no-bin") && !cmds[0].contains("--no-registry"));
     assert!(cmds[0].contains("--no-config"));
-    assert!(cmds[1].contains(" venv --python 3.11 --managed-python --clear "));
+    assert!(cmds[1].contains(" venv --python 3.13 --managed-python --clear "));
     assert!(cmds[2].contains(" pip install --python "));
     assert!(cmds[2].contains("--require-hashes --no-deps --only-binary :all: -r "));
     assert!(!cmds[2].contains("--torch-backend"), "macOS uses PyPI");

@@ -32,8 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Ubuntu is pinned: `ubuntu-latest` moved to 26.04, for which actions/python-versions has no
-        # 3.11.9 build (setup-python fails: "The version '3.11.9' ... was not found for Ubuntu 26.04").
+        # Ubuntu is pinned: `ubuntu-latest` moved to 26.04 on its own, and actions/python-versions may
+        # not have the Python below for a new Ubuntu yet.
         os: [windows-latest, ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,11 +48,11 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The tests drive scripts/*.py, so the interpreter is chosen here, not by the runner image.
-      # 3.11 is the training env's Python (export::PYTHON_VERSION); 3.11.9 is the last 3.11 that
+      # 3.13 is the training env's Python (export::PYTHON_VERSION); 3.13.17 is the last 3.13 that
       # actions/python-versions has for Windows and macOS arm64 (later ones are source-only).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11.9"
+          python-version: "3.13.17"
       - name: Install Python test packages
         shell: bash
         timeout-minutes: 5

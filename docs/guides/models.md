@@ -157,7 +157,7 @@ The first export sets up a private toolchain: about 375 MB download and 1.3 GB o
 to ~495 MB / 1.7 GB on Linux x86_64. It holds:
 
 - the pinned [uv](https://github.com/astral-sh/uv) release (SHA-256 checked);
-- Python 3.11 installed by uv;
+- Python 3.13 installed by uv;
 - the hashed package locks in `scripts/model-export/locks/` (Ultralytics, PyTorch CPU, ONNX, transformers;
   installed with `--require-hashes --only-binary :all:`).
 
@@ -170,7 +170,7 @@ Supported where PyTorch 2.14 has CPU wheels: Windows x86_64, Linux x86_64 / aarc
 | Folder | Holds |
 |---|---|
 | `uv/` | the pinned uv |
-| `python/` | Python 3.11 |
+| `python/` | Python 3.13 |
 | `export-env/` | the virtual environment |
 | `export-weights/<name>/` | each model's downloaded weights |
 | `export-work/` | scratch space of a running export |
@@ -229,7 +229,7 @@ runs when you click *Export* or name the resource on the command line.
 service's hashed lock and run the export script.
 
 ```sh
-uv venv --python 3.11 .venv
+uv venv --python 3.13 .venv
 # The service's lock, every package checked against its SHA-256 (Linux and Windows; on macOS arm64
 # use scripts/model-export/locks/macos-arm64.txt and drop --torch-backend cpu):
 uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt

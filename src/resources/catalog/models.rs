@@ -1233,7 +1233,7 @@ pub(crate) fn export_extras(res: &Resource) -> Vec<&'static Resource> {
     }
 }
 
-/// What setting up the model export toolchain costs on one platform (uv, Python 3.11 and the
+/// What setting up the model export toolchain costs on one platform (uv, Python 3.13 and the
 /// pinned packages; the weights are extra). Download sizes are the sums of the locked wheels (see
 /// `scripts/model-export/gen_locks.sh`; macOS 334 MB, Linux x64 443 MB, Linux arm64 379 MB, Windows
 /// 321 MB) plus uv and Python; disk is `tools/` afterwards (measured on macOS arm64; the others

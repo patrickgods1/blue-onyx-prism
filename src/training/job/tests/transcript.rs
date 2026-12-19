@@ -199,8 +199,8 @@ stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
 stage Setup 2 downloading uv: 7.4 of 14.8 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -315,8 +315,8 @@ stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
 stage Setup 2 downloading uv: 7.4 of 14.8 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -440,8 +440,8 @@ stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
 stage Setup 2 downloading uv: 7.4 of 14.8 MB
-stage Setup 5 installing Python 3.11: uv python install 3.11
-stage Setup 11 installing Python 3.11: uv venv
+stage Setup 5 installing Python 3.13: uv python install 3.13
+stage Setup 11 installing Python 3.13: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
 line Resolved 48 packages in 3ms
 line Downloading torch (75.3MiB)
@@ -513,7 +513,7 @@ const EXPORT_RETRY: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 5 downloading uv: uv is installed
-stage Setup 16 installing Python 3.11: reusing the Python environment
+stage Setup 16 installing Python 3.13: reusing the Python environment
 stage Setup 98 installing the pinned Python packages: packages already installed
 stage Setup 100 checking the Visual C++ runtime: not needed on macos
 stage SelfCheck 0 importing PyTorch and the trainer

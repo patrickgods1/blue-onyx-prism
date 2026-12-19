@@ -722,19 +722,19 @@ mod tests {
 
     #[test]
     fn pyvenv_home_line() {
-        let cfg = "home = C:\\data\\tools\\python\\cpython-3.11-windows-x86_64-none\n\
-                   implementation = CPython\nuv = 0.12.19\nversion_info = 3.11.16\n";
+        let cfg = "home = C:\\data\\tools\\python\\cpython-3.13-windows-x86_64-none\n\
+                   implementation = CPython\nuv = 0.12.19\nversion_info = 3.13.18\n";
         assert_eq!(
             pyvenv_home(cfg),
             Some(PathBuf::from(
-                "C:\\data\\tools\\python\\cpython-3.11-windows-x86_64-none"
+                "C:\\data\\tools\\python\\cpython-3.13-windows-x86_64-none"
             ))
         );
         assert_eq!(
             pyvenv_home("HOME=/opt/py/bin"),
             Some(PathBuf::from("/opt/py/bin"))
         );
-        assert_eq!(pyvenv_home("home =\nversion = 3.11"), None);
+        assert_eq!(pyvenv_home("home =\nversion = 3.13"), None);
         assert_eq!(pyvenv_home("homes = x"), None);
     }
 
@@ -755,7 +755,7 @@ mod tests {
                 && !e.contains("export again"),
             "{e}"
         );
-        let base = paths.python_installs.join("cpython-3.11.16-x");
+        let base = paths.python_installs.join("cpython-3.13.18-x");
         std::fs::create_dir_all(&base).unwrap();
         std::fs::create_dir_all(&paths.env).unwrap();
         let outside = root.join("elsewhere");

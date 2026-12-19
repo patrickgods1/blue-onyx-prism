@@ -459,7 +459,7 @@ impl Drop for RemoveOnDrop {
 }
 
 /// Stages 1-4 shared by the model export and training ([`crate::resources::export::train`]): `tool:uv`
-/// (downloaded and verified when missing), Python 3.11 + the virtual environment `job.paths.env`
+/// (downloaded and verified when missing), Python 3.13 + the virtual environment `job.paths.env`
 /// and the packages of `lock` (skipped when the environment's marker matches `lock`), then on
 /// Windows the Visual C++ runtime PyTorch needs. `remove_legacy`: delete the YOLO26-only
 /// toolchain of earlier versions while building (the export environment only). Reports
@@ -537,7 +537,7 @@ pub(crate) fn prepare_env(
                 }
             }
         }
-        enter!(Stage::Python, Some(0), "uv python install 3.11");
+        enter!(Stage::Python, Some(0), "uv python install 3.13");
         let mut py_args: Vec<&std::ffi::OsStr> = vec![
             "python".as_ref(),
             "install".as_ref(),

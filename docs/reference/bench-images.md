@@ -116,7 +116,7 @@ benchmark downloads them from the original hosts on demand and checks each one a
 ## Regenerating
 
 ```sh
-uv venv --python 3.11 .venv && uv pip install -r scripts/requirements-bench.txt   # or reuse the export .venv
+uv venv --python 3.13 .venv && uv pip install -r scripts/requirements-bench.txt   # or reuse the export .venv
 .venv/bin/python -I scripts/build_bench_sets.py --work /path/to/scratch            # all three sets
 .venv/bin/python -I scripts/build_bench_sets.py --work /path/to/scratch --set coco-cctv
 .venv/bin/python -I scripts/build_bench_sets.py --work /path/to/scratch --validate --head

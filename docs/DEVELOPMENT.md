@@ -19,7 +19,7 @@ keeps are in [ARCHITECTURE.md](ARCHITECTURE.md); AI agents start from [`CLAUDE.m
 | Rust | `winget install Rustlang.Rustup` (stable, MSVC) | `curl https://sh.rustup.rs -sSf \| sh` | `curl https://sh.rustup.rs -sSf \| sh` |
 | C/C++ toolchain | Visual Studio 2022 Build Tools with the "Desktop development with C++" workload (`winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`) | `sudo apt install build-essential pkg-config` | `xcode-select --install` |
 | Intel GPU (optional) | Intel graphics driver (OpenCL comes with it) | `sudo apt install intel-opencl-icd` and access to `/dev/dri` (`render` group) | not available (CPU only) |
-| Python 3.10-3.12 (only for exporting models by hand; the Config page export brings its own) | `winget install astral-sh.uv` then `uv venv --python 3.11 .venv` | `uv venv --python 3.11 .venv` or `python3 -m venv .venv` | same |
+| Python 3.13 (only for exporting models by hand; the Config page export brings its own) | `winget install astral-sh.uv` then `uv venv --python 3.13 .venv` | `uv venv --python 3.13 .venv` or `python3 -m venv .venv` | same |
 
 The pinned Rust channel is in `rust-toolchain.toml`; `rustup` picks it up automatically. No `build.rs`,
 no system OpenVINO install is needed to build: the `openvino` crate loads the runtime at run time.
@@ -118,7 +118,7 @@ download URL weekly and opens an issue when one fails. Python dependency pins ar
 ### CI environment
 
 CI sets `BOP_REQUIRE_PYTHON=1` and `BOP_REQUIRE_NODE=1`: a test that would skip for a missing Python, numpy
-or node fails there (local runs skip). CI installs Python 3.11.9 and `scripts/ci/requirements-test.txt` (a
+or node fails there (local runs skip). CI installs Python 3.13.9 and `scripts/ci/requirements-test.txt` (a
 base install, because tests use `-I`) and runs `scripts/ci/python_self_tests.sh`.
 
 ## Conventions

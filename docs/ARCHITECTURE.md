@@ -1220,6 +1220,10 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
 - The scripts run offline (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `YOLO_OFFLINE`) and with
   `USE_HUB_KERNELS=NO`: since 5.25 transformers loads compute kernels, code from the Hugging Face Hub, by default
   whenever a model is loaded. Only hash-pinned code may run.
+- Both environments use one Python, `export::PYTHON_VERSION` (3.13). The locks are resolved for it
+  (`--python-version`), and `ci.yml`, `scripts/ci/check_deps.py` (`PYTHON`) and
+  `scripts/ci/requirements-test.txt` name the same one: change them together. Not 3.14 yet: on Linux it starts
+  data loader workers by `forkserver` instead of `fork`, which no training here has run with.
 - Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock`
   (`hold_tools`).
 - It is refused with `ToolsBusy` while either is held, in any process.
@@ -1256,7 +1260,7 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
 By hand: create the environment from the lock, then run the export script. Linux and Windows:
 
 ```sh
-uv venv --python 3.11 .venv && uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt
+uv venv --python 3.13 .venv && uv pip install --require-hashes --no-deps --only-binary :all: --torch-backend cpu -r scripts/model-export/locks/torch-cpu-index.txt
 ```
 
 - macOS: `locks/macos-arm64.txt`, no `--torch-backend`.

@@ -1042,7 +1042,7 @@ pub fn export_confirm(res: &Resource, toolchain_ready: bool, p: Platform) -> Str
         format!("Downloads the {} weights ({size}).", res.title)
     } else {
         format!(
-            "Sets up the export toolchain once (uv, Python 3.11, PyTorch CPU, Ultralytics and \
+            "Sets up the export toolchain once (uv, Python 3.13, PyTorch CPU, Ultralytics and \
              transformers: {}) and downloads the {} weights ({size}).",
             toolchain_cost(p).unwrap_or_else(|| "large".into()),
             res.title,

@@ -90,25 +90,25 @@ Measured: on 1-epoch smoke runs the head init raised held-out AP50 from 0.000 to
 
 ## The training environment
 
-A run trains in `<data root>/tools/train-env`, a second Python 3.11 environment beside the model export's
+A run trains in `<data root>/tools/train-env`, a second Python 3.13 environment beside the model export's
 `tools/export-env`, built with the same trust model (see `src/resources/export/mod.rs`). The first run sets it
 up; it is large, so it needs your consent:
 
 - Size: about 450 MB download / 1.5 GB on disk on macOS; about 3 GB download / 6.5 GB on disk with CUDA. Over
   500 MB, so the first run needs `allow_large_downloads`, the page's confirmation box or `--allow-large`.
-- What it installs: `tool:uv` (SHA-256 pinned), Python 3.11 installed by that uv, and the packages of one lock
+- What it installs: `tool:uv` (SHA-256 pinned), Python 3.13 installed by that uv, and the packages of one lock
   (`scripts/model-export/locks/train-*.txt`), installed with `--require-hashes --no-deps --only-binary :all:`;
   PyTorch from the PyTorch CUDA index for the CUDA locks (`--torch-backend cu126|cu130`).
 - Locks: `train-macos-arm64.txt`, `train-cu126-windows-x86_64.txt`, `train-cu126-linux-x86_64.txt`,
   `train-cu130-windows-x86_64.txt`, `train-cu130-linux-x86_64.txt`, generated from
   `scripts/requirements-model-train.txt` with `scripts/model-export/gen_train_locks.sh <pinned uv>`. All five
   are resolved with uv's cross-platform resolution (`--python-platform`), last on Windows.
-  `train-cu126-windows-x86_64.txt` is installed and trains on a GTX 1070 Ti (Pascal, `sm_61` in
-  `torch.cuda.get_arch_list()`; YOLO26n and RF-DETR nano ran end to end); the Linux and `cu130` locks have not
-  been installed on a machine yet.
+  An earlier `train-cu126-windows-x86_64.txt` (Python 3.11) was installed and trained on a GTX 1070 Ti (Pascal,
+  `sm_61` in `torch.cuda.get_arch_list()`; YOLO26n and RF-DETR nano ran end to end); the Linux and `cu130`
+  locks have not been installed on a machine yet.
 - Contents: torch 2.14.1 / torchvision 0.29.1, ultralytics 8.4.227, transformers 5.26.0, accelerate 1.16.0,
   rfdetr 1.13.0 with its training extra except `roboflow`, onnx, onnxruntime, onnxslim; for the footage import
-  and auto-labelling PyAV 18.1.1 (`av`; 19 needs Python 3.12) and yt-dlp 2026.11.23. The shared pins match the
+  and auto-labelling PyAV 18.1.1 (`av`) and yt-dlp 2026.11.23. The shared pins match the
   export environment, so a trained model is exported like a downloaded one.
   - 2.14 is the last PyTorch with CUDA 12.6 builds and Pascal kernels: 2.15 ships `cu132` / `cu134` only,
     Turing and newer. The weekly upstream check reports a torch / torchvision release only once it has wheels

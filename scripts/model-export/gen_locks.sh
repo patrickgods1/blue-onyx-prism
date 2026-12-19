@@ -36,7 +36,7 @@ compile() { # <python-platform> <output> [extra args]
   for p in $EXCLUDE_NEWER_PACKAGES; do set -- "$@" --exclude-newer-package "$p"; done
   f="$TMP/fresh-$(basename "$o")"
   MACOSX_DEPLOYMENT_TARGET=14.0 UV_NO_CONFIG=1 UV_CACHE_DIR="$TMP/cache" "$UV" pip compile "$IN" \
-    --python-version 3.11 --python-platform "$t" --generate-hashes --only-binary :all: \
+    --python-version 3.13 --python-platform "$t" --generate-hashes --only-binary :all: \
     --exclude-newer "$EXCLUDE_NEWER" --no-header --no-annotate -q -o "$f" "$@"
   cp "$f" "$o"
 }
