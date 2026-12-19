@@ -1217,6 +1217,9 @@ Key files: `src/resources/export/`, `scripts/export_model.py`, `scripts/model-ex
 
 - The lock scripts keep one global `--exclude-newer`. A bumped package gets its own later cutoff through
   `EXCLUDE_NEWER_PACKAGES` (`--exclude-newer-package`), so nothing else moves.
+- The scripts run offline (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `YOLO_OFFLINE`) and with
+  `USE_HUB_KERNELS=NO`: since 5.25 transformers loads compute kernels, code from the Hugging Face Hub, by default
+  whenever a model is loaded. Only hash-pinned code may run.
 - Removing the toolchain or `train-env` holds `tools/.train.lock` and `tools/.model-export.lock`
   (`hold_tools`).
 - It is refused with `ToolsBusy` while either is held, in any process.

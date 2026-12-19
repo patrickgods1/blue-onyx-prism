@@ -198,7 +198,7 @@ const GPU_OOM: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
 stage Setup 5 installing Python 3.11: uv python install 3.11
 stage Setup 11 installing Python 3.11: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
@@ -314,7 +314,7 @@ const HOST_OOM_RUN: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
 stage Setup 5 installing Python 3.11: uv python install 3.11
 stage Setup 11 installing Python 3.11: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt
@@ -439,7 +439,7 @@ const FAILED_EXPORT: &str = "\
 stage Setup 0 checking the toolchain
 stage Setup 0 downloading uv: checking the toolchain
 stage Setup 0 downloading uv: uv (model export toolchain)
-stage Setup 2 downloading uv: 7.3 of 14.6 MB
+stage Setup 2 downloading uv: 7.4 of 14.8 MB
 stage Setup 5 installing Python 3.11: uv python install 3.11
 stage Setup 11 installing Python 3.11: uv venv
 stage Setup 16 installing the pinned Python packages: train-macos-arm64.txt

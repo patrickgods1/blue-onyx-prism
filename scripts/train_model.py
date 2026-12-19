@@ -2358,6 +2358,15 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
     except Exception as e:  # a changed rfdetr internal
         selection.fall_back(f"rfdetr's best checkpoint cannot follow it ({type(e).__name__}: {e})")
 
+    def best_end_from_zero(cb, trainer, pl_module):
+        """rfdetr's hook once its high-water mark started below zero. At the end of training rfdetr 1.13
+        reads a mark of exactly 0.0 as "never improved" and writes the final weights over the kept
+        epoch, so a kept zero is recorded as the smallest number above it."""
+        out = orig_best_end(cb, trainer, pl_module)
+        if cb._best_ema == 0.0:
+            cb._best_ema = sys.float_info.min
+        return out
+
     def best_on_validation_end(cb, trainer, pl_module):
         if trainer.sanity_checking:
             return orig_best_end(cb, trainer, pl_module)
@@ -2374,14 +2383,14 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
         value = rfdetr_value(trainer, scalar_metrics(metrics))
         if selection.key == "map":  # fell back just now: mAP's best starts here
             cb._best_ema = -1.0
-            return orig_best_end(cb, trainer, pl_module)
+            return best_end_from_zero(cb, trainer, pl_module)
         for key in (cb.monitor, cb._monitor_ema):
             if key in metrics and value is not None:
                 t = metrics[key]
                 metrics[key] = torch.tensor(value, dtype=t.dtype, device=t.device)
                 value = metrics[key].item()  # as the callback compares it
         selected.update(epoch=trainer.current_epoch + 1, value=value)
-        return orig_best_end(cb, SelectedMetrics(trainer, metrics), pl_module)
+        return best_end_from_zero(cb, SelectedMetrics(trainer, metrics), pl_module)
 
     if orig_best_end is not None:
         best_model.BestModelCallback.on_validation_end = best_on_validation_end

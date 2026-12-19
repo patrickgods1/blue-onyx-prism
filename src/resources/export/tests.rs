@@ -191,6 +191,7 @@ fn full_export_runs_every_stage_in_order() {
         ("YOLO_AUTOINSTALL", "false"),
         ("HF_HUB_OFFLINE", "1"),
         ("TRANSFORMERS_OFFLINE", "1"),
+        ("USE_HUB_KERNELS", "NO"),
     ] {
         assert!(export.env.iter().any(|(a, b)| a == k && b == v), "{k}");
     }

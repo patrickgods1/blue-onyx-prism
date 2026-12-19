@@ -399,7 +399,7 @@ pub const UV_ID: &str = "tool:uv";
 /// Install directory of `tool:uv` under the download root.
 pub const UV_DEST: &str = "tools/uv";
 /// Pinned uv release (2026-11-17).
-pub const UV_VERSION: &str = "0.13.9";
+pub const UV_VERSION: &str = "0.13.13";
 /// `(os, arch)` as in `std::env::consts::{OS, ARCH}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Platform {
