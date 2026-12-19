@@ -6,7 +6,7 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-15
+## [0.3.0] - 2026-12-19
 
 Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** before installing over 0.2.0.
 
