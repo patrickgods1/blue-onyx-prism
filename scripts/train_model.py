@@ -2549,8 +2549,8 @@ def train_rfdetr(a, device: str, names: list[str], em) -> dict:
     event("phase", phase="export", detail="exporting checkpoint_best_total.pth to ONNX")
     # One model at a time from here: the trained one (with its Lightning trainer, optimizer and
     # persistent DataLoader workers) goes before the export loads the checkpoint, the export's
-    # PyTorch model before ONNX Runtime checks the file (`release_model`), rfdetr's own model
-    # before the comparison session.
+    # PyTorch model before ONNX Runtime checks the file (`release_model`), the ONNX Runtime
+    # sessions before rfdetr's own model is built for the comparison.
     del model
     return export_rfdetr_best(a, ckpt, device, names, em)
 
@@ -2599,6 +2599,16 @@ def export_rfdetr_best(a, ckpt: Path, device: str, names: list[str], em) -> dict
     )
     ex.work.mkdir(parents=True, exist_ok=True)
     out = em.export_rfdetr(a.name, "rfdetr", a.imgsz, ex)
+    slice_logits(a.name, out["onnx"], len(names))
+    em.stamp_coreml_cache_key(out["onnx"])
+    x = em.synthetic_image(a.imgsz)
+    mean = np.array(em.IMAGENET_MEAN, dtype=np.float32)[None, :, None, None]
+    std = np.array(em.IMAGENET_STD, dtype=np.float32)[None, :, None, None]
+    x = ((x - mean) / std).astype(np.float32)
+    got = em.compare_with_onnxruntime(a.name, out["onnx"], {"pixel_values": x}, {})
+    if got["logits"].shape[-1] != len(names):
+        fail(f"{a.name}: logits have {got['logits'].shape[-1]} classes after the cut, expected {len(names)}")
+    order = onnx_candidate_order(a.name, out["onnx"], {"pixel_values": x}, em.export_threads_from_env())
     # The export goes through transformers' RfDetrForObjectDetection: compare it with rfdetr's own model.
     # Built at the run's own resolution and position-embedding size: a size's defaults (Nano 384 /
     # 24 patches) would make rfdetr resize a checkpoint trained at another imgsz on load, and the
@@ -2607,22 +2617,21 @@ def export_rfdetr_best(a, ckpt: Path, device: str, names: list[str], em) -> dict
     shape = {k: mc[k] for k in ("resolution", "positional_encoding_size") if mc.get(k) is not None}
     native = getattr(rfdetr, cls_name)(pretrain_weights=str(ckpt), num_classes=len(names), **shape)
     net = native.model.model.eval().float().cpu()
-    x = em.synthetic_image(a.imgsz)
-    mean = np.array(em.IMAGENET_MEAN, dtype=np.float32)[None, :, None, None]
-    std = np.array(em.IMAGENET_STD, dtype=np.float32)[None, :, None, None]
-    x = ((x - mean) / std).astype(np.float32)
-    with torch.no_grad():
+    with torch.no_grad(), tied_candidates_in_order(order) as ties:
         ref = net(torch.from_numpy(x))
+    if ties["moved"]:
+        log(f"{a.name}: {ties['moved']} tied candidates compared in ONNX Runtime's order (scores within {ties['gap']:.1e})")
+    elif ties["gap"] is None and order is not None:
+        log(f"{a.name}: rfdetr picked its candidates another way: compared in its own order")
+    elif ties["gap"] is not None and not ties["gap"] <= TIE_GAP:
+        log(f"{a.name}: the candidates' scores differ by {ties['gap']:.1e}, no tie: compared in rfdetr's own order")
     ref_logits = ref["pred_logits"].numpy()
     ref_boxes = ref["pred_boxes"].numpy()
     del native, net, ref
     free_memory(device)
-    slice_logits(a.name, out["onnx"], len(names))
-    em.stamp_coreml_cache_key(out["onnx"])
     # The boxes too: their shape and finiteness here, their values below (QA-074).
-    got = em.compare_with_onnxruntime(a.name, out["onnx"], {"pixel_values": x}, {"pred_boxes": ref_boxes})
-    if got["logits"].shape[-1] != len(names):
-        fail(f"{a.name}: logits have {got['logits'].shape[-1]} classes after the cut, expected {len(names)}")
+    if got["pred_boxes"].shape != ref_boxes.shape or not np.all(np.isfinite(got["pred_boxes"])):
+        fail(f"{a.name}: ONNX Runtime boxes {got['pred_boxes'].shape} are not finite or not shaped as PyTorch's {ref_boxes.shape}")
     sig = lambda v: 1 / (1 + np.exp(-v))
     ref_named = ref_logits[..., : len(names)]
     diff = float(np.abs(np.sort(sig(ref_named).ravel())[-20:] - np.sort(sig(got["logits"]).ravel())[-20:]).max())
@@ -2645,6 +2654,75 @@ def export_disagrees(diff: float, tolerance: float) -> bool:
     """Whether an export check's difference fails it: above `tolerance`, or not a number at all
     (a NaN compares False with everything, so `diff > tolerance` alone lets it pass)."""
     return not math.isfinite(diff) or diff > tolerance
+
+
+# Largest class-logit difference at which two encoder candidates count as tied. Measured on trained
+# RF-DETR nano models: ONNX Runtime and PyTorch differ by up to 3e-5, weights off by 0.1% by 1e-2
+# and more.
+TIE_GAP = 1e-3
+
+
+def onnx_candidate_order(name: str, onnx_path: Path, feeds: dict, threads: int | None = None):
+    """The encoder candidates ONNX Runtime picks for `feeds`, best first: the indices of the
+    graph's one `TopK` node, read from a copy of the graph in memory that has them as an output (its
+    other outputs stay bit for bit the same). None when the graph has no single `TopK`."""
+    import onnx
+    import onnxruntime as ort
+
+    model = onnx.load(str(onnx_path))
+    nodes = [n for n in model.graph.node if n.op_type == "TopK"]
+    if len(nodes) != 1:
+        log(f"{name}: {len(nodes)} TopK nodes in the graph, expected 1: candidates compared in rfdetr's own order")
+        return None
+    out = nodes[0].output[1]
+    model.graph.output.append(onnx.helper.make_tensor_value_info(out, onnx.TensorProto.INT64, None))
+    so = ort.SessionOptions()
+    if threads:
+        so.intra_op_num_threads = threads
+    return ort.InferenceSession(model.SerializeToString(), so, providers=["CPUExecutionProvider"]).run([out], feeds)[0]
+
+
+@contextlib.contextmanager
+def tied_candidates_in_order(order):
+    """While rfdetr's own model runs for the export check: its encoder's `torch.topk` returns the
+    candidates in `order` (ONNX Runtime's, [`onnx_candidate_order`]) where the two lists differ only
+    by ties. RF-DETR gives the n-th best candidate the n-th learned query, so two candidates with
+    all but equal scores that change places get other boxes, by several px, though both runtimes are
+    right: on pictures without objects that failed one check in four. An order whose scores are not
+    the best ones within `TIE_GAP` is a real difference: then rfdetr's own order stays and the check
+    compares as before. Yields `gap` (the largest score difference between the two lists, None when
+    no such `topk` ran) and `moved` (how many candidates changed places)."""
+    import numpy as np
+    import torch
+
+    found = {"gap": None, "moved": 0}
+    if order is None:
+        yield found
+        return
+    orig = torch.topk
+
+    def topk(x, *args, **kwargs):
+        r = orig(x, *args, **kwargs)
+        picked = r[1].detach().cpu().numpy()
+        # One picture: rfdetr's list may have a query-group dimension more than the graph's.
+        if found["gap"] is not None or picked.size != order.size or picked.shape[-1] != order.shape[-1]:
+            return r
+        scores, mine = x.detach().cpu().numpy(), order.reshape(picked.shape)
+        if len(set(mine.ravel().tolist())) != mine.size or mine.min() < 0 or mine.max() >= scores.shape[-1]:
+            found["gap"] = math.inf
+            return r
+        theirs = np.take_along_axis(scores, mine, -1)
+        found["gap"] = float(np.abs(theirs - r[0].detach().cpu().numpy()).max())
+        if not found["gap"] <= TIE_GAP:
+            return r
+        found["moved"] = int((picked != mine).sum())
+        return torch.return_types.topk((torch.from_numpy(theirs), torch.from_numpy(mine)))
+
+    torch.topk = topk
+    try:
+        yield found
+    finally:
+        torch.topk = orig
 
 
 def query_box_difference(ref_scores, ref_boxes, got_scores, got_boxes, k: int = 20) -> float:

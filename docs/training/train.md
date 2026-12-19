@@ -50,8 +50,10 @@ MPS (an MPS kernel issue; the same run passes on the CPU). See [Measured](#measu
   with `nms=False`; transformers + `torch.onnx` for the DETRs), stamped with `COREML_CACHE_KEY`. The run fails
   unless ONNX Runtime and PyTorch agree: top-20 scores within 1e-2, boxes within 0.5 px.
   - RF-DETR is exported through transformers' `RfDetrForObjectDetection` and also compared with the `rfdetr`
-    package's own PyTorch model. Its extra unnamed logit is cut off, so the service never reports a
-    `class_<n>` label.
+    package's own PyTorch model. That model runs on the encoder candidates in ONNX Runtime's order where the two
+    orders differ only by ties (scores within `TIE_GAP`, 1e-3): RF-DETR gives the n-th candidate the n-th learned
+    query, so two tied candidates that change places get other boxes though neither runtime is wrong. Its
+    extra unnamed logit is cut off, so the service never reports a `class_<n>` label.
   - RT-DETRv2 and D-FINE heads are sigmoid per class with RGB 0..1 input (no normalization), which is the
     service's `detr` family. A 91-class list is refused: it would read as a COCO category-id head.
 - **No float64 in an export:** every transformers export (RT-DETRv2, D-FINE, RF-DETR) fails when a float64

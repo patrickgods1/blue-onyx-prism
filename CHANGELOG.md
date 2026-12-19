@@ -18,6 +18,13 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
   October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
   touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
 
+### Fixed
+
+- **RF-DETR training no longer fails at its final export check although the model is fine.** Where two candidates
+  had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
+  for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way
+  keeps its checkpoint: **Retry export** finishes it.
+
 ### Security
 
 - Exports and training switch off transformers' Hub kernels (`USE_HUB_KERNELS=NO`): since 5.25 it loads compute code

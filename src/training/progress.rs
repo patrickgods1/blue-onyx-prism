@@ -2035,6 +2035,74 @@ print(json.dumps({"gates": gates, "same": same, "moved": moved}))
         assert!(v["moved"].as_f64().unwrap() > 0.1, "{v}");
     }
 
+    /// `tied_candidates_in_order` (RF-DETR's export check): tied candidates are taken in ONNX
+    /// Runtime's order, with or without a query-group dimension; an order that is no tie, repeats a
+    /// candidate, names one that is not there or has another length leaves rfdetr's own, and a second
+    /// `topk` is never touched. `torch.topk` is back after the block and after an error in it.
+    /// `torch` is a stand-in (skipped without Python 3 and numpy).
+    #[test]
+    fn the_rfdetr_check_takes_onnx_runtimes_order_only_for_ties() {
+        let script = include_str!("../../scripts/train_model.py");
+        let code = r#"
+import json, sys
+from types import SimpleNamespace as N
+import numpy as np
+class T(np.ndarray):
+    def detach(self): return self
+    def cpu(self): return self
+    def numpy(self): return np.asarray(self)
+t = lambda a: np.asarray(a).view(T)
+def topk(x, k, dim=-1):
+    i = np.argsort(-np.asarray(x), -1, kind="stable")[..., :k]
+    return t(np.take_along_axis(np.asarray(x), i, -1)), t(i)
+torch = N(topk=topk, from_numpy=t, return_types=N(topk=tuple))
+sys.modules["torch"] = torch
+ns = {"__name__": "train_model"}
+exec(compile(sys.stdin.read(), "train_model.py", "exec"), ns)
+ctx = ns["tied_candidates_in_order"]
+x = t([[0.1, 5.0, 3.00001, 3.0, -1.0]])
+def run(order, x=x, twice=False):
+    with ctx(None if order is None else np.array([order])) as f:
+        r = torch.topk(x, 3, dim=-1)
+        if twice: r = torch.topk(x, 3, dim=-1)
+    gap = f["gap"]
+    return [r[1].ravel().tolist(), f["moved"], None if gap is None else "none" if gap == 0 else "tie" if gap < 1e-3 else "real"]
+r = {"same": run([1, 2, 3]), "tie": run([1, 3, 2]), "grouped": run([1, 3, 2], x[None]), "real": run([2, 1, 3]),
+     "worse": run([1, 2, 0]), "repeated": run([1, 2, 2]), "missing": run([1, 2, 9]), "short": run([1, 3]),
+     "no_order": run(None), "second": run([1, 3, 2], twice=True), "restored": torch.topk is topk}
+try:
+    with ctx(np.array([[1, 3, 2]])):
+        raise RuntimeError("the model failed")
+except RuntimeError:
+    pass
+r["restored_after_error"] = torch.topk is topk
+print(json.dumps(r))
+"#;
+        let Some(python) = test_python::python3_with_numpy("RF-DETR candidate order") else {
+            return;
+        };
+        let out = test_python::run(python, &["-I", "-c", code], script);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "same": [[1, 2, 3], 0, "none"],
+                "tie": [[1, 3, 2], 2, "tie"],
+                "grouped": [[1, 3, 2], 2, "tie"],
+                "real": [[1, 2, 3], 0, "real"],
+                "worse": [[1, 2, 3], 0, "real"],
+                "repeated": [[1, 2, 3], 0, "real"],
+                "missing": [[1, 2, 3], 0, "real"],
+                "short": [[1, 2, 3], 0, null],
+                "no_order": [[1, 2, 3], 0, null],
+                "second": [[1, 2, 3], 2, "tie"],
+                "restored": true,
+                "restored_after_error": true,
+            })
+        );
+    }
+
     #[test]
     fn the_brief_line_keeps_only_the_epoch_and_the_best() {
         let mut p = TrainProgress::default();
