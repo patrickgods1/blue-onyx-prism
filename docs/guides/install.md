@@ -58,8 +58,10 @@ What the MSI installs:
 
 - The `BlueOnyxPrismService` service. It runs as its own virtual account `NT SERVICE\BlueOnyxPrismService`
   and starts automatically. Versions up to 0.2.x ran it as Local Service; an upgrade switches it.
-- Firewall rules for TCP 32168 and 32169, for the local subnet on Domain and Private networks only. For other
-  ports' rules install with `msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>`. Blue Iris on another subnet, or
+- Firewall rules for TCP 32168 and 32169, for the service's program only, and for the local subnet on Domain
+  and Private networks only. For other ports' rules install with
+  `msiexec /i <file>.msi PORT=<n> HTTPS_PORT=<n>`; an upgrade keeps them unless you pass others. Versions up to
+  0.2.0 did not remember the port, so pass it once more when you upgrade from one. Blue Iris on another subnet, or
   a PC on a Public network, needs the manual rule in
   [packaging/windows/README.md](../../packaging/windows/README.md).
 - A Start Menu shortcut to the web UI.
@@ -376,7 +378,7 @@ Run these in an elevated PowerShell, from the archive extracted as administrator
 administrators can change, such as `C:\Program Files\Blue Onyx Prism`:
 
 ```powershell
-.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (local subnet; Domain and Private networks)
+.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (the service's program; local subnet; Domain and Private networks)
 .\scripts\install_service.ps1 -CheckOnly   # only the checks below; changes nothing, needs no administrator rights
 .\scripts\install_service.ps1 -DataRoot D:\BlueOnyxPrism   # another data root (default %ProgramData%\BlueOnyxPrism)
 .\scripts\uninstall_service.ps1      # remove the service; the data root and the program stay (it prints how to delete them)

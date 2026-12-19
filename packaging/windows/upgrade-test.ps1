@@ -153,6 +153,10 @@ function Uninstall-Msi([string]$Msi, [string]$Log, [string[]]$Extra = @(), [swit
         if ($wait.Problem) { Fail "$(Split-Path -Leaf $Log): $($wait.Problem)" }
         $said = "$($wait.Line); "
     }
+    if ($Ours) {
+        $left = @(Get-NetFirewallRule -DisplayName "Blue Onyx Prism*" -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName })
+        if ($left.Count -gt 0) { Fail "firewall rules still present after the uninstall ($(Split-Path -Leaf $Log)): $($left -join ', ')" }
+    }
     Write-Host "::notice::$(Split-Path -Leaf $Log): $said$($end.Text)"
 }
 
@@ -286,6 +290,11 @@ Write-Host "Installed: $(($products | ForEach-Object { "$($_.DisplayName) $($_.D
 if ($products.Count -ne 1) { Fail "$($products.Count) Blue Onyx Prism products installed after the upgrade, expected 1 (the old one was not removed)" }
 $exe = Join-Path $ProgDir "blue-onyx-prism-service.exe"
 if ((Get-Sha $exe) -ne (Get-Sha $NewServiceExe)) { Fail "$exe is not the new service exe $NewServiceExe" }
+# Given PORT only; HTTPS_PORT is the remembered or the default one. 0.2.0's rule, for any program,
+# is gone or now the service's.
+$problem = Get-BopFirewallProblem $Port $HttpsPort $exe
+if ($problem) { Fail "after the upgrade $problem" }
+Write-Host "Firewall rules: TCP $Port and $HttpsPort, for $exe only."
 foreach ($name in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
     if (-not (Test-Path (Join-Path $ProgDir $name))) { Fail "$name missing from $ProgDir after the upgrade" }
 }

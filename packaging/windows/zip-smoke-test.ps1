@@ -303,10 +303,14 @@ Remove-Item -LiteralPath (Join-Path $Inst 'lib') -Force
 
 # --- 6. A fresh install ---------------------------------------------------------------------------
 Step '6: a fresh install'
+# A rule of an earlier install, for any program: the install must bind it to the service's exe.
+New-NetFirewallRule -DisplayName "Blue Onyx Prism ($Port)" -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
 $oldBefore = Get-TreeLines $Old
 $r = Invoke-Script 'install_service.ps1' $installArgs
 if ($r.Code -ne 0) { Fail "the install failed (exit $($r.Code)): $($r.Text)" }
 if ($r.Text -match 'WARNING') { Fail "the install warned: $($r.Text)" }
+$problem = Get-BopFirewallProblem $Port $HttpsPort (Join-Path $Inst 'blue-onyx-prism-service.exe')
+if ($problem) { Fail "after the install $problem" }
 if ((Get-BopEntrySd $Root).Owner.Value -ne $BopBA) { Fail "the data root is owned by $((Get-BopEntrySd $Root).Owner.Value), not Administrators" }
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl $Root) -Dacl (Get-BopRootDacl $BopSvc -UsersReadFiles))) { Fail "the data root's DACL is not the MSI's: $(Get-BopSddl $Root)" }
 if (-not (Test-BopSddlExact -Sddl (Get-BopSddl (Join-Path $Root 'auth')) -Dacl (Get-BopAuthDacl $BopSvc))) { Fail "auth's DACL is not exact: $(Get-BopSddl (Join-Path $Root 'auth'))" }
@@ -441,6 +445,7 @@ Step '8: uninstall keeps the data root'
 $r = Invoke-Script 'uninstall_service.ps1' @('-Port', "$Port", '-HttpsPort', "$HttpsPort")
 if ($r.Code -ne 0) { Fail "uninstall_service.ps1 failed (exit $($r.Code)): $($r.Text)" }
 if (Get-Service -Name $Service -ErrorAction SilentlyContinue) { Fail 'the service is still installed' }
+if (@(Get-NetFirewallRule -DisplayName 'Blue Onyx Prism*' -ErrorAction SilentlyContinue).Count -gt 0) { Fail 'the uninstall left a firewall rule' }
 if (-not (Test-Path -LiteralPath (Join-Path $Root 'dataset\smoke\frame.labels.json'))) { Fail 'the uninstall did not keep the data root' }
 if ($r.Text -notmatch '--remove-data-folder') { Fail "the uninstall does not say how to delete the data root: $($r.Text)" }
 $exe = Join-Path $Inst 'blue-onyx-prism-service.exe'

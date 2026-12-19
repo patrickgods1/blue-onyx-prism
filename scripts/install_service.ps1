@@ -131,7 +131,8 @@
       <data root>\tools\hf (a Hugging Face token) protected DACLs of their own: Administrators and
       SYSTEM full control, the service's SID Modify (tools\hf: read), no Users
     - Configures automatic restart on failure and firewall rules for the HTTP and HTTPS ports,
-      both limited to the local subnet and the Domain and Private network profiles
+      both limited to the service's exe, the local subnet and the Domain and Private network
+      profiles
     - Sets the preshutdown timeout to 75 s (blue-onyx-prism-service.exe --set-preshutdown-timeout,
       the first time this script runs the exe, after the install dir has its permissions),
       so an OS restart gives the service time for its bounded stop
@@ -1082,18 +1083,19 @@ if (-not $useSystem) {
     Write-Host "A save_image_path or log_path outside $dataRoot added later needs: icacls <dir> /grant `"${runAs}:(OI)(CI)M`""
 }
 
-# Both ports, the local subnet only, on the Domain and Private profiles (never Public: a laptop on
-# a cafe's network keeps the ports closed). An existing rule of an older install gets that scope
-# and those profiles too.
+# Both ports, for the service's exe only (another program on the port gets no rule), the local
+# subnet only, on the Domain and Private profiles (never Public: a laptop on a cafe's network
+# keeps the ports closed). An existing rule of an older install gets that program, scope and those
+# profiles too.
 foreach ($rule in @(
         @{ Name = "Blue Onyx Prism ($Port)"; Port = $Port },
         @{ Name = "Blue Onyx Prism HTTPS ($HttpsPort)"; Port = $HttpsPort })) {
     Write-Host "Firewall rule for TCP $($rule.Port) (local subnet, Domain and Private profiles) ..."
     $existing = Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     if ($existing) {
-        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private
+        $existing | Set-NetFirewallRule -RemoteAddress LocalSubnet -Profile Domain,Private -Program $exe
     } else {
-        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow | Out-Null
+        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port -RemoteAddress LocalSubnet -Profile Domain,Private -Action Allow -Program $exe | Out-Null
     }
 }
 

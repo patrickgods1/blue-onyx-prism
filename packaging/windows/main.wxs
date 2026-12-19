@@ -38,18 +38,42 @@
 
     <!-- Public properties (msiexec /i blue-onyx-prism.msi PORT=8080 HTTPS_PORT=8443). PORT is
          the plain HTTP port (Blue Iris), HTTPS_PORT the web UI's; both only name the firewall
-         rules: set `port` / `https_port` in the config to the same values. An uninstall keeps
+         rules: set `port` / `https_port` in the config to the same values. Setup remembers them
+         (PortsComponent), so an upgrade without them keeps the installed ones; see below. An uninstall keeps
          C:\ProgramData\BlueOnyxPrism; REMOVEDATA=1 on uninstall (msiexec /x blue-onyx-prism.msi
          REMOVEDATA=1) deletes it. KEEPDATA=1 asked for the keeping before it became the default:
          it is still accepted, for old scripts, and wins over REMOVEDATA=1. -->
-    <Property Id="PORT" Value="32168" Secure="yes" />
-    <Property Id="HTTPS_PORT" Value="32169" Secure="yes" />
+    <Property Id="PORT" Secure="yes" />
+    <Property Id="HTTPS_PORT" Secure="yes" />
     <Property Id="REMOVEDATA" Secure="yes" />
     <Property Id="KEEPDATA" Secure="yes" />
     <!-- Firewall profiles, NET_FW_PROFILE2 bits: domain (1) + private (2). The Profile attribute
          names one profile or "all", so the mask comes through a property: the extension's custom
          action reads it as a formatted integer and hands it to INetFwRule::put_Profiles. -->
     <Property Id="BOP_FIREWALL_PROFILES" Value="3" />
+    <!-- The ports: the command line's, else the ones the installed version's rules have
+         (PortsComponent), else the defaults. The search fills properties of its own, since one
+         into PORT would overwrite the command line's value, and PORT has no default Value, since
+         PORT=32168 on the command line would look like it. Over an installed product (a repair, an
+         uninstall, an upgrade's removal of the old version) the remembered ports always win: the
+         rules carry their port in their name, and Windows Installer finds them by it, so
+         another PORT there would leave the old rule open and behind. Another port therefore
+         comes with an upgrade, or an uninstall and an install. Before LaunchConditions, which
+         compares the two; in both sequences: the second one finds them set. -->
+    <Property Id="BOP_REMEMBERED_PORT">
+      <RegistrySearch Id="RememberedPortSearch" Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="Port" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="BOP_REMEMBERED_HTTPS_PORT">
+      <RegistrySearch Id="RememberedHttpsPortSearch" Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="HttpsPort" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Action="BopRememberedPort" Id="PORT" Value="[BOP_REMEMBERED_PORT]" After="AppSearch" Sequence="both"
+                 Condition="BOP_REMEMBERED_PORT AND (Installed OR NOT PORT)" />
+    <SetProperty Action="BopDefaultPort" Id="PORT" Value="32168" After="BopRememberedPort" Sequence="both"
+                 Condition="NOT PORT" />
+    <SetProperty Action="BopRememberedHttpsPort" Id="HTTPS_PORT" Value="[BOP_REMEMBERED_HTTPS_PORT]" After="BopDefaultPort" Sequence="both"
+                 Condition="BOP_REMEMBERED_HTTPS_PORT AND (Installed OR NOT HTTPS_PORT)" />
+    <SetProperty Action="BopDefaultHttpsPort" Id="HTTPS_PORT" Value="32169" After="BopRememberedHttpsPort" Sequence="both"
+                 Condition="NOT HTTPS_PORT" />
 
     <!-- Block when the service was installed by scripts\install_service.ps1 (no MSI marker value),
          but never block an upgrade/repair/uninstall of this MSI. -->
@@ -131,42 +155,45 @@
          the tray has no window to ask, so it is terminated. -->
     <util:CloseApplication Id="CloseTray" Target="blue-onyx-prism-tray.exe" CloseMessage="no" RebootPrompt="no" TerminateProcess="1" />
 
+    <!-- Programs (sc.exe, cmd.exe, the service's exe) run through WixQuietExec like the scripts below:
+         without a window, their output in the install log. An EXE custom action would open a
+         console running as SYSTEM, which the signed-in user may see and use. -->
     <!-- Failure actions: restart after 5 s, 30 s, 120 s; reset the count after an hour. Same as
          install_service.ps1 (the built-in ServiceConfig has a single restart delay only). -->
-    <CustomAction Id="SetServiceFailureActions"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]sc.exe&quot; failure BlueOnyxPrismService reset= 3600 actions= restart/5000/restart/30000/restart/120000"
+    <SetProperty Id="SetServiceFailureActions" Before="SetServiceFailureActions" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]sc.exe&quot; failure BlueOnyxPrismService reset= 3600 actions= restart/5000/restart/30000/restart/120000" />
+    <CustomAction Id="SetServiceFailureActions" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- Apply those actions when the service stops itself with an error code too (a start that
          gave up on a busy port, a server thread that ended), not only when the process crashes. -->
-    <CustomAction Id="SetServiceFailureFlag"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]sc.exe&quot; failureflag BlueOnyxPrismService 1"
+    <SetProperty Id="SetServiceFailureFlag" Before="SetServiceFailureFlag" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]sc.exe&quot; failureflag BlueOnyxPrismService 1" />
+    <CustomAction Id="SetServiceFailureFlag" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- Required privileges: the SCM removes every privilege not listed from the service process
          (no SeImpersonate, SeAssignPrimaryToken, ...). Same as install_service.ps1, which explains
          the choice of this one. It takes effect at the next start, and StartServices comes after. -->
-    <CustomAction Id="SetServicePrivileges"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]sc.exe&quot; privs BlueOnyxPrismService SeChangeNotifyPrivilege"
+    <SetProperty Id="SetServicePrivileges" Before="SetServicePrivileges" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]sc.exe&quot; privs BlueOnyxPrismService SeChangeNotifyPrivilege" />
+    <CustomAction Id="SetServicePrivileges" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- The service's own SID (NT SERVICE\BlueOnyxPrismService, unrestricted), so the data
          folder can be granted to this service alone. The service runs as that virtual account
          (ServiceInstall below; S1d), whose token's user is this SID, so no other service shares
          its account or logon session; every version before ran it as LocalService with this SID a
          group in its token, which an upgrade keeps naming in the data folder. -->
-    <CustomAction Id="SetServiceSidType"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]sc.exe&quot; sidtype BlueOnyxPrismService unrestricted"
+    <SetProperty Id="SetServiceSidType" Before="SetServiceSidType" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[System64Folder]sc.exe&quot; sidtype BlueOnyxPrismService unrestricted" />
+    <CustomAction Id="SetServiceSidType" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- Stop budget at an OS shutdown: the service accepts PRESHUTDOWN, and the SCM then waits up to
          the service's preshutdown timeout (Windows' default is 10 s, less than the service's own
          bounded stop). The service exe sets it to runner::SERVICE_MANAGER_STOP, as
          install_service.ps1 does. Return="ignore": a failure leaves the 10 s default and never
          blocks the install; the smoke test checks the registry value. -->
-    <CustomAction Id="SetServicePreshutdownTimeout"
-                  FileRef="ServiceExe"
-                  ExeCommand="--set-preshutdown-timeout"
+    <SetProperty Id="SetServicePreshutdownTimeout" Before="SetServicePreshutdownTimeout" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+                 Value="&quot;[INSTALLFOLDER]blue-onyx-prism-service.exe&quot; --set-preshutdown-timeout" />
+    <CustomAction Id="SetServicePreshutdownTimeout" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- The data folder C:\ProgramData\BlueOnyxPrism (config, auth with the HTTPS key and the
          accounts, the runtime DLLs the service loads): fail closed. scripts\data_folder.ps1
@@ -224,9 +251,10 @@
     <!-- Set first, before LaunchConditions (which compare an old version's folder with it), in both
          sequences: ProgramFiles64Folder is known from the start. -->
     <SetProperty Id="BOP_DEFAULT_INSTALLFOLDER" Value="[ProgramFiles64Folder]Blue Onyx Prism\" Before="LaunchConditions" Sequence="both" />
-    <CustomAction Id="RemoveProgramFolder"
-                  Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[INSTALLFOLDER]&quot;"
+    <SetProperty Id="RemoveProgramFolder" Before="RemoveProgramFolder" Sequence="execute"
+                 Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND INSTALLFOLDER ~= BOP_DEFAULT_INSTALLFOLDER"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[INSTALLFOLDER]&quot;" />
+    <CustomAction Id="RemoveProgramFolder" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- REMOVEDATA=1: scripts\data_folder.ps1 deletes the data folder only when it passes the
          same rule (anything else stays, with a line in the log), through
@@ -368,15 +396,20 @@
                           Log="Application"
                           EventMessageFile="[WindowsFolder]Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll"
                           SupportsErrors="yes" SupportsWarnings="yes" SupportsInformationals="yes" />
+        <!-- For the service's exe only: another program that listens on the port gets no rule.
+             By its folder, not [#ServiceExe], which can be empty while the file is being removed;
+             a rolled-back upgrade makes the old rule again from what was read then. -->
         <fire:FirewallException Id="BlueOnyxPrismFirewall"
                                 Name="Blue Onyx Prism ([PORT])"
+                                Program="[INSTALLFOLDER]blue-onyx-prism-service.exe"
                                 Protocol="tcp"
                                 Port="[PORT]"
                                 Scope="localSubnet"
                                 Profile="[BOP_FIREWALL_PROFILES]" />
-        <!-- The web UI's HTTPS port: the same local-subnet scope and profiles. -->
+        <!-- The web UI's HTTPS port: the same program, local-subnet scope and profiles. -->
         <fire:FirewallException Id="BlueOnyxPrismHttpsFirewall"
                                 Name="Blue Onyx Prism HTTPS ([HTTPS_PORT])"
+                                Program="[INSTALLFOLDER]blue-onyx-prism-service.exe"
                                 Protocol="tcp"
                                 Port="[HTTPS_PORT]"
                                 Scope="localSubnet"
@@ -438,6 +471,12 @@
       <Component Id="InstallMarkerComponent" Bitness="always64">
         <RegistryValue Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="Installer" Type="string" Value="[ProductVersion]" KeyPath="yes" />
         <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Action="removeOnUninstall" />
+      </Component>
+      <!-- The ports the firewall rules are for (the searches above). Strings: a number would be
+           read back as "#32168". Gone with the key on an uninstall. -->
+      <Component Id="PortsComponent" Bitness="always64">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="Port" Type="string" Value="[PORT]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\BlueOnyxPrism" Name="HttpsPort" Type="string" Value="[HTTPS_PORT]" />
       </Component>
       <!-- Marks an install made with the data-folder rule (BOP_RULE_MARKER in the launch
            conditions above): the next build, whose version may still be 0.2.0, upgrades it instead
