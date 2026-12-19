@@ -367,6 +367,8 @@ pub fn train_python_cmd(
             ("YOLO_CONFIG_DIR".into(), cfg("ultralytics")),
             ("HF_HUB_OFFLINE".into(), "1".into()),
             ("TRANSFORMERS_OFFLINE".into(), "1".into()),
+            // transformers 5.25+ loads compute kernels (code) from the Hub by default.
+            ("USE_HUB_KERNELS".into(), "NO".into()),
             ("HF_HUB_DISABLE_TELEMETRY".into(), "1".into()),
             ("HF_HOME".into(), cfg("huggingface")),
             ("TORCH_HOME".into(), cfg("torch")),
@@ -706,6 +708,7 @@ mod train_env_tests {
         let get = |k: &str| c.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("HF_HUB_OFFLINE"), Some("1".into()));
         assert_eq!(get("YOLO_OFFLINE"), Some("1".into()));
+        assert_eq!(get("USE_HUB_KERNELS"), Some("NO".into()));
         assert_eq!(get("PYTORCH_ENABLE_MPS_FALLBACK"), Some("1".into()));
         assert!(c.low_priority, "training helpers run below normal priority");
         let threads = get("BOP_EXPORT_THREADS").unwrap();

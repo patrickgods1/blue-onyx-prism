@@ -12,7 +12,7 @@ macro_rules! uv_part {
     ($file:literal, $kind:expr, $sha:literal, $size:literal) => {
         Part {
             url: concat!(
-                "https://github.com/astral-sh/uv/releases/download/0.13.9/",
+                "https://github.com/astral-sh/uv/releases/download/0.13.13/",
                 $file
             ),
             sha256: $sha,
@@ -48,8 +48,8 @@ pub static TOOLS: &[Resource] = &[
         &[uv_part!(
             "uv-aarch64-apple-darwin.tar.gz",
             ArchiveKind::TarGz,
-            "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca",
-            14554974
+            "9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5",
+            14775736
         )],
     ),
     uv(
@@ -57,8 +57,8 @@ pub static TOOLS: &[Resource] = &[
         &[uv_part!(
             "uv-x86_64-apple-darwin.tar.gz",
             ArchiveKind::TarGz,
-            "617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041",
-            17362924
+            "3d03adbdd9f943190a6cc21042396d084f5389a2f2fdeea947616ed8f39d90f5",
+            17690728
         )],
     ),
     uv(
@@ -66,8 +66,8 @@ pub static TOOLS: &[Resource] = &[
         &[uv_part!(
             "uv-x86_64-unknown-linux-gnu.tar.gz",
             ArchiveKind::TarGz,
-            "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5",
-            17068176
+            "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9",
+            17316400
         )],
     ),
     uv(
@@ -75,8 +75,8 @@ pub static TOOLS: &[Resource] = &[
         &[uv_part!(
             "uv-aarch64-unknown-linux-gnu.tar.gz",
             ArchiveKind::TarGz,
-            "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d",
-            16120245
+            "0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e",
+            16264870
         )],
     ),
     uv(
@@ -84,8 +84,8 @@ pub static TOOLS: &[Resource] = &[
         &[uv_part!(
             "uv-x86_64-pc-windows-msvc.zip",
             ArchiveKind::Zip,
-            "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb",
-            15567875
+            "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a",
+            15732878
         )],
     ),
 ];

@@ -1686,7 +1686,7 @@ class Sam3:
       comes out (`no_mask_decoder`): boxes and scores are computed before it.
     - Both post-processors already multiply the class score by the presence score.
     - The phrases are encoded once, then the text encoder is dropped (`encode`, `no_text_encoder`):
-      `detect` passes `text_embeds`, and `Sam3Model.forward` (transformers 5.24.0) calls the text
+      `detect` passes `text_embeds`, and `Sam3Model.forward` (transformers 5.26.0) calls the text
       encoder only without them. Load this model first: the room it leaves on the GPU is there for
       the other labelers, and its weights leave host memory too.
     - `attention_mask` stays with `text_embeds`: the processor pads to 32 tokens, and without the

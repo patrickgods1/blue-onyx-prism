@@ -31,11 +31,11 @@ On the command line a run is `blue-onyx-prism train run`; every option is in
 
 | Family | Sizes | Trainer | Base weights | Licence of the result | Service family |
 |---|---|---|---|---|---|
-| YOLO26 | n, s, m, l, x | Ultralytics 8.4.216 | the model export's `model:yolo26<size>` `.pt` pins | AGPL-3.0 | `yolo26` (end-to-end `[1, 300, 6]`) |
+| YOLO26 | n, s, m, l, x | Ultralytics 8.4.227 | the model export's `model:yolo26<size>` `.pt` pins | AGPL-3.0 | `yolo26` (end-to-end `[1, 300, 6]`) |
 | YOLO11 | n, s, m, l, x | Ultralytics | `model:yolo11<size>` | AGPL-3.0 | `yolo8` (`[1, 4 + C, A]`, NMS in the service) |
 | YOLOv8 | n, s, m, l, x | Ultralytics | `model:yolov8<size>` | AGPL-3.0 | `yolo8` |
-| RF-DETR | nano, small, medium, base, large | `rfdetr` 1.12.1 (its training stack) | Roboflow's COCO checkpoints (`train-base:rfdetr-<size>`, the package's own pins, SHA-256 checked) | Apache-2.0 | `rfdetr` |
-| RT-DETRv2 | s (R18), m (R34), l (R50), x (R101) | transformers 5.24 `RTDetrV2ForObjectDetection` + `Trainer` | `PekingU/rtdetr_v2_r*vd` at pinned commits | Apache-2.0 | `detr` |
+| RF-DETR | nano, small, medium, base, large | `rfdetr` 1.13.0 (its training stack) | Roboflow's COCO checkpoints (`train-base:rfdetr-<size>`, the package's own pins, SHA-256 checked) | Apache-2.0 | `rfdetr` |
+| RT-DETRv2 | s (R18), m (R34), l (R50), x (R101) | transformers 5.26 `RTDetrV2ForObjectDetection` + `Trainer` | `PekingU/rtdetr_v2_r*vd` at pinned commits | Apache-2.0 | `detr` |
 | D-FINE | s, m, l, x | transformers `DFineForObjectDetection` + `Trainer` | `ustc-community/dfine-*-coco` (COCO-only checkpoints) | Apache-2.0 | `detr` |
 
 On Apple silicon YOLO, RF-DETR and RT-DETRv2 are offered and D-FINE is CUDA-only: its backward pass fails on
@@ -106,9 +106,9 @@ up; it is large, so it needs your consent:
   `train-cu126-windows-x86_64.txt` is installed and trains on a GTX 1070 Ti (Pascal, `sm_61` in
   `torch.cuda.get_arch_list()`; YOLO26n and RF-DETR nano ran end to end); the Linux and `cu130` locks have not
   been installed on a machine yet.
-- Contents: torch 2.14.1 / torchvision 0.29.1, ultralytics 8.4.216, transformers 5.24.0, accelerate 1.16.0,
-  rfdetr 1.12.1 with its training extra except `roboflow`, onnx, onnxruntime, onnxslim; for the footage import
-  and auto-labelling PyAV 18.1.1 (`av`; 19 needs Python 3.12) and yt-dlp 2026.10.26. The shared pins match the
+- Contents: torch 2.14.1 / torchvision 0.29.1, ultralytics 8.4.227, transformers 5.26.0, accelerate 1.16.0,
+  rfdetr 1.13.0 with its training extra except `roboflow`, onnx, onnxruntime, onnxslim; for the footage import
+  and auto-labelling PyAV 18.1.1 (`av`; 19 needs Python 3.12) and yt-dlp 2026.11.23. The shared pins match the
   export environment, so a trained model is exported like a downloaded one.
   - 2.14 is the last PyTorch with CUDA 12.6 builds and Pascal kernels: 2.15 ships `cu132` / `cu134` only,
     Turing and newer. The weekly upstream check reports a torch / torchvision release only once it has wheels
@@ -206,7 +206,7 @@ D-FINE converge in fewer epochs from COCO weights. Fine-tuning trains **all laye
 |---|---|---|---|
 | YOLO26 / YOLO11 / YOLOv8 (Ultralytics) | auto: the optimizer picks (AdamW `0.002 * 5 / (4 + classes)` up to 10,000 iterations, else MuSGD 0.01); a typed rate uses AdamW | linear, cosine (`cos_lr`) | 0.01 (`lrf`) |
 | RF-DETR (rfdetr) | 1e-4, 5e-5 below 1000 unique training frames; encoder 1.5x | cosine, step (rfdetr's own x0.1 after epoch 100) | 0.1 (the cosine's end and the anneal's) |
-| RT-DETRv2 / D-FINE (transformers) | 1e-4 | cosine, linear | 0 (`cosine`; a factor above 0 is `cosine_with_min_lr` with `min_lr_rate`, transformers 4.38+, pinned 5.24.0) |
+| RT-DETRv2 / D-FINE (transformers) | 1e-4 | cosine, linear | 0 (`cosine`; a factor above 0 is `cosine_with_min_lr` with `min_lr_rate`, transformers 4.38+, pinned 5.26.0) |
 
 - A schedule a family does not take is refused when the run is queued, with the allowed ones in the message
   (`recipe::lr_schedule_error`); so is a factor above 0 with transformers' linear schedule (it always ends at

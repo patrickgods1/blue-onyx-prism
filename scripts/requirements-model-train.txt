@@ -23,28 +23,28 @@
 #
 # The shared pins (ultralytics, torch, onnx, onnxruntime, transformers, ...) are the model export's
 # (requirements-model-export.txt), so a trained model is exported exactly like a downloaded one.
-ultralytics==8.4.216
+ultralytics==8.4.227
 torch==2.14.1
 torchvision==0.29.1
 onnx==1.23.2
 onnxslim==0.1.99
 onnxruntime==1.32.0
-transformers==5.24.0
+transformers==5.26.0
 safetensors==0.8.0
-huggingface-hub==2.4.0
+huggingface-hub==2.6.0
 pyyaml==6.0.4
 # transformers.Trainer (RT-DETRv2, D-FINE).
 accelerate==1.16.0
 # RF-DETR (Apache-2.0; the Plus XL / 2XL models are not offered). Its `train` extra minus
 # `roboflow` (only used to upload to Roboflow, and it pins a second OpenCV build that would
 # overwrite Ultralytics' cv2).
-rfdetr==1.12.1
+rfdetr==1.13.0
 peft==0.22.0
 pytorch-lightning==2.6.6
 torchmetrics[detection]==1.8.2
 hotcoco==1.2.1
 faster-coco-eval==1.8.1
-ultrafast-pycocotools==0.1.14
+ultrafast-pycocotools==0.1.20
 vernier==0.6.0
 pycocotools==2.0.11
 scipy==1.17.1
@@ -58,4 +58,4 @@ torch-hungarian==0.1.0rc0
 # never needs an ffmpeg binary to merge streams. The auto-labelers (MM-Grounding-DINO, Qwen3-VL,
 # SigLIP 2) run on transformers above; RF-DETR on rfdetr above.
 av==18.1.1
-yt-dlp==2026.10.26
+yt-dlp==2026.11.23

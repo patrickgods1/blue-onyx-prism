@@ -89,6 +89,8 @@ fn python_cmd(job: &ExportJob, stage: Stage, timeout: Duration, args: Vec<OsStri
             ),
             ("HF_HUB_OFFLINE".into(), "1".into()),
             ("TRANSFORMERS_OFFLINE".into(), "1".into()),
+            // transformers 5.25+ loads compute kernels (code) from the Hub by default.
+            ("USE_HUB_KERNELS".into(), "NO".into()),
             ("HF_HUB_DISABLE_TELEMETRY".into(), "1".into()),
             ("HF_HOME".into(), cfg("huggingface")),
             ("TORCH_HOME".into(), cfg("torch")),
