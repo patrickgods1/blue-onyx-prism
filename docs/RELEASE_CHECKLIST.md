@@ -69,18 +69,31 @@ Bumping a pin:
    With the release build and `setup-onnxruntime --flavor cuda` installed (plus CUDA 12 / cuDNN 9, or
    `fetch --resource nvidia-cuda-libs`):
 
+   <a id="reports-for-a-release"></a>**Reports for a release are public**, so they use the built-in image
+   sets only: a report names its image sets, its models and their paths, and the default sets include
+   *Your cameras*, whose results are broken down by camera name. Both options below are needed:
+   `--dataset` picks the sets, and `--no-save` keeps earlier runs out (without it the report also shows
+   the models already in `benchmark.json`, with the sets they ran on). Run it with a config that lists
+   only catalog models, such as a freshly extracted archive's, never a model trained on your own frames.
+
    ```sh
    # Linux
    ./blue-onyx-prism list-devices | grep -F 'ort:cuda'            # must be listed as runnable
-   ./blue-onyx-prism benchmark --all-devices --confirm-gpus --report cuda.html   # refused without the flag on two GPU devices
+   # Two GPU devices are refused without --confirm-gpus.
+   ./blue-onyx-prism benchmark --all-devices --confirm-gpus --no-save \
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report cuda.html
    grep -qF 'ort:cuda' cuda.html || { echo "FAIL: no ort:cuda row, CUDA was not exercised"; exit 1; }
+   ! grep -qF 'Your cameras' cuda.html || { echo "FAIL: the report names your cameras, do not publish it"; exit 1; }
    ```
 
    ```powershell
    # Windows (Turing or newer)
    .\blue-onyx-prism.exe list-devices
-   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --report cuda.html   # refused without the flag on two GPU devices
+   # Two GPU devices are refused without --confirm-gpus.
+   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --no-save `
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report cuda.html
    if (-not (Select-String -Path cuda.html -SimpleMatch 'ort:cuda' -Quiet)) { throw "FAIL: no ort:cuda row, CUDA was not exercised" }
+   if (Select-String -Path cuda.html -SimpleMatch 'Your cameras' -Quiet) { throw "FAIL: the report names your cameras, do not publish it" }
    ```
 
    The step fails, and the release waits, when the report has no `ort:cuda` row with results:
@@ -93,9 +106,15 @@ Bumping a pin:
 
    ```powershell
    .\blue-onyx-prism.exe list-devices                     # openvino:gpu runnable, and the auto pick
-   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --report igpu.html   # openvino:gpu and ort:directml count as two
+   # openvino:gpu and ort:directml count as two GPU devices, refused without --confirm-gpus.
+   .\blue-onyx-prism.exe benchmark --all-devices --confirm-gpus --no-save `
+     --dataset coco-cctv --dataset bmd45-cctv --dataset exdark-night --report igpu.html
    if (-not (Select-String -Path igpu.html -SimpleMatch 'openvino:gpu' -Quiet)) { throw "FAIL: no openvino:gpu row" }
+   if (Select-String -Path igpu.html -SimpleMatch 'Your cameras' -Quiet) { throw "FAIL: the report names your cameras, do not publish it" }
    ```
+
+   This box serves the cameras, so its own config is the wrong one here:
+   [reports for a release are public](#reports-for-a-release).
 
    Confirm the `openvino:gpu` rows agree with the CPU reference (`ok`) and are faster than
    `openvino:cpu`, and that a second start loads from `cache/` in seconds. Keep `igpu.html` for
@@ -138,7 +157,7 @@ see whether it goes away: read the step's log, reproduce it, and fix the cause.
 `The hosted runner lost communication with the server` is a different case: the annotation says a
 workflow can cause it by killing or starving the runner, so it is not GitHub's until shown otherwise.
 It leaves no step log, so look at what the step could do to the machine first (RR-T11 in
-`docs/PRODUCTION_REVIEW.md`).
+`docs/history/PRODUCTION_REVIEW.md`).
 
 A step that reports it timed out hit its `timeout-minutes` in `ci.yml`, at least twice that
 step's slowest green run. Treat it as a hang: the `has been running for over 60 seconds` lines of
@@ -163,7 +182,11 @@ the log name the test.
 
 ## Publishing
 
-8. Attach `cuda.html` and `igpu.html` to the draft release, edit the notes, and publish it.
+8. Open `cuda.html` and `igpu.html` and read the *Datasets* table and the model names: attach a report
+   only when it lists nothing but the built-in sets and catalog models
+   ([why](#reports-for-a-release)). A report made any other way is never attached, quoted or committed;
+   a release without one is fine.
+9. Edit the notes and publish the draft.
 
 ## Verifying a download (for users; link it from the release notes)
 

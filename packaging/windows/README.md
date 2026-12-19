@@ -42,6 +42,8 @@ cargo build --release --locked --bins
     stopped:` in the log, the error dialog pointing at README "Upgrading from 0.2.0 or earlier" (`en-us.wxl`), and
     nothing changed in the folder. Nothing is repaired or moved aside. `MajorUpgrade Schedule="afterInstallInitialize"`
     puts the old version's removal inside the transaction, so a refused upgrade leaves it installed and running.
+    `AllowSameVersionUpgrades="yes"` makes an MSI of the installed version an upgrade too: WiX gives every build its own
+    ProductCode, so without it a rebuilt MSI was installed beside the first one.
     With 0.2.0 or earlier installed (an `Upgrade` row, `BOP_OLD_RELEASE`; a development build numbered 0.2.0 too,
     unless it wrote the marker `HKLM\SOFTWARE\BlueOnyxPrism` `DataFolderRule` = 1 that every build with this rule
     writes, `BOP_RULE_MARKER`), two launch conditions stop setup before InstallInitialize instead, so no old version's
@@ -169,7 +171,7 @@ The MSI does not change `ServicesPipeTimeout`.
 
 ## CI smoke test
 
-`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6,7]` (elevated): installs, checks service/account/HTTP/config, the
+`smoke-test.ps1 -Msi <path> [-Port 32168] [-HttpsPort 32169] [-Rounds 1,2,3,4,5,6,7,8] [-RebuiltDir <dir>]` (elevated): installs, checks service/account/HTTP/config, the
 data folder's owner, reparse attribute and exact DACL (read with icacls and `Get-Acl`, not with the script under test), the
 `auth` folder's protected DACL (no Users), the required privileges, both firewall rules' scope and profiles and the tray
 exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
@@ -192,13 +194,15 @@ exe, Run value and shortcuts (the tray is not run), uninstalls, checks cleanup.
   and over, while the delete runs; `rd /s /q` must be caught at least once (or the race proves nothing), the installed
   exe never, in 5 runs. Then `REMOVEDATA=1` removes everything, and the log holds the exe's line.
 
-These are eight rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
+These are nine rounds (1: refusals and the racer; 2: install; 3: plain uninstall; 4: the 0.2.0 folder and the manual
 step; 5: the token folder; 6 and 7: a repair each, from nothing to nothing: 6 with the service stopped first, 7 with
 the service running, as a user would run it; 8: an upgrade from a LocalService build of this MSI, from nothing to
-nothing). Rounds 2 to 5 start from what the one before left on disk.
+nothing; 9: a second build of the same version over this MSI, from nothing to nothing: one product, the second build's
+program files and the data are left). Round 9 takes the second build from `-RebuiltDir` (`SMOKE_REBUILT_DIR`), so it is
+not in the default list. Rounds 2 to 5 start from what the one before left on disk.
 `packaging.yml` runs each as a step of its own (`SMOKE_ROUNDS`), the repairs last, after the upgrade test, so a lost
 runner still shows its round in the step list; each round and its sub-steps also print a timed `::notice::` line.
-`release.yml` runs rounds 1 to 7 in one step and round 8 in the next. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
+`release.yml` runs rounds 1 to 7 in one step and round 8 in the next, and not round 9, since it makes one build. Round 7 guards the stop's wait (`BlueOnyxPrismServiceStop`, `Wait="yes"`)
 and the wait for the process after it (`BopWaitServiceExit`, which waits only for processes of that name whose token
 user (`GetOwnerSid`, no name lookup, so it also works once the old service is deleted) is LocalService or the service's own
 SID (or whose owner cannot be read: counted while it runs), plus, while that SID still has a name, every process

@@ -2508,6 +2508,16 @@ flowchart TD
   when the old service exe is outside that program folder. The user's steps are
   [Upgrading from 0.2.0 or earlier](../README.md#upgrading-from-020-or-earlier).
 
+**A second build of one version.**
+
+- Each WiX build has its own ProductCode, and Windows Installer compares only the first three fields of the
+  version. `MajorUpgrade` therefore sets `AllowSameVersionUpgrades="yes"`: without it, a rebuilt MSI of the
+  installed version (a draft build, then the release) was installed beside it, as two products that own the
+  same files and service.
+- Smoke round 9 installs two builds of one version, one over the other, and checks that one product, the
+  second build's program files and the data are left. `packaging.yml` runs it; `release.yml` does not, since
+  it makes one build.
+
 **The MSI's stop wait.**
 
 - The stop waits (`Wait="yes"`) for the service to report Stopped. Then `BopWaitServiceExit` (install) and

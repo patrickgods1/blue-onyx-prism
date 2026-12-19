@@ -20,8 +20,16 @@
          transaction, so when this one fails (BopDataFolder refusing a data folder it cannot trust,
          say) Windows Installer rolls the removal back and the older version keeps running. The
          default, afterInstallValidate, removes it before the transaction: a refused upgrade would
-         leave neither version installed. -->
+         leave neither version installed.
+         AllowSameVersionUpgrades: an MSI built again from one version (a draft build, then the
+         release, say) has a ProductCode of its own. Without this Windows Installer takes it for
+         another product and installs it beside the installed one: two Apps entries for one program
+         folder and one service. Windows Installer compares the first three version fields only,
+         so builds that differ in the fourth replace each other too, and of two builds of one
+         version the one installed last stays, whichever was built first. smoke-test.ps1 round 9
+         installs two builds of one version. -->
     <MajorUpgrade Schedule="afterInstallInitialize"
+                  AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Blue Onyx Prism is already installed. Uninstall it first if you really want to install an older version." />
     <MediaTemplate EmbedCab="yes" />
 
