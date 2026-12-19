@@ -696,8 +696,9 @@ function Install-AndCheck([string]$Log, [string]$Mode = "/i", [string[]]$Extra =
     $warned = @(Select-String -LiteralPath $Log -SimpleMatch "Blue Onyx Prism data folder WARNING:")
     if ($warned.Count -gt 0) { Fail "data_folder.ps1 warned: $($warned[0].Line.Trim())" @($Log) }
 
-    # sc.exe runs through WixQuietExec, without a console: its answers are in the log.
-    if (-not (Select-String -LiteralPath $Log -SimpleMatch "[SC] ChangeServiceConfig2 SUCCESS" -Quiet)) {
+    # sc.exe runs through WixQuietExec, without a console: its answers are in the log, without their
+    # "[SC]", which Windows Installer takes for the name of a property and drops.
+    if (-not (Select-String -LiteralPath $Log -SimpleMatch "ChangeServiceConfig2 SUCCESS" -Quiet)) {
         Fail "the log has no output of sc.exe (did its actions run through WixQuietExec?)" @($Log)
     }
 
