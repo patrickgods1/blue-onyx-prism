@@ -52,10 +52,12 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
+        // mklink takes `/link` in a path joined from `a/link` for a switch.
+        let backslashes = |p: &Path| p.to_str().unwrap().replace('/', "\\");
         let out = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .arg(backslashes(link))
+            .arg(backslashes(target))
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");

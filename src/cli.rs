@@ -2030,6 +2030,8 @@ mod tests {
     /// service's data is never `Nothing`, and only the server and `service` are exempt.
     #[test]
     fn every_command_says_what_it_writes() {
+        // A full path, which no command changes (on Windows `/d` is one of the current drive).
+        const D: &str = if cfg!(windows) { r"C:\d" } else { "/d" };
         let writes = |argv: &[&str]| -> Writes {
             let mut v = vec!["blue-onyx-prism"];
             v.extend_from_slice(argv);
@@ -2045,7 +2047,7 @@ mod tests {
             &["list-resources", "--check-urls"],
             &["list-devices"],
             &["benchmark", "--list-datasets"],
-            &["repair-index", "--dry-run", "--dir", "/d"],
+            &["repair-index", "--dry-run", "--dir", D],
             &["train", "capability"],
             &["train", "estimate", "--model", "yolo26n"],
             &["train", "classes"],
@@ -2054,11 +2056,11 @@ mod tests {
         ] {
             assert_eq!(writes(argv), Writes::Nothing, "{argv:?}");
         }
-        let d = || Place::Named(PathBuf::from("/d"));
+        let d = || Place::Named(PathBuf::from(D));
         let data: Vec<(&[&str], Vec<Place>)> = vec![
             (&["setup-openvino"], vec![Place::Downloads, Place::Openvino]),
             (
-                &["setup-openvino", "--dest", "/d"],
+                &["setup-openvino", "--dest", D],
                 vec![Place::Downloads, d()],
             ),
             (
@@ -2066,7 +2068,7 @@ mod tests {
                 vec![Place::Downloads, Place::Onnxruntime],
             ),
             (
-                &["setup-onnxruntime", "--dir", "/d"],
+                &["setup-onnxruntime", "--dir", D],
                 vec![Place::Downloads, d()],
             ),
             (
@@ -2074,7 +2076,7 @@ mod tests {
                 vec![Place::Downloads, Place::Models],
             ),
             (
-                &["download-models", "--all", "--dir", "/d"],
+                &["download-models", "--all", "--dir", D],
                 vec![Place::Downloads, d()],
             ),
             (&["add-model", "--path", "m.onnx"], vec![]),
@@ -2086,14 +2088,14 @@ mod tests {
             (&["tls-fingerprint"], vec![Place::Auth]),
             (&["tls-regenerate"], vec![Place::Auth]),
             (&["repair-index"], vec![Place::Review]),
-            (&["repair-index", "--dir", "/d"], vec![d()]),
+            (&["repair-index", "--dir", D], vec![d()]),
             (&["benchmark"], vec![Place::Downloads, Place::BenchImages]),
             (
-                &["benchmark", "--report", "/d"],
+                &["benchmark", "--report", D],
                 vec![Place::Downloads, Place::BenchImages, d()],
             ),
             (
-                &["train", "prepare", "--out", "/d"],
+                &["train", "prepare", "--out", D],
                 vec![Place::Downloads, Place::BenchImages, d()],
             ),
             (&["train", "remove-env"], vec![Place::Tools]),
@@ -2108,7 +2110,7 @@ mod tests {
                 ],
             ),
             (
-                &["train", "import", "--path", "clips", "--out-dir", "/d"],
+                &["train", "import", "--path", "clips", "--out-dir", D],
                 vec![
                     Place::Downloads,
                     Place::Models,
@@ -2129,7 +2131,7 @@ mod tests {
             (&["fetch", "--resource", "model:yolo26s"], Place::Tools),
             (&["train", "run", "--model", "yolo26n"], Place::Models),
             (
-                &["train", "run", "--model", "yolo26n", "--install-dir", "/d"],
+                &["train", "run", "--model", "yolo26n", "--install-dir", D],
                 d(),
             ),
             (&["train", "retry-export", "r1"], Place::Training),
@@ -2144,8 +2146,8 @@ mod tests {
             assert!(places.contains(&place), "{argv:?}: {places:?}");
         }
         assert_eq!(
-            writes(&["diagnostics", "--out", "/d"]),
-            Writes::Diagnostics(PathBuf::from("/d"))
+            writes(&["diagnostics", "--out", D]),
+            Writes::Diagnostics(PathBuf::from(D))
         );
         let Writes::Diagnostics(cwd) = writes(&["diagnostics"]) else {
             panic!("diagnostics writes to a folder");
