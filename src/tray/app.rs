@@ -18,6 +18,7 @@ use crate::service_ctl::{self, Action, ServiceState};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tao::event::{Event, StartCause};
@@ -275,9 +276,9 @@ pub(super) fn run(args: TrayArgs) -> ExitCode {
     }
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
-    MenuEvent::set_event_handler(Some(move |e| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e| {
         let _ = menu_proxy.send_event(UserEvent::Menu(e));
-    }));
+    })));
     let (poke_tx, poke_rx) = mpsc::channel();
     let poll_proxy = proxy.clone();
     if let Err(e) = std::thread::Builder::new()

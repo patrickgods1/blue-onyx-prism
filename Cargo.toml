@@ -140,8 +140,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dx
 # The tray / menu bar app (`blue-onyx-prism-tray`, src/tray/): Windows and macOS only (Blue Iris
 # Linux hosts are headless; systemctl is the control there).
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = "0.26"
-tao = "0.37"
+tray-icon = "0.28"
+tao = "0.38"
 
 [target.'cfg(unix)'.dependencies]
 # `setpriority` for low-priority CLI benchmarks (`backend::priority`).

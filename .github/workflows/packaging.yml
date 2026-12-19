@@ -1,6 +1,6 @@
 # Builds the native installers (packaging/) and installs, checks and uninstalls them on each runner,
-# then upgrades from the latest published release to them (packaging/upgrade-test.sh), without
-# releasing anything. release.yml runs the same build and smoke-test scripts for a release.
+# then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
+# without releasing anything. release.yml runs the same build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
 # installer or the upgrade is caught before a release, not by it. About 15-25 min per runner, in
 # parallel with CI (the Windows build dominates); a newer push to the same PR cancels the run.
@@ -200,6 +200,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ../packaging/upgrade-test.sh ${{ matrix.target }} .
+      # 0.2.0 too: the last release before the data-folder rule and the sign-in, so its users go
+      # through steps no later release needs (Windows: the refusal and the README's manual step).
+      - name: Upgrade from 0.2.0
+        shell: bash
+        timeout-minutes: 30
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ../packaging/upgrade-test.sh ${{ matrix.target }} . 0.2.0
       # Repairs last, each on its own: round 6 stops the service first, round 7 repairs with the
       # service running (before the MSI's stop waited, that repair took the runner down).
       - name: "Smoke-test installers (Windows round 6: repair, service stopped first)"

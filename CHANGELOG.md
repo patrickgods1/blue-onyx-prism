@@ -6,6 +6,17 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
 
 ## [Unreleased]
 
+### Changed
+
+- **Tray app:** `tray-icon` 0.28 and `tao` 0.38. On Windows the app no longer keeps using the processor after the
+  pointer left its icon; on macOS a Control-click opens the menu too.
+
+### Internal
+
+- The installer tests also upgrade from 0.2.0, not only from the latest release.
+- The newer tray crates bring `glib` 0.22, which ends the advisory GHSA-wrw7-89jp-8q8g on the dependency list. No
+  build ever contained `glib`: it belongs to the Linux side of the tray crates, and the tray app is Windows and macOS only.
+
 ## [0.3.0] - 2026-12-19
 
 Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** before installing over 0.2.0.
