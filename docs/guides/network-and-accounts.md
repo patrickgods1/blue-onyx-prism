@@ -648,7 +648,7 @@ never refused: they are not elevated, or (the Windows service executable) are no
 
 A container run as user 0 (`--user 0`, `user: "0"`) is root and is checked:
 
-- the image's OpenVINO (`/opt/intel/openvino`, installed by the base image as root) and `/app/onnxruntime`
+- the image's OpenVINO (`/opt/intel/openvino`, which the image build gives to root) and `/app/onnxruntime`
   (made by the image build as root) pass while root owns them and neither group nor others may write them;
 - `/app/data` and what the service put there belong to the image user, so
   `/app/data/onnxruntime/cuda-libs`, if there, and any job's tools in `/app/data/tools` are refused.

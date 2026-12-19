@@ -106,7 +106,8 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   Windows service and services running as their own account are never refused. An elevated run
   also leaves a downloaded runtime update for the next ordinary start, compiles models without the
   model cache (slower first loads), `train retry-export` checks the run's `work` folder, and a
-  container run as user 0 is checked like root. Not only elevated: `fetch --resource
+  container run as user 0 is checked like root (the image's own OpenVINO and ONNX Runtime pass: both belong
+  to root). Not only elevated: `fetch --resource
   model:<name>` and the `train` jobs that only run tools now look for a system CUDA install by its
   files instead of loading its libraries. On Windows a drive root above the folder (`C:\`) may
   give others the right to delete it, which some PCs give Authenticated Users and which cannot

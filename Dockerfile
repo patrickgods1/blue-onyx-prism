@@ -29,6 +29,9 @@ USER root
 # tini: PID 1 of the container (ENTRYPOINT below), so the orphans of a killed training or export
 # process tree are reaped instead of staying zombies for the container's lifetime.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini && rm -rf /var/lib/apt/lists/*
+# The base image gives OpenVINO to its user, the one the service runs as below: root's instead, so that
+# the service cannot change the libraries it loads, and a container run as user 0 may load them.
+RUN chown -hR root:root /opt/intel && chmod -R go-w /opt/intel
 WORKDIR /app
 COPY --from=builder /src/target/release/blue-onyx-prism /app/blue-onyx-prism
 COPY --from=builder /src/target/release/blue-onyx-prism-benchmark /app/blue-onyx-prism-benchmark
