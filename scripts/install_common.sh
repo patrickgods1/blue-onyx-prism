@@ -152,7 +152,10 @@ bop_own_tree() {
   _bop_bad=0
   _bop_real="$(cd "$_own" && pwd -P)" || _bop_real=""
   case "$_bop_real" in
-    /?*) BOP_OWN_NAMES="$BOP_OWN_NAMES" find "$_bop_real" -type d -exec sh -c "$BOP_OWN_FOLDERS" sh \
+    # By name, not as text: GNU find allows `{}` once in a command, and the script has its own.
+    # shellcheck disable=SC2016 # expanded by the inner sh
+    /?*) BOP_OWN_NAMES="$BOP_OWN_NAMES" BOP_OWN_FOLDERS="$BOP_OWN_FOLDERS" \
+      find "$_bop_real" -type d -exec sh -c 'eval "$BOP_OWN_FOLDERS"' sh \
       "$BOP_ACCOUNT" "$BOP_ACCOUNT_GROUP" "$_bop_list" "$_bop_opt" "$_bop_fmt" {} + || _bop_bad=1 ;;
     *) _bop_bad=1 ;;
   esac
