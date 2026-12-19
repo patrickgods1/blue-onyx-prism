@@ -98,6 +98,14 @@ fn the_msi_makes_the_data_folder_only_through_the_script() {
         "main.wxs must not create folders itself"
     );
     assert!(wxs.contains(r#"<MajorUpgrade Schedule="afterInstallInitialize""#));
+    // An MSI built again from the same version replaces the installed one; without the attribute
+    // Windows Installer installs it beside that one (smoke-test.ps1 round 9 installs both).
+    let upgrade = &wxs[wxs.find("<MajorUpgrade ").expect("a MajorUpgrade")..];
+    let upgrade = &upgrade[..upgrade.find("/>").expect("MajorUpgrade closes")];
+    assert!(
+        upgrade.contains(r#"AllowSameVersionUpgrades="yes""#),
+        "an MSI of the installed version must replace it: {upgrade}"
+    );
 }
 
 /// The MSI's stop waits for the service to stop (files replaced while it was still exiting, then

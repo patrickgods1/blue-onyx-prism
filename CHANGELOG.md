@@ -2,7 +2,7 @@
 
 All notable changes to Blue Onyx Prism are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Finding IDs (`RR-*`) point to
-`docs/PRODUCTION_REVIEW.md`, which has the evidence behind each entry.
+`docs/history/PRODUCTION_REVIEW.md`, which has the evidence behind each entry.
 
 ## [Unreleased]
 
@@ -138,22 +138,18 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   BlueOnyxPrismService; Rename-Item C:\ProgramData\BlueOnyxPrism BlueOnyxPrism.old`. OpenVINO,
   ONNX Runtime, the models, the tools and the cache download, export or build again. Do not copy
   the old config back: set your settings and models again, and copy back only your dataset, with
-  `robocopy ... /E /XJ /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
-  leaves junctions and permissions behind). An old version installed into a folder other than
+  `robocopy ... /E /XJD /XJF /COPY:DAT` as README, *Upgrading from 0.2.0 or earlier*, describes (it
+  leaves junctions, symbolic links and permissions behind). An old version installed into a folder other than
   `C:\Program Files\Blue Onyx Prism` stops setup too: uninstall it first, after setting its data
   folder aside (its uninstall deletes it). `REMOVEDATA=1` deletes the folder only when it passes the same check, and
   deletes it by handle (`blue-onyx-prism-service.exe --remove-data-folder`, run as SYSTEM): a
   junction, symbolic link or mount point in it is deleted as the link and never followed, even
   one the service's account swaps in during the delete (`rd /s` would have followed it).
-- Windows MSI: the service gets its own SID (`NT SERVICE\BlueOnyxPrismService`, still running as
-  LocalService), and the data folder, `auth` and `tools\hf` are granted to that SID instead of
-  LocalService, which every service running as LocalService shares. The service can no longer
-  delete or rename the data folder or `auth` themselves, and the files it creates are no longer
-  granted to LocalService itself, nor can their owner (LocalService) re-permission them (an OWNER
-  RIGHTS entry). This is defence in depth, not isolation: the service still runs in LocalService's
-  logon session, so another process running as LocalService can reach the service's process.
-  Running the service as its virtual account is a later change. An upgrade moves the earlier
-  permissions over. On a data folder of a pre-release build that granted LocalService, every file
+- Windows MSI: the data folder, `auth` and `tools\hf` are granted to the service's own SID
+  (`NT SERVICE\BlueOnyxPrismService`, the account it now runs as, see above) instead of LocalService,
+  which other Windows services share. The service can no longer delete or rename the data folder or
+  `auth` themselves, nor change the permissions of the files it creates (an OWNER RIGHTS entry). An
+  upgrade moves the earlier permissions over. On a data folder of a pre-release build that granted LocalService, every file
   and folder with explicit permissions, a protected DACL or a NULL DACL (a `training` folder with
   its own DACL, the config, anything another LocalService process could have re-permissioned) is
   reset to inherit the data folder's, never following a link; one it cannot reset is named in a
@@ -583,7 +579,7 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - A damaged `runs.json` or `tasks.json` moves to `.corrupt-<time>` instead of being overwritten; one bad byte no longer empties an index.
 - A lost Cancel is fixed (a job read as Queued just as it started kept running).
 - Exports are built hidden and appear only when complete, and report lost frames and unreadable folders. A label read error is an error, not "no objects".
-- `<dataset root>/.labels.lock` covers label writes from the CLI and the service together; a held lock is never given up on.
+- `<dataset root>/.labels.lock` covers label writes from the CLI and the service together; a write waits up to 30 s for a held lock, then goes on without it and logs a warning, so a stopped program that still holds the lock cannot block saving.
 - An unavailable review folder is its own state on Review and the Train strip.
 - Saving a frame, on the Review tab or from a script, no longer replaces a label file that cannot be read or that a newer version of Blue Onyx Prism wrote: the save is refused and says why. A damaged label file is kept beside the new one as `<stem>.labels.json.corrupt-<time>`. 0.2.0 replaced such files and kept no copy.
 - A frame whose overlap suggestion had a very long explanation can be saved again.
@@ -602,18 +598,18 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - **macOS 14 or later is now required.** The macOS ONNX Runtime library from nuget.org is built
   for macOS 14, so the macOS package refuses to install on older versions, and the menu bar app
   declares 14.0 as its minimum (was 12.0).
+- A Windows MSI of the version already installed (a rebuilt one) now replaces it. Before, it was
+  installed beside it, with two entries in *Settings > Apps*.
 - The Windows MSI waits for the service to stop, and then for its process to end, before it
   replaces the program's files (up to 30 s for the stop and 60 s for the process; either one
   still going fails setup and leaves the installed version running). Only processes running as
   the service's account count, so another account's program of the same name cannot hold setup
   up: processes named `blue-onyx-prism-service.exe` whose token user is LocalService or the
   service's own SID (or cannot be read), and every process of `NT SERVICE\BlueOnyxPrismService`
-  (an install stops when those cannot be listed). A limit that stays
-  while the service runs as LocalService: any other LocalService process of that name can hold an
-  upgrade or repair for 60 s and then fail it (once the service runs as its own virtual account,
-  only its own processes count). Without the wait, a repair
-  with the service running replaced the files while the service was still exiting and took the CI
-  machine down.
+  (an install stops when those cannot be listed). LocalService counts because versions up to 0.2.0
+  ran the service as it, so one limit stays: another LocalService process of that name can hold an
+  upgrade or repair for 60 s and then fail it. Without the wait, a repair with the service running
+  replaced the files while the service was still exiting and took the CI machine down.
 - An uninstall of the Windows MSI, from this version on, waits up to 60 s for the service's
   process to end before it deletes the program's files and, with `REMOVEDATA=1`, the data folder;
   it never fails for it. The old version's removal inside an upgrade waits so only when that old

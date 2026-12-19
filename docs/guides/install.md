@@ -66,7 +66,8 @@ What the MSI installs:
 - 75 s for the service to stop at an OS shutdown (its preshutdown timeout; Windows' default is 10 s).
 
 Uninstall from *Settings > Apps*; it keeps `C:\ProgramData\BlueOnyxPrism`
-([Uninstalling keeps your data](#uninstalling-keeps-your-data)). Upgrading to a newer MSI keeps it too.
+([Uninstalling keeps your data](#uninstalling-keeps-your-data)). Upgrading to a newer MSI keeps it too, and
+so does installing another build of the same version, which replaces the installed one.
 
 **Program folder.** The program always goes to `C:\Program Files\Blue Onyx Prism`. Setup runs programs from
 there with full rights, so it must be a folder only administrators can change: an `INSTALLFOLDER=` is
@@ -93,6 +94,14 @@ service's config (stop the service first).
 Install with `sudo apt install ./blue-onyx-prism_*.deb` (Debian, Ubuntu) or
 `sudo dnf install ./blue-onyx-prism-*.rpm` (Fedora, RHEL). The package creates the `blueonyx` user and
 enables `blue-onyx-prism.service`.
+
+Another build of the version you already have (a test build before the release, say) is not an upgrade to
+the package manager, which may leave the installed one in place. Ask for a reinstall; the data stays:
+
+```sh
+sudo apt install --reinstall ./blue-onyx-prism_*.deb   # Debian, Ubuntu
+sudo dnf reinstall ./blue-onyx-prism-*.rpm             # Fedora, RHEL
+```
 
 `apt remove` and `dnf remove` keep the data and the user for a reinstall; `apt purge` removes everything
 ([Uninstalling keeps your data](#uninstalling-keeps-your-data)).

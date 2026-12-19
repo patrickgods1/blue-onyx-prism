@@ -67,6 +67,29 @@ jobs:
             label: macos-aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The README pinning of release.yml's "Stage files", under Git Bash on Windows, where the
+      # Python may be named differently: the PY= and "$PY" lines are release.yml's, keep them
+      # equal. First, because it needs no build.
+      - name: Pin the README's links as release.yml does (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          STAGE="$RUNNER_TEMP/pin-readme"
+          mkdir -p "$STAGE"
+          PY="$(command -v python3 || command -v python)"
+          "$PY" -I scripts/docs/pin_readme.py "$VERSION" "$STAGE/README.md"
+          if ! grep -qF "blob/$VERSION/" "$STAGE/README.md"; then
+            echo "::error::The pinned README has no link to blob/$VERSION/." >&2
+            exit 1
+          fi
+          if grep -nF '](docs/' "$STAGE/README.md"; then
+            echo "::error::The pinned README still has relative links (the lines above)." >&2
+            exit 1
+          fi
+          echo "README pinned to $VERSION with $PY."
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
@@ -179,6 +202,32 @@ jobs:
         env:
           SMOKE_ROUNDS: "8"
         run: ../packaging/smoke-test-installers.sh .
+      # One version built twice (a draft, then the release): the second MSI must replace the first,
+      # not be installed beside it. Built here, outside dist/, which must hold one MSI only and is
+      # uploaded. The exes are copies with a few bytes appended, so the test can tell the second
+      # build's files from the first's: Windows' loader ignores data after a PE image. Not in
+      # release.yml, whose gate needs this workflow green on the same commit.
+      - name: "Smoke-test installers (Windows round 9: a second build of the same version)"
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 25
+        working-directory: dist
+        env:
+          SMOKE_ROUNDS: "9"
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version' ../Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          REBUILT="$(cygpath -u "$RUNNER_TEMP")/rebuilt"
+          mkdir -p "$REBUILT"
+          for b in blue-onyx-prism-service blue-onyx-prism blue-onyx-prism-tray blue-onyx-prism-benchmark; do
+            cp "../target/${{ matrix.target }}/release/$b.exe" "$REBUILT/$b.exe"
+            printf 'second build' >> "$REBUILT/$b.exe"
+          done
+          SMOKE_REBUILT_DIR="$(cygpath -w "$REBUILT")"
+          export SMOKE_REBUILT_DIR
+          pwsh -NoProfile -File ../packaging/windows/build-msi.ps1 -Version "$VERSION" -BinDir "$SMOKE_REBUILT_DIR" \
+            -OutFile "$(cygpath -w "$REBUILT/blue-onyx-prism-$VERSION-windows-x86_64.msi")"
+          ../packaging/smoke-test-installers.sh .
       # The release archive's service install (scripts\install_service.ps1): an install in an
       # earlier version's layout, a service command line it cannot read and an install dir another
       # account could change are refused with nothing changed; a fresh install from a new folder

@@ -82,16 +82,19 @@ case "$(uname -s)" in
     NEW="$(one "$DIST/*.msi")"
     OLD_VERSION="${TAG#v}"
     THIS=()
-    if ! newer "$VERSION" "$OLD_VERSION"; then
-      # Main between releases has the released version, and an MSI of the same version is no
-      # upgrade (the old product would stay beside it). The same binaries as a patch release
-      # above it stand in; MSI compares only the first three fields.
+    # Main between releases has the released version: this build's MSI replaces one of its own
+    # version (main.wxs, AllowSameVersionUpgrades). Only a build older than the release cannot
+    # upgrade it: the same binaries as a patch release above it stand in (Windows Installer
+    # compares only the first three fields).
+    if newer "$OLD_VERSION" "$VERSION"; then
       IFS=. read -r major minor patch <<< "${OLD_VERSION%%-*}"
       STAND_IN="$major.$minor.$((patch + 1))"
-      echo "This build ($VERSION) is not newer than $OLD_VERSION: building the same binaries as MSI $STAND_IN for the upgrade."
-      # This build's own MSI too: upgrade-test.ps1 checks that an install of it upgrades to the
-      # stand-in (its DataFolderRule marker; its version alone would read as the old release).
-      THIS=(-ThisMsi "$(winpath "$NEW")")
+      echo "This build ($VERSION) is older than $OLD_VERSION: building the same binaries as MSI $STAND_IN for the upgrade."
+      # A build numbered 0.2.0 or earlier: its own MSI too. upgrade-test.ps1 checks that an install
+      # of it upgrades to the stand-in (its DataFolderRule marker; its version alone would read as
+      # a release without the data-folder rule). main.wxs looks for that marker only over such a
+      # version, so for a later build there is nothing to check.
+      if ! newer "$VERSION" 0.2.0; then THIS=(-ThisMsi "$(winpath "$NEW")"); fi
       NEW="$DIST/upgrade/blue-onyx-prism-$STAND_IN-windows-x86_64.msi"
       pwsh -NoProfile -File packaging/windows/build-msi.ps1 -Version "$STAND_IN" -BinDir "$(winpath "$BIN")" \
         -OutFile "$(winpath "$NEW")"
@@ -99,7 +102,7 @@ case "$(uname -s)" in
     # -NonInteractive and stdin from /dev/null: nothing waits on a prompt or the runner's stdin.
     pwsh -NoProfile -NonInteractive -File packaging/windows/upgrade-test.ps1 -OldMsi "$(winpath "$OLD")" \
       -NewMsi "$(winpath "$NEW")" -NewServiceExe "$(winpath "$BIN/blue-onyx-prism-service.exe")" \
-      -LogDir "$(winpath "$DIST")" "${THIS[@]}" </dev/null
+      -LogDir "$(winpath "$DIST")" ${THIS[@]+"${THIS[@]}"} </dev/null
     ;;
   Linux)
     packaging/upgrade-test-unix.sh "$OLD" "$(one "$DIST/*.deb")" "$BIN/blue-onyx-prism"

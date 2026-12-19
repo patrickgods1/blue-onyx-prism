@@ -3,7 +3,8 @@
 .SYNOPSIS
     Upgrade test for the MSI (CI only; modifies the machine). Installs the published OldMsi, seeds
     what a user has (a config edit, allow_remote_admin: true, a reviewed label file and its frame,
-    a training runs.json) and upgrades to NewMsi. With 0.2.0 or earlier installed (its data
+    a training runs.json) and upgrades to NewMsi, of a higher version or of the same one (main
+    between releases). With 0.2.0 or earlier installed (its data
     folder inherits ProgramData's permissions, writable by every local account) the upgrade must
     stop at the MSI's launch condition, before any change: exit 1603, the message in the log, no
     InstallInitialize, the old service's process untouched, the data unchanged; the same with the
@@ -15,20 +16,23 @@
     there, it answers a detection, the config edit and the seeded files that came along are
     unchanged, and the Visual C++ runtime the new MSI ships is in the program folder. An upgrade
     from a later version (no manual step) also checks that the retired allow_remote_admin is no
-    reason to refuse the config and that the API token was rotated once for it. Then an
+    reason to refuse the config and that the API token was rotated once for it (by OldMsi's own
+    service when that version has the rotation already). Then an
     uninstall with REMOVEDATA=1. Over 0.2.0 or earlier, two more cases follow: the old version in a
     program folder of its own (its setup let you choose one) stops the upgrade at the other launch
-    condition, even with its data folder set aside; and with -ThisMsi (this build, numbered like
-    the old release, NewMsi being a stand-in above it), an install of this build upgrades to NewMsi
+    condition, even with its data folder set aside. With -ThisMsi (this build, numbered 0.2.0 or
+    earlier, NewMsi being a stand-in above it), an install of this build upgrades to NewMsi
     although its version is not above 0.2.0: the DataFolderRule marker. Called by
     packaging/upgrade-test.sh.
 .PARAMETER OldMsi
     The published MSI to upgrade from.
 .PARAMETER NewMsi
-    The MSI to upgrade to (a higher version: an MSI of the same version is no upgrade).
+    The MSI to upgrade to: a higher version than OldMsi's, or the same one (main.wxs,
+    AllowSameVersionUpgrades). A lower one is refused as a downgrade.
 .PARAMETER ThisMsi
-    This build's own MSI when NewMsi is a stand-in of a higher version built from the same
-    binaries (this build's version is not above the old release's); empty otherwise.
+    This build's own MSI when its version is 0.2.0 or earlier and NewMsi is a stand-in of a higher
+    version built from the same binaries (this build is older than the old release); empty
+    otherwise.
 .PARAMETER NewServiceExe
     The blue-onyx-prism-service.exe NewMsi was built from (to check the upgrade replaced it).
 .PARAMETER RepoRoot
@@ -295,7 +299,8 @@ Write-Host "Service up on the new exe (pid $oldPid -> $newPid)."
 Write-Host "== the retired allow_remote_admin, the API token and the web UI"
 # No account exists, so the service is in setup mode (setup code made). Carried over by an upgrade
 # (not by the manual step, which leaves the old config behind): the token the old version may have
-# sent over plain HTTP was rotated once (marker), into the protected auth folder.
+# sent over plain HTTP was rotated once (marker), into the protected auth folder. An old version
+# after 0.2.0 did that itself when it started with the seeded key, and the files stay.
 $AuthDir = Join-Path $DataDir "auth"
 $expected = if ($refused) { @("setup-code") } else { @(".token-rotated-v1", "admin-token", "setup-code") }
 foreach ($name in $expected) {
@@ -359,8 +364,8 @@ if ($refused) {
 }
 
 if ($ThisMsi) {
-    # An install of this build (version $oldVersion too, with the DataFolderRule marker) upgrades
-    # to the next build: without the marker the launch condition would take it for 0.2.0.
+    # An install of this build (version 0.2.0 or earlier, with the DataFolderRule marker) upgrades
+    # to the next build: without the marker the launch condition would stop it as it stops 0.2.0.
     Write-Host "== this build ($ThisMsi) upgraded to the next ($NewMsi)"
     $ThisMsi = (Resolve-Path $ThisMsi).Path
     Install-Msi $ThisMsi (Join-Path $here "msi-upgrade-this.log")
@@ -385,6 +390,6 @@ if ($ThisMsi) {
     Write-Host "Stop-wait lines in $(Split-Path -Leaf $log): $(@(Select-String -LiteralPath $log -Pattern 'Blue Onyx Prism stop wait: \d+ process').Count)"
     Wait-Ready "after the upgrade from this build"
     Uninstall-Msi $NewMsi (Join-Path $here "msi-upgrade-this-uninstall.log") @("REMOVEDATA=1") -Ours
-    Write-Host "This build upgraded to the next although both are numbered up to $oldVersion."
+    Write-Host "This build upgraded to the next although its version is not above 0.2.0."
 }
 Write-Host "UPGRADE TEST PASSED ($(Split-Path -Leaf $OldMsi) -> $(Split-Path -Leaf $NewMsi))"
