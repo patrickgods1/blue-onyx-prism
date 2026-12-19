@@ -151,14 +151,15 @@ bop_own_tree() {
     -exec stat "$_bop_opt" "$_bop_fmt" {} + 2>/dev/null | sort | uniq -c | awk '$1 >= $3 { print $2 }' > "$_bop_list" || true
   _bop_bad=0
   _bop_real="$(cd "$_own" && pwd -P)" || _bop_real=""
-  case "$_bop_real" in
+  if [ "${_bop_real#/?}" != "$_bop_real" ]; then # a full path, and not `/`
     # By name, not as text: GNU find allows `{}` once in a command, and the script has its own.
     # shellcheck disable=SC2016 # expanded by the inner sh
-    /?*) BOP_OWN_NAMES="$BOP_OWN_NAMES" BOP_OWN_FOLDERS="$BOP_OWN_FOLDERS" \
+    BOP_OWN_NAMES="$BOP_OWN_NAMES" BOP_OWN_FOLDERS="$BOP_OWN_FOLDERS" \
       find "$_bop_real" -type d -exec sh -c 'eval "$BOP_OWN_FOLDERS"' sh \
-      "$BOP_ACCOUNT" "$BOP_ACCOUNT_GROUP" "$_bop_list" "$_bop_opt" "$_bop_fmt" {} + || _bop_bad=1 ;;
-    *) _bop_bad=1 ;;
-  esac
+      "$BOP_ACCOUNT" "$BOP_ACCOUNT_GROUP" "$_bop_list" "$_bop_opt" "$_bop_fmt" {} + || _bop_bad=1
+  else
+    _bop_bad=1
+  fi
   rm -f "$_bop_list"
   _bop_n="$(find "$_own/." -mindepth 1 ! -type d -links +1 \( ! -user "$BOP_ACCOUNT" -o ! -group "$BOP_ACCOUNT_GROUP" \) \
     -exec stat "$_bop_opt" "$_bop_fmt" {} + 2>/dev/null | sort -u | wc -l | tr -d ' ' || true)"
