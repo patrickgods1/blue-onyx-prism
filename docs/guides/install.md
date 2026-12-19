@@ -137,7 +137,7 @@ An uninstall removes the program and the service. It keeps the folder in the *Co
 [installer table](#install-with-an-installer), and on Linux and macOS the service account too, so a
 reinstall carries on where you left. That folder holds the config, the downloaded runtimes and models and,
 unless you pointed them elsewhere, your dataset, reviewed labels and training runs, which no download brings
-back (macOS keeps `/var/log/blue-onyx-prism` as well).
+back (macOS keeps `/var/log/blue-onyx-prism` and `/var/log/blue-onyx-prism-launchd` as well).
 
 To delete it too, which cannot be undone:
 
@@ -146,7 +146,7 @@ To delete it too, which cannot be undone:
 | Windows | Uninstall with `msiexec /x <file>.msi REMOVEDATA=1`, using the MSI you installed. After a plain uninstall: `Remove-Item -LiteralPath C:\ProgramData\BlueOnyxPrism -Recurse -Force` in an elevated PowerShell |
 | Debian / Ubuntu | `sudo apt purge blue-onyx-prism`, also after `apt remove` |
 | Fedora / RHEL | After `dnf remove`, which prints this: `sudo rm -rf /var/lib/blue-onyx-prism && sudo userdel blueonyx` |
-| macOS | *Delete Everything* in the uninstaller app, or the script's `--purge`. After keeping the data: `sudo rm -rf /usr/local/var/blue-onyx-prism /var/log/blue-onyx-prism; sudo dscl . -delete /Users/_blueonyx; sudo dscl . -delete /Groups/_blueonyx` |
+| macOS | *Delete Everything* in the uninstaller app, or the script's `--purge`. After keeping the data: `sudo rm -rf /usr/local/var/blue-onyx-prism /var/log/blue-onyx-prism /var/log/blue-onyx-prism-launchd; sudo dscl . -delete /Users/_blueonyx; sudo dscl . -delete /Groups/_blueonyx` |
 
 **Version 0.2.0 and older** worked the other way round on two of these, and an installed version uninstalls
 by its own rules: its MSI deletes the data unless you pass `KEEPDATA=1`, and `dnf remove` deletes it with no
@@ -672,8 +672,21 @@ journalctl -u blue-onyx-prism -f
 sudo /opt/blue-onyx-prism/scripts/uninstall_systemd.sh    # stop and remove the unit, keep the data (--purge: also data and user)
 ```
 
+The archive's files belong to root when root copies or unpacks them. To unpack straight into `/opt`:
+`sudo tar -xzf blue-onyx-prism-<version>-linux-x86_64.tar.gz -C /opt`, then rename the folder.
+
 Re-running `install_systemd.sh` after copying a new release over `/opt/blue-onyx-prism` restarts the
-service on the new binary.
+service on the new binary. The script, like the deb and rpm packages:
+
+- stops the service first and ends anything else that runs as `blueonyx`, such as a command you started with
+  `sudo -u blueonyx` (those are not started again). A package upgrade starts the service again only if it was running;
+- gives the files in the data folder to `blueonyx` when some belong to another account (the user was made again, or
+  you copied files in with `sudo`). A file that also has a name outside the data folder (a hard link, as some
+  backup tools make) keeps its owner, and the script prints how many there are and the first five.
+  It changes no owner while something still runs as the system account the files belong to, and names it. After a
+  restore on another machine that can be an unrelated service with the same id: stop it while you run the script,
+  then start it again;
+- warns about a folder that `blueonyx` cannot use, such as `models` linked to a disk that is not mounted, and goes on.
 
 **Folders.** The program in `/opt/blue-onyx-prism` stays owned by root. The service user `blueonyx` writes
 only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), models, cache, downloads,
@@ -712,8 +725,13 @@ sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh # unload, remove th
 - The daemon writes only to `/usr/local/var/blue-onyx-prism` (config, models, cache, downloads; seeded like
   the Linux one) and `/var/log/blue-onyx-prism`, where `log_path` writes daily files (the newest 14 are
   kept).
-- stdout/stderr go to `/var/log/blue-onyx-prism/stdout.log`, rotated by
-  `/etc/newsyslog.d/blue-onyx-prism.conf`.
+- What it prints before logging starts goes to `/var/log/blue-onyx-prism-launchd/stdout.log`, rotated by
+  `/etc/newsyslog.d/blue-onyx-prism.conf`. The folder belongs to root, so the daemon cannot make the file again:
+  if you delete it and the daemon does not start, `service start` prints the commands that put it back.
+  Versions up to 0.2.0 wrote `stdout.log` in `/var/log/blue-onyx-prism`; an upgrade leaves that old file there, and you
+  can delete it.
+- The script stops the daemon, ends what else runs as `_blueonyx` and treats the data folder as the
+  [Linux one](#linux-service-systemd) does.
 
 ### Docker
 

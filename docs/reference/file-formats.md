@@ -157,7 +157,8 @@ empty, `model: "import"`, `threshold: 0`) plus:
 }
 ```
 
-- `kind`: `video`, `image`, `url` (with `url` and `site`: what yt-dlp reported, such as the title,
+- `kind`: `video`, `image`, `url` (with `url`, without its query and fragment, where tokens are, except the
+  video ID of YouTube, Facebook and Dailymotion links; and `site`: what yt-dlp reported, such as the title,
   uploader, page URL and the site's licence) or `dataset` (with `dataset`, the pinned resource, and
   `attribution`; nothing to confirm).
 - `time_offset_s`: seconds from the start of the video (absent for an image). `timestamp` is the

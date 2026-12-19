@@ -34,6 +34,14 @@ else
 fi
 
 if [ "$PURGE" -eq 1 ]; then
+  # What else runs as the account (a command run by hand) would write on while its data goes, and
+  # keep the account from being deleted.
+  BOP_SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [ -f "$BOP_SCRIPTS/systemd_common.sh" ]; then
+    # shellcheck source=scripts/systemd_common.sh
+    . "$BOP_SCRIPTS/systemd_common.sh"
+    bop_end_processes
+  fi
   rm -rf "$DATA_DIR"
   if id -u blueonyx >/dev/null 2>&1; then
     userdel blueonyx

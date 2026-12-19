@@ -5,7 +5,8 @@
 # Layout: the program dir (binary, openvino/, onnxruntime/, scripts) stays owned by root; the
 # daemon runs as the role account _blueonyx, which owns only the data root
 # /usr/local/var/blue-onyx-prism (config, models, cache, downloads, benchmark.json, tools/) and
-# the log dir /var/log/blue-onyx-prism.
+# the log dir /var/log/blue-onyx-prism. Its stdout/stderr go to a file in root's own
+# /var/log/blue-onyx-prism-launchd.
 set -euo pipefail
 
 INSTALL_DIR="${1:-/usr/local/blue-onyx-prism}"
@@ -26,20 +27,19 @@ case "$INSTALL_DIR" in
   *'#'* | *'"'* | *'\'* | *' '*) echo "The install path must not contain '#', '\"', '\\' or spaces." >&2; exit 1 ;;
 esac
 
+# First of all: nothing of the daemon may run while its folders are worked on. An install that
+# fails below loads it again.
+trap bop_start_again EXIT
+bop_stop_service
 bop_create_account
 
 # Program files: root-owned, not writable by the daemon.
 chown -R root:wheel "$INSTALL_DIR"
 chmod -R go-w "$INSTALL_DIR"
 
-# Kept data of an earlier _blueonyx with another id: before bop_create_dirs, which hides it.
-bop_own_kept_dirs
-bop_create_dirs
-if [ -d "$INSTALL_DIR/models" ]; then
-  # Bundled / previously installed models; files already in the data root win.
-  cp -Rn "$INSTALL_DIR/models/." "$DATA_DIR/models/"
-  chown -R "$SVC:$SVC" "$DATA_DIR/models"
-fi
+bop_prepare_dirs
+# Bundled / previously installed models; files already in the data root win.
+bop_copy_models "$INSTALL_DIR/models" "$DATA_DIR/models" || true
 
 bop_install_newsyslog
 
@@ -63,17 +63,11 @@ if [ -n "$ort" ]; then
 fi
 bop_seed_config "$runtimes" "$INSTALL_DIR/blue_onyx_prism_config.json"
 
-# Pre-rename daemon (Blue Onyx OpenVINO): unload and remove it so the two don't fight over the port.
-OLD_PLIST="/Library/LaunchDaemons/com.blueonyx.openvino.plist"
-if [ -f "$OLD_PLIST" ]; then
-  launchctl bootout system "$OLD_PLIST" 2>/dev/null || true
-  rm -f "$OLD_PLIST"
-fi
-
+urls="$(bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism")"
 sed "s#/usr/local/blue-onyx-prism#$INSTALL_DIR#g" "$PLIST_SRC" > "$PLIST_DST"
 bop_install_plist "$PLIST_DST"
 bop_bootstrap
 launchctl print system/com.blueonyx.prism | head -20 || true
 echo "Config: $CONFIG (data: $DATA_DIR)"
-echo "Logs:   $LOG_DIR/blue_onyx_prism.log.<date> (stdout/stderr: $LOG_DIR/stdout.log)"
-bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism"
+echo "Logs:   $LOG_DIR/blue_onyx_prism.log.<date> (stdout/stderr: $STDOUT_DIR/stdout.log)"
+echo "$urls"

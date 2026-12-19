@@ -13,42 +13,45 @@ UNIT=blue-onyx-prism
 # shellcheck source=../../scripts/systemd_common.sh
 . "$INSTALL_DIR/scripts/systemd_common.sh"
 
-# systemd running as PID 1 (not a chroot / container build); otherwise skip systemctl.
-have_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
-
 case "${1:-}" in
   post-install | post-upgrade)
+    # First of all: nothing of the service may run while its folders are worked on. An install that
+    # fails below starts it again.
+    trap bop_start_again EXIT
+    bop_stop_service
     if command -v systemd-sysusers >/dev/null 2>&1 \
       && [ -f /usr/lib/sysusers.d/blue-onyx-prism.conf ]; then
       systemd-sysusers /usr/lib/sysusers.d/blue-onyx-prism.conf || true
     fi
     # Fallback (and idempotent top-up): useradd when sysusers is unavailable or failed.
     bop_ensure_user "$DATA_DIR"
-    # Kept data of an earlier blueonyx with another uid, anywhere in the tree. Before `install -d`,
-    # which corrects the top folders only and would hide a mismatch there from this check and from
-    # systemd's StateDirectory=.
-    bop_own_data_root "$DATA_DIR"
-
-    install -d -o "$BOP_USER" -g "$BOP_USER" -m 0750 "$DATA_DIR" "$DATA_DIR/models" "$DATA_DIR/cache"
+    # Neither fails the package for a folder or file it cannot use: a warning says which.
+    bop_prepare_data "$DATA_DIR" || true
     bop_seed_config "$INSTALL_DIR" "$DATA_DIR" "$CONFIG" 0
     bop_remove_legacy_unit
+    urls="$(bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism")"
 
-    if have_systemd; then
+    if bop_have_systemd; then
       systemctl daemon-reload || true
       if [ "$1" = post-install ]; then
+        # shellcheck disable=SC2034 # read by bop_start_again: the start below is the one
+        BOP_WAS_UP=0
         systemctl enable "$UNIT" || true
         systemctl start "$UNIT" || echo "Could not start $UNIT: see journalctl -u $UNIT" >&2
       else
-        systemctl try-restart "$UNIT" || true
+        # An upgrade: only when it was up, so a unit the admin stopped or disabled stays so.
+        bop_start_again
       fi
     fi
     echo "Config: $CONFIG (data: $DATA_DIR)"
     echo "Logs:   journalctl -u $UNIT -f"
-    bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism"
+    echo "$urls"
     ;;
   pre-remove)
-    if have_systemd; then
-      systemctl stop "$UNIT" || true
+    # Everything of the account, not the unit alone: a purge deletes the data root and the account
+    # later, without these helpers.
+    bop_stop_service
+    if bop_have_systemd; then
       systemctl disable "$UNIT" || true
     fi
     ;;

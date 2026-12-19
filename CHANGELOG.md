@@ -101,7 +101,8 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   dropdown, Benchmark, Train), the command without administrator rights (Linux and macOS: `sudo -u
   blueonyx ...`), or a runtime in an admin-only folder (`openvino_dir` / `onnxruntime_dir`).
   Commands that load nothing (`admin-token`, `user`, `setup-code`, `tls-*`, `hf-*`, `service`,
-  `download-models`, `setup-*`, `list-resources`, `diagnostics`, ...) are unchanged, and the
+  `download-models`, `setup-*`, `list-resources`, `diagnostics`, ...) do not check these folders (the
+  ones that write have a rule of their own on Linux and macOS, next), and the
   Windows service and services running as their own account are never refused. An elevated run
   also leaves a downloaded runtime update for the next ordinary start, compiles models without the
   model cache (slower first loads), `train retry-export` checks the run's `work` folder, and a
@@ -110,6 +111,43 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
   files instead of loading its libraries. On Windows a drive root above the folder (`C:\`) may
   give others the right to delete it, which some PCs give Authenticated Users and which cannot
   delete or rename a drive root. README "Commands run as administrator or root".
+- **Breaking (Linux and macOS): root no longer writes in a data folder of another account.** Every
+  command that changes or creates a file (`user add`, `setup-code`, `admin-token`, `hf-login`,
+  `download-models`, `fetch`, `setup-*`, `add-model`, `repair-index`, the `train` jobs, ...), and
+  `diagnostics`, refuses
+  under plain `sudo` when the config file, the data folder, a folder it writes to or anything above them
+  belongs to an account other than root or the user who ran `sudo`. That is every installed layout. Run it
+  as the service's account: `sudo -u blueonyx ...` (macOS: `sudo -u _blueonyx ...`); the message names the
+  account. Change scripts that run `sudo blue-onyx-prism ...`. The service itself, `service ...`, commands
+  that only read, and containers (`BOP_IN_CONTAINER=1`, now set in the image too) are not affected. See
+  "Commands that write, run as root" in docs/guides/network-and-accounts.md.
+- **Linux and macOS archives: the files belong to root.** The 0.2.0 `.tar.gz` files carried the build
+  machine's account number, so unpacked by root (`sudo tar`) the programs could belong to another account
+  of that number. Give such a folder to root once: `sudo chown -R root: <folder>`.
+- **macOS: `stdout.log` moves to `/var/log/blue-onyx-prism-launchd`**, a folder of root's (the system
+  rotates that file as root). The old file stays in `/var/log/blue-onyx-prism` and can be deleted; the daily
+  logs do not move.
+- **Linux packages need `util-linux`** (for `runuser` and `setsid`; every distribution installs it by default).
+  Install scripts and packages (macOS too) now stop the service first and end everything else that runs as its
+  account; removing a Linux package and `--purge` do that too.
+  A command you started by hand as that account is ended as well, and not started again.
+- **Windows MSI: the firewall rules name the service's program** (`blue-onyx-prism-service.exe`), so they open
+  the ports for nothing else; so do the rules of `install_service.ps1`. A `PORT=` or `HTTPS_PORT=` given to setup
+  is remembered for later upgrades and repairs. 0.2.0 did not remember it: if you installed 0.2.0 with
+  `PORT=`, pass it once more when you upgrade. Otherwise its old rule stays and is open to any program;
+  remove it in an elevated PowerShell with `Remove-NetFirewallRule -DisplayName "Blue Onyx Prism (<port>)"`.
+- **Web UI: class files are `.yaml` or `.yml` only.** Adding a model, or changing its `classes`, no longer
+  takes another kind of file, nor one inside the data folder's `auth`, `tools`, `openvino` or `onnxruntime`.
+  Entries already in the config keep working, and the config file and `add-model` take any name.
+- **Import refuses a video URL with a user name or password in it**: download such a video yourself and
+  import the file. 0.2.0 also wrote the full URL of an import into the logs, the list of jobs
+  (`training/tasks.json`) and the import records, and the upgrade does not clean those: if you imported a URL
+  with a password or a token in it, change that password or let the token expire.
+- **A browser page that posts to the detection API under a host name needs that name in `allowed_hosts`**
+  (403 otherwise). IP addresses and `localhost` need nothing; Blue Iris, `curl` and scripts are not affected.
+- **The open routes no longer give the reason of a failure.** Detection answers, the `detail` of `/v1/status` and
+  a failed `/v1/status/updateavailable` point to the server's log. The JSON fields are unchanged, and the
+  signed-in Home and Test pages still show the reason.
 - **Breaking (Review tab): the keys moved to the home row.** Five keys now do a different write:
   `d` rejects (was unsure, now `t`), `r` answers no to a suggestion (was reject, now `d`), `t` marks
   unsure (was real, parked, now `Shift+T`), `e` answers yes to a suggestion (was confirmed empty, now
@@ -559,7 +597,16 @@ Everything since 0.2.0, grouped by what you will notice. Read **Upgrading** befo
 - `download_dir`, `onnxruntime_dir` and `openvino_dir` can no longer be changed from the web UI (they choose libraries the service loads). Moving the data folder means editing the config file and restarting.
 - One-off flags (`--force-cpu`, `--save-ref-image`) are no longer written to the config file.
 - Uploads: 10 s read deadline, a per-address limit on bodies still arriving and a 1 GiB byte budget across in-flight uploads (503 `upload_budget`). Blue Iris's total request count is never capped.
-- URL import refuses internal addresses and hosts, by name and after resolving.
+- URL import refuses internal addresses and hosts: by name, after resolving, and again for every connection of the download, so a redirect, a playlist segment or a changed DNS answer cannot lead there. yt-dlp loads no plugins and starts no other program (ffmpeg, a JavaScript runtime). Before, it loaded plugins from `\etc\yt-dlp*` at the top of the drive, where any Windows account may create folders. The URL's user name, password, query and fragment no longer reach logs, titles, `imports.jsonl` or the provenance; for a site yt-dlp knows, the provenance keeps the page URL the site itself reports.
+- DNS rebinding and the detection API: a POST that a browser sends is answered only under an IP address, `localhost` or an `allowed_hosts` name. Before, any web page opened on a PC of the network could send images there by pointing a name of its own at the server.
+- Plain HTTP connections have limits (0.2.0 had none, so one device on the network could keep Blue Iris from getting answers): 256 to 2048 in total, following the in-flight cap and the process's open-file limit; 32 per address, more only for an address `detection_clients` allows; never more than half for one address; and 64 always kept for the server's own machine. The systemd unit sets `LimitNOFILE=4096:524288`.
+- Detection answers, `/v1/status` and `/v1/status/updateavailable`, which every device on the network can call, no longer contain the text of internal errors (paths, library names, a proxy's address).
+- A model's class file is never quoted in an error, and the web UI takes only `.yaml` / `.yml` files outside the program's own folders; errors in YOLO and COCO label files name the line only. Before, a signed-in user could read a part of another file through the error text.
+- Review exports, import frames, model installs (by a retried export too) and benchmark reports refuse a folder inside the data folder's `auth`, `tools`, `openvino` or `onnxruntime`.
+- Linux and macOS installers: what they make or change inside the data folder is done as the service's account, not as root, after the service and everything else of that account has ended. Handing over the files of an earlier account follows no link and leaves out a file that has another name outside the folder. Before, links planted in the folder by whoever controlled the service's account could make the installer change files elsewhere.
+- `sudo blue-onyx-prism diagnostics` refuses a config or log folder of another account, whose links could put a file only root may read into the zip, and the zip is readable by the account that made it only.
+- Commands run as root open the files of secrets and downloads without following links and set owner and permissions through the open file. On Windows an elevated command holds the `auth` and `tools\hf` folders while it sets their permissions, and an elevated command never ends leftover processes from the list in the data folder, which the service's account can write (as root only when the data folder is root's).
+- The MSI runs its helper programs without a console window.
 - Windows installer: protected ACL on the data folder, the service keeps only `SeChangeNotifyPrivilege`, and the firewall rule covers the local subnet on Domain and Private networks. After an upgrade, a PC on a Public network or Blue Iris on another subnet needs the manual rule in `packaging/windows/README.md`.
 - Docker base images are pinned by digest; the Hugging Face token folder is protected on Windows.
 - Models > Remove deletes only model files (`.onnx`, or `.xml` with its `.bin`, plus a `.yaml` classes file), and never a file inside `auth`, `tools`, `openvino` or `onnxruntime`, whatever the model entry names.

@@ -2,7 +2,8 @@
 # CI smoke test (ubuntu runner with sudo + systemd + docker): install the .deb, check user / unit /
 # HTTP / HTTPS / setup code / config; `apt remove` keeps only the data and the user, a seeded dataset file included; a
 # reinstall over them, with the user's uid changed, enables and starts the service and hands it the
-# data; `apt purge` leaves nothing behind. Then the .rpm: contents and scriptlets, and in a Fedora
+# data, but no file of root's that a link or a hard link in the data names; `apt purge` leaves
+# nothing behind. Then the .rpm: contents and scriptlets, and in a Fedora
 # container `dnf remove`, which keeps the same things (RPM has no purge), a reinstall the same way,
 # and the commands the erase prints, which must leave nothing behind.
 # Usage: packaging/linux/smoke-test.sh <file.deb> <file.rpm>
@@ -22,8 +23,34 @@ CONFIG="$DATA/blue_onyx_prism_config.json"
 # Stands for what no download brings back (dataset frames, reviewed labels, training runs). In a
 # folder of its own: nothing the service prunes walks it.
 SEED="$DATA/dataset/smoke-test/frame.labels.json"
+# A frame, and its second name (a hard link) as the training area makes one in an export.
+FRAME="$DATA/dataset/smoke-test/frame.jpg"
+EXPORTED="$DATA/training/exports/smoke-test/frame.jpg"
+# Files of root's, outside the data root but on its file system, that links planted in the data
+# name: no install may change their owner or mode.
+TARGETS=/var/lib/bop-smoke-targets
 # A uid no earlier blueonyx had: well below the 999 where system uids are handed out downwards.
 NEW_UID=900
+
+# make_targets / check_targets: run as root, here and in the Fedora container.
+make_targets() {
+  install -d -m 0755 "$TARGETS"
+  for t in linked hard config; do
+    echo "root: $t" > "$TARGETS/$t"
+    chmod 0600 "$TARGETS/$t"
+  done
+  ln -s "$TARGETS/linked" "$DATA/dataset/smoke-test/link"
+  ln "$TARGETS/hard" "$DATA/dataset/smoke-test/hard"
+}
+check_targets() {
+  for t in linked hard config; do
+    [ "$(stat -c "%u:%g %a" "$TARGETS/$t")" = "0:0 600" ] || { echo "$TARGETS/$t is now $(stat -c "%u:%g %a" "$TARGETS/$t")"; return 1; }
+    [ "$(cat "$TARGETS/$t")" = "root: $t" ] || { echo "$TARGETS/$t was written to"; return 1; }
+  done
+}
+as_root() { # as_root FUNCTION: one of the two above, under sudo
+  sudo env DATA="$DATA" TARGETS="$TARGETS" bash -euc "$(declare -f make_targets check_targets); $1"
+}
 
 fail() { echo "SMOKE TEST FAILED: $*" >&2; sudo journalctl -u "$UNIT" --no-pager -n 50 || true; exit 1; }
 
@@ -110,7 +137,10 @@ add_cli_files() {
 add_cli_files
 sudo install -d -o blueonyx -g blueonyx "$DATA/dataset" "$(dirname "$SEED")"
 sudo sh -c "echo 'reviewed labels' > '$SEED'"
-sudo chown blueonyx:blueonyx "$SEED"
+sudo install -d -o blueonyx -g blueonyx "$DATA/training" "$DATA/training/exports" "$(dirname "$EXPORTED")"
+echo frame | sudo tee "$FRAME" >/dev/null
+sudo chown blueonyx:blueonyx "$SEED" "$FRAME"
+sudo ln "$FRAME" "$EXPORTED"
 
 echo "== deb remove (keeps the data and the user)"
 sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y blue-onyx-prism
@@ -125,16 +155,43 @@ echo "== deb reinstall over the kept data, with the user's uid changed"
 # The user deleted by hand and made again: the service must own and read what the old uid wrote.
 sudo userdel blueonyx
 sudo useradd --system --uid "$NEW_UID" --user-group --no-create-home --home-dir "$DATA" --shell /usr/sbin/nologin blueonyx
+as_root make_targets
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
 # dpkg calls this like an upgrade, but the removal disabled the unit.
 check_service
 [ "$(sudo stat -c %u "$SEED")" = "$NEW_UID" ] || fail "$SEED was not given to the new uid"
 [ "$(sudo cat "$SEED")" = "reviewed labels" ] || fail "$SEED changed over the reinstall"
+for f in "$FRAME" "$EXPORTED"; do
+  [ "$(sudo stat -c '%u %h' "$f")" = "$NEW_UID 2" ] || fail "$f (two names, both in the data) was not given to the new uid"
+done
+as_root check_targets || fail "the reinstall changed a file of root's outside the data"
+
+echo "== an upgrade's scriptlet over a config that links to a file of root's"
+# Stopped by the admin: an upgrade leaves it so, and ends what else runs as the account.
+sudo systemctl stop "$UNIT"
+sudo mv "$CONFIG" "$CONFIG.aside"
+sudo ln -s "$TARGETS/config" "$CONFIG"
+sudo runuser -u blueonyx -- sleep 600 &
+for _ in $(seq 1 50); do pgrep -u blueonyx -x sleep >/dev/null && break; sleep 0.1; done
+pgrep -u blueonyx -x sleep >/dev/null || fail "no process of blueonyx to test with"
+sudo /opt/blue-onyx-prism/scripts/pkg_scriptlet.sh post-upgrade || fail "post-upgrade failed for a config it cannot use"
+if pgrep -u blueonyx -x sleep >/dev/null; then fail "post-upgrade left a process of blueonyx running"; fi
+as_root check_targets || fail "post-upgrade changed the file that the config links to"
+if systemctl is-active --quiet "$UNIT"; then fail "post-upgrade started a stopped service"; fi
+sudo rm "$CONFIG"
+sudo mv "$CONFIG.aside" "$CONFIG"
+sudo systemctl start "$UNIT"
+old_pid="$(systemctl show -p MainPID --value "$UNIT")"
+sudo /opt/blue-onyx-prism/scripts/pkg_scriptlet.sh post-upgrade || fail "post-upgrade failed"
+systemctl is-active --quiet "$UNIT" || fail "post-upgrade did not start the running service again"
+[ "$(systemctl show -p MainPID --value "$UNIT")" != "$old_pid" ] || fail "post-upgrade did not restart the service"
 add_cli_files
 
 echo "== deb purge (leaves nothing behind)"
 sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y blue-onyx-prism
 [ ! -e "$DATA" ] || fail "$DATA left behind"
+as_root check_targets || fail "the purge changed a file of root's outside the data"
+sudo rm -rf /var/lib/bop-smoke-targets
 if id -u blueonyx >/dev/null 2>&1; then fail "user blueonyx left behind"; fi
 if getent group blueonyx >/dev/null 2>&1; then fail "group blueonyx left behind"; fi
 if dpkg -s blue-onyx-prism >/dev/null 2>&1; then fail "dpkg still knows blue-onyx-prism after purge"; fi
@@ -155,24 +212,34 @@ echo "$files" | grep -q '/usr/lib/sysusers.d/blue-onyx-prism.conf' || fail "rpm 
 scripts="$(rpm -qp --scripts "$RPM")"
 echo "$scripts" | grep -q 'pkg_scriptlet.sh post-install' || fail "rpm lacks the %post scriptlet"
 echo "$scripts" | grep -q 'pkg_scriptlet.sh pre-remove' || fail "rpm lacks the %preun scriptlet"
-rpm -qp --requires "$RPM" | grep -q systemd || fail "rpm does not require systemd"
+requires="$(rpm -qp --requires "$RPM")"
+for r in systemd util-linux; do
+  echo "$requires" | grep -qx "$r" || fail "rpm does not require $r"
+done
+case "$(dpkg-deb -f "$DEB" Depends)" in *util-linux*) ;; *) fail "deb does not depend on util-linux" ;; esac
 
 echo "== rpm install + dnf remove + reinstall in Fedora"
 # No systemd in the container: the scriptlets skip systemctl, the files and the user are real.
 FEDORA=fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814
 docker run --rm -v "${RPM%/*}:/pkg:ro" "$FEDORA" bash -euo pipefail -c '
   rpm=/pkg/'"${RPM##*/}"'
-  # Named here so the first dnf remove keeps it (it could go as an unused dependency otherwise).
-  dnf install -y -q shadow-utils
+  # Named here so the first dnf remove keeps them (they could go as unused dependencies otherwise).
+  dnf install -y -q shadow-utils util-linux
   dnf install -y -q "$rpm"
   id -u blueonyx >/dev/null || { echo "user blueonyx missing after install"; exit 1; }
   test -f /var/lib/blue-onyx-prism/blue_onyx_prism_config.json || { echo "config not seeded"; exit 1; }
   # What a running service and a CLI run from /opt would add.
   data=/var/lib/blue-onyx-prism
   seed='"$SEED"'
+  frame='"$FRAME"'
+  exported='"$EXPORTED"'
+  DATA="$data" TARGETS='"$TARGETS"'
+  '"$(declare -f make_targets check_targets)"'
   install -d -o blueonyx -g blueonyx "$data/models" "$data/dataset" "$(dirname "$seed")"
   install -o blueonyx -g blueonyx /dev/null "$data/models/placeholder.onnx"
   echo "reviewed labels" > "$seed" && chown blueonyx:blueonyx "$seed"
+  install -d -o blueonyx -g blueonyx "$data/training" "$data/training/exports" "$(dirname "$exported")"
+  echo frame > "$frame" && chown blueonyx:blueonyx "$frame" && ln "$frame" "$exported"
   mkdir -p /opt/blue-onyx-prism/openvino && touch /opt/blue-onyx-prism/openvino/placeholder.so
   dnf remove -y blue-onyx-prism
   ! rpm -q blue-onyx-prism >/dev/null || { echo "rpm still installed"; exit 1; }
@@ -190,7 +257,23 @@ docker run --rm -v "${RPM%/*}:/pkg:ro" "$FEDORA" bash -euo pipefail -c '
   # and made again).
   userdel blueonyx
   useradd --system --uid '"$NEW_UID"' --user-group --no-create-home --home-dir "$data" --shell /usr/sbin/nologin blueonyx
+  # With a process of the user running (root of a container may not look at all of it), and with
+  # links to files of root in its data, the config among them.
+  make_targets
+  mv "$data/blue_onyx_prism_config.json" "$data/config.aside"
+  ln -s "$TARGETS/config" "$data/blue_onyx_prism_config.json"
+  runuser -u blueonyx -- sleep 600 &
+  for _ in $(seq 1 50); do grep -qsE "^Uid:.*[[:space:]]'"$NEW_UID"'[[:space:]]" /proc/[0-9]*/status && break; sleep 0.1; done
+  grep -qsE "^Uid:.*[[:space:]]'"$NEW_UID"'[[:space:]]" /proc/[0-9]*/status || { echo "no process of blueonyx to test with"; exit 1; }
   dnf install -y -q "$rpm"
+  if grep -qsE "^Uid:.*[[:space:]]'"$NEW_UID"'[[:space:]]" /proc/[0-9]*/status; then echo "a process of blueonyx still runs"; exit 1; fi
+  check_targets || { echo "the reinstall changed a file of root outside the data"; exit 1; }
+  for f in "$frame" "$exported"; do
+    [ "$(stat -c "%u %h" "$f")" = "'"$NEW_UID"' 2" ] || { echo "$f (two names, both in the data) was not given to the new uid"; exit 1; }
+  done
+  rm "$data/blue_onyx_prism_config.json"
+  mv "$data/config.aside" "$data/blue_onyx_prism_config.json"
+  rm -rf /var/lib/bop-smoke-targets
   [ "$(stat -c %u "$seed")" = '"$NEW_UID"' ] || { echo "$seed was not given to the new uid"; exit 1; }
   [ "$(cat "$seed")" = "reviewed labels" ] || { echo "$seed changed over the reinstall"; exit 1; }
 

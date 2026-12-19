@@ -465,6 +465,8 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `runner.rs` (its "
 - A start (and `fetch` / the job-running `train` commands, before taking a lock) sweeps orphans.
 - Only entries whose owner is dead and whose pid, start time and exe all match are killed
   (`children::decide`), so a reused PID is never touched.
+- The list is in the data root, which the service's account can write, so an elevated run on Windows never
+  sweeps, and root sweeps only when the data root passes the ownership test below (`children::may_sweep`).
 
 ### Short helper programs
 
@@ -513,7 +515,7 @@ at the open routes, HTTPS goes on to the host check and the sign-in.
 ```mermaid
 flowchart TD
     accTitle: The security boundary of the HTTP server
-    accDescr: A new connection is judged by guard::admit, then the connection caps, then reaches the plain listener or the HTTPS listener with its TLS handshake. Every request then passes guard::network_rule and server::plain_gate. The plain port serves only the open routes, the Blue Iris root answer, a redirect to HTTPS, a 503 while HTTPS is down, or a 403. Open routes pass guard::open_post, which refuses a browser's cross-site write, and the detection routes then pass the detection_clients gate; over HTTPS, open routes are served without sign-in. Admin routes go through the host check, auth::authenticate and the CSRF guard. Login routes go through the host check and the CSRF guard.
+    accDescr: A new connection is judged by guard::admit, then the connection caps, then reaches the plain listener or the HTTPS listener with its TLS handshake. Every request then passes guard::network_rule and server::plain_gate. The plain port serves only the open routes, the Blue Iris root answer, a redirect to HTTPS, a 503 while HTTPS is down, or a 403. Open routes pass guard::open_post, which refuses a browser's cross-site write or one under a foreign host name, and the detection routes then pass the detection_clients gate; over HTTPS, open routes are served without sign-in. Admin routes go through the host check, auth::authenticate and the CSRF guard. Login routes go through the host check and the CSRF guard.
     conn["Incoming TCP connection"] --> admit{"guard::admit: local-network verdict"}
     admit -->|"refused"| closed["Closed, nothing read or written"]
     admit -->|"allowed"| caps{"Connection caps (ConnCaps)"}
@@ -583,8 +585,8 @@ accept loop and the router read without waiting.
 - The read starts first in a run (`server::start_network`) and is waited for before serving, at most 10 s;
   past that the rule fails closed until the read lands.
 
-**Network rule in a container.** Under `BOP_IN_CONTAINER=1` (set by `deploy/docker-entrypoint.sh`) the plain
-private ranges apply, with no gateway refusal: every client arrives from the bridge network, and the published
+**Network rule in a container.** Under `BOP_IN_CONTAINER=1` (set in the image, so `docker exec` has it too, and
+by `deploy/docker-entrypoint.sh`) the plain private ranges apply, with no gateway refusal: every client arrives from the bridge network, and the published
 port's binding is the gate there.
 
 **Where the network rule is enforced.**
@@ -633,6 +635,19 @@ plain).
 - At accept, in this order: `guard::admit`, then the connection caps, then the TLS handshake (10 s), which
   runs in the connection task so a client that never handshakes holds only its own slot.
 
+**Connection caps** (`listen::ConnCaps`; a connection over a cap is closed). An address counts as itself, an IPv6
+client by its /64, and this machine's own addresses one by one.
+
+- HTTPS: 256 in total, 32 per address.
+- HTTP total (`PlainCaps::of`): twice the in-flight cap plus `KEPT_FOR_THIS_MACHINE` (64), within 256 and
+  `plain_ceiling`: the soft open-file limit less `OTHER_FILES` and the HTTPS connections, between 256 and 2048.
+- Other hosts together get the total less the 64, so they cannot shut out a Blue Iris on this machine; one
+  address gets at most half of that, and this machine's own the 64 on top.
+- Per address on HTTP: 32. An address `detection_clients` permits gets the in-flight cap plus
+  `OVER_INFLIGHT` (16) instead when that is larger, so a busy Blue Iris meets the detection API's own 503 and not a closed connection.
+- The systemd unit and the launchd plist set the soft open-file limit to 4096, which fits the whole 2048; a test
+  reads both.
+
 ### The plain port
 
 Plain serves `open_routes` only (`server::plain_gate`). On the plain port:
@@ -678,12 +693,20 @@ User view: [Signing in](guides/network-and-accounts.md#signing-in) and
 
 - Signed-in and login routes answer only under an IP address, `localhost` or an `allowed_hosts` name
   (`guard::foreign_host`, checked in `admin_only` and `login_only`, and by the plain port before its
-  redirect), against DNS rebinding. Open routes ignore the Host header (test `open_routes_ignore_the_host`).
+  redirect), against DNS rebinding.
+- A write to an open route (the detection API) that a browser sends, told by `Origin` or `Sec-Fetch-Site`, needs
+  the same Host and an `Origin` equal to it (`guard::open_post`). One without either header passes under any
+  name, because Blue Iris sends none and may call the server by a name; open GET routes ignore the Host (test
+  `open_routes_ignore_the_host`).
   `GET /v1/config` is open and applies the Host check and sign-in itself.
 - CSRF on TLS: `Origin`/`Referer` must be `https://<Host>`, and `Sec-Fetch-Site: same-site` is refused
   (`guard::csrf`).
 - `direct_local` (loopback, no forwarding header) is only an extra condition, never a way in, for
   `/v1/fs/pick` and token rotation.
+
+- Open routes say that something failed, never why: `VisionDetectionResponse::for_open_route` (`api.rs`) swaps in the public
+  text, `/v1/status` gives `detail` only for a model that is still loading, and a failed update check points to
+  the log. The signed-in pages and `/v1/test/detect` keep the reason.
 
 User view:
 [Other sites, host names and proxies](guides/network-and-accounts.md#other-sites-host-names-and-proxies).
@@ -1002,6 +1025,25 @@ root](guides/network-and-accounts.md#commands-run-as-administrator-or-root).
   left = not found). Only a named one (`CUDA_PATH` / `CUDA_HOME`, the ORT dir, `cuda-libs`) is refused.
 - A folder that passes goes first on the PATH.
 - The TensorRT presence check uses the same search (`libs::cuda_search_dirs_here`).
+
+#### Root writes only where nobody else leads the way
+
+- On Linux and macOS a command that writes (`cli::command_writes`, exhaustive, no wildcard) refuses as root
+  unless the config file, its folder, the data root, every folder it writes to, and every folder and link above
+  them belong to root or `SUDO_UID` (`cli/root_run.rs`, `load_guard/owner.rs`). The service's account can edit
+  its config and plant links in its folders, so it could otherwise steer what root writes.
+- Only the owner counts, not the mode. `diagnostics` is asked as well, though it only reads:
+  its zip holds the config file and the logs. Never asked: the server, `service`, other read-only commands, and a container
+  (`BOP_IN_CONTAINER=1`), where the published port and the volume are the boundary.
+- As a second line, the files of secrets, the locks of accounts, downloads, runtimes and children, the downloads
+  themselves and what is extracted are opened by
+  `private_dir/nofollow.rs`: never through a link, as root never a file with a second name, and mode and owner
+  are set through the open file.
+- Windows has no such refusal: an elevated command holds the folders of secrets (`auth`, `tools\hf`) open while
+  it sets their permissions and writes (`private_dir::hold`, `acl::hold_folders`), so none can be swapped for a
+  junction. Elevated downloads still write pinned, hash-checked files by path.
+
+User view: [Commands that write, run as root](guides/network-and-accounts.md#commands-that-write-run-as-root).
 
 #### Windows elevated PATH
 
@@ -1915,6 +1957,21 @@ Key files: `training/import/`, `training/autolabel/`, `training/autolabel/triage
 - Import selects frames by scene change + dHash + SigLIP k-center.
 - The licence is confirmed and free space checked.
 
+### Downloading a video URL
+
+The URL comes from a signed-in user and the site's answers from anywhere, so the fetch is closed in
+(`scripts/import_footage.py`, `training/import/source.rs`):
+
+- Internal addresses are refused by name, after resolving, and for every connection the process opens
+  (`ConnectGuard`, a Python audit hook), so a redirect, a segment or a changed DNS answer cannot lead to one.
+  Behind a proxy only the proxy is seen. `tests/data/import_internal_ips.json` is the shared list of cases for
+  the Rust and the Python check.
+- yt-dlp loads no plugins (`YTDLP_NO_PLUGINS=1` in every child, and `no_plugins` in the script) and starts no
+  program: only formats its own downloader can fetch over http(s), HLS or DASH are chosen.
+- A URL with a user name or password is refused. The full URL reaches the script in `<work>/url.json` (0600), never
+  in argv; logs, titles and records get it without query and fragment (`Redactor`, `source.rs`).
+- `scripts/ci/test_import_fetch.py` runs the script against a local server with the pinned yt-dlp.
+
 ### Auto-label proposals
 
 - Auto-label proposes pending `auto` boxes: MM-Grounding-DINO + RF-DETR L, with VLM / SigLIP checks.
@@ -2460,8 +2517,8 @@ flowchart TD
   so the service manager's recovery actions apply. `port_holder` names what holds a port, in every binary's
   bind error and the HTTPS listener's retries.
 - **Unix services and Docker.** The systemd unit, the launchd plists and the Docker files are in `deploy/`.
-- **Install scripts** are in `scripts/`; they re-own the data root (`bop_own_data_root`, in
-  `scripts/systemd_common.sh`).
+- **Install scripts** are in `scripts/`; their steps in the data root are in
+  [deb, rpm, pkg and Docker](#deb-rpm-pkg-and-docker).
 - **Native installers** are in `packaging/`: the WiX MSI, cargo-deb / cargo-generate-rpm metadata in
   Cargo.toml, and a pkgbuild pkg. `packaging/build-installers.sh` builds them and `smoke-test-installers.sh`
   smoke-tests them, in `release.yml` and `packaging.yml`. All of them are unsigned.
@@ -2469,7 +2526,12 @@ flowchart TD
   `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` and:
   - keeps only `SeChangeNotifyPrivilege` (`SetServicePrivileges`; the service manager removes every privilege
     not listed from the process);
-  - scopes the firewall rule to the local subnet;
+  - scopes the firewall rules to the local subnet and to the service's program
+    (`blue-onyx-prism-service.exe` in the program folder), so they open the ports for nothing else;
+  - remembers `PORT` and `HTTPS_PORT` in `HKLM\SOFTWARE\BlueOnyxPrism`: the command line wins, then the
+    remembered ports, then 32168 / 32169, and on an installed product (repair, uninstall) the remembered ones
+    win, so its rules are found again;
+  - runs every helper program through `WixQuietExec`, without a console window;
   - sets `sc failureflag 1`, so the failure actions also apply to an error exit (a start that gave up on a
     busy port);
   - runs the service as its virtual account `NT SERVICE\BlueOnyxPrismService` with `sc sidtype unrestricted`
@@ -2650,8 +2712,25 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 
 - deb/rpm and pkg share `scripts/systemd_common.sh` / `scripts/launchd_common.sh` with the archive install
   scripts.
-- Both source the POSIX `scripts/install_common.sh` (`bop_migrate_config`, `bop_print_urls`), shipped beside
-  them.
+- Both source the POSIX `scripts/install_common.sh` (the steps in the data root, `bop_migrate_config`,
+  `bop_print_urls`), shipped beside them.
+- **Root does no work inside the data root**, because the service's account can put links there. Order of every
+  install: stop the service and the pre-rename one, end everything else that runs as the account
+  (`bop_stop_service`, `bop_end_processes`), hand over the files of an earlier account (`bop_own_tree`), make
+  the top folder, then make folders, copy models and write the config as the account (`bop_as_service`:
+  `setsid` and `runuser`, which the packages depend on through util-linux; `sudo -n -u` on macOS). The addresses
+  an install prints are read from the config before the service starts.
+- `bop_own_tree` is the one exception. It runs only when nothing is left running as the account, nor as the
+  system account the files belong to (`bop_owner_runs`: an earlier account's process is never ended, the files are
+  left instead). It also ends a process of the account that has made its own PID and user namespaces. It follows no link (`-P`, `chown -h`, each folder changed from inside it), and leaves and names a
+  file that also has a name outside the folder. **Every name it hands to a command begins with `./`**: macOS' `find`
+  passes `-execdir` the bare name, which `chown` would take as an option.
+- Removing a package or purging ends what else runs as the account before its data and the account go.
+- **macOS `stdout.log`** is in `/var/log/blue-onyx-prism-launchd`, root's own folder, because newsyslog rotates it
+  as root; the daemon only writes the file, so the installer makes it. A test compares the paths in the plist,
+  the scripts and `service_ctl/macos.rs`.
+- **Release archives** are packed by `packaging/release/pack-archive.sh` with every entry owned by 0:0 and
+  writable by root only, and checked; `packaging.yml` runs it on every change of the packaging.
 - The Docker image starts through `deploy/docker-entrypoint.sh`, which checks the volumes are writable.
 - Uninstall keeps data unless asked
   ([Uninstalling keeps your data](guides/install.md#uninstalling-keeps-your-data)).

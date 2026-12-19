@@ -54,7 +54,11 @@ case "$(uname -s)" in
     owner_of() { sudo stat -f %Su "$1"; }
     logs() {
       sudo launchctl print system/com.blueonyx.prism 2>&1 | grep -E '^\s*(state|runs|pid|last exit)' || true
-      sudo sh -c 'cd /var/log/blue-onyx-prism && for f in $(ls -t | head -2); do echo "== $f"; tail -n 60 "$f"; done' || true
+      # The second folder (stdout.log) is there once the new package is installed.
+      sudo sh -c 'for d in /var/log/blue-onyx-prism /var/log/blue-onyx-prism-launchd; do
+        cd "$d" 2>/dev/null || continue
+        for f in $(ls -t | head -2); do echo "== $d/$f"; tail -n 60 "$f"; done
+      done' || true
     }
     install_pkg() { sudo installer -pkg "$1" -target /; }
     svc_stop() {
