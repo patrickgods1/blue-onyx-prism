@@ -289,7 +289,8 @@ def extract(a) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     container, stream, decoder = open_first(a.video, hw_candidates(a.hwaccel))
     duration = None
-    if stream.duration is not None and stream.time_base is not None:
+    # An unset time base is a false AVRational(0, 1), not None (PyAV 19).
+    if stream.duration is not None and stream.time_base:
         duration = float(stream.duration * stream.time_base)
     elif container.duration:
         duration = container.duration / 1_000_000

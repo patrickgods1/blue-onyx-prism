@@ -110,7 +110,7 @@ up; it is large, so it needs your consent:
   locks have not been installed on a machine yet.
 - Contents: torch 2.14.1 / torchvision 0.29.1, ultralytics 8.4.227, transformers 5.26.0, accelerate 1.16.0,
   rfdetr 1.13.0 with its training extra except `roboflow`, onnx, onnxruntime, onnxslim; for the footage import
-  and auto-labelling PyAV 18.1.1 (`av`) and yt-dlp 2026.11.23. The shared pins match the
+  and auto-labelling PyAV 19.0.2 (`av`) and yt-dlp 2026.11.23. The shared pins match the
   export environment, so a trained model is exported like a downloaded one.
   - 2.14 is the last PyTorch with CUDA 12.6 builds and Pascal kernels: 2.15 ships `cu132` / `cu134` only,
     Turing and newer. The weekly upstream check reports a torch / torchvision release only once it has wheels

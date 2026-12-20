@@ -142,7 +142,7 @@ On the measured box the videos share the hardware decoder and the drive, so the 
 
 How a hardware decode runs and falls back:
 
-- It is opened with `HWAccel(device_type=..., allow_software_fallback=True)` (PyAV 18.1.0, pinned in the
+- It is opened with `HWAccel(device_type=..., allow_software_fallback=True)` (PyAV, pinned in the
   `train-*` locks). A stream the hardware decoder cannot take is decoded in software by PyAV itself.
 - A decoder that cannot open the video makes it try the next one of the platform's list, then software.
 - A hardware decode error decodes the video again in software from the start (no seek; frames already passed
