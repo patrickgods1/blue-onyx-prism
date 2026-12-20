@@ -6,14 +6,19 @@ All notable changes to Blue Onyx Prism are listed here, newest first. The format
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+A maintenance release: newer packages for the model export and training environments, and a fix for RF-DETR
+training. Nothing to change in your settings. The OpenVINO and ONNX Runtime versions are those of 0.3.0.
+
 ### Changed
 
 - **Tray app:** `tray-icon` 0.28 and `tao` 0.38. On Windows the app no longer keeps using the processor after the
   pointer left its icon; on macOS a Control-click opens the menu too.
 - **Model export and training environments: newer Python packages (#187).** Ultralytics 8.4.227, transformers 5.26.0,
-  huggingface-hub 2.6.0; for training also rfdetr 1.13.0, ultrafast-pycocotools 0.1.20 and yt-dlp 2026.11.23; the
-  toolchain's uv is 0.13.13. Both environments rebuild once, at their next use. Models you exported stay valid:
-  the new exporters write the same graphs.
+  huggingface-hub 2.6.0; for training also rfdetr 1.13.0, ultrafast-pycocotools 0.1.20, SciPy 1.18.1, PyAV 19.0.2 and
+  yt-dlp 2026.11.23; the toolchain's uv is 0.13.13. Both environments rebuild once, at their next use. Models you
+  exported stay valid: the new exporters write the same graphs.
 - **Both environments run Python 3.13 instead of 3.11**, which gets security fixes only until October 2027 (3.13:
   October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
   touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
@@ -746,7 +751,8 @@ Previous release; its notes are on the
 
 First tagged release.
 
-[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.1...HEAD
+[0.3.1]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.3.0...0.3.1
 [0.3.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/patrickgods1/blue-onyx-prism/compare/0.1.0...0.2.0
 [0.1.0]: https://github.com/patrickgods1/blue-onyx-prism/releases/tag/0.1.0
