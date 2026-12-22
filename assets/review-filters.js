@@ -3,7 +3,8 @@
 // and the one-line summary that follow it, a link's filters, the Date presets and the time
 // fields, and what a change reloads (a frame with unsaved edits stays). `init` takes from review.js
 // `$`, `el`, `filtersForm`, `leaveOk` (asks before unsaved edits are left), `loadNext`, `current`
-// (the labels answer on screen) and `say`; it wires the form and returns what the queue, the
+// (the labels answer on screen), `say` and `whenFree` (review-lock.js: a delayed reload waits for a
+// save); it wires the form and returns what the queue, the
 // pickers, the Bulk tools and the start use.
 (function () {
   'use strict';
@@ -153,7 +154,7 @@
     var filterTimer = null;
     function filterChanged(ms) {
       if (filterTimer) clearTimeout(filterTimer);
-      filterTimer = setTimeout(function () { filterTimer = null; filterReload(); }, ms || 200);
+      filterTimer = setTimeout(function () { filterTimer = null; c.whenFree(filterReload); }, ms || 200);
     }
     // Overlaps sit on reviewed frames too, and a reviewed frame need not be in the review queue: the
     // Auto filter's "overlapping boxes" opens every status and every collected frame (both stay

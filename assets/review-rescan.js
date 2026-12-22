@@ -2,7 +2,8 @@
 // report under the folder form (index lines added, strays, unreadable folders; "Add the index
 // lines" posts `repair_index`), then the counts and the frame on screen again, its unsaved edits
 // kept. `init` takes from review.js `$`, `postJson`, `loadNext`, `loadFrame`, `current` (the
-// labels answer on screen) and `edited` (it has unsaved edits); it wires the button.
+// labels answer on screen), `edited` (it has unsaved edits) and `whenFree` (review-lock.js: the
+// refresh waits for a save); it wires the button.
 (function () {
   'use strict';
 
@@ -110,7 +111,7 @@
           box.className = 'form-msg';
           return postJson('/v1/review/rescan', body).then(function (j) {
             rescanMessage(box, j, function (b) { run({ repair_index: true }, b).then(restore); });
-            return refreshAfterRescan();
+            return c.whenFree(refreshAfterRescan);
           }).catch(function (e) {
             box.textContent = e.message;
             box.className = 'form-msg error-text';

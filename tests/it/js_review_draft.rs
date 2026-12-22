@@ -39,6 +39,16 @@ assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: {} }, 'a.jpg
 assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: { boxes: 'x' } }, 'a.jpg', '1'), 'stale', 'boxes not a list');
 assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: { boxes: [] } }, 'a.jpg', '1'), 'restore', 'an empty frame is a frame');
 
+// draftOf: marked while its save has no answer. Changed meanwhile, it was most likely that save; at
+// the same revision the save had not landed and the edits come back.
+const cur = { frame: 'a.jpg', revision: '1', labels, other: 'x' };
+assert.deepStrictEqual(D.draftOf(cur, 1, false), { id: 'a.jpg', rev: '1', labels, selected: 1 });
+assert.deepStrictEqual(D.draftOf(cur, 1, true), { id: 'a.jpg', rev: '1', labels, selected: 1, saving: true });
+assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'a.jpg', '2'), 'sent', 'its own save, not someone else');
+assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, false), 'a.jpg', '2'), 'stale');
+assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'a.jpg', '1'), 'restore');
+assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'b.jpg', '2'), 'other');
+
 // selectedOf: the draft's selection while it is one of the boxes.
 assert.strictEqual(D.selectedOf({ selected: 1 }, 2), 1);
 assert.strictEqual(D.selectedOf({ selected: 0 }, 2), 0);

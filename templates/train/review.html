@@ -66,6 +66,8 @@
     <div class="rv-frame-box">
       <canvas id="rv-overview" class="rv-overview" width="1" height="1" hidden aria-label="Overview of the whole frame: the outlined part is the one the frame shows. Tap or click a box to select it, or elsewhere to move the view there."></canvas>
       <div class="rv-canvas-fit"><canvas id="rv-canvas" width="640" height="360" tabindex="0" aria-label="The frame with its boxes. Click a box to select it, drag its edges or corners to resize it, drag inside it to move it, drag elsewhere to draw a new one; the wheel zooms."></canvas></div>
+      <!-- A save on its way: said over the frame, out of the flow (review-lock.js). Empty otherwise. -->
+      <p id="rv-lock" class="rv-lock" role="status"></p>
     </div>
     <!-- The view buttons, under the frame (one size, shown and hidden in place; View opens upward on
          two columns). -->
@@ -208,6 +210,7 @@
 <script src="/static/review-panel-width.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review-filters.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review-rescan.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-lock.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% include "train/browse_dialog.html" %}
 {% endblock %}

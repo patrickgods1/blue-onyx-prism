@@ -154,6 +154,21 @@ The colours are in the legend under the frame (on two lines where one is too nar
 | hidden | dashed, dimmed |
 | a dataset check's proposed box | dashed violet; not a box until accepted; a box it asks about is outlined in violet |
 
+### While a save is on its way
+
+**Save & next** pauses the page until the next frame is on screen: nothing edits a box, moves on or saves
+again, so no edit is lost with the frame you leave or lands on the next one. On a slow save the frame dims and
+says *Saving…*, then *Saved. Loading the next frame…*. Scrolling and leaving through a link stay possible. A
+drag that is still running when you press the save key stops where it began. A key you still hold when the
+next frame comes does nothing until you press it again.
+
+| What happens | What the page does |
+|---|---|
+| The save is refused | The frame and your edits stay on screen, with the reason. When the frame changed since you opened it, **Reload frame** shows what is stored and drops your edits. |
+| No answer within 20 s | The page is free again and your edits are kept. The save may or may not have arrived: save again. If that is refused, the earlier save may be your own: **Reload frame** shows it. |
+| Saved, but the next frame does not come within 20 s | The page says the frame is saved. **Next** tries again. |
+| You reload the page during a save | The frame opens with your edits if the save had not arrived, else as it was saved. |
+
 ### What is around the frame
 
 - **Progress row.** On a wide screen a progress row sits over the frame: the frame's place in the queue

@@ -1,0 +1,210 @@
+//! The lock of a save on the Review tab: the rule (`ReviewRules.lockRule`, `assets/review-rules.js`:
+//! what is stopped while a save and the next frame's load are on their way) and the part that applies
+//! it (`assets/review-lock.js`: keys and presses held across the lock, the time limit, what waits for
+//! the lock's end, when it shows).
+//!
+//! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI), which
+//! makes a missing `node` a failure: a skip must not read as a pass there.
+#![allow(clippy::unwrap_used)]
+
+use crate::js_harness::{asset, have_node, run_node_ok};
+
+/// `process.argv[2]`: review-rules.js.
+const RULE: &str = r#"
+const assert = require('assert');
+require(process.argv[2]);
+const rule = globalThis.ReviewRules.lockRule;
+const key = (k, o) => Object.assign({ type: 'keydown', place: 'page', key: k, ctrl: false, alt: false }, o);
+const at = (type, place) => ({ type: type, place: place || 'page' });
+const STOPS = ['pointerdown', 'mousedown', 'click', 'dblclick', 'input', 'change', 'submit'];
+const ENDS = ['keyup', 'pointerup', 'pointercancel', 'lostpointercapture'];
+
+// No lock, nothing stale: everything passes.
+STOPS.concat(ENDS).forEach((t) => assert.strictEqual(rule(false, false, at(t)), 'pass', t));
+['s', 'ArrowRight', 'Enter'].forEach((k) => assert.strictEqual(rule(false, false, key(k)), 'pass', k));
+
+// Locked, or begun under a lock: the same answers.
+[[true, false], [false, true], [true, true]].forEach(([on, stale]) => {
+  const r = (ev) => rule(on, stale, ev);
+  // What edits is stopped wherever it is on the page; a press loses its default with the mousedown
+  // (the focus stays, no select opens), so the pointerdown keeps its own.
+  STOPS.forEach((t) => assert.strictEqual(r(at(t)), t === 'pointerdown' ? 'browser' : 'block', t));
+  // What ends a gesture always passes; moves and the wheel edit nothing.
+  ENDS.concat(['pointermove', 'wheel', 'touchmove', 'scroll']).forEach((t) => assert.strictEqual(r(at(t)), 'pass', t));
+  // Keys that act or type; Ctrl / Cmd + S would open the browser's own save.
+  ['s', 'S', 'g', 'z', '3', '?', ' ', 'Enter', 'ArrowRight', 'ArrowUp', 'Delete', 'Backspace'].forEach(
+    (k) => assert.strictEqual(r(key(k)), 'block', k));
+  assert.strictEqual(r(key('s', { ctrl: true })), 'block');
+  assert.strictEqual(r(key('Z', { ctrl: true })), 'block');
+  // Scrolling, the focus and the browser's shortcuts stay possible.
+  ['PageDown', 'PageUp', 'Home', 'End', 'Tab', 'F5', 'Shift', 'Escape'].forEach(
+    (k) => assert.strictEqual(r(key(k)), 'browser', k));
+  assert.strictEqual(r(key('r', { ctrl: true })), 'browser');
+  assert.strictEqual(r(key('ArrowLeft', { alt: true })), 'browser', 'history back');
+  // Leaving through a link, and the shell's own controls.
+  STOPS.forEach((t) => assert.strictEqual(r(at(t, 'link')), 'pass', t));
+  ['link', 'shell'].forEach((place) => {
+    assert.strictEqual(r(key('Enter', { place: place })), 'browser');
+    assert.strictEqual(r(key('s', { place: place })), 'block', 'a shortcut wherever the focus is');
+  });
+  // An open dialog (sign in again) has every key.
+  ['s', 'Enter', ' ', 'Backspace'].forEach((k) => assert.strictEqual(r(key(k, { place: 'dialog' })), 'pass', k));
+});
+console.log('ok');
+"#;
+
+/// `process.argv[2]`: review-rules.js, `[3]`: review-lock.js. The clock is the test's own.
+const LOCK: &str = r#"
+const assert = require('assert');
+let now = 0, id = 0, timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push({ id: ++id, at: now + ms, fn: fn }); return id; };
+globalThis.clearTimeout = (x) => { timers = timers.filter((t) => t.id !== x); };
+const tick = (ms) => {
+  const end = now + ms;
+  for (;;) {
+    const t = timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0];
+    if (!t) break;
+    timers = timers.filter((x) => x !== t); now = t.at; t.fn();
+  }
+  now = end;
+};
+require(process.argv[2]);
+require(process.argv[3]);
+const L = globalThis.ReviewLock;
+
+const target = () => { const on = []; return { on: on, addEventListener: (t, f, capture) => { assert.strictEqual(capture, true, t); on.push([t, f]); } }; };
+const page = () => {
+  const root = target(), doc = target(), shown = [];
+  root.contains = () => true;
+  doc.dialog = false; doc.body = {}; doc.documentElement = {};
+  doc.querySelector = (q) => { assert.strictEqual(q, 'dialog[open]'); return doc.dialog ? {} : null; };
+  const lock = L.init({ root: root, doc: doc, show: (t) => shown.push(t) });
+  // Fires one event: whether the page's own handlers get it, and whether its default stays.
+  const fire = (type, o) => {
+    const ev = Object.assign({ type: type, target: { closest: () => null }, detail: /click|mousedown/.test(type) ? 1 : 0 }, o);
+    let page = true, dflt = true;
+    ev.stopImmediatePropagation = () => { page = false; };
+    ev.preventDefault = () => { dflt = false; };
+    doc.on.concat(root.on).forEach(([t, f]) => { if (t === type && page) f(ev); });
+    return page ? (dflt ? 'pass' : 'no default') : (dflt ? 'browser' : 'block');
+  };
+  const down = (k, o) => fire('keydown', Object.assign({ key: k, code: 'Key' + k }, o));
+  const up = (k) => fire('keyup', { key: k, code: 'Key' + k });
+  return { lock, doc, shown, fire, down, up };
+};
+
+(async () => {
+  // A key held into the lock, and one pressed in it: stopped after it too, until pressed again.
+  let p = page();
+  assert.strictEqual(p.down('ArrowRight'), 'pass');
+  assert.strictEqual(p.down('ArrowRight', { repeat: true }), 'pass', 'an ordinary repeat');
+  let me = p.lock.start('Saving', () => {});
+  assert.strictEqual(p.lock.on(), true);
+  assert.strictEqual(p.down('ArrowRight', { repeat: true }), 'block');
+  assert.strictEqual(p.down('d'), 'block');
+  p.lock.end(me);
+  assert.strictEqual(p.lock.on(), false);
+  assert.strictEqual(p.down('ArrowRight', { repeat: true }), 'block', 'held since before the save');
+  assert.strictEqual(p.down('d', { repeat: true }), 'block', 'held since the save');
+  // No keyup needed (macOS sends none for S while Cmd is down): the next press counts.
+  assert.strictEqual(p.down('d'), 'pass');
+  assert.strictEqual(p.down('d', { repeat: true }), 'pass');
+  assert.strictEqual(p.up('ArrowRight'), 'pass');
+  // Held with no repeat seen during the lock (a short one).
+  p.down('a'); me = p.lock.start('Saving', () => {}); p.lock.end(me);
+  assert.strictEqual(p.down('a', { repeat: true }), 'block');
+  // Space held on a button since before the lock does not click it when let go; else it does.
+  p.down(' '); me = p.lock.start('Saving', () => {}); p.lock.end(me);
+  assert.strictEqual(p.up(' '), 'no default');
+  p.down(' ');
+  assert.strictEqual(p.up(' '), 'pass');
+
+  // A press across the end of the lock, or its start, clicks nothing; the next one does.
+  p = page();
+  me = p.lock.start('Saving', () => {});
+  assert.strictEqual(p.fire('pointerdown'), 'browser');
+  assert.strictEqual(p.fire('mousedown'), 'block');
+  p.lock.end(me);
+  assert.strictEqual(p.fire('pointerup'), 'pass');
+  assert.strictEqual(p.fire('mousedown'), 'block', 'a finger: the mouse events come at the lift');
+  assert.strictEqual(p.fire('click'), 'block');
+  assert.strictEqual(p.fire('click', { detail: 0 }), 'pass', 'a click by key or script is no press');
+  assert.strictEqual(p.fire('pointerdown'), 'pass');
+  me = p.lock.start('Saving', () => {}); p.lock.end(me);
+  p.fire('pointerup');
+  assert.strictEqual(p.fire('click'), 'block', 'down since before the save');
+  p.fire('pointerdown'); p.fire('pointerup');
+  assert.strictEqual(p.fire('click'), 'pass');
+  // The click that saves: its pointer is up by then, so the next click is free.
+  me = p.lock.start('Saving', () => {}); p.lock.end(me);
+  assert.strictEqual(p.fire('click'), 'pass');
+
+  // It shows after SHOW_MS only, follows `say`, and goes with the lock.
+  p = page();
+  me = p.lock.start('Saving', () => {});
+  tick(L.SHOW_MS - 1); p.lock.say(me, 'Loading'); p.lock.end(me); tick(L.SHOW_MS);
+  assert.deepStrictEqual(p.shown, [], 'a fast save shows nothing');
+  me = p.lock.start('Saving', () => {});
+  tick(L.SHOW_MS); p.lock.say(me, 'Loading'); p.lock.end(me);
+  assert.deepStrictEqual(p.shown, ['Saving', 'Loading', '']);
+
+  // Work that is no event waits for the end, in order.
+  const ran = [];
+  await p.lock.whenFree(() => ran.push('at once'));
+  me = p.lock.start('Saving', () => {});
+  const last = p.lock.whenFree(() => ran.push('first')).then(() => p.lock.whenFree(() => { ran.push('second'); return 7; }));
+  assert.deepStrictEqual(ran, ['at once']);
+  p.lock.end(me);
+  assert.strictEqual(await last, 7);
+  assert.deepStrictEqual(ran, ['at once', 'first', 'second']);
+
+  // The time limit: the requests are aborted, `late` runs while the page is still locked, then it
+  // is free. The save it was no longer holds anything: its own `end` does not end the next one.
+  let late = 0;
+  const old = p.lock.start('Saving', () => { late++; assert.strictEqual(p.lock.on(), true); assert.strictEqual(old.live, false); });
+  tick(L.MAX_MS - 1);
+  assert.strictEqual(old.live, true);
+  tick(1);
+  assert.deepStrictEqual([late, old.live, old.signal.aborted, p.lock.on()], [1, false, true, false]);
+  me = p.lock.start('Saving', () => {});
+  p.lock.end(old); p.lock.say(old, 'late');
+  assert.strictEqual(p.lock.on(), true);
+  assert.strictEqual(me.signal.aborted, false);
+  p.lock.end(me);
+  tick(10 * L.MAX_MS);
+  assert.strictEqual(late, 1, 'an ended lock has no limit left');
+
+  // The sign-in dialog holds the request: no limit meanwhile, its keys are its own.
+  p = page();
+  late = 0;
+  me = p.lock.start('Saving', () => { late++; });
+  p.doc.dialog = true;
+  assert.strictEqual(p.down('s'), 'pass');
+  tick(3 * L.MAX_MS);
+  assert.deepStrictEqual([late, me.live], [0, true]);
+  p.doc.dialog = false;
+  tick(L.MAX_MS);
+  assert.strictEqual(late, 1);
+  console.log('ok');
+})();
+"#;
+
+#[test]
+fn the_rule_says_what_a_save_stops() {
+    if have_node() {
+        run_node_ok(RULE, &[asset("review-rules.js").as_os_str()]);
+    }
+}
+
+#[test]
+fn the_lock_covers_held_keys_presses_and_its_time_limit() {
+    if have_node() {
+        run_node_ok(
+            LOCK,
+            &[
+                asset("review-rules.js").as_os_str(),
+                asset("review-lock.js").as_os_str(),
+            ],
+        );
+    }
+}

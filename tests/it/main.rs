@@ -33,6 +33,7 @@ mod js_review_dates;
 mod js_review_draft;
 mod js_review_filters;
 mod js_review_keys;
+mod js_review_lock;
 mod js_review_need;
 mod js_review_pace;
 mod js_review_refine;

@@ -38,6 +38,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `img_1.jpg`) are one file on most disks, and the second was written over the first, which could be your own
   image. Two that differ only in the ending (`a.jpg`, `a.png`) shared one label file. The second one now gets
   a name of its own.
+- **Review no longer loses or misplaces an edit made while a save is on its way.** The frame could still be
+  edited until the next one was on screen, and such an edit was lost without a word; a held arrow key moved a
+  box of the next frame, and a save during a drag kept the half-way position. Now the page pauses from the
+  save until the next frame is there, and shows it when that takes a moment. After 20 s without an answer it
+  is free again, with your edits, and says that the save may or may not have arrived.
+- **A refused save in Review stays with its frame.** The message names the frame, **Reload frame** can be
+  pressed at once (it was covered for about 8 s), and Back or Next can no longer leave the frame meanwhile.
+  Saving again after the next frame failed to load, and reloading the page during a save, no longer say that
+  someone else changed the frame.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
   used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the

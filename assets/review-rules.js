@@ -1021,6 +1021,34 @@
     return shown ? 'counts' : 'frame';
   }
 
+  // What the page does with an event while a save holds the frame (`on`: the save and the next
+  // frame's load, review-lock.js), or when the key or press behind it began under a save (`stale`:
+  // an arrow still held, a button let go on the next frame): an edit then would be lost, or land on
+  // the frame that comes next.
+  //   'pass'     everyone gets it;
+  //   'browser'  the page does not, the browser does what it does with it (scroll, focus, shortcuts);
+  //   'block'    nobody does.
+  // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt}. `place`: 'dialog' (a dialog is open: the keys
+  // are its own, the sign-in one opens during a save), 'link' (in or on a link: leaving stays
+  // possible), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup,
+  // pointerup, pointercancel) always passes, or a drag or a held key would stick; so does what edits
+  // nothing (moves, the wheel).
+  var LOCK_STOPS = ['keydown', 'pointerdown', 'mousedown', 'click', 'dblclick', 'input', 'change', 'submit'];
+  function lockRule(on, stale, ev) {
+    if (!on && !stale) return 'pass';
+    if (LOCK_STOPS.indexOf(ev.type) < 0 || ev.place === 'dialog') return 'pass';
+    if (ev.type !== 'keydown') {
+      if (ev.place === 'link') return 'pass';
+      // The mousedown after it is blocked: that keeps the focus and stops a select from opening.
+      return ev.type === 'pointerdown' ? 'browser' : 'block';
+    }
+    var k = ev.key || '';
+    if (ev.alt) return 'browser';
+    if (ev.ctrl) return /^[sz]$/i.test(k) ? 'block' : 'browser';
+    if (k === 'Enter' || k === ' ') return ev.place === 'page' ? 'block' : 'browser';
+    return k.length === 1 || /^(Arrow(Up|Down|Left|Right)|Delete|Backspace)$/.test(k) ? 'block' : 'browser';
+  }
+
   globalThis.ReviewRules = {
     STACK_IOU: STACK_IOU,
     OVERLAP_IOU: OVERLAP_IOU,
@@ -1082,6 +1110,7 @@
     rangeOrder: rangeOrder,
     refineForSave: refineForSave,
     nextPlan: nextPlan,
-    nextLanding: nextLanding
+    nextLanding: nextLanding,
+    lockRule: lockRule
   };
 }());

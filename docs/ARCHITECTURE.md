@@ -1467,7 +1467,7 @@ folders) and saves through the one label write path. Formats are in
 
 Key files: `src/collect/labels/` (`mod.rs`, `queue.rs`, `recommend.rs`, `need.rs`, `index/`, `bulk.rs`,
 `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
-`src/server/review/`, `assets/review.js`, `assets/review-rules.js`.
+`src/server/review/`, `assets/review.js`, `assets/review-rules.js`, `assets/review-lock.js`.
 
 ### Label files and saves
 
@@ -1479,6 +1479,32 @@ Key files: `src/collect/labels/` (`mod.rs`, `queue.rs`, `recommend.rs`, `need.rs
   [One label write path](#one-label-write-path)).
 - A save whose body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value
   (`server::review::SentLists`); a present key, `[]` included, is the client's.
+
+### The lock of a save
+
+From a save until the next frame is on screen the Review page is locked, so an edit is never lost with the
+frame it was made on, never lands on the next one, and an error always belongs to the frame on screen
+([While a save is on its way](training/review.md#while-a-save-is-on-its-way)).
+
+- One rule says what is stopped: `ReviewRules.lockRule`. One capture-phase listener per event type applies it
+  to the whole page (`assets/review-lock.js`): a new control is covered without knowing of it, and no handler
+  asks whether a save is running.
+- What ends a gesture (keyup, pointerup, pointercancel), scrolling, links and an open dialog's keys pass. The
+  sign-in dialog opens during a save and holds its request.
+- A key held or a button pressed across the lock's start or end stays stopped until it is pressed again. That
+  goes by new presses, not keyups, because macOS sends no keyup for a key let go while Cmd is down.
+- Page work that is no event (a filter's delayed reload, a job's or a bulk action's end, Rescan, the index
+  refresh, a spot's answer) goes through `whenFree` and runs after the lock. New code that changes the frame
+  or its boxes after a request does the same.
+- `save` in `assets/review.js` calls off a frame change still on its way (`callOffNext`) and stops a drag
+  (`abortGesture`) before it reads the boxes.
+- The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
+  answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
+  the save may still land: `cur.unsure` words the next refusal.
+- `cur.revision` takes the save answer's revision as soon as it lands, so a second save of the same frame is
+  no conflict when the next frame failed to load.
+- A draft kept while its save has no answer is marked `saving` (`ReviewDraft.draftOf`), so a reload does not
+  say that someone else saved the frame.
 
 ### Protected and reopened frames
 
@@ -2425,7 +2451,9 @@ reads live page state through getters (`current()`):
 - `review-spots.js`: the repeats history and spots caches (`js_review_spots.rs`). `REPEAT_*` and
   `ACCEPT_SPOT_IOU` are pinned by `repeats.rs`. The spot actions that edit boxes stay in review.js;
 - `review-panel-width.js`;
-- `review-rescan.js`.
+- `review-rescan.js`;
+- `review-lock.js`: the lock of a save (`js_review_lock.rs`;
+  [The lock of a save](#the-lock-of-a-save)).
 
 A part moves out of review.js only with a clean seam: few inputs and no state review.js also writes.
 
