@@ -78,14 +78,6 @@ pub fn staged_version(id: &str, target: &Path) -> Option<String> {
         .map(|m| m.version)
 }
 
-/// Runtimes a process loads (and so may hold in use).
-fn is_runtime(kind: ResourceKind) -> bool {
-    matches!(
-        kind,
-        ResourceKind::OpenVinoRuntime | ResourceKind::OnnxRuntime(_) | ResourceKind::CudaLibs
-    )
-}
-
 fn open_lock(target: &Path) -> std::io::Result<File> {
     let path = lock_path(target).ok_or_else(|| {
         std::io::Error::new(
@@ -138,13 +130,13 @@ pub(super) enum Placed {
 /// replaced as a whole or merged into is [`put_in_place`]'s rule, here and when the staged update
 /// is applied.
 pub(super) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
-    let ours = is_runtime(res.kind)
+    let ours = res.kind.is_runtime()
         && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id);
     let Some(pending) = pending_dir(target).filter(|_| ours) else {
         put_in_place(res, staging, target)?;
         // A fresh install where the previous one is gone: an update staged beside that one is
         // superseded (nothing would swap it in over this version).
-        if is_runtime(res.kind)
+        if res.kind.is_runtime()
             && let Some(p) = pending_dir(target).filter(|p| p.exists())
             && let Err(e) = remove_any(&p)
         {

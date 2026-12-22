@@ -35,7 +35,7 @@
 use super::catalog::{self, Flavor, Platform, Resource, ResourceKind};
 use super::export::{self, ExportState};
 use super::manager::{self, State, Status};
-use super::provision::{Provision, Provisioner};
+use super::provision::{Loaded, Provision, Provisioner};
 use super::resolve::{self, Installed, Resolution};
 use crate::config::Config;
 use serde::Serialize;
@@ -56,10 +56,13 @@ pub struct ResourcesCtx {
 }
 
 impl ResourcesCtx {
-    /// This process holds an ONNX Runtime library, so it can load no other: [`Self::ort_loaded`],
-    /// or one that does not work.
-    pub(crate) fn ort_held(&self) -> bool {
-        self.ort_loaded.is_some() || crate::backend::held_onnxruntime().is_some()
+    /// The runtimes this process has loaded.
+    pub(crate) fn loaded(&self) -> Loaded {
+        Loaded {
+            openvino: self.openvino_loaded,
+            ort: self.ort_loaded,
+            ort_held: self.ort_loaded.is_some() || crate::backend::held_onnxruntime().is_some(),
+        }
     }
 }
 

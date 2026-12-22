@@ -389,10 +389,15 @@ flowchart TD
   takes over as failed), then retires the old one after its in-flight requests (at most `DRAIN`). If the new
   config fails to start, the previous one is restored.
 - **A restart never ends a server that was serving.** The first attempt is strict: it fails when no runtime
-  loads, so a mistyped folder brings the previous config back. The attempt that restores the previous config
-  starts without any runtime if it must (`without_runtime` of `ModelRegistry::start_replacing`): its models
-  fail with the reason, HTTP and the pages stay up. After a restart for a runtime the store keeps what was
-  saved. The very first start of a process still fails when no runtime loads and none is missing.
+  loads and nothing is missing, so a mistyped folder beside a complete install brings the previous config
+  back. The attempt that restores the previous config starts without any runtime if it must (`without_runtime`
+  of `ModelRegistry::start_replacing`): its models fail with the reason, HTTP and the pages stay up. The very
+  first start of a process is strict too.
+- **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
+  (`AppState::running`), never what it started with, plus the saved settings only the next process applies
+  (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
+  runtime loads for it either: then the new config was not to blame, and stays, shown as pending. A config
+  file that cannot be read leaves the live config.
 - An installed runtime starts a new generation the same way, from the live in-memory config, when its download
   ends or when a model is switched to it ([Loading an installed runtime](#loading-an-installed-runtime)). An
   installed model file reloads only the models that failed without it, in the same generation.
@@ -1243,13 +1248,16 @@ these ask for that (`AppState::restart_for_runtime`):
   update never counts.
 - **A model is switched to a runtime that is there already**: fetched by hand while nothing needed it, or
   downloaded just before the new plan was made. No event follows, so the config change asks
-  (`provision::runtime_to_load`): the model's planned runtime is installed now and was not when the generation
-  started. The comparison is with what was installed, never with what is loaded, so a library that does not
-  load is tried by one new generation and not again at every save.
+  (`provision::runtime_to_load`): the planned runtime of a model, changed or not, is installed now, was not
+  when the generation started, and is not loaded. The comparison with what was installed makes a library that
+  does not load be tried by one new generation and not again at every save.
+- **A runtime that did not load is downloaded again.** No plan lists it: it was installed when the generation
+  started, and Remove makes no plan. The watcher restarts when it is not loaded and a model that is not ready
+  is planned on it (`Provision::restart_for`).
 
 None of them asks for an ONNX Runtime library while the process holds another one, nor for the CUDA libraries
 while it holds a flavor other than CUDA: only a process restart loads those. What the process holds decides
-(`ResourcesCtx::ort_held`), not the plan, which the first generation makes before it loads its flavor. A
+(`provision::Loaded::rules_out`), not the plan, which the first generation makes before it loads its flavor. A
 runtime that is only a model's CPU fallback starts no generation while every model is ready; the next one
 loads it.
 

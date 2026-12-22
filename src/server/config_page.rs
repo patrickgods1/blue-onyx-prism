@@ -1174,7 +1174,12 @@ pub(super) fn save_config(
         msg.push(' ');
         msg.push_str(&text);
     }
-    let pending = crate::config_merge::pending(&state.running(), &state.config_read());
+    let mut pending = crate::config_merge::pending(&state.running(), &state.config_read());
+    if applied.to_load.is_some() {
+        // The server restarts by itself, from the config just saved: that applies these too.
+        pending.global.clear();
+        pending.models.clear();
+    }
     if pending.restart_needed() {
         msg.push(' ');
         msg.push_str(pending.what_to_do());

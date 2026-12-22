@@ -18,7 +18,7 @@ pub(crate) struct Applied {
     pub queued: Vec<String>,
     /// Models whose change could not be applied (they stay pending).
     pub errors: Vec<String>,
-    /// Id of a runtime a reloaded model needs that only a new generation loads: one was asked for
+    /// Id of a runtime a model needs that only a new generation loads: one was asked for
     /// ([`crate::resources::provision::runtime_to_load`]).
     pub to_load: Option<&'static str>,
 }
@@ -43,7 +43,8 @@ impl Applied {
         if !self.queued.is_empty() {
             parts.push(format!(
                 "Downloading {} for the new device setting; the model serves on what it can \
-                 meanwhile and switches when the download is installed (progress on the home \
+                 meanwhile and switches when the download is installed; a second build of ONNX \
+                 Runtime only after the service or the program is restarted (progress on the home \
                  and Config pages).",
                 self.queued.join(", ")
             ));
@@ -52,7 +53,7 @@ impl Applied {
             let here = Platform::current();
             let title = catalog::find(id, here.os, here.arch).map_or(id, |r| r.title);
             parts.push(format!(
-                "{title} is installed; the server restarts to load it."
+                "The server restarts to load {title} (already installed)."
             ));
         }
         if !self.errors.is_empty() {
@@ -72,7 +73,8 @@ impl Applied {
 ///   default model swap at once ([`ModelRegistry::apply_live`]).
 ///
 /// Runtime-level globals keep their running values until a restart. Idempotent; one at a
-/// time.
+/// time. It may end this generation: when a model needs a runtime that got installed since the
+/// generation started, a new one is asked for ([`AppState::restart_for_runtime`]).
 pub(crate) fn apply_config(state: &AppState) -> Applied {
     apply_config_locked(state, state.apply_lock.lock_recover())
 }
@@ -131,7 +133,7 @@ pub(crate) fn apply_config_locked(
         if let (Some(ctx), Some(plan)) = (&state.resources, &provision)
             && out.errors.is_empty()
         {
-            out.to_load = runtime_to_load(&ctx.provision, plan, &names, ctx.ort_held());
+            out.to_load = runtime_to_load(&ctx.provision, plan, ctx.loaded());
         }
     } else {
         // Registries built from handles cannot spawn workers: the changes stay pending.
@@ -154,8 +156,7 @@ pub(crate) fn apply_config_locked(
     if let Some(id) = out.to_load {
         info!(
             resource = id,
-            "a model needs a runtime installed since this registry generation started; starting a \
-             new one to load it"
+            "a model needs a runtime installed since the last start; the server restarts to load it"
         );
         state.restart_for_runtime();
     }
@@ -607,7 +608,12 @@ mod tests {
         });
         let openvino = dir.join("openvino");
         std::fs::create_dir_all(&openvino).unwrap();
-        std::fs::write(openvino.join("VERSION"), "1").unwrap();
+        // This version: an older one would be updated, by a real download.
+        let here = Platform::current();
+        let version = catalog::openvino_runtime(here.os, here.arch)
+            .unwrap()
+            .version;
+        std::fs::write(openvino.join("VERSION"), version).unwrap();
         Arc::new(state)
     }
 
@@ -629,7 +635,7 @@ mod tests {
         };
         let dir = crate::test_dirs::TempDir::new("apply-runtime");
         let state = state_with_a_new_runtime(&dir);
-        let text = "OpenVINO runtime is installed; the server restarts to load it.";
+        let text = "The server restarts to load OpenVINO runtime (already installed).";
         let msg = crate::server::save_config(&state, "test", |c| {
             c.confidence_threshold = 0.61;
             Ok(())
@@ -648,5 +654,31 @@ mod tests {
         crate::server::live::payload(&state);
         assert!(asked(&state));
         state.registry.shutdown();
+    }
+
+    /// That restart applies what waited for one, so the message asks for none by hand; only a
+    /// setting for the next process still waits.
+    #[test]
+    fn the_message_of_a_restart_for_a_runtime_asks_for_no_other() {
+        for (port, rest) in [
+            (None, ""),
+            (Some(4321), "Restart the service or the program to apply"),
+        ] {
+            let dir = crate::test_dirs::TempDir::new("apply-runtime-message");
+            let state = state_with_a_new_runtime(&dir);
+            let msg = crate::server::save_config(&state, "test", |c| {
+                c.models[0].enabled = true;
+                c.intra_threads = 3;
+                c.port = port.unwrap_or(c.port);
+                Ok(())
+            });
+            let msg = msg.unwrap();
+            assert!(!msg.contains("Downloading"), "{msg}");
+            assert!(msg.contains("The server restarts to load"), "{msg}");
+            assert!(msg.contains(rest), "{msg}");
+            assert!(!msg.contains("Restart the server"), "{msg}");
+            assert_eq!(msg.contains("still waits"), port.is_some(), "{msg}");
+            state.registry.shutdown();
+        }
     }
 }

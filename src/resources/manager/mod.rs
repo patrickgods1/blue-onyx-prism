@@ -654,7 +654,7 @@ impl Subscribers {
 
     pub(crate) fn emit(&self, ev: &Event) {
         for s in self.0.lock_recover().iter() {
-            // Fails only for a listener that is just leaving the list.
+            // Cannot fail: a listener keeps its receiver until it has left the list.
             let _ = s.send(ev.clone());
         }
     }

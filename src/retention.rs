@@ -1672,7 +1672,7 @@ mod tests {
         assert_eq!((first.hand_placed_frames, first.prunable_bytes), (2, 200));
         assert_eq!(walk(&mut cache), first);
         assert_eq!(cache.days_walked(), 1, "the second walk was the cache's");
-        // File times are coarse (NTFS about 15 ms, Linux one tick): step past them.
+        // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
         let step = || std::thread::sleep(Duration::from_millis(50));
         step();
         let sidecar = real_sidecar(&day, S1);
@@ -2284,7 +2284,7 @@ mod tests {
             (2, 3, 600),
             "nothing changed: nothing read"
         );
-        // File times are coarse (NTFS about 15 ms, Linux one tick): step past them.
+        // File times are coarse (the Windows clock tick is about 15 ms, Linux one tick): step past them.
         std::thread::sleep(Duration::from_millis(50));
         review(&day1, "a");
         let w = walk_dataset(p, later(), true, &|| false, &mut cache);

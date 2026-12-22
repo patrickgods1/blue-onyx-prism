@@ -231,6 +231,7 @@ download progress, e.g. `downloading OpenVINO runtime 42% (18/44 MB)`.
   Device selection is explained in [Devices](devices.md).
 - **When:** models load on a CPU option as soon as one is installed, then the server restarts its
   registry (in the same process, a few seconds) to switch to the better runtime when that arrives.
+  The same happens when you switch a model to a runtime that is already downloaded.
   A second ONNX Runtime flavor (a process can load only one) is downloaded next to the first and
   used after the process restarts.
 - **Where:** next to the executable (`openvino/`, `onnxruntime/<flavor>/` with `active.txt` naming

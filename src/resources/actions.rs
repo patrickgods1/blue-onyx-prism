@@ -180,26 +180,21 @@ pub fn download(
                  program to use the new one",
                 installed.installed_version(res.id).unwrap_or("version")
             ),
-            // A process keeps the ONNX Runtime library it loaded.
-            (ResourceKind::OnnxRuntime(_), false) if ctx.ort_held() => {
-                "used after the service or the program restarts".to_string()
+            (kind, false) if ctx.loaded().rules_out(kind) => {
+                "this process already uses another ONNX Runtime library; restart the service or the \
+                 program to use it (Restart server is not enough)"
+                    .to_string()
             }
-            (ResourceKind::CudaLibs, false)
-                if ctx.ort_held() && ctx.ort_loaded != Some(catalog::Flavor::Cuda) =>
-            {
-                "used after the service or the program restarts".to_string()
-            }
-            (
-                ResourceKind::OpenVinoRuntime
-                | ResourceKind::OnnxRuntime(_)
-                | ResourceKind::CudaLibs,
-                false,
-            ) =>
-                "the server restarts by itself to load it once all that a model waiting for it needs \
-                  is installed; otherwise it is used after the next restart, or when a model is \
-                  switched to it"
-                    .to_string(),
-            (_, false) => "used after the next restart".to_string(),
+            (kind, false) if kind.is_runtime() => format!(
+                "if a model needs it, the server restarts by itself to load it; if not, it is \
+                 loaded when you switch a model to it or restart the server{}",
+                match kind {
+                    ResourceKind::CudaLibs | ResourceKind::OnnxRuntime(catalog::Flavor::Cuda) =>
+                        "; CUDA needs both ONNX Runtime CUDA and the NVIDIA libraries",
+                    _ => "",
+                }
+            ),
+            (_, false) => "used the next time it is needed, without a restart".to_string(),
         }
     ))
 }

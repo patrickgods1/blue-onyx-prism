@@ -545,24 +545,35 @@ pub fn applied_live(changes: &[FieldChange]) -> Vec<String> {
 /// `port`, `device`, `force_cpu`, `cache_dir`) of `running`: what this generation can apply
 /// without a restart. Models, live globals and the benchmark section come from `current`.
 pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
-    let runtime_level =
-        |k: &str| !matches!(k, "models" | "benchmark" | "default_model") && !live_global(k);
-    let mut obj = config_object(current);
-    let from_running = config_object(running);
-    // A runtime-level key written only while set (`performance_hint`, `ort_gpu_mem_limit_mb`)
-    // and set only in `current` is unset in this generation too.
-    obj.retain(|k, _| !runtime_level(k) || from_running.contains_key(k));
-    for (k, v) in from_running {
-        if runtime_level(&k) {
-            obj.insert(k, v);
-        }
-    }
+    overlay(current, running, |k| {
+        !matches!(k, "models" | "benchmark" | "default_model") && !live_global(k)
+    })
+}
+
+/// What a restart that fails goes back to: `running`, what the leaving generation runs (every
+/// change it applied is in it), with the settings of `saved` that wait for the next process
+/// ([`PROCESS_GLOBALS`]). No restart of the server applies those, so none of them made it fail, and
+/// taking them back would lose them. Not so the runtime folders: a wrong one makes it fail.
+pub fn restart_fallback(running: &Config, saved: &Config) -> Config {
+    overlay(running, saved, |k| {
+        PROCESS_GLOBALS.contains(&k) && !matches!(k, "openvino_dir" | "onnxruntime_dir")
+    })
+}
+
+/// `base` with the globals that `take` names as `from` has them.
+fn overlay(base: &Config, from: &Config, take: impl Fn(&str) -> bool) -> Config {
+    let mut obj = config_object(base);
+    let from = config_object(from);
+    // A key written only while set (`performance_hint`, `ort_gpu_mem_limit_mb`) and set only in
+    // `base` is unset then too.
+    obj.retain(|k, _| !take(k) || from.contains_key(k));
+    obj.extend(from.into_iter().filter(|(k, _)| take(k)));
     match serde_json::from_value::<Config>(Value::Object(obj)) {
         Ok(mut c) => {
             c.normalize();
             c
         }
-        Err(_) => current.clone(),
+        Err(_) => base.clone(),
     }
 }
 
@@ -830,6 +841,34 @@ mod tests {
             assert!(live.contains(&l.to_string()), "{l}: {live:?}");
         }
         assert_eq!(live.len(), 5, "{live:?}");
+    }
+
+    /// A failed restart takes back what may have made it fail, and nothing else.
+    #[test]
+    fn a_failed_restart_keeps_what_only_the_next_process_applies() {
+        let running = Config {
+            request_timeout_secs: 7,
+            openvino_dir: Some("good".into()),
+            log_path: Some("old.log".into()),
+            ..Default::default()
+        };
+        let mut saved = Config {
+            openvino_dir: Some("mistyped".into()),
+            onnxruntime_dir: Some("mistyped".into()),
+            log_path: None,
+            port: 4321,
+            https_port: 4322,
+            intra_threads: 3,
+            ..running.clone()
+        };
+        saved.request_timeout_secs = 8;
+        let want = Config {
+            log_path: None,
+            port: 4321,
+            https_port: 4322,
+            ..running.clone()
+        };
+        assert_eq!(restart_fallback(&running, &saved), want);
     }
 
     #[test]

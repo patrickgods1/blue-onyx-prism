@@ -133,10 +133,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   switched to a runtime downloaded earlier. The server now restarts itself to load it, and the message after
   such a switch says so. The large CUDA downloads count too when you fetch them by hand with
   `allow_large_downloads` off: one restart, once both are installed. If another build of ONNX Runtime is in
-  use already, the service itself must restart.
+  use already, restart the service or the program yourself.
 - **A restart no longer ends the server when no runtime loads.** If an installed runtime turns out not to work
-  and there is no other, the server goes back to the settings it ran with and keeps serving its pages; the
-  models show why they failed. Before, the program ended.
+  and there is no other, the server keeps serving its pages and the models show why they failed. Before, the
+  program ended.
+- **Restart server no longer loses saved settings.** When the new settings could not start (a wrong
+  `openvino_dir`) or the config file was damaged, the server went back to the settings of its last start, and
+  the next save wrote those over the file. Now it goes back to what ran, with everything saved and applied
+  since.
 
 ### Security
 

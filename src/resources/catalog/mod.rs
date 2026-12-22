@@ -545,6 +545,14 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
+    /// A library the service loads: once per generation, some once per process.
+    pub fn is_runtime(self) -> bool {
+        matches!(
+            self,
+            Self::OpenVinoRuntime | Self::OnnxRuntime(_) | Self::CudaLibs
+        )
+    }
+
     /// Plain verified files placed as is (models, benchmark images, export weights), not an
     /// extracted archive.
     pub fn is_plain_files(self) -> bool {

@@ -1,16 +1,15 @@
-//! When a runtime that got installed starts a new generation, and when it must not: real
-//! generations ([`Process::build_generation`], once the whole run loop) on the fake runtime.
+//! When a runtime that got installed starts a new generation, when it must not, and what a restart
+//! goes back to when no runtime loads: real generations ([`Process::build_generation`]) and the
+//! whole run loop ([`run_loop`]), on the fake runtime or on installs without a library.
 //!
-//! Nothing is downloaded. The test holds the download lock, so a queued job waits; it then puts
-//! the install in place by hand and lets go, and the download thread finds the job done and
-//! reports it like any other.
+//! Nothing is downloaded. Where a test lets a download end, it holds the download lock, so the
+//! queued job waits; it then puts the install in place by hand and lets go, and the download thread
+//! finds the job done and reports it like any other. The other tests send that report themselves.
 
 use super::*;
 use crate::config::ModelConfig;
-use crate::registry::LoadedRuntimes;
 use crate::resources::actions;
-use crate::resources::catalog::Flavor;
-use crate::resources::catalog::{self, Platform, Resource};
+use crate::resources::catalog::{Flavor, Resource};
 use crate::resources::manager::{self, DownloadLock, Event, Manifest};
 use crate::resources::provision::ProvisionOptions;
 use crate::resources::provision::tests::plan_with;
@@ -35,6 +34,12 @@ type OnStart = Box<dyn Fn(&Process, &Config, bool) -> Start>;
 /// None of the fake's runtimes counts as loaded, as when the installed libraries do not load.
 const FAKE_START: Start = Start::Fake(LoadedRuntimes {
     openvino: false,
+    ort: None,
+});
+
+/// OpenVINO loaded.
+const WORKING: Start = Start::Fake(LoadedRuntimes {
+    openvino: true,
     ort: None,
 });
 
@@ -84,6 +89,11 @@ fn install_as(dir: &Path, res: &Resource, version: &str) {
     std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
 }
 
+/// Install `res` where the data root `root` has it.
+fn install(root: &Path, res: &Resource) {
+    install_as(&root.join(res.dest), res, res.version);
+}
+
 /// The config of model `m` on `openvino:cpu`, not switched on, with its data root in `dir`.
 fn config_in(dir: &Path) -> Config {
     let path = dir.join("m.onnx");
@@ -110,8 +120,7 @@ fn install_the_rest(config: &Config, dir: &Path) {
     config.auto_download = false;
     for need in Provisioner::new().prepare(&config, None).resolution.needs {
         if need.id() != openvino().id {
-            let res = need.resource;
-            install_as(&dir.join(res.dest), res, res.version);
+            install(dir, need.resource);
         }
     }
 }
@@ -191,8 +200,7 @@ impl Service {
     }
 
     fn install_by_hand(&self) {
-        let res = openvino();
-        install_as(&self.dir.join(res.dest), res, res.version);
+        install(&self.dir, openvino());
     }
 
     /// Let the queued download of OpenVINO end, and return once every watcher was told.
@@ -224,6 +232,14 @@ impl Drop for Service {
         self.process
             .provisioner
             .stop_for_exit(Instant::now() + SOON);
+    }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < SOON, "not {what}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -326,7 +342,7 @@ fn a_runtime_fetched_before_a_model_needs_it_is_loaded_once() {
 /// Between `queue_needs` and `prepare` of a config change: the event finds a plan that knows
 /// nothing of the runtime, and the new plan finds nothing missing.
 #[test]
-fn a_download_that_ends_before_the_new_plan_is_loaded() {
+fn a_runtime_that_lands_before_the_new_plan_is_made_is_loaded() {
     let mut s = Service::new(|_| ());
     let g = s.start();
     s.save(|m| m.enabled = true);
@@ -384,11 +400,7 @@ fn a_staged_update_restarts_nothing() {
     install_as(&dir, res, "2020.1");
     let g = s.start();
     let m = g.next.registry.by_name("m").unwrap();
-    let t = Instant::now();
-    while !m.state.is_ready() {
-        assert!(t.elapsed() < SOON, "{:?}", m.state.get());
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until("ready", || m.state.is_ready());
     let told = s.process.provisioner.subscribe();
     g.press_download();
     install_as(&manager::pending_dir(&dir).unwrap(), res, res.version);
@@ -470,10 +482,10 @@ fn large_runtimes_fetched_by_hand_start_one_generation() {
     let plan = plan_with("ort:cuda:0", &[openvino().id], None, false);
     g.next.registry.set_provision(Arc::new(plan));
     let [flavor, libs] = cuda_pair();
-    install_as(&s.dir.join(flavor.dest), flavor, flavor.version);
+    install(&s.dir, flavor);
     s.tell_installed(flavor);
     assert!(g.stays(), "no CUDA without the libraries");
-    install_as(&s.dir.join(libs.dest), libs, libs.version);
+    install(&s.dir, libs);
     s.tell_installed(libs);
     assert!(g.restarts_for_runtime());
     g.retire();
@@ -497,7 +509,7 @@ fn a_second_flavor_restarts_nothing_in_the_first_generation() {
         let plan = plan_with("ort:cuda:0", &[Flavor::Cpu.resource_id()], None, true);
         g.next.registry.set_provision(Arc::new(plan));
         for res in cuda_pair() {
-            install_as(&s.dir.join(res.dest), res, res.version);
+            install(&s.dir, res);
             s.tell_installed(res);
         }
         if restarts {
@@ -509,20 +521,72 @@ fn a_second_flavor_restarts_nothing_in_the_first_generation() {
     }
 }
 
-/// Whether this is the process of its own that a test needs that loads real libraries or runs the
-/// loop (`runtime_tests::<name>`). No system-wide OpenVINO may serve there.
-fn alone(name: &str) -> bool {
-    let alone = crate::test_dirs::in_own_process(&format!("runner::runtime_tests::{name}"));
-    if alone {
-        assert_eq!(openvino_sys::library::find(), None);
+/// Model `m` waits for OpenVINO. It lands while another model is saved, before that save makes its
+/// plan: the new plan finds nothing missing, and the event finds a plan that lists nothing.
+#[test]
+fn a_save_of_another_model_does_not_hide_a_runtime_that_lands() {
+    let s = Service::new(|c| {
+        c.auto_download = false;
+        c.models[0].enabled = true;
+        let other = c.models[0].clone();
+        let name = Some("other".into());
+        c.models.push(ModelConfig { name, ..other });
+    });
+    let g = s.start();
+    let other_off = |c: &mut Config| {
+        c.models[1].enabled = false;
+        Ok(())
+    };
+    s.process.parts.config.update("test", other_off).unwrap();
+    s.install_by_hand();
+    let applied = server::apply_config(&g.next.state);
+    assert_eq!(applied.reloads.len(), 1, "{applied:?}");
+    assert_eq!(applied.to_load, Some(openvino().id));
+    s.tell_installed(openvino());
+    assert!(g.restarts_for_runtime());
+    g.retire();
+}
+
+/// A restart builds from the saved config, also when the generation has not applied it, and goes
+/// back to the one that ran.
+#[test]
+fn a_restart_starts_from_the_live_config() {
+    let s = Service::new(|_| ());
+    let g = s.start();
+    s.save(|m| m.confidence_threshold = Some(0.25));
+    server::apply_config(&g.next.state);
+    s.save(|m| m.enabled = true);
+    let (revision, live, running) = saved_and_running(&g.next.state);
+    assert_eq!(revision, s.process.parts.config.revision());
+    let model = |c: &Config| (c.models[0].confidence_threshold, c.models[0].enabled);
+    assert_eq!(model(&live), (Some(0.25), true));
+    assert_eq!(model(&running), (Some(0.25), false));
+    g.retire();
+}
+
+/// Whether to run the test `runtime_tests::<name>`, which starts on what is installed: only in a
+/// process of its own, and not where a system-wide OpenVINO would load instead (then it says so
+/// and does nothing; the CI machines have none).
+fn alone_without_openvino(name: &str) -> bool {
+    if !alone(name) {
+        return false;
     }
-    alone
+    let system = openvino_sys::library::find();
+    if let Some(lib) = &system {
+        eprintln!("skipped: OpenVINO is installed at {}", lib.display());
+    }
+    system.is_none()
+}
+
+/// For a test that runs the loop, which sets what holds for a whole process.
+fn alone(name: &str) -> bool {
+    crate::test_dirs::in_own_process(&format!("runner::runtime_tests::{name}"))
 }
 
 /// OpenVINO is installed but has no library, and there is no other runtime.
 #[test]
 fn only_a_generation_that_restores_starts_without_a_runtime() {
-    if !alone("only_a_generation_that_restores_starts_without_a_runtime") {
+    if !alone_without_openvino("only_a_generation_that_restores_starts_without_a_runtime") {
         return;
     }
     let s = Service::new(|c| c.models[0].enabled = true);
@@ -540,36 +604,123 @@ fn only_a_generation_that_restores_starts_without_a_runtime() {
     g.retire();
 }
 
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let t = Instant::now();
-    while !done() {
-        assert!(t.elapsed() < SOON, "not {what}");
-        std::thread::sleep(Duration::from_millis(10));
+/// OpenVINO was there at the start but did not load. Remove makes no plan, so no plan lists the
+/// download that replaces it.
+#[test]
+fn a_broken_runtime_that_is_downloaded_again_is_loaded() {
+    if !alone_without_openvino("a_broken_runtime_that_is_downloaded_again_is_loaded") {
+        return;
     }
+    let mut s = Service::new(|c| c.models[0].enabled = true);
+    FAKE.set(Some(Box::new(|_, _, _| Start::Real)));
+    s.install_by_hand();
+    let g = s.try_start(true).unwrap();
+    let m = g.next.registry.by_name("m").unwrap();
+    wait_until("failed", || matches!(m.state.get(), ModelState::Failed(_)));
+    drop(m);
+    // `m` does not run on it.
+    let here = Platform::current();
+    let flavor = catalog::ort_flavors(here.os, here.arch)[0];
+    s.tell_installed(catalog::onnxruntime(here.os, here.arch, flavor).unwrap());
+    assert!(g.stays());
+
+    let state = &g.next.state;
+    actions::remove(state.resources.as_ref(), &state.running(), openvino().id).unwrap();
+    g.press_download();
+    s.finish_download();
+    assert!(g.restarts_for_runtime());
+    g.retire();
+    // The next one had it at its start: once is enough.
+    let g = s.try_start(true).unwrap();
+    assert!(g.stays());
+    g.retire();
 }
 
-/// `config_in(dir)` on two free ports.
-fn served_config_in(dir: &Path) -> Config {
-    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (http, https) = (free(), free());
-    Config {
-        bind_address: [127, 0, 0, 1].into(),
-        port: http.local_addr().unwrap().port(),
-        https_port: https.local_addr().unwrap().port(),
-        ..config_in(dir)
-    }
-}
-
-/// The parts of a run its user works with.
-type Parts = (Arc<crate::config_store::ConfigStore>, Arc<Provisioner>);
-
-/// Run the whole loop until `user`, on a thread of its own, returns. `on_start` is told the number
-/// of each start.
-fn run_loop(
+/// Who works with a run ([`run_loop`]).
+struct User {
     config: Config,
+    dir: std::path::PathBuf,
+    store: Arc<crate::config_store::ConfigStore>,
+    provisioner: Arc<Provisioner>,
+    starts: Arc<std::sync::atomic::AtomicUsize>,
+    rt: tokio::runtime::Runtime,
+}
+
+impl User {
+    /// How many registries were started so far.
+    fn starts(&self) -> usize {
+        self.starts.load(Ordering::SeqCst)
+    }
+
+    /// Save `edit`; the server has applied what it can when this returns.
+    fn save(&self, edit: impl FnOnce(&mut Config)) {
+        let edit = |c: &mut Config| {
+            edit(c);
+            Ok(())
+        };
+        self.store.update("test", edit).unwrap();
+        self.ask(reqwest::Method::GET, "/v1/config");
+    }
+
+    /// The config file's content.
+    fn file(&self) -> serde_json::Value {
+        let text = std::fs::read(self.dir.join("config.json")).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    /// Wait for the generation that serves after `act`, and a little for one too many.
+    fn restarts_after(&self, act: impl FnOnce()) {
+        let before = self.store.generation();
+        act();
+        wait_until("serving again", || self.store.generation() > before);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    /// OpenVINO is downloaded.
+    fn fetch_openvino(&self) {
+        install(&self.dir, openvino());
+        tell_installed(&self.provisioner, openvino(), &self.dir);
+    }
+
+    fn press_restart(&self) {
+        self.ask(reqwest::Method::POST, "/config/restart");
+    }
+
+    /// The answer over HTTPS to a script with the API token.
+    fn ask(&self, method: reqwest::Method, route: &str) -> String {
+        let cert = crate::tls::cert_path(&self.config);
+        let token = crate::admin_token::path(&self.config);
+        wait_until("listening", || cert.is_file() && token.is_file());
+        let token = crate::admin_token::for_command(&self.config, false).unwrap();
+        let headers = crate::tls::bearer_header(token.reveal()).unwrap();
+        let url = format!("https://127.0.0.1:{}{route}", self.config.https_port);
+        let client = crate::tls::pinned_client(&cert)
+            .unwrap()
+            .default_headers(headers);
+        self.rt.block_on(async {
+            let client = client.build().unwrap();
+            let t = Instant::now();
+            loop {
+                match client.request(method.clone(), &url).send().await {
+                    Ok(r) => {
+                        assert!(r.status().is_success(), "{r:?}");
+                        break r.text().await.unwrap();
+                    }
+                    Err(e) => assert!(t.elapsed() < SOON, "{e}"),
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    }
+}
+
+/// Run the whole loop on two free ports until `user`, on a thread of its own, returns. `on_start` is
+/// told the number of each start.
+fn run_loop(
+    mut config: Config,
     dir: &Path,
     on_start: impl Fn(usize, &Process, &Config, bool) -> Start + 'static,
-    user: impl FnOnce(Parts, &dyn Fn() -> usize) + Send + 'static,
+    user: impl FnOnce(&User) + Send + 'static,
 ) {
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = starts.clone();
@@ -582,14 +733,29 @@ fn run_loop(
         }
         on_start(n, p, c, restoring)
     })));
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (http, https) = (free(), free());
+    config.bind_address = [127, 0, 0, 1].into();
+    config.port = http.local_addr().unwrap().port();
+    config.https_port = https.local_addr().unwrap().port();
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
+    let (served, root) = (config.clone(), dir.to_path_buf());
     let user = std::thread::spawn(move || {
         let _stop = stop.drop_guard();
-        let parts = parts.recv_timeout(SOON).unwrap();
-        user(parts, &|| starts.load(Ordering::SeqCst));
+        let (store, provisioner) = parts.recv_timeout(SOON).unwrap();
+        user(&User {
+            config: served,
+            dir: root,
+            store,
+            provisioner,
+            starts,
+            rt: build_runtime().unwrap(),
+        });
     });
     let rt = build_runtime().unwrap();
+    // Kept until now: the run binds them at once.
+    drop((http, https));
     let ended = run_server_with(
         &rt,
         config,
@@ -615,9 +781,7 @@ fn the_run_loop_serves_each_runtime_with_one_more_generation() {
     }
     let dir = TempDir::new("runner-runtime-loop");
     let _downloads = DownloadLock::try_acquire(&dir).unwrap().unwrap();
-    let config = served_config_in(&dir);
-    let root = dir.to_path_buf();
-    let install = move |res: &Resource| install_as(&root.join(res.dest), res, res.version);
+    let config = config_in(&dir);
     let here = Platform::current();
     // The flavor `ort:cpu` is planned on here.
     let flavor = {
@@ -628,10 +792,10 @@ fn the_run_loop_serves_each_runtime_with_one_more_generation() {
         let plan = Provisioner::new().prepare(&c, None).resolution;
         catalog::onnxruntime(here.os, here.arch, plan.ort_flavor.unwrap()).unwrap()
     };
-    let by_hand = install.clone();
+    let root = dir.to_path_buf();
     let on_start = move |n, p: &Process, _: &Config, _| {
         if n == 2 {
-            by_hand(flavor);
+            install(&root, flavor);
             let to_ort = |c: &mut Config| {
                 c.models[0].device = Some("ort:cpu".into());
                 Ok(())
@@ -640,144 +804,160 @@ fn the_run_loop_serves_each_runtime_with_one_more_generation() {
         }
         FAKE_START
     };
-    run_loop(config, &dir, on_start, move |(store, _), starts| {
+    run_loop(config, &dir, on_start, |user| {
         // It needs nothing, so it stays.
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(starts(), 1);
-        install(openvino());
-        let switch_on = |c: &mut Config| {
-            c.models[0].enabled = true;
-            Ok(())
-        };
-        store.update("test", switch_on).unwrap();
-        wait_until("at the third generation", || starts() >= 3);
+        assert_eq!(user.starts(), 1);
+        install(&user.dir, openvino());
+        user.save(|c| c.models[0].enabled = true);
+        wait_until("at the third generation", || user.starts() >= 3);
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(starts(), 3);
+        assert_eq!(user.starts(), 3);
     });
 }
 
+/// `config_in(dir)` with `m` on, where all but OpenVINO is installed and nothing is downloaded.
+fn waiting_for_openvino(dir: &Path) -> Config {
+    let mut config = config_in(dir);
+    install_the_rest(&config, dir);
+    config.auto_download = false;
+    config.models[0].enabled = true;
+    config
+}
+
+/// A per-request setting, one that is read when needed, one of a model and one that waits for the
+/// next process.
+fn save_four(user: &User) {
+    user.save(|c| c.request_timeout_secs = 7);
+    user.save(|c| c.save_image_max_mb = 123);
+    user.save(|c| c.models[0].confidence_threshold = Some(0.25));
+    user.save(|c| c.log_format = crate::config::LogFormat::Json);
+}
+
+/// What [`save_four`] saved is in the file.
+fn has_the_four(user: &User) {
+    let file = user.file();
+    assert_eq!(file["request_timeout_secs"], 7, "{file}");
+    assert_eq!(file["save_image_max_mb"], 123, "{file}");
+    assert_eq!(file["models"][0]["confidence_threshold"], 0.25, "{file}");
+    assert_eq!(file["log_format"], "json", "{file}");
+}
+
 /// A runtime a model waits for is installed, but its library does not load, and there is no other:
-/// the server goes on without one and tries no more. What was saved before stays.
+/// the server goes on without one and tries no more. *Restart server* then fails the same way.
+/// Neither takes back what was saved, also not with the next save.
 #[test]
 fn a_runtime_that_does_not_load_ends_no_server() {
-    if !alone("a_runtime_that_does_not_load_ends_no_server") {
+    if !alone_without_openvino("a_runtime_that_does_not_load_ends_no_server") {
         return;
     }
     let dir = TempDir::new("runner-broken-runtime");
-    let mut config = served_config_in(&dir);
-    install_the_rest(&config, &dir);
-    config.auto_download = false;
-    config.models[0].enabled = true;
-    let status = format!("http://127.0.0.1:{}/v1/status", config.port);
-    let root = dir.to_path_buf();
+    let config = waiting_for_openvino(&dir);
     let on_start = |n, _: &Process, _: &Config, restoring| {
-        assert_eq!(restoring, n == 3);
+        assert_eq!(restoring, n == 3 || n == 5);
         if n == 1 { FAKE_START } else { Start::Real }
     };
-    run_loop(
-        config,
-        &dir,
-        on_start,
-        move |(store, provisioner), starts| {
-            let save = |c: &mut Config| {
-                c.save_image_max_mb = 123;
-                Ok(())
-            };
-            store.update("test", save).unwrap();
-            let before = store.generation();
-            let res = openvino();
-            install_as(&root.join(res.dest), res, res.version);
-            tell_installed(&provisioner, res, &root);
-            wait_until("serving again", || store.generation() > before);
-            std::thread::sleep(Duration::from_millis(500));
-            assert_eq!(
-                starts(),
-                3,
-                "the first, the failed one, the one without a runtime"
-            );
-            assert_eq!(store.snapshot().1.save_image_max_mb, 123);
-            let answer = build_runtime().unwrap().block_on(async {
-                let r = reqwest::get(status).await.unwrap();
-                r.json::<serde_json::Value>().await.unwrap()
-            });
-            assert_eq!(answer["models"][0]["state"], "failed", "{answer}");
-        },
-    );
+    run_loop(config, &dir, on_start, |user| {
+        user.restarts_after(|| user.fetch_openvino());
+        assert_eq!(user.starts(), 3, "the first, one that failed, one without");
+        let status = format!("http://127.0.0.1:{}/v1/status", user.config.port);
+        let answer = user.rt.block_on(async {
+            let r = reqwest::get(status).await.unwrap();
+            r.json::<serde_json::Value>().await.unwrap()
+        });
+        assert_eq!(answer["models"][0]["state"], "failed", "{answer}");
+        let home = user.ask(reqwest::Method::GET, "/");
+        assert!(home.contains("OpenVINO Core::new failed"), "{home}");
+
+        save_four(user);
+        // One that only a restart applies: it was not what failed either.
+        user.save(|c| c.intra_threads = 3);
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(user.starts(), 5);
+        has_the_four(user);
+        user.save(|c| c.save_image_max_age_days = 9);
+        has_the_four(user);
+        assert_eq!(user.file()["save_image_max_age_days"], 9);
+        assert_eq!(user.file()["intra_threads"], 3);
+    });
 }
 
-/// *Restart server*, or a restart for a runtime, with a mistyped `openvino_dir`: the config that
-/// ran before serves again, on its own runtime.
+/// *Restart server*, or a restart for a runtime, with a mistyped `openvino_dir` in the file: the
+/// config that ran before serves again, on its own runtime and with what was saved since it
+/// started.
 #[test]
-fn a_config_whose_runtime_does_not_load_is_not_kept() {
-    if !alone("a_config_whose_runtime_does_not_load_is_not_kept") {
+fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
+    if !alone_without_openvino(
+        "a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving",
+    ) {
         return;
     }
     for by_hand in [true, false] {
         let dir = TempDir::new("runner-bad-config");
-        let mut config = served_config_in(&dir);
-        install_the_rest(&config, &dir);
-        config.auto_download = false;
-        config.models[0].enabled = true;
-        let res = openvino();
+        let config = waiting_for_openvino(&dir);
         if by_hand {
-            install_as(&dir.join(res.dest), res, res.version);
+            install(&dir, openvino());
         }
         let mistyped = dir.join("mistyped");
         let bad = mistyped.clone();
         let on_start = move |n, _: &Process, c: &Config, restoring| {
             assert_eq!(restoring, n == 3);
             assert_eq!(c.openvino_dir.as_ref(), (n == 2).then_some(&bad));
-            if n == 2 { Start::Real } else { FAKE_START }
+            if n == 3 {
+                assert_eq!(c.request_timeout_secs, 7, "by hand: {by_hand}");
+            }
+            if n == 2 { Start::Real } else { WORKING }
         };
-        let (root, served) = (dir.to_path_buf(), config.clone());
-        run_loop(
-            config,
-            &dir,
-            on_start,
-            move |(store, provisioner), starts| {
-                let mistype = |c: &mut Config| {
-                    c.openvino_dir = Some(mistyped.clone());
-                    Ok(())
-                };
-                let before = store.generation();
-                store.update("test", mistype).unwrap();
+        run_loop(config, &dir, on_start, move |user| {
+            save_four(user);
+            // As an editor writes it.
+            let mut file = user.file();
+            file["openvino_dir"] = mistyped.to_str().unwrap().into();
+            let text = serde_json::to_vec(&file).unwrap();
+            std::fs::write(user.dir.join("config.json"), text).unwrap();
+            // The server has read it.
+            user.ask(reqwest::Method::GET, "/v1/config");
+            user.restarts_after(|| {
                 if by_hand {
-                    press_restart(&served);
+                    user.press_restart();
                 } else {
-                    install_as(&root.join(res.dest), res, res.version);
-                    tell_installed(&provisioner, res, &root);
+                    user.fetch_openvino();
                 }
-                wait_until("serving again", || store.generation() > before);
-                std::thread::sleep(Duration::from_millis(200));
-                assert_eq!(starts(), 3, "by hand: {by_hand}");
-                // After a restart for a runtime the folder still waits for *Restart server*.
-                let kept = (!by_hand).then_some(mistyped);
-                assert_eq!(store.snapshot().1.openvino_dir, kept);
-            },
-        );
+            });
+            assert_eq!(user.starts(), 3, "by hand: {by_hand}");
+            // After a restart for a runtime the folder still waits for *Restart server*.
+            let kept = (!by_hand).then_some(mistyped);
+            assert_eq!(user.store.snapshot().1.openvino_dir, kept);
+            assert_eq!(user.store.snapshot().1.request_timeout_secs, 7);
+            user.save(|c| c.save_image_max_age_days = 9);
+            has_the_four(user);
+            let folder = kept.map_or(serde_json::Value::Null, |k| k.to_str().unwrap().into());
+            assert_eq!(user.file()["openvino_dir"], folder);
+        });
     }
 }
 
-/// `POST /config/restart` as a script sends it.
-fn press_restart(config: &Config) {
-    let cert = crate::tls::cert_path(config);
-    let token = crate::admin_token::path(config);
-    wait_until("listening", || cert.is_file() && token.is_file());
-    let token = crate::admin_token::for_command(config, false).unwrap();
-    let headers = crate::tls::bearer_header(token.reveal()).unwrap();
-    let url = format!("https://127.0.0.1:{}/config/restart", config.https_port);
-    let client = crate::tls::pinned_client(&cert)
-        .unwrap()
-        .default_headers(headers);
-    build_runtime().unwrap().block_on(async {
-        let client = client.build().unwrap();
-        let t = Instant::now();
-        loop {
-            match client.post(&url).send().await {
-                Ok(r) => break assert!(r.status().is_success(), "{r:?}"),
-                Err(e) => assert!(t.elapsed() < SOON, "{e}"),
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
+/// *Restart server* keeps the config that runs when the file cannot be read: the one with every
+/// save, not the one the generation started with.
+#[test]
+fn a_restart_with_a_damaged_config_file_keeps_what_was_saved() {
+    if !alone("a_restart_with_a_damaged_config_file_keeps_what_was_saved") {
+        return;
+    }
+    let dir = TempDir::new("runner-damaged-config");
+    let config = waiting_for_openvino(&dir);
+    install(&dir, openvino());
+    run_loop(
+        config,
+        &dir,
+        |_, _, _, _| WORKING,
+        |user| {
+            save_four(user);
+            std::fs::write(user.dir.join("config.json"), "{ no").unwrap();
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.starts(), 2);
+            user.save(|c| c.save_image_max_age_days = 9);
+            has_the_four(user);
+        },
+    );
 }
