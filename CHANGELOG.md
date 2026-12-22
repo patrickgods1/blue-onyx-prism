@@ -91,7 +91,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   a folder is refused before it starts. This also holds when the dataset folder is a link to the drive, and when
   something else, saved images for example, has made the drive's folder again. If you delete a dataset folder you
   chose while the service runs, create it again yourself. `blue-onyx-prism train import` no longer creates a
-  dataset folder you chose, for the same reason.
+  folder you chose as `collect.dir` or `collect.review_dir`, for the same reason.
 - **The finished frames of an auto-label that crashed are kept while the drive is gone.** With the dataset folder
   itself under review, they were deleted at the next start without having been written.
 - **A save says that the drive is gone.** When it went during the save, Review said that someone else had changed

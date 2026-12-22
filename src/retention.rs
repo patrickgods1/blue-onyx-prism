@@ -1564,14 +1564,16 @@ mod tests {
         }
         std::fs::remove_dir_all(p.join("day")).unwrap();
         let beside = labelme.metadata().unwrap().len();
-        let mut kept = vec![mine, labelme, named.clone(), named.with_extension("json")];
+        let kept = [mine, labelme, named.clone(), named.with_extension("json")];
         // ... or a link that leads nowhere.
+        #[cfg(not(unix))]
+        let linked: [PathBuf; 0] = [];
         #[cfg(unix)]
-        {
+        let linked = {
             let linked = hand_placed(p, rel, &format!("{S2}.jpg"), 200, 400);
             std::os::unix::fs::symlink(p.join("nowhere"), linked.with_extension("json")).unwrap();
-            kept.extend([linked.clone(), linked.with_extension("json")]);
-        }
+            [linked.clone(), linked.with_extension("json")]
+        };
         let own = if cfg!(unix) { (5500, 3) } else { (5300, 2) };
         let u = dataset_usage(p);
         assert_eq!(
@@ -1584,7 +1586,7 @@ mod tests {
             let r = prune_dataset(p, age, cap).unwrap();
             assert_eq!((r.deleted, r.failed), (0, 0), "{r:?}");
         }
-        for f in &kept {
+        for f in kept.iter().chain(&linked) {
             assert!(f.symlink_metadata().is_ok(), "{}", f.display());
         }
     }
