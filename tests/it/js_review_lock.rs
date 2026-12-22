@@ -16,7 +16,8 @@ require(process.argv[2]);
 const rule = globalThis.ReviewRules.lockRule;
 const key = (k, o) => Object.assign({ type: 'keydown', place: 'page', key: k, ctrl: false, alt: false }, o);
 const at = (type, place) => ({ type: type, place: place || 'page' });
-const STOPS = ['pointerdown', 'mousedown', 'click', 'dblclick', 'input', 'change', 'submit'];
+const STOPS = ['pointerdown', 'mousedown', 'click', 'dblclick', 'beforeinput', 'input', 'change', 'submit'];
+assert.deepStrictEqual(globalThis.ReviewRules.LOCK_STOPS, ['keydown'].concat(STOPS));
 const ENDS = ['keyup', 'pointerup', 'pointercancel', 'lostpointercapture'];
 
 // No lock, nothing stale: everything passes.
@@ -41,6 +42,19 @@ STOPS.concat(ENDS).forEach((t) => assert.strictEqual(rule(false, false, at(t)), 
     (k) => assert.strictEqual(r(key(k)), 'browser', k));
   assert.strictEqual(r(key('r', { ctrl: true })), 'browser');
   assert.strictEqual(r(key('ArrowLeft', { alt: true })), 'browser', 'history back');
+  // A slider changes the view only: a finger still moves it, End too, and the page hears of both.
+  STOPS.forEach((t) => assert.strictEqual(r(at(t, 'slider')), 'pass', t));
+  assert.strictEqual(r(key('End', { place: 'slider' })), 'browser');
+  assert.strictEqual(r(key('s', { place: 'slider' })), 'block');
+  // A select takes these keys as another choice (Windows); its box's class is an edit.
+  ['Home', 'End', 'PageUp', 'PageDown', 'Enter', ' ', 'ArrowDown', 'c'].forEach(
+    (k) => assert.strictEqual(r(key(k, { place: 'field' })), 'block', k));
+  assert.strictEqual(r(key('Tab', { place: 'field' })), 'browser');
+  // ... and open with these.
+  assert.strictEqual(r(key('F4', { place: 'field' })), 'block');
+  assert.strictEqual(r(key('ArrowDown', { place: 'field', alt: true })), 'block');
+  assert.strictEqual(r(key('F4', { alt: true })), 'browser', 'closes the window');
+  STOPS.forEach((t) => assert.strictEqual(r(at(t, 'field')), t === 'pointerdown' ? 'browser' : 'block', t));
   // Leaving through a link, and the shell's own controls.
   STOPS.forEach((t) => assert.strictEqual(r(at(t, 'link')), 'pass', t));
   ['link', 'shell'].forEach((place) => {
@@ -75,10 +89,12 @@ const L = globalThis.ReviewLock;
 const target = () => { const on = []; return { on: on, addEventListener: (t, f, capture) => { assert.strictEqual(capture, true, t); on.push([t, f]); } }; };
 const page = () => {
   const root = target(), doc = target(), shown = [];
-  root.contains = () => true;
   doc.dialog = false; doc.body = {}; doc.documentElement = {};
   doc.querySelector = (q) => { assert.strictEqual(q, 'dialog[open]'); return doc.dialog ? {} : null; };
   const lock = L.init({ root: root, doc: doc, show: (t) => shown.push(t) });
+  // An element of kind `sel` (what `closest` finds), in the Review root or not.
+  const el = (sel, out) => ({ closest: (q) => (q === sel ? {} : null), out: out });
+  root.contains = (t) => !t.out;
   // Fires one event: whether the page's own handlers get it, and whether its default stays.
   const fire = (type, o) => {
     const ev = Object.assign({ type: type, target: { closest: () => null }, detail: /click|mousedown/.test(type) ? 1 : 0 }, o);
@@ -90,10 +106,30 @@ const page = () => {
   };
   const down = (k, o) => fire('keydown', Object.assign({ key: k, code: 'Key' + k }, o));
   const up = (k) => fire('keyup', { key: k, code: 'Key' + k });
-  return { lock, doc, shown, fire, down, up };
+  return { lock, doc, shown, fire, down, up, el };
 };
 
 (async () => {
+  // Every type the rule stops is listened to; without a lock all pass.
+  let q = page();
+  const types = globalThis.ReviewRules.LOCK_STOPS;
+  types.forEach((t) => assert.strictEqual(q.fire(t, { key: 's', detail: 0 }), 'pass', t));
+  let mine = q.lock.start('Saving', () => {});
+  types.forEach((t) => assert.strictEqual(q.fire(t, { key: 's', detail: 0 }), t === 'pointerdown' ? 'browser' : 'block', t));
+  // Where: a link leaves, a slider moves, a select's keys and the shell's Enter.
+  const range = 'input[type="range"]', field = 'select, input';
+  assert.strictEqual(q.fire('click', { target: q.el('a[href]') }), 'pass');
+  assert.strictEqual(q.fire('input', { target: q.el(range) }), 'pass');
+  assert.strictEqual(q.fire('change', { target: q.el(field) }), 'block');
+  assert.strictEqual(q.down('End', { target: q.el(field) }), 'block');
+  assert.strictEqual(q.down('End', { target: q.el(range) }), 'browser');
+  assert.strictEqual(q.down('End'), 'browser', 'the page scrolls');
+  assert.strictEqual(q.down('Enter', { target: q.el('a[href]', true) }), 'browser');
+  assert.strictEqual(q.down('Enter', { target: q.el('button', true) }), 'browser', 'the shell');
+  assert.strictEqual(q.down('Enter', { target: q.el('button') }), 'block');
+  assert.strictEqual(q.down('Enter', { target: q.doc.body }), 'block');
+  q.lock.end(mine);
+
   // A key held into the lock, and one pressed in it: stopped after it too, until pressed again.
   let p = page();
   assert.strictEqual(p.down('ArrowRight'), 'pass');
@@ -147,6 +183,8 @@ const page = () => {
   me = p.lock.start('Saving', () => {});
   tick(L.SHOW_MS); p.lock.say(me, 'Loading'); p.lock.end(me);
   assert.deepStrictEqual(p.shown, ['Saving', 'Loading', '']);
+  p.lock.say(me, 'late');
+  assert.deepStrictEqual(p.shown, ['Saving', 'Loading', ''], 'over: nothing more is said');
 
   // Work that is no event waits for the end, in order.
   const ran = [];
@@ -157,6 +195,18 @@ const page = () => {
   p.lock.end(me);
   assert.strictEqual(await last, 7);
   assert.deepStrictEqual(ran, ['at once', 'first', 'second']);
+  // Several wait: in order, each told whether the save landed; one that throws stops no other.
+  for (const landed of [false, true]) {
+    ran.length = 0;
+    me = p.lock.start('Saving', () => {});
+    const jobs = [1, 2, 3].map((n) => p.lock.whenFree((ok) => { ran.push([n, ok]); if (n === 1) throw new Error('mine'); }));
+    me.landed = landed;
+    p.lock.end(me);
+    assert.deepStrictEqual(ran, [[1, landed], [2, landed], [3, landed]]);
+    await assert.rejects(jobs[0], /mine/);
+    await Promise.all(jobs.slice(1));
+  }
+  await p.lock.whenFree((ok) => assert.strictEqual(ok, true, 'no save: as if it landed'));
 
   // The time limit: the requests are aborted, `late` runs while the page is still locked, then it
   // is free. The save it was no longer holds anything: its own `end` does not end the next one.
@@ -174,7 +224,8 @@ const page = () => {
   tick(10 * L.MAX_MS);
   assert.strictEqual(late, 1, 'an ended lock has no limit left');
 
-  // The sign-in dialog holds the request: no limit meanwhile, its keys are its own.
+  // The sign-in dialog holds the request: no limit meanwhile, its keys are its own; the time
+  // counts from when it closes.
   p = page();
   late = 0;
   me = p.lock.start('Saving', () => { late++; });
@@ -183,8 +234,20 @@ const page = () => {
   tick(3 * L.MAX_MS);
   assert.deepStrictEqual([late, me.live], [0, true]);
   p.doc.dialog = false;
-  tick(L.MAX_MS);
+  p.fire('close');
+  tick(L.MAX_MS - 1);
+  assert.strictEqual(late, 0);
+  tick(1);
   assert.strictEqual(late, 1);
+  // Open for a moment only: the whole time again too.
+  me = p.lock.start('Saving', () => { late++; });
+  tick(L.MAX_MS - 10); p.fire('close'); tick(L.MAX_MS - 1);
+  assert.deepStrictEqual([late, me.live], [1, true]);
+  tick(1);
+  assert.strictEqual(late, 2);
+  p.fire('close');
+  tick(3 * L.MAX_MS);
+  assert.strictEqual(late, 2, 'no lock, no limit');
   console.log('ok');
 })();
 "#;

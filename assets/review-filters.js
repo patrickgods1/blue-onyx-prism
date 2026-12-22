@@ -3,9 +3,9 @@
 // and the one-line summary that follow it, a link's filters, the Date presets and the time
 // fields, and what a change reloads (a frame with unsaved edits stays). `init` takes from review.js
 // `$`, `el`, `filtersForm`, `leaveOk` (asks before unsaved edits are left), `loadNext`, `current`
-// (the labels answer on screen), `say` and `whenFree` (review-lock.js: a delayed reload waits for a
-// save); it wires the form and returns what the queue, the
-// pickers, the Bulk tools and the start use.
+// (the labels answer on screen), `say`, `sayToo` (after an error about the frame, not instead of it)
+// and `whenFree` (a delayed reload waits for a save); it wires the form and returns what the queue,
+// the pickers, the Bulk tools and the start use.
 (function () {
   'use strict';
 
@@ -149,12 +149,24 @@
       filtersShown();
       if (leaveOk()) { loadNext(); return; }
       loadNext(null, null, true, cur && cur.frame);
-      say('Kept this frame with its unsaved changes; the new filters apply from the next frame.');
+      c.sayToo('Kept this frame with its unsaved changes; the new filters apply from the next frame.');
     }
     var filterTimer = null;
     function filterChanged(ms) {
       if (filterTimer) clearTimeout(filterTimer);
-      filterTimer = setTimeout(function () { filterTimer = null; c.whenFree(filterReload); }, ms || 200);
+      filterTimer = setTimeout(filterNow, ms || 200);
+    }
+    function filterNow() {
+      filterTimer = null;
+      filtersShown();
+      c.whenFree(filterReload, 'The new filters apply from the next frame.');
+    }
+    // A save starts: a reload still waiting for the typing waits for the save instead, so it knows
+    // how the save went, however fast that was.
+    function filterSettled() {
+      if (!filterTimer) return;
+      clearTimeout(filterTimer);
+      filterNow();
     }
     // Overlaps sit on reviewed frames too, and a reviewed frame need not be in the review queue: the
     // Auto filter's "overlapping boxes" opens every status and every collected frame (both stay
@@ -211,7 +223,8 @@
 
     return {
       filterParams: filterParams, balanceBy: balanceBy, filtersShown: filtersShown, filtersFromUrl: filtersFromUrl,
-      limitDates: limitDates, filterReload: filterReload, filterChanged: filterChanged, showOverlaps: showOverlaps
+      limitDates: limitDates, filterReload: filterReload, filterChanged: filterChanged, filterSettled: filterSettled,
+      showOverlaps: showOverlaps
     };
   }
 

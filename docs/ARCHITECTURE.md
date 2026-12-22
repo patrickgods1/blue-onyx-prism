@@ -1486,25 +1486,31 @@ From a save until the next frame is on screen the Review page is locked, so an e
 frame it was made on, never lands on the next one, and an error always belongs to the frame on screen
 ([While a save is on its way](training/review.md#while-a-save-is-on-its-way)).
 
-- One rule says what is stopped: `ReviewRules.lockRule`. One capture-phase listener per event type applies it
-  to the whole page (`assets/review-lock.js`): a new control is covered without knowing of it, and no handler
-  asks whether a save is running.
-- What ends a gesture (keyup, pointerup, pointercancel), scrolling, links and an open dialog's keys pass. The
-  sign-in dialog opens during a save and holds its request.
+- One rule says what is stopped: `ReviewRules.lockRule`. One capture-phase listener per event type of
+  `ReviewRules.LOCK_STOPS` applies it (`assets/review-lock.js`): keys on the whole page, everything else
+  inside Review. A new control is covered without knowing of it, and no handler asks whether a save is running.
+- What ends a gesture (keyup, pointerup, pointercancel), scrolling, links and an open dialog's keys pass. So
+  do the sliders: each changes the view only. A new slider that edits needs a rule of its own.
 - A key held or a button pressed across the lock's start or end stays stopped until it is pressed again. That
   goes by new presses, not keyups, because macOS sends no keyup for a key let go while Cmd is down.
 - Page work that is no event (a filter's delayed reload, a job's or a bulk action's end, Rescan, the index
-  refresh, a spot's answer) goes through `whenFree` and runs after the lock. New code that changes the frame
-  or its boxes after a request does the same.
+  refresh, the answer to *this spot on all frames*) goes through `whenFree` and runs after the lock. New code
+  that changes the frame or its boxes after a request does the same. The other spot answers (forget, park,
+  camera moved) touch neither and do not wait.
+- After a save that did not land, `whenFree` in `assets/review.js` refreshes the counts only: the frame and
+  the error stay. A result is added after that error (`sayToo`), which goes when its frame goes (`sayHere`).
 - `save` in `assets/review.js` calls off a frame change still on its way (`callOffNext`) and stops a drag
-  (`abortGesture`) before it reads the boxes.
+  (`abortGesture`) before it reads the boxes. A frame that was coming goes back where it came from
+  (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
   answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
-  the save may still land: `cur.unsure` words the next refusal.
+  the save may still land: `cur.sent` keeps what it sent and words the next refusal.
+- The sign-in dialog opens during a save and holds its request. The time limit does not run out while it is
+  open and starts again when it closes.
 - `cur.revision` takes the save answer's revision as soon as it lands, so a second save of the same frame is
   no conflict when the next frame failed to load.
-- A draft kept while its save has no answer is marked `saving` (`ReviewDraft.draftOf`), so a reload does not
-  say that someone else saved the frame.
+- A draft kept while its save has no answer holds what that save sent (`ReviewDraft.draftOf`). A reload then
+  tells its own save from someone else's, and says so when edits made after that save were dropped.
 
 ### Protected and reopened frames
 

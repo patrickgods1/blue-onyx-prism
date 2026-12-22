@@ -1030,22 +1030,27 @@
   //   'block'    nobody does.
   // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt}. `place`: 'dialog' (a dialog is open: the keys
   // are its own, the sign-in one opens during a save), 'link' (in or on a link: leaving stays
-  // possible), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup,
-  // pointerup, pointercancel) always passes, or a drag or a held key would stick; so does what edits
-  // nothing (moves, the wheel).
-  var LOCK_STOPS = ['keydown', 'pointerdown', 'mousedown', 'click', 'dblclick', 'input', 'change', 'submit'];
+  // possible), 'slider' (every slider here changes the view only), 'field' (any other select or
+  // input), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup, pointerup,
+  // pointercancel) always passes, or a drag or a held key would stick; so does what edits nothing
+  // (moves, the wheel).
+  // A control never shows a value the page did not hear of: what would change it is stopped before
+  // it does (a select's keys and its opening, `beforeinput` for text, a paste too).
+  var LOCK_STOPS = ['keydown', 'pointerdown', 'mousedown', 'click', 'dblclick', 'beforeinput', 'input', 'change', 'submit'];
   function lockRule(on, stale, ev) {
     if (!on && !stale) return 'pass';
     if (LOCK_STOPS.indexOf(ev.type) < 0 || ev.place === 'dialog') return 'pass';
     if (ev.type !== 'keydown') {
-      if (ev.place === 'link') return 'pass';
-      // The mousedown after it is blocked: that keeps the focus and stops a select from opening.
+      if (ev.place === 'link' || ev.place === 'slider') return 'pass';
+      // A finger may still scroll. The mousedown after it is blocked: the focus stays, no select opens.
       return ev.type === 'pointerdown' ? 'browser' : 'block';
     }
     var k = ev.key || '';
+    // A select opens with these, and on Windows changes with those (elsewhere they scroll).
+    if (ev.place === 'field' && (k === 'F4' || (ev.alt && /^Arrow/.test(k)) || /^(Home|End|Page(Up|Down))$/.test(k))) return 'block';
     if (ev.alt) return 'browser';
     if (ev.ctrl) return /^[sz]$/i.test(k) ? 'block' : 'browser';
-    if (k === 'Enter' || k === ' ') return ev.place === 'page' ? 'block' : 'browser';
+    if (k === 'Enter' || k === ' ') return ev.place === 'link' || ev.place === 'shell' ? 'browser' : 'block';
     return k.length === 1 || /^(Arrow(Up|Down|Left|Right)|Delete|Backspace)$/.test(k) ? 'block' : 'browser';
   }
 
@@ -1111,6 +1116,7 @@
     refineForSave: refineForSave,
     nextPlan: nextPlan,
     nextLanding: nextLanding,
+    LOCK_STOPS: LOCK_STOPS,
     lockRule: lockRule
   };
 }());
