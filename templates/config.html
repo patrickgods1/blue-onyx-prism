@@ -13,7 +13,7 @@
 <div id="at-restart" class="anchor"></div>
 <form method="post" action="/config/restart?back=restart" id="pending-box" class="pending-bar" role="status" data-ajax{% if pending.is_empty() %} hidden{% endif %}>
   <div class="inline-row"><strong>Saved but not running yet.</strong> <span class="muted"><em>Restart server</em> applies these while the server keeps answering, except those marked “needs a process restart”: they wait until the service or the program is restarted.</span>
-  <button type="submit" class="danger small" data-restart>Restart server</button></div>
+  <button type="submit" class="danger small" data-restart{% if !restart_helps %} hidden{% endif %}>Restart server</button></div>
   <ul id="pending-list">{% for p in pending %}<li>{{ p }}</li>{% endfor %}</ul>
 </form>
 <div id="live-banner" class="live-banner" role="status" aria-live="polite" hidden></div>
@@ -71,7 +71,7 @@
   <div class="actions action-bar">
     <button type="submit" name="action" value="save">Save models</button>
     <button type="submit" name="action" value="restart" class="danger">Save models and restart</button>
-    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if pending.is_empty() %} hidden{% endif %}>Restart now</button>
+    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if !restart_helps %} hidden{% endif %}>Restart now</button>
     <span class="unsaved-note" hidden>Unsaved changes</span>
     <span class="form-msg" aria-live="polite"></span>
   </div>

@@ -99,10 +99,12 @@ installed.
 
 1. Run `list-devices`: it gives the reason.
 2. Run `setup-onnxruntime`, or install CUDA 12 / cuDNN 9.
-3. A reason ending in `update onnxruntime-cuda ... and restart` means the installed CUDA build is
-   older than the catalog's and has no kernels for the card (GTX 10-series needs 1.28+). Press
-   Update on the Config page's Resources card (or run
-   `blue-onyx-prism fetch --resource onnxruntime-cuda`), then restart.
+3. A reason with `update onnxruntime-cuda ... and restart the service or the program` means the
+   installed CUDA build is older than the catalog's and has no kernels for the card (GTX 10-series
+   needs 1.28+). Press Update on the Config page's Resources card (or run
+   `blue-onyx-prism fetch --resource onnxruntime-cuda`), then
+   [restart the service](install.md#controlling-the-service) or the program; **Restart server** is not
+   enough.
 
 ## macOS: OpenVINO offers only the CPU
 

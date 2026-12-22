@@ -59,6 +59,7 @@ pub(crate) fn in_own_process(name: &str) -> bool {
         .args([name, "--exact", "--nocapture"])
         .env(CHILD, "1")
         .env_remove("OPENVINO_INSTALL_DIR")
+        .env_remove("ORT_DYLIB_PATH")
         .output()
         .unwrap();
     // A name that fits no test passes as well: count it.

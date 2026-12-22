@@ -779,6 +779,8 @@ pub(super) struct ConfigTemplate {
     global_threshold: String,
     /// What a restart would apply (all reasons).
     pending: Vec<String>,
+    /// *Restart server* applies one of `pending`: its buttons show.
+    restart_helps: bool,
     /// Where `message` / `error` are shown: "" (top), "models", "server", "resources",
     /// "admin-token", "accounts" or "resources-row" (in the row of resource `at_row`). The forms post to their section's
     /// `#fragment`, so a no-JS answer lands there.
@@ -1042,7 +1044,7 @@ pub(super) fn config_template(
             b.weights.accuracy_share() * 100.0
         )
     };
-    let pending = {
+    let (pending, restart_helps) = {
         let p = crate::config_merge::pending(&state.running(), &cfg);
         let mut all = p.global.clone();
         for m in &cfg.models {
@@ -1051,7 +1053,7 @@ pub(super) fn config_template(
             }
         }
         all.extend(p.process.iter().cloned());
-        all
+        (all, p.server_restart_helps())
     };
     // Hidden only beside an enabled model: with none, every row shows.
     let models_off = if models.iter().any(|m| m.enabled) {
@@ -1090,6 +1092,7 @@ pub(super) fn config_template(
             crate::config::round_threshold_f64(cfg.confidence_threshold)
         ),
         pending,
+        restart_helps,
         at: "",
         at_row: String::new(),
     }
@@ -1905,9 +1908,47 @@ mod tests {
         let page = String::from_utf8(b).unwrap();
         assert!(!page.contains("Restart the server to apply"), "{page}");
         assert!(
-            page.contains("Restart the service or the program to apply"),
+            page.contains("Restart the service or the program to apply what still waits"),
             "{page}"
         );
+    }
+
+    /// Each restart button shows only while that restart applies something of what waits.
+    #[tokio::test]
+    async fn restart_buttons_show_only_when_they_help() {
+        let state = test_state();
+        let hidden = |page: &str, from: &str| {
+            let at = page.find(from).unwrap_or_else(|| panic!("{from}: {page}"));
+            let tag = &page[at..at + page[at..].find('>').unwrap()];
+            tag.ends_with(" hidden")
+        };
+        let pending_box = "<form method=\"post\" action=\"/config/restart?back=restart\"";
+        let buttons = [
+            "<button type=\"submit\" class=\"danger small\" data-restart",
+            "<button type=\"submit\" formaction=\"/config/restart?back=models\"",
+        ];
+        for (form, helps) in [
+            ("port=4000", false),
+            ("port=4000&force_cpu=on&inference_settings=1", true),
+        ] {
+            call(&state, post_form("/config", form, true)).await;
+            let (_, page) = get_text(&state, "/config").await;
+            assert!(!hidden(&page, pending_box), "{form}");
+            for b in buttons {
+                assert_eq!(!hidden(&page, b), helps, "{form}: {b}");
+            }
+            let j = super::super::live::payload(&state);
+            assert_eq!(j["pending"]["serverRestartHelps"], helps, "{form}");
+        }
+        // The header's link lands on the pending box, which is above every tab.
+        let (_, page) = get_text(&state, "/config").await;
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(
+            page.contains("hidden><a href=\"/config#at-restart\">"),
+            "{page}"
+        );
+        assert!(at("id=\"at-restart\"") < at("id=\"pending-box\""));
+        assert!(at("id=\"pending-box\"") < at("id=\"tab-models\""));
     }
 
     #[tokio::test]

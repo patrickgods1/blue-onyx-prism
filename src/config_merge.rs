@@ -418,19 +418,24 @@ impl Pending {
         self.count() > 0
     }
 
+    /// Whether *Restart server* applies any of these changes: all but `process`. The pages offer
+    /// that button only then.
+    pub fn server_restart_helps(&self) -> bool {
+        !self.global.is_empty() || !self.models.is_empty()
+    }
+
     /// What is left to do for these changes, as a sentence after "Saved."; empty when there are
-    /// none. *Restart server* applies all but `process`.
+    /// none.
     pub fn what_to_do(&self) -> &'static str {
-        let server = !self.global.is_empty() || !self.models.is_empty();
-        match (server, !self.process.is_empty()) {
+        match (self.server_restart_helps(), !self.process.is_empty()) {
             (false, false) => "",
-            (true, false) => "Restart the server to apply the other changes.",
+            (true, false) => "Restart the server to apply what still waits.",
             (false, true) => {
-                "Restart the service or the program to apply the other changes; Restart server \
-                 does not apply them."
+                "Restart the service or the program to apply what still waits; Restart server \
+                 does not apply it."
             }
             (true, true) => {
-                "Restart the server to apply the other changes, except those that need a process \
+                "Restart the server to apply what still waits, except settings that need a process \
                  restart: they wait until the service or the program is restarted."
             }
         }

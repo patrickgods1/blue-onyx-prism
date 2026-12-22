@@ -376,7 +376,8 @@ flowchart TD
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
   restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
-  `runner::Process::in_force`). A key read live must be in `config_merge::live_global` (a model entry's in
+  `runner::Process::in_force`). The *Restart server* buttons show only when that applies one of them
+  (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model entry's in
   `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
   `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
   [reference/config.md](reference/config.md).
@@ -839,7 +840,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - ONNX Runtime is looked for in this order: `onnxruntime_dir` in the config, else `ORT_DYLIB_PATH`, else
   `onnxruntime/<flavor>/` named by `onnxruntime/active.txt`, else the old flat `onnxruntime/`, else any flavor
   dir. The full row: [`onnxruntime_dir`](reference/config.md#the-config-file).
-- A process loads one ORT flavor only.
+- A process loads one ORT library only and keeps it: once it holds one, the lookup (`OrtOptions::lookup`) gives
+  that one whatever the config says, so *Restart server* with an `onnxruntime_dir` that was changed, mistyped or
+  removed goes on with it (the change stays pending until a process restart).
 - `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
 - **Pins per flavor** live in `src/resources/catalog/`:
   - `ONNXRUNTIME_VERSION` for cpu/directml/coreml: the last release with a DirectML package;

@@ -110,7 +110,13 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Settings that need the service or the program restarted say so until that is done.** The note for a changed
   `log_path` or `log_format` went away after **Restart server**, although that does not apply them. A changed
   `openvino_dir` or `onnxruntime_dir` was said to need only **Restart server**, which cannot replace a library that
-  is already loaded. The message after a save and the note at the top of the pages now say which restart is needed.
+  is already loaded. The message after a save and the note at the top of the pages now say which restart is needed,
+  and the restart buttons show only when they would apply something.
+- **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
+  mistyped or removed from the config, and no other install was found, the `ort:` devices were gone. The
+  library in use now stays in use until the service or the program is restarted.
+- **No false advice about `OPENVINO_INSTALL_DIR` on Windows.** After **Restart server** with a changed
+  `openvino_dir`, the log and the status page told you to unset a variable that the service had set itself.
 - **The fingerprint a command prints is the one of the certificate in use.** When the service started for the first
   time, or renewed its HTTPS certificate, while `setup-code`, `tls-fingerprint` or `tls-regenerate` ran, each could
   make a certificate of its own, and the printed fingerprint did not match the browser's. Now they take turns and

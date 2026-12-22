@@ -872,7 +872,7 @@ pub(crate) fn ort_cuda_unsupported(
             "{} is compute capability {cc}; the installed ONNX Runtime {version} CUDA build \
              {needs}; ONNX Runtime {pinned} has kernels for it: update onnxruntime-cuda \
              (Resources on the Config page, or `blue-onyx-prism fetch --resource \
-             onnxruntime-cuda`) and restart",
+             onnxruntime-cuda`) and restart the service or the program",
             g.name
         ));
     }
@@ -1150,7 +1150,8 @@ mod tests {
                 "NVIDIA GeForce GTX 1070 Ti is compute capability 6.1; the installed ONNX \
                  Runtime 1.24.4 CUDA build needs 7.5+; ONNX Runtime 1.32.0 has kernels for it: \
                  update onnxruntime-cuda (Resources on the Config page, or `blue-onyx-prism \
-                 fetch --resource onnxruntime-cuda`) and restart"
+                 fetch --resource onnxruntime-cuda`) and restart the service or the \
+                 program"
             )
         );
         assert_eq!(

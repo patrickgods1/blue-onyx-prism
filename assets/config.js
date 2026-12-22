@@ -327,7 +327,7 @@ document.addEventListener("click", function (e) {
       var mine = Array.prototype.find.call(radios, function (r) { return r.checked; });
       if (mine && mine.value === defName) radios.forEach(function (r) { r.defaultChecked = r.checked; });
     }
-    card.querySelector(".restart-now").hidden = !j.restartNeeded;
+    card.querySelector(".restart-now").hidden = !j.restartNeeded || !L.restartHelps(j);
     // Values a sort may use (Load, Default, Running, ...) changed: the user's sort again.
     var mt = card.querySelector("table.model-card");
     if (mt) PrismSort.apply(mt);
@@ -390,6 +390,7 @@ document.addEventListener("click", function (e) {
     var box = $("pending-box"), ul = $("pending-list");
     ul.replaceChildren(); (j.pending.all || []).forEach(function (p) { ul.append(el("li", null, p)); });
     box.hidden = !j.restartNeeded;
+    box.querySelector("[data-restart]").hidden = !L.restartHelps(j);
   }
 
   L.onConfig(function (j) {

@@ -1840,7 +1840,7 @@ pub fn init_logging_opts(
                 format!(
                     "{e:#}; logging to stdout instead. The folder is probably not writable by \
                      this account or on a missing drive; fix log_path ({}) or its permissions \
-                     and restart",
+                     and restart the service or the program",
                     dir.display()
                 ),
             );

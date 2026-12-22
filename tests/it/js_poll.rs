@@ -1034,10 +1034,12 @@ Object.assign(sandbox, {document, HTMLDialogElement: function () {}, history: {}
   scrollTo() {}, addEventListener() {}});
 sandbox.window = sandbox;
 let revision = 0;
-const polled = (server, process) => [200, {config: {}, revision: ++revision, epoch: 'e',
-  pendingCount: server.length + process.length, pending: {process, all: server.concat(process)}}];
+const polled = (server, process, extra) => [200, {config: {}, revision: ++revision, epoch: 'e',
+  pendingCount: server.length + process.length,
+  pending: Object.assign({all: server.concat(process), serverRestartHelps: server.length > 0}, extra)}];
 const D = 'device: auto → openvino:cpu', P = 'Port: 1 → 2 (needs a process restart)';
-K.queues['/v1/config'] = [polled([], []), polled([D], []), polled([D], [P]), polled([], [P]), polled([D], [])];
+K.queues['/v1/config'] = [polled([], []), polled([D], []), polled([D], [P]), polled([], [P]), polled([D], []),
+  polled([], [P], {serverRestartHelps: undefined}), [200, {success: true, revision: 9, epoch: 'e', pendingCount: 1}]];
 const ctx = vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
 (async () => {
@@ -1049,6 +1051,13 @@ vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
   assert.strictEqual(link.title, D + '\n' + P);
   assert.deepStrictEqual(await next(), [false, true, '1 pending change — restart the service or the program to apply']);
   assert.deepStrictEqual(await next(), [false, false, '1 pending change — restart to apply']);
+  // An answer that does not say it (an older server, not signed in) keeps the button.
+  assert.deepStrictEqual(await next(), [false, false, '1 pending change — restart to apply']);
+  assert.deepStrictEqual(await next(), [false, false, '1 pending change — restart to apply']);
+  // The Config page's buttons ask the same question.
+  const helps = vm.runInContext('PrismLive', ctx).restartHelps;
+  assert.deepStrictEqual([{pending: {serverRestartHelps: false}}, {pending: {serverRestartHelps: true}}, {pending: {}}, {}].map(helps),
+    [false, true, true, true]);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "#;

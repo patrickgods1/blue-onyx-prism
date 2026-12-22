@@ -95,14 +95,28 @@ pub struct OrtOptions {
     pub cuda_libs_dir: Option<PathBuf>,
 }
 
+/// The ONNX Runtime library this process holds: `ort` never lets go of the first one it opened.
+/// None: none so far (or a build without ONNX Runtime).
+pub fn held_onnxruntime() -> Option<PathBuf> {
+    #[cfg(feature = "onnxruntime")]
+    let held = self::ort::held_library();
+    #[cfg(not(feature = "onnxruntime"))]
+    let held = None;
+    held
+}
+
 impl OrtOptions {
     /// Locate the ONNX Runtime library these options select (the same lookup the runtime
-    /// loads from, so status pages report the library actually in use).
+    /// loads from, so status pages report the library actually in use). Once this process holds
+    /// one, it is the answer whatever the options say: no other can be loaded, and a folder that
+    /// was mistyped or removed since must not end its use.
     pub fn lookup(&self) -> libs::OrtLookup {
-        match &self.default_dir {
+        let mut found = match &self.default_dir {
             Some(d) => libs::find_onnxruntime_with(self.onnxruntime_dir.as_deref(), d),
             None => libs::find_onnxruntime(self.onnxruntime_dir.as_deref()),
-        }
+        };
+        found.library = held_onnxruntime().or(found.library);
+        found
     }
 }
 

@@ -72,7 +72,7 @@ use ::ort::session::{Session, SessionInputValue};
 use ::ort::value::{DynValue, Tensor, TensorElementType, TensorRef, ValueType};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// The loaded ONNX Runtime library (process-wide).
@@ -86,6 +86,22 @@ struct LoadedLib {
 /// Set once the library is loaded and the `ort` environment committed. Failures are not cached,
 /// so a later generation (e.g. after `setup-onnxruntime`) can retry.
 static LOADED: Mutex<Option<LoadedLib>> = Mutex::new(None);
+
+/// The library the `ort` crate holds: it keeps the first one it opened, also when the environment
+/// then fails.
+static HELD: OnceLock<PathBuf> = OnceLock::new();
+
+/// The ONNX Runtime library this process holds for good (None: none so far).
+pub(crate) fn held_library() -> Option<PathBuf> {
+    HELD.get().cloned()
+}
+
+/// Say that this process holds the library at `path` (a test needs none for that; it must run in
+/// a process of its own, [`crate::test_dirs::in_own_process`]).
+#[cfg(test)]
+pub(crate) fn hold_for_test(path: &Path) {
+    HELD.set(path.to_path_buf()).unwrap();
+}
 
 fn ort_err<R>(e: ::ort::Error<R>) -> anyhow::Error {
     anyhow::anyhow!("{e}")
@@ -131,7 +147,7 @@ fn before_first_load(path: &Path) -> PathBuf {
     let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return path.to_path_buf();
     };
-    if LOADED.lock_recover().is_some() {
+    if HELD.get().is_some() {
         return path.to_path_buf();
     }
     crate::resources::manager::before_load(dir);
@@ -157,14 +173,6 @@ pub(crate) fn version_supported(version: &str, min_minor: u32) -> bool {
 fn load_library(path: &Path) -> Result<LoadedLib> {
     let mut slot = LOADED.lock_recover();
     if let Some(lib) = slot.as_ref() {
-        if lib.path != path {
-            tracing::warn!(
-                "ONNX Runtime is already loaded from {}; {} is ignored because a process can load \
-                 only one ONNX Runtime flavor; restart the service to switch to it",
-                lib.path.display(),
-                path.display()
-            );
-        }
         return Ok(lib.clone());
     }
     let version = library_version(path)?;
@@ -191,8 +199,9 @@ fn load_library(path: &Path) -> Result<LoadedLib> {
             }
         }
     }
-    let env = ::ort::init_from(path)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
+    let init = ::ort::init_from(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let _ = HELD.set(path.to_path_buf());
+    let env = init
         .with_name("blue-onyx-prism")
         .with_telemetry(false)
         .build()
@@ -2044,6 +2053,66 @@ mod tests {
             let why = unsupported_output(&outs).expect("refused");
             assert!(why.contains("output 'keep_mask'"), "{why}");
             assert!(why.contains(&format!("{elem:?}")), "{why}");
+        }
+    }
+
+    /// The process keeps its library when `onnxruntime_dir` names a folder without one, or none.
+    #[test]
+    fn a_held_library_is_found_whatever_the_config_says() {
+        use super::super::OrtOptions;
+        if !crate::test_dirs::in_own_process(
+            "backend::ort::tests::a_held_library_is_found_whatever_the_config_says",
+        ) {
+            return;
+        }
+        let dir = crate::test_dirs::TempDir::new("ort-held");
+        let held = dir.join("first").join("libonnxruntime.so");
+        let look = |named: Option<&str>| {
+            let o = OrtOptions {
+                onnxruntime_dir: named.map(|n| dir.join(n)),
+                default_dir: Some(dir.join("none")),
+                cuda_libs_dir: None,
+            };
+            o.lookup().library
+        };
+        let other = dir.join("other").join(libs::ort_library_file_name());
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, b"").unwrap();
+        assert_eq!(look(Some("other")), Some(other));
+        super::hold_for_test(&held);
+        for named in [Some("other"), Some("mistyped"), None] {
+            assert_eq!(look(named), Some(held.clone()), "{named:?}");
+        }
+    }
+
+    /// The same with a real library, through the runtimes a *Restart server* builds:
+    /// `cargo test --lib -- --ignored backend::ort::tests::a_loaded_library_stays_in_use`.
+    #[test]
+    #[ignore = "needs an ONNX Runtime library"]
+    fn a_loaded_library_stays_in_use() {
+        use super::super::{CoreOptions, OrtOptions, Runtimes};
+        let lib_dir = crate::test_dirs::ort_lib_dir().expect("an ONNX Runtime library");
+        let none = crate::test_dirs::TempDir::new("ort-stays");
+        let runtimes = |dir: Option<PathBuf>| {
+            Runtimes::new_with(
+                &CoreOptions {
+                    cache_dir: None,
+                    intra_threads: 0,
+                    openvino_dir: None,
+                },
+                &OrtOptions {
+                    onnxruntime_dir: dir,
+                    default_dir: Some(none.to_path_buf()),
+                    cuda_libs_dir: None,
+                },
+            )
+        };
+        let first = runtimes(Some(lib_dir));
+        let used = |rt: &Runtimes| rt.ort.as_ref().map(|o| o.library_path().to_path_buf());
+        assert!(used(&first).is_some(), "{:?}", first.onnxruntime_error());
+        for dir in [Some(none.join("mistyped")), None] {
+            let next = runtimes(dir.clone());
+            assert_eq!(used(&next), used(&first), "{dir:?}");
         }
     }
 

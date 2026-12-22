@@ -43,7 +43,7 @@
   {% if page.signed_in() %}<button type="button" id="rail-menu" class="rail-menu" aria-controls="rail-drawer" aria-expanded="false">Menu</button>{% endif %}
   <a class="brand" href="/">Blue Onyx Prism</a>
   <span id="live-status" class="live-status" role="status" hidden></span>
-  {% if page.signed_in() %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#models"></a> <button type="button" class="small danger" data-restart>Restart</button></span>{% endif %}
+  {% if page.signed_in() %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#at-restart"></a> <button type="button" class="small danger" data-restart>Restart</button></span>{% endif %}
 </header>
 <script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/live.js?v={{ crate::server::pages::asset_tag() }}"></script>

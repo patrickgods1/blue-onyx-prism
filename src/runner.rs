@@ -633,8 +633,9 @@ impl Process {
     /// applies ([`crate::config_merge::PROCESS_GLOBALS`]) as this process has it, so that a changed
     /// one stays pending until then. A runtime's folder is one of those only once the process is
     /// tied to it: `openvino_fixed` ([`crate::backend::libs::openvino_folder_fixed`]) and
-    /// `ort_loaded`. Until then each generation looks in `config`'s.
-    fn in_force(&self, config: &Config, openvino_fixed: bool, ort_loaded: bool) -> Config {
+    /// `ort_held` ([`crate::backend::held_onnxruntime`]). Until then each generation looks in
+    /// `config`'s.
+    fn in_force(&self, config: &Config, openvino_fixed: bool, ort_held: bool) -> Config {
         let mut running = config.clone();
         running.normalize();
         running.port = self.bound_port;
@@ -659,7 +660,7 @@ impl Process {
             &mut running.openvino_dir,
         );
         keep(
-            ort_loaded,
+            ort_held,
             &self.onnxruntime_dir,
             &mut running.onnxruntime_dir,
         );
@@ -677,7 +678,8 @@ impl Process {
         loaded_ort: Option<crate::resources::catalog::Flavor>,
     ) -> Arc<AppState> {
         let openvino_fixed = crate::backend::libs::openvino_folder_fixed();
-        let running = self.in_force(config, openvino_fixed, loaded_ort.is_some());
+        let ort_held = crate::backend::held_onnxruntime().is_some();
+        let running = self.in_force(config, openvino_fixed, ort_held);
         let resources = crate::resources::status::ResourcesCtx {
             provisioner: self.provisioner.clone(),
             provision: provision.clone(),
