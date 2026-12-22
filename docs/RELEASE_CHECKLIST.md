@@ -57,8 +57,8 @@ Bumping a pin:
    ONNX Runtime CPU, macOS CoreML smoke tests; the Windows DirectML smoke test is informational
    until it is made required). `release.yml` checks this itself: its first job (`ci-green`,
    `packaging/release/wait-ci-green.sh`) refuses to build unless `ci.yml` ran on the tagged commit, the
-   latest run of every workflow on that commit passed (a cancelled one does not count as passed; a
-   workflow that did not run there is no problem, except `ci.yml`) and so did every check, waiting up to
+   latest run of every workflow on that commit (`release.yml` itself aside) passed (a cancelled one does
+   not count as passed; a workflow that did not run there is no problem, except `ci.yml`) and so did every check, waiting up to
    100 minutes for running ones. Tag only a commit whose workflows already finished green, or the release
    waits, then refuses.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
@@ -161,7 +161,7 @@ workflow can cause it by killing or starving the runner, so it is not GitHub's u
 It leaves no step log, so look at what the step could do to the machine first (RR-T11 in
 `docs/history/PRODUCTION_REVIEW.md`).
 
-A run that is itself `cancelled` (not `failure`) is told apart by the job's annotation:
+A run that is itself `cancelled` (not `failure`) is told apart by its annotation, shown on the run's page:
 
 - `Canceling since a higher priority waiting request for ... exists`: a newer push to the pull request
   replaced the run. Look at the newer run; do not rerun the old one.
