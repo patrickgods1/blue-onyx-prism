@@ -55,12 +55,10 @@ Bumping a pin:
 
 1. CI is green on `main` (build-test on all three OSes, including the OpenVINO CPU, ONNX Runtime CPU, macOS
    CoreML smoke tests; the Windows DirectML smoke test is informational until it is made required).
-   `release.yml` checks this itself: its first job (`ci-green`, `packaging/release/wait-ci-green.sh`)
-   refuses to build unless `ci.yml` ran on the tagged commit, the latest run of every workflow on that
-   commit (`release.yml` itself aside) passed (a cancelled one does not count as passed; a workflow that did
-   not run there is no problem, except `ci.yml`) and so did every check, waiting up to 100 minutes for
-   running ones. Tag only a commit whose workflows already finished green, or the release waits, then
-   refuses.
+   `release.yml` checks this itself. Its first job (`ci-green`, `packaging/release/wait-ci-green.sh`)
+   refuses to build unless `ci.yml` ran on the tagged commit and every check, and the latest run of every
+   other workflow that ran on it, passed; a cancelled run did not pass. It waits up to 100 minutes for
+   running ones. Tag only a commit whose workflows already finished green, or the release waits, then refuses.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
    version, or the release workflow fails.
 3. Manual NVIDIA check (CUDA/TensorRT cannot run on hosted runners). The pinned CUDA build of ONNX
@@ -165,7 +163,7 @@ A run that is itself `cancelled` (not `failure`) is told apart by its annotation
 
 - `Canceling since a higher priority waiting request for ... exists`: a newer push to the pull request
   replaced the run. Look at the newer run; do not rerun the old one.
-- `The job ... has exceeded the maximum execution time of ...`: the job hit its own `timeout-minutes`. That
+- `The job has exceeded the maximum execution time of ...`: the job hit its own `timeout-minutes`. That
   is a failure like a step's time limit (below), even when a newer run happens to exist.
 
 A step that reports it timed out hit its `timeout-minutes` in `ci.yml`, at least twice that
