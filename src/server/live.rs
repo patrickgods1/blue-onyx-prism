@@ -511,7 +511,7 @@ fn sync_for_poll(state: &AppState) {
     if state.config.revision() != applied
         && let Some(held) = state.apply_lock.try_lock_recover()
     {
-        super::apply::apply_config_locked(state, &held);
+        super::apply::apply_config_locked(state, held);
     }
 }
 

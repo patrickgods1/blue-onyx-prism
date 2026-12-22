@@ -126,6 +126,17 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   again after 10 s, and each try could keep another copy of it in GPU memory. Now the model runs on the CPU
   (or another GPU) until the driver answers or the service is restarted, and Home says so. A benchmark in the
   service does not start on such a GPU, and labelling with one of your models uses the next device.
+- **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
+  nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
+  device, or with the Download button for a model that had failed without it, was installed but not used: the
+  model stayed on another device or failed until someone restarted. The same happened when a model was
+  switched to a runtime downloaded earlier. The server now restarts itself to load it, and the message after
+  such a switch says so. The large CUDA downloads count too when you fetch them by hand with
+  `allow_large_downloads` off: one restart, once both are installed. If another build of ONNX Runtime is in
+  use already, the service itself must restart.
+- **A restart no longer ends the server when no runtime loads.** If an installed runtime turns out not to work
+  and there is no other, the server goes back to the settings it ran with and keeps serving its pages; the
+  models show why they failed. Before, the program ended.
 
 ### Security
 

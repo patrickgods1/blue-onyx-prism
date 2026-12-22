@@ -3,15 +3,17 @@
 //! One *generation* is one [`ModelRegistry`] plus its [`AppState`]. `POST /config/restart`
 //! cancels the generation token: the loop reloads the config file, applies a changed log level,
 //! and starts the next generation. If the new config fails to start, the previous one is
-//! restored. Cancelling the `shutdown` token (Ctrl-C/SIGTERM in the CLI, Stop in the service)
+//! restored, then also without any runtime: a server that was serving goes on. Cancelling the `shutdown` token (Ctrl-C/SIGTERM in the CLI, Stop in the service)
 //! ends the loop.
 //!
 //! On-demand resources (phase 7.3): before each generation the [`Provisioner`] (which owns the
 //! download manager for the whole run) works out what the config is missing and queues it.
-//! When a runtime the generation can use gets installed, a watcher thread restarts the
-//! generation the same way `/config/restart` does, but starts from the live in-memory config (runtime
-//! libraries load once per generation); an installed model file reloads only the models that
-//! failed without it.
+//! When a runtime the generation can use gets installed, a watcher thread (one in every
+//! generation, also in one that needs nothing) restarts the generation the same way
+//! `/config/restart` does, but starts from the live in-memory config (runtime libraries load once
+//! per generation); an installed model file reloads only the models that failed without it. A
+//! config change that puts a model on a runtime installed since the generation started asks for
+//! the same restart ([`crate::resources::provision::runtime_to_load`]).
 //!
 //! The HTTP listener is bound once per run and serves [`server::Shared`]: a restart builds the
 //! next generation while the old one keeps answering, swaps it in once its models are ready (at
@@ -49,11 +51,13 @@ use crate::cli::LogReloadHandle;
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::registry::ModelRegistry;
+use crate::resources::manager::Subscription;
 use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
+use crate::sync::LockExt;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -319,10 +323,9 @@ impl Generation {
 
 /// A generation [`Process::build_generation`] made, not serving yet.
 struct Built {
-    /// Cancelled by `POST /config/restart` or an installed runtime: the loop builds the next one.
+    /// Cancelled by `POST /config/restart` or for an installed runtime
+    /// ([`AppState::restart_for_runtime`]): the loop builds the next one.
     generation: CancellationToken,
-    /// Set by the resource watcher when what it installed needs a restart to load.
-    resources_restart: Arc<AtomicBool>,
     /// The ONNX Runtime flavor the process has loaded (fixed once an earlier generation loaded
     /// one; else this one's).
     loaded_ort: Option<crate::resources::catalog::Flavor>,
@@ -540,7 +543,14 @@ impl Process {
         workers: &CancellationToken,
         provision: &Arc<Provision>,
         previous: Option<std::sync::Weak<ModelRegistry>>,
+        restoring: bool,
     ) -> Result<ModelRegistry> {
+        #[cfg(test)]
+        if let Some(fake) =
+            runtime_tests::fake_registry(self, config, workers, provision, restoring)
+        {
+            return Ok(fake);
+        }
         ModelRegistry::start_replacing(
             config,
             &self.parts.metrics,
@@ -548,6 +558,7 @@ impl Process {
             Some(provision),
             Some(&crate::benchmark::results_path(&self.parts.config_path)),
             previous,
+            restoring,
         )
     }
 
@@ -555,14 +566,17 @@ impl Process {
     /// stop timeline sweeps, the generation and worker tokens, the provisioning plan, the
     /// registry (models compile in the background), its `AppState`, the data-root warning, the
     /// API token, the resource watcher and the model supervisor. `serving` is the registry of
-    /// the generation it replaces; `loaded_ort` the flavor an earlier generation loaded. An
-    /// error: the registry did not start (no thread was spawned; the caller decides what next).
+    /// the generation it replaces; `loaded_ort` the flavor an earlier generation loaded.
+    /// `restoring`: it goes back to the config that ran before, so it starts even when no runtime
+    /// loads (the server that was serving goes on). An error: the registry did not start (no
+    /// thread was spawned; the caller decides what next).
     fn build_generation(
         &self,
         config: &Config,
         shutdown: &CancellationToken,
         serving: Option<std::sync::Weak<ModelRegistry>>,
         loaded_ort: Option<crate::resources::catalog::Flavor>,
+        restoring: bool,
     ) -> Result<Built> {
         // The decode ceiling follows the generation's config (and every later config change,
         // see `ConfigStore`).
@@ -570,8 +584,11 @@ impl Process {
         stop::remember_data_root(&config.data_root());
         let generation = shutdown.child_token();
         let workers = shutdown.child_token();
+        // Before the plan is made: a download that ends right after it is heard of.
+        let events = self.provisioner.subscribe();
         let provision = Arc::new(self.provisioner.prepare(config, loaded_ort));
-        let registry = Arc::new(self.start_registry(config, &workers, &provision, serving)?);
+        let registry =
+            Arc::new(self.start_registry(config, &workers, &provision, serving, restoring)?);
         info!(models = ?registry.names(), "models registered (compiling in the background)");
         let loaded_ort = loaded_ort.or_else(|| registry.loaded_runtimes().ort);
         let state = self.state_for(
@@ -588,17 +605,15 @@ impl Process {
             download_dir: Some(self.parts.auth.data_root().to_path_buf()),
             ..config.clone()
         });
-        let resources_restart = Arc::new(AtomicBool::new(false));
         let watcher = spawn_watcher(
+            events,
             provision,
             Arc::downgrade(&state),
             generation.clone(),
-            resources_restart.clone(),
         );
         let supervisor = crate::supervisor::spawn(Arc::downgrade(&state), generation.clone());
         Ok(Built {
             generation,
-            resources_restart,
             loaded_ort,
             next: Generation {
                 state,
@@ -1140,6 +1155,10 @@ fn run_server_inner(
     // built is newer, and wins over `config` (see `ConfigStore::adopt`).
     let mut based_on = process.parts.config.revision();
     let mut first = true;
+    // Why the generation that is being built was asked for: a runtime was installed.
+    let mut for_runtime = false;
+    // It goes back to the config that ran before.
+    let mut restoring = false;
     loop {
         if !first {
             process
@@ -1153,16 +1172,28 @@ fn run_server_inner(
         // next generation is built while the old one keeps answering, then swapped in, and the
         // old workers stop once its requests have drained. Cancelling `shutdown` stops all.
         let serving = run.old.as_ref().map(|g| Arc::downgrade(&g.registry));
-        let built = match process.build_generation(&config, &shutdown, serving, loaded_ort) {
+        let built = match process.build_generation(
+            &config,
+            &shutdown,
+            serving,
+            loaded_ort,
+            std::mem::take(&mut restoring),
+        ) {
             Ok(b) => b,
             Err(e) => match previous.take() {
                 Some(prev) => {
                     // The previous generation (if any) stays current meanwhile.
-                    error!(
-                        "restart with the new config failed: {e:#}; restoring the previous config"
-                    );
+                    let why = if for_runtime {
+                        "to load an installed runtime"
+                    } else {
+                        "with the new config"
+                    };
+                    error!("restart {why} failed: {e:#}; restoring the previous config");
                     config = prev;
-                    adopt = Some("restart failed: previous config restored");
+                    restoring = true;
+                    // Nobody asked a restart for a runtime to change the config, so what was
+                    // saved since `prev` stays: the apply below brings it to the generation.
+                    adopt = (!for_runtime).then_some("restart failed: previous config restored");
                     continue;
                 }
                 None => return run.finish(Err(e), &timeline),
@@ -1170,7 +1201,6 @@ fn run_server_inner(
         };
         let Built {
             generation,
-            resources_restart,
             loaded_ort: now_loaded,
             next: mut current,
         } = built;
@@ -1234,6 +1264,8 @@ fn run_server_inner(
 
         // Serve until a restart, a shutdown, or the server failing.
         let server_ended = run.serve_until_event(&generation);
+        // Set before the cancel that ended the wait.
+        for_runtime = current.state.runtime_restart.load(Ordering::SeqCst);
         // From here on `current` is the generation to retire (by the next one, or on the way
         // out).
         run.old = Some(current);
@@ -1256,7 +1288,7 @@ fn run_server_inner(
         }
         process.stop_benchmark();
 
-        if resources_restart.load(Ordering::SeqCst) {
+        if for_runtime {
             info!("restarting the registry to load downloaded resources");
             let (revision, next) = config_for_resources_restart(&process.parts.config);
             based_on = revision;
@@ -1334,21 +1366,28 @@ impl CancelSignal {
     }
 }
 
-/// Watch the download manager during one generation and log every outcome. When a model file
+/// Watch the run's downloads during one generation and log every outcome. When a model file
 /// is installed, the models of this generation that failed for want of it reload on their own
 /// (per-model reload, [`server::reload_models`]); models waiting for it load by themselves.
-/// When a runtime that this generation can use is installed, the generation restarts (sets
-/// `restart`, cancels `generation`): runtime libraries are loaded once per generation, when
+/// When a runtime that this generation can use is installed, the generation restarts
+/// ([`AppState::restart_for_runtime`]): runtime libraries are loaded once per generation, when
 /// its `Runtimes` is built. The plan of the latest per-model reload (if any) supersedes
-/// `provision`. None when nothing is being downloaded.
+/// `provision`. A large runtime that the plan only offers and a person fetched counts too, once all
+/// that its model needs is there ([`Provision::restart_for`]).
+///
+/// It runs in every generation, also in one that needs nothing: a device change or a Download
+/// button can start the first download at any time. It acts on `events` only (subscribed to
+/// before `provision` was made), never on what it finds installed, so nothing but a finished
+/// download makes it restart anything. A runtime that got installed while no plan listed it is
+/// the business of the config change that needs it ([`crate::resources::provision::runtime_to_load`]).
+///
+/// None when the thread could not be started (warned): only a restart by hand loads a runtime then.
 fn spawn_watcher(
+    events: Subscription,
     provision: Arc<Provision>,
     state: std::sync::Weak<AppState>,
     generation: CancellationToken,
-    restart: Arc<AtomicBool>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    let manager = provision.manager()?.clone();
-    let events = manager.subscribe();
     std::thread::Builder::new()
         .name("resources".into())
         .spawn(move || {
@@ -1367,14 +1406,20 @@ fn spawn_watcher(
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let registry = state.registry.clone();
+                let registry = &state.registry;
+                // A config change that queued this download may not have recorded its plan yet.
+                let Some(applying) = wait_for_apply(&state, &generation) else {
+                    return;
+                };
                 let plan = registry
                     .latest_provision()
                     .unwrap_or_else(|| provision.clone());
+                drop(applying);
                 let Some(res) = plan
                     .resolution
                     .needs
                     .iter()
+                    .chain(&plan.resolution.optional)
                     .map(|n| n.resource)
                     .find(|r| r.id == id)
                 else {
@@ -1404,15 +1449,20 @@ fn spawn_watcher(
                     .filter(|w| !w.state.is_ready() || plan.is_blocked_on_runtime(&w.name))
                     .map(|w| w.name.clone())
                     .collect();
-                drop(state);
-                match plan.restart_for(res, &not_ready) {
+                let running = state.running();
+                let root = running.data_root();
+                let installed = crate::resources::resolve::detect_installed(&running, &root, None);
+                let (ort, ort_held) = state
+                    .resources
+                    .as_ref()
+                    .map_or((None, false), |ctx| (ctx.ort_loaded, ctx.ort_held()));
+                match plan.restart_for(res, &not_ready, ort, ort_held, |id| installed.has(id)) {
                     Ok(()) => {
                         info!(
                             resource = id,
                             "runtime installed; starting a new registry generation to load it"
                         );
-                        restart.store(true, Ordering::SeqCst);
-                        generation.cancel();
+                        state.restart_for_runtime();
                         return;
                     }
                     Err(why) => info!(resource = id, "no restart needed: {why}"),
@@ -1423,10 +1473,32 @@ fn spawn_watcher(
         .ok()
 }
 
+/// `apply_lock` of `state`, or None as soon as `generation` is cancelled: whoever retires the
+/// generation joins the watcher, and must not wait for a config change as well. Almost never
+/// held; a change that holds it is done within seconds.
+fn wait_for_apply<'a>(
+    state: &'a AppState,
+    generation: &CancellationToken,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    loop {
+        if generation.is_cancelled() {
+            return None;
+        }
+        if let Some(held) = state.apply_lock.try_lock_recover() {
+            return Some(held);
+        }
+        crate::sync::nap(Duration::from_millis(20), generation);
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::ModelConfig;
+    use std::sync::atomic::AtomicBool;
 
     /// The watchdog reaches an all-interfaces listener over loopback of the same family, and a
     /// listener bound to one address at that address.

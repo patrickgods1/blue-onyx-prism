@@ -8,7 +8,8 @@
 //!   installed, in the same generation.
 //! - **Runtimes** (OpenVINO, an ONNX Runtime flavor, the CUDA libraries): runtimes are created
 //!   once per generation, so when one is installed the runner starts a new generation
-//!   ([`Provision::restart_for`]). While it downloads, a model whose file is present and which
+//!   ([`Provision::restart_for`]), and so does a config change that needs one installed since the
+//!   generation started ([`runtime_to_load`]). While it downloads, a model whose file is present and which
 //!   has some runnable option *now* (e.g. OpenVINO CPU while ONNX Runtime CUDA downloads) loads
 //!   on that in the meantime; otherwise it waits.
 //! - A second ONNX Runtime flavor while one is already loaded in this process cannot be used
@@ -24,12 +25,14 @@
 //! - Downloads are queued model files first, then CPU-fallback runtimes (small, so something can
 //!   run early), then the rest.
 
-use super::catalog::{Flavor, Resource, ResourceKind};
-use super::manager::{self, Manager, ManagerOptions, State};
+use super::catalog::{self, Flavor, Resource, ResourceKind};
+use super::manager::{self, Manager, ManagerOptions, State, Subscribers, Subscription};
 use super::resolve::{self, Need, Resolution};
+use crate::backend::spec::{Runtime, Target};
 use crate::config::Config;
+use crate::model::name::same_model_name;
 use crate::sync::LockExt;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -62,7 +65,9 @@ impl std::fmt::Debug for ProvisionOptions {
     }
 }
 
-/// Owns the download manager (and the YOLO26 exporter) across registry generations.
+/// Owns the download manager (and the YOLO26 exporter) across registry generations, and the list
+/// of who hears of its downloads ([`Self::subscribe`]): the manager is made when something is
+/// first downloaded, which can be long after a generation started.
 ///
 /// The run's stop calls [`Self::stop_for_exit`] explicitly (RA restart-2): the exporter's and the
 /// manager's own `Drop` would only run once the last `Arc` of this provisioner goes, which a
@@ -73,6 +78,8 @@ impl std::fmt::Debug for ProvisionOptions {
 pub struct Provisioner {
     manager: std::sync::Mutex<Option<Arc<Manager>>>,
     exporter: std::sync::Mutex<Option<Arc<super::export::Exporter>>>,
+    /// Who hears of finished downloads ([`Self::subscribe`]).
+    subscribers: Subscribers,
     opts: ProvisionOptions,
     /// [`Self::stop_for_exit`] ran.
     stopped: std::sync::atomic::AtomicBool,
@@ -124,6 +131,7 @@ impl Provisioner {
         Self {
             manager: std::sync::Mutex::new(None),
             exporter: std::sync::Mutex::new(None),
+            subscribers: Subscribers::default(),
             opts,
             stopped: std::sync::atomic::AtomicBool::new(false),
         }
@@ -160,6 +168,17 @@ impl Provisioner {
         e
     }
 
+    /// Finished and failed downloads of this run from now on, until the subscription is dropped;
+    /// also those of a manager that is made later.
+    pub fn subscribe(&self) -> Subscription {
+        self.subscribers.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscribers(&self) -> &Subscribers {
+        &self.subscribers
+    }
+
     /// The manager, once something was queued.
     pub fn manager(&self) -> Option<Arc<Manager>> {
         self.manager.lock_recover().clone()
@@ -185,6 +204,7 @@ impl Provisioner {
                 .unwrap_or(manager::SERVICE_MAX_ATTEMPTS),
         );
         mo.lock_wait = Some(SERVICE_LOCK_WAIT);
+        mo.subscribers = self.subscribers.clone();
         if let Some(b) = self.opts.backoff {
             mo.backoff = b;
         }
@@ -243,7 +263,7 @@ impl Provisioner {
                      allow_large_downloads, or press Update on the Config page, to download it",
                     n.id(),
                     n.resource.version,
-                    super::catalog::format_size(n.size()),
+                    catalog::format_size(n.size()),
                     old
                 ),
                 (Some(old), Some(why)) => info!(
@@ -253,13 +273,13 @@ impl Provisioner {
                     n.blocking_models.join(", "),
                     n.id(),
                     n.resource.version,
-                    super::catalog::format_size(n.size())
+                    catalog::format_size(n.size())
                 ),
                 _ => info!(
                     "{} could use {} ({}); set allow_large_downloads to download it",
                     n.blocking_models.join(", "),
                     n.id(),
-                    super::catalog::format_size(n.size())
+                    catalog::format_size(n.size())
                 ),
             }
         }
@@ -332,6 +352,7 @@ impl Provisioner {
             auto_download: config.auto_download,
             loaded_ort,
             in_flight,
+            installed: installed.resources,
         }
     }
 }
@@ -367,7 +388,7 @@ fn runtimes_to_load(
                 && hw.has_vendor(crate::backend::detect::GpuVendor::Nvidia);
             dirs.push(dir.to_path_buf());
             if cuda {
-                dirs.push(root.join(super::catalog::CUDA_LIBS_DEST));
+                dirs.push(root.join(catalog::CUDA_LIBS_DEST));
             }
         }
     }
@@ -410,6 +431,8 @@ pub struct Provision {
     pub loaded_ort: Option<Flavor>,
     /// With `auto_download: false`: keys of downloads started by hand that models may wait for.
     in_flight: std::collections::HashSet<String>,
+    /// Ids of the runtimes and libraries that were installed when this plan was made.
+    installed: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Provision {
@@ -614,6 +637,7 @@ impl Provision {
             auto_download: config.auto_download,
             loaded_ort: None,
             in_flight: Default::default(),
+            installed: BTreeSet::new(),
         }
     }
 
@@ -674,11 +698,26 @@ impl Provision {
         self.manager.as_ref()
     }
 
-    /// Whether installing `resource` warrants a new generation: it is a runtime, this process
-    /// can still load it (not a second ONNX Runtime flavor), and some model of this generation
-    /// is not served on its planned device yet (`not_ready`: names of models that are not
-    /// `Ready`, or loaded on an interim device).
-    pub fn restart_for(&self, resource: &Resource, not_ready: &[String]) -> Result<(), String> {
+    /// Whether `resource`, just installed, warrants a new generation: it is a runtime, this process
+    /// can still load it, and some model of this generation is not served on its planned device
+    /// yet (`not_ready`: names of models that are not `Ready`, or loaded on an interim device).
+    ///
+    /// `ort` is the ONNX Runtime flavor this process loaded, not the one this plan was made with:
+    /// the first generation loads its flavor after its plan is made. `ort_held`: it holds a library,
+    /// also one that does not work ([`crate::backend::held_onnxruntime`]).
+    ///
+    /// A runtime that is only on offer ([`Resolution::optional`]: a large one, not allowed by itself)
+    /// was fetched by a person who wants it used, though the model is ready on another device. It
+    /// counts once all that the model's device needs is `installed`, as the CUDA flavor does nothing
+    /// for it without its libraries. An update never does: what is installed keeps working.
+    pub fn restart_for(
+        &self,
+        resource: &Resource,
+        not_ready: &[String],
+        ort: Option<Flavor>,
+        ort_held: bool,
+        installed: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
         if resource.kind.is_model() {
             return Err("model files are loaded without a restart".into());
         }
@@ -688,13 +727,33 @@ impl Provision {
         if resource.kind == ResourceKind::Tool {
             return Err("tools are not loaded by the service".into());
         }
-        if let (Some(f), Some(loaded)) = (resource.flavor(), self.loaded_ort)
-            && f != loaded
-        {
+        // Only the CUDA flavor uses the CUDA libraries.
+        let libs = resource.kind == ResourceKind::CudaLibs;
+        let flavor = resource.flavor().or(libs.then_some(Flavor::Cuda));
+        if flavor.is_some() && ort_held && ort != flavor {
+            let held = ort.map_or("a library that does not work".into(), |f| format!("'{f}'"));
             return Err(format!(
-                "ONNX Runtime '{loaded}' is already loaded in this process; '{f}' is used after \
-                 the process restarts"
+                "ONNX Runtime ({held}) is already loaded in this process; {} is used after the \
+                 process restarts",
+                resource.id
             ));
+        }
+        let offers = &self.resolution.optional;
+        if let Some(offer) = offers.iter().find(|n| n.id() == resource.id) {
+            if offer.update_from.is_some() || offer.blocking_models.is_empty() {
+                return Err("no model waits for it".into());
+            }
+            let missing = offers.iter().find(|n| {
+                n.device == offer.device
+                    && n.blocking_models
+                        .iter()
+                        .any(|m| offer.blocking_models.contains(m))
+                    && (n.unusable.is_some() || (n.update_from.is_none() && !installed(n.id())))
+            });
+            return match missing {
+                Some(n) => Err(format!("{} is needed with it", n.id())),
+                None => Ok(()),
+            };
         }
         let blocked = self
             .blocks
@@ -713,6 +772,43 @@ impl Provision {
     pub fn is_blocked_on_runtime(&self, model: &str) -> bool {
         self.blocks(model).iter().any(Block::is_runtime)
     }
+}
+
+/// The runtime that a model of `names`, just reloaded on `plan`, is planned on, and that this
+/// generation cannot have loaded: it is installed now, but was not when the generation started
+/// (`started`, its own first plan). None: no such runtime, or one only a process restart loads.
+///
+/// `ort_held`: this process holds an ONNX Runtime library ([`crate::backend::held_onnxruntime`]),
+/// also one that failed to initialise; no other can be loaded then.
+///
+/// Compared with what was installed, never with what is loaded: the generation that follows has
+/// the runtime at its start even when the library then does not load, so one that is broken is
+/// tried once and not at every save.
+pub fn runtime_to_load(
+    started: &Provision,
+    plan: &Provision,
+    names: &[String],
+    ort_held: bool,
+) -> Option<&'static str> {
+    let is_new = |id: &&str| plan.installed.contains(*id) && !started.installed.contains(*id);
+    let reloaded = |m: &&resolve::ModelPlan| names.iter().any(|n| same_model_name(n, &m.model));
+    let models = plan.resolution.models.iter().filter(reloaded);
+    models.filter_map(|m| m.device).find_map(|device| {
+        let (flavor, libs) = match device.runtime {
+            Runtime::OpenVino => return Some(catalog::OPENVINO_RUNTIME_ID).filter(is_new),
+            Runtime::Ort => (
+                plan.resolution.ort_flavor.filter(|_| !ort_held),
+                // Of no use before their flavor is there.
+                matches!(device.target, Target::Cuda | Target::TensorRt)
+                    && match ort_held {
+                        true => plan.loaded_ort == Some(Flavor::Cuda),
+                        false => plan.installed.contains(Flavor::Cuda.resource_id()),
+                    },
+            ),
+        };
+        let flavor = flavor.map(Flavor::resource_id).filter(is_new);
+        flavor.or_else(|| libs.then_some(catalog::CUDA_LIBS_ID).filter(is_new))
+    })
 }
 
 /// Log line for a manager event.
@@ -740,8 +836,9 @@ pub fn describe_event(ev: &manager::Event) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::backend::detect::{GpuAdapter, GpuVendor, HardwareInfo};
     use crate::config::ModelConfig;
 
     /// After a *Restart server* with an `onnxruntime_dir` that holds no library (or none named any
@@ -778,6 +875,240 @@ mod tests {
             if cfg!(feature = "onnxruntime") {
                 assert_eq!(ort_needs(None), 1, "{named:?}: needed without one");
             }
+        }
+    }
+
+    /// Generations that start and end while nothing is downloaded leave no listener behind.
+    #[test]
+    fn a_dropped_subscription_leaves_the_list() {
+        let p = Provisioner::new();
+        let kept = p.subscribe();
+        for _ in 0..10 {
+            drop(p.subscribe());
+        }
+        assert_eq!(p.subscribers().len(), 1);
+        let ev = manager::Event::Installed {
+            key: "k".into(),
+            id: catalog::OPENVINO_RUNTIME_ID,
+            target: "t".into(),
+        };
+        p.subscribers().emit(&ev);
+        assert_eq!(kept.try_recv(), Ok(ev));
+        drop(kept);
+        assert_eq!(p.subscribers().len(), 0);
+    }
+
+    /// The plan of `m` on `device` on a Linux machine with an NVIDIA GPU where `ids` are installed.
+    fn plan_on(device: &str, ids: &[&str], loaded_ort: Option<Flavor>) -> Provision {
+        plan_with(device, ids, loaded_ort, true)
+    }
+
+    /// [`plan_on`] with `allow_large_downloads` at `large`.
+    pub(crate) fn plan_with(
+        device: &str,
+        ids: &[&str],
+        loaded_ort: Option<Flavor>,
+        large: bool,
+    ) -> Provision {
+        let gpu = GpuAdapter {
+            vendor: GpuVendor::Nvidia,
+            name: "NVIDIA GeForce RTX 3060".into(),
+            vram_mb: 12288,
+            index: 0,
+            discrete: true,
+            cuda: None,
+        };
+        let hw = HardwareInfo::new("linux", "x86_64", vec![gpu]);
+        let config = Config {
+            allow_large_downloads: large,
+            models: vec![ModelConfig {
+                name: Some("M".into()),
+                path: "m.onnx".into(),
+                device: Some(device.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let installed = resolve::Installed {
+            active_ort: loaded_ort,
+            ort_in_build: true,
+            ..Default::default()
+        }
+        .with_resources(ids)
+        .with_files(&["m.onnx"]);
+        Provision {
+            resolution: resolve::needed(&config, &hw, &installed),
+            loaded_ort,
+            installed: installed.resources,
+            ..Provision::none(&config)
+        }
+    }
+
+    #[test]
+    fn a_reloaded_model_asks_for_a_runtime_installed_since_the_start() {
+        const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+        const LIBS: &str = catalog::CUDA_LIBS_ID;
+        let (cpu, cuda) = (Flavor::Cpu.resource_id(), Flavor::Cuda.resource_id());
+        type Case<'a> = (
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            Option<Flavor>,
+            Option<&'a str>,
+        );
+        // The device, what was installed at the start and what is now, the loaded flavor.
+        let cases: &[Case] = &[
+            ("openvino:cpu", &[cpu], &[cpu, OV], None, Some(OV)),
+            ("openvino:cpu", &[cpu, OV], &[cpu, OV], None, None),
+            (
+                "openvino:cpu",
+                &[cpu],
+                &[cpu, OV],
+                Some(Flavor::Cpu),
+                Some(OV),
+            ),
+            // Not there yet: its download ends with an event.
+            ("openvino:cpu", &[cpu], &[cpu], None, None),
+            // Installed since, but the model does not run on it.
+            ("openvino:cpu", &[OV], &[OV, cpu], None, None),
+            ("ort:cpu", &[OV], &[OV, cpu], None, Some(cpu)),
+            ("ort:cpu", &[OV, cpu], &[OV, cpu, LIBS], None, None),
+            ("ort:cuda:0", &[OV], &[OV, cuda, LIBS], None, Some(cuda)),
+            // The libraries do nothing before their flavor is there.
+            ("ort:cuda:0", &[OV], &[OV, LIBS], None, None),
+            (
+                "ort:cuda:0",
+                &[OV, cuda],
+                &[OV, cuda, LIBS],
+                None,
+                Some(LIBS),
+            ),
+            (
+                "ort:cuda:0",
+                &[OV, cuda],
+                &[OV, cuda, LIBS],
+                Some(Flavor::Cuda),
+                Some(LIBS),
+            ),
+            (
+                "ort:cuda:0",
+                &[OV, cuda, LIBS],
+                &[OV, cuda, LIBS],
+                None,
+                None,
+            ),
+            // Another flavor is held: only a process restart loads this one, or uses its libraries.
+            (
+                "ort:cuda:0",
+                &[OV, cpu],
+                &[OV, cpu, cuda, LIBS],
+                Some(Flavor::Cpu),
+                None,
+            ),
+        ];
+        for (device, before, now, loaded, want) in cases {
+            let started = plan_on("openvino:cpu", before, None);
+            let plan = plan_on(device, now, *loaded);
+            let planned = plan.resolution.models[0].device.unwrap();
+            assert_eq!(planned.to_string(), *device);
+            let ask = |names: &[&str], held| {
+                let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                runtime_to_load(&started, &plan, &names, held)
+            };
+            let what = format!("{device}: {before:?} -> {now:?}, {loaded:?} loaded");
+            assert_eq!(ask(&["m"], loaded.is_some()), *want, "{what}");
+            // Only a model that is being reloaded asks.
+            assert_eq!(ask(&["other"], false), None, "{what}");
+            assert_eq!(ask(&[], false), None, "{what}");
+        }
+        // Held, but it failed to initialise: no flavor counts as loaded, and no other loads.
+        let started = plan_on("openvino:cpu", &[OV], None);
+        let plan = plan_on("ort:cuda:0", &[OV, cuda, LIBS], None);
+        assert_eq!(runtime_to_load(&started, &plan, &["m".into()], true), None);
+    }
+
+    /// With `allow_large_downloads` off, a config change asks for what is there as the end of a
+    /// download does: only once the flavor and its libraries both are.
+    #[test]
+    fn a_reloaded_model_asks_for_large_runtimes_fetched_by_hand_together() {
+        const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+        const LIBS: &str = catalog::CUDA_LIBS_ID;
+        let cuda = Flavor::Cuda.resource_id();
+        let started = plan_with("openvino:cpu", &[OV], None, false);
+        let cases: [(&[&str], _, _); 4] = [
+            (&[OV, cuda], None, None),
+            (&[OV, LIBS], None, None),
+            (&[OV, cuda, LIBS], None, Some(cuda)),
+            (&[OV, cuda, LIBS], Some(Flavor::Cpu), None),
+        ];
+        for (now, held, want) in cases {
+            let plan = plan_with("ort:cuda:0", now, held, false);
+            let ask = runtime_to_load(&started, &plan, &["m".into()], held.is_some());
+            assert_eq!(ask, want, "{now:?}, {held:?} held");
+        }
+    }
+
+    /// Without `allow_large_downloads` the CUDA downloads are only on offer, and the model is ready
+    /// on another device: fetched by hand, they are loaded once both are there.
+    #[test]
+    fn large_runtimes_fetched_by_hand_are_loaded_together() {
+        const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+        const LIBS: &str = catalog::CUDA_LIBS_ID;
+        let cuda = Flavor::Cuda.resource_id();
+        let plan = plan_with("ort:cuda:0", &[OV], None, false);
+        let ids = |needs: &[Need]| needs.iter().map(Need::id).collect::<Vec<_>>();
+        assert_eq!(ids(&plan.resolution.optional), [cuda, LIBS]);
+        let resource = |plan: &Provision, id| {
+            let mut listed = plan.resolution.optional.iter();
+            listed.find(|n| n.id() == id).unwrap().resource
+        };
+        let restarts = |plan: &Provision, id, now: &[&str], ort: Option<Flavor>, held| {
+            plan.restart_for(resource(plan, id), &[], ort, held, |id| now.contains(&id))
+                .is_ok()
+        };
+        for (first, second) in [(cuda, LIBS), (LIBS, cuda)] {
+            assert!(!restarts(&plan, first, &[OV, first], None, false));
+            assert!(restarts(&plan, second, &[OV, cuda, LIBS], None, false));
+            // Another flavor is held, or a library that did not work.
+            for ort in [Some(Flavor::Cpu), None] {
+                assert!(!restarts(&plan, second, &[OV, cuda, LIBS], ort, true));
+            }
+        }
+
+        // The flavor was there before; this process may have loaded it for the CPU.
+        let plan = plan_with("ort:cuda:0", &[OV, cuda], None, false);
+        assert_eq!(ids(&plan.resolution.optional), [LIBS]);
+        for ort in [None, Some(Flavor::Cuda)] {
+            let all = [OV, cuda, LIBS];
+            assert!(restarts(&plan, LIBS, &all, ort, ort.is_some()));
+        }
+
+        // An update keeps for the next process, also one the device cannot do without.
+        let mut plan = plan_with("ort:cuda:0", &[OV], None, false);
+        plan.resolution.optional[0].update_from = Some("1.0".into());
+        assert!(!restarts(&plan, cuda, &[OV, cuda, LIBS], None, false));
+        assert!(restarts(&plan, LIBS, &[OV, cuda, LIBS], None, false));
+        plan.resolution.optional[0].unusable = Some("no kernels".into());
+        assert!(!restarts(&plan, cuda, &[OV, cuda, LIBS], None, false));
+        assert!(!restarts(&plan, LIBS, &[OV, cuda, LIBS], None, false));
+    }
+
+    /// A second flavor lands, or the libraries only that one uses, while the first one is held.
+    /// The plan of the first generation knows of none.
+    #[test]
+    fn a_second_flavor_needs_no_new_generation() {
+        let plan = plan_on("ort:cuda:0", &[Flavor::Cpu.resource_id()], None);
+        for id in [Flavor::Cuda.resource_id(), catalog::CUDA_LIBS_ID] {
+            let need = plan.resolution.needs.iter().find(|n| n.id() == id);
+            let ask = |ort, held| {
+                plan.restart_for(need.unwrap().resource, &["m".into()], ort, held, |_| true)
+            };
+            for ort in [Some(Flavor::Cpu), None] {
+                let why = ask(ort, true).unwrap_err();
+                assert!(why.contains("after the process restarts"), "{id}: {why}");
+            }
+            assert_eq!(ask(None, false), Ok(()), "{id}");
+            assert_eq!(ask(Some(Flavor::Cuda), true), Ok(()), "{id}");
         }
     }
 }

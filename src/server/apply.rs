@@ -2,6 +2,8 @@
 
 use super::AppState;
 use crate::config::Config;
+use crate::resources::catalog::{self, Platform};
+use crate::resources::provision::runtime_to_load;
 use crate::sync::LockExt;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -16,6 +18,9 @@ pub(crate) struct Applied {
     pub queued: Vec<String>,
     /// Models whose change could not be applied (they stay pending).
     pub errors: Vec<String>,
+    /// Id of a runtime a reloaded model needs that only a new generation loads: one was asked for
+    /// ([`crate::resources::provision::runtime_to_load`]).
+    pub to_load: Option<&'static str>,
 }
 
 impl Applied {
@@ -43,6 +48,13 @@ impl Applied {
                 self.queued.join(", ")
             ));
         }
+        if let Some(id) = self.to_load {
+            let here = Platform::current();
+            let title = catalog::find(id, here.os, here.arch).map_or(id, |r| r.title);
+            parts.push(format!(
+                "{title} is installed; the server restarts to load it."
+            ));
+        }
         if !self.errors.is_empty() {
             parts.push(format!("Not applied: {}.", self.errors.join("; ")));
         }
@@ -62,17 +74,16 @@ impl Applied {
 /// Runtime-level globals keep their running values until a restart. Idempotent; one at a
 /// time.
 pub(crate) fn apply_config(state: &AppState) -> Applied {
-    let held = state.apply_lock.lock_recover();
-    apply_config_locked(state, &held)
+    apply_config_locked(state, state.apply_lock.lock_recover())
 }
 
-/// [`apply_config`] for a caller that holds `state.apply_lock` (the guard proves it): a save
+/// [`apply_config`] for a caller that holds `state.apply_lock` (`held`, released here): a save
 /// writes and applies under one lock, so no other applier (a page's config sync, the runner
 /// after a restart) applies its edit in between and leaves its message without what it
 /// reloaded.
 pub(crate) fn apply_config_locked(
     state: &AppState,
-    _held: &std::sync::MutexGuard<'_, ()>,
+    held: std::sync::MutexGuard<'_, ()>,
 ) -> Applied {
     let (revision, current) = state.config.snapshot();
     let running = state.running();
@@ -117,6 +128,11 @@ pub(crate) fn apply_config_locked(
                 }
             }
         }
+        if let (Some(ctx), Some(plan)) = (&state.resources, &provision)
+            && out.errors.is_empty()
+        {
+            out.to_load = runtime_to_load(&ctx.provision, plan, &names, ctx.ort_held());
+        }
     } else {
         // Registries built from handles cannot spawn workers: the changes stay pending.
         for name in &names {
@@ -134,6 +150,15 @@ pub(crate) fn apply_config_locked(
     state
         .applied_revision
         .store(revision, std::sync::atomic::Ordering::Release);
+    drop(held);
+    if let Some(id) = out.to_load {
+        info!(
+            resource = id,
+            "a model needs a runtime installed since this registry generation started; starting a \
+             new one to load it"
+        );
+        state.restart_for_runtime();
+    }
     out
 }
 
@@ -530,5 +555,98 @@ mod tests {
         .await;
         let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(j["restartNeeded"], false);
+    }
+
+    /// A state on the fake runtime whose generation started without OpenVINO, which was put in
+    /// place since; its model is switched off.
+    fn state_with_a_new_runtime(dir: &std::path::Path) -> Arc<AppState> {
+        use crate::resources::provision::Provisioner;
+        use crate::resources::status::ResourcesCtx;
+        let model = dir.join("m.onnx");
+        std::fs::write(&model, b"fake").unwrap();
+        // Any ONNX Runtime will do: the model's CPU fallback must not be missing.
+        let ort = dir.join("onnxruntime").join("cpu");
+        std::fs::create_dir_all(&ort).unwrap();
+        std::fs::write(
+            ort.join(crate::backend::libs::ort_library_file_name()),
+            b"x",
+        )
+        .unwrap();
+        let config = Config {
+            download_dir: Some(dir.to_path_buf()),
+            onnxruntime_dir: Some(ort),
+            models: vec![crate::config::ModelConfig {
+                name: Some("m".into()),
+                path: model,
+                device: Some("openvino:cpu".into()),
+                enabled: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let provisioner = Arc::new(Provisioner::new());
+        let provision = Arc::new(provisioner.prepare(&config, None));
+        assert!(!provision.has_needs());
+        let registry = crate::registry::ModelRegistry::fake_for_test(
+            &config,
+            Some(&provision),
+            Default::default(),
+            Default::default(),
+        );
+        let mut state = AppState::new(
+            Arc::new(registry),
+            Arc::new(crate::metrics::Metrics::new("0")),
+            config,
+            dir.join("cfg.json"),
+        );
+        state.resources = Some(ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        });
+        let openvino = dir.join("openvino");
+        std::fs::create_dir_all(&openvino).unwrap();
+        std::fs::write(openvino.join("VERSION"), "1").unwrap();
+        Arc::new(state)
+    }
+
+    /// Whoever applies the change asks for the generation that loads the runtime: a save, which
+    /// says so, and a page's poll that finds the file edited.
+    #[test]
+    fn a_change_to_a_runtime_installed_since_the_start_restarts_the_server() {
+        use std::sync::atomic::Ordering;
+        let asked = |s: &AppState| {
+            assert_eq!(
+                s.restart.is_cancelled(),
+                s.runtime_restart.load(Ordering::SeqCst)
+            );
+            s.restart.is_cancelled()
+        };
+        let on = |c: &mut Config| {
+            c.models[0].enabled = true;
+            Ok(())
+        };
+        let dir = crate::test_dirs::TempDir::new("apply-runtime");
+        let state = state_with_a_new_runtime(&dir);
+        let text = "OpenVINO runtime is installed; the server restarts to load it.";
+        let msg = crate::server::save_config(&state, "test", |c| {
+            c.confidence_threshold = 0.61;
+            Ok(())
+        });
+        assert!(!msg.unwrap().contains(text));
+        assert!(!asked(&state), "no model was reloaded");
+        let msg = crate::server::save_config(&state, "test", on).unwrap();
+        assert!(msg.contains(text), "{msg}");
+        assert!(asked(&state));
+        state.registry.shutdown();
+
+        let dir = crate::test_dirs::TempDir::new("apply-runtime");
+        let state = state_with_a_new_runtime(&dir);
+        state.config.update("test", on).unwrap();
+        assert!(!asked(&state));
+        crate::server::live::payload(&state);
+        assert!(asked(&state));
+        state.registry.shutdown();
     }
 }

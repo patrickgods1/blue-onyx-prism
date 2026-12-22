@@ -325,7 +325,7 @@ How a change reaches the running service: live settings at once, one model's rel
 ```mermaid
 flowchart TD
     accTitle: How a config change reaches the running service
-    accDescr: A save from a page or an edit of the file is applied by comparing it with what runs. Per-request settings swap into the workers at once. A structural change of one model reloads only that model, beside the old worker when that one serves, else in its place at once. Runtime-level fields wait for a restart. A restart or an installed runtime builds a new generation while the old one serves, swaps it in behind the same listener and retires the old one.
+    accDescr: A save from a page or an edit of the file is applied by comparing it with what runs. Per-request settings swap into the workers at once. A structural change of one model reloads only that model, beside the old worker when that one serves, else in its place at once. Runtime-level fields wait for a restart. A restart, an installed runtime or a model switched to one installed since the start builds a new generation while the old one serves, swaps it in behind the same listener and retires the old one.
     save["Page save: save_config, ConfigStore::update"] --> apply["apply_config: compare the new config with what runs"]
     disk["File edited on disk: disk watch, sync_config"] --> apply
     apply -->|per-request field| live["LiveSettings swapped into each worker, apply_live"]
@@ -335,6 +335,7 @@ flowchart TD
     reload -->|any other case| first["Replacement takes the slot at once, replace_at_once: an old worker that served finishes its requests"]
     apply -->|runtime-level field| wait["Running value kept, listed by config_merge::pending"]
     wait -.->|Restart server| gen
+    apply -->|"a reloaded model needs a runtime installed since the start"| gen
     installed["Runtime installed: Provision::restart_for"] --> gen["Next generation built: new registry and AppState, old one serves"]
     gen -->|models the old one serves done loading, at most TAKEOVER_WAIT| swap["Shared::swap: same listener, new generation serves"]
     swap --> retire["Old generation drains for DRAIN, then its workers stop"]
@@ -387,9 +388,14 @@ flowchart TD
   the models the old one serves is still loading there (at most `TAKEOVER_WAIT`; a model that failed there
   takes over as failed), then retires the old one after its in-flight requests (at most `DRAIN`). If the new
   config fails to start, the previous one is restored.
-- An installed runtime starts a new generation the same way (`Provision::restart_for`, runtimes load once per
-  generation), from the live in-memory config. An installed model file reloads only the models that failed
-  without it, in the same generation.
+- **A restart never ends a server that was serving.** The first attempt is strict: it fails when no runtime
+  loads, so a mistyped folder brings the previous config back. The attempt that restores the previous config
+  starts without any runtime if it must (`without_runtime` of `ModelRegistry::start_replacing`): its models
+  fail with the reason, HTTP and the pages stay up. After a restart for a runtime the store keeps what was
+  saved. The very first start of a process still fails when no runtime loads and none is missing.
+- An installed runtime starts a new generation the same way, from the live in-memory config, when its download
+  ends or when a model is switched to it ([Loading an installed runtime](#loading-an-installed-runtime)). An
+  installed model file reloads only the models that failed without it, in the same generation.
 
 ### Config-file-only keys
 
@@ -1216,10 +1222,36 @@ flowchart TD
 ```
 
 The service applies the staged update in its own process too when a new generation loads that runtime and this
-process has not loaded it yet (`manager::in_use`'s `apply_pending`, from `Provisioner::prepare`). A new
-generation starts only when `Provision::restart_for` allows it: a model is blocked on the runtime or not
-ready, and it is not a second ONNX Runtime flavor. On Windows a rename that fails because the runtime is
-loaded stages the update too (`in_use::place`), which also catches a process that takes no in-use lock.
+process has not loaded it yet (`manager::in_use`'s `apply_pending`, from `Provisioner::prepare`). On Windows a
+rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also catches a
+process that takes no in-use lock.
+
+### Loading an installed runtime
+
+A generation loads its runtimes once, when it starts. One that arrives later is loaded by a new generation, and
+these ask for that (`AppState::restart_for_runtime`):
+
+- **A download ends.** Every generation has a watcher (`runner::spawn_watcher`), also one that needed nothing.
+  It hears of every download of the run: the `Provisioner` owns the list of listeners, because the download
+  manager is made only when something is first downloaded, and the generation joins the list before it makes
+  its plan. The watcher waits for a config change that is being applied, then restarts when the latest plan
+  lists the runtime and `Provision::restart_for` allows it: a model is blocked on the runtime or not ready. It
+  acts on events only, never on what it finds installed.
+- **A large download fetched by hand ends.** With `allow_large_downloads` off the plan only offers it
+  (`Resolution::optional`) and the model runs on another device; the same watcher restarts once every first
+  install offered for that model and device is there (the CUDA flavor and its libraries: one restart). An
+  update never counts.
+- **A model is switched to a runtime that is there already**: fetched by hand while nothing needed it, or
+  downloaded just before the new plan was made. No event follows, so the config change asks
+  (`provision::runtime_to_load`): the model's planned runtime is installed now and was not when the generation
+  started. The comparison is with what was installed, never with what is loaded, so a library that does not
+  load is tried by one new generation and not again at every save.
+
+None of them asks for an ONNX Runtime library while the process holds another one, nor for the CUDA libraries
+while it holds a flavor other than CUDA: only a process restart loads those. What the process holds decides
+(`ResourcesCtx::ort_held`), not the plan, which the first generation makes before it loads its flavor. A
+runtime that is only a model's CPU fallback starts no generation while every model is ready; the next one
+loads it.
 
 ### On-demand resources
 
@@ -1241,7 +1273,8 @@ loaded stages the update too (`in_use::place`), which also catches a process tha
   `.downloads.lock`, backoff, `SERVICE_MAX_ATTEMPTS`.
 - A runtime missing a listed file is not installed (`manager::install_damage`).
 - `extract`: whitelist-only, nothing executed.
-- `provision`: models wait with progress; a new runtime starts a new registry generation.
+- `provision`: models wait with progress; a new runtime starts a new registry generation ([Loading an installed
+  runtime](#loading-an-installed-runtime)).
 - `status`: `/v1/resources`.
 - `commands`: `fetch`, `list-resources`.
 - `export`: fake-able `CommandRunner` / `Fetcher`, one at a time, cancellable (see [Model

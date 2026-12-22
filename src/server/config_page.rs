@@ -1144,7 +1144,7 @@ pub(super) fn save_config(
         let held = state.apply_lock.lock_recover();
         let up = state.config.update(source, edit)?;
         // Also applies a change picked up from the file before the edit.
-        (up, apply_config_locked(state, &held))
+        (up, apply_config_locked(state, held))
     };
     if !up.changed {
         return Ok(format!(

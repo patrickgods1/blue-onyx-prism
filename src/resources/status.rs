@@ -55,6 +55,14 @@ pub struct ResourcesCtx {
     pub ort_loaded: Option<Flavor>,
 }
 
+impl ResourcesCtx {
+    /// This process holds an ONNX Runtime library, so it can load no other: [`Self::ort_loaded`],
+    /// or one that does not work.
+    pub(crate) fn ort_held(&self) -> bool {
+        self.ort_loaded.is_some() || crate::backend::held_onnxruntime().is_some()
+    }
+}
+
 impl std::fmt::Debug for ResourcesCtx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResourcesCtx")
