@@ -9,9 +9,10 @@
 //! wait for.
 //!
 //! A mark holds no thread and needs no cleaning up: it lives as long as a token the blocked call
-//! owns, so it ends when the call returns, whether with a result, an error or a panic. It counts
-//! from an instant its maker chose: at once for a call already known to hang, [`BLOCKED_AFTER`]
-//! after its start for one that may only be slow, and [`WARM_UP_LIMIT`] after it for a first one.
+//! owns, so it ends when the call returns, whether with a result, an error or a panic (that of a
+//! stopping worker: once its engine is freed). It counts from an instant its maker chose: at once
+//! for a call already known to hang, [`BLOCKED_AFTER`] after its start for one that may only be
+//! slow, and [`WARM_UP_LIMIT`] after it for a first one.
 //!
 //! Pure but for [`Hangs::hung`], which reads the detected hardware to know which device specs
 //! are one card ([`same_card`]). No runtime calls, in every build.

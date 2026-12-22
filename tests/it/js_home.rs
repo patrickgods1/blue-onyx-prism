@@ -60,6 +60,11 @@ assert.strictEqual(H.changed(row('st-ok', GPU), model('ok', GPU)), false);
 assert.strictEqual(H.changed(row('st-ok'), model('ok')), false);
 // A model that is gone (disabled, removed): the page still lists it.
 assert.strictEqual(H.changed(row('st-ok', GPU), undefined), true);
+const named = (name, r) => Object.assign({}, r, {model: name}), stats = (name, m) => Object.assign({}, m, {name});
+const page = [named('a', row('st-ok', GPU)), named('b', row('st-ok'))];
+assert.strictEqual(H.anyChanged(page, [stats('b', model('ok')), stats('a', model('ok', GPU))]), false);
+assert.strictEqual(H.anyChanged(page, [stats('a', model('ok', GPU))]), true);
+assert.strictEqual(H.anyChanged(page, [stats('a', model('ok', GPU)), stats('b', model('fail', 'x'))]), true);
 // Another state always; the progress of a load never.
 assert.strictEqual(H.changed(row('st-loading', 'compiling'), model('ok')), true);
 assert.strictEqual(H.changed(row('st-ok', GPU), model('fail', 'x')), true);

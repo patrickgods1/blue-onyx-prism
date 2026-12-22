@@ -4,7 +4,7 @@
 //   the Review list (`frames_queued`), reviewed `frames_reviewed` (src/server/train/mod.rs
 //   Summary; train-area.js stripItems shows the same fields). Collected is the server's.
 //   Pure part (globalThis.PrismHome, node-tested in tests/it/js_home.rs): counts(summary),
-//   followEvery(rows), changed(row, model).
+//   followEvery(rows), changed(row, model), anyChanged(rows, models).
 // - While a model loads, waits for a download or is Ready with something to say (its GPU stopped
 //   answering), follow the models' state and reload once it changes. Rows are matched by
 //   `data-model`, never by position: the table may be sorted (sort.js).
@@ -31,7 +31,14 @@
     if (!m || row.state !== "st-" + m.stateClass) return true;
     return row.state === "st-ok" && row.detail !== (m.stateDetail || "");
   }
-  root.PrismHome = {counts: counts, followEvery: followEvery, changed: changed};
+  // Whether any row changed, `models` being the /v1/stats answer's. Asked per row, not per model:
+  // a model that is gone is in no answer.
+  function anyChanged(rows, models) {
+    var byName = {};
+    models.forEach(function (m) { byName[m.name] = m; });
+    return rows.some(function (r) { return changed(r, byName[r.model]); });
+  }
+  root.PrismHome = {counts: counts, followEvery: followEvery, changed: changed, anyChanged: anyChanged};
   if (typeof document === "undefined") return; // a node test: the pure part only
 
   if (root.PrismShell && root.PrismShell.onSummary) root.PrismShell.onSummary(function (s) {
@@ -47,7 +54,7 @@
 
   (function () {
     var rows = Array.prototype.slice.call(document.querySelectorAll("table.models tbody tr"));
-    function facts(r) { var d = r.querySelector(".detail"); return {state: r.className, detail: d ? d.textContent : ""}; }
+    function facts(r) { var d = r.querySelector(".detail"); return {model: r.dataset.model, state: r.className, detail: d ? d.textContent : ""}; }
     var period = followEvery(rows.map(facts));
     if (!period) return;
     var poller = PrismPoll.create({period: period, run: function () {
@@ -55,17 +62,14 @@
         if (!a.ok) throw new Error("HTTP " + a.status);
         return a.body;
       }).then(function (j) {
-        var again = false, byName = {};
-        j.models.forEach(function (m) { byName[m.name] = m; });
-        rows.forEach(function (row) {
-          var m = byName[row.dataset.model];
-          if (changed(facts(row), m)) { again = true; return; }
-          var d = row.querySelector(".detail");
-          if (d && m.stateDetail) d.textContent = m.stateDetail;
-        });
         // Reload where the user was (PrismLive keeps the scroll position across it).
         // A reload this poll makes, not the user: no activity (live.js).
-        if (again) { poller.stop(); PrismLive.reloadKeep(null, true); }
+        if (anyChanged(rows.map(facts), j.models)) { poller.stop(); PrismLive.reloadKeep(null, true); return; }
+        j.models.forEach(function (m) {
+          var row = rows.find(function (r) { return r.dataset.model === m.name; });
+          var d = row && row.querySelector(".detail");
+          if (d && m.stateDetail) d.textContent = m.stateDetail;
+        });
       });
     }});
     poller.start();

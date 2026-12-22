@@ -609,8 +609,8 @@ impl std::fmt::Display for SessionDead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}; the inference runtime is in an unknown state; the service reloads the model \
-             automatically; restart the service if this repeats",
+            "{}; the inference runtime is in an unknown state; a model that was serving is reloaded \
+             automatically; otherwise reload it, and restart the service if this repeats",
             self.reason
         )
     }

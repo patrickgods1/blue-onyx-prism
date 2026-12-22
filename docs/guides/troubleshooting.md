@@ -30,8 +30,8 @@ Symptoms:
 ## The GPU is not used, or `executionProvider` says CPU
 
 **Cause.** The GPU plugin could not load the model, usually because of a missing or old driver or
-missing device rights. Or the GPU's driver stopped answering while the service ran. The service then falls
-back to the CPU and reports `OpenVINO CPU (fallback)`.
+missing device rights. Or the GPU's driver stopped answering while the service ran. The service then uses
+another device, usually the CPU, and reports for example `OpenVINO CPU (fallback)`.
 
 **Fix.**
 
