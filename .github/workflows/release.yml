@@ -3,7 +3,8 @@
 # - git tag X.Y.Z && git push origin X.Y.Z
 # - Edit the draft release created by this workflow and publish it
 # Nothing is built unless CI passed on the tagged commit (job ci-green, packaging/release/): it waits
-# while CI still runs (up to 80 min) and refuses, naming the checks, when any check failed.
+# while CI still runs (up to 80 min) and refuses, naming them, when a workflow run or check did
+# not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
 # checks and uninstalls them on the runner, and uploads them next to the archive.
 # (workflow_dispatch builds the archives and creates a draft for the Cargo.toml version, without a tag.
@@ -28,8 +29,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed
-  # and no other check may have failed (this workflow's own runs aside). See ci_green.py.
+  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed,
+  # as must the latest run of every other workflow that ran on the commit and every check (this
+  # workflow's own runs aside). See ci_green.py.
   ci-green:
     name: CI passed on the commit
     runs-on: ubuntu-latest

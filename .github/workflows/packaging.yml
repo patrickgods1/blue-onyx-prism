@@ -248,7 +248,7 @@ jobs:
       # not be installed beside it. Built here, outside dist/, which must hold one MSI only and is
       # uploaded. The exes are copies with a few bytes appended, so the test can tell the second
       # build's files from the first's: Windows' loader ignores data after a PE image. Not in
-      # release.yml, whose gate needs this workflow green on the same commit.
+      # release.yml, whose gate refuses a commit on which this workflow's latest run did not pass.
       - name: "Smoke-test installers (Windows round 9: a second build of the same version)"
         if: runner.os == 'Windows'
         shell: bash
