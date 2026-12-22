@@ -1375,16 +1375,21 @@ pub fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// The bytes of the label file at `path` (None when it does not exist; never through a
-/// symlink).
+/// The bytes of the label file at `path` ([`read_regular`]).
 fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    read_regular(path, MAX_LABEL_FILE_BYTES)
+}
+
+/// At most `max` bytes of the regular file at `path` (None when it does not exist; an error when it
+/// is larger or something else, as a symlink, which is not followed).
+fn read_regular(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         Ok(m) if !m.file_type().is_file() => bail!("{} is not a regular file", path.display()),
         Ok(_) => {}
     }
-    match read_capped(path, MAX_LABEL_FILE_BYTES) {
+    match read_capped(path, max) {
         Err(e)
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
@@ -1744,7 +1749,7 @@ fn write_checked_with(
     keep: &dyn Fn(&Path, &[u8]) -> std::io::Result<PathBuf>,
 ) -> Result<Checked, NotWritten> {
     let _held = write_lock(path);
-    let bytes = read_bytes_retrying(path);
+    let bytes = read_regular_retrying(path, MAX_LABEL_FILE_BYTES);
     let stored = match &bytes {
         Ok(Some(b)) => Some(parse_bytes(b)),
         _ => None,
@@ -1776,19 +1781,19 @@ fn write_checked_with(
     Ok(Checked { file, aside })
 }
 
-/// [`read_bytes`], tried again as [`crate::json_aside::read_retrying`] does while the system
+/// [`read_regular`], tried again as [`crate::json_aside::read_retrying`] does while the system
 /// refuses the read (antivirus or a backup can hold a file for a moment).
-fn read_bytes_retrying(path: &Path) -> Result<Option<Vec<u8>>> {
+fn read_regular_retrying(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     use crate::json_aside::{READ_RETRY, READ_TRIES};
     for _ in 1..READ_TRIES {
-        match read_bytes(path) {
+        match read_regular(path, max) {
             Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
                 std::thread::sleep(READ_RETRY);
             }
             r => return r,
         }
     }
-    read_bytes(path)
+    read_regular(path, max)
 }
 
 /// The label file of the frame image `jpg` (`<stem>.jpg` -> `<stem>.labels.json`).

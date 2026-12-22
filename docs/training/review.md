@@ -645,7 +645,8 @@ order inside a need keeps real ones ahead.
 its bytes, `""` when it is not saved yet. `POST /v1/review/labels?frame=...&revision=<rev>` saves only if the
 file is still at that revision (checked and written under one lock, which auto-label runs take too); otherwise
 it answers 409 `{"success": false, "conflict": true, "message": ...}` and writes nothing. Without `revision` a
-save overwrites whatever was saved meanwhile (X-AnyLabeling and scripts).
+save (a script's) overwrites whatever was saved meanwhile. An X-AnyLabeling import has its own check and keeps
+newer work ([X-AnyLabeling](export.md#x-anylabeling)).
 
 With or without `revision`, a save never loses a label file it could not use (`labels::write_checked`):
 

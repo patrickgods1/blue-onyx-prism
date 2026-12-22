@@ -78,6 +78,10 @@ use {super::save_config, files::exports_dir};
 
 /// Largest `POST /v1/review/labels` body.
 pub(super) const LABELS_BODY_LIMIT: usize = 256 * 1024;
+/// Largest `POST /v1/review/import` body: "Import anyway" names every file it means with its
+/// revision, in one request, and an old export can list them all. An entry is under 180 bytes with
+/// the longest camera name and stem.
+pub(super) const IMPORT_BODY_LIMIT: usize = labels::xany::MAX_IMPORT_FILES * 200;
 /// Largest body of the other review POST routes.
 pub(super) const SMALL_BODY_LIMIT: usize = 16 * 1024;
 
@@ -680,7 +684,7 @@ fn not_saved(rel: &str, why: labels::NotWritten) -> Response {
 /// ([`labels::normalize`]) and saved atomically; answers like the GET. With `revision` (the one
 /// the GET answered; empty = not saved then) the save is refused with 409 and `conflict: true`
 /// when the file changed meanwhile; without it, it overwrites whatever was saved meanwhile
-/// (X-AnyLabeling and other clients). Neither replaces a stored file that cannot be read or is of
+/// (scripts and other clients). Neither replaces a stored file that cannot be read or is of
 /// a newer version, and a damaged one is kept beside the new one ([`labels::write_checked`],
 /// [`not_saved`]). A body without a `refine` or `overlap_suggestions` key keeps the stored file's list
 /// ([`SentLists`], read under the write lock: [`save`]): the suggestions and their answers are the jobs' and the reviewer's, not the
@@ -788,7 +792,10 @@ pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Shared>)> {
             super::small(post(suggest_overlaps)),
         ),
         ("/v1/review/export", super::small(post(export))),
-        ("/v1/review/import", super::small(post(import))),
+        (
+            "/v1/review/import",
+            post(import).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        ),
         ("/v1/review/classes", super::small(post(classes))),
         ("/v1/review/class-catalog", get(class_catalog)),
         ("/v1/review/history", get(history)),
@@ -1306,7 +1313,7 @@ mod tests {
         let body = serde_json::json!({ "dir": xdir }).to_string();
         let (s, v) = json(&d.state, post_json("/v1/review/import", &body)).await;
         assert_eq!(s, StatusCode::OK, "{v}");
-        assert_eq!(v["report"]["imported"], 1, "{v}");
+        assert_eq!(v["report"]["same"], 1, "{v}");
         let imports: Vec<_> = d
             .state
             .side_jobs
@@ -1322,6 +1329,84 @@ mod tests {
                 .views(std::time::Instant::now())
                 .is_empty()
         );
+    }
+
+    /// D1: a frame changed in Review and in X-AnyLabeling is listed, not imported, until the page
+    /// names it with its revision. That request may name thousands of files, far more than
+    /// [`SMALL_BODY_LIMIT`] holds.
+    #[tokio::test]
+    async fn import_anyway_takes_a_list_longer_than_the_small_body_limit() {
+        let d = ds();
+        reviewed_frame(&d).await;
+        let (s, v) = json(
+            &d.state,
+            post_json("/v1/review/export", r#"{"format": "xanylabeling"}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let xdir = PathBuf::from(v["report"]["paths"]["xanylabeling"].as_str().unwrap());
+        let (rel, path) = labels::label_files(&d.dir).remove(0);
+        labels::update(&path, |f| {
+            let mut f = f.unwrap();
+            f.boxes[0].difficult = true;
+            Ok(Some(f))
+        })
+        .unwrap();
+        let name = labels::export::flat_name(&crate::collect::layout::parse_rel(&rel).unwrap());
+        let file = name.replace(".jpg", ".json");
+        let mut x: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(xdir.join(&file)).unwrap()).unwrap();
+        x["shapes"][0]["label"] = "raccoon".into();
+        std::fs::write(xdir.join(&file), x.to_string()).unwrap();
+
+        let import = |anyway: Option<&BTreeMap<String, String>>| {
+            let mut body = serde_json::json!({ "dir": xdir });
+            if let Some(a) = anyway {
+                body["anyway"] = serde_json::json!(a);
+            }
+            post_json("/v1/review/import", &body.to_string())
+        };
+        let (s, v) = json(&d.state, import(None)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let r = &v["report"];
+        assert_eq!(r["imported"], 0, "{v}");
+        let revision = labels::revision(&path).unwrap();
+        assert_eq!(
+            r["clashes"],
+            serde_json::json!([{
+                "file": file, "frame": rel, "revision": revision, "why": "changed_since_export"
+            }])
+        );
+
+        // Every name is looked at: the ones not in the folder are errors of their own.
+        let mut anyway: BTreeMap<String, String> = (0..400)
+            .map(|i| {
+                (
+                    file.replace(".json", &format!("{i}.json")),
+                    revision.clone(),
+                )
+            })
+            .collect();
+        anyway.insert(file.clone(), revision);
+        assert!(serde_json::to_vec(&anyway).unwrap().len() > SMALL_BODY_LIMIT);
+        let (s, v) = json(&d.state, import(Some(&anyway))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let r = &v["report"];
+        assert_eq!(r["errors"].as_array().unwrap().len(), 400);
+        assert_eq!(
+            (&r["imported"], &r["clashes"]),
+            (&1.into(), &serde_json::json!([]))
+        );
+        let l = labels::read(&path).unwrap().unwrap();
+        assert_eq!(l.boxes[0].label, "raccoon");
+
+        // More names than one import takes files is refused.
+        let anyway = (0..=labels::xany::MAX_IMPORT_FILES)
+            .map(|i| (i.to_string(), String::new()))
+            .collect();
+        let (s, v) = json(&d.state, import(Some(&anyway))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["message"].as_str().unwrap().contains("at most"), "{v}");
     }
 
     fn post_json(uri: &str, body: &str) -> Request<Body> {
@@ -1587,7 +1672,7 @@ mod tests {
         );
         let (s, v) = json(&d.state, post_json(&uri, &big)).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
-        let big = format!(r#"{{"dir": "{}"}}"#, "x".repeat(SMALL_BODY_LIMIT));
+        let big = format!(r#"{{"dir": "{}"}}"#, "x".repeat(IMPORT_BODY_LIMIT));
         let (s, _) = json(&d.state, post_json("/v1/review/import", &big)).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
         // A request that is not signed in never reaches the admin routes.
@@ -1711,7 +1796,9 @@ mod tests {
         let body = serde_json::json!({"dir": xdir}).to_string();
         let (s, v) = json(&d.state, post_json("/v1/review/import", &body)).await;
         assert_eq!(s, StatusCode::OK, "{v}");
-        assert_eq!(v["report"]["imported"], 2, "{v}");
+        // The file nobody touched is already what its frame is.
+        assert_eq!(v["report"]["imported"], 1, "{v}");
+        assert_eq!(v["report"]["same"], 1, "{v}");
         let qa = encode_uri_component(&a);
         let (_, l) = json(
             &d.state,
@@ -2181,7 +2268,7 @@ mod tests {
         let frame = Frame::resolve(&d.dir, &rel).unwrap();
         let rec = frame.record().unwrap();
         let classes = d.state.config_read().collect.classes.clone();
-        // The client's copy: the boxes, no lists (X-AnyLabeling, a script).
+        // The client's copy: the boxes, no lists (a script).
         let body = LabelFile {
             refine: Vec::new(),
             ..f.clone()
@@ -2652,8 +2739,8 @@ mod tests {
             assert!(o.remove("refine").is_some() && o.remove("overlap_suggestions").is_some());
             body
         };
-        // (a) A client that rebuilds the file from the boxes, no revision (X-AnyLabeling and
-        // scripts): the suggestions, the dismissed one's answer and the overlap answer stay.
+        // (a) A client that rebuilds the file from the boxes, no revision (a script):
+        // the suggestions, the dismissed one's answer and the overlap answer stay.
         let (_, l) = json(&d.state, get(&format!("/v1/review/labels?frame={q}"))).await;
         let uri = format!("/v1/review/labels?frame={q}");
         let (st, v) = json(&d.state, post_json(&uri, &without_lists(&l).to_string())).await;

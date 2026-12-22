@@ -1330,7 +1330,8 @@ lock, and a file that cannot be read is never treated as empty. The user view of
 [Safety](training/export.md#safety).
 
 Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout.rs`,
-`src/collect/labels/heldout.rs`, `src/training/task.rs`, `src/training/service.rs`.
+`src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
+`src/training/service.rs`.
 
 Each dataset writer takes its process mutex first, then its zero-byte lock file (fs4, never deleted):
 
@@ -1405,9 +1406,38 @@ flowchart LR
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
 - A newer or damaged file refuses the export and is never moved aside.
 
+### X-AnyLabeling imports
+
+- An import never replaces work done in Review since the export unless the user says so for that file
+  ([X-AnyLabeling](training/export.md#x-anylabeling)). `xany::Importer::decide` decides per frame inside the
+  `labels::update` closure, so no save lands between the check and the write.
+- What was exported is known from `export-record.json` in the exported folder (`xany::record`), written from
+  the same labels as the shapes. It sits there because people move that folder, and in one file because
+  refreshing each frame's JSON could write over one X-AnyLabeling is saving.
+- A file whose shapes and checked state are as recorded holds nothing new, so it is no clash, unless the
+  frame's label file is gone: then there is no work of Review to protect, and the file can restore it. It is
+  imported only when the frame was exported unreviewed and its labels did not change since (**Import unchecked
+  files too**).
+- Without a usable record of a frame, a file that differs from the frame's labels is a clash, never a silent
+  import.
+- The record's `labels` fingerprint holds a person's work only (`record::labels_print`), so an auto-label run
+  on an unreviewed frame is no clash. A change to what a fingerprint holds needs a new `RECORD_VERSION`.
+- Rejects by score, class or stacked duplicate on an unreviewed frame are not in it, since a run makes them
+  too. The labels count as changed when a shape of the file would bring such a box back
+  (`xany::brings_back_a_reject`, with the match the import itself uses; a dismissal does not count).
+- One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that
+  file, or two files would overwrite each other's import.
+- *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
+  again. File names are only looked up in the folder's listing, never joined to a path before that.
+- A record that cannot be read, is damaged or is of another version is never written over. One that cannot be
+  saved is a note in the report: the labels are written.
+
 ### Exports and crash recovery
 
 - Exports are built hidden, then renamed.
+- Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
+  name writes the dataset's own image. `fsx::link_or_copy` and `fsx::copy_new` therefore refuse a name that
+  exists. Never rewrite an exported image in place.
 - A crashed auto-label's `proposals.jsonl` is written through the job's own path first
   (`autolabel::job::recover_crashed`):
   - refused while the review folder is unavailable (an unmounted drive would read as every frame gone);
@@ -1829,6 +1859,8 @@ flowchart TD
 
 - One rule: `dataset::names`.
 - `image_name` cuts only the stem to fit 120 bytes; the label stem comes from the same helper.
+- No two images share a stem, whatever their extension or case (the second gets `-2`): a stem names one label
+  file, and names that differ only in case are one file on NTFS, APFS and exFAT.
 - Readers also try `legacy_spelling`, the old whole-name cut.
 
 ### Dataset assembly

@@ -36,6 +36,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -342,16 +343,30 @@ struct ImportBody {
     dir: String,
     #[serde(default)]
     treat_unchecked_as_reviewed: bool,
+    /// Import only these files, also where they clash: file name -> the `revision` its clash was
+    /// listed with. At most [`xany::MAX_IMPORT_FILES`].
+    anyway: Option<BTreeMap<String, String>>,
 }
 
-/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?}`: X-AnyLabeling files of
-/// exported frames back into their label files.
+/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?, anyway?}`: X-AnyLabeling files
+/// of exported frames back into their label files ([`xany::import`]). A frame whose labels
+/// changed since the export is left alone and listed in the report's `clashes`; `anyway` names the
+/// ones to import all the same.
 pub(in crate::server) async fn import(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Answer {
     let b: ImportBody = json_body(&headers, body)?;
+    if b.anyway
+        .as_ref()
+        .is_some_and(|a| a.len() > xany::MAX_IMPORT_FILES)
+    {
+        return Ok(json_fail(
+            StatusCode::BAD_REQUEST,
+            format!("anyway: at most {} files", xany::MAX_IMPORT_FILES),
+        ));
+    }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
         if let Some(message) = ctx.folder_problem() {
@@ -382,13 +397,16 @@ pub(in crate::server) async fn import(
             ..
         } = ctx;
         let job = side.start(SideKind::XanyImport, format!("From {}", src.display()));
-        let result = xany::import_dir_until(
-            &dir,
-            &src,
-            &classes,
-            &hidden,
-            b.treat_unchecked_as_reviewed,
-            &now(),
+        let result = xany::import(
+            &xany::ImportRequest {
+                dir: &dir,
+                src: &src,
+                classes: &classes,
+                hidden: &hidden,
+                treat_unchecked_as_reviewed: b.treat_unchecked_as_reviewed,
+                anyway: b.anyway.as_ref(),
+                now: &now(),
+            },
             &|done, of| job.report(side_jobs::import_report(done, of)),
             &|| shutdown.is_cancelled(),
         );
@@ -403,7 +421,7 @@ pub(in crate::server) async fn import(
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
                         "Not finished: {e:#}. Import the folder again once the service is back; \
-                         the frames already imported come out the same."
+                         the frames already imported stay as they are."
                     ),
                 )
             }

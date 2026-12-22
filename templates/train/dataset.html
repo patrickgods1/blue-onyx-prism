@@ -60,13 +60,19 @@
 
 <div class="card" id="xany-import">
   <h2>Import from X-AnyLabeling</h2>
-  <p class="muted">Reads the <code>.json</code> files of an exported <code>xanylabeling</code> folder after you edited them in X-AnyLabeling. A file counts once its image is checked there; its rectangles become the frame's boxes (boxes you deleted are kept as rejected).</p>
+  <p class="muted">Reads the <code>.json</code> files of an exported <code>xanylabeling</code> folder after you edited them in X-AnyLabeling. A file counts once its image is checked there; its rectangles become the frame's boxes (boxes you deleted are kept as rejected). A file you did not edit never replaces work done in Review. If you edited a file and the frame's labels changed here too since the export, Review's version stays and the file is listed here, so you can decide. A folder without a record of its export (exported before version 0.3.1) lists every file that differs from Review, also those you did not edit.</p>
   <form id="rv-import" class="inline-row">
     <label class="grow">Folder <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="dir" required><button type="button" class="browse secondary" data-browse="folder" data-target="dir" data-title="Choose the X-AnyLabeling folder" hidden>Browse&hellip;</button></span></label>
     <label class="check"><input type="checkbox" name="treat_unchecked_as_reviewed"> Import unchecked files too</label>
     <button type="submit">Import</button>
   </form>
-  <div id="rv-import-msg" class="review-report" role="status"></div>
+  <div id="rv-import-msg" class="review-report" role="status" tabindex="-1"></div>
+  <div id="rv-import-clashes" class="review-report" hidden>
+    <h3>Not imported: Review may hold newer work</h3>
+    <p>These files differ from their frames in Review. Review's version stays unless you import them anyway. The list names at most 50 files; the button imports all of them, also those not named.</p>
+    <button type="button" class="secondary" id="rv-import-anyway">Import anyway</button>
+    <ul id="rv-import-clash-list"></ul>
+  </div>
 </div>
 
 <div class="card">

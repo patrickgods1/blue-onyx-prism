@@ -577,6 +577,66 @@ fn the_review_export_layout_keeps_its_val_split_as_heldout() {
     assert!(trained.iter().all(|sc| *sc != "day"), "{trained:?}");
 }
 
+/// A user's own YOLO folder: `val` and `test` are both held out and written to one folder, so names
+/// that differ only in case (one file on NTFS, APFS and exFAT) or only in the extension (one label
+/// file, N25) must not meet there. Other names are written as before.
+#[test]
+fn held_out_images_of_two_splits_never_share_a_file_or_a_label_file() {
+    let (t, out) = (tmp("twins"), tmp("twins-out"));
+    std::fs::write(t.0.join("classes.txt"), "person\n").unwrap();
+    // Width = 32 + the number of boxes tells which image and which label file belong together.
+    let frames = [
+        ("train", "t1.jpg", 1),
+        ("train", "t2.jpg", 2),
+        ("val", "IMG_1.jpg", 1),
+        ("val", "a.jpg", 2),
+        ("val", "plain.jpg", 3),
+        ("test", "img_1.jpg", 4),
+        ("test", "a.png", 5),
+    ];
+    let label = |n: usize| "0 0.5 0.5 0.3 0.3\n".repeat(n);
+    let image = |split: &str, name: &str| t.0.join("images").join(split).join(name);
+    for (split, name, n) in frames {
+        jpg(&image(split, name), 32 + n as u32, 32);
+        let txt = t.0.join("labels").join(split).join(name);
+        std::fs::create_dir_all(txt.parent().unwrap()).unwrap();
+        std::fs::write(txt.with_extension("txt"), label(n)).unwrap();
+    }
+    let bytes = |s: &str, n: &str| std::fs::read(image(s, n)).unwrap();
+    let before: Vec<Vec<u8>> = frames.iter().map(|(s, n, _)| bytes(s, n)).collect();
+
+    let s = vec![read_export(&t.0).unwrap()];
+    let opts = Options::default();
+    let p = plan(&s, &opts).unwrap();
+    assert_eq!(p.heldout.len(), 5);
+    let prep = write(&s, &p, &opts, &out.0.join("data")).unwrap();
+    let hd = prep.heldout_dir.unwrap();
+    let m: Manifest =
+        serde_json::from_slice(&std::fs::read(hd.join("manifest.json")).unwrap()).unwrap();
+    let mut boxes = BTreeSet::new();
+    let mut stems = BTreeSet::new();
+    for i in &m.images {
+        let (w, _) = image::image_dimensions(hd.join("images").join(&i.file)).unwrap();
+        let n = w as usize - 32;
+        let stem = Path::new(&i.file).file_stem().unwrap().to_str().unwrap();
+        let txt = hd.join("labels").join(format!("{stem}.txt"));
+        assert_eq!(
+            std::fs::read_to_string(txt).unwrap().lines().count(),
+            n,
+            "{}",
+            i.file
+        );
+        assert_eq!(i.objects.as_ref().unwrap().len(), n, "{}", i.file);
+        boxes.insert(n);
+        stems.insert(stem.to_ascii_lowercase());
+    }
+    assert_eq!((boxes.len(), stems.len()), (5, 5), "{stems:?}");
+    let names: BTreeSet<&str> = m.images.iter().map(|i| i.file.as_str()).collect();
+    assert!(names.contains("s0-plain.jpg"), "{names:?}");
+    let after: Vec<Vec<u8>> = frames.iter().map(|(s, n, _)| bytes(s, n)).collect();
+    assert!(before == after, "the user's own images");
+}
+
 #[test]
 fn public_frames_train_only_and_review_frames_repeat() {
     let (r, pubd) = (tmp("mix-review"), tmp("mix-public"));

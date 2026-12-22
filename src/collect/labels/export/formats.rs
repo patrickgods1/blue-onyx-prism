@@ -11,6 +11,7 @@ use super::{
     ignore_file, json_bytes, link_or_copy, preview, write_file, xany, yolo_txt,
 };
 use super::{Frame, LabelFile};
+use crate::collect::labels::xany::record::{Entry, ExportRecord, RECORD_FILE};
 use anyhow::Result;
 use std::path::Path;
 
@@ -198,13 +199,14 @@ pub(super) fn write_coco(
 }
 
 /// [`write_xany`]'s files: an image and a JSON file per reviewed and per unreviewed frame
-/// (`classes.txt` not counted).
+/// (`classes.txt` and the record not counted).
 fn xany_files(frames: &[ExportFrame], unreviewed: usize) -> usize {
     2 * (frames.len() + unreviewed)
 }
 
 /// The X-AnyLabeling folder: every reviewed frame with all its training boxes, then the queue's
-/// `unreviewed` frames pre-filled and unchecked, and `classes.txt`; its path in `r.paths`.
+/// `unreviewed` frames pre-filled and unchecked, `classes.txt` and the record of what was exported
+/// ([`xany::record`]); its path in `r.paths`.
 pub(super) fn write_xany(
     dirs: Dirs<'_>,
     (frames, unreviewed): (&[ExportFrame], &[QueueFrame]),
@@ -214,6 +216,13 @@ pub(super) fn write_xany(
 ) -> Result<()> {
     let xdir = dirs.build.join("xanylabeling");
     std::fs::create_dir_all(&xdir)?;
+    let mut record = ExportRecord::default();
+    // From the labels the shapes were just made of, never a second read of the label file.
+    let mut recorded = |name: &str, labels: &LabelFile, x: &xany::XFile, checked: bool| {
+        let entry = Entry::of(Some(labels), &xany::rects(x).0, checked)?;
+        record.set(name.to_string(), entry);
+        anyhow::Ok(())
+    };
     for f in frames {
         link_or_copy(&f.image, &xdir.join(&f.name))?;
         written.one()?;
@@ -222,6 +231,7 @@ pub(super) fn write_xany(
         let x = xany::to_xany(&f.name, f.width, f.height, f.training_boxes(), true);
         let stem = f.name.trim_end_matches(".jpg");
         write_file(&xdir.join(format!("{stem}.json")), &json_bytes(&x)?)?;
+        recorded(&f.name, &f.labels, &x, true)?;
         written.one()?;
     }
     for (frame, labels, w, h) in unreviewed {
@@ -232,9 +242,11 @@ pub(super) fn write_xany(
         let x = xany::to_xany(&name, *w, *h, &preview, false);
         let stem = name.trim_end_matches(".jpg");
         write_file(&xdir.join(format!("{stem}.json")), &json_bytes(&x)?)?;
+        recorded(&name, labels, &x, false)?;
         written.one()?;
     }
     write_file(&xdir.join("classes.txt"), class_lines(classes).as_bytes())?;
+    write_file(&xdir.join(RECORD_FILE), &record.to_bytes()?)?;
     r.paths
         .insert("xanylabeling".into(), dirs.out.join("xanylabeling"));
     Ok(())

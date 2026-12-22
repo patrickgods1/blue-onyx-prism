@@ -116,6 +116,7 @@ What every export does:
                                        formats were ticked (absent in older exports; `random_pick` was added within
                                        version 1, older files have no key and older builds ignore it)
   xanylabeling/<name>.jpg + .json      X-AnyLabeling files (below)
+  xanylabeling/export-record.json      what was exported, for a later import; keep it with the files
   benchmark/images/<name>.jpg + manifest.json   a benchmark `dir:` set; tags: scene, camera:<c>, date:<d>, hard-negative, random
   export.json                          the report, written last
 ```
@@ -207,30 +208,69 @@ X-AnyLabeling saves one LabelMe-style JSON per image, beside the image:
 **Export** writes each frame's training boxes as `rectangle` shapes with four corner points (top-left,
 top-right, bottom-right, bottom-left), which is how X-AnyLabeling saves rectangles. Reviewed frames get
 `checked: true`. With `include_unreviewed`, the queue's unreviewed frames are added with the boxes a save
-would accept, and `checked: false`.
+would accept, and `checked: false`. `export-record.json` in the same folder records what each frame and its
+file held ([format](../reference/file-formats.md#x-anylabeling-export-record)): keep it when you move or copy
+the folder.
 
 **Import** (`POST /v1/review/import` with `{"dir": "...", "treat_unchecked_as_reviewed": false}`) reads every
 `*.json` in the folder. The frame comes from the `imagePath` file name, else the JSON's stem. A file counts
-only when `checked` is true, unless unchecked files are treated as reviewed. Its rectangles become the frame's
-complete set of training boxes:
+only when `checked` is true, unless unchecked files are treated as reviewed. A file X-AnyLabeling marked as
+failed (`"checked": "failed"`), or with any other value there, always counts as unchecked.
+
+**Review's work stays.** For each file that counts, the first line that holds decides (`xany::import`):
+
+1. The frame already has the labels the file says: nothing is written (`same`).
+2. The file is as it was at the export or the last import, and the frame was reviewed then or its labels
+   changed since: the file holds nothing new, so nothing is written (`untouched`). When the frame's label file
+   is gone, the file is listed instead (4), and **Import anyway** restores the labels.
+3. The frame's labels did not change since the export: the file is imported (`imported`). An auto-label run
+   that only proposed boxes on an unreviewed frame is no change. A box rejected in bulk on an unreviewed frame
+   (**Reject low**, an unwanted class, a stacked duplicate) that the file holds counts as one, also when it
+   was rejected before the export and you drew it again.
+4. Otherwise both sides changed (`changed_since_export`), or the folder has no usable record of the frame
+   (`no_record`: an export made before 0.3.1, or `export-record.json` missing, damaged or of another version).
+   The frame stays as it is and the file is listed (`clashes`: `file`, `frame`, `revision`, `why`).
+
+If you decide against a listed file, each later import of that folder lists it again. A new export ends that.
+
+**One file per frame.** The file with the exported name (`<name>.json`) is the frame's file. Any other file
+that names the same frame, such as a backup copy, is an error for that file. Without a file of that name, the
+first in the order of names counts.
+
+**One folder per export.** Do not copy single files from one export's folder into another's. The record there
+is about the other export, so the import cannot tell that Review changed since, and Review's newer work would
+be replaced. Import each folder by itself.
+
+**Import anyway**, with the list on the Dataset tab, imports the listed files after you confirm. It replaces
+what Review holds for those frames, and nothing brings that back. The request names each file with the
+`revision` it was listed at (`"anyway": {"<file>": "<revision>"}`) and imports only those. A frame saved in
+Review meanwhile is listed again (`changed_since_listed`). After an import the record holds the new state, so
+a file you edit again later imports without a question. A record that is damaged or of another version is left
+as it is, so every import asks about the files that differ; delete `export-record.json` to be asked only once
+more.
+
+The rectangles of an imported file become the frame's complete set of training boxes:
 
 - **Rectangles:** two-point or four-point rectangles, and polygons as their bounding box, are read. Other
   shapes are skipped with a warning.
 - **Matching:** a rectangle at IoU >= 0.9 of an existing box replaces that box. A box of the same label is
-  preferred. Its label and coordinates are taken, and the old label is kept in `model_label`.
+  preferred, then one that is not rejected. Its label and coordinates are taken, and the old label is kept in
+  `model_label`.
 - **New and deleted boxes:** any other rectangle becomes a `human` box. An existing box no rectangle matched
   is rejected (a model or auto box) or dropped (a human box).
 - **Result:** the frame is saved as `reviewed`. With no rectangle it is `empty_confirmed`.
 - **Refused files:** a file whose image size differs from the frame's (a resized copy), or whose labels are
-  not in the class list, is an error for that file only.
+  not in the class list, is an error for that file only. So is a file with an exported frame's name that is
+  not whole. A class that left the list is no error for a file with nothing new (`untouched`).
+- **A stopped import** (the service stops) keeps the frames it did. Import the folder again to go on.
 
 ### Safety
 
 - **Frame references:** every `frame` parameter goes through `layout::parse_rel` / `layout::resolve`. The
   image and sidecar must be regular files inside the dataset folder, and the label file must not be a symlink.
   Anything else is a 404.
-- **POST bodies** must be JSON (415 otherwise) and are capped: 256 KiB for labels, 16 KiB for export, import
-  and classes (413).
+- **POST bodies** must be JSON (415 otherwise) and are capped (413): 256 KiB for labels, 20 MB for import
+  (**Import anyway** names every file), 16 KiB for export and classes.
 - **Admin guard:** the routes sit behind sign-in (HTTPS, a session or the API token; 401 or a redirect to
   `/login` otherwise) and the cross-site check (403).
 - **Folders:** `out_dir` and the import `dir` are checked like the other folder settings (no system folders),

@@ -1138,13 +1138,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Hard-link `src` to `dst`, else copy it.
+/// [`crate::fsx::link_or_copy`]: `dst` is a new file of the export, never one already there.
 fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
-    if std::fs::hard_link(src, dst).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(src, dst)
-        .map(|_| ())
+    crate::fsx::link_or_copy(src, dst)
         .with_context(|| format!("copying {} to {}", src.display(), dst.display()))
 }
 
@@ -1639,8 +1635,11 @@ fn run_selected_with(
     let unreviewed: Vec<(Frame, LabelFile, u32, u32)> =
         if req.include_unreviewed && req.formats.contains(&Format::XAnyLabeling) {
             progress(ExportStep::Queue);
+            // A frame sent back to review since the selection read it is exported as selected.
+            let taken: BTreeSet<String> = selected.frames.iter().map(|f| f.name.clone()).collect();
             unreviewed_queue_frames(dir, classes, &req.hidden_classes, &mut selected.warnings)
                 .into_iter()
+                .filter(|(frame, _, _, _)| !taken.contains(&flat_name(&frame.rel)))
                 .filter(|(_, labels, _, _)| filter.keeps(&preview(labels)))
                 .collect()
         } else {
@@ -2363,6 +2362,46 @@ mod tests {
             &f,
         )
         .unwrap();
+    }
+
+    /// N24: a frame sent back to review between the selection and the walk of the queue is in both.
+    /// The second copy into the X-AnyLabeling folder went through the hard link the first one had
+    /// made, and emptied the dataset's own image.
+    #[test]
+    fn a_frame_sent_back_during_an_export_is_exported_once_and_keeps_its_image() {
+        let root = crate::test_dirs::TempDir::new("export-both");
+        let dir = root.join("dataset");
+        let person = lb("person", [1.0, 1.0, 30.0, 40.0], BoxState::Accepted);
+        put_reviewed(&dir, "drive", "2026-10-21", "a", vec![person], false);
+        layout::append_review(&dir, &["day/drive/2026-10-21/a.jpg".to_string()]).unwrap();
+        let day = dir.join("day/drive/2026-10-21");
+        let image = std::fs::read(day.join("a.jpg")).unwrap();
+        let split = SplitConfig::default();
+        let selected = reviewed_frames_filtered(&dir, &classes(), &split, &ClassFilter::default());
+        super::super::update(&day.join("a.labels.json"), |f| {
+            let mut f = f.unwrap();
+            f.status = Status::Unreviewed;
+            Ok(Some(f))
+        })
+        .unwrap();
+        let req = ExportRequest {
+            formats: vec![Format::XAnyLabeling],
+            include_unreviewed: true,
+            ..all_formats(root.join("out"))
+        };
+        let r = run_selected(&dir, &classes(), &req, &ClassFilter::default(), selected);
+        assert_eq!(
+            std::fs::read(day.join("a.jpg")).unwrap().len(),
+            image.len(),
+            "the dataset's image"
+        );
+        let r = r.unwrap();
+        assert_eq!((r.frames, r.unreviewed_frames), (1, 0));
+        let x: xany::XFile = serde_json::from_slice(
+            &std::fs::read(root.join("out/xanylabeling/day.drive.2026-10-21.a.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&x.checked).unwrap(), true);
     }
 
     #[test]
@@ -3725,12 +3764,13 @@ mod tests {
                     .collect::<Vec<_>>(),
             ));
         }
-        // As the export wrote before its split into one writer per format.
+        // As the export wrote before its split into one writer per format, and the X-AnyLabeling
+        // record since.
         let want = [
-            "all: 17/17 files=[\"annotations/instances_train.json\", \"annotations/instances_val.json\", \"benchmark/images/day.drive.2026-10-21.a.jpg\", \"benchmark/images/day.drive.2026-10-22.b.jpg\", \"benchmark/images/day.yard.2026-10-21.c.jpg\", \"benchmark/manifest.json\", \"classes.txt\", \"data.yaml\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/val/day.yard.2026-10-21.c.jpg\", \"labels/train/day.drive.2026-10-21.a.txt\", \"labels/train/day.drive.2026-10-22.b.txt\", \"labels/val/day.yard.2026-10-21.c.txt\", \"xanylabeling/classes.txt\", \"xanylabeling/day.drive.2026-10-21.a.jpg\", \"xanylabeling/day.drive.2026-10-21.a.json\", \"xanylabeling/day.drive.2026-10-22.b.jpg\", \"xanylabeling/day.drive.2026-10-22.b.json\", \"xanylabeling/day.yard.2026-10-21.c.jpg\", \"xanylabeling/day.yard.2026-10-21.c.json\", \"xanylabeling/day.yard.2026-10-23.d.jpg\", \"xanylabeling/day.yard.2026-10-23.d.json\"] paths=[\"benchmark\", \"coco\", \"xanylabeling\", \"yolo\"] warnings=[]",
+            "all: 17/17 files=[\"annotations/instances_train.json\", \"annotations/instances_val.json\", \"benchmark/images/day.drive.2026-10-21.a.jpg\", \"benchmark/images/day.drive.2026-10-22.b.jpg\", \"benchmark/images/day.yard.2026-10-21.c.jpg\", \"benchmark/manifest.json\", \"classes.txt\", \"data.yaml\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/val/day.yard.2026-10-21.c.jpg\", \"labels/train/day.drive.2026-10-21.a.txt\", \"labels/train/day.drive.2026-10-22.b.txt\", \"labels/val/day.yard.2026-10-21.c.txt\", \"xanylabeling/classes.txt\", \"xanylabeling/day.drive.2026-10-21.a.jpg\", \"xanylabeling/day.drive.2026-10-21.a.json\", \"xanylabeling/day.drive.2026-10-22.b.jpg\", \"xanylabeling/day.drive.2026-10-22.b.json\", \"xanylabeling/day.yard.2026-10-21.c.jpg\", \"xanylabeling/day.yard.2026-10-21.c.json\", \"xanylabeling/day.yard.2026-10-23.d.jpg\", \"xanylabeling/day.yard.2026-10-23.d.json\", \"xanylabeling/export-record.json\"] paths=[\"benchmark\", \"coco\", \"xanylabeling\", \"yolo\"] warnings=[]",
             "yolo: 6/6 files=[\"classes.txt\", \"data.yaml\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/val/day.yard.2026-10-21.c.jpg\", \"labels/train/day.drive.2026-10-21.a.txt\", \"labels/train/day.drive.2026-10-22.b.txt\", \"labels/val/day.yard.2026-10-21.c.txt\"] paths=[\"yolo\"] warnings=[]",
             "coco: 3/3 files=[\"annotations/instances_train.json\", \"annotations/instances_val.json\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/val/day.yard.2026-10-21.c.jpg\"] paths=[\"coco\"] warnings=[]",
-            "xany: 8/8 files=[\"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"xanylabeling/classes.txt\", \"xanylabeling/day.drive.2026-10-21.a.jpg\", \"xanylabeling/day.drive.2026-10-21.a.json\", \"xanylabeling/day.drive.2026-10-22.b.jpg\", \"xanylabeling/day.drive.2026-10-22.b.json\", \"xanylabeling/day.yard.2026-10-21.c.jpg\", \"xanylabeling/day.yard.2026-10-21.c.json\", \"xanylabeling/day.yard.2026-10-23.d.jpg\", \"xanylabeling/day.yard.2026-10-23.d.json\"] paths=[\"xanylabeling\"] warnings=[]",
+            "xany: 8/8 files=[\"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"xanylabeling/classes.txt\", \"xanylabeling/day.drive.2026-10-21.a.jpg\", \"xanylabeling/day.drive.2026-10-21.a.json\", \"xanylabeling/day.drive.2026-10-22.b.jpg\", \"xanylabeling/day.drive.2026-10-22.b.json\", \"xanylabeling/day.yard.2026-10-21.c.jpg\", \"xanylabeling/day.yard.2026-10-21.c.json\", \"xanylabeling/day.yard.2026-10-23.d.jpg\", \"xanylabeling/day.yard.2026-10-23.d.json\", \"xanylabeling/export-record.json\"] paths=[\"xanylabeling\"] warnings=[]",
             "bench: 1/1 files=[\"benchmark/images/day.yard.2026-10-21.c.jpg\", \"benchmark/manifest.json\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\"] paths=[\"benchmark\"] warnings=[]",
             "yolo-coco: 6/6 files=[\"annotations/instances_train.json\", \"annotations/instances_val.json\", \"classes.txt\", \"data.yaml\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/val/day.yard.2026-10-21.c.jpg\", \"labels/train/day.drive.2026-10-21.a.txt\", \"labels/train/day.drive.2026-10-22.b.txt\", \"labels/val/day.yard.2026-10-21.c.txt\"] paths=[\"coco\", \"yolo\"] warnings=[]",
             "no-val: 6/6 files=[\"classes.txt\", \"data.yaml\", \"export.json\", \"frames.json\", \"hard_negatives.json\", \"ignore.json\", \"images/train/day.drive.2026-10-21.a.jpg\", \"images/train/day.drive.2026-10-22.b.jpg\", \"images/train/day.yard.2026-10-21.c.jpg\", \"labels/train/day.drive.2026-10-21.a.txt\", \"labels/train/day.drive.2026-10-22.b.txt\", \"labels/train/day.yard.2026-10-21.c.txt\"] paths=[\"yolo\"] warnings=[\"no frame was held out for validation; data.yaml validates on the training images (name holdout cameras or days, or review more cameras/days)\", \"the benchmark set was not written: no frame is in the chosen split (a share of 0 holds nothing out); hold out some cameras or days, or choose another set\"]",
