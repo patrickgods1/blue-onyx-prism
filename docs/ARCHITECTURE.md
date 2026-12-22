@@ -1249,19 +1249,20 @@ these ask for that (`AppState::restart_for_runtime`):
 - **A model is switched to a runtime that is there already**: fetched by hand while nothing needed it, or
   downloaded just before the new plan was made. No event follows, so the config change asks
   (`provision::runtime_to_load`): the planned runtime of a model, changed or not, is installed now, was not
-  when the generation started, and is not loaded. The comparison with what was installed makes a library that
-  does not load be tried by one new generation and not again at every save.
+  when the generation started, and is not loaded. One that was there at the start counts too when it was
+  downloaded again since: the watcher notes every download that is in place (`AppState::landed`), but not an
+  update that waits for the next process. The comparison with the start makes a library that does not load be
+  tried by one new generation and not again at every save.
 - **A runtime that did not load is downloaded again.** No plan lists it: it was installed when the generation
   started, and Remove makes no plan. The watcher restarts when it is not loaded and a model is planned on it,
-  also one that is ready on another device meanwhile (`Provision::restart_for`; for the CUDA libraries, whose
-  loaded state is not known, only one that is not ready). An OpenVINO library that opened but failed stays in
-  the process: then only a process restart uses the new copy.
+  also one that is ready on another device meanwhile (`Provision::restart_for`). An OpenVINO library that
+  opened but failed stays in the process: then only a process restart uses the new copy.
 
-None of them asks for an ONNX Runtime library while the process holds another one, nor for the CUDA libraries
-while it holds a flavor other than CUDA: only a process restart loads those. What the process holds decides
-(`provision::Loaded::rules_out`), not the plan, which the first generation makes before it loads its flavor. A
-runtime that is only a model's CPU fallback starts no generation while every model is ready; the next one
-loads it.
+None of them asks for an ONNX Runtime library while the process holds one, nor for the CUDA libraries while it
+holds a flavor other than CUDA or once it has tried to load them (it keeps the first result, also when none
+loaded): only a process restart loads those. What the process holds decides (`provision::Loaded::rules_out`),
+not the plan, which the first generation makes before it loads its flavor. A runtime that is only a model's
+CPU fallback starts no generation while every model is ready; the next one loads it.
 
 ### On-demand resources
 

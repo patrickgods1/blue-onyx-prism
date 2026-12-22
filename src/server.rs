@@ -118,6 +118,9 @@ pub struct AppState {
     pub(crate) restart: CancellationToken,
     /// The restart is for a runtime that got installed ([`AppState::restart_for_runtime`]).
     pub(crate) runtime_restart: std::sync::atomic::AtomicBool,
+    /// What a download put in place since this generation started, written by its watcher under
+    /// `apply_lock`. Not an update that waits for the next process.
+    pub(crate) landed: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
     /// The run's stop request (Ctrl-C, SIGTERM, the service's Stop): cancelled once when the
     /// process is going away, never by a generation restart. Long jobs that a restart must not
     /// cut off (a dataset export, an X-AnyLabeling import) stop on this one.
@@ -207,6 +210,7 @@ impl AppState {
             log_reload: parts.log_reload.clone(),
             restart,
             runtime_restart: std::sync::atomic::AtomicBool::new(false),
+            landed: std::sync::Mutex::default(),
             shutdown,
             resources,
             benchmark: parts.benchmark.clone(),

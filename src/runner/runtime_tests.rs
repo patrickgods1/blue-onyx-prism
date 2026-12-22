@@ -401,7 +401,55 @@ fn a_runtime_there_at_the_start_is_loaded_again_only_when_it_did_not_load() {
     }
 }
 
-/// The model runs on the old version; the new one waits beside it for the next process.
+/// A runtime that did not load is downloaded again while no model is planned on it. The model that
+/// is switched back to it loads the new copy, once.
+#[test]
+fn a_runtime_repaired_before_a_model_is_switched_back_to_it_is_loaded_once() {
+    let off: &[fn(&mut ModelConfig)] = &[
+        |m| m.enabled = false,
+        // Without the feature it runs on OpenVINO instead.
+        #[cfg(feature = "onnxruntime")]
+        |m| m.device = Some("ort:cpu".into()),
+    ];
+    let on = |m: &mut ModelConfig| {
+        m.enabled = true;
+        m.device = Some("openvino:cpu".into());
+    };
+    for &off in off {
+        let mut s = Service::new(|c| c.models[0].enabled = true);
+        s.install_by_hand();
+        let mut switched = s.process.parts.config.snapshot().1;
+        off(&mut switched.models[0]);
+        install_the_rest(&switched, &s.dir);
+        let g = s.start();
+        let state = &g.next.state;
+        s.save(off);
+        let applied = server::apply_config(state);
+        assert!(applied.queued.is_empty(), "a real download: {applied:?}");
+        assert_eq!(applied.to_load, None);
+        actions::remove(state.resources.as_ref(), &state.running(), openvino().id).unwrap();
+        g.press_download();
+        s.finish_download();
+        assert!(g.stays(), "nothing needs it");
+        s.save(on);
+        assert_eq!(server::apply_config(state).to_load, Some(openvino().id));
+        assert!(g.restarts_for_runtime());
+        g.retire();
+
+        let g = s.start();
+        for edit in [off, on] {
+            s.save(edit);
+            let applied = server::apply_config(&g.next.state);
+            assert_eq!(applied.reloads.len(), 1, "{applied:?}");
+            assert_eq!(applied.to_load, None);
+        }
+        assert!(g.stays());
+        g.retire();
+    }
+}
+
+/// The model runs on the old version; the new one waits beside it for the next process, also for a
+/// model that is switched to it later.
 #[test]
 fn a_staged_update_restarts_nothing() {
     let mut s = Service::new(|c| {
@@ -420,6 +468,14 @@ fn a_staged_update_restarts_nothing() {
     s.finish_job(&told);
     assert!(g.stays());
     drop(m);
+    for enabled in [false, true] {
+        s.save(|m| m.enabled = enabled);
+        let applied = server::apply_config(&g.next.state);
+        assert_eq!(applied.reloads.len(), 1, "{applied:?}");
+        assert!(applied.queued.is_empty(), "{applied:?}");
+        assert_eq!(applied.to_load, None);
+    }
+    assert!(g.stays());
     g.retire();
 }
 
@@ -1000,8 +1056,11 @@ fn a_log_level_edited_by_hand_applies_with_a_restart() {
             file["log_level"] = "debug".into();
             let text = serde_json::to_vec(&file).unwrap();
             std::fs::write(user.dir.join("config.json"), text).unwrap();
-            user.ask(reqwest::Method::GET, "/v1/config");
-            assert_eq!(user.store.snapshot().1.log_level, LogLevel::Debug);
+            // A request skips the look at the file while another one is at it.
+            wait_until("read", || {
+                user.ask(reqwest::Method::GET, "/v1/config");
+                user.store.snapshot().1.log_level == LogLevel::Debug
+            });
             assert_eq!(user.log.level(), LogLevel::Info);
             user.restarts_after(|| user.press_restart());
             assert_eq!(user.log.level(), LogLevel::Debug);

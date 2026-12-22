@@ -191,7 +191,7 @@ fn after_download(kind: ResourceKind, old: Option<&str>, loaded: Loaded) -> Stri
              program to use the new one"
         ),
         (kind, None) if loaded.rules_out(kind) => format!(
-            "this process keeps the ONNX Runtime library it loaded first; restart the service or \
+            "this process keeps the runtime libraries it loaded first; restart the service or \
              the program to use what was downloaded, Restart server is not enough{cuda}"
         ),
         (kind, None) if kind.is_runtime() => format!(
@@ -1723,7 +1723,7 @@ mod download_tests {
             assert_eq!(
                 after_download(kind, None, held),
                 format!(
-                    "this process keeps the ONNX Runtime library it loaded first; restart the \
+                    "this process keeps the runtime libraries it loaded first; restart the \
                      service or the program to use what was downloaded, Restart server is not \
                      enough{note}"
                 )

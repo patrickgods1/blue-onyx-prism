@@ -30,7 +30,6 @@ use super::manager::{self, Manager, ManagerOptions, State, Subscribers, Subscrip
 use super::resolve::{self, Need, Resolution};
 use crate::backend::spec::{Device, Runtime, Target};
 use crate::config::Config;
-use crate::model::name::same_model_name;
 use crate::sync::LockExt;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -704,8 +703,7 @@ impl Provision {
     ///
     /// A runtime this plan does not list was installed when the plan was made, and was downloaded
     /// again, or landed just before. It counts when it is not loaded and a model is planned on it,
-    /// also one that is ready on another device meanwhile. Whether the CUDA libraries are loaded is
-    /// not known, so they count only for a model that is not ready.
+    /// also one that is ready on another device meanwhile.
     pub fn restart_for(
         &self,
         resource: &Resource,
@@ -718,7 +716,7 @@ impl Provision {
         }
         if loaded.rules_out(resource.kind) {
             return Err(
-                "this process keeps the ONNX Runtime library it loaded first; restart the service \
+                "this process keeps the runtime libraries it loaded first; restart the service \
                  or the program to use what was installed"
                     .into(),
             );
@@ -741,11 +739,14 @@ impl Provision {
             };
         }
         if !self.resolution.needs.iter().any(|n| n.id() == resource.id) {
+            // The CUDA libraries are of no use before their flavor is there.
+            let usable = resource.kind != ResourceKind::CudaLibs
+                || loaded.ort_held
+                || installed(Flavor::Cuda.resource_id());
             let waits = |m: &resolve::ModelPlan| {
-                m.device
-                    .is_some_and(|d| self.runtimes_of(d).contains(&resource.kind))
-                    && (resource.kind != ResourceKind::CudaLibs
-                        || not_ready.iter().any(|n| same_model_name(n, &m.model)))
+                usable
+                    && m.device
+                        .is_some_and(|d| self.runtimes_of(d).contains(&resource.kind))
             };
             return if resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino {
                 Err("OpenVINO is loaded already".into())
@@ -788,8 +789,8 @@ impl Provision {
 }
 
 /// The runtimes this process has loaded. A new generation can load the others, except an ONNX
-/// Runtime library beside the one that is held, and a new copy of an OpenVINO library that opened
-/// but failed.
+/// Runtime library beside the one that is held, a new copy of an OpenVINO library that opened but
+/// failed, and CUDA libraries after the first try.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Loaded {
     pub openvino: bool,
@@ -798,15 +799,20 @@ pub struct Loaded {
     /// An ONNX Runtime library is held, also one that does not work
     /// ([`crate::backend::held_onnxruntime`]).
     pub ort_held: bool,
+    /// The CUDA libraries were tried, also when none of them loaded
+    /// ([`crate::backend::libs::cuda_libs_tried`]).
+    pub cuda_libs: bool,
 }
 
 impl Loaded {
-    /// The held ONNX Runtime library keeps `runtime` from ever being loaded by this process. Only
-    /// the CUDA flavor uses the CUDA libraries.
+    /// What this process holds keeps `runtime` from ever being loaded by it. Only the CUDA flavor
+    /// uses the CUDA libraries.
     pub fn rules_out(&self, runtime: ResourceKind) -> bool {
         match runtime {
             ResourceKind::OnnxRuntime(_) => self.ort_held,
-            ResourceKind::CudaLibs => self.ort_held && self.ort != Some(Flavor::Cuda),
+            ResourceKind::CudaLibs => {
+                self.cuda_libs || self.ort_held && self.ort != Some(Flavor::Cuda)
+            }
             _ => false,
         }
     }
@@ -814,7 +820,8 @@ impl Loaded {
 
 /// The runtime that a model is planned on by `plan`, just made for a config change, and that this
 /// generation cannot have loaded: it is installed now, but was not when the generation started
-/// (`started`, its own first plan). None: no such runtime, or one only a process restart loads.
+/// (`started`, its own first plan), or was put in place again since (`landed`, see
+/// [`crate::server::AppState`]). None: no such runtime, or one only a process restart loads.
 ///
 /// Every model counts, not only the ones the change reloads: a runtime that another model waits for
 /// may land just before this plan, and is missing from it then.
@@ -825,6 +832,7 @@ impl Loaded {
 pub fn runtime_to_load(
     started: &Provision,
     plan: &Provision,
+    landed: &BTreeSet<&str>,
     loaded: Loaded,
 ) -> Option<&'static str> {
     let has_cuda = plan.installed.contains(Flavor::Cuda.resource_id());
@@ -839,7 +847,10 @@ pub fn runtime_to_load(
             ResourceKind::CudaLibs if has_cuda || loaded.ort_held => Some(catalog::CUDA_LIBS_ID),
             _ => None,
         })
-        .find(|id| plan.installed.contains(*id) && !started.installed.contains(*id))
+        .find(|id| {
+            let new = !started.installed.contains(*id) || landed.contains(id);
+            new && plan.installed.contains(*id)
+        })
 }
 
 /// Log line for a manager event.
@@ -935,6 +946,7 @@ pub(crate) mod tests {
             openvino: false,
             ort: ort.flatten(),
             ort_held: ort.is_some(),
+            cuda_libs: false,
         }
     }
 
@@ -981,6 +993,11 @@ pub(crate) mod tests {
             installed: installed.resources,
             ..Provision::none(&config)
         }
+    }
+
+    /// [`runtime_to_load`] where no download ended since the start.
+    fn ask_for(started: &Provision, plan: &Provision, loaded: Loaded) -> Option<&'static str> {
+        runtime_to_load(started, plan, &BTreeSet::new(), loaded)
     }
 
     #[test]
@@ -1052,19 +1069,52 @@ pub(crate) mod tests {
             assert_eq!(planned.to_string(), *device);
             let what = format!("{device}: {before:?} -> {now:?}, {loaded:?} loaded");
             let held = holding(loaded.map(Some));
-            assert_eq!(runtime_to_load(&started, &plan, held), *want, "{what}");
+            assert_eq!(ask_for(&started, &plan, held), *want, "{what}");
             // Loaded from the folder the config named when the process first used it.
             let all = Loaded {
                 openvino: true,
                 ..held
             };
             let want = want.filter(|id| *id != OV);
-            assert_eq!(runtime_to_load(&started, &plan, all), want, "{what}");
+            assert_eq!(ask_for(&started, &plan, all), want, "{what}");
         }
         // Held, but it failed to initialise: no flavor counts as loaded, and no other loads.
         let started = plan_on("openvino:cpu", &[OV], None);
         let plan = plan_on("ort:cuda:0", &[OV, cuda, LIBS], None);
-        assert_eq!(runtime_to_load(&started, &plan, holding(Some(None))), None);
+        assert_eq!(ask_for(&started, &plan, holding(Some(None))), None);
+    }
+
+    /// It was there at the start and was downloaded again since. Not one that this process has loaded
+    /// or can no longer load.
+    #[test]
+    fn a_config_change_asks_for_a_runtime_repaired_since_the_start() {
+        const OV: &str = catalog::OPENVINO_RUNTIME_ID;
+        const LIBS: &str = catalog::CUDA_LIBS_ID;
+        let cuda = Flavor::Cuda.resource_id();
+        let all = [OV, cuda, LIBS];
+        let started = plan_on("openvino:cpu", &all, None);
+        let holds_cuda = holding(Some(Some(Flavor::Cuda)));
+        let openvino = Loaded {
+            openvino: true,
+            ..Default::default()
+        };
+        let tried = Loaded {
+            cuda_libs: true,
+            ..holds_cuda
+        };
+        for (device, id, loaded, want) in [
+            ("openvino:cpu", OV, Loaded::default(), Some(OV)),
+            ("openvino:cpu", OV, openvino, None),
+            ("openvino:cpu", cuda, Loaded::default(), None),
+            ("ort:cuda:0", cuda, Loaded::default(), Some(cuda)),
+            ("ort:cuda:0", cuda, holds_cuda, None),
+            ("ort:cuda:0", LIBS, holds_cuda, Some(LIBS)),
+            ("ort:cuda:0", LIBS, tried, None),
+        ] {
+            let plan = plan_on(device, &all, loaded.ort);
+            let ask = runtime_to_load(&started, &plan, &[id].into(), loaded);
+            assert_eq!(ask, want, "{id} for {device}, {loaded:?}");
+        }
     }
 
     /// With `allow_large_downloads` off, a config change asks for what is there as the end of a
@@ -1083,7 +1133,7 @@ pub(crate) mod tests {
         ];
         for (now, held, want) in cases {
             let plan = plan_with("ort:cuda:0", now, held, false);
-            let ask = runtime_to_load(&started, &plan, holding(held.map(Some)));
+            let ask = ask_for(&started, &plan, holding(held.map(Some)));
             assert_eq!(ask, want, "{now:?}, {held:?} held");
         }
     }
@@ -1176,17 +1226,22 @@ pub(crate) mod tests {
                 let none = Loaded::default();
                 let waits = waits_for.contains(&id);
                 assert_eq!(ask(&["m".into()], none), waits, "{id} for {device}");
-                // Whether the CUDA libraries are loaded is not known: only for one that fails.
-                let ready = waits && id != LIBS;
-                assert_eq!(ask(&[], none), ready, "{id} for {device}, ready");
-                assert_eq!(ask(&["other".into()], none), ready, "{id} for {device}");
-                let loaded = Loaded {
-                    openvino: true,
-                    ..holding(Some(Some(Flavor::Cpu)))
-                };
-                assert!(!ask(&["m".into()], loaded), "{id}: loaded, or held off");
+                assert_eq!(ask(&[], none), waits, "{id} for {device}, ready");
+                for held in [Flavor::Cpu, Flavor::Cuda] {
+                    let loaded = Loaded {
+                        openvino: true,
+                        cuda_libs: held == Flavor::Cuda,
+                        ..holding(Some(Some(held)))
+                    };
+                    assert!(!ask(&["m".into()], loaded), "{id}: loaded, or held off");
+                }
             }
         }
+        // The libraries do nothing before their flavor, which is only on offer, is there.
+        let plan = plan_with("ort:cuda:0", &[OV, LIBS], None, false);
+        let libs = catalog::find(LIBS, "linux", "x86_64").unwrap();
+        let ask = plan.restart_for(libs, &[], Loaded::default(), |id| id != cuda);
+        assert!(ask.is_err(), "{ask:?}");
         // On `auto`, ready on ONNX Runtime CPU.
         let plan = plan_with("auto", &[OV, Flavor::Cpu.resource_id()], None, false);
         let res = catalog::find(OV, "linux", "x86_64").unwrap();

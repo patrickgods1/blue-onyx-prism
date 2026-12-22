@@ -1311,8 +1311,9 @@ fn run_server_inner(
 /// next save writes it over the file.
 ///
 /// Read between two saves, so what a save applied is in both. Not so for the two writers that save
-/// without applying (the log level, an exported model added to the config) and an edit of the file:
-/// until the disk watch applies it (about 2 s), the first config has a change that the second lacks.
+/// without applying (the log level, an exported model added to the config): until the disk watch
+/// applies it (about 2 s), the first config has a change that the second lacks. An edit of the file
+/// is normally in neither: whatever reads it applies it right after.
 fn saved_and_running(state: &AppState) -> (u64, Config, Arc<Config>) {
     let _one = state.apply_lock.lock_recover();
     let (revision, live) = state.config.snapshot();
@@ -1386,8 +1387,8 @@ impl CancelSignal {
 /// It runs in every generation, also in one that needs nothing: a device change or a Download
 /// button can start the first download at any time. It acts on `events` only (subscribed to
 /// before `provision` was made), never on what it finds installed: one download, one restart at
-/// most. A runtime that got installed before any model needed it is the business of the config
-/// change that needs it ([`crate::resources::provision::runtime_to_load`]).
+/// most. A runtime that got installed before any model needed it is noted (`AppState::landed`) for
+/// the config change that needs it ([`crate::resources::provision::runtime_to_load`]).
 ///
 /// None when the thread could not be started (warned): then a finished download restarts nothing; a
 /// restart by hand or a config change that needs the runtime loads it.
@@ -1407,7 +1408,7 @@ fn spawn_watcher(
                     return;
                 };
                 let text = crate::resources::provision::describe_event(&ev);
-                let crate::resources::manager::Event::Installed { id, .. } = ev else {
+                let crate::resources::manager::Event::Installed { id, target, .. } = ev else {
                     warn!("{text}");
                     continue;
                 };
@@ -1423,6 +1424,10 @@ fn spawn_watcher(
                 let plan = registry
                     .latest_provision()
                     .unwrap_or_else(|| provision.clone());
+                // Before the next config change, which may be the one that needs it.
+                if crate::resources::manager::staged_version(id, &target).is_none() {
+                    state.landed.lock_recover().insert(id);
+                }
                 drop(applying);
                 let r = &plan.resolution;
                 let listed = r.needs.iter().chain(&r.optional).map(|n| n.resource);

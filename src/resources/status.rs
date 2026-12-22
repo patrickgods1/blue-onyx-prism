@@ -62,6 +62,7 @@ impl ResourcesCtx {
             openvino: self.openvino_loaded,
             ort: self.ort_loaded,
             ort_held: self.ort_loaded.is_some() || crate::backend::held_onnxruntime().is_some(),
+            cuda_libs: crate::backend::libs::cuda_libs_tried(),
         }
     }
 }

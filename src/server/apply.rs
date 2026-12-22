@@ -135,7 +135,8 @@ pub(crate) fn apply_config_locked(
         if let (Some(ctx), Some(plan)) = (&state.resources, &provision)
             && out.errors.is_empty()
         {
-            out.to_load = runtime_to_load(&ctx.provision, plan, ctx.loaded());
+            let landed = state.landed.lock_recover();
+            out.to_load = runtime_to_load(&ctx.provision, plan, &landed, ctx.loaded());
         }
     } else {
         // Registries built from handles cannot spawn workers: the changes stay pending.
@@ -685,7 +686,8 @@ mod tests {
     }
 
     /// A device applied from the benchmark page: its answer tells of the restart the save asked
-    /// for.
+    /// for. (Without the feature `ort:cpu` runs on OpenVINO, so the first save asks already.)
+    #[cfg(feature = "onnxruntime")]
     #[tokio::test]
     async fn a_benchmark_device_on_an_installed_runtime_says_the_server_restarts() {
         let dir = crate::test_dirs::TempDir::new("apply-runtime-benchmark");
@@ -697,6 +699,7 @@ mod tests {
         };
         let msg = crate::server::save_config(&state, "test", on).unwrap();
         assert!(!state.restart.is_cancelled(), "{msg}");
+        assert!(!msg.contains("Downloading"), "a real download: {msg}");
         let form = "model=m&device=openvino:cpu";
         let (s, _, b) = call(&state, post_form("/v1/benchmark/apply", form, false)).await;
         assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
@@ -704,7 +707,7 @@ mod tests {
         assert!(state.restart.is_cancelled(), "{j}");
         let msg = j["message"].as_str().unwrap();
         let text =
-            " The server restarts by itself to load a runtime they need (already installed).";
+            " The server restarts by itself to load a runtime a model needs (already installed).";
         assert!(msg.ends_with(text), "{msg}");
         assert_eq!(j["restarting"], true);
         assert_eq!(j["needsRestart"], false);

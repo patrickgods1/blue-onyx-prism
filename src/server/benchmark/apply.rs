@@ -182,7 +182,7 @@ fn device_outcome(
     {
         // `save_config` asked for it. It applies all that was saved.
         message.push_str(
-            " The server restarts by itself to load a runtime they need (already installed).",
+            " The server restarts by itself to load a runtime a model needs (already installed).",
         );
         return (message, true, false);
     }
