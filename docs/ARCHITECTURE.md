@@ -279,14 +279,13 @@ Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`
 
 ### Model health
 
-- Inference that never returns makes the model Failed("inference stuck ...")
-  (`worker::watch::collect_watched`), after it marked the device as hung (`backend::hang`): the worker stays
-  blocked in the call, so nothing else could say so.
+- Inference that never returns makes the model Failed("inference stuck ...") and its device hung
+  (`worker::watch::collect_watched`, [Hung devices](#hung-devices)).
 - Repeated errors or all-zero/NaN outputs (a reset GPU) make it Failed("inference broken ...") (`note_health`
   in `worker/run.rs`).
 - The generation's `supervisor` reloads models that failed while serving, with a doubling backoff.
-- A warm-up past `backend::hang::WARM_UP_LIMIT` abandons that device: the backend is leaked and the next
-  candidate tried.
+- A warm-up that never answers abandons that device for the next candidate
+  ([Model load and fallback](#model-load-and-fallback)).
 - A device that hangs is left alone until it answers ([Hung devices](#hung-devices)). The model's row on Home
   says so while it lasts, and a banner for the default model (`server::home::gpu_hung`).
 
@@ -913,7 +912,7 @@ flowchart TD
   next -->|"yes"| hung{"Does this device hang? (hung_device; asked again under the runtimes lock)"}
   hung -->|"yes: skipped as a lost device"| better
   hung -->|"no"| load["load_on: compile under the runtimes lock, then warm-up"]
-  load -->|"warm-up past WARM_UP_LIMIT"| reap["reap: a reaper thread frees the backend"]
+  load -->|"warm-up past WARM_UP_LIMIT"| reap["Reapers::hand_off: a reaper thread frees the backend"]
   reap --> room
   load -->|"compile or warm-up error"| room{"First candidate, LoadFailure::Memory, replacement beside a serving worker?"}
   room -->|"yes: make_room retires the old worker; same candidate once more"| load
@@ -932,8 +931,8 @@ flowchart TD
 - A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in `src/registry.rs`).
   This happens only for the first candidate of a replacement loading beside the worker that serves; the old
   worker is retired and the same candidate tried once more.
-- A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is leaked to a
-  reaper (`worker/reap.rs`), which frees it whenever the device answers, and the next candidate is tried.
+- A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is handed to a
+  reaper (`worker/reap.rs`), which frees it once the device answers, and the next candidate is tried.
 - A device that hangs is skipped ([Hung devices](#hung-devices)).
 - A model on a fallback after a memory or device-lost failure retries the better candidate (`retry_better`):
   the supervisor starts a replacement on that candidate only, beside the worker that serves, which takes over
@@ -943,22 +942,23 @@ flowchart TD
 
 ### Hung devices
 
-A device hangs while a call into it does not return. Until it answers, or the service is restarted, nothing is
-tried on it: the candidate walk skips it (a reload lands on the next device, the CPU last), the supervisor
+A device hangs while a call into it does not return. Until it answers, or the service is restarted, no model
+is loaded on it: the candidate walk skips it (a reload lands on the next device, the CPU last), the supervisor
 holds its upgrade tries, and `ModelRegistry::retry_better` and the benchmark refuse it. They all ask
-`worker::reap::hung_device` (`Reapers::hung`), which answers from two sources:
+`Reapers::hung` (`worker::reap::hung_device`), which answers from two sources:
 
 - **Marks** (`backend::hang::Hangs`), for a hang no reaper waits on. A mark lives as long as a token the
   blocked call owns, so it ends when the call returns, with a result, an error or a panic. It takes no
   reaper's place. Marks belong to the process: *Restart server* on the web UI does not clear them.
-  - The stuck watchdog marks at once, before the model is Failed (`collect_watched`).
-  - A worker that stops with an inference in flight marks its device while it cancels it (`WorkerCtx::run`):
-    OpenVINO's cancel waits for the device. It counts `BLOCKED_AFTER` (30 s) after that inference started.
+  - The stuck watchdog's mark counts at once; it is made before the model is Failed (`collect_watched`).
+  - A worker that stops with an inference in flight marks its device while it cancels it (`WorkerCtx::run`),
+    until its engine is freed: OpenVINO's cancel waits for the device. It counts `BLOCKED_AFTER` (30 s) after
+    that inference started.
   - `OrtBackend`'s `Drop` waits a bounded time, then leaves the session thread behind and marks its device,
-    one mark per backend. The mark counts `BLOCKED_AFTER` after the oldest unanswered inference started, or
-    after the drop when none was running: a session that only frees slowly sends no model to the CPU. A
-    session that never answered counts only once its warm-up has had `WARM_UP_LIMIT` (180 s): a first
-    inference can be slow.
+    one mark per backend. The earliest of the inferences still running decides from when it counts:
+    `BLOCKED_AFTER` after its start, or for a session that never answered, once the warm-up has had
+    `WARM_UP_LIMIT` (180 s): a first inference can be slow. With none running it counts `BLOCKED_AFTER` after
+    the drop: a session that only frees slowly sends no model to the CPU.
 - **Reapers**, each from the instant its caller gave: at once after a warm-up timeout, `WARM_UP_LIMIT` after
   the start of a warm-up that was only stopped, `BLOCKED_AFTER` after the oldest running inference of an
   engine given up on. While all `MAX_REAPERS` are busy no device but a CPU is tried (a new hang could not be
@@ -967,6 +967,7 @@ holds its upgrade tries, and `ModelRegistry::retry_better` and the benchmark ref
 Rules:
 
 - A CPU is never hung: it is the last fallback.
+- A model already serving on that card is not moved: it stays until its own inference gets stuck.
 - Devices are compared as cards (`hang::same_card`): CUDA, TensorRT, DirectML and OpenVINO on one card are one
   GPU, whatever their numbers; without a detected adapter, the same runtime, kind and number. Limit: only
   Intel GPUs are counted for `openvino:gpu.N`, so where OpenVINO lists another vendor's card as `GPU.0`, a
@@ -2347,7 +2348,7 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
   the devices ticked for it only logs `SEVERAL_GPUS_WARNING` (`benchmark/sweep.rs`).
 - The Benchmark page refuses to start while a queue job runs (`server/benchmark/run.rs`), because the two
   would compete for the same CPU and GPU.
-- A device that hangs is refused with the `Hung` error before anything compiles on it (`Bench::check_hung`); a
+- A device that hangs is refused with the `Hung` error before anything compiles on it (`Reapers::check`); a
   run that has a next candidate goes on there. This covers what detects through `Bench` in the service:
   benchmarks, *Label with a model* and the dataset check's detection, not the Python jobs. A command such as
   `benchmark` is its own process and does not know the service's hangs ([Hung devices](#hung-devices)).

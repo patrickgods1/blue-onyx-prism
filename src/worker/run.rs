@@ -338,6 +338,8 @@ impl WorkerCtx {
                 Event::Tick => self.unstick(&mut p),
             }
         }
+        // Lives until the engine is freed: see below.
+        let call = Arc::new(());
         if self.stuck.load(Ordering::Acquire) {
             // Stopping these inferences waits for the device that hung.
             self.abandon(engine.take(), &p);
@@ -349,16 +351,18 @@ impl WorkerCtx {
             // looked: marked, so the device is not tried again meanwhile. No reaper: whoever
             // stopped the worker waits for a device that does answer.
             let since = p.oldest_running().unwrap_or_else(Instant::now);
-            let call = Arc::new(());
             let alive = Arc::downgrade(&call);
             let hangs = self.reapers().hangs();
             hangs.mark(&eng.device, since, since + BLOCKED_AFTER, alive);
             eng.backend.abort();
-            drop(call);
         }
         self.answer_remaining(p, &rx);
         // Answers the verifications still waiting (unverified) and joins the lane thread.
         drop(self.verify_lane.borrow_mut().take());
+        // Before the mark ends: an ONNX Runtime backend whose session still hangs marks the device
+        // itself, but only once it has given that session up.
+        drop(engine);
+        drop(call);
         info!(model = %name, "worker exiting");
     }
 
@@ -1034,7 +1038,8 @@ impl WorkerCtx {
     /// non-blocking "is it done" check, and a lost completion returns at once. A hung inference
     /// (driver hang, GPU reset) does not: [`collect_watched`] marks the model `Failed` with
     /// [`stuck_message`] once the wait outlasts a second request timeout, so the server answers
-    /// at once instead of queuing behind it and the operator can reload the model.
+    /// at once instead of queuing behind it, and the supervisor reloads the model, on another
+    /// device while this one hangs.
     fn unstick(&self, p: &mut Pipeline) {
         if let Some(&Done::Slot(i)) = p.order.front()
             && let Some(f) = p.slots.get_mut(i).and_then(Option::as_mut)
@@ -1164,7 +1169,7 @@ impl WorkerCtx {
             // Another compile on a device that hangs only adds a backend that cannot be freed
             // (RA-082). Skipped as a lost device, so it stays the better one to try again once
             // it answers.
-            if let Err(e) = self.check_hung(cand) {
+            if let Err(e) = self.reapers().check(&cand.device) {
                 if better.is_none() {
                     better = Better::of(cand, &e);
                 }
@@ -1209,8 +1214,8 @@ impl WorkerCtx {
                 before = %before,
                 now = %dev.spec,
                 "reloaded on a lesser device than before the fault: {before} did not come back; \
-                 it is tried again later, and if the model stays on {} a service restart may be \
-                 needed to recover the device",
+                 it is tried again later (if it hangs, only once it answers), and if the model \
+                 stays on {} a service restart may be needed to recover the device",
                 dev.spec
             );
         }
@@ -1234,14 +1239,6 @@ impl WorkerCtx {
             "model ready"
         );
         Ok(engine)
-    }
-
-    /// Err with why `cand` must not be tried now: its device hangs ([`super::reap::Hung`]).
-    fn check_hung(&self, cand: &Candidate) -> Result<()> {
-        match self.reapers().hung(&cand.device, Instant::now()) {
-            Some(hung) => Err(hung.into()),
-            None => Ok(()),
-        }
     }
 
     /// The candidates to walk: the one [`WorkerConfig::only`] names, else the plan
@@ -1296,7 +1293,7 @@ impl WorkerCtx {
             let mut rt = self.lock_runtimes()?;
             // Again: the wait for the lock can last another model's whole compile, and the device
             // may have hung meanwhile.
-            self.check_hung(cand)?;
+            self.reapers().check(&cand.device)?;
             let tuning = self.tuning_for(&rt, cand);
             let device = cand.device.to_string();
             let compiled = watch_slow_compile(

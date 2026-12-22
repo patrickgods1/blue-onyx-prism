@@ -24,11 +24,11 @@
     if (rows.some(function (r) { return r.state === "st-loading" || r.state === "st-wait"; })) return 2000;
     return rows.some(function (r) { return r.state === "st-ok" && r.detail; }) ? 5000 : 0;
   }
-  // Whether the page must be made again for `row`, `m` being the model in a /v1/stats answer: its
-  // state is another one, or what a Ready model says came, changed or went (the banner says it
-  // too). The progress of a load changes in place.
+  // Whether the page must be made again for `row`, `m` being its model in a /v1/stats answer: the
+  // model is gone, its state is another one, or what a Ready model says came, changed or went (the
+  // banner says it too). The progress of a load changes in place.
   function changed(row, m) {
-    if (row.state !== "st-" + m.stateClass) return true;
+    if (!m || row.state !== "st-" + m.stateClass) return true;
     return row.state === "st-ok" && row.detail !== (m.stateDetail || "");
   }
   root.PrismHome = {counts: counts, followEvery: followEvery, changed: changed};
@@ -56,11 +56,10 @@
         return a.body;
       }).then(function (j) {
         var again = false, byName = {};
-        rows.forEach(function (r) { byName[r.dataset.model] = r; });
-        j.models.forEach(function (m) {
-          var row = byName[m.name];
-          if (!row) return;
-          if (changed(facts(row), m)) again = true;
+        j.models.forEach(function (m) { byName[m.name] = m; });
+        rows.forEach(function (row) {
+          var m = byName[row.dataset.model];
+          if (changed(facts(row), m)) { again = true; return; }
           var d = row.querySelector(".detail");
           if (d && m.stateDetail) d.textContent = m.stateDetail;
         });

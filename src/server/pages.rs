@@ -4,7 +4,7 @@ use super::answer::json_error;
 use super::config_page::LevelChoice;
 use super::detect::{Upload, new_request_id, parse_detection_body, run_detection};
 use super::devices::{devices_snapshot, force_cpu_note, profile_view};
-use super::{AppState, blocking, default_name, form, render, state_view};
+use super::{AppState, blocking, default_name, form, render, state_view, state_view_with};
 use crate::config::LogLevel;
 use crate::metrics::{DropReason, Histogram};
 use crate::registry::ModelRegistry;
@@ -377,7 +377,8 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             .iter()
             .zip(&facts)
             .map(|(w, f)| {
-                let (state, state_class, state_detail) = state_view(w);
+                // The banner's answer: the row and the banner never disagree.
+                let (state, state_class, state_detail) = state_view_with(w, f.gpu_hung.clone());
                 let (device, device_name) = w.device_lines();
                 ModelRow {
                     fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),

@@ -13,7 +13,7 @@
 //!   worker whose inference never returned is [`Why::Stuck`]; anything else did not load
 //!   ([`Why::Load`]).
 //! - **A GPU that stopped answering is said although the model is Ready** ([`gpu_hung`]): it
-//!   serves on another device, slower, until the driver answers or the service is restarted. Only
+//!   serves on another device until the driver answers or the service is restarted. Only
 //!   while the GPU hangs: a model on a fallback for another reason says nothing.
 //!
 //! The handler (`pages::welcome`) reads the workers and the provision; [`gpu_hung`] reads one

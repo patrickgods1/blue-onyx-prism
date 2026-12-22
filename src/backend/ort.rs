@@ -1646,22 +1646,24 @@ impl OrtBackend {
 }
 
 impl Drop for OrtBackend {
-    /// Bounded: [`Self::abort`] waits at most `ABORT_TIMEOUT`, then the threads get a short
-    /// grace period to exit; a thread still running (hung in `Session::run`) is detached with
-    /// a warning instead of blocking the worker's shutdown or a config reload (BE-10), and its
-    /// device is marked as hung until the thread returns: whoever dropped this (a reaper too) goes
-    /// on, so nobody else would know. A thread with nothing in flight may only be slow to free
-    /// its session: its [`BLOCKED_AFTER`] starts now. One that never answered may only be slow to
-    /// warm up: it counts once the warm-up has had its [`WARM_UP_LIMIT`].
+    /// Bounded: [`Self::abort`] waits at most `ABORT_TIMEOUT`, then the threads get a short grace
+    /// period to exit; a thread still running (hung in `Session::run`) is detached with a warning
+    /// instead of blocking the worker's shutdown or a config reload (BE-10), and its device is
+    /// marked as hung until the thread returns: whoever dropped this (a reaper too) goes on, so
+    /// nobody else would know. The calls still running say when that counts: one of a session that
+    /// never answered may only be slow to warm up, so it has the warm-up's whole [`WARM_UP_LIMIT`].
+    /// With none running a thread may only be slow to free its session: its [`BLOCKED_AFTER`]
+    /// starts now.
     fn drop(&mut self) {
         self.abort();
         for s in &mut self.slots {
             s.jobs = None;
         }
         let deadline = Instant::now() + JOIN_GRACE;
-        // The threads left behind: since when the oldest has not answered, and when the first of
-        // them counts as a hang.
-        let mut left: Option<(Instant, Instant)> = None;
+        let mut left_behind = false;
+        // Of the calls left running: when the oldest started, and when the first of them counts as
+        // a hang.
+        let mut running: Option<(Instant, Instant)> = None;
         for (slot, s) in self.slots.iter_mut().enumerate() {
             let Some(t) = s.thread.take() else { continue };
             while !t.is_finished() && Instant::now() < deadline {
@@ -1681,18 +1683,21 @@ impl Drop for OrtBackend {
                 if s.results.try_recv().is_ok() {
                     s.submitted = None;
                 }
-                let since = s.submitted.unwrap_or_else(Instant::now);
+                left_behind = true;
+                let Some(since) = s.submitted else { continue };
                 let counts_from = match self.first_submit {
-                    Some(first) if s.submitted.is_some() && !s.answered => first + WARM_UP_LIMIT,
+                    Some(first) if !s.answered => first + WARM_UP_LIMIT,
                     _ => since + BLOCKED_AFTER,
                 };
-                let (oldest, earliest) = left.unwrap_or((since, counts_from));
-                left = Some((oldest.min(since), earliest.min(counts_from)));
+                let (oldest, earliest) = running.unwrap_or((since, counts_from));
+                running = Some((oldest.min(since), earliest.min(counts_from)));
             } else if t.join().is_err() {
                 tracing::warn!("ONNX Runtime session thread {slot} panicked");
             }
         }
-        if let Some((since, counts_from)) = left {
+        if left_behind {
+            let now = Instant::now();
+            let (since, counts_from) = running.unwrap_or((now, now + BLOCKED_AFTER));
             let life: std::sync::Weak<SessionLife> = Arc::downgrade(&self.life);
             self.hangs
                 .mark(&self.info.device.spec, since, counts_from, life);
@@ -2207,16 +2212,19 @@ mod tests {
         assert_eq!(hanging(hangs, Instant::now() + BLOCKED_AFTER * 100), 0);
     }
 
-    /// Blocks when its session thread drops it, as a session whose memory frees slowly.
+    /// Blocks when a session thread named `on..` drops it, as a session whose memory frees slowly.
     #[derive(Clone)]
-    struct SlowFree(crossbeam_channel::Receiver<()>);
+    struct SlowFree {
+        on: String,
+        freed: crossbeam_channel::Receiver<()>,
+    }
 
     impl Drop for SlowFree {
         fn drop(&mut self) {
             // Not the copy `fake_backend` makes its threads' from.
-            let on = std::thread::current();
-            if on.name().is_some_and(|n| n.starts_with("ort-session")) {
-                let _ = self.0.recv_timeout(std::time::Duration::from_secs(60));
+            let thread = std::thread::current();
+            if thread.name().is_some_and(|n| n.starts_with(&self.on)) {
+                let _ = self.freed.recv_timeout(std::time::Duration::from_secs(60));
             }
         }
     }
@@ -2228,7 +2236,10 @@ mod tests {
         for late_answer in [false, true] {
             let (free_tx, free_rx) = crossbeam_channel::bounded::<()>(0);
             let (answer_tx, answer_rx) = crossbeam_channel::bounded::<()>(0);
-            let slow = SlowFree(free_rx);
+            let slow = SlowFree {
+                on: "ort-session".into(),
+                freed: free_rx,
+            };
             let mut b = fake_backend(1, move |_job: &mut OrtJob| {
                 let _slow = &slow;
                 let _ = answer_rx.recv_timeout(std::time::Duration::from_secs(60));
@@ -2254,6 +2265,45 @@ mod tests {
             drop(free_tx);
             wait_until("the mark ends", || hanging(hangs, later) == 0);
         }
+    }
+
+    /// A session with nothing in flight that frees slowly beside one still in its first inference
+    /// does not cut that one's time short: only a call that runs says since when the device hangs.
+    #[test]
+    fn a_slow_free_beside_a_first_inference_does_not_count_sooner() {
+        // Per case: the hangs counted before and at the end of the warm-up's limit.
+        let mut counted = Vec::new();
+        for (running, idle, idle_answered) in [(0, 1, false), (1, 0, true)] {
+            let (free_tx, freed) = crossbeam_channel::bounded::<()>(0);
+            let (answer_tx, answer_rx) = crossbeam_channel::bounded::<()>(0);
+            let slow = SlowFree {
+                on: format!("ort-session-{idle}"),
+                freed,
+            };
+            let hangs_on = format!("ort-session-{running}");
+            let mut b = fake_backend(2, move |_job: &mut OrtJob| {
+                let _slow = &slow;
+                if std::thread::current().name() == Some(&hangs_on) {
+                    let _ = answer_rx.recv_timeout(std::time::Duration::from_secs(60));
+                }
+                Ok(())
+            });
+            let hangs = b.hangs;
+            let before = Instant::now();
+            if idle_answered {
+                b.submit(idle, &[1.0], &[]).unwrap();
+                b.collect(idle).unwrap();
+            }
+            b.submit(running, &[1.0], &[]).unwrap();
+            let started = Instant::now();
+            drop(b);
+            let sooner = before + WARM_UP_LIMIT - std::time::Duration::from_secs(1);
+            let later = started + WARM_UP_LIMIT;
+            counted.push((hanging(hangs, sooner), hanging(hangs, later)));
+            drop((free_tx, answer_tx));
+            wait_until("the mark ends", || hanging(hangs, later) == 0);
+        }
+        assert_eq!(counted, [(0, 1), (0, 1)]);
     }
 
     // QA-046 / extra [2]: an output type `read_output_into` cannot read fails the load, naming

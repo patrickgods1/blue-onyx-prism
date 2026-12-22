@@ -138,6 +138,18 @@ pub(crate) struct FakeScript {
     /// The benchmark's pipeline infers synchronously; a function of the input makes its
     /// predictions depend on each frame's pixels.
     pub(crate) infer_fn: Option<InferFn>,
+    /// Runs when the backend drops, before anything of it is freed.
+    pub(crate) on_drop: Option<DropFn>,
+}
+
+/// See [`FakeScript::on_drop`].
+#[derive(Clone)]
+pub(crate) struct DropFn(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for DropFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DropFn")
+    }
 }
 
 /// A synchronous inference's outputs as a function of its image tensor (CHW f32).
@@ -163,6 +175,7 @@ impl FakeScript {
             warmup_hangs: false,
             abort_hangs: false,
             infer_fn: None,
+            on_drop: None,
         }
     }
 
@@ -337,6 +350,14 @@ pub struct FakeBackend {
     seq: u64,
     /// Counted alive until this backend drops.
     _alive: Alive,
+}
+
+impl Drop for FakeBackend {
+    fn drop(&mut self) {
+        if let Some(f) = &self.script.on_drop {
+            (f.0)();
+        }
+    }
 }
 
 impl FakeBackend {

@@ -2,9 +2,11 @@
 //!
 //! A driver that hangs keeps the thread that called it, so nobody is left to say so: the worker
 //! stays blocked in `collect` (its watchdog marks it, `worker::watch::collect_watched`), and a
-//! session thread `OrtBackend`'s `Drop` gives up on runs on by itself. Without a mark such a device
-//! looks healthy, the model is loaded on it again, and every try leaves another session's memory
-//! behind. `worker::reap` answers for both: these marks and the backends its reapers still wait for.
+//! session thread `OrtBackend`'s `Drop` gives up on runs on by itself; a worker that stops can
+//! block the same way in cancelling an inference (`WorkerCtx::run` marks it). Without a mark such a
+//! device looks healthy, the model is loaded on it again, and every try leaves another session's
+//! memory behind. `worker::reap` answers for both: these marks and the backends its reapers still
+//! wait for.
 //!
 //! A mark holds no thread and needs no cleaning up: it lives as long as a token the blocked call
 //! owns, so it ends when the call returns, whether with a result, an error or a panic. It counts
@@ -25,15 +27,17 @@ use std::time::{Duration, Instant};
 /// How long a call or a free may take before its device counts as hung. Longer than a normal
 /// free: ONNX Runtime's abort waits at most `ABORT_TIMEOUT` (10 s), and an OpenVINO cancel of a
 /// device that answers returns within a second; so what still waits after this waits for a device
-/// that does not answer. Short enough that the next try (an upgrade comes at least
-/// `UPGRADE_FIRST_DELAY`, 5 min, after the failure) sees it.
+/// that does not answer. Short enough that an upgrade try (at least `UPGRADE_FIRST_DELAY`,
+/// 5 min, after the failure) sees it. The reload of a stuck model comes sooner (10 s), so the
+/// watchdog's mark does not wait for this: it counts at once.
 pub(crate) const BLOCKED_AFTER: Duration = Duration::from_secs(30);
 
 /// Longest the first inferences of a model on a device (its warm-up) may take together. A device
 /// that does not answer by then (a hung driver, a GPU that is not up yet after boot) is abandoned
 /// and the next candidate tried, instead of the worker thread waiting forever with the model
-/// "initializing". Generous: the first inference on a cold GPU can take many seconds. So a model
-/// stopped or dropped before it ever answered does not count as hung sooner either.
+/// "initializing". Generous: the first inference on a cold GPU can take many seconds. So the
+/// device of a model stopped or dropped before it ever answered does not count as hung sooner
+/// either.
 pub(crate) const WARM_UP_LIMIT: Duration = Duration::from_secs(180);
 
 /// The hangs of the process (tests make their own, so theirs never reach each other).

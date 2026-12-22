@@ -58,6 +58,8 @@ assert.strictEqual(H.changed(row('st-ok', GPU), model('ok', GPU + ' again')), tr
 assert.strictEqual(H.changed(row('st-ok', GPU), model('ok')), true);
 assert.strictEqual(H.changed(row('st-ok', GPU), model('ok', GPU)), false);
 assert.strictEqual(H.changed(row('st-ok'), model('ok')), false);
+// A model that is gone (disabled, removed): the page still lists it.
+assert.strictEqual(H.changed(row('st-ok', GPU), undefined), true);
 // Another state always; the progress of a load never.
 assert.strictEqual(H.changed(row('st-loading', 'compiling'), model('ok')), true);
 assert.strictEqual(H.changed(row('st-ok', GPU), model('fail', 'x')), true);

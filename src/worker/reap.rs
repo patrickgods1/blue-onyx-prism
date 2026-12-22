@@ -91,11 +91,11 @@ impl std::fmt::Display for Hung {
         let (what, until) = match self.blocked {
             1 => (
                 format!("a call into it has not returned for {secs} s"),
-                "it returns",
+                "that call returns",
             ),
             n => (
                 format!("{n} calls into it have not returned, the oldest for {secs} s"),
-                "they return",
+                "those calls return",
             ),
         };
         write!(
@@ -228,6 +228,14 @@ impl Reapers {
             longest: longest.unwrap_or_default(),
             saturated,
         })
+    }
+
+    /// Err with why ([`Hung`]) when `device` must not be tried now.
+    pub(crate) fn check(&self, device: &Device) -> anyhow::Result<()> {
+        match self.hung(device, Instant::now()) {
+            Some(hung) => Err(hung.into()),
+            None => Ok(()),
+        }
     }
 
     /// Free `what`, a backend on `device` (canonical spec), on a reaper thread; never blocks the
@@ -547,8 +555,8 @@ mod tests {
         assert_eq!(
             hung(1, false).to_string(),
             "ort:cuda:0 still does not answer: a call into it has not returned for 95 s (the \
-             device driver may have hung); not trying it again until it returns; restart the \
-             service, or the machine if that does not help"
+             device driver may have hung); not trying it again until that call returns; restart \
+             the service, or the machine if that does not help"
         );
         let two = hung(2, true).to_string();
         assert!(

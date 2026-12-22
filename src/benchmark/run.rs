@@ -459,15 +459,6 @@ impl<'a> Bench<'a> {
             .join(", ")
     }
 
-    /// Err for a device that hangs ([`crate::worker::Hung`]): this run has no watchdog, so it would
-    /// block for good on it, and leave another model's memory there.
-    fn check_hung(&self, device: &Device) -> Result<()> {
-        match self.reapers.hung(device, Instant::now()) {
-            Some(hung) => Err(hung.into()),
-            None => Ok(()),
-        }
-    }
-
     pub(super) fn check_cancel(&self) -> Result<()> {
         if self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(Cancelled.into());
@@ -571,8 +562,9 @@ impl<'a> Bench<'a> {
             // The worker's tuning on this device (B4): what serves is what is timed and cached.
             let (compiled, tuning) = {
                 let mut rt = lock(runtimes);
-                // Under the lock: the wait for it can last another model's compile.
-                self.check_hung(&cand.device)?;
+                // Not on a device that hangs: this run has no watchdog, so it would block for good
+                // there. Under the lock: the wait for it can last another model's compile.
+                self.reapers.check(&cand.device)?;
                 let tuning =
                     crate::worker::device_tuning(job.concurrency.as_ref(), &rt, &cand.device);
                 (rt.compile_tuned(cand, &req, &tuning)?, tuning)
@@ -727,7 +719,7 @@ impl<'a> Bench<'a> {
             self.check_cancel()?;
             let compiled = {
                 let mut rt = lock(runtimes);
-                self.check_hung(&cand.device)?;
+                self.reapers.check(&cand.device)?;
                 let tuning =
                     crate::worker::device_tuning(vjob.concurrency.as_ref(), &rt, &cand.device);
                 rt.compile_tuned(cand, &req, &tuning)?

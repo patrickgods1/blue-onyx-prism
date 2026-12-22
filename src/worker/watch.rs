@@ -105,7 +105,8 @@ pub(super) fn collect_watched<T>(
     collect: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let started = Instant::now();
-    // The inference started a request timeout before this wait (the clock may be younger).
+    // The inference started a request timeout before this wait (right after boot the clock
+    // may not reach back that far).
     let since = started.checked_sub(limit).unwrap_or(started);
     // This call owns the token, so the mark ends with it, on a panic too.
     let call = Arc::new(());
