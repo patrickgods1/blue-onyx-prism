@@ -646,6 +646,7 @@ fn pending_json(p: &Pending, cfg: &Config) -> Value {
         "process": p.process,
         "models": p.models,
         "all": all,
+        "serverRestartHelps": p.server_restart_helps(),
     })
 }
 

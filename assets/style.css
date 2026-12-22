@@ -683,6 +683,7 @@ fieldset.group > details.more-line { grid-column: 1 / -1; margin: 0.2rem 0 0.4re
    the control's name): `.field-label` holds the <label for> and the "?". In a form, `div.field`
    stands where the <label> would, laid out the same; `div.check-field` does that for a check box. */
 .field-label > label { display: inline; margin: 0; }
+.field-label .tag { white-space: nowrap; }
 form .field { display: flex; flex-direction: column; gap: var(--sp-1); margin: var(--sp-3) 0; font-size: var(--fs-sm); color: var(--muted); }
 form .field details.more-line { margin: 0; }
 form .check-field { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }

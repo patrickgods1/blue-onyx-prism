@@ -375,7 +375,12 @@ flowchart TD
   slot at once (`replace_at_once`) and an old one that served finishes its requests. A disabled model's worker
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
-  restart).
+  restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
+  `runner::Process::in_force`). The *Restart server* buttons show only when that applies one of them
+  (`Pending::server_restart_helps`). A key read live must be in `config_merge::live_global` (a model entry's in
+  `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
+  `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
+  [reference/config.md](reference/config.md).
 - The time zone applies live too (`clock::change` in `apply_config`), only when it differs from what runs.
 - **Generations.** *Restart server* (`POST /config/restart`) cancels the generation token: the runner reloads
   the config file and builds the next generation while the old one serves, swaps it into `Shared` once none of
@@ -751,7 +756,8 @@ Accounts (`src/accounts/`):
 
 - `auth/users.json` fails closed: only a missing file is setup mode.
 - Argon2id behind a hashing semaphore.
-- Every `auth/` read-modify-write is under `auth/.lock`, and never while hashing.
+- Every `auth/` read-modify-write is under `auth/.lock` (`accounts/lock.rs`), and never while hashing. An
+  account change fails closed without the lock; only the [TLS certificate](#tls-certificate) may go on.
 - Sessions and device cookies (`accounts/sessions.rs`, `devices.rs`, `cookies.rs`) store only SHA-256 of their
   ids.
 - A new account starts at a random `generation` and a device stores its account's `created` (compared by
@@ -775,6 +781,16 @@ TLS (`tls.rs`):
 - an `auth` or `auth/tls` that is any reparse point (cloud-file placeholders too) is refused (`refuse_link`);
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
   change;
+- one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
+  `auth/.lock`, and all but `tls-regenerate` read it again under the lock and use what another process made
+  meanwhile (`tls::make_pair`), so a printed fingerprint is that of the certificate in use (until the service
+  renews it: `tls-fingerprint` prints one that is due for renewal and leaves it). The key is written before the
+  certificate, so a pair that does not go together is judged only under the lock. A good pair needs no lock, and
+  a handshake never waits for it (`Resolver::refresh` has its own thread);
+- when the lock cannot be had: if locks do not work there at all, the certificate is written without one, with a
+  warning. If another process still holds it after `tls::LOCK_WAIT` (5 s, so that process is stuck), a command
+  stops with an error and writes nothing. The service puts off renewing a certificate that is still valid, but
+  replaces a missing, damaged or expired one without the lock, so that HTTPS does not stay down;
 - own `tls_cert_path`/`tls_key_path` are config-file only and never written;
 - `tls::pinned_client` (reqwest pinned to the cert's SHA-256) serves the CLI's `diagnostics`, the load test
   and `tests/common`'s `admin_client`;
@@ -809,6 +825,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - OpenVINO is found through `openvino-finder`. On Windows `OPENVINO_INSTALL_DIR` points it at
   `<download root>/openvino` when that folder is present; on Unix `backend/libs.rs` loads `openvino_c` by path
   from there. Without that folder the OS library path is used.
+- A process keeps the first OpenVINO library it loads, also one that is too old or fails to start; on Windows it
+  keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that. From then on
+  (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart.
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -821,7 +840,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - ONNX Runtime is looked for in this order: `onnxruntime_dir` in the config, else `ORT_DYLIB_PATH`, else
   `onnxruntime/<flavor>/` named by `onnxruntime/active.txt`, else the old flat `onnxruntime/`, else any flavor
   dir. The full row: [`onnxruntime_dir`](reference/config.md#the-config-file).
-- A process loads one ORT flavor only.
+- A process loads one ORT library only and keeps it: once it holds one, the lookup (`OrtOptions::lookup`) gives
+  that one whatever the config says, so *Restart server* with an `onnxruntime_dir` that was changed, mistyped or
+  removed goes on with it (the change stays pending until a process restart).
 - `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
 - **Pins per flavor** live in `src/resources/catalog/`:
   - `ONNXRUNTIME_VERSION` for cpu/directml/coreml: the last release with a DirectML package;

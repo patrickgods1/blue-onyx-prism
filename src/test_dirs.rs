@@ -45,6 +45,29 @@ impl Drop for TempDir {
     }
 }
 
+/// For a test that changes what holds for a whole process (a loaded library, an environment
+/// variable): it runs once more, alone in a process of its own, and `true` is returned there.
+/// `false`: that process passed, and the caller has nothing left to do. `name` is the test's
+/// full path.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "BOP_TEST_OWN_PROCESS";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .env_remove("OPENVINO_INSTALL_DIR")
+        .env_remove("ORT_DYLIB_PATH")
+        .output()
+        .unwrap();
+    // A name that fits no test passes as well: count it.
+    let ran = String::from_utf8_lossy(&out.stdout).contains("1 passed");
+    assert!(out.status.success() && ran, "{out:?}");
+    false
+}
+
 /// `link` as a folder link to `target`: a symlink, on Windows a junction (needs no privilege).
 #[allow(clippy::unwrap_used, reason = "test helper")]
 pub(crate) fn link_dir(target: &Path, link: &Path) {

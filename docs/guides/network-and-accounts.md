@@ -50,7 +50,9 @@ the address and the certificate's fingerprint:
 - **A new certificate.** `blue-onyx-prism tls-regenerate` makes a new certificate (after a rename, say,
   so the new name is in it); a running service switches to it within seconds, and browsers ask once more.
 - **Your own certificate:** set `tls_cert_path` and `tls_key_path` in the config file (PEM; for example
-  from your own CA, or a public one for a name that points at this machine) and restart.
+  from your own CA, or a public one for a name that points at this machine) and
+  [restart the service](install.md#controlling-the-service) or the program (**Restart server** does not
+  apply them).
   - The files are used as given and never written; `tls-regenerate` refuses to run.
   - A changed file is picked up without a restart.
   - If the pair does not load, HTTPS stays down with the reason in the log (HTTP keeps working) and the
@@ -531,7 +533,8 @@ their own code as the service.
 
 - The Config page shows the three read-only, and `POST /config` refuses a changed value.
 - To change one, edit the config file (`--onnxruntime-dir` and `--openvino-dir` work too; `download_dir`
-  has no flag), then restart.
+  has no flag), then [restart the service](install.md#controlling-the-service) or the program:
+  **Restart server** cannot replace a library that is already loaded, which stays in use until then.
 - `onnxruntime_dir` must be a folder: a file there is refused and the search goes on, while
   `ORT_DYLIB_PATH`, which only whoever controls the service can set, may name a file.
 

@@ -345,7 +345,8 @@ pub fn list_resources(config: &Config, hw: &HardwareInfo, installed: &Installed)
         let _ = writeln!(
             out,
             "{} update(s) ({}); the installed versions keep working until they are replaced, \
-             and a loaded runtime uses its update after a restart; run `{}`{how}.",
+             and a loaded runtime uses its update once the service or the program is restarted; \
+             run `{}`{how}.",
             updates.len(),
             size(&updates),
             resolve::FETCH_FOR_CONFIG,

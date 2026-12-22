@@ -193,6 +193,8 @@ fn global_label(k: &str) -> String {
         "object_filter" => "Object filter".into(),
         "log_level" => "Log level".into(),
         "log_path" => "Log directory".into(),
+        "openvino_dir" => "OpenVINO folder".into(),
+        "onnxruntime_dir" => "ONNX Runtime folder".into(),
         "timezone" => "Time zone".into(),
         "log_format" => "Log file format".into(),
         "save_image_path" => "Save annotated images to".into(),
@@ -206,6 +208,7 @@ fn global_label(k: &str) -> String {
         "hardware_profile" => "Hardware profile".into(),
         "performance_hint" => "OpenVINO GPU performance hint".into(),
         "auto_download" => "Auto download".into(),
+        "check_updates" => "Check for updates".into(),
         "allow_large_downloads" => "Allow large downloads".into(),
         "default_model" => "Default model".into(),
         "previous_default" => "Revert record of the default model".into(),
@@ -391,7 +394,9 @@ pub struct Pending {
 }
 
 /// Globals only a process restart applies: the listeners are bound once per process (the
-/// HTTPS one with its certificate source), and the log file is opened once.
+/// HTTPS one with its certificate source), the log file is opened once, and a process keeps the
+/// OpenVINO folder (`backend::libs::openvino_folder_fixed`) and the ONNX Runtime library
+/// (`backend::ort`) it first used. A generation restart leaves them as they are (`runner`).
 pub const PROCESS_GLOBALS: &[&str] = &[
     "port",
     "bind_address",
@@ -400,6 +405,8 @@ pub const PROCESS_GLOBALS: &[&str] = &[
     "tls_key_path",
     "log_path",
     "log_format",
+    "openvino_dir",
+    "onnxruntime_dir",
 ];
 
 impl Pending {
@@ -411,6 +418,29 @@ impl Pending {
         self.count() > 0
     }
 
+    /// Whether *Restart server* applies any of these changes: all but `process`. The pages offer
+    /// that button only then.
+    pub fn server_restart_helps(&self) -> bool {
+        !self.global.is_empty() || !self.models.is_empty()
+    }
+
+    /// What is left to do for these changes, as a sentence after "Saved."; empty when there are
+    /// none.
+    pub fn what_to_do(&self) -> &'static str {
+        match (self.server_restart_helps(), !self.process.is_empty()) {
+            (false, false) => "",
+            (true, false) => "Restart the server to apply what still waits.",
+            (false, true) => {
+                "Restart the service or the program to apply what still waits; Restart server \
+                 does not apply it."
+            }
+            (true, true) => {
+                "Restart the server to apply what still waits, except settings that need a process \
+                 restart: they wait until the service or the program is restarted."
+            }
+        }
+    }
+
     pub fn for_model(&self, name: &str) -> &[String] {
         self.models
             .get(&normalize_name(name))
@@ -420,14 +450,14 @@ impl Pending {
 }
 
 /// Globals a restart does not need: the log level, the time zone ([`crate::clock::change`]),
-/// `allowed_hosts`,
-/// `allowed_networks` and `detection_clients` apply immediately (read per request,
-/// `allowed_networks` also per connection),
-/// the per-request settings go into every worker's live settings
-/// ([`crate::worker::LiveSettings`], through `ModelRegistry::apply_live`), `default_model`
+/// `allowed_hosts`, `allowed_networks` and `detection_clients` apply immediately (read per
+/// request, `allowed_networks` also per connection), the per-request settings go into every
+/// worker's live settings ([`crate::worker::LiveSettings`], through
+/// `ModelRegistry::apply_live`), `default_model`
 /// switches the registry's default at once, and the benchmark section is read when a
 /// benchmark starts. `max_image_pixels` is the process-wide decode ceiling, set again after
-/// every config change. Every other global is runtime-level and needs a restart.
+/// every config change; `check_updates` is read at each update check. Every other global is
+/// runtime-level and needs a restart.
 pub fn live_global(k: &str) -> bool {
     matches!(
         k,
@@ -447,6 +477,7 @@ pub fn live_global(k: &str) -> bool {
             | "save_image_max_age_days"
             | "save_image_max_mb"
             | "max_image_pixels"
+            | "check_updates"
             | "night_confidence_threshold"
             | "label_thresholds"
             | "night_label_thresholds"
@@ -979,6 +1010,7 @@ mod tests {
             Box::new(|c| c.timezone = "America/Los_Angeles".parse().unwrap()),
             Box::new(|c| c.allowed_hosts = vec!["nas.home.arpa".into()]),
             Box::new(|c| c.max_image_pixels = 2_000_000),
+            Box::new(|c| c.check_updates = false),
             Box::new(|c| c.default_model = Some("yolo26s".into())),
             Box::new(|c| c.benchmark.repeat_per_image = 7),
             Box::new(|c| c.models[0].confidence_threshold = Some(0.2)),
@@ -1125,6 +1157,117 @@ mod tests {
         let p = pending(&current, &running);
         assert_eq!(p.for_model("IPcam-general"), ["inflight changed"], "{p:?}");
         assert!(!pending(&running, &running).restart_needed());
+    }
+
+    /// When docs/reference/config.md says each key applies: the words after `Applies: ` in the
+    /// table rows of `text`, "retired" for a key only read from an old file, "" for a row that
+    /// does not say. One row may name several keys.
+    fn applies_in(text: &str) -> BTreeMap<&str, &str> {
+        let mut out = BTreeMap::new();
+        for row in text.lines().filter(|l| l.starts_with("| `")) {
+            let when = match row.split_once("Applies: ") {
+                Some((_, words)) => words.split('.').next().unwrap_or(""),
+                None if row.contains("` | retired |") => "retired",
+                None => "",
+            };
+            let keys = row[2..].split(" |").next().unwrap_or("");
+            for key in keys.split(", ") {
+                out.insert(key.trim_matches('`'), when);
+            }
+        }
+        out
+    }
+
+    /// docs/reference/config.md says when a change of each key applies; what the server does
+    /// with it (applied at once, or listed as waiting for a restart) says the same. The keys are
+    /// serde's field lists, so a new key cannot be left out.
+    #[test]
+    fn config_reference_says_when_each_key_applies() {
+        use crate::config::{BenchmarkConfig, serde_fields};
+        use serde::Deserialize;
+        let doc = include_str!("../docs/reference/config.md");
+        let (top, rest) = doc.split_once("\n## Model entries").unwrap();
+        let (model, bench) = rest.split_once("\n## Benchmark settings").unwrap();
+        let (globals, model) = (applies_in(top), applies_in(model));
+        let written = flatten_all(&Config::default());
+        let mut wrong = Vec::new();
+        for &k in serde_fields(Config::deserialize) {
+            let doc = globals[k];
+            let code = if live_global(k) {
+                "at once"
+            } else if PROCESS_GLOBALS.contains(&k) {
+                "process restart"
+            } else {
+                "restart"
+            };
+            let ok = match k {
+                // A list of entries: each key of an entry has its own row (below).
+                "models" => doc == "per key, see there",
+                // The file's layout version: the program writes it, nobody changes it.
+                "format" => doc == "not editable",
+                // A section flattened into `benchmark.<field>`, checked below.
+                "benchmark" => doc.starts_with("at once"),
+                _ if doc == "retired" => !written.contains_key(k) && !live_global(k),
+                _ => doc.starts_with(code),
+            };
+            if !ok {
+                wrong.push(format!("{k}: the page says {doc:?}"));
+            }
+        }
+        // `collect` and `training` apply as a whole (one global each, live), so none of their
+        // keys may ask for a restart; some say what reads the new value next instead.
+        for (k, doc) in &globals {
+            let waits = ["restart", "process restart", "model reload", "retired"];
+            if k.contains('.') && (doc.is_empty() || waits.iter().any(|w| doc.starts_with(w))) {
+                wrong.push(format!("{k}: the page says {doc:?}"));
+            }
+        }
+        // One sentence covers the benchmark keys.
+        assert!(bench.contains("All of them apply at once"));
+        for k in serde_fields(BenchmarkConfig::deserialize) {
+            assert!(live_global(&format!("benchmark.{k}")), "{k}");
+        }
+        for &k in serde_fields(ModelConfig::deserialize) {
+            let code = if LIVE_MODEL_FIELDS.contains(&k) {
+                "at once"
+            } else {
+                "model reload"
+            };
+            if !model[k].starts_with(code) {
+                wrong.push(format!("model entry {k}: the page says {:?}", model[k]));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "docs/reference/config.md and config_merge.rs disagree: {wrong:#?}"
+        );
+    }
+
+    /// *Restart server* leaves what needs a process restart as it is, so what a save asks for
+    /// depends on which of the two waits.
+    #[test]
+    fn a_save_asks_only_for_a_restart_that_helps() {
+        let running = cfg();
+        let asks = |change: &[fn(&mut Config)]| {
+            let mut c = running.clone();
+            change.iter().for_each(|f| f(&mut c));
+            pending(&running, &c).what_to_do()
+        };
+        let port: fn(&mut Config) = |c| c.port += 1;
+        let cpu: fn(&mut Config) = |c| c.force_cpu = !c.force_cpu;
+        let model: fn(&mut Config) = |c| c.models[0].enabled = !c.models[0].enabled;
+        let (server, program) = ("Restart the server to apply", "the service or the program");
+        assert_eq!(asks(&[]), "");
+        for change in [&[cpu][..], &[model]] {
+            let text = asks(change);
+            assert!(text.contains(server) && !text.contains(program), "{text}");
+        }
+        let text = asks(&[port]);
+        assert!(!text.contains(server) && text.contains(program), "{text}");
+        for change in [&[port, cpu][..], &[port, model]] {
+            let text = asks(change);
+            assert!(text.contains(server) && text.contains(program), "{text}");
+        }
     }
 
     #[test]

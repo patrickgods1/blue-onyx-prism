@@ -12,8 +12,8 @@
 </nav>
 <div id="at-restart" class="anchor"></div>
 <form method="post" action="/config/restart?back=restart" id="pending-box" class="pending-bar" role="status" data-ajax{% if pending.is_empty() %} hidden{% endif %}>
-  <div class="inline-row"><strong>Saved but not running yet.</strong> <span class="muted">A restart applies it; the server keeps answering meanwhile. Port and log directory changes need a process restart.</span>
-  <button type="submit" class="danger small" data-restart>Restart server</button></div>
+  <div class="inline-row"><strong>Saved but not running yet.</strong> <span class="muted"><em>Restart server</em> applies these while the server keeps answering, except those marked “needs a process restart”: they wait until the service or the program is restarted.</span>
+  <button type="submit" class="danger small" data-restart{% if !restart_helps %} hidden{% endif %}>Restart server</button></div>
   <ul id="pending-list">{% for p in pending %}<li>{{ p }}</li>{% endfor %}</ul>
 </form>
 <div id="live-banner" class="live-banner" role="status" aria-live="polite" hidden></div>
@@ -71,7 +71,7 @@
   <div class="actions action-bar">
     <button type="submit" name="action" value="save">Save models</button>
     <button type="submit" name="action" value="restart" class="danger">Save models and restart</button>
-    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if pending.is_empty() %} hidden{% endif %}>Restart now</button>
+    <button type="submit" formaction="/config/restart?back=models" class="danger restart-now" data-restart{% if !restart_helps %} hidden{% endif %}>Restart now</button>
     <span class="unsaved-note" hidden>Unsaved changes</span>
     <span class="form-msg" aria-live="polite"></span>
   </div>
@@ -214,7 +214,7 @@
 {% call notices("server") %}{% endcall %}
 <form method="post" action="/config#at-server" class="card" id="server">
   <h2>Server</h2>
-  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: {% call ui::applies("now") %}{% endcall %}, {% call ui::applies("restart") %}{% endcall %} (a server restart: the <em>Restart server</em> button), or {% call ui::applies("process") %}{% endcall %} (the port and the log directory).</p>
+  <p class="muted">Each group (or, where its fields differ, each field) says when a change takes effect: {% call ui::applies("now") %}{% endcall %}, {% call ui::applies("restart") %}{% endcall %} (a server restart: the <em>Restart server</em> button), or {% call ui::applies("process") %}{% endcall %} (restart the service or the program).</p>
   <input type="hidden" name="download_settings" value="1">
   <input type="hidden" name="inference_settings" value="1">
   <input type="hidden" name="image_settings" value="1">
@@ -259,12 +259,12 @@
   </fieldset>
 
   <fieldset class="group" id="folders">
-    <legend>Folders {{ self.badge("download_dir,models_dir,onnxruntime_dir,openvino_dir")|safe }}</legend>
-    <label><span>Models folder (empty = <code>models</code> under the data root)</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="models_dir" value="{{ c.models_dir }}" placeholder="models"><button type="button" class="browse secondary" data-browse="folder" data-target="models_dir" data-title="Choose the models folder" hidden>Browse&hellip;</button></span></label>
-    <label>Download folder (data root; empty = the program folder) <input type="text" data-view="download_dir" readonly value="{{ c.download_dir }}" placeholder="{{ exe_dir }}"></label>
-    <label><span>ONNX Runtime folder (empty = <code>ORT_DYLIB_PATH</code>, else <code>onnxruntime/</code> in the data root)</span> <input type="text" data-view="onnxruntime_dir" readonly value="{{ c.onnxruntime_dir }}" placeholder="automatic"></label>
-    <label><span>OpenVINO folder (empty = <code>openvino/</code> in the data root, else the system)</span> <input type="text" data-view="openvino_dir" readonly value="{{ c.openvino_dir }}" placeholder="automatic"></label>
-    <details class="more-line muted" id="folders-more"><summary>The download, ONNX Runtime and OpenVINO folders are read-only here: change them in the config file, then restart. <span class="more-word" aria-hidden="true">More</span></summary>
+    <legend>Folders</legend>
+    <label><span class="field-label">Models folder (empty = <code>models</code> under the data root) {{ self.badge("models_dir")|safe }}</span> <span class="with-browse"><input autocapitalize="none" autocorrect="off" spellcheck="false" type="text" name="models_dir" value="{{ c.models_dir }}" placeholder="models"><button type="button" class="browse secondary" data-browse="folder" data-target="models_dir" data-title="Choose the models folder" hidden>Browse&hellip;</button></span></label>
+    <label><span class="field-label">Download folder (data root; empty = the program folder) {{ self.badge("download_dir")|safe }}</span> <input type="text" data-view="download_dir" readonly value="{{ c.download_dir }}" placeholder="{{ exe_dir }}"></label>
+    <label><span class="field-label">ONNX Runtime folder (empty = <code>ORT_DYLIB_PATH</code>, else <code>onnxruntime/</code> in the data root) {{ self.badge("onnxruntime_dir")|safe }}</span> <input type="text" data-view="onnxruntime_dir" readonly value="{{ c.onnxruntime_dir }}" placeholder="automatic"></label>
+    <label><span class="field-label">OpenVINO folder (empty = <code>openvino/</code> in the data root, else the system) {{ self.badge("openvino_dir")|safe }}</span> <input type="text" data-view="openvino_dir" readonly value="{{ c.openvino_dir }}" placeholder="automatic"></label>
+    <details class="more-line muted" id="folders-more"><summary>The download, ONNX Runtime and OpenVINO folders are read-only here: change them in the config file, then restart the service or the program. <span class="more-word" aria-hidden="true">More</span></summary>
     <p>They decide which libraries the service loads, so anyone who can reach this page could otherwise run their own code as the service. The config file is <code>{{ config_path }}</code> (or use <code>--onnxruntime-dir</code> / <code>--openvino-dir</code>).</p>
     <p>The data root (now <code>{{ data_root }}</code>) holds downloaded runtimes and models; relative model paths and the models folder (now <code>{{ models_dir }}</code>) are under it. Relative download, ONNX Runtime and OpenVINO folders are under the program folder <code>{{ exe_dir }}</code>. Changing the download or models folder does not move files already downloaded: move them yourself, or download them again. System folders are refused here.</p></details>
   </fieldset>

@@ -88,6 +88,23 @@ pub fn loaded_openvino_c() -> Option<PathBuf> {
     loaded.or_else(|| find_openvino_c(&mut Vec::new()))
 }
 
+/// This process set `OPENVINO_INSTALL_DIR` ([`prepare_environment`], Windows only).
+static INSTALL_DIR_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process keeps the OpenVINO folder it has, so that only a process restart applies
+/// another `openvino_dir`. openvino-sys never lets go of a library, also of one that was too old
+/// or whose core failed. On Windows the folder is fixed even earlier: [`prepare_environment`]
+/// leaves an `OPENVINO_INSTALL_DIR` that is set as it is, its own as well.
+pub fn openvino_folder_fixed() -> bool {
+    if INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    // openvino-sys has no question for this, but once it holds a library, a load from anywhere
+    // succeeds and does nothing. There is never a file below the program's own file, so without
+    // one this load fails and changes nothing.
+    std::env::current_exe().is_ok_and(|exe| openvino_sys::load_from(exe.join("none")).is_ok())
+}
+
 /// What `prepare_environment` decided, for `diagnostics()`.
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -109,13 +126,18 @@ pub(crate) fn openvino_dir_override_warning() -> Option<String> {
 }
 
 /// What happened / likely cause / next action when `env_dir` (`OPENVINO_INSTALL_DIR`) wins over
-/// the configured `explicit` dir or the `bundled` one. None when neither is set or they are the
-/// same directory.
+/// the configured `explicit` dir or the `bundled` one. None when neither is set, they are the
+/// same directory, or this process set the variable itself (`set_here`): a restart of it is then
+/// what helps, which the pending changes say.
 fn install_dir_override_warning(
     env_dir: &Path,
     explicit: Option<&Path>,
     bundled: Option<&Path>,
+    set_here: bool,
 ) -> Option<String> {
+    if set_here {
+        return None;
+    }
     let (what, dir) = match (explicit, bundled) {
         (Some(e), _) => ("configured openvino_dir", e),
         (None, Some(b)) => ("bundled OpenVINO runtime", b),
@@ -183,6 +205,7 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
             &p,
             explicit.map(crate::resolve_path).as_deref(),
             bundled.as_deref(),
+            INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed),
         );
         if let Some(w) = &warning {
             tracing::warn!("{w}");
@@ -237,6 +260,7 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
         // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
         // so this is sound even with other threads running.
         unsafe { std::env::set_var(ENV_INSTALL_DIR, dir) };
+        INSTALL_DIR_SET.store(true, std::sync::atomic::Ordering::Relaxed);
         note(format!("set {ENV_INSTALL_DIR}={}", dir.display()));
     }
     #[cfg(not(windows))]
@@ -1677,11 +1701,28 @@ pub(crate) fn system_cuda_present() -> bool {
 mod tests {
     use super::*;
 
+    /// Only Windows ties the process to a folder before a library is loaded from it: the finder
+    /// is told through `OPENVINO_INSTALL_DIR`, which later calls leave as it is.
+    #[test]
+    fn a_folder_without_a_library_is_fixed_on_windows_only() {
+        if !crate::test_dirs::in_own_process(
+            "backend::libs::tests::a_folder_without_a_library_is_fixed_on_windows_only",
+        ) {
+            return;
+        }
+        let dir = crate::test_dirs::TempDir::new("openvino-empty");
+        assert!(!openvino_folder_fixed());
+        prepare_environment(Some(&dir.join("not-there"))).unwrap();
+        assert!(!openvino_folder_fixed());
+        prepare_environment(Some(&dir)).unwrap();
+        assert_eq!(openvino_folder_fixed(), cfg!(windows));
+    }
+
     #[test]
     fn install_dir_override_is_explained() {
         let env = Path::new("/opt/intel/openvino_2024");
         let cfg = Path::new("/srv/bop/openvino");
-        let w = install_dir_override_warning(env, Some(cfg), None).unwrap();
+        let w = install_dir_override_warning(env, Some(cfg), None, false).unwrap();
         assert!(
             w.contains("configured openvino_dir /srv/bop/openvino is ignored")
                 && w.contains("OPENVINO_INSTALL_DIR is set to /opt/intel/openvino_2024")
@@ -1689,13 +1730,21 @@ mod tests {
                 && w.contains("unset OPENVINO_INSTALL_DIR"),
             "{w}"
         );
-        let w = install_dir_override_warning(env, None, Some(cfg)).unwrap();
+        let w = install_dir_override_warning(env, None, Some(cfg), false).unwrap();
         assert!(
             w.starts_with("bundled OpenVINO runtime /srv/bop/openvino"),
             "{w}"
         );
-        assert_eq!(install_dir_override_warning(env, None, None), None);
-        assert_eq!(install_dir_override_warning(env, Some(env), None), None);
+        assert_eq!(install_dir_override_warning(env, None, None, false), None);
+        assert_eq!(
+            install_dir_override_warning(env, Some(env), None, false),
+            None
+        );
+        // This process set the variable for an earlier `openvino_dir`: nobody has to unset it.
+        assert_eq!(
+            install_dir_override_warning(env, Some(cfg), None, true),
+            None
+        );
         // Outside Windows PATH is never changed, so children need no override.
         #[cfg(not(windows))]
         assert_eq!(original_path(), None);

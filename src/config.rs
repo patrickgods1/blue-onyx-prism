@@ -357,7 +357,7 @@ pub struct ModelConfig {
     /// Load this model at startup. Disabled models stay in the config but are not loaded or
     /// served.
     pub enabled: bool,
-    /// Concurrent inferences of this model (None = the global `inflight`). Restart.
+    /// Concurrent inferences of this model (None = the global `inflight`). Model reload.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inflight: Option<usize>,
     /// OpenVINO GPU compile hint of this model, `latency` or `throughput` (None = the global
@@ -676,12 +676,12 @@ pub struct Config {
     /// Compiled-model cache directory (relative to exe dir). Empty disables caching.
     pub cache_dir: String,
     /// Directory holding the OpenVINO runtime (archive layout). None = `<exe_dir>/openvino` or
-    /// system. File and command line only, see `onnxruntime_dir`.
+    /// system. File and command line only, see `onnxruntime_dir`. Process restart.
     pub openvino_dir: Option<PathBuf>,
     /// Directory holding the ONNX Runtime library; a file is refused (`ORT_DYLIB_PATH` may name
     /// one). None = `ORT_DYLIB_PATH`, then `<exe_dir>/onnxruntime`. It decides what the process
     /// loads, so like `openvino_dir` and `download_dir` it is set in this file or on the
-    /// command line only, never through a web form.
+    /// command line only, never through a web form. Process restart.
     pub onnxruntime_dir: Option<PathBuf>,
     /// Kept rounded to 2 decimals ([`round_threshold`]).
     #[serde(serialize_with = "thr::ser")]

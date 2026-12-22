@@ -105,6 +105,23 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
   button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
   of the button did nothing; now it starts the run.
+- **Turning the update check on or off no longer asks for a restart.** `check_updates` always applied at once, but
+  the pages counted it as a change that waits for a restart.
+- **Settings that need the service or the program restarted say so until that is done.** The note for a changed
+  `log_path` or `log_format` went away after **Restart server**, although that does not apply them. A changed
+  `openvino_dir` or `onnxruntime_dir` was said to need only **Restart server**, which cannot replace a library that
+  is already loaded. The message after a save and the note at the top of the pages now say which restart is needed,
+  and the restart buttons show only when they would apply something.
+- **Restart server no longer loses ONNX Runtime after a changed `onnxruntime_dir`.** When the new folder was empty,
+  mistyped or removed from the config, and no other install was found, the `ort:` devices were gone. The
+  library in use now stays in use until the service or the program is restarted.
+- **No false advice about `OPENVINO_INSTALL_DIR` on Windows.** After **Restart server** with a changed
+  `openvino_dir`, the log and the status page told you to unset a variable that the service had set itself.
+- **The fingerprint a command prints is the one of the certificate in use.** When the service started for the first
+  time, or renewed its HTTPS certificate, while `setup-code`, `tls-fingerprint` or `tls-regenerate` ran, each could
+  make a certificate of its own, and the printed fingerprint did not match the browser's. Now they take turns and
+  use the one that is there; `tls-regenerate` still always makes a new one, and the service switches to it. A
+  certificate with less than 30 days left is still renewed by the service, which changes its fingerprint.
 
 ### Security
 

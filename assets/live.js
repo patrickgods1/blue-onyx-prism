@@ -615,13 +615,18 @@
     }
   });
 
+  // Whether *Restart server* applies one of the pending changes of a /v1/config answer `j`; every
+  // button that offers it hides when not. An answer that does not say counts as yes.
+  function restartHelps(j) { return !(j.pending && j.pending.serverRestartHelps === false); }
+
   // Header: "N pending changes - restart to apply".
   function header(j) {
     var box = document.getElementById("pending-restart");
     if (!box) return;
-    var n = j.pendingCount || 0, a = box.querySelector("a");
+    var n = j.pendingCount || 0, a = box.querySelector("a"), helps = restartHelps(j);
     box.hidden = n === 0;
-    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart to apply";
+    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart " + (helps ? "" : "the service or the program ") + "to apply";
+    box.querySelector("button").hidden = !helps;
     a.title = ((j.pending && j.pending.all) || []).join("\n");
   }
   listeners.push(header);
@@ -1235,6 +1240,7 @@
     poll: poll,
     restart: restart,
     restarting: restarting,
+    restartHelps: restartHelps,
     afterRestart: afterRestart,
     reloadKeep: reloadKeep,
     submit: submitAjax,

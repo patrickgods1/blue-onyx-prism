@@ -738,3 +738,46 @@ pub fn describe_event(ev: &manager::Event) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ModelConfig;
+
+    /// After a *Restart server* with an `onnxruntime_dir` that holds no library (or none named any
+    /// more), the library this process loaded still serves: nothing is planned as missing.
+    #[test]
+    fn a_loaded_onnxruntime_is_not_missing_when_its_folder_left_the_config() {
+        // Without this shell's `ORT_DYLIB_PATH`.
+        if !crate::test_dirs::in_own_process(
+            "resources::provision::tests::a_loaded_onnxruntime_is_not_missing_when_its_folder_left_the_config",
+        ) {
+            return;
+        }
+        let dir = crate::test_dirs::TempDir::new("provision-held");
+        let model = dir.join("m.onnx");
+        std::fs::write(&model, b"onnx").unwrap();
+        for named in [Some(dir.join("mistyped")), None] {
+            let config = Config {
+                download_dir: Some(dir.to_path_buf()),
+                onnxruntime_dir: named.clone(),
+                auto_download: false,
+                models: vec![ModelConfig {
+                    path: model.clone(),
+                    device: Some("ort:cpu".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let ort_needs = |loaded| {
+                let plan = Provisioner::new().prepare(&config, loaded).resolution;
+                let ids = plan.needs.iter().chain(&plan.optional);
+                ids.filter(|n| n.resource.flavor().is_some()).count()
+            };
+            assert_eq!(ort_needs(Some(Flavor::Cpu)), 0, "{named:?}");
+            if cfg!(feature = "onnxruntime") {
+                assert_eq!(ort_needs(None), 1, "{named:?}: needed without one");
+            }
+        }
+    }
+}

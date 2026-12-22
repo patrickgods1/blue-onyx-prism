@@ -176,7 +176,8 @@ pub fn download(
                 "add it to the config when it is installed".to_string()
             }
             (_, true) => format!(
-                "replaces the installed {}; used after the next restart",
+                "replaces the installed {}; if that one is in use now, restart the service or the \
+                 program to use the new one",
                 installed.installed_version(res.id).unwrap_or("version")
             ),
             (_, false) => "used after the next restart".to_string(),
