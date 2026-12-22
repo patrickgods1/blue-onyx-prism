@@ -49,7 +49,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   Saving again after the next frame failed to load, and reloading the page during a save, no longer say that
   someone else changed the frame.
 - **Accept or Reject this spot on all frames now changes the frame on screen at once.** It used to wait for
-  the other frames, so a save in between stored the box as it was before.
+  the other frames, so a save in between stored the box as it was before. It stops when you change that box
+  while the other frames are counted.
+- **A decision made in Review while you drag a box is kept.** With the mouse button still down, a key such as
+  Reject could be lost when a second finger or a save stopped the drag, and Delete could move another box to
+  the deleted one's place. Now any other edit ends the drag where it is.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
   used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the

@@ -333,10 +333,11 @@
     say(text, true, false, btn);
     msgHere = { text: text, btns: [].concat(btn || []) };
   }
-  // The result of something else: after such an error and its button, not instead of them.
+  // The result of something else: after such an error and its button, not instead of them (a text
+  // that is there already once; its button all the same).
   function sayToo(text, isError, btn) {
     if (!msgHere) say(text, isError, false, btn);
-    else if (msgHere.text.indexOf(text) < 0) sayHere(msgHere.text + ' ' + text, msgHere.btns.concat(btn || []));
+    else sayHere(msgHere.text + (msgHere.text.indexOf(text) < 0 ? ' ' + text : ''), msgHere.btns.concat(btn || []));
   }
   // Opens the message when its line cuts it: in place over its line; or while the line is out of
   // sight (msgUnseen), then just above the bars at the screen's foot (`rv-msg-float`, style.css). A
@@ -415,11 +416,26 @@
 
   function boxes() { return cur ? cur.labels.boxes : []; }
 
+  // The undo step of an edit, taken before it.
   function snapshot() {
+    endDrag();
+    pushUndo();
+  }
+
+  function pushUndo() {
     if (!cur) return;
     undo.push(JSON.stringify({ labels: cur.labels, selected: selected }));
     if (undo.length > 200) undo.shift();
     dirty = true;
+  }
+
+  // Any other edit during a move / resize ends it where it is, a finished undo step under the
+  // edit's own: while one runs, its step is the last one (abortGesture takes that off again).
+  function endDrag() {
+    var g = gesture;
+    if (!g || (g.mode !== 'move' && g.mode !== 'resize')) return;
+    gesture = null;
+    if (g.snapped) boxes()[g.idx].bbox = boxes()[g.idx].bbox.map(round1);
   }
 
   // A pending model box saving rejects unless accepted (suppressed, below threshold, ...).
@@ -2899,6 +2915,7 @@
   function setState(i, state, why) {
     var b = boxes()[i];
     if (!b) return;
+    endDrag();
     // Confirming a box already checked in that state only moves on (no undo step).
     if (!(b.state === state && b._checked)) {
       snapshot();
@@ -3079,11 +3096,11 @@
       reloadSpots(cam);
       // Right here: {park} moved on to the next box, and {undo} undoes the accept but not the spot.
       if (j.new) {
-        var forget = button('Forget this spot', function () {
+        var forget = button('Forget the spot of box ' + (i + 1), function () {
           if (msgHere) msgHere.btns = msgHere.btns.filter(function (b) { return b !== forget; });
           forgetSpot(j.spot);
         }, 'small secondary');
-        sayToo('Parked spot saved: auto-label runs accept ' + label + ' here from now on. ', false, forget);
+        sayToo('Parked spot of box ' + (i + 1) + ' saved: auto-label runs accept ' + label + ' here from now on. ', false, forget);
       } else sayToo('This spot was already marked parked, since ' + j.spot.from + '.');
     }).catch(function (e) { sayToo('Accepted, but the spot was not saved: ' + e.message, true); });
     setState(i, 'accepted');
@@ -3146,10 +3163,11 @@
     say('Counting the frames...');
     var asked = postJson(url, body).then(function (j) { return lock.whenFree(function () { return j; }); });
     asked.then(function (j) {
-      // Undone meanwhile, the box is another object: not the one that was judged. A Next on its way
-      // would take the decision with it.
+      // Undone meanwhile, the box is another object: not the one that was judged; edited, it is not
+      // what was counted. A Next on its way would take the decision with it.
       i = boxes().indexOf(b);
-      if (cur !== on || i < 0 || coming || nextComing()) {
+      if (cur !== on || i < 0 || coming || nextComing() || b.label !== body.label ||
+          String(b.bbox) !== String(body.bbox) || (!accept && (b.reject_reason || '') !== (body.reject_reason || ''))) {
         sayToo(verb + ' this spot on all frames: stopped, the frame changed while the others were counted.');
         return null;
       }
@@ -3157,6 +3175,7 @@
         sayToo('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
         return null;
       }
+      endDrag();   // the button may be let go over the question, unseen
       if (!window.confirm(verb + ' ' + j.boxes + ' pending ' + b.label + ' box(es) at this spot on ' + j.eligible +
         ' unreviewed ' + cam + ' frame(s)?' + (accept ? '' : (b.reject_reason ? ' Reason: ' + reasonText(b.reject_reason) + '.' : '')) +
         ' The frames stay unreviewed; this frame changes here (save it as usual).')) {
@@ -3165,19 +3184,19 @@
       }
       body.dry_run = false;
       var n = spotHere(i, b, accept);
-      if (!msgHere) say(verb + 'ing on the other frames...');
-      return postJson(url, body).then(function (r) {
+      if (!msgHere) say(verb + 'ing on the other frames...' + (n ? ' ' + n + ' more changed here.' : ''));
+      // The labels fetched ahead are from before the server wrote (a failure may have written too).
+      var answered = postJson(url, body).finally(function () { prefetched = null; });
+      return answered.then(function (r) {
         return lock.whenFree(function () {
           // Short: the panel's message line sits above the box list.
           sayToo(verb + 'ed ' + (r.boxes || 0) + ' ' + b.label + ' box(es) here on ' + (r.changed || 0) + ' ' + cam + ' frame(s)' +
-            (n ? ', ' + n + ' more on ' + (cur === on ? 'this one' : 'the frame you judged') : '') +
             ((r.failed || []).length ? '; ' + r.failed.length + ' not changed' : '') + '.');
           return refreshCounts();
         });
       }, function (e) {
         return lock.whenFree(function () {
-          sayToo('The other frames ' + (notStored(e) ? 'were not' : 'may not have been') + ' changed (' + e.message + '). ' +
-            (cur === on ? 'This one was ({undo} undoes).' : 'The one you judged was.'), true);
+          sayToo('The other frames ' + (notStored(e) ? 'were not' : 'may not have been') + ' changed (' + e.message + ').', true);
         });
       });
     }).catch(function (e) { sayToo(e.message, true); });
@@ -3345,6 +3364,7 @@
 
   function doUndo() {
     if (!cur || !undo.length) return;
+    endDrag();
     // The selection goes back with the boxes: to the box the undone step changed.
     var u = JSON.parse(undo.pop());
     var wasBox = boxes()[selected];
@@ -3402,6 +3422,7 @@
   function nudge(dx, dy) {
     var b = boxes()[selected];
     if (!b) return false;
+    endDrag();
     var now = Date.now();
     if (!(lastNudge && lastNudge.i === selected && now - lastNudge.t < 1000)) snapshot();
     else dirty = true;
@@ -3421,7 +3442,7 @@
   //   inside the selected box: `move`; left elsewhere: `draw`.
   // A gesture whose pointer moves less than CLICK_CSS is a click on pointerup (select the
   // smallest box under the point; a click on an edge or handle keeps the selection). A move /
-  // resize takes one undo snapshot when it starts moving.
+  // resize takes one undo snapshot when it starts moving; another edit ends it (endDrag).
 
   // The pointer's canvas point: frame pixels at zoom 1 (the buffer's own size does not matter).
   function canvasPoint(ev) {
@@ -3720,7 +3741,8 @@
         if ((g.mode === 'move' || g.mode === 'resize') && boxes()[g.idx]) {
           g.wasDirty = dirty;
           g.snapped = true;
-          snapshot();
+          pushUndo();
+          lastNudge = null;
           markEdited(boxes()[g.idx]);
         }
       }
@@ -4931,7 +4953,12 @@
       PrismDraft.drop(DRAFT);
       setMeta();
       lock.say(me, 'Saved. Loading the next frame…');
-      if (status === 'reviewed') { pace.noteSaved(decisions, frameStart); noteHistory(frame, body, w, h); }
+      if (status === 'reviewed') {
+        // Once a visit: saved again (the next frame did not load), its boxes were counted before.
+        if (!on.counted) pace.noteSaved(decisions, frameStart);
+        on.counted = true;
+        noteHistory(frame, body, w, h);
+      }
       // After Back: on to the frame Back left (the counts refresh with its place), else the queue's
       // next.
       if (fwdStack.length) {
@@ -4954,7 +4981,7 @@
   }
 
   // The frame the queue listed after the one on screen: a walk goes on there when a save took this
-  // one out of the view (loadNext's `then`).
+  // one out of the view (loadNext's `then`), also one that may have landed (`cur.sent`).
   function nextUp() { return upcoming[0] !== cur.frame ? upcoming[0] : null; }
 
   // {next-frame}: the next frame without saving; after Back, the frame Back left.
@@ -4968,7 +4995,7 @@
     }
     // Pressed again while the last frame Back left is still loading: on from that one.
     if (coming && coming.nav === 'forward') return loadNext(coming.frame, '', false, nextUp());
-    loadNext(cur.frame, '', false, cur.saved ? nextUp() : null);
+    loadNext(cur.frame, '', false, cur.saved || cur.sent ? nextUp() : null);
   }
 
   // {prev-frame}: the previous frame of this session, as saved (or not yet).

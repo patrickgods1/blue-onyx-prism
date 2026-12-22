@@ -176,6 +176,11 @@ const page = () => {
   assert.strictEqual(p.up(' '), 'no default');
   p.down(' ');
   assert.strictEqual(p.up(' '), 'pass');
+  // Pressed and let go in the lock: neither.
+  me = p.lock.start('Saving', () => {});
+  assert.strictEqual(p.down(' '), 'block');
+  assert.strictEqual(p.up(' '), 'no default');
+  p.lock.end(me);
 
   // A press across the end of the lock, or its start, clicks nothing; the next one does.
   p = page();
@@ -201,6 +206,12 @@ const page = () => {
   // The click that saves: its pointer is up by then, so the next click is free.
   me = p.lock.start('Saving', () => {}); p.lock.end(me);
   assert.strictEqual(p.fire('click'), 'pass');
+  // A press that ended before the save is over: by a cancel (a finger that scrolled), or outside Review.
+  [['pointercancel'], ['pointerup', { target: p.el('button', true) }]].forEach(([t, o]) => {
+    p.fire('pointerdown'); p.fire(t, o);
+    me = p.lock.start('Saving', () => {}); p.lock.end(me);
+    assert.strictEqual(p.fire('click'), 'pass', t);
+  });
 
   // It shows after SHOW_MS only, follows `say`, and goes with the lock.
   p = page();
