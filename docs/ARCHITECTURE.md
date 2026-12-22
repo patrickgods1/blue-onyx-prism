@@ -1907,8 +1907,8 @@ flowchart TD
 - A camera day the exports of a run disagree about (held out in one, not in another) is used for testing only,
   with a warning (`disputed_days`, `Stats.disputed_days`): frames of one day are near copies, so the scores
   would read too high. It is found after the duplicates are removed and then treated like a listed day, so no
-  fallback split trains on it; but where one other day is left, that day trains whole instead of being split
-  frame by frame. A split inside one export stays that export's.
+  fallback split trains on it; but where one other day is left, it is used whole for training and validation
+  instead of being split frame by frame. A split inside one export stays that export's.
 - Ignore mode: `dataset::IgnoreMode`.
 - Static cap (`Options::static_cap`): `collect/labels/statics.rs`, pure; persons and animals never
   form spots.

@@ -2123,22 +2123,20 @@ fn dispute_advice(sources: &[Source], opts: &Options, days: &[DisputedDay]) -> S
         }
         best.map(|(_, dir)| dir)
     };
+    let again = "export again with one split that has these days in training, and leave out the \
+                 exports it replaces";
     if let Some(dir) = best(|export, dir| export != dir) {
         format!(
-            "Leave out {}: the run then trains on the other export(s). Or export again, so that \
-             the exports agree",
+            "Leave out {}: the run then trains on the other export(s). Or {again}",
             export_name(dir)
         )
     } else if let Some(dir) = best(|export, dir| export == dir) {
         format!(
-            "Use only {}: the run then trains on its frames. Or export again, so that the exports \
-             agree",
+            "Use only {}: the run then trains on its frames. Or {again}",
             export_name(dir)
         )
     } else {
-        "Review frames of these classes from other camera days, or export again, so that the \
-         exports agree"
-            .to_string()
+        format!("Review frames of these classes from other camera days, or {again}")
     }
 }
 
@@ -2223,8 +2221,8 @@ fn split_heldout(
                 .collect();
             (rest, held)
         } else if any_dispute {
-            // The disputed days are the held-out set: the one day left trains whole, rather than
-            // on both sides.
+            // The disputed days are the held-out set: the one day left is used whole for training
+            // and validation, rather than on both sides.
             (open.clone(), Vec::new())
         } else {
             p.warnings.push(
@@ -2252,7 +2250,8 @@ fn split_heldout(
         ""
     } else if !hinted && p.stats.heldout_groups.is_empty() {
         ". With these days held out, the exports' own split leaves nothing to train on, so every \
-         other day trains, also one an export held out (but none held out for good)"
+         other day is used for training and validation, also one an export held out (but none held \
+         out for good)"
     } else if !hinted {
         ". With these days held out, the exports' own split leaves nothing to train on, so the \
          other days are split again, also those an export held out (but none held out for good)"
@@ -2303,8 +2302,8 @@ fn split_heldout(
         p.warnings.push(format!(
             "{} frame(s) of {} camera day(s) are used for testing only, because the exports \
              disagree about them: {}. Frames of one day are near copies, so training on some of \
-             them would make the scores read too high. A day trains only when the exports agree \
-             about it: to change this, export again with one split{after}",
+             them would make the scores read too high. To train on these days, export again with \
+             one split that has them in training, and leave out the exports it replaces{after}",
             p.stats.disputed_moved,
             p.stats.disputed_days.len(),
             disputed_words(frames.sources, &p.stats.disputed_days)
@@ -2507,7 +2506,8 @@ fn class_warnings(frames: Frames<'_>, p: &Plan, opts: &Options, hinted: bool) ->
                 format!(
                     "class '{c}' has no training box: its {n} box(es) are only {place}, so the \
                      model cannot learn it; review frames with it from other camera days, or \
-                     export again with one split, so that the exports agree{capped}"
+                     export again with one split that has these boxes in training, and leave out \
+                     the exports it replaces{capped}"
                 )
             }
             Some(n) if hinted => format!(

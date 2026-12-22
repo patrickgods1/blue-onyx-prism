@@ -510,13 +510,17 @@ day are near copies: a run that trained on some of them and was tested on the ot
 - It applies with `training.heldout_share` 0 too, as the exports' own split does.
 - When the exports' split then leaves nothing to train on and no public frames are mixed in, the other days
   are split again by `training.heldout_share`, also those an export held out; with a share of 0, or a single
-  other day, they all train. A day held out for good never does. The warning says so.
-- When no day is left at all, the run is refused, and the message names the days and the exports. It names an
-  export to leave out, or the only one to use, when a run without it, or of it alone, has frames to train on
-  and to be tested on (each is tried); otherwise it says to review frames from other camera days.
+  other day, they are all used for training and validation. A day held out for good never is. The warning says
+  so.
+- When this leaves no training frame with a box of the run's classes (no day is left, or none with such a
+  box), the run is refused, and the message names the days and the exports. It names an export to leave out,
+  or the only one to use, when a run without it, or of it alone, has frames to train on and, unless
+  `training.heldout_share` is 0, frames to be tested on (each is tried); otherwise it says to review frames
+  from other camera days.
 - The held-out set of such a run differs from the one an older version made of the same exports, so
   `heldout_fingerprint` does too, and the two runs do not compare.
-- A day trains only when the exports agree about it: to change this, export again with one split.
+- To train on such a day, export again with one split that has it in training, and leave out the exports it
+  replaces.
 
 ### Assembly
 

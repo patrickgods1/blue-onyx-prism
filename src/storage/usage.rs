@@ -28,6 +28,7 @@
 
 use super::sweep::{self, Settings};
 use super::{caches, size_of};
+use crate::collect::labels::export::export_when;
 use crate::resources::catalog::format_size;
 use crate::sync::LockExt;
 use crate::training::service::RunRecord;
@@ -838,11 +839,7 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             Item::new(
                 format!("export:{name}"),
                 // A frame-stamp name (a time) is shown as one, in the configured zone.
-                format!(
-                    "Export {}",
-                    crate::clock::parse_frame_stamp(&name)
-                        .map_or_else(|| name.clone(), crate::clock::display)
-                ),
+                format!("Export {}", export_when(&name)),
                 &e,
                 crate::training::retry::disk_use(&e),
             )

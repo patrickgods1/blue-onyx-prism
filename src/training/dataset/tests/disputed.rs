@@ -131,12 +131,10 @@ fn a_day_split_between_two_exports_is_used_for_testing_only() {
     );
     assert!(says(&p, "older export").is_empty());
     assert_eq!(p.stats.frozen_moved, 0);
-    // What is true of it: unticking one export need not bring the day back.
-    assert!(!w[0].to_lowercase().contains("untick"), "{}", w[0]);
     assert!(
         w[0].ends_with(
-            "A day trains only when the exports agree about it: to change this, export again \
-             with one split"
+            "To train on these days, export again with one split that has them in training, and \
+             leave out the exports it replaces"
         ),
         "{}",
         w[0]
@@ -254,6 +252,10 @@ fn an_export_made_again_with_another_split_disputes_the_day() {
 /// with another name by its path.
 #[test]
 fn exports_are_named_as_on_the_page() {
+    // Another test may change the process-wide zone the names are in.
+    let _zone = crate::clock::TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let folder = "20261221T101500000Z";
     let when = crate::clock::zone().display(crate::clock::parse_frame_stamp(folder).unwrap());
     let mut s = split_between_two();
@@ -395,8 +397,8 @@ fn a_frozen_and_disputed_day_says_what_it_did_to_the_others() {
     assert!(
         w[0].ends_with(
             "export again so the export agrees. With these days held out, the exports' own split \
-             leaves nothing to train on, so every other day trains, also one an export held out \
-             (but none held out for good)"
+             leaves nothing to train on, so every other day is used for training and \
+             validation, also one an export held out (but none held out for good)"
         ),
         "{}",
         w[0]
@@ -432,7 +434,8 @@ fn the_other_days_that_train_do_not_include_one_held_out_for_good() {
     let w = says(&p, "disagree");
     assert!(
         w[0].ends_with(
-            "so every other day trains, also one an export held out (but none held out for good)"
+            "so every other day is used for training and validation, also one an export held out \
+             (but none held out for good)"
         ),
         "{}",
         w[0]
@@ -479,7 +482,8 @@ fn every_review_frame_held_out_after_it() {
             "the other days are split again, also those an export held out (but none held out for \
              good)"
         } else {
-            "every other day trains, also one an export held out (but none held out for good)"
+            "every other day is used for training and validation, also one an export held out \
+             (but none held out for good)"
         };
         assert!(w[0].ends_with(what), "{}", w[0]);
         // One other day: it trains whole, the disputed day is the test.
@@ -489,7 +493,7 @@ fn every_review_frame_held_out_after_it() {
         assert_eq!(p.heldout.len(), 25);
         assert_eq!(train_days(&s, &p), set(["gate/2026-10-02"]));
         assert!(says(&p, "one camera on one day").is_empty());
-        assert_eq!(says(&p, "every other day trains").len(), 1);
+        assert_eq!(says(&p, "every other day is used for training").len(), 1);
     }
     // With public frames the exports' split stays, and the public frames train alone.
     let mut public = src("pub", vec![fr(UNKNOWN, UNKNOWN, "p", 30, "person", TRAIN)]);
@@ -518,8 +522,16 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_leave_out() {
         "no training frame has a box of the classes [\"car\", \"person\"], because the \
          exports disagree about 1 camera day(s), which are then used for testing only: \
          gate/2026-10-01 (for testing in a, for training in b). Leave out a: the run then trains on \
-         the other export(s). Or export again, so that the exports agree"
+         the other export(s). Or export again with one split that has these days in training, \
+         and leave out the exports it replaces"
     );
+    // With no held-out share a run need not be tested on anything: the advice stands.
+    let none = Options {
+        heldout_share: 0.0,
+        ..opts()
+    };
+    let e = format!("{:#}", plan(&all_held(&[]), &none).unwrap_err());
+    assert!(e.contains(" Leave out a: "), "{e}");
     // Each export trains on the day the other holds out: either alone trains, without `a` on more.
     let s = [
         src(
@@ -580,8 +592,8 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_leave_out() {
     let e = format!("{:#}", plan(&four(10), &opts()).unwrap_err());
     assert!(
         e.ends_with(
-            "Use only b: the run then trains on its frames. Or export again, so that the exports \
-             agree"
+            "Use only b: the run then trains on its frames. Or export again with one split that \
+             has these days in training, and leave out the exports it replaces"
         ),
         "{e}"
     );
@@ -594,7 +606,8 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_leave_out() {
     assert!(
         e.ends_with(
             "for training in b). Review frames of these classes from other camera days, or export \
-             again, so that the exports agree"
+             again with one split that has these days in training, and leave out the exports it \
+             replaces"
         ),
         "{e}"
     );
@@ -780,8 +793,8 @@ fn a_class_only_on_disputed_days_says_so() {
         [
             "class 'car' has no training box: its 25 box(es) are only on camera days the exports \
              disagree about, which are used for testing only, so the model cannot learn it; \
-             review frames with it from other camera days, or export again with one split, so \
-             that the exports agree"
+             review frames with it from other camera days, or export again with one split that \
+             has these boxes in training, and leave out the exports it replaces"
         ]
     );
     // Some on a day the exports agree to hold out.

@@ -507,7 +507,7 @@ duplicate classes: error the class list has duplicate or empty names: [\"car\", 
 two exports, the same days held out: 5b7194272005ea4ccf302256d0bc0edb8cf0405ff896017dcdddb86de5f50a62
 a day split inside one export, other days in another: ad05c17478d0d6eae427e758ff3678a3d041e28611cc445ee44aa3c7d6e826cb
 an export and a folder without a split, other days: bb8fde361029861dd6f8d50e641da00ffe972c4f6a5e2454a7582fdf0ab4e789
-two exports that disagree about days: 41fb24b6661cf6d208e877e391ab366f4def3994df5331e869b38f472bd736c8
+two exports that disagree about days: cb1d13f5067f7d494e532cad3f0bc4d868e4495eafd5450957dcc54e7cfedebd
 ";
 
 /// The cases reach every step of the plan, so the pins cover them.
