@@ -520,7 +520,8 @@ day are near copies: a run that trained on some of them and was tested on the ot
 - The held-out set of such a run differs from the one an older version made of the same exports, so
   `heldout_fingerprint` does too, and the two runs do not compare.
 - To train on such a day, export again with one split that has it in training, and leave out the exports it
-  replaces.
+  replaces. Name other days or cameras as held out for that export: the default split may hold this day out,
+  and then for good ([Camera days held out for good](#camera-days-held-out-for-good)).
 
 ### Assembly
 
