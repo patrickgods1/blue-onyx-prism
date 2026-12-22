@@ -524,6 +524,43 @@ fn the_benchmark_compiles_with_the_workers_tuning() {
     );
 }
 
+/// A device that hangs is refused before anything compiles on it (the run itself has no
+/// watchdog); a CPU, and the device once it answers, run.
+#[test]
+fn a_device_that_hangs_is_not_benchmarked() {
+    let dir = Dir::new();
+    let sets = sets(&dir.0);
+    let job = job(&dir.0);
+    let gpu = *crate::backend::spec::parse("ort:cuda:0")
+        .unwrap()
+        .device()
+        .unwrap();
+    let reapers = crate::worker::Reapers::leaked();
+    let (call, now) = (Arc::new(()), Instant::now());
+    let alive = Arc::downgrade(&call);
+    reapers.hangs().mark("ort:tensorrt:0", now, now, alive);
+    let mut script = FakeScript::new(1, INPUT);
+    script.infer_fn = Some(infer_fn());
+    let rt = Mutex::new(Runtimes::fake(script.clone()));
+    let mut bench = Bench::new(&sets, 0, 1, PARAMS);
+    bench.warmup_rule = WarmupRule::COUNT_ONLY;
+    bench.reapers = reapers;
+
+    let e = bench.run_exact(&rt, &job, gpu).unwrap_err();
+    assert!(
+        e.chain().any(|c| c.is::<crate::worker::Hung>()),
+        "the error of a hung device: {e:#}"
+    );
+    assert!(format!("{e:#}").contains("ort:cuda:0 still does not answer"));
+    assert!(script.compiles().is_empty(), "nothing compiled on it");
+
+    bench.run_exact(&rt, &job, Device::OPENVINO_CPU).unwrap();
+    drop(call);
+    bench.run_exact(&rt, &job, gpu).unwrap();
+    let on: Vec<String> = script.compiles().into_iter().map(|(d, _)| d).collect();
+    assert_eq!(on, ["openvino:cpu", "ort:cuda:0"]);
+}
+
 /// B6: the throughput timer covers the wait for the frame and the served stages only: a slow
 /// evaluation post-process (the benchmark's own untimed work) does not lower req/s.
 #[test]

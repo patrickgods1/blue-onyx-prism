@@ -36,6 +36,7 @@ pub mod detect;
 pub mod device;
 #[cfg(test)]
 pub mod fake;
+pub(crate) mod hang;
 #[cfg(windows)]
 pub mod job;
 pub mod libs;
@@ -608,8 +609,8 @@ impl std::fmt::Display for SessionDead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}; the inference runtime is in an unknown state; reload the model (the worker \
-             does this automatically) or restart the service",
+            "{}; the inference runtime is in an unknown state; a model that was serving is reloaded \
+             automatically; otherwise reload it, and restart the service if this repeats",
             self.reason
         )
     }

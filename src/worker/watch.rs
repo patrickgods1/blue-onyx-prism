@@ -1,10 +1,12 @@
 //! Watchdogs that run beside a blocking runtime call: [`collect_watched`] marks a model
 //! `Failed` with [`stuck_message`] when the collect of an overdue inference outlasts a second
-//! request timeout (and `Ready` again if it returns successfully later), and
+//! request timeout (and `Ready` again if it returns successfully later), marking the device as
+//! hung while the call lasts ([`crate::backend::hang`]), and
 //! [`watch_slow_compile`] warns about a compile that takes minutes. Each watcher is a scoped
 //! thread that ends with the call it watches.
 
 use super::{COMPILING_ON, millis_u64};
+use crate::backend::hang::Hangs;
 use crate::startup::{ModelState, StateHandle};
 use anyhow::Result;
 use std::sync::Arc;
@@ -16,8 +18,9 @@ use tracing::{error, info, warn};
 pub(crate) fn stuck_message(device: &str, waited: Duration) -> String {
     format!(
         "inference stuck on {device}: no result {} s after it started; the device driver may \
-         have hung or the GPU reset; reload the model (save it again on the Config page) or \
-         restart the service, and try another `device` if it happens again",
+         have hung or the GPU reset; the model is reloaded automatically, and a GPU or NPU that \
+         still does not answer is skipped until it does or the service is restarted; try another \
+         `device` if it happens again",
         waited.as_secs()
     )
 }
@@ -37,6 +40,8 @@ pub(super) struct StuckWatch {
     pub(super) device: String,
     pub(super) state: StateHandle,
     pub(super) stuck: Arc<AtomicBool>,
+    /// Where the device is marked as hung while the collect blocks.
+    pub(super) hangs: &'static Hangs,
 }
 
 impl StuckWatch {
@@ -90,12 +95,22 @@ impl StuckWatch {
 /// (the worker thread stays blocked in `collect`; the server rejects requests at once from
 /// then on). If `collect` does return later, a success makes the model `Ready` again and an
 /// error leaves it `Failed` (the worker then stops using the engine).
+///
+/// Until then the device is marked as hung: nobody else knows (the worker thread is blocked, so
+/// it hands nothing to a reaper), and the supervisor reloads the model within seconds. So the mark
+/// counts at twice the request timeout, however short that is set: the reload must see it.
 pub(super) fn collect_watched<T>(
     watch: &StuckWatch,
     limit: Duration,
     collect: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let started = Instant::now();
+    // The inference started a request timeout before this wait (right after boot the clock
+    // may not reach back that far).
+    let since = started.checked_sub(limit).unwrap_or(started);
+    // This call owns the token, so the mark ends with it, on a panic too.
+    let call = Arc::new(());
+    let alive = Arc::downgrade(&call);
     let (tx, rx) = crossbeam_channel::bounded::<()>(0);
     std::thread::scope(|s| {
         let watcher = std::thread::Builder::new()
@@ -104,7 +119,9 @@ pub(super) fn collect_watched<T>(
                 let late =
                     rx.recv_timeout(limit) == Err(crossbeam_channel::RecvTimeoutError::Timeout);
                 if late {
-                    // The inference started a request timeout before this wait.
+                    // Counts at once, and before the model is `Failed`: whoever reloads it then
+                    // must find the device hung.
+                    watch.hangs.mark(&watch.device, since, since, alive);
                     watch.mark(started.elapsed() + limit, None);
                 }
                 late
@@ -117,6 +134,8 @@ pub(super) fn collect_watched<T>(
         // Only this watchdog's own mark is undone (QA-118): a model marked broken or dead by
         // something else stays `Failed` and flagged, for the supervisor to reload.
         let marked = watcher.ok().and_then(|w| w.join().ok()).unwrap_or(false);
+        // The device answered: before the model is `Ready` again.
+        drop(call);
         if marked && r.is_ok() {
             watch.clear(started.elapsed() + limit);
         }
@@ -207,7 +226,71 @@ mod tests {
             device: "openvino:gpu".into(),
             state,
             stuck: Arc::new(AtomicBool::new(false)),
+            hangs: Box::leak(Box::new(Hangs::new())),
         }
+    }
+
+    /// The calls marked as hanging on `w`'s device now.
+    fn hanging(w: &StuckWatch) -> usize {
+        let gpu = crate::backend::hang::device_of(&w.device).unwrap();
+        w.hangs.hung(&gpu, Instant::now()).map_or(0, |c| c.blocked)
+    }
+
+    /// Blocks until `w`'s watchdog marked the model.
+    fn wait_marked(w: &StuckWatch) {
+        let t = Instant::now();
+        while !w.stuck.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The device counts as hung from before the model is marked until the call returns,
+    /// whatever it returns with; a collect in time marks nothing.
+    #[test]
+    fn a_blocked_collect_marks_its_device_until_it_returns() {
+        let limit = Duration::from_millis(20);
+        let w = watch();
+        let seen = collect_watched(&w, Duration::from_secs(60), || Ok(hanging(&w)));
+        assert_eq!(seen.unwrap(), 0, "in time");
+        assert_eq!(hanging(&w), 0);
+
+        // The mark is there before the model is `Failed` (which waits here for the state): whoever
+        // reloads it then must see the device hung.
+        let w = watch();
+        let seen = collect_watched(&w, limit, || {
+            let before_failed = w.state.frozen();
+            wait_marked(&w);
+            let seen = hanging(&w);
+            drop(before_failed);
+            Ok(seen)
+        });
+        assert_eq!(seen.unwrap(), 1, "marked before the model is");
+        assert_eq!(w.state.get(), ModelState::Ready);
+        assert_eq!(hanging(&w), 0, "gone after a success");
+
+        let w = watch();
+        let mut seen = 0;
+        let r: Result<()> = collect_watched(&w, limit, || {
+            wait_marked(&w);
+            seen = hanging(&w);
+            anyhow::bail!("device lost")
+        });
+        assert!(r.is_err());
+        assert_eq!(seen, 1);
+        assert_eq!(hanging(&w), 0, "gone after an error");
+
+        let w = watch();
+        let seen = AtomicBool::new(false);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collect_watched::<()>(&w, limit, || {
+                wait_marked(&w);
+                seen.store(hanging(&w) == 1, Ordering::Release);
+                panic!("expected: a collect panics");
+            })
+        }));
+        assert!(r.is_err());
+        assert!(seen.load(Ordering::Acquire));
+        assert_eq!(hanging(&w), 0, "gone after a panic");
     }
 
     #[test]
@@ -236,7 +319,7 @@ mod tests {
         };
         assert!(msg.starts_with(STUCK_PREFIX), "{msg}");
         assert!(msg.contains("openvino:gpu"), "{msg}");
-        assert!(msg.contains("reload the model"), "{msg}");
+        assert!(msg.contains("reloaded automatically"), "{msg}");
         assert!(matches!(*seen.lock().unwrap(), Some(ModelState::Failed(_))));
         assert!(w.stuck.load(Ordering::Acquire));
 

@@ -48,12 +48,12 @@
 //! [`STOP_GRACE`]; [`WorkerHandle::join_within`]): its backend drops on that thread, freeing the
 //! device and its VRAM holders. A thread that has not ended by then is left behind, never joined
 //! (a compile cannot be interrupted, and an inference blocked in the runtime after a GPU reset, or
-//! the shutdown's abort waiting on it, may never return; a stuck inference was handed to a reaper
-//! by the stuck watchdog): a worker still loading finishes in the background and drops its copy
-//! when it ends, and the result's notes say which. Then the prep pool's threads go. A cancel is
-//! checked every [`TICK`], during the load too; a worker that cannot load (or not within
-//! [`Burst::load_timeout`]) and a timer that cannot start are the result's `error`, and the run
-//! goes on.
+//! the shutdown's abort waiting on it, may never return; the device of a stuck inference is marked
+//! as hung meanwhile, `crate::backend::hang`): a worker still loading finishes in the background
+//! and drops its copy when it ends, and the result's notes say which. Then the prep pool's threads
+//! go. A cancel is checked every [`TICK`], during the load too; a worker that cannot load (or not
+//! within [`Burst::load_timeout`]) and a timer that cannot start are the result's `error`, and the
+//! run goes on.
 
 use super::images::ImageSet;
 use super::run::{Bench, Cancelled, Phase, ms};
@@ -524,8 +524,8 @@ impl<'a> Burst<'a> {
         match worker.teardown() {
             Joined::Ended => {}
             Joined::Stuck => out.notes.push(
-                "the burst's worker had a stuck inference and was left behind to end on its own \
-                 (its backend was handed to a reaper)"
+                "the burst's worker had a stuck inference and was left behind; it frees its copy \
+                 of the model once the device answers"
                     .into(),
             ),
             Joined::Running if loading => {

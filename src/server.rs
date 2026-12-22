@@ -976,10 +976,19 @@ pub(super) fn html(page: askama::Result<String>) -> Response {
 }
 
 /// Short state, badge class and detail of a worker for the pages. Ready stays exactly
-/// "Ready" and a failure starts with "Failed:" (the HTTP integration tests poll for both).
+/// "Ready" and a failure starts with "Failed:" (the HTTP integration tests poll for both). A model
+/// that serves away from a hung GPU is Ready and says so in its detail.
 pub(super) fn state_view(w: &WorkerHandle) -> (String, &'static str, Option<String>) {
+    state_view_with(w, home::gpu_hung(w, crate::worker::hung_device))
+}
+
+/// [`state_view`] for a page that already asked [`home::gpu_hung`] (`gpu_hung`: its answer).
+pub(super) fn state_view_with(
+    w: &WorkerHandle,
+    gpu_hung: Option<String>,
+) -> (String, &'static str, Option<String>) {
     match w.state.get() {
-        ModelState::Ready => ("Ready".into(), "ok", None),
+        ModelState::Ready => ("Ready".into(), "ok", gpu_hung),
         ModelState::Failed(m) => ("Failed:".into(), "fail", Some(m)),
         ModelState::Initializing if w.accepts_while_initializing() => {
             ("Lazy".into(), "lazy", Some("loads on first request".into()))
@@ -1122,7 +1131,18 @@ mod tests {
         w.state.set(ModelState::Initializing);
         assert_eq!(state_view(&w), ("Loading".into(), "loading", None));
         w.state.set(ModelState::Ready);
-        assert_eq!(state_view(&w).1, "ok");
+        assert_eq!(state_view(&w), ("Ready".into(), "ok", None));
+        // A GPU left behind is said of a Ready model only.
+        let hung = Some("The GPU stopped answering".to_string());
+        assert_eq!(
+            state_view_with(&w, hung.clone()),
+            ("Ready".into(), "ok", hung.clone())
+        );
+        w.state.set(ModelState::Failed("no such file".into()));
+        assert_eq!(
+            state_view_with(&w, hung),
+            ("Failed:".into(), "fail", Some("no such file".into()))
+        );
     }
 
     /// Sessions belong to the process: the next generation's `AppState` gets the same

@@ -279,15 +279,15 @@ Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`
 
 ### Model health
 
-- Inference that never returns makes the model Failed("inference stuck ...")
-  (`worker::watch::collect_watched`).
+- Inference that never returns makes the model Failed("inference stuck ...") and its device hung
+  (`worker::watch::collect_watched`, [Hung devices](#hung-devices)).
 - Repeated errors or all-zero/NaN outputs (a reset GPU) make it Failed("inference broken ...") (`note_health`
   in `worker/run.rs`).
 - The generation's `supervisor` reloads models that failed while serving, with a doubling backoff.
-- A warm-up past `worker::run::WARMUP_TIMEOUT` abandons that device: the backend is leaked and the next
-  candidate tried.
-- A device a reaper still waits on is skipped, and its upgrade tries are held until the reaper ends
-  (`worker::reap::hung_device`).
+- A warm-up that never answers abandons that device for the next candidate
+  ([Model load and fallback](#model-load-and-fallback)).
+- A device that hangs is left alone until it answers ([Hung devices](#hung-devices)). The model's row on Home
+  says so while it lasts, and a banner for the default model (`server::home::gpu_hung`).
 
 ### Service logs
 
@@ -896,8 +896,8 @@ the worker (`src/worker/run.rs`) does the trying; the registry (`src/registry.rs
 
 Key files: `src/backend/mod.rs`, `src/backend/device.rs`, `src/backend/ort.rs`, `src/backend/ort_plan.rs`,
 `src/backend/spec.rs`, `src/backend/detect.rs`, `src/backend/select.rs`, `src/backend/plan.rs`,
-`src/backend/vram.rs`, `src/backend/memory.rs`, `src/backend/load_guard.rs`, `src/worker/run.rs`,
-`src/worker/reap.rs`.
+`src/backend/vram.rs`, `src/backend/hang.rs`, `src/backend/memory.rs`, `src/backend/load_guard.rs`,
+`src/worker/run.rs`, `src/worker/reap.rs`.
 
 ### Model load and fallback
 
@@ -906,13 +906,13 @@ One model's load, from the ranked candidates to Ready or Failed, and the later r
 ```mermaid
 flowchart TD
   accTitle: Model load and fallback
-  accDescr: The worker walks the ranked candidates. A device a reaper still waits on is skipped. Each other candidate is compiled and warmed up. A memory failure of the first candidate of a replacement retires the old worker and retries once. A warm-up past the timeout hands the backend to a reaper. Failures move to the next candidate, CPU last; none left means Failed. A model on a fallback gets its better device tried again later by the supervisor.
+  accDescr: The worker walks the ranked candidates. A device that hangs is skipped. Each other candidate is compiled and warmed up. A memory failure of the first candidate of a replacement retires the old worker and retries once. A warm-up past the timeout hands the backend to a reaper. Failures move to the next candidate, CPU last; none left means Failed. A model on a fallback gets its better device tried again later by the supervisor.
   rank["select.rs ranks the devices; plan.rs turns them into candidates (plan_for, auto_candidates)"] --> next{"Next candidate?"}
   next -->|"none left"| failed["Failed: every device failed"]
-  next -->|"yes"| hung{"A reaper still waits on this device? (hung_device)"}
+  next -->|"yes"| hung{"Does this device hang? (hung_device; asked again under the runtimes lock)"}
   hung -->|"yes: skipped as a lost device"| better
   hung -->|"no"| load["load_on: compile under the runtimes lock, then warm-up"]
-  load -->|"warm-up past WARMUP_TIMEOUT"| reap["reap: a reaper thread frees the backend"]
+  load -->|"warm-up past WARM_UP_LIMIT"| reap["Reapers::hand_off: a reaper thread frees the backend"]
   reap --> room
   load -->|"compile or warm-up error"| room{"First candidate, LoadFailure::Memory, replacement beside a serving worker?"}
   room -->|"yes: make_room retires the old worker; same candidate once more"| load
@@ -931,15 +931,53 @@ flowchart TD
 - A memory failure retires the old worker and tries again (`LoadFailure`, `make_room` in `src/registry.rs`).
   This happens only for the first candidate of a replacement loading beside the worker that serves; the old
   worker is retired and the same candidate tried once more.
-- A warm-up past `worker::run::WARMUP_TIMEOUT` (180 s) abandons that device: the backend is leaked to a reaper
-  (`worker/reap.rs`), which frees it whenever the device answers, and the next candidate is tried.
-- A device a reaper still waits on is skipped, and its upgrade tries held until the reaper ends
-  (`worker::reap::hung_device`).
+- A warm-up past `backend::hang::WARM_UP_LIMIT` (180 s) abandons that device: the backend is handed to a
+  reaper (`worker/reap.rs`), which frees it once the device answers, and the next candidate is tried.
+- A device that hangs is skipped ([Hung devices](#hung-devices)).
 - A model on a fallback after a memory or device-lost failure retries the better candidate (`retry_better`):
   the supervisor starts a replacement on that candidate only, beside the worker that serves, which takes over
   only when it is Ready (`finish_replacement`).
 - The registry's side of a reload (the replacement beside the old worker, `Slots::pending`) and the
   supervisor's backoff are in [Registry and workers](#model-registry-and-workers).
+
+### Hung devices
+
+A device hangs while a call into it does not return. Until it answers, or the service is restarted, no model
+is loaded on it: the candidate walk skips it (a reload lands on the next device, the CPU last), the supervisor
+holds its upgrade tries, and `ModelRegistry::retry_better` and the benchmark refuse it. They all ask
+`Reapers::hung` (`worker::reap::hung_device`), which answers from two sources:
+
+- **Marks** (`backend::hang::Hangs`), for a hang no reaper waits on. A mark lives as long as a token the
+  blocked call owns, so it ends when the call returns, with a result, an error or a panic. It takes no
+  reaper's place. Marks belong to the process: *Restart server* on the web UI does not clear them.
+  - The stuck watchdog's mark counts at once; it is made before the model is Failed (`collect_watched`).
+  - A worker that stops with an inference in flight marks its device while it cancels it (`WorkerCtx::run`),
+    until its engine is freed: OpenVINO's cancel waits for the device. It counts `BLOCKED_AFTER` (30 s) after
+    that inference started.
+  - `OrtBackend`'s `Drop` waits a bounded time, then leaves the session thread behind and marks its device,
+    one mark per backend. The earliest of the inferences still running decides from when it counts:
+    `BLOCKED_AFTER` after its start, or for a session that never answered, once the warm-up has had
+    `WARM_UP_LIMIT` (180 s): a first inference can be slow. With none running it counts `BLOCKED_AFTER` after
+    the drop: a session that only frees slowly sends no model to the CPU.
+- **Reapers**, each from the instant its caller gave: at once after a warm-up timeout, `WARM_UP_LIMIT` after
+  the start of a warm-up that was only stopped, `BLOCKED_AFTER` after the oldest running inference of an
+  engine given up on. While all `MAX_REAPERS` are busy no device but a CPU is tried (a new hang could not be
+  freed); that alone is not shown as a hung GPU.
+
+Rules:
+
+- A CPU is never hung: it is the last fallback.
+- A model already serving on that card is not moved: it stays until its own inference gets stuck.
+- Devices are compared as cards (`hang::same_card`): CUDA, TensorRT, DirectML and OpenVINO on one card are one
+  GPU, whatever their numbers; without a detected adapter, the same runtime, kind and number. Limit: only
+  Intel GPUs are counted for `openvino:gpu.N`, so where OpenVINO lists another vendor's card as `GPU.0`, a
+  hang on bare `openvino:gpu` does not keep `openvino:gpu.1` from being tried.
+- `load_on` asks again once it holds the runtimes lock: that wait can last another model's compile.
+- The text of `Hung` reads as `LoadFailure::DeviceLost`, so the device stays the better one to try again.
+- `backend/` never depends on `worker/`: the marks are in `backend/`, the reapers read them.
+- Not seen: a hang inside a compile, a compiled model dropped before its backend exists, a backend leaked past
+  `MAX_REAPERS`, the benchmark's own inference (no watchdog), the time before the watchdog fires (two request
+  timeouts), and a hang in another process.
 
 ### Runtime wrappers
 
@@ -979,7 +1017,7 @@ The device spec is the `device` value in the config or a model entry, and `--dev
   selection](guides/devices.md#hardware-and-device-selection).
 - A model with results in `benchmark.json` orders its `auto` devices by measured speed
   (`Selection::apply_measured_order`).
-- NPU is never auto.
+- NPU is never ranked by `auto`; only a model's benchmark results can put it in its order.
 - ORT needs `.onnx` files.
 - `OrtProbe.version` is the loaded library's version. The resolver's hypothetical probe carries the version
   the plan installs.
@@ -2310,6 +2348,10 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
   the devices ticked for it only logs `SEVERAL_GPUS_WARNING` (`benchmark/sweep.rs`).
 - The Benchmark page refuses to start while a queue job runs (`server/benchmark/run.rs`), because the two
   would compete for the same CPU and GPU.
+- A device that hangs is refused with the `Hung` error before anything compiles on it (`Reapers::check`); a
+  run that has a next candidate goes on there. This covers what detects through `Bench` in the service:
+  benchmarks, *Label with a model* and the dataset check's detection, not the Python jobs. A command such as
+  `benchmark` is its own process and does not know the service's hangs ([Hung devices](#hung-devices)).
 - `benchmark-breadcrumb.json` names the last device after a hang.
 
 ## Web UI
@@ -2964,11 +3006,12 @@ one ONNX Runtime library; another flavor needs a restart. No `api-NN` feature, s
 **Evidence.** [`history/PLAN.md`](history/PLAN.md#multi-runtime-backend-and-auto-device-selection);
 `load_library` in [`backend/ort.rs`](../src/backend/ort.rs) keeps the first library and warns.
 
-### `auto` ranks devices by hardware, measured speed reorders them, and NPU is never picked
+### `auto` ranks devices by hardware, measured speed reorders them, and NPU is never ranked
 
 **Decision.** `auto` ranks discrete GPUs by VRAM, then integrated GPUs, CoreML, the CPU last; `benchmark.json`
-results reorder a model's devices by measured speed, the CPU still last. NPU is selectable, never ranked;
-TensorRT follows CUDA only when its libraries load.
+results reorder a model's devices by measured speed, the CPU still last. NPU is selectable and never ranked
+by hardware: only a model's benchmark results can put it in its order. TensorRT follows CUDA only when its
+libraries load.
 
 **Why.** NPU support for these models varies; TensorRT's first engine build takes minutes, so it is a fallback
 for a CUDA failure.
@@ -3109,6 +3152,19 @@ only way to offer them: a deliberate, contained exception.
 
 **Evidence.** The module doc of [`resources/export/mod.rs`](../src/resources/export/mod.rs);
 [NR-10](history/PRODUCTION_REVIEW.md#nr-10--readme-says-nothing-downloaded-is-executed).
+
+### A GPU that hangs is left alone until it answers or the service restarts
+
+**Decision.** A model whose GPU stopped answering moves to the next device, the CPU last, and stays there
+until the blocked call returns or the service restarts. The GPU is not tried on a schedule meanwhile, and Home
+says so.
+
+**Why.** A call into a hung driver cannot be interrupted: each new try leaves another thread and another
+session's memory behind, and a driver that never answered the last call will not answer the next one.
+
+**Evidence.** [`backend/hang.rs`](../src/backend/hang.rs) and [Hung devices](#hung-devices); the tests
+`a_reload_during_a_stuck_inference_leaves_the_gpu_alone` and
+`a_session_left_behind_marks_its_device_until_the_call_returns`.
 
 ### HTTP serves while models compile, and a reload keeps the old worker serving
 

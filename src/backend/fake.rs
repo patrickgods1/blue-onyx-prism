@@ -131,10 +131,25 @@ pub(crate) struct FakeScript {
     pub(crate) input_size: (u32, u32),
     /// Warm-up submits never complete (a hung device at load time).
     pub(crate) warmup_hangs: bool,
+    /// `abort` blocks until [`Self::release`] (at most [`HANG_LIMIT`]), as OpenVINO's cancel does
+    /// on a device that does not answer.
+    pub(crate) abort_hangs: bool,
     /// What a synchronous `infer` returns for its image tensor (None: an empty YOLO26 output).
     /// The benchmark's pipeline infers synchronously; a function of the input makes its
     /// predictions depend on each frame's pixels.
     pub(crate) infer_fn: Option<InferFn>,
+    /// Runs when the backend drops, before anything of it is freed.
+    pub(crate) on_drop: Option<DropFn>,
+}
+
+/// See [`FakeScript::on_drop`].
+#[derive(Clone)]
+pub(crate) struct DropFn(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for DropFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DropFn")
+    }
 }
 
 /// A synchronous inference's outputs as a function of its image tensor (CHW f32).
@@ -158,7 +173,9 @@ impl FakeScript {
             slots: slots.max(1),
             input_size,
             warmup_hangs: false,
+            abort_hangs: false,
             infer_fn: None,
+            on_drop: None,
         }
     }
 
@@ -335,6 +352,14 @@ pub struct FakeBackend {
     _alive: Alive,
 }
 
+impl Drop for FakeBackend {
+    fn drop(&mut self) {
+        if let Some(f) = &self.script.on_drop {
+            (f.0)();
+        }
+    }
+}
+
 impl FakeBackend {
     pub(crate) fn info(&self) -> &ModelInfo {
         &self.info
@@ -495,7 +520,16 @@ impl FakeBackend {
         self.script.log(Call::Abort);
         let mut st = self.script.shared.state.lock_recover();
         st.hung.clear();
-        drop(st);
+        if self.script.abort_hangs {
+            let waited = self
+                .script
+                .shared
+                .cv
+                .wait_timeout_while(st, HANG_LIMIT, |st| st.released.is_none());
+            drop(waited);
+        } else {
+            drop(st);
+        }
         for s in &mut self.slots {
             if matches!(s, Slot::Busy { .. }) {
                 *s = Slot::Idle;

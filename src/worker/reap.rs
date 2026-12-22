@@ -6,16 +6,23 @@
 //! never. Reapers are bounded ([`MAX_REAPERS`]): a device that never answers holds its reapers
 //! for good, and past the bound a backend is leaked with a warning.
 //!
-//! Each reaper records the device it waits on and since when. A reaper still waiting after
-//! [`BLOCKED_AFTER`] proves that device's hang has not cleared, so the device is not tried again
-//! ([`hung_device`]) until that reaper finishes: the worker's candidate walk skips it (to the
-//! next candidate, CPU last, recording it as a better device that may come back) and the
-//! supervisor holds its upgrade tries (audit 2026-11, RA-082). Without this a driver that never
-//! answers got a new backend per upgrade try (hourly, for ever), every one past the bound leaked.
-//! While every reaper is busy no device but a CPU is tried (a new hang there would leak). The
-//! device text is the canonical spec (`DeviceInfo::spec`, `Device`'s `Display`).
+//! Each reaper records the device it waits on, since when the device has not answered and from when
+//! on that counts as a hang. From then until the reaper finishes the device is not tried again
+//! ([`hung_device`]): the worker's candidate walk skips it (to the next candidate, CPU last,
+//! recording it as a better device that may come back), the supervisor holds its upgrade tries
+//! (audit 2026-11, RA-082) and the benchmark refuses it. Without this a driver that never answers
+//! got a new backend per upgrade try (hourly, for ever), every one past the bound leaked. While
+//! every reaper is busy no device but a CPU is tried (a new hang there would leak).
+//!
+//! A reaper is not the only one a hang can hold: the worker stays blocked in a stuck inference or
+//! in stopping one, and an ONNX Runtime backend's drop is bounded, so its reaper ends while the
+//! session thread hangs on. Those leave a mark ([`crate::backend::hang`]), which takes no
+//! reaper's place; [`Reapers::hung`] answers for both. Devices are compared as cards
+//! ([`crate::backend::hang::same_card`]).
 
-use crate::backend::spec::{Device, Target};
+use crate::backend::detect;
+use crate::backend::hang::{HANGS, Hangs, device_of, same_card};
+use crate::backend::spec::Device;
 use crate::sync::LockExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -25,24 +32,11 @@ use tracing::{debug, warn};
 /// Most reaper threads alive at once.
 pub(crate) const MAX_REAPERS: usize = 4;
 
-/// How long a reaper must have waited before its device counts as hung. Longer than a normal
-/// free: ONNX Runtime's abort waits at most `ABORT_TIMEOUT` (10 s), and an OpenVINO cancel of a
-/// device that answers returns within a second; so a reaper still waiting after this waits for
-/// a device that does not answer. Short enough that the next try (an upgrade comes at least
-/// `UPGRADE_FIRST_DELAY`, 5 min, after the warm-up timeout that made the reaper) sees it.
-pub(crate) const BLOCKED_AFTER: Duration = Duration::from_secs(30);
-
 /// The reapers of the process.
-static REAPERS: Reapers = Reapers::new(MAX_REAPERS, BLOCKED_AFTER);
+static REAPERS: Reapers = Reapers::new(MAX_REAPERS, &HANGS);
 
-/// Free `what`, a backend on `device` (canonical spec), on a reaper thread; never blocks the
-/// caller. See the module docs.
-pub(super) fn reap<T: Send + 'static>(model: &str, device: &str, what: T) {
-    REAPERS.hand_off(model, device, what);
-}
-
-/// The process's reapers (tests of the worker pass their own, see `TestFaults::reapers`).
-pub(super) fn reapers() -> &'static Reapers {
+/// The process's reapers (tests pass their own, see `TestFaults::reapers`, `Bench::reapers`).
+pub(crate) fn reapers() -> &'static Reapers {
     &REAPERS
 }
 
@@ -52,50 +46,64 @@ pub(crate) fn wait_for_reapers(wait: Duration) -> bool {
     REAPERS.wait_idle(wait)
 }
 
-/// Why `device` must not be tried now (None: it may be): see the module docs.
+/// Why `device` must not be tried now (None: it may be): it hangs, or every reaper is busy. See
+/// the module docs.
 pub(crate) fn hung_device(device: &Device) -> Option<Hung> {
     REAPERS.hung(device, Instant::now())
 }
 
-/// A device not tried again while reapers wait on it ([`hung_device`]). Its text says what
-/// happened, the likely cause and what to do (it is the skipped candidate's load error, and
-/// contains the phrase `LoadFailure::of` reads as a lost device, so the device stays a better
-/// one to try again once the reapers are done).
+/// A device not tried again while it hangs ([`hung_device`]). Its text says what happened, the
+/// likely cause and what to do (it is the skipped candidate's load error, and contains the phrase
+/// `LoadFailure::of` reads as a lost device, so the device stays a better one to try again once
+/// it answers).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hung {
     pub(crate) device: String,
-    /// Reapers waiting on `device` past [`BLOCKED_AFTER`] (0: refused only because every
-    /// reaper is busy).
-    pub(crate) waiting: usize,
+    /// Calls into `device` that have not returned: the marks of [`Hangs`] and the reapers that
+    /// wait on it.
+    pub(crate) blocked: usize,
     /// How long the oldest of them has waited.
     pub(crate) longest: Duration,
     /// Every reaper is busy.
     pub(crate) saturated: bool,
 }
 
+impl Hung {
+    /// The device itself hangs; false when it is refused only because every reaper is busy.
+    pub(crate) fn hangs(&self) -> bool {
+        self.blocked > 0
+    }
+}
+
 impl std::fmt::Display for Hung {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.waiting > 0 {
-            write!(
-                f,
-                "{} is still hung: {} backend(s) on it have waited {} s to be freed (the device \
-                 driver may have hung); not trying it again until they are freed, so no more \
-                 memory is lost to it; restart the service, or the machine if that does not \
-                 help, to recover the device",
-                self.device,
-                self.waiting,
-                self.longest.as_secs()
-            )
-        } else {
-            write!(
+        if !self.hangs() {
+            return write!(
                 f,
                 "every thread that frees backends ({MAX_REAPERS}) waits for a device that does \
                  not answer (the device driver may have hung); not trying {} until one is free, \
                  so a new hang cannot leak a backend; restart the service, or the machine if \
                  that does not help, to recover the devices",
                 self.device
-            )
+            );
         }
+        let secs = self.longest.as_secs();
+        let (what, until) = match self.blocked {
+            1 => (
+                format!("a call into it has not returned for {secs} s"),
+                "that call returns",
+            ),
+            n => (
+                format!("{n} calls into it have not returned, the oldest for {secs} s"),
+                "those calls return",
+            ),
+        };
+        write!(
+            f,
+            "{} still does not answer: {what} (the device driver may have hung); not trying it \
+             again until {until}; restart the service, or the machine if that does not help",
+            self.device
+        )
     }
 }
 
@@ -114,8 +122,12 @@ pub(super) enum Handed {
 #[derive(Debug)]
 struct Job {
     id: u64,
-    device: String,
+    /// None: a text that names no device (never hung).
+    device: Option<Device>,
+    /// Since when the device has not answered (before the hand-off, when that is known).
     since: Instant,
+    /// From when on that counts as a hang.
+    counts_from: Instant,
 }
 
 /// A bounded set of detached threads that drop values.
@@ -124,9 +136,9 @@ pub(crate) struct Reapers {
     running: Mutex<Vec<Job>>,
     idle: Condvar,
     limit: usize,
-    /// See [`BLOCKED_AFTER`].
-    blocked_after: Duration,
     next_id: AtomicU64,
+    /// The calls that hang without a reaper.
+    hangs: &'static Hangs,
 }
 
 /// Takes one reaper off the list when its thread ends, a panicking drop included: from then on
@@ -140,18 +152,30 @@ impl Drop for Finished {
 }
 
 impl Reapers {
-    pub(super) const fn new(limit: usize, blocked_after: Duration) -> Self {
+    pub(super) const fn new(limit: usize, hangs: &'static Hangs) -> Self {
         Self {
             running: Mutex::new(Vec::new()),
             idle: Condvar::new(),
             limit,
-            blocked_after,
             next_id: AtomicU64::new(0),
+            hangs,
         }
     }
 
+    /// Reapers and hangs of their own for one test, with the process's limits.
+    #[cfg(test)]
+    pub(crate) fn leaked() -> &'static Self {
+        let hangs = Box::leak(Box::new(Hangs::new()));
+        Box::leak(Box::new(Self::new(MAX_REAPERS, hangs)))
+    }
+
+    /// Where the hangs these reapers do not see are marked.
+    pub(crate) fn hangs(&self) -> &'static Hangs {
+        self.hangs
+    }
+
     /// A place for a reaper of `device`, by id; None when every place is taken.
-    fn take_place(&self, device: &str) -> Option<u64> {
+    fn take_place(&self, device: &str, since: Instant, counts_from: Instant) -> Option<u64> {
         let mut jobs = self.running.lock_recover();
         if jobs.len() >= self.limit {
             return None;
@@ -159,8 +183,9 @@ impl Reapers {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         jobs.push(Job {
             id,
-            device: device.to_string(),
-            since: Instant::now(),
+            device: device_of(device),
+            since,
+            counts_from,
         });
         Some(id)
     }
@@ -172,37 +197,59 @@ impl Reapers {
     }
 
     /// See [`hung_device`]; `now` is the clock.
-    pub(super) fn hung(&self, device: &Device, now: Instant) -> Option<Hung> {
-        let spec = device.to_string();
-        let jobs = self.running.lock_recover();
-        let saturated = jobs.len() >= self.limit;
-        let waits: Vec<Duration> = jobs
-            .iter()
-            .filter(|j| j.device == spec)
-            .map(|j| now.saturating_duration_since(j.since))
-            .filter(|w| *w >= self.blocked_after)
-            .collect();
-        drop(jobs);
-        // A CPU is the last fallback and does not hang the way a GPU driver does: refusing it
-        // would take a model down that can serve.
-        if device.target == Target::Cpu || (waits.is_empty() && !saturated) {
+    pub(crate) fn hung(&self, device: &Device, now: Instant) -> Option<Hung> {
+        // Not even while every reaper is busy: it is the last fallback.
+        if device.is_cpu() {
             return None;
         }
+        // Copied: the first look at the hardware may take a moment, not under the lock.
+        let (blocked, saturated) = {
+            let jobs = self.running.lock_recover();
+            let blocked: Vec<(Device, Duration)> = jobs
+                .iter()
+                .filter(|j| j.counts_from <= now)
+                .filter_map(|j| Some((j.device?, now.saturating_duration_since(j.since))))
+                .collect();
+            (blocked, jobs.len() >= self.limit)
+        };
+        let waits: Vec<Duration> = blocked
+            .iter()
+            .filter(|(d, _)| same_card(detect::hardware(), d, device))
+            .map(|(_, waited)| *waited)
+            .collect();
+        let calls = self.hangs.hung(device, now);
+        if waits.is_empty() && calls.is_none() && !saturated {
+            return None;
+        }
+        let longest = waits.iter().copied().chain(calls.map(|c| c.longest)).max();
         Some(Hung {
-            device: spec,
-            waiting: waits.len(),
-            longest: waits.iter().copied().max().unwrap_or_default(),
+            device: device.to_string(),
+            blocked: waits.len() + calls.map_or(0, |c| c.blocked),
+            longest: longest.unwrap_or_default(),
             saturated,
         })
     }
 
+    /// Err with why ([`Hung`]) when `device` must not be tried now.
+    pub(crate) fn check(&self, device: &Device) -> anyhow::Result<()> {
+        match self.hung(device, Instant::now()) {
+            Some(hung) => Err(hung.into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Free `what`, a backend on `device` (canonical spec), on a reaper thread; never blocks the
+    /// caller. The device has not answered since `since`, which counts as a hang from
+    /// `counts_from` on. See the module docs.
     pub(super) fn hand_off<T: Send + 'static>(
         &'static self,
         model: &str,
         device: &str,
+        since: Instant,
+        counts_from: Instant,
         what: T,
     ) -> Handed {
-        let Some(id) = self.take_place(device) else {
+        let Some(id) = self.take_place(device, since, counts_from) else {
             warn!(
                 model = %model,
                 device = %device,
@@ -265,6 +312,7 @@ impl Reapers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::hang::BLOCKED_AFTER;
     use crossbeam_channel::{Receiver, Sender, bounded};
 
     const SOON: Duration = Duration::from_secs(10);
@@ -288,13 +336,20 @@ mod tests {
         (Blocking { release, dropped }, release_tx, dropped_rx)
     }
 
+    /// Hand `what` over on `openvino:gpu`, counting as a hang at once.
+    fn hand_off<T: Send + 'static>(r: &'static Reapers, what: T) -> Handed {
+        let now = Instant::now();
+        r.hand_off("m", "openvino:gpu", now, now, what)
+    }
+
     #[test]
     fn the_caller_does_not_wait_and_the_drop_happens_once_the_hang_clears() {
-        static R: Reapers = Reapers::new(2, Duration::ZERO);
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(2, &H);
         let (value, release, dropped) = blocking();
         // Returning here at all shows the caller did not wait: the drop blocks until the
         // release below.
-        assert_eq!(R.hand_off("m", "openvino:gpu", value), Handed::Reaper);
+        assert_eq!(hand_off(&R, value), Handed::Reaper);
         assert!(dropped.try_recv().is_err());
         assert!(!R.wait_idle(Duration::from_millis(1)));
         release.send(()).unwrap();
@@ -304,17 +359,18 @@ mod tests {
 
     #[test]
     fn past_the_bound_a_value_is_leaked_and_never_dropped() {
-        static R: Reapers = Reapers::new(2, Duration::ZERO);
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(2, &H);
         let held: Vec<_> = (0..2).map(|_| blocking()).collect();
         let mut releases = Vec::new();
         let mut drops = Vec::new();
         for (value, release, dropped) in held {
-            assert_eq!(R.hand_off("m", "openvino:gpu", value), Handed::Reaper);
+            assert_eq!(hand_off(&R, value), Handed::Reaper);
             releases.push(release);
             drops.push(dropped);
         }
         let (extra, extra_release, extra_dropped) = blocking();
-        assert_eq!(R.hand_off("m", "openvino:gpu", extra), Handed::Leaked);
+        assert_eq!(hand_off(&R, extra), Handed::Leaked);
         // Never dropped, not even once it could finish.
         extra_release.send(()).unwrap();
         for r in &releases {
@@ -327,7 +383,7 @@ mod tests {
         assert!(extra_dropped.try_recv().is_err());
         // The places came back.
         let (again, release, dropped) = blocking();
-        assert_eq!(R.hand_off("m", "openvino:gpu", again), Handed::Reaper);
+        assert_eq!(hand_off(&R, again), Handed::Reaper);
         release.send(()).unwrap();
         dropped.recv_timeout(SOON).unwrap();
         assert!(R.wait_idle(SOON));
@@ -341,10 +397,11 @@ mod tests {
                 panic!("expected: a drop panics");
             }
         }
-        static R: Reapers = Reapers::new(1, Duration::ZERO);
-        assert_eq!(R.hand_off("m", "openvino:gpu", Panics), Handed::Reaper);
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(1, &H);
+        assert_eq!(hand_off(&R, Panics), Handed::Reaper);
         assert!(R.wait_idle(SOON));
-        assert_eq!(R.hand_off("m", "openvino:gpu", 1u8), Handed::Reaper);
+        assert_eq!(hand_off(&R, 1u8), Handed::Reaper);
         assert!(R.wait_idle(SOON));
     }
 
@@ -356,18 +413,19 @@ mod tests {
     /// until it finishes; another device and the CPU stay retryable.
     #[test]
     fn a_blocked_reaper_holds_its_device_until_it_finishes() {
-        static R: Reapers = Reapers::new(4, Duration::ZERO);
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(4, &H);
         let gpu = dev("openvino:gpu");
         let now = Instant::now;
         assert_eq!(R.hung(&gpu, now()), None);
         let (value, release, dropped) = blocking();
-        assert_eq!(R.hand_off("m", "openvino:gpu", value), Handed::Reaper);
+        assert_eq!(hand_off(&R, value), Handed::Reaper);
         let hung = R.hung(&gpu, now()).expect("held while its reaper waits");
         assert_eq!(hung.device, "openvino:gpu");
-        assert_eq!(hung.waiting, 1);
+        assert_eq!(hung.blocked, 1);
         assert!(!hung.saturated);
         let text = hung.to_string();
-        assert!(text.contains("still hung"), "{text}");
+        assert!(text.contains("still does not answer"), "{text}");
         assert!(text.contains("restart the service"), "{text}");
         // Read as a lost device: it stays a better device to try once the reaper is done.
         assert_eq!(
@@ -383,37 +441,44 @@ mod tests {
         assert_eq!(R.hung(&gpu, now()), None, "retryable again once freed");
     }
 
-    /// Only a reaper that waited past `blocked_after` counts: a normal free (a stopped warm-up,
-    /// an abort that returns) never keeps the device from the next load.
+    /// A reaper counts as a hang from the instant its caller gave: a normal free (a stopped
+    /// warm-up, an abort that returns) never keeps the device from the next load.
     #[test]
-    fn a_reaper_counts_as_blocked_only_after_its_grace() {
-        static R: Reapers = Reapers::new(4, Duration::from_secs(30));
-        let gpu = dev("openvino:gpu");
+    fn a_reaper_counts_as_a_hang_from_the_given_instant() {
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(4, &H);
         let (value, release, dropped) = blocking();
-        let t0 = Instant::now();
-        assert_eq!(R.hand_off("m", "openvino:gpu", value), Handed::Reaper);
-        assert_eq!(R.hung(&gpu, t0), None);
-        let later = t0 + Duration::from_secs(60);
-        let hung = R.hung(&gpu, later).expect("waited past the grace");
-        assert_eq!(hung.waiting, 1);
-        assert!(hung.longest >= Duration::from_secs(29), "{hung:?}");
+        let since = Instant::now();
+        let from = since + Duration::from_secs(180);
+        assert_eq!(
+            R.hand_off("m", "openvino:gpu", since, from, value),
+            Handed::Reaper
+        );
+        // Every name of the device.
+        for gpu in [dev("openvino:gpu"), dev("openvino:gpu.0")] {
+            assert_eq!(R.hung(&gpu, from - Duration::from_secs(1)), None);
+            let hung = R.hung(&gpu, from).expect("waited past the grace");
+            assert_eq!(hung.blocked, 1);
+            assert_eq!(hung.longest, Duration::from_secs(180));
+        }
         release.send(()).unwrap();
         dropped.recv_timeout(SOON).unwrap();
         assert!(R.wait_idle(SOON));
-        assert_eq!(R.hung(&gpu, later), None);
+        assert_eq!(R.hung(&dev("openvino:gpu"), from), None);
     }
 
     /// Every reaper busy: no device but a CPU is tried, since a new hang there would leak.
     #[test]
     fn with_every_reaper_busy_only_a_cpu_is_tried() {
-        static R: Reapers = Reapers::new(1, Duration::from_secs(3600));
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(1, &H);
         let (value, release, dropped) = blocking();
-        assert_eq!(R.hand_off("m", "openvino:gpu", value), Handed::Reaper);
+        assert_eq!(hand_off(&R, value), Handed::Reaper);
         let other = R
             .hung(&dev("ort:cuda:1"), Instant::now())
             .expect("saturated");
         assert!(other.saturated);
-        assert_eq!(other.waiting, 0);
+        assert_eq!(other.blocked, 0);
         assert!(other.to_string().contains("every thread"), "{other}");
         assert_eq!(R.hung(&dev("openvino:cpu"), Instant::now()), None);
         assert_eq!(R.hung(&dev("ort:cpu"), Instant::now()), None);
@@ -421,5 +486,88 @@ mod tests {
         dropped.recv_timeout(SOON).unwrap();
         assert!(R.wait_idle(SOON));
         assert_eq!(R.hung(&dev("ort:cuda:1"), Instant::now()), None);
+    }
+
+    /// A bounded drop on a hung device, as ONNX Runtime's: it gives the session thread up (here
+    /// the token the test keeps) and leaves a mark.
+    struct GivesUp {
+        hangs: &'static Hangs,
+        since: Instant,
+        session: std::sync::Weak<()>,
+    }
+
+    impl Drop for GivesUp {
+        fn drop(&mut self) {
+            self.hangs.mark(
+                "ort:cuda:0",
+                self.since,
+                self.since + BLOCKED_AFTER,
+                self.session.clone(),
+            );
+        }
+    }
+
+    /// The reaper of a backend whose drop gives up ends and gives its place back, and the
+    /// device still counts as hung. Five models on one GPU take no place, so another GPU is not
+    /// refused (four reapers kept waiting would refuse every GPU).
+    #[test]
+    fn hung_sessions_block_only_their_own_gpu() {
+        static H: Hangs = Hangs::new();
+        static R: Reapers = Reapers::new(MAX_REAPERS, &H);
+        let since = Instant::now();
+        let sessions: Vec<Arc<()>> = (0..5).map(|_| Arc::new(())).collect();
+        for s in &sessions {
+            let given_up = GivesUp {
+                hangs: &H,
+                since,
+                session: Arc::downgrade(s),
+            };
+            assert_eq!(
+                R.hand_off("m", "ort:cuda:0", since, since + BLOCKED_AFTER, given_up),
+                Handed::Reaper
+            );
+            assert!(R.wait_idle(SOON));
+        }
+        let later = since + BLOCKED_AFTER * 2;
+        let hung = R.hung(&dev("ort:cuda:0"), later).expect("they still hang");
+        assert_eq!((hung.blocked, hung.saturated), (5, false));
+        assert!(hung.hangs());
+        assert_eq!(hung.longest, BLOCKED_AFTER * 2);
+        // The other names of that GPU are refused, another GPU and a CPU are not.
+        assert!(R.hung(&dev("ort:tensorrt"), later).is_some());
+        assert_eq!(R.hung(&dev("ort:cuda:1"), later), None);
+        assert_eq!(R.hung(&dev("ort:cpu"), later), None);
+        drop(sessions);
+        assert_eq!(R.hung(&dev("ort:cuda:0"), later), None, "they returned");
+    }
+
+    /// The text of a hang names the device, the one of busy reapers does not blame it, and both
+    /// read as a lost device (never as lack of memory, which would retire a serving copy).
+    #[test]
+    fn the_texts_read_as_a_lost_device() {
+        use crate::backend::plan::LoadFailure;
+        let hung = |blocked, saturated| Hung {
+            device: "ort:cuda:0".into(),
+            blocked,
+            longest: Duration::from_secs(95),
+            saturated,
+        };
+        assert_eq!(
+            hung(1, false).to_string(),
+            "ort:cuda:0 still does not answer: a call into it has not returned for 95 s (the \
+             device driver may have hung); not trying it again until that call returns; restart \
+             the service, or the machine if that does not help"
+        );
+        let two = hung(2, true).to_string();
+        assert!(
+            two.contains("2 calls into it have not returned, the oldest for 95 s"),
+            "{two}"
+        );
+        assert!(hung(0, true).to_string().contains("every thread"));
+        assert!(!hung(0, true).hangs());
+        for h in [hung(1, false), hung(2, true), hung(0, true)] {
+            let e = anyhow::Error::new(h.clone()).context("loading m.onnx");
+            assert_eq!(LoadFailure::of(&e), LoadFailure::DeviceLost, "{h}");
+        }
     }
 }

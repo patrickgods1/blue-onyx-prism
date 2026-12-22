@@ -21,9 +21,9 @@
 //! is supported. A model with benchmark results reorders its ranking by measured speed
 //! ([`Selection::apply_measured_order`]).
 //!
-//! NPU is listed but never picked automatically. ONNX Runtime options need an
-//! `.onnx` file: a model given as `.xml` uses a sibling `<stem>.onnx`, otherwise its ORT options
-//! are "needs ONNX export" and `auto` skips them.
+//! NPU is listed but never ranked by hardware; only a model's benchmark results can put it in
+//! `auto`'s order. ONNX Runtime options need an `.onnx` file: a model given as `.xml` uses a
+//! sibling `<stem>.onnx`, otherwise its ORT options are "needs ONNX export" and `auto` skips them.
 
 use super::detect::{CudaVersion, GpuAdapter, GpuVendor, HardwareInfo};
 use super::spec::{Device, Runtime, Target};

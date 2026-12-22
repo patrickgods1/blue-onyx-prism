@@ -124,7 +124,7 @@ impl Harness {
             only,
             make_room: None,
             recovering_from: None,
-            faults,
+            faults: isolated(faults),
         };
         let metrics = Arc::new(ModelMetrics::new(name, "auto", ""));
         let shutdown = CancellationToken::new();
@@ -633,6 +633,15 @@ fn spawn_faulty(script: &FakeScript, faults: TestFaults) -> (WorkerHandle, Cance
     (handle, shutdown)
 }
 
+/// `faults` with reapers of its own, unless it brings some: a hang one test plays never keeps
+/// another test's worker from its device.
+fn isolated(mut faults: TestFaults) -> TestFaults {
+    faults
+        .reapers
+        .get_or_insert_with(super::reap::Reapers::leaked);
+    faults
+}
+
 /// [`spawn_faulty`] on the given `runtimes`, stopped by `shutdown`.
 fn spawn_on(
     runtimes: Arc<Mutex<Runtimes>>,
@@ -666,7 +675,7 @@ fn spawn_on(
         only: None,
         make_room: None,
         recovering_from: None,
-        faults,
+        faults: isolated(faults),
     };
     let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
     spawn_worker(runtimes, cfg, metrics, shutdown)
@@ -679,6 +688,7 @@ fn spawn_on(
 fn an_abandoned_warm_up_is_freed_by_a_reaper_and_the_worker_goes_on() {
     let mut script = FakeScript::new(1, INPUT);
     script.warmup_hangs = true;
+    script.abort_hangs = true;
     let faults = TestFaults {
         candidates: Some(vec![
             candidate("openvino:gpu", false),
@@ -698,9 +708,14 @@ fn an_abandoned_warm_up_is_freed_by_a_reaper_and_the_worker_goes_on() {
     };
     assert!(msg.contains("did not finish"), "{msg}");
     while script.calls().iter().filter(|c| **c == Call::Abort).count() < 2 {
-        assert!(t.elapsed() < SOON, "not freed: {:?}", script.calls());
+        assert!(t.elapsed() < SOON, "not stopped: {:?}", script.calls());
         std::thread::sleep(Duration::from_millis(2));
     }
+    // This test's hang is its own: other tests load on such a device meanwhile.
+    let gpu = candidate("openvino:gpu", false).device;
+    assert_eq!(super::hung_device(&gpu), None);
+    script.release(Ok(Vec::new()));
+    wait_until("the backends to be freed", || script.alive() == 0);
     // A hang may pass: this candidate is worth another try.
     let better = handle.better().expect("a better device");
     assert_eq!(
@@ -1823,7 +1838,7 @@ fn a_stop_between_candidates_tries_no_further_device_and_makes_no_room() {
             }
         })),
         recovering_from: None,
-        faults,
+        faults: isolated(faults),
     };
     let metrics = Arc::new(ModelMetrics::new("fake", "auto", ""));
     let handle = spawn_worker(runtimes, cfg, metrics, shutdown);
@@ -1975,17 +1990,19 @@ fn a_panic_while_serving_fails_the_model() {
 /// next candidate, and keeps it as the better device (a lost one) to try once the reaper ends.
 #[test]
 fn a_device_a_reaper_still_waits_on_is_skipped_and_kept_as_better() {
-    static R: super::reap::Reapers = super::reap::Reapers::new(4, Duration::ZERO);
+    static H: crate::backend::hang::Hangs = crate::backend::hang::Hangs::new();
+    static R: super::reap::Reapers = super::reap::Reapers::new(4, &H);
     /// A backend on a device that does not answer: its drop waits for the release.
-    struct Hangs(crossbeam_channel::Receiver<()>);
-    impl Drop for Hangs {
+    struct Blocked(crossbeam_channel::Receiver<()>);
+    impl Drop for Blocked {
         fn drop(&mut self) {
             let _ = self.0.recv_timeout(SOON);
         }
     }
     let (release, wait) = crossbeam_channel::bounded(1);
+    let now = Instant::now();
     assert_eq!(
-        R.hand_off("earlier", "openvino:gpu", Hangs(wait)),
+        R.hand_off("earlier", "openvino:gpu", now, now, Blocked(wait)),
         super::reap::Handed::Reaper
     );
     let script = FakeScript::new(1, INPUT);
@@ -2025,13 +2042,363 @@ fn a_device_a_reaper_still_waits_on_is_skipped_and_kept_as_better() {
         better.failure,
         crate::backend::plan::LoadFailure::DeviceLost
     );
-    assert!(better.reason.contains("still hung"), "{}", better.reason);
+    assert!(
+        better.reason.contains("still does not answer"),
+        "{}",
+        better.reason
+    );
     release.send(()).unwrap();
     assert!(R.wait_idle(SOON));
     assert!(
         R.hung(&better.candidate.device, Instant::now()).is_none(),
         "tried again once the reaper is done"
     );
+    shutdown.cancel();
+    handle.join();
+}
+
+/// The devices compiled on so far, in order.
+fn compiled_on(script: &FakeScript) -> Vec<String> {
+    script.compiles().into_iter().map(|(d, _)| d).collect()
+}
+
+/// Send `handle` one frame to detect on.
+fn send_to(handle: &WorkerHandle) -> Reply {
+    let (tx, rx) = oneshot::channel();
+    let req = VisionDetectionRequest {
+        image_data: jpeg().into(),
+        ..VisionDetectionRequest::default()
+    };
+    let item = WorkItem::Detect(req, tx, Instant::now());
+    handle.sender.try_send(item).unwrap();
+    Reply(rx)
+}
+
+/// Wait until `handle`'s model serves.
+fn wait_ready(handle: &WorkerHandle) {
+    wait_until("the model to be ready", || {
+        assert!(
+            !matches!(handle.state.get(), ModelState::Failed(_)),
+            "{:?}",
+            handle.state.get()
+        );
+        handle.state.get() == ModelState::Ready
+    });
+}
+
+/// `handle` serves on the CPU, with `gpu` kept as the device to try again once it answers.
+fn on_the_cpu_for_a_hung(handle: &WorkerHandle, gpu: &str) {
+    wait_ready(handle);
+    assert!(
+        handle
+            .loaded_device()
+            .is_some_and(|d| d == "openvino:cpu" || d == "ort:cpu"),
+        "{:?}",
+        handle.loaded_device()
+    );
+    let better = handle.better().expect("the hung device stays the better");
+    assert_eq!(better.candidate.device.to_string(), gpu);
+    assert_eq!(
+        better.failure,
+        crate::backend::plan::LoadFailure::DeviceLost
+    );
+    assert!(
+        better.reason.contains("still does not answer"),
+        "{}",
+        better.reason
+    );
+}
+
+/// The worker of a stuck inference is still blocked in it, so no reaper waits on the device,
+/// and yet a reload while it lasts goes to the CPU instead of the same GPU. Once the call
+/// returns, the GPU may be tried again.
+#[test]
+fn a_reload_during_a_stuck_inference_leaves_the_gpu_alone() {
+    let reapers = super::reap::Reapers::leaked();
+    let gpu = candidate("ort:cuda:0", false);
+    let faults = |candidates| TestFaults {
+        candidates: Some(candidates),
+        reapers: Some(reapers),
+        ..TestFaults::default()
+    };
+    let live = LiveSettings {
+        request_timeout: Duration::from_millis(300),
+        ..LiveSettings::default()
+    };
+    let one = faults(vec![gpu.clone()]);
+    let stuck = Harness::start_faulty("stuck", 1, live, Peers::new(), one);
+    stuck.script.push([Step::Hang]);
+    let reply = stuck.send("hung.jpg");
+    stuck.wait_for("the model to be marked stuck", || marked_failed(&stuck));
+    let hung = reapers.hung(&gpu.device, Instant::now()).expect("marked");
+    assert_eq!(hung.blocked, 1, "{hung}");
+
+    // The reload, on the pinned GPU's own candidates (`ort:cuda:0`, then a CPU).
+    let script = FakeScript::new(1, INPUT);
+    let both = faults(vec![gpu.clone(), candidate("openvino:cpu", true)]);
+    let (reloaded, shutdown) = spawn_faulty(&script, both);
+    on_the_cpu_for_a_hung(&reloaded, "ort:cuda:0");
+    assert_eq!(compiled_on(&script), ["openvino:cpu"]);
+    shutdown.cancel();
+    reloaded.join();
+
+    stuck.script.release(Ok(vec![yolo26_output(&[])]));
+    assert!(reply.wait().success);
+    stuck.wait_for("the model to be ready again", || {
+        stuck.handle.state.get() == ModelState::Ready
+    });
+    assert_eq!(reapers.hung(&gpu.device, Instant::now()), None);
+    stuck.stop();
+}
+
+/// The wait for the runtimes lock can last another model's compile: a device that hung meanwhile
+/// is not compiled on.
+#[test]
+fn a_device_that_hangs_during_the_wait_for_the_runtimes_is_skipped() {
+    let reapers = super::reap::Reapers::leaked();
+    let script = FakeScript::new(1, INPUT);
+    let runtimes = Arc::new(Mutex::new(Runtimes::fake(script.clone())));
+    let trying = Arc::new(AtomicBool::new(false));
+    let faults = TestFaults {
+        candidates: Some(vec![
+            candidate("openvino:gpu", false),
+            candidate("openvino:cpu", true),
+        ]),
+        // Runs once the first look found the device fine.
+        load: Some(Arc::new({
+            let trying = trying.clone();
+            move |_: &Candidate| {
+                trying.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        })),
+        reapers: Some(reapers),
+        ..TestFaults::default()
+    };
+    let held = runtimes.lock().unwrap();
+    let shutdown = CancellationToken::new();
+    let handle = spawn_on(runtimes.clone(), faults, shutdown.clone());
+    wait_until("the try to start", || trying.load(Ordering::SeqCst));
+    let call = Arc::new(());
+    let now = Instant::now();
+    let alive = Arc::downgrade(&call);
+    reapers.hangs().mark("openvino:gpu", now, now, alive);
+    drop(held);
+    on_the_cpu_for_a_hung(&handle, "openvino:gpu");
+    assert_eq!(compiled_on(&script), ["openvino:cpu"]);
+    shutdown.cancel();
+    handle.join();
+}
+
+/// A device that let a whole warm-up pass counts as hung at once: neither the next candidate on
+/// that GPU nor another model tries it.
+#[test]
+fn a_warm_up_that_never_answers_keeps_its_gpu_from_the_next_candidate_and_model() {
+    static H: crate::backend::hang::Hangs = crate::backend::hang::Hangs::new();
+    const LIMIT: Duration = Duration::from_millis(100);
+    static R: super::reap::Reapers = super::reap::Reapers::new(4, &H);
+    let faults = |candidates| TestFaults {
+        candidates: Some(candidates),
+        warmup_timeout: Some(LIMIT),
+        reapers: Some(&R),
+        ..TestFaults::default()
+    };
+    // No CPU candidate: this script's warm-up hangs on every device.
+    let mut hangs = FakeScript::new(1, INPUT);
+    hangs.warmup_hangs = true;
+    hangs.abort_hangs = true;
+    let (first, stop_first) = spawn_faulty(
+        &hangs,
+        faults(vec![
+            candidate("ort:tensorrt:0", false),
+            candidate("ort:cuda:0", true),
+        ]),
+    );
+    wait_until("the load to end", || {
+        matches!(first.state.get(), ModelState::Failed(_))
+    });
+    assert_eq!(compiled_on(&hangs), ["ort:tensorrt:0"], "the same GPU");
+    let ModelState::Failed(msg) = first.state.get() else {
+        unreachable!();
+    };
+    assert!(msg.contains("ort:cuda:0 still does not answer"), "{msg}");
+
+    let script = FakeScript::new(1, INPUT);
+    let (second, stop_second) = spawn_faulty(
+        &script,
+        faults(vec![
+            candidate("ort:cuda:0", false),
+            candidate("ort:cpu", true),
+        ]),
+    );
+    on_the_cpu_for_a_hung(&second, "ort:cuda:0");
+    assert_eq!(compiled_on(&script), ["ort:cpu"]);
+
+    hangs.release(Ok(Vec::new()));
+    assert!(R.wait_idle(SOON));
+    assert_eq!(
+        R.hung(&candidate("ort:cuda:0", false).device, Instant::now()),
+        None
+    );
+    for (handle, stop) in [(first, stop_first), (second, stop_second)] {
+        stop.cancel();
+        handle.join();
+    }
+}
+
+/// A stop during a warm-up is no sign of a hang (a first inference can take long): the device
+/// counts only once the whole time of a warm-up has passed.
+#[test]
+fn a_stopped_warm_up_does_not_count_as_a_hang_at_once() {
+    let reapers = super::reap::Reapers::leaked();
+    let mut script = FakeScript::new(1, INPUT);
+    script.warmup_hangs = true;
+    script.abort_hangs = true;
+    let gpu = candidate("ort:cuda:0", false);
+    let faults = TestFaults {
+        candidates: Some(vec![gpu.clone()]),
+        reapers: Some(reapers),
+        ..TestFaults::default()
+    };
+    let limit = crate::backend::hang::WARM_UP_LIMIT;
+    let before = Instant::now();
+    let (handle, shutdown) = spawn_faulty(&script, faults);
+    wait_until("the warm-up to start", || {
+        script.calls().contains(&Call::WarmupSubmit { slot: 0 })
+    });
+    let later = Instant::now() + limit;
+    shutdown.cancel();
+    joined_within_soon(handle);
+    let sooner = before + limit - Duration::from_secs(1);
+    assert_eq!(reapers.hung(&gpu.device, sooner), None);
+    assert!(
+        reapers.hung(&gpu.device, later).is_some(),
+        "it hangs after all"
+    );
+    script.release(Ok(Vec::new()));
+    assert!(reapers.wait_idle(SOON));
+}
+
+/// Stopping a worker (*Restart server*, a make-room retirement) stops its inferences, which can
+/// block for good on a device that does not answer, before any watchdog looked: the device is
+/// marked for as long as that lasts, counting from the inference's start.
+#[test]
+fn stopping_an_inference_that_hangs_marks_its_device() {
+    let reapers = super::reap::Reapers::leaked();
+    let gpu = candidate("ort:cuda:0", false);
+    let faults = TestFaults {
+        candidates: Some(vec![gpu.clone()]),
+        reapers: Some(reapers),
+        ..TestFaults::default()
+    };
+    let mut script = FakeScript::new(1, INPUT);
+    script.abort_hangs = true;
+    let (handle, shutdown) = spawn_faulty(&script, faults);
+    wait_ready(&handle);
+    script.push([Step::Hang]);
+    let before = Instant::now();
+    let _hangs = send_to(&handle);
+    wait_until("the inference to start", || script.submits() == 1);
+    let started = Instant::now();
+    let grace = crate::backend::hang::BLOCKED_AFTER;
+    assert_eq!(reapers.hung(&gpu.device, started + grace), None);
+    shutdown.cancel();
+    wait_until("the worker to stop it", || {
+        script.calls().contains(&Call::Abort)
+    });
+    let sooner = before + grace - Duration::from_secs(1);
+    assert_eq!(reapers.hung(&gpu.device, sooner), None, "it may answer");
+    let hung = reapers.hung(&gpu.device, started + grace);
+    assert_eq!(hung.expect("since it started").blocked, 1);
+    script.release(Ok(Vec::new()));
+    joined_within_soon(handle);
+    assert_eq!(reapers.hung(&gpu.device, started + grace), None);
+}
+
+/// The mark of a stopping worker lasts until its engine is freed, so there is no gap before an
+/// ONNX Runtime backend that gives its session up marks the device itself. Nobody waits for that:
+/// every request has its answer by then.
+#[test]
+fn the_mark_of_a_stopping_worker_lasts_until_its_engine_is_freed() {
+    let reapers = super::reap::Reapers::leaked();
+    let gpu = candidate("ort:cuda:0", false);
+    let faults = TestFaults {
+        candidates: Some(vec![gpu.clone()]),
+        reapers: Some(reapers),
+        ..TestFaults::default()
+    };
+    let waiting: Arc<Mutex<Vec<Reply>>> = Arc::default();
+    // At the engine's drop: whether the device is marked, and how many requests have an answer.
+    let at_drop: Arc<Mutex<Option<(bool, usize)>>> = Arc::default();
+    let mut script = FakeScript::new(1, INPUT);
+    script.on_drop = Some(crate::backend::fake::DropFn(Arc::new({
+        let (waiting, at_drop, device) = (waiting.clone(), at_drop.clone(), gpu.device);
+        move || {
+            let later = Instant::now() + crate::backend::hang::BLOCKED_AFTER;
+            let answered = waiting
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .filter_map(|r| r.0.try_recv().ok())
+                .count();
+            *at_drop.lock().unwrap() = Some((reapers.hung(&device, later).is_some(), answered));
+        }
+    })));
+    let (handle, shutdown) = spawn_faulty(&script, faults);
+    wait_ready(&handle);
+    script.push([Step::Hang]);
+    waiting.lock().unwrap().push(send_to(&handle));
+    wait_until("the inference to start", || script.submits() == 1);
+    waiting.lock().unwrap().push(send_to(&handle));
+    shutdown.cancel();
+    joined_within_soon(handle);
+    assert_eq!(*at_drop.lock().unwrap(), Some((true, 2)));
+    let later = Instant::now() + crate::backend::hang::BLOCKED_AFTER;
+    assert_eq!(reapers.hung(&gpu.device, later), None, "freed");
+}
+
+/// An engine given up on with an inference still in flight: the device has not answered since
+/// that one started, not since the hand-over.
+#[test]
+fn an_engine_given_up_on_counts_from_its_oldest_running_inference() {
+    let reapers = super::reap::Reapers::leaked();
+    let gpu = candidate("ort:cuda:0", false);
+    let dead = Arc::new(AtomicBool::new(false));
+    let faults = TestFaults {
+        candidates: Some(vec![gpu.clone()]),
+        reapers: Some(reapers),
+        // The other session is found dead by the next submit.
+        submit: Some(Arc::new({
+            let dead = dead.clone();
+            move || match dead.load(Ordering::SeqCst) {
+                false => Ok(()),
+                true => Err(crate::backend::SessionDead {
+                    slot: 1,
+                    reason: "gone".into(),
+                }
+                .into()),
+            }
+        })),
+        ..TestFaults::default()
+    };
+    let mut script = FakeScript::new(2, INPUT);
+    script.abort_hangs = true;
+    let (handle, shutdown) = spawn_faulty(&script, faults);
+    wait_ready(&handle);
+    script.push([Step::Hang]);
+    let _hangs = send_to(&handle);
+    wait_until("the inference to start", || script.submits() == 1);
+    let running = Instant::now();
+    dead.store(true, Ordering::SeqCst);
+    let _finds_it_dead = send_to(&handle);
+    wait_until("the engine to be given up", || {
+        script.calls().contains(&Call::Abort)
+    });
+    let grace = crate::backend::hang::BLOCKED_AFTER;
+    let hung = reapers.hung(&gpu.device, running + grace);
+    assert_eq!(hung.expect("since it started").blocked, 1);
+    script.release(Ok(Vec::new()));
+    assert!(reapers.wait_idle(SOON));
     shutdown.cancel();
     handle.join();
 }

@@ -9,8 +9,9 @@
 //! devices; the stuck thread is left behind, see `registry::retire_worker`).
 //!
 //! The reload waits for a backoff that doubles with every consecutive failure, from
-//! [`FIRST_DELAY`] to at most [`MAX_DELAY`] (a hung GPU driver must not pile up a new stuck
-//! thread every few seconds), and the count resets once the model has served for [`STABLE`].
+//! [`FIRST_DELAY`] to at most [`MAX_DELAY`], and the count resets once the model has served for
+//! [`STABLE`]. A device that hangs is not loaded on again while it does: the reload's candidate
+//! walk skips it (the worker's), so the model lands on the next one, CPU last.
 //! An automatic reload that loads on no device goes on the same schedule: the device may come
 //! back, and the model has shown it can load. Other models that failed to *load* are not retried
 //! here: their file, family or runtime needs fixing, and the resource watcher reloads them when
@@ -20,13 +21,13 @@
 //! The second duty: a model serving on a fallback because a better candidate had no memory or
 //! lost its device ([`crate::backend::plan::Better`]) gets that candidate tried again with a long
 //! backoff ([`UPGRADE_FIRST_DELAY`] to [`UPGRADE_MAX_DELAY`]; each try costs a compile), beside
-//! the worker serving, which it replaces only if it loads. No try starts during a benchmark.
-//! The training queue is not checked: nothing outside `server::train::runs` can see it.
-//! Tries of a device that a reaper still waits on are held (`crate::worker::hung_device`,
-//! audit 2026-11 RA-082): its hang has not cleared, and each try would leave one more backend
-//! that cannot be freed. The model stays where it serves and the schedule keeps its place; tries
-//! resume once the reaper finishes. A reload after a stuck inference skips such a device in its
-//! own candidate walk (the worker's), so it lands on the next one, CPU last.
+//! the worker serving, which it replaces only if it loads. No try starts during a benchmark or
+//! while the training queue is busy (`server::training_queue_busy`).
+//! Tries of a device that hangs are held (`crate::worker::hung_device`, audit 2026-11 RA-082):
+//! a call into it has not returned or a reaper still waits on it, and each try would leave one
+//! more backend that cannot be freed. The model stays where it serves and the schedule keeps its
+//! place; tries resume once the device answers. One that never does is tried again only after a
+//! restart of the service.
 //!
 //! The decision logic is the pure [`Recovery`] and [`Upgrades`]; the thread only feeds them the
 //! workers' states.
@@ -107,8 +108,6 @@ pub struct Reload {
     pub next_delay: Duration,
 }
 
-/// The pure reload schedule: feed it every worker's [`Status`] and it says which models to
-/// reload now.
 /// The delay before try number `attempt` (1-based; 0 counts as 1) of a doubling backoff:
 /// `first` doubled per earlier try, at most `max` (the doublings stop at 16, so no shift or
 /// multiplication overflows).
@@ -117,6 +116,8 @@ fn doubling(first: Duration, max: Duration, attempt: u32) -> Duration {
     first.checked_mul(1u32 << doublings).unwrap_or(max).min(max)
 }
 
+/// The pure reload schedule: feed it every worker's [`Status`] and it says which models to
+/// reload now.
 #[derive(Debug, Default)]
 pub struct Recovery {
     models: HashMap<String, Attempts>,
@@ -268,8 +269,8 @@ impl Upgrades {
     }
 }
 
-/// Which models' better-device tries are held because a reaper still waits on that device
-/// (see the module docs), so the hold and its end are each logged once.
+/// Which models' better-device tries are held because that device hangs (see the module docs), so
+/// the hold and its end are each logged once.
 #[derive(Debug, Default)]
 pub(crate) struct Holds {
     held: HashSet<String>,
@@ -306,7 +307,7 @@ impl Holds {
                 info!(
                     model = %name,
                     device = %device,
-                    "the backends that waited on the better device were freed; its tries resume"
+                    "the better device may be tried again; its tries resume"
                 );
                 Some(HoldChange::Released)
             }
@@ -707,7 +708,7 @@ mod tests {
         let b = gpu_better();
         let hung = crate::worker::Hung {
             device: "openvino:gpu".into(),
-            waiting: 1,
+            blocked: 1,
             longest: Duration::from_secs(400),
             saturated: false,
         };

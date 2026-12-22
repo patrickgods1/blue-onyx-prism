@@ -149,6 +149,8 @@ pub struct Bench<'a> {
     /// Test only: a pause in every file read of the serial frame source (a slow disk).
     #[cfg(test)]
     pub(super) slow_read: Option<Duration>,
+    /// Which devices hang: the process's reapers and marks (a test's own).
+    pub(super) reapers: &'static crate::worker::Reapers,
 }
 
 /// Warm-up images: the first this many of the run, in turn (frames of several sizes and formats
@@ -440,6 +442,7 @@ impl<'a> Bench<'a> {
             slow_eval: None,
             #[cfg(test)]
             slow_read: None,
+            reapers: crate::worker::reapers(),
         }
     }
 
@@ -559,6 +562,9 @@ impl<'a> Bench<'a> {
             // The worker's tuning on this device (B4): what serves is what is timed and cached.
             let (compiled, tuning) = {
                 let mut rt = lock(runtimes);
+                // Not on a device that hangs: this run has no watchdog, so it would block for good
+                // there. Under the lock: the wait for it can last another model's compile.
+                self.reapers.check(&cand.device)?;
                 let tuning =
                     crate::worker::device_tuning(job.concurrency.as_ref(), &rt, &cand.device);
                 (rt.compile_tuned(cand, &req, &tuning)?, tuning)
@@ -713,6 +719,7 @@ impl<'a> Bench<'a> {
             self.check_cancel()?;
             let compiled = {
                 let mut rt = lock(runtimes);
+                self.reapers.check(&cand.device)?;
                 let tuning =
                     crate::worker::device_tuning(vjob.concurrency.as_ref(), &rt, &cand.device);
                 rt.compile_tuned(cand, &req, &tuning)?

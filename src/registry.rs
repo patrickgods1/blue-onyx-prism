@@ -1665,16 +1665,20 @@ impl ModelRegistry {
 
     /// Try `better` again for `name`, beside the worker serving it: a replacement on that device
     /// only, which takes over if it loads; else nothing changes. True when one started (not
-    /// while another reload of the model is under way, the model does not serve, or a reaper
-    /// still waits on that device, `crate::worker::hung_device`).
+    /// while another reload of the model is under way, the model does not serve, or that device
+    /// hangs, `crate::worker::hung_device`).
     pub fn retry_better(&self, name: &str, config: &Config, better: &Better) -> Result<bool> {
         let Some(sp) = &self.spawner else {
             bail!("this registry cannot reload models");
         };
         let _one = sp.reload.lock_recover();
         // The supervisor holds tries of a hung device already; this keeps any other caller from
-        // compiling there while a reaper still waits on it (RA-082).
-        if let Some(hung) = crate::worker::hung_device(&better.candidate.device) {
+        // compiling there while it hangs (RA-082).
+        #[cfg(not(test))]
+        let hung = crate::worker::hung_device(&better.candidate.device);
+        #[cfg(test)]
+        let hung = sp.faults.hung(&better.candidate.device);
+        if let Some(hung) = hung {
             info!(model = %name, "not trying the better device: {hung}");
             return Ok(false);
         }

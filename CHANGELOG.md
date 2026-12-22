@@ -122,6 +122,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   make a certificate of its own, and the printed fingerprint did not match the browser's. Now they take turns and
   use the one that is there; `tls-regenerate` still always makes a new one, and the service switches to it. A
   certificate with less than 30 days left is still renewed by the service, which changes its fingerprint.
+- **A GPU that stopped answering is no longer tried again and again.** The model was loaded on the same GPU
+  again after 10 s, and each try could keep another copy of it in GPU memory. Now the model runs on the CPU
+  (or another GPU) until the driver answers or the service is restarted, and Home says so. A benchmark in the
+  service does not start on such a GPU, and labelling with one of your models uses the next device.
 
 ### Security
 

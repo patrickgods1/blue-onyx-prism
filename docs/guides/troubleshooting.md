@@ -30,15 +30,19 @@ Symptoms:
 ## The GPU is not used, or `executionProvider` says CPU
 
 **Cause.** The GPU plugin could not load the model, usually because of a missing or old driver or
-missing device rights. The service then falls back to the CPU and reports `OpenVINO CPU (fallback)`.
+missing device rights. Or the GPU's driver stopped answering while the service ran. The service then uses
+another device, usually the CPU, and reports for example `OpenVINO CPU (fallback)`.
 
 **Fix.**
 
 1. Read the log: it prints the available devices.
-2. Windows: install the current Intel graphics driver.
-3. Linux: install `intel-opencl-icd` and make sure the service user is in the `render` group
+2. If the model's row on Home says the GPU (or NPU) stopped answering, its driver hung: restart the service,
+   or the machine if that does not help ([Devices](devices.md#how-auto-ranks-devices), "A GPU that stopped
+   answering").
+3. Windows: install the current Intel graphics driver.
+4. Linux: install `intel-opencl-icd` and make sure the service user is in the `render` group
    (`ls -l /dev/dri` shows the group).
-4. Windows service: if GPU access fails under the service's virtual account, reinstall it with
+5. Windows service: if GPU access fails under the service's virtual account, reinstall it with
    another `-Account`, for example `-Account LocalSystem` (the service section of
    [install.md](install.md) lists the choices).
 
