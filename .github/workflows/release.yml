@@ -3,7 +3,8 @@
 # - git tag X.Y.Z && git push origin X.Y.Z
 # - Edit the draft release created by this workflow and publish it
 # Nothing is built unless CI passed on the tagged commit (job ci-green, packaging/release/): it waits
-# while CI still runs (up to 80 min) and refuses, naming the checks, when any check failed.
+# while CI still runs (up to 100 min) and refuses, naming them, when a workflow run or check did
+# not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
 # checks and uninstalls them on the runner, and uploads them next to the archive.
 # (workflow_dispatch builds the archives and creates a draft for the Cargo.toml version, without a tag.
@@ -28,12 +29,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed
-  # and no other check may have failed (this workflow's own runs aside). See ci_green.py.
+  # The commit's check runs and workflow runs, read with the job's token: ci.yml must have passed,
+  # as must the latest run of every other workflow that ran on the commit and every check (this
+  # workflow's own runs aside). See ci_green.py.
   ci-green:
     name: CI passed on the commit
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     permissions:
       contents: read
       checks: read
@@ -80,7 +82,8 @@ jobs:
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No build cache (no rust-cache here): the files attested and released are built from this
+      # commit, never from output an earlier run stored.
 
       - name: Determine version
         shell: bash
@@ -96,9 +99,9 @@ jobs:
           echo "BLUE_ONYX_PRISM_GIT_SHA=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
           echo "BLUE_ONYX_PRISM_BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
 
-      # Limits: at least twice the slowest green run of the step (16, 3 and 6 min).
+      # Limits: at least twice the slowest green run of the step (25, 3 and 6 min).
       - name: Build release (default features, OpenVINO + ONNX Runtime)
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
 
       # docs/guides/install.md promises RHEL 9 (glibc 2.34); this runner has 2.35 (packaging/linux/glibc-floor).

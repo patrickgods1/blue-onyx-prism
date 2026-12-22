@@ -2758,9 +2758,15 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   known tokens and never include token files, frames or labels
   ([Collecting diagnostics](guides/troubleshooting.md#collecting-diagnostics-for-a-bug-report)).
 - **VC++ runtime.** The VC++ DLLs ship app-local (`packaging/windows/stage-vcruntime.ps1`).
-- **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`; the glibc floor is in
+- **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: `ci.yml` must have run on the
+  commit; the latest run of every workflow of the repository on it (except `release.yml`) and every check must
+  have passed. It reads the runs as well as the checks because a run cancelled while pending, one that failed
+  to start and one whose jobs GitHub has not created yet have no checks. The glibc floor is in
   `packaging/linux/glibc-floor`; `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py`
   (CI runs it with `--check`).
+- **No build cache in a release.** `.github/workflows/release.yml` restores no build cache (no
+  `Swatinem/rust-cache`), so the files it attests and releases are built from the checked-out commit, never
+  from stored output.
 - The steps are in the [release checklist](RELEASE_CHECKLIST.md).
 
 ## Design decisions

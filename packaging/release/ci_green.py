@@ -12,9 +12,12 @@ or bare arrays / objects of check runs (workflow runs), one JSON value after ano
 Rules:
 - `--self` (the release workflow) is left out: its own runs on the same commit, this one and any
   earlier attempt, are not CI.
-- Every `--require`d workflow (path as in `.github/workflows/ci.yml`) has a run on the commit, and
-  its latest run succeeded.
-- No other check run on the commit failed: every one is completed with success, neutral or
+- Every `--require`d workflow (path as in `.github/workflows/ci.yml`) has a run on the commit.
+- The latest run of every workflow of this repository (path under `.github/workflows/`) on the
+  commit is completed with success, neutral or skipped. A run cancelled while pending, one that
+  failed to start and one whose jobs GitHub has not created yet have no check runs, so only the
+  run shows them. A workflow that is not required and has no run (its path filters) is no problem.
+- No check run on the commit failed: every one is completed with success, neutral or
   skipped. Of check runs with one name in one workflow, the latest counts (a re-run replaces).
 
 Exit codes: 0 green, 1 red (names the failing checks), 3 still running (wait and ask again),
@@ -83,29 +86,34 @@ def decide(sha, check_runs, workflow_runs, self_path, required):
         if name not in latest_check or key > latest_check[name][0]:
             latest_check[name] = (key, c)
 
-    failing, running, missing, lines = [], [], [], []
-    for path in required:
-        if path not in latest_run:
-            missing.append(path)
-            continue
-        r = latest_run[path][1]
-        if r.get("status") != "completed":
-            running.append(f"{path} (run {r.get('html_url') or r.get('id')}: {r.get('status')})")
-        elif r.get("conclusion") not in OK_CONCLUSIONS:
-            failing.append(f"{path}: {r.get('conclusion')} ({r.get('html_url') or r.get('id')})")
+    failing, running, lines = [], [], []
+    missing = [path for path in required if path not in latest_run]
+    named = set()  # check suites a check run below already names
     for (source, name), (_, c) in sorted(latest_check.items()):
         where = f"{name} [{source}]"
         if c.get("status") != "completed":
             running.append(f"{where}: {c.get('status')}")
         elif c.get("conclusion") not in OK_CONCLUSIONS:
             failing.append(f"{where}: {c.get('conclusion')} ({c.get('html_url') or 'no link'})")
+        else:
+            continue
+        named.add((c.get("check_suite") or {}).get("id"))
+    for path, (_, r) in sorted(latest_run.items()):
+        if path == self_path or not (path in required or path.startswith(".github/workflows/")):
+            continue
+        if r.get("check_suite_id") in named:
+            continue
+        if r.get("status") != "completed":
+            running.append(f"{path} (run {r.get('html_url') or r.get('id')}: {r.get('status')})")
+        elif r.get("conclusion") not in OK_CONCLUSIONS:
+            failing.append(f"{path}: {r.get('conclusion')} ({r.get('html_url') or r.get('id')})")
 
     if failing:
         lines.append(f"CI is not green on {sha}; these checks did not pass:")
         lines += [f"  - {f}" for f in failing]
         lines.append(
             "A release is built only from a commit whose CI passed. Fix the failure on main (or "
-            "re-run the failed jobs if they failed for a reason outside the code), then run the "
+            "re-run what failed or was cancelled, if for a reason outside the code), then run the "
             "release again for this tag once they are green."
         )
         return RED, lines

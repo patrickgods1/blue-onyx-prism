@@ -95,6 +95,10 @@ download URL weekly and opens an issue when one fails. Python dependency pins ar
 `python3 -I scripts/ci/check_deps.py consistency|upstream|audit|conflicts` (see
 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
 
+The workflows save build caches only on main; a pull request restores them, and `release.yml` uses none. A
+newer push to a pull request cancels its older runs of `ci.yml`, `packaging.yml` and `docker.yml`; a newer
+push never cancels runs on main.
+
 ## Tests
 
 - **Unit tests** sit beside the code and need no OpenVINO: `cargo test`.

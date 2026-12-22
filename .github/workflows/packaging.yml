@@ -2,8 +2,9 @@
 # then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
 # without releasing anything. release.yml runs the same build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
-# installer or the upgrade is caught before a release, not by it. About 15-25 min per runner, in
-# parallel with CI (the Windows build dominates); a newer push to the same PR cancels the run.
+# installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
+# (slowest green jobs: Linux 20, macOS 32, Windows 36), in parallel with CI; a newer push to the
+# same PR cancels the run.
 name: packaging
 
 on:
@@ -37,9 +38,12 @@ on:
     paths: *paths
   workflow_dispatch:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own, so no newer
+# run cancels it: in a shared group GitHub cancels an older pending run even without
+# cancel-in-progress, and the release gate (packaging/release/ci_green.py) counts that as red.
 concurrency:
-  group: packaging-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: packaging-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -94,10 +98,14 @@ jobs:
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           targets: ${{ matrix.target }}
+      # Saved by runs on main only (PRs restore main's): every PR's own entries filled the
+      # repository's cache limit, which evicted main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Limits: at least twice the slowest green run of the step (18, 3 and 6 min).
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Limits: at least twice the slowest green run of the step (28, 3 and 10 min).
       - name: Build release
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
       - name: Lint shell scripts
         if: runner.os == 'Linux'
@@ -241,7 +249,7 @@ jobs:
       # not be installed beside it. Built here, outside dist/, which must hold one MSI only and is
       # uploaded. The exes are copies with a few bytes appended, so the test can tell the second
       # build's files from the first's: Windows' loader ignores data after a PE image. Not in
-      # release.yml, whose gate needs this workflow green on the same commit.
+      # release.yml, whose gate refuses a commit on which this workflow's latest run did not pass.
       - name: "Smoke-test installers (Windows round 9: a second build of the same version)"
         if: runner.os == 'Windows'
         shell: bash
