@@ -303,14 +303,11 @@
     return text;
   }
 
-  // `r` = reviewed_with_unwanted {frames, boxes, classes}: asks whether to reject the accepted
+  // `r` = reviewed_with_unwanted {frames, boxes, drawn, classes}: asks whether to reject the accepted
   // boxes of unwanted classes on reviewed frames too and appends the outcome to `box`.
   function askReviewedUnwanted(r, box) {
     if (!r || !(r.frames > 0)) return Promise.resolve();
-    var text = r.frames + ' reviewed frame(s) have ' + r.boxes + ' accepted box(es) of ' +
-      (r.classes || []).join(', ') + '. Reject those too? They are kept as evidence (reason other_class) ' +
-      'and the frames stay reviewed; Cancel keeps them as training labels.';
-    if (!window.confirm(text)) {
+    if (!window.confirm(TrainArea.unwantedQuestion(r))) {
       box.appendChild(el('div', null, 'Reviewed frames left as they are (' + r.frames + ' with boxes of ' +
         (r.classes || []).join(', ') + ').'));
       return Promise.resolve();
@@ -372,6 +369,8 @@
       if (auto) lines.push(auto);
       box.className = 'form-msg ok-text';
       report(box, lines);
+      // Saved, but the folder under review is missing: what was left undone, and how to do it later.
+      if (j.note) box.appendChild(el('div', 'error-text', j.note));
       return askReviewedUnwanted(j.reviewed_with_unwanted, box).then(counted);
     }).catch(function (e) { box.textContent = e.message; box.className = 'form-msg error-text'; });
   });

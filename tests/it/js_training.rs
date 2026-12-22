@@ -78,7 +78,9 @@ class El {
   get className() { return this.attrs['class'] || ''; }
   set className(v) { this.attrs['class'] = String(v); }
   get name() { return this.attrs.name || ''; }
+  set name(v) { this.attrs.name = String(v); }
   get type() { return this.attrs.type || ''; }
+  set type(v) { this.attrs.type = String(v); }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   set textContent(v) { this._text = String(v == null ? '' : v); this.children.forEach(c => { c.parentNode = null; }); this.children = []; }
   get innerHTML() { return this.textContent; }
@@ -763,5 +765,62 @@ const counting = JSON.parse(JSON.stringify(items(Object.assign({}, s, {counted: 
 assert.deepStrictEqual(counting.map(i => i.n), [17491, '…', '…', 1, 16, 16]);
 assert.strictEqual(counting[1].note, '');
 console.log('ok');
+"##);
+}
+
+/// Why the Auto-label form was not sent stands at its top, a screen above the button: every error
+/// of the submit brings the message into view, and a plain one does not move the page. Here a run
+/// with *Hide the classes left unticked* whose class save answers that the folder under review is
+/// missing: the server's note, and nothing sent. Pressed again it is sent.
+#[test]
+fn why_the_auto_label_form_was_not_sent_is_brought_into_view() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const note = 'The folder under review is not available: D:\\cctv; connect the drive or choose another folder.';
+  const msg = h('p', {id: 'al-classes-msg'});
+  const seen = [];
+  msg.scrollIntoView = o => seen.push([msg.textContent, o && o.block]);
+  const hide = h('input', {type: 'checkbox', id: 'al-hide-unticked', checked: true});
+  const form = h('form', {id: 'autolabel-form'}, [h('div', {id: 'al-picker'}), msg, hide, h('button', {type: 'submit'})]);
+  form.elements = {};
+  let sent = 0, picked = ['car'], answer = {success: true, classes: ['car', 'cat'], hidden: ['cat'], folder_missing: true, note};
+  // As in a browser: a submit asked for while the submit event is still on its way does nothing.
+  let firing = false;
+  const press = () => { firing = true; form.dispatch('submit'); setImmediate(() => { firing = false; }); };
+  form.requestSubmit = () => { if (!firing) { sent++; press(); } };
+  const W = page({path: '/train/autolabel', body: h('body', {}, [form]), scripts: [],
+    route: req => req.url === '/v1/review/classes' ? {json: answer} : null});
+  W.load('class-picker.js');
+  W.ctx.ClassPicker.fetchCatalog = () => Promise.resolve({classes: ['car', 'cat'], hidden: [], entries: []});
+  W.ctx.ClassPicker.create = () => ({getSelected: () => picked});
+  W.load('train-area.js');
+  W.load('train-autolabel.js');
+  await flush();
+  press();
+  await flush();
+  const said = 'The classes are hidden, but the run is not queued. ' + note;
+  assert.strictEqual(msg.textContent, said);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(seen)), [[said, 'center']], 'brought into view');
+  assert.strictEqual(sent, 0, 'nothing sent');
+  // The same for the form's own refusal.
+  picked = [];
+  press();
+  await flush();
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[1][0], 'Choose at least one class to look for.');
+  // The folder there and pressed again: nothing is left to hide, so it is sent at once, the page not
+  // moved.
+  picked = ['car']; answer = {success: true, classes: ['car', 'cat'], hidden: ['cat']};
+  hide.checked = true;
+  press();
+  await flush();
+  await W.advance(0);
+  assert.strictEqual(sent, 1, 'sent');
+  assert.strictEqual(seen.length, 2);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
 "##);
 }

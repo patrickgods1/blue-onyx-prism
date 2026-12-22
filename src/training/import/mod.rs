@@ -51,6 +51,7 @@ pub use job::ImportJob;
 pub use source::ImportSource;
 
 use super::capability::Capability;
+use crate::collect::config::dataset_folder_problem;
 use crate::config::Config;
 use crate::resources::catalog::{self, Platform};
 use crate::resources::export::train::{self as env, TrainPaths};
@@ -293,6 +294,25 @@ pub(crate) fn plan_import_with(
         request.license.as_deref(),
         request.license_confirmed,
     )?;
+    // Before any work: a folder whose drive is gone is never made in its place.
+    let collect = crate::collect::CollectSettings::for_config(config);
+    let dataset_dir = match &request.out_dir {
+        Some(d) => {
+            let d = config.data_path(d);
+            if d.exists() && !d.is_dir() {
+                bail!(
+                    "the output folder {} is a file; choose a folder for the frames",
+                    d.display()
+                );
+            }
+            d
+        }
+        None => collect.dir.clone(),
+    };
+    let dataset_absent = collect.absent_at(&dataset_dir);
+    if let Some(p) = dataset_folder_problem(&dataset_dir, dataset_absent) {
+        bail!("{p}");
+    }
     let mut needs_python = request.selection == Selection::Siglip;
     let mut plan_sources = PlanSources::default();
     match &mut request.source {
@@ -374,19 +394,6 @@ pub(crate) fn plan_import_with(
             }
         }
     }
-    let dataset_dir = match &request.out_dir {
-        Some(d) => {
-            let d = config.data_path(d);
-            if d.exists() && !d.is_dir() {
-                bail!(
-                    "the output folder {} is a file; choose a folder for the frames",
-                    d.display()
-                );
-            }
-            d
-        }
-        None => crate::collect::CollectSettings::for_config(config).dir,
-    };
     let work = imports_dir(config).join(&id);
     disk::check(
         disk::estimate(&plan_sources.plan(&request)),
@@ -400,6 +407,7 @@ pub(crate) fn plan_import_with(
         license,
         confirmed_at: crate::collect::utc_rfc3339(std::time::SystemTime::now()),
         dataset_dir,
+        dataset_absent,
         paths,
         platform,
         accelerator,

@@ -17,6 +17,7 @@
 //! (why a retry rather than holding the lock across the frame's decode: its doc).
 
 use crate::clock::Zone;
+use crate::collect::config::make_dataset_folder;
 use crate::collect::layout::{self, FrameStep, FrameWriteError, Rel};
 use crate::collect::record::{self, Provenance, Record, Stats};
 use crate::image_stats::ImageStats;
@@ -351,9 +352,10 @@ fn frame_error(e: FrameWriteError, f: &Frame, dir: &Path, rel: &Rel) -> anyhow::
     }
 }
 
-/// Append `line` to `<dir>/imports.jsonl`.
+/// Append `line` to `<dir>/imports.jsonl`. An import that kept no frame has not made the folder yet
+/// ([`make_dataset_folder`]: one level, never in the place of a drive that is gone).
 pub fn append_import(dir: &Path, line: &ImportLine) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    make_dataset_folder(dir).with_context(|| format!("creating {}", dir.display()))?;
     layout::append_line(&dir.join(IMPORTS_FILE), &serde_json::to_string(line)?)
         .with_context(|| format!("writing {}", dir.join(IMPORTS_FILE).display()))
 }

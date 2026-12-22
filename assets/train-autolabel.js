@@ -253,7 +253,12 @@
     var holder = document.getElementById("al-picker"), msg = document.getElementById("al-classes-msg");
     if (!form || !holder || !CP) return;
     var picker = null, catalog = null, confirmed = false;
-    var say = function (t, bad) { if (msg) PrismDom.say(msg, bad ? "error" : "", t); };
+    // The message stands by the class picker, a screen above the button: an error is brought into view.
+    var say = function (t, bad) {
+      if (!msg) return;
+      PrismDom.say(msg, bad ? "error" : "", t);
+      if (bad && msg.scrollIntoView) msg.scrollIntoView({ block: "center" });
+    };
     CP.fetchCatalog().then(function (cat) {
       catalog = cat;
       picker = CP.create(holder, {
@@ -312,10 +317,10 @@
       return postJson("/v1/review/classes", { classes: list.slice(), hidden: hidden.concat(skipped) }).then(function (j) {
         catalog.classes = j.classes || list;
         if (j.hidden) catalog.hidden = j.hidden;
+        // The folder under review is missing: hidden, nothing rejected, and a run could not start.
+        if (j.note) throw new Error("The classes are hidden, but the run is not queued. " + j.note);
         var r = j.reviewed_with_unwanted;
-        if (!r || !(r.frames > 0)) return null;
-        if (!window.confirm(r.frames + " reviewed frame(s) have " + r.boxes + " accepted box(es) of " + (r.classes || []).join(", ") +
-          ". Reject those too? They are kept as evidence (reason other_class) and the frames stay reviewed; Cancel keeps them as training labels.")) return null;
+        if (!r || !(r.frames > 0) || !window.confirm(TA.unwantedQuestion(r))) return null;
         return postJson("/v1/review/reject-unwanted-reviewed", {});
       });
     };
@@ -332,8 +337,12 @@
       ev.preventDefault();
       var by = ev.submitter;
       hideUnticked(names).then(function () { return CP.ensureInList(names, catalog); }).then(function () {
-        confirmed = true;
-        if (form.requestSubmit) form.requestSubmit(by || undefined); else form.submit();
+        // Later: with nothing to save this still runs inside the submit event, where a browser ignores
+        // a second submit.
+        setTimeout(function () {
+          confirmed = true;
+          if (form.requestSubmit) form.requestSubmit(by || undefined); else form.submit();
+        }, 0);
       }).catch(function (e) { say(e.cancelled ? "Not queued: the class list was left as it is." : e.message, true); });
     });
   })();

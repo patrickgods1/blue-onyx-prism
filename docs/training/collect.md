@@ -223,14 +223,20 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
     line shows them;
   - a frame whose label file cannot be read, in case it holds a person's work.
 
+  An image you put into a day folder yourself is never deleted either. The clean-up takes an image for a
+  collected frame only when its day's `index.jsonl` lists it, or when it has both a frame's name (it starts with
+  the time stamp the collector and imports write) and its sidecar. A `.json` that LabelMe wrote beside your
+  image changes nothing, and stays too. Your image does not count toward `max_gb`, and it is no frame of the
+  dataset: add it with [Import](import.md).
+
   A label file with nothing left to look at does not protect its frame. That covers an auto-label
   run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects by
   score, by class or as a stacked duplicate.
 - **What the Collect tab shows.** The size cap applies to the frames that can be deleted.
   - The *Disk used (frames and their details files)* line shows the total, the part that counts
-    toward the cap and the protected reviewed data.
+    toward the cap, the protected reviewed data, and the images put into the folder by hand.
   - Units: SI, by the pages' one byte rule (GB from 1 GB on, whole MB from 10 MB), all in the total's
-    unit. The total is the sum of the two parts as shown (both from the store's figures of one
+    unit. The total is the sum of the parts as shown (all from the store's figures of one
     moment). A part too small to show in that unit is written on its own ("12 MB" beside GB).
   - The cap itself is binary, `max_gb` GiB (the field reads *Max size (GiB)*); the line names it and
     its SI size (*the 5 GiB limit (5.4 GB)*).
@@ -245,6 +251,37 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - It starts again by itself once 1.25 GB is free (the stop point plus `store::REARM_MARGIN_MB`,
     256 MB), checked every 30 seconds whether or not frames arrive. **Resume** on the page or a change
     to the `collect` settings restart it sooner. If free space cannot be read, only those two do.
+- **The folder's drive is gone** (an unplugged or unmounted drive, a share that is offline):
+  - nothing is saved, and nothing is created in its place. Detection goes on as usual. Frames count as
+    `dataset_dropped_total{reason="disk"}`;
+  - `dataset_collect_disabled` turns 1 and `dataset_bytes` 0 when the collector notices: with the next frame, or
+    at its next clean-up check (every 10 minutes) when none arrives. Home, the Collect tab and `/v1/dataset` look
+    for the folder themselves;
+  - Home, the Collect tab and `/v1/dataset` (`folder_problem`) name the folder and show no counts for it; the log
+    has one warning, and one line when the folder is back;
+  - collecting starts again by itself within a minute once the folder is there, with its counts read again. Or
+    choose another folder on the Collect tab.
+- **When a missing folder is created:** the default folder (`dataset` under the data folder) with the first
+  frame; a folder you chose (`collect.dir`) only when the folder it is in exists, and never more than that one
+  level. So give the dataset a folder inside a folder on the drive (`D:\cctv\dataset`,
+  `/mnt/usb/cctv/dataset`), and create the upper one (`cctv`) yourself first.
+  - A chosen folder that the service has seen, or has reported missing, is not created again until the service
+    restarts, even when something else has made the folder above it again. If you deleted it yourself, or it is
+    new and its upper folder was missing at first, create it by hand.
+  - `blue-onyx-prism train import` creates no dataset folder while one you chose (`collect.dir` or `collect.review_dir`)
+    is not there: it cannot know whether the service saw one there. Connect the drive, or create the import's
+    folder yourself if it is new.
+  - A dataset folder that is a link to a folder that is gone is missing too, also the default one.
+- **After a restart with the drive gone, a folder left in its place looks like a new one.** The service then
+  remembers nothing, so frames can go to the system disk in these cases:
+  - *Linux: an empty mount point.* When a drive is unmounted, its mount point (`/mnt/usb`) often stays behind as
+    an empty folder. Frames for `/mnt/usb/dataset` would go there, and so would those of a mount point used as
+    the dataset folder itself (that one also while the service runs). `/mnt/usb/cctv/dataset` is safe: its parent
+    is gone with the drive.
+  - *Logs, the cache, saved images or the training folder on the same drive.* They are created with every folder
+    above them, so `/mnt/usb/cctv/logs` makes `cctv` again. Keep them outside the folder the dataset is in. Never
+    put the training folder (`training.dir`) inside the dataset folder: a job then makes the dataset folder itself
+    again, also while the service runs.
 - **Other write errors** (permissions, a read-only folder) drop the frame (`reason="error"`) with a
   throttled warning, and show as the last error on the Collect tab.
 
@@ -269,7 +306,8 @@ Home shows one Dataset line:
 - the frames collected, the frames to review and reviewed (the Train area's counts, the same words and
   definitions as its strip);
 - a link to the Collect tab;
-- while collection is stopped, the stop reason below it.
+- while collection is stopped, the stop reason below it. While the folder is not available, "folder not
+  available" in place of the frames collected.
 
 **Test page uploads** are never collected, so a test image `dog.jpg` does not become a camera `dog`.
 
@@ -291,8 +329,8 @@ The collector's Prometheus series (all names are also in the
 | `blue_onyx_prism_dataset_no_bucket_total` | Frames that matched no enabled bucket. |
 | `blue_onyx_prism_dataset_frames_total{bucket}` | Frames saved per bucket (a frame counts in each bucket it was kept for). |
 | `blue_onyx_prism_dataset_dropped_total{reason}` | `queue_full`, `rate`, `dup`, `disk`, `error`. |
-| `blue_onyx_prism_dataset_bytes` | Image and sidecar bytes in the folder (from the index). |
-| `blue_onyx_prism_dataset_collect_disabled` | 1 while collection is stopped for disk space. |
+| `blue_onyx_prism_dataset_bytes` | Image and sidecar bytes in the folder (from the index). 0 while the folder is not available. |
+| `blue_onyx_prism_dataset_collect_disabled` | 1 while collection is stopped for disk space or because its folder is not available. A missing folder is noticed with the next frame, or within 10 minutes. |
 
 ## How the later stages use it
 

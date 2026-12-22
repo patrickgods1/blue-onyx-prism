@@ -4533,18 +4533,62 @@ fn crashed_run(root: &Path) -> (AutolabelJob, Vec<String>, PathBuf) {
     (job, rels, dir)
 }
 
+/// Review round 1 of P1: a run, and its preview, on a missing folder say so, never that no frame
+/// matches; a run queued before the folder went says it when it starts.
+#[test]
+fn a_run_and_its_preview_refuse_a_missing_folder_under_review() {
+    let t = tmp("no-folder");
+    let _ = frames(&t.0, 2, true);
+    let dir = t.0.join("dataset");
+    let mut cfg = config(&t.0);
+    cfg.collect.dir = Some(dir.clone());
+    cfg.collect.review_dir = Some(dir.clone());
+    let req = || AutolabelRequest::new(FrameFilter::default());
+    let queued = plan_autolabel(&cfg, req(), &host()).unwrap();
+    let mut chained = plan_autolabel(&cfg, req(), &host()).unwrap();
+    let import = import_job(&cfg, &t.0, 2);
+    super::super::follow_import(&mut chained, &import);
+    let away = t.0.join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    let missing = |e: anyhow::Error| {
+        let e = format!("{e:#}");
+        assert!(e.contains("is not available"), "{e}");
+        assert!(e.contains(&dir.display().to_string()), "{e}");
+    };
+    missing(crate::training::autolabel::preview_autolabel(&cfg, req()).unwrap_err());
+    // Before the GPU is asked for: the folder is what is wrong here.
+    missing(plan_autolabel(&cfg, req(), &no_gpu()).unwrap_err());
+    // The run an import chains is planned without it: the import may still make its folder.
+    let path = Path::new("config.json");
+    let planned =
+        crate::training::autolabel::plan_after_import(&cfg, path, req(), &host(), &import);
+    assert_eq!(planned.unwrap().dataset_dir, dir);
+    let fake = LabelFake::default();
+    missing(run_job(&queued, &fake).unwrap_err());
+    missing(run_job(&chained, &fake).unwrap_err());
+    assert!(!dir.exists());
+}
+
 /// A sweep that runs while the folder under review is not available (a drive or share not mounted
 /// yet at startup) keeps the crashed run's folder and marker, saying why: every frame would
 /// otherwise read as gone and the finished proposals be deleted with the folder. Once the folder is
-/// back, the next sweep writes them.
+/// back, the next sweep writes them. Whatever the config calls the folder now: it was there when the
+/// run labelled it, so it is never one still to be made.
 #[test]
 fn a_crashed_run_waits_for_its_folder_under_review() {
+    for (review_dir, dir) in [(true, false), (false, true), (false, false)] {
+        a_crashed_run_waits_for_its_folder(review_dir, dir);
+    }
+}
+
+fn a_crashed_run_waits_for_its_folder(as_review_dir: bool, as_dir: bool) {
     use crate::storage::busy::marker_of;
     use crate::storage::sweep;
     let t = tmp("crash-unmounted");
     let (job, rels, dir) = crashed_run(&t.0);
     let mut cfg = config(&t.0);
-    cfg.collect.review_dir = Some(dir.clone());
+    cfg.collect.review_dir = as_review_dir.then(|| dir.clone());
+    cfg.collect.dir = as_dir.then(|| dir.clone());
     let s = crate::storage::Settings::for_config(&cfg);
     let away = t.0.join("unplugged");
     std::fs::rename(&dir, &away).unwrap();

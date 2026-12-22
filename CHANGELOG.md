@@ -71,6 +71,40 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   other file's labels, and the damaged file was skipped without a word.
 - **A file X-AnyLabeling marked as failed is counted as unchecked in an import.** It used to be skipped
   without a word. *Import unchecked files too* never imports it.
+- **The dataset's clean-up never deletes images you put into a day folder yourself.** They were taken for
+  collected frames and went with the oldest once the folder passed its size or age limit. They stay now, also
+  with a LabelMe file beside them, do not count toward the limit, and the Collect tab shows them on their own.
+- **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
+  said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
+  the message after it now give that number.
+- **The bulk accept question counts what it will do.** It names the frames, the boxes that are accepted and the
+  waiting boxes that are rejected, and leaves out frames that would fail. A frame it cannot accept, because all its
+  boxes are of classes you do not want, is now left as it is; its boxes used to be rejected without a word. Such
+  frames no longer use up the number of frames one run takes, so they cannot hold up the frames behind them.
+- **No training run starts while the drive of the folder under review is unplugged.** The list of camera days kept
+  out of training for good is in that folder, and a missing folder was read as an empty list. The run and its
+  preview now say what is missing. This also holds for a folder you chose that was never created: create it if
+  nothing was ever collected there. *Retry export* works without the drive.
+- **The collector never makes the dataset folder again when its drive is gone.** With the drive unplugged, frames
+  went into a new folder of the same name on the system disk. Now nothing is saved until the drive is back;
+  detection goes on, Home and Collect name the folder, and collecting starts again by itself. An import into such
+  a folder is refused before it starts. This also holds when the dataset folder is a link to the drive, and when
+  something else, saved images for example, has made the drive's folder again. If you delete a dataset folder you
+  chose while the service runs, create it again yourself. For the same reason
+  `blue-onyx-prism train import` creates no dataset folder while one you chose (`collect.dir` or `collect.review_dir`) is
+  not there; it still imports into a folder that exists.
+- **The finished frames of an auto-label that crashed are kept while the drive is gone.** With the dataset folder
+  itself under review, they were deleted at the next start without having been written.
+- **A save says that the drive is gone.** When it went during the save, Review said that someone else had changed
+  the frame, and reloading it dropped your edits. The edits now stay, and you can save again when the drive is
+  back.
+- **Review and auto-label say that the folder is missing instead of "nothing found".** With the drive of the folder
+  under review unplugged, the bulk tools, the camera spots, auto-label with its preview and the overlap check
+  answered as if nothing matched, and a spot could make an empty folder in the drive's place. A class list saved
+  meanwhile says that the waiting boxes were not rejected, and how to have it done later.
+- **Auto-label shows why a run was not queued.** The message stood at the top of the form, out of sight from the
+  button. The page now goes to it. With *Hide the classes left unticked* and nothing left to hide, the first press
+  of the button did nothing; now it starts the run.
 
 ### Security
 

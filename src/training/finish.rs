@@ -104,6 +104,9 @@ impl Finish {
                  reviewed)",
                 o.done_count, o.boxes
             ));
+            if o.left > 0 {
+                lines.push(o.left_line().trim_end_matches('.').to_string());
+            }
             lines.extend(failures("accepting frames", &o));
         }
         if let Some(dir) = &self.review_folder {
@@ -214,9 +217,17 @@ mod tests {
             ..Finish::default()
         };
         let classes = vec!["person".to_string(), "car".into()];
-        f.apply(&dir, None, &classes, &["car".to_string()]);
+        let lines = f.apply(&dir, None, &classes, &["car".to_string()]);
+        // One count, no warning that something failed.
+        assert_eq!(
+            lines.get(1..),
+            Some(
+                &["1 frame(s) cannot be accepted in bulk and are left for you to review".into()][..]
+            ),
+            "{lines:?}"
+        );
         let l = labels_of(&dir, &rel);
-        assert_eq!(l.boxes[0].state, BoxState::Rejected);
+        assert_eq!(l.boxes[0].state, BoxState::Pending);
         assert_ne!(l.status, Status::Reviewed);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -38,6 +38,10 @@ The page works on the dataset folder, or on another folder in the same layout (a
 The queue, the label saves, the exports, the X-AnyLabeling import and auto-label runs then use that folder.
 The collector and the Collect tab keep `collect.dir`.
 
+When its drive is not connected, the page and every action say that the folder is not available and name it (503
+`folder_missing`); nothing is counted, changed or created. A dataset folder nothing was collected into yet is
+empty, not missing ([Disk](collect.md#disk)).
+
 ### Rescan folder
 
 *Rescan folder* (beside *Review this folder*, `POST /v1/review/rescan`) reads the folder under review again
@@ -666,7 +670,8 @@ its bytes, `""` when it is not saved yet. `POST /v1/review/labels?frame=...&revi
 file is still at that revision (checked and written under one lock, which auto-label runs take too); otherwise
 it answers 409 `{"success": false, "conflict": true, "message": ...}` and writes nothing. Without `revision` a
 save (a script's) overwrites whatever was saved meanwhile. An X-AnyLabeling import has its own check and keeps
-newer work ([X-AnyLabeling](export.md#x-anylabeling)).
+newer work ([X-AnyLabeling](export.md#x-anylabeling)). When the folder's drive goes during a save or a bulk tool,
+the answer is 503 `folder_missing`: the page keeps your edits, so save again once the drive is back.
 
 With or without `revision`, a save never loses a label file it could not use (`labels::write_checked`):
 
@@ -680,12 +685,22 @@ With or without `revision`, a save never loses a label file it could not use (`l
 **Bulk accept.** `POST /v1/review/accept-auto` (JSON
 `{bucket?, scene?, camera?, label?, source?, dry_run, limit?}`, empty = any, `limit` 1..20000, default 500)
 takes the queue with those filters, `status=unreviewed` and `auto=accept` (the accept-ready frames,
-[Filters](#filters)).
+[Filters](#filters)), in queue order until `limit` frames are saved.
 
-- `dry_run` answers `{success, eligible, accepted: 0, frames}` (the first 20).
+- `dry_run` answers `{success, eligible, limit, accepted: 0, would_accept, cannot_accept, more, boxes,
+  boxes_rejected, frames}`: `eligible` frames match and `would_accept` of them would be saved, with `boxes`
+  accepted and `boxes_rejected` waiting boxes rejected (unconfirmed hints, duplicates, unwanted classes); `frames`
+  names the first 20. The counts come from the code that accepts. The page asks with them.
+- `cannot_accept` counts the frames it looked at that it cannot accept. A frame whose boxes are all of unwanted
+  classes holds nothing to accept: it is not written, its boxes keep waiting, and it does not use up `limit`, so
+  such frames never hold up the ones behind them. *Reject boxes of unwanted classes*
+  ([Unwanted classes](#unwanted-classes)) clears such boxes. A frame whose save fails is counted too, does use up
+  `limit`, and is listed in `failed`; one the run only met past `limit` is counted, not listed.
+- `more` counts the matching frames left for another run, 0 when another run would accept none. The message says
+  *run it again* only when it is above 0.
 - Otherwise each frame, re-checked under the lock, is saved as `reviewed` by the save rule with
-  `bulk_accepted: true`: `{success, eligible, accepted, failed: ["<frame>: <why>", ...], frames, message}` (at
-  most 20 listed each).
+  `bulk_accepted: true`: `{success, eligible, accepted, cannot_accept, more, boxes, boxes_rejected,
+  failed: ["<frame>: <why>", ...], frames, message}` (at most 20 listed each).
 
 **Reject low-scoring auto boxes.** `POST /v1/review/reject-low` (JSON
 `{bucket?, scene?, camera?, label?, source?, min_score, dry_run, limit?}`, `min_score` required, 0.01..1; the
@@ -726,14 +741,19 @@ the pending `model` and `auto` boxes of unwanted classes (`reason: "other_class"
 is renamed instead). It answers:
 
 - `auto_rejected: {frames, boxes, relabelled, failed}`;
-- `reviewed_with_unwanted: {frames, boxes, classes}`: the reviewed frames whose accepted or added boxes are of
-  unwanted classes (both zero when nothing became unwanted).
+- `reviewed_with_unwanted: {frames, boxes, drawn, classes}`: the reviewed frames whose accepted or added boxes
+  are of unwanted classes, `drawn` of those boxes drawn by hand (all zero when nothing became unwanted).
+
+When the folder under review is missing (its drive is unplugged), the classes are saved all the same and nothing
+is rejected: the answer has `folder_missing: true` and a `note` that says so. With the folder back, use
+[Reject boxes of unwanted classes](#reject-boxes-of-unwanted-classes) with *Frames* set to *all collected*.
 
 Human pending boxes are left to the reviewer. A frame whose only pending boxes were unwanted leaves
 `auto=review` (and becomes accept-ready when an `accept` box remains); it stays unreviewed.
 
 Reviewed frames are changed only on request. The page asks "N reviewed frames have M accepted boxes of X, Y.
-Reject those too?":
+Reject those too?" and says what becomes of them: a box drawn by hand is removed when its frame is next saved and
+cannot be brought back; the others are kept as rejected. It asks:
 
 - after a class save;
 - after the reject button below;
@@ -768,8 +788,9 @@ the accepted and added boxes of unwanted classes on every reviewed label file of
 (`reason: "other_class"`; a rejected `human` box is dropped at the frame's next save). The frames stay
 `reviewed`, and their remaining training boxes are all of listed classes, so they still save and export.
 
-- `dry_run` answers `{success, eligible, boxes, classes, rejected: 0}`.
-- Otherwise `{success, eligible, boxes, rejected, failed, frames, message}`.
+- `dry_run` answers `{success, eligible, boxes, drawn, classes, rejected: 0}`, `drawn` the boxes drawn by hand.
+- Otherwise `{success, eligible, boxes, drawn, rejected, failed, frames, message}`; `message` says what becomes
+  of the boxes, with the counts of that write.
 
 `reject-other-class` and `reject-unwanted-reviewed` are admin routes, like `reject-low`.
 

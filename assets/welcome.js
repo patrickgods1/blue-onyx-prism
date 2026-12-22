@@ -23,6 +23,7 @@
     var box = document.getElementById("home-dataset");
     if (!box) return;
     var c = counts(s), part = box.querySelector('[data-home="counts"]'), problem = box.querySelector('[data-home="problem"]');
+    if (!part) return; // the dataset folder is not available: the page says so below
     part.hidden = !!c.problem; problem.hidden = !c.problem;
     if (c.problem) { problem.textContent = " \u00b7 " + c.problem; return; }
     box.querySelector('[data-home="to-review"]').textContent = c.toReview;

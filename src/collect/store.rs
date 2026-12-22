@@ -3,7 +3,9 @@
 //! configured zone, written by [`layout::write_frame`]), the size /
 //! age caps (through [`crate::retention::prune_dataset_with`], walking only when [`pass_due`] says
 //! a cap may have work) and the disk guard that stops collection
-//! on low free space or a full disk and re-arms it once space is back. Single-threaded: only the
+//! on low free space or a full disk and re-arms it once space is back. A dataset folder whose drive
+//! is gone ([`super::config::folder_problem`]) stops it the same way until it is there again
+//! ([`Store::poll_folder`]); nothing here makes a folder in the drive's place. Single-threaded: only the
 //! collector thread owns a [`Store`], and it runs both the collector's writes and retention, so
 //! those two never meet. It is not the only writer of the dataset folder: an import
 //! ([`crate::training::import::write`], on a job thread or in a `train import` process) adds frames
@@ -213,6 +215,15 @@ struct Disabled {
     settings: CollectSettings,
 }
 
+/// The dataset folder is not available: nothing is written, walked or remembered of it.
+#[derive(Debug, Clone)]
+struct Missing {
+    /// The settings it was found with (its folder and rule are asked again).
+    settings: CollectSettings,
+    /// What the last error says meanwhile ([`CollectSettings::folder_problem`]).
+    problem: String,
+}
+
 pub struct Store {
     shared: Arc<Mutex<Status>>,
     /// Folder the summary describes.
@@ -248,6 +259,9 @@ pub struct Store {
     last_error: Option<LastError>,
     disabled: Option<Disabled>,
     free_checked: Option<Instant>,
+    missing: Option<Missing>,
+    /// The folder last asked for and when ([`FREE_CHECK_INTERVAL`]).
+    folder_checked: Option<(PathBuf, Instant)>,
     /// When the last retention pass walked the folder.
     last_prune: Option<Instant>,
     last_warn: Option<Instant>,
@@ -481,6 +495,8 @@ impl Store {
             last_error: None,
             disabled: None,
             free_checked: None,
+            missing: None,
+            folder_checked: None,
             last_prune: None,
             last_warn: None,
             free_probe,
@@ -517,16 +533,32 @@ impl Store {
     }
 
     /// Rebuild the summary of `dir` when it is the folder in use (another writer added frames).
+    /// One that is not there now (an import whose drive went) is forgotten, never read as empty.
     pub fn rescan(&mut self, dir: &Path) {
         if self.dir.as_deref() == Some(dir) {
-            self.dir = None;
-            self.use_dir(dir);
+            if dir.is_dir() {
+                self.dir = None;
+                self.use_dir(dir);
+            } else {
+                self.forget_folder();
+                self.publish();
+            }
         }
+    }
+
+    /// Forget what is known of the folder in use: the next use reads it.
+    fn forget_folder(&mut self) {
+        self.dir = None;
+        self.summary = Summary::default();
+        self.usage = DatasetUsage::default();
+        self.oldest_prunable = None;
+        self.days.clear();
+        self.last_prune = None;
     }
 
     fn publish(&self) {
         METRICS.set_bytes(self.summary.bytes);
-        METRICS.set_disabled(self.disabled.is_some());
+        METRICS.set_disabled(self.is_disabled());
         let mut s = self.shared.lock_recover();
         s.dir = self.dir.clone();
         s.summary = self.summary.clone();
@@ -564,14 +596,112 @@ impl Store {
         self.publish();
     }
 
-    /// Whether collection is stopped for low disk space (the thread then checks for space every
-    /// [`FREE_CHECK_INTERVAL`]).
+    /// Whether collection is stopped for low disk space or a missing folder (the thread then checks
+    /// for either every [`FREE_CHECK_INTERVAL`]).
     pub fn is_disabled(&self) -> bool {
-        self.disabled.is_some()
+        self.disabled.is_some() || self.missing.is_some()
+    }
+
+    /// Whether the dataset folder of `settings` is not available, asked at most every
+    /// [`FREE_CHECK_INTERVAL`] for one folder and at once for another.
+    fn folder_missing(&mut self, settings: &CollectSettings) -> bool {
+        if self
+            .missing
+            .as_ref()
+            .is_some_and(|m| m.settings.dir != settings.dir)
+        {
+            info!("dataset collection: the folder that was not available is no longer in use");
+            self.found();
+        }
+        let asked = self
+            .folder_checked
+            .as_ref()
+            .is_some_and(|(dir, at)| *dir == settings.dir && at.elapsed() < FREE_CHECK_INTERVAL);
+        if asked {
+            return self.missing.is_some();
+        }
+        self.look(settings)
+    }
+
+    /// Ask for the folder of `settings` now. True when it is not available: collection stops with
+    /// one warning, and what was remembered of it (summary, sizes, day cache) is forgotten, so it is
+    /// read again from the folder that comes back, never adopted as zero. With the folder back it
+    /// says so once and reads it.
+    fn look(&mut self, settings: &CollectSettings) -> bool {
+        self.folder_checked = Some((settings.dir.clone(), Instant::now()));
+        let Some(problem) = settings.folder_problem() else {
+            if self.missing.is_some() {
+                info!(
+                    dir = %settings.dir.display(),
+                    "dataset collection goes on: the dataset folder is available again"
+                );
+                self.found();
+                self.use_dir(&settings.dir);
+            }
+            return false;
+        };
+        if self.missing.is_none() {
+            warn!(
+                "dataset collection stopped: {problem} No frame is saved until then; it goes on by \
+                 itself once the folder is there"
+            );
+            self.last_error = Some(LastError {
+                message: problem.clone(),
+                at: super::utc_rfc3339(SystemTime::now()),
+            });
+            self.missing = Some(Missing {
+                settings: settings.clone(),
+                problem,
+            });
+            self.forget_folder();
+            // The missing folder is what stops it now; its free space is asked again on return.
+            self.disabled = None;
+            self.free_checked = None;
+            self.publish();
+        }
+        true
+    }
+
+    /// Whether the folder of `settings`, with collection off, is not available: then its figures are
+    /// forgotten too, but nothing was stopped and there is nothing to say.
+    fn off_and_missing(&mut self, settings: &CollectSettings) -> bool {
+        self.found();
+        if settings.folder_problem().is_none() {
+            return false;
+        }
+        if self.dir.as_deref() == Some(settings.dir.as_path()) {
+            self.forget_folder();
+            self.publish();
+        }
+        true
+    }
+
+    /// The folder is there, or another one is in use: its error is over.
+    fn found(&mut self) {
+        let Some(m) = self.missing.take() else { return };
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|e| e.message == m.problem)
+        {
+            self.last_error = None;
+        }
+        self.publish();
+    }
+
+    /// Look for a missing folder again, at most every [`FREE_CHECK_INTERVAL`]. The collector
+    /// thread calls it between messages, so collecting is ready before the next frame arrives.
+    pub fn poll_folder(&mut self) {
+        if let Some(m) = &self.missing {
+            let settings = m.settings.clone();
+            self.folder_missing(&settings);
+        }
     }
 
     /// Re-arm after a disk stop (the Collect tab's Resume).
     pub fn resume(&mut self) {
+        // A missing folder is asked for with the next frame.
+        self.folder_checked = None;
         if self.disabled.take().is_some() {
             info!("dataset collection resumed");
             self.free_checked = None;
@@ -631,8 +761,11 @@ impl Store {
             self.disabled = None;
             self.free_checked = None;
         }
-        self.use_dir(&settings.dir);
-        self.poll_rearm();
+        let missing = self.folder_missing(&settings);
+        if !missing {
+            self.use_dir(&settings.dir);
+            self.poll_rearm();
+        }
         let at = record.at;
         let matched: Vec<Bucket> =
             super::record::decide(&record.record, settings.buckets.near_margin())
@@ -643,7 +776,7 @@ impl Store {
             METRICS.record_no_bucket();
             return Handled::NoBucket;
         }
-        if self.disabled.is_some() {
+        if self.is_disabled() {
             METRICS.record_drop(Dropped::Disk);
             return Handled::Dropped(Dropped::Disk);
         }
@@ -749,6 +882,11 @@ impl Store {
                 self.note_error(&undecodable(&e));
                 METRICS.record_drop(Dropped::Error);
                 return Handled::Dropped(Dropped::Error);
+            }
+            // The drive went since the folder was last asked for.
+            Err(layout::FrameWriteError::Io { .. }) if self.look(&settings) => {
+                METRICS.record_drop(Dropped::Disk);
+                return Handled::Dropped(Dropped::Disk);
             }
             Err(e) => {
                 self.note_error(&format!(
@@ -976,8 +1114,17 @@ impl Store {
     }
 
     /// The retention tick: walk and apply the caps ([`Self::prune`]) only when [`pass_due`] says a
-    /// cap may have work or the daily pass is due. True when it walked.
+    /// cap may have work or the daily pass is due. True when it walked. A missing folder is not
+    /// walked: with collection on it stops collection, with it off there is nothing to say.
     pub fn prune_if_due(&mut self, settings: &CollectSettings) -> bool {
+        let missing = if settings.enabled {
+            self.folder_missing(settings)
+        } else {
+            self.off_and_missing(settings)
+        };
+        if missing {
+            return false;
+        }
         let Some(why) = pass_due(settings, &self.pass_state(settings), SystemTime::now()) else {
             return false;
         };
@@ -1005,13 +1152,23 @@ impl Store {
             self.days.clear();
             self.days_since = Some(now);
         }
-        match crate::retention::prune_dataset_with(
+        let pass = crate::retention::prune_dataset_with(
             &settings.dir,
             settings.max_age_days,
             settings.max_bytes,
             &super::stop_requested,
             &mut self.days,
-        ) {
+        );
+        // The drive went during the walk: what it counted is not the folder's.
+        let missing = if settings.enabled {
+            self.look(settings)
+        } else {
+            self.off_and_missing(settings)
+        };
+        if missing {
+            return;
+        }
+        match pass {
             Ok(r)
                 if r.deleted > 0
                     || r.failed > 0
@@ -2593,5 +2750,317 @@ mod tests {
             assert!(st.prune_if_due(&s));
             assert_eq!(st.passes, 3, "a day since the last walk");
         }
+    }
+
+    /// D2: images someone put into a day folder, over both limits, bring no pass on (none could
+    /// make the folder smaller), and a pass leaves them.
+    #[test]
+    fn hand_placed_images_over_the_limits_never_bring_a_pass_on() {
+        let tmp = Tmp::new();
+        let day = tmp.0.join("day/gate/2026-01-01");
+        std::fs::create_dir_all(&day).unwrap();
+        let mine = day.join("holiday.jpg");
+        std::fs::write(&mine, vec![0u8; 5000]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&mine)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(400 * 24 * 60 * 60))
+            .unwrap();
+        let s = settings(&tmp.0, |c| {
+            c.max_gb = 1e-9; // ~1 byte
+            c.max_age_days = 30;
+        });
+        let mut st = store();
+        st.slack_floor = 0;
+        assert!(st.prune_if_due(&s), "the first tick learns the folder");
+        for _ in 0..3 {
+            assert!(!st.prune_if_due(&s), "{:?}", st.usage);
+        }
+        assert_eq!(st.passes, 1);
+        assert_eq!(st.oldest_prunable, None);
+        assert_eq!(
+            (st.usage.prunable_bytes, st.usage.hand_placed_frames),
+            (0, 1)
+        );
+        assert!(mine.exists());
+    }
+
+    /// Settings of `dir`, chosen in the config, with no interval between frames.
+    fn chosen(dir: &Path) -> Arc<CollectSettings> {
+        settings(dir, |c| c.buckets.positive.per_camera_min_interval_s = 0)
+    }
+
+    /// P1: with the drive of a chosen folder gone nothing is written or made, said once; frames are
+    /// saved again once it is back, and its figures are read again.
+    #[test]
+    fn a_frame_is_not_saved_while_the_folders_drive_is_gone() {
+        let tmp = Tmp::new();
+        let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+        let s = chosen(&drive.join("dataset"));
+        let shared = Arc::new(Mutex::new(Status::default()));
+        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+        let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+        assert_eq!(out, Handled::Dropped(Dropped::Disk));
+        assert!(!drive.exists(), "nothing was made");
+        assert!(!st.prune_if_due(&s));
+        assert!(!drive.exists());
+        assert!(st.is_disabled());
+        let e = shared.lock().unwrap().last_error.clone().unwrap().message;
+        assert!(e.contains(&s.dir.display().to_string()), "{e}");
+        // Said once: a later look, still gone, does not say it again.
+        st.last_error = None;
+        st.folder_checked = None;
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r2", t(60)), 2)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(st.last_error.is_none());
+
+        // The drive's folder alone, made again by another writer, is not the drive.
+        std::fs::create_dir(&drive).unwrap();
+        st.folder_checked = None;
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r2b", t(90)), 2)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(!s.dir.exists(), "nothing was made");
+        st.folder_checked = Some((s.dir.clone(), Instant::now()));
+
+        // The dataset folder is there.
+        std::fs::create_dir(&s.dir).unwrap();
+        st.poll_folder();
+        assert!(st.is_disabled(), "asked at most every FREE_CHECK_INTERVAL");
+        st.folder_checked = None;
+        st.poll_folder();
+        assert!(!st.is_disabled());
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r3", t(120)), 3)),
+            Handled::Saved { .. }
+        ));
+        assert_eq!(shared.lock().unwrap().summary.frames, 1);
+        let bytes = st.usage.prunable_bytes;
+        assert!(bytes > 0);
+
+        // Pulled between the check and the write: the write says so.
+        std::fs::rename(&drive, &away).unwrap();
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r4", t(180)), 4)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(!drive.exists());
+        // Another writer of the service makes the drive's folder again: no second dataset there.
+        std::fs::create_dir(&drive).unwrap();
+        for (id, at) in [("r4b", 190), ("r4c", 200)] {
+            st.folder_checked = None;
+            assert_eq!(
+                st.handle(frame(&s, positive("a", id, t(at)), 4)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            assert!(!s.dir.exists(), "{id}");
+        }
+        std::fs::remove_dir(&drive).unwrap();
+        let now = shared.lock().unwrap().clone();
+        assert_eq!(
+            (now.dir, now.summary.frames),
+            (None, 0),
+            "nothing remembered"
+        );
+        assert!(now.last_error.is_some());
+        st.folder_checked = None;
+        assert!(!st.prune_if_due(&s), "never walked, never adopted as empty");
+        assert_eq!(st.dir, None);
+
+        // Back with what it held, before any frame.
+        std::fs::rename(&away, &drive).unwrap();
+        st.folder_checked = None;
+        st.poll_folder();
+        let now = shared.lock().unwrap().clone();
+        assert_eq!(now.dir.as_deref(), Some(s.dir.as_path()));
+        assert_eq!(now.summary.frames, 1);
+        assert_eq!(now.usage.prunable_bytes, bytes);
+        assert_eq!(now.last_error, None, "its error is over");
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r5", t(240)), 5)),
+            Handled::Saved { .. }
+        ));
+    }
+
+    /// A rescan (an import's end) or a prune with collection off, just when the drive is gone,
+    /// leaves no zero behind that is taken for the folder's figures once it is back.
+    #[test]
+    fn a_missing_folder_is_never_adopted_as_empty() {
+        let tmp = Tmp::new();
+        let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+        std::fs::create_dir(&drive).unwrap();
+        let on = chosen(&drive.join("dataset"));
+        let mut off = (*on).clone();
+        off.enabled = false;
+        let shared = Arc::new(Mutex::new(Status::default()));
+        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+        let steps: [fn(&mut Store, &CollectSettings); 3] = [
+            |st, s| st.rescan(&s.dir),
+            |st, s| {
+                let mut off = s.clone();
+                off.enabled = false;
+                assert!(!st.prune_if_due(&off));
+            },
+            |st, s| {
+                let mut off = s.clone();
+                off.enabled = false;
+                st.prune(&off);
+            },
+        ];
+        for (i, step) in steps.into_iter().enumerate() {
+            let id = u32::try_from(i).unwrap();
+            let saved = st.handle(frame(
+                &on,
+                positive("a", &format!("r{i}"), t(u64::from(id) * 60)),
+                id + 1,
+            ));
+            assert!(matches!(saved, Handled::Saved { .. }), "{i}: {saved:?}");
+            let had = shared.lock().unwrap().clone();
+            std::fs::rename(&drive, &away).unwrap();
+            step(&mut st, &on);
+            let now = shared.lock().unwrap().clone();
+            assert_eq!((now.dir, now.summary.frames), (None, 0), "{i}: forgotten");
+            std::fs::rename(&away, &drive).unwrap();
+            st.use_dir(&on.dir);
+            let now = shared.lock().unwrap().clone();
+            assert_eq!(now.summary.frames, had.summary.frames, "{i}: read again");
+            assert_eq!(now.usage, had.usage, "{i}");
+        }
+        // Collection turned off while the folder is missing: not stopped any more, just off.
+        std::fs::rename(&drive, &away).unwrap();
+        st.folder_checked = None;
+        assert!(!st.prune_if_due(&on));
+        assert!(st.is_disabled());
+        assert!(!st.prune_if_due(&off));
+        assert!(!st.is_disabled());
+        assert_eq!(st.last_error, None);
+    }
+
+    /// Review round 1 of P1: the drive goes and its folder is made again between two looks (at most
+    /// every [`FREE_CHECK_INTERVAL`]): the write itself does not start a second dataset there, also
+    /// not for a folder the collector made with the frame before.
+    #[test]
+    fn a_drive_folder_made_again_between_two_looks_gets_no_second_dataset() {
+        let tmp = Tmp::new();
+        let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+        std::fs::create_dir(&drive).unwrap();
+        let s = chosen(&drive.join("dataset"));
+        let mut st = store();
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
+            Handled::Saved { .. }
+        ));
+        std::fs::rename(&drive, &away).unwrap();
+        std::fs::create_dir(&drive).unwrap();
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r2", t(60)), 2)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(!s.dir.exists());
+        assert!(st.is_disabled());
+        // The drive back: it goes on, with the count of what is there.
+        std::fs::remove_dir(&drive).unwrap();
+        std::fs::rename(&away, &drive).unwrap();
+        st.folder_checked = None;
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r3", t(120)), 3)),
+            Handled::Saved { .. }
+        ));
+        assert_eq!(st.summary.frames, 2);
+    }
+
+    /// Review round 1 of P1: a dataset folder (chosen or the default) that is a link to a drive that
+    /// is gone: no frame, no zero counts; right again as soon as the drive is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_dataset_folder_that_links_to_a_gone_drive_is_missing() {
+        for default in [false, true] {
+            let tmp = Tmp::new();
+            let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+            std::fs::create_dir(&drive).unwrap();
+            let link = tmp.0.join("dataset");
+            std::os::unix::fs::symlink(&drive, &link).unwrap();
+            let s = if default {
+                let mut c = CollectConfig {
+                    enabled: true,
+                    ..CollectConfig::default()
+                };
+                c.buckets.positive.per_camera_min_interval_s = 0;
+                Arc::new(CollectSettings::from_config(&c, &tmp.0))
+            } else {
+                chosen(&link)
+            };
+            assert_eq!(s.dir, link);
+            let mut first = store();
+            assert!(matches!(
+                first.handle(frame(&s, positive("a", "r1", t(0)), 1)),
+                Handled::Saved { .. }
+            ));
+            // The service starts with the drive gone.
+            std::fs::rename(&drive, &away).unwrap();
+            let shared = Arc::new(Mutex::new(Status::default()));
+            let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+            assert!(!st.prune_if_due(&s));
+            assert_eq!(st.dir, None, "never adopted as empty (default: {default})");
+            assert_eq!(
+                st.handle(frame(&s, positive("a", "r2", t(60)), 2)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            let e = shared.lock().unwrap().last_error.clone().unwrap().message;
+            assert!(e.contains("is not available"), "{e}");
+            std::fs::rename(&away, &drive).unwrap();
+            st.folder_checked = None;
+            st.poll_folder();
+            let now = shared.lock().unwrap().clone();
+            assert_eq!((now.summary.frames, now.last_error), (1, None));
+        }
+    }
+
+    /// One missing folder replaced by another in the settings: the new one is named.
+    #[test]
+    fn a_second_missing_folder_is_said_too() {
+        let tmp = Tmp::new();
+        let [a, b] = ["one", "two"].map(|d| chosen(&tmp.0.join(d).join("dataset")));
+        let mut st = store();
+        for (s, id) in [(&a, "r1"), (&b, "r2"), (&a, "r3")] {
+            assert_eq!(
+                st.handle(frame(s, positive("a", id, t(0)), 1)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            let e = st.last_error.clone().unwrap().message;
+            assert!(e.contains(&s.dir.display().to_string()), "{e}");
+            assert_eq!(st.missing.as_ref().unwrap().settings.dir, s.dir);
+        }
+    }
+
+    /// The default folder is made by its first frame; another folder chosen while one is missing is
+    /// used at once.
+    #[test]
+    fn the_default_folder_is_made_and_a_new_choice_ends_a_missing_one() {
+        let tmp = Tmp::new();
+        let gone = chosen(&tmp.0.join("drive/dataset"));
+        let c = CollectConfig {
+            enabled: true,
+            ..CollectConfig::default()
+        };
+        let default = Arc::new(CollectSettings::from_config(&c, &tmp.0));
+        assert_eq!(default.dir, tmp.0.join("dataset"));
+        let mut st = store();
+        assert_eq!(
+            st.handle(frame(&gone, positive("a", "r1", t(0)), 1)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(matches!(
+            st.handle(frame(&default, positive("a", "r2", t(1)), 2)),
+            Handled::Saved { .. }
+        ));
+        assert!(!st.is_disabled());
+        assert_eq!(st.last_error, None);
+        assert_eq!(st.summary.frames, 1);
+        assert!(!tmp.0.join("drive").exists());
     }
 }

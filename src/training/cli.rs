@@ -344,7 +344,7 @@ pub struct ImportArgs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportChain {
     /// The auto-label run of the imported frames (its frames are set by
-    /// [`super::autolabel::follow_import`]).
+    /// [`super::autolabel::plan_after_import`]).
     pub autolabel: Option<super::autolabel::AutolabelRequest>,
     pub reject_below: Option<f32>,
     pub accept_auto: bool,
@@ -1409,6 +1409,48 @@ fn cmd_classes(config: &Config, a: &ClassesArgs) -> Result<bool> {
     Ok(true)
 }
 
+/// The import `train import` runs ([`super::import::plan_import`]). While a folder chosen as
+/// `collect.dir` or `collect.review_dir` is not there, it goes only into a folder that is: only the
+/// service remembers that it saw the chosen one, and a new folder could be that one in the place of a
+/// drive that is gone (paths do not tell). The service would go on collecting there, and a training run
+/// would read an empty list of held-out days.
+fn plan_import(
+    config: &Config,
+    req: super::import::ImportRequest,
+    cap: &Capability,
+) -> Result<super::import::ImportJob> {
+    let job = super::import::plan_import(config, req, cap)?;
+    let dir = &job.dataset_dir;
+    let c = &config.collect;
+    for (key, chosen) in [
+        ("collect.dir", &c.dir),
+        ("collect.review_dir", &c.review_dir),
+    ] {
+        let Some(chosen) = chosen.as_deref().filter(|d| !d.as_os_str().is_empty()) else {
+            continue;
+        };
+        let chosen = config.data_path(chosen);
+        if dir.is_dir() || chosen.is_dir() {
+            continue;
+        }
+        let why = if chosen == *dir {
+            format!("({key}) is not there; its drive may be gone")
+        } else {
+            format!(
+                "is not there, and neither is {} ({key}); this could be the same folder on a drive that \
+                 is gone",
+                chosen.display()
+            )
+        };
+        bail!(
+            "the import's folder {} {why}. Connect the drive, or create the import's folder yourself if \
+             it is new.",
+            dir.display()
+        );
+    }
+    Ok(job)
+}
+
 /// `train import` (and the auto-label it chains).
 fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     let Some(req) = import_request(a)? else {
@@ -1423,8 +1465,13 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
                 r.description
             );
         }
-        let dir = crate::collect::CollectSettings::for_config(config).dir;
-        let imports = super::import::write::read_imports(&dir);
+        let settings = crate::collect::CollectSettings::for_config(config);
+        let dir = &settings.dir;
+        if let Some(p) = settings.folder_problem() {
+            println!("Imports: not known. {p}");
+            return Ok(true);
+        }
+        let imports = super::import::write::read_imports(dir);
         println!("Imports in {}: {}", dir.display(), imports.len());
         for i in imports.iter().rev().take(20) {
             println!(
@@ -1436,7 +1483,7 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     };
     let chain = import_chain(a)?;
     let cap = super::capability_now();
-    let mut job = super::import::plan_import(config, req, &cap)?;
+    let mut job = plan_import(config, req, &cap)?;
     // The folder switch and a model the auto-label adds go to the config file.
     let writer: Arc<dyn super::autolabel::models::ConfigWriter> =
         Arc::new(super::autolabel::models::FileConfigWriter {
@@ -1452,9 +1499,8 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     // Planned before anything runs: a bad auto-label setting imports nothing.
     let autolabel = match chain.autolabel {
         Some(r) => {
-            let mut al = super::autolabel::plan_autolabel(config, path, r, &cap)
+            let mut al = super::autolabel::plan_after_import(config, path, r, &cap, &job)
                 .context("auto-label of the import (nothing was imported)")?;
-            super::autolabel::follow_import(&mut al, &job);
             al.config_writer = Some(writer);
             al.finish = finish;
             Some(al)
@@ -2571,6 +2617,90 @@ mod tests {
             };
             assert!(refine_request(&b).is_err(), "{bad:?}");
         }
+    }
+
+    /// P1: this process does not know that the service saw a chosen folder. While one is not there, the
+    /// folder an import would make could be that one, whatever the paths say: in the place of a drive
+    /// that is gone the service would go on collecting, and a run would read an empty list of held-out
+    /// days.
+    #[test]
+    fn the_import_command_does_not_make_a_chosen_dataset_folder() {
+        for key in ["collect.dir", "collect.review_dir"] {
+            the_import_command_with_a_missing(key);
+        }
+    }
+
+    fn the_import_command_with_a_missing(key: &str) {
+        let root = std::env::temp_dir().join(format!("bop-cli-import-{}", uuid::Uuid::new_v4()));
+        let footage = root.join("footage");
+        std::fs::create_dir_all(&footage).unwrap();
+        image::RgbImage::new(64, 48)
+            .save(footage.join("Yard.20260101_120000.jpg"))
+            .unwrap();
+        let mut config = Config {
+            download_dir: Some(root.clone()),
+            ..Config::default()
+        };
+        let cap = capability::capability(
+            &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
+            Some(8.0),
+        );
+        let plan = |config: &Config, out_dir: Option<PathBuf>| {
+            let mut req = super::super::import::ImportRequest::new(
+                super::super::import::ImportSource::Path(footage.clone()),
+            );
+            req.license_confirmed = true;
+            req.allow_large = true;
+            req.out_dir = out_dir;
+            plan_import(config, req, &cap).map(|j| j.dataset_dir)
+        };
+        let own = root.join("own");
+        let default = root.join("dataset");
+        // Nothing chosen: the default folder, and one of the command's own.
+        assert_eq!(plan(&config, None).unwrap(), default);
+        assert_eq!(plan(&config, Some(own.clone())).unwrap(), own);
+        std::fs::create_dir(root.join("drive")).unwrap();
+        let chosen = root.join("drive").join("frames");
+        let set = |config: &mut Config, dir: &Path| {
+            config.collect.dir = (key == "collect.dir").then(|| dir.into());
+            config.collect.review_dir = (key == "collect.review_dir").then(|| dir.into());
+        };
+        set(&mut config, &chosen);
+        let usual = plan(&config, None).unwrap_err().to_string();
+        assert_eq!(usual.contains("neither"), key == "collect.review_dir");
+        let e = plan(&config, Some(chosen.clone())).unwrap_err().to_string();
+        assert!(e.contains(&format!("({key})")), "{e}");
+        assert_eq!(e.matches(&chosen.display().to_string()).count(), 1, "{e}");
+        let e = plan(&config, Some(own.clone())).unwrap_err().to_string();
+        for part in [
+            &own.display().to_string(),
+            &chosen.display().to_string(),
+            key,
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        // Made by hand.
+        std::fs::create_dir(&own).unwrap();
+        assert_eq!(plan(&config, Some(own.clone())).unwrap(), own);
+        // Links that end where the folder would be made.
+        #[cfg(unix)]
+        {
+            let (first, second) = (root.join("first"), root.join("second"));
+            std::os::unix::fs::symlink(&chosen, &first).unwrap();
+            std::os::unix::fs::symlink(&first, &second).unwrap();
+            for link in [second.clone(), root.join("second/")] {
+                set(&mut config, &link);
+                plan(&config, Some(chosen.clone())).unwrap_err();
+                set(&mut config, &chosen);
+                plan(&config, Some(link)).unwrap_err();
+            }
+        }
+        // The chosen one there: new folders are made as ever.
+        std::fs::create_dir(&chosen).unwrap();
+        let new = root.join("new");
+        assert_eq!(plan(&config, Some(new.clone())).unwrap(), new);
+        assert!(plan(&config, None).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

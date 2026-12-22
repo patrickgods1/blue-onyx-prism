@@ -12,7 +12,8 @@
 //! ([`record::decide`]), applies sampling, per-camera rate limits and the dHash + block-diff
 //! dedup ([`blockdiff`]; both must agree), writes the files atomically, maintains the per-day `index.jsonl` and the in-memory [`layout::Summary`]
 //! the Collect tab shows, applies the caps through [`crate::retention::prune_dataset`] and
-//! stops on low free space or a full disk until space is back. [`health`] turns its counts into
+//! stops on low free space or a full disk until space is back, and while the dataset folder's
+//! drive is gone until it is there again. [`health`] turns its counts into
 //! what the pages say.
 //!
 //! The thread runs below normal priority ([`crate::backend::priority::lower_this_thread`],
@@ -23,7 +24,7 @@
 //! frame's read and unlinks at a time in a prune, so a Review save waits at most that long.
 //!
 //! Idle (audit 2026-11 phase 6): between messages the thread blocks on its channel, waking only for
-//! the disk re-arm check while collection is stopped ([`store::FREE_CHECK_INTERVAL`]) and for its
+//! the check for free space or the folder while collection is stopped ([`store::FREE_CHECK_INTERVAL`]) and for its
 //! own prune timer while collection is on ([`PRUNE_INTERVAL`]); with neither it waits for the next
 //! message. A prune request walks the folder only when a cap may have work
 //! ([`store::Store::prune_if_due`]), and with collection off and both caps 0 no thread is started
@@ -235,6 +236,9 @@ pub struct Status {
     pub summary: Summary,
     /// Why collection stopped on its own (low disk, full disk).
     pub disabled: Option<String>,
+    /// Why nothing can be collected into the folder now, asked when the status was read
+    /// ([`CollectSettings::folder_problem`]); the figures are then empty, and unknown, not zero.
+    pub folder_problem: Option<String>,
     /// How the folder divides up; the collector's when it describes the folder, up to 10 minutes
     /// behind a review. Zero from [`Collector::brief_of`].
     pub usage: crate::retention::DatasetUsage,
@@ -384,6 +388,14 @@ impl Collector {
         }
     }
 
+    /// The running thread's sender, when it runs.
+    fn running(&self) -> Option<Sender<Msg>> {
+        match &*self.thread.lock_recover() {
+            Thread::Running(r) => Some(r.tx.clone()),
+            Thread::Idle | Thread::Failed => None,
+        }
+    }
+
     fn spawn(&self) -> Option<Running> {
         let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
         let status = self.status.clone();
@@ -458,12 +470,19 @@ impl Collector {
     /// Apply the caps to `settings.dir` on the collector thread (the retention sweeper's tick; the
     /// thread walks the folder only when a cap may have work, [`store::Store::prune_if_due`]).
     /// Sent only when the folder exists and something could ever be deleted in it
-    /// ([`store::never_prunes`]).
+    /// ([`store::never_prunes`]), or when the folder is not available: with collection on the
+    /// thread then says so before a frame asks; with it off a running thread forgets the folder's
+    /// figures (none is started for that).
     pub fn request_prune(&self, settings: CollectSettings) {
-        if store::never_prunes(&settings) || !settings.dir.is_dir() {
-            return;
-        }
-        if let Some(tx) = self.sender()
+        let gone = settings.folder_problem().is_some();
+        let tx = if gone && !settings.enabled {
+            self.running()
+        } else if store::never_prunes(&settings) || !(gone || settings.dir.is_dir()) {
+            None
+        } else {
+            self.sender()
+        };
+        if let Some(tx) = tx
             && let Err(TrySendError::Disconnected(_)) = tx.try_send(Msg::Prune(Arc::new(settings)))
         {
             self.lost(&tx);
@@ -497,6 +516,31 @@ impl Collector {
             s.disabled = None;
         }
         sent
+    }
+
+    /// [`Self::status_of`] the dataset folder of `settings`; of one that is not available, why and
+    /// no figures.
+    pub fn status_for(&self, settings: &CollectSettings) -> Status {
+        self.unavailable(settings)
+            .unwrap_or_else(|| self.status_of(&settings.dir))
+    }
+
+    /// [`Self::brief_of`] the dataset folder of `settings`, as [`Self::status_for`].
+    pub fn brief_for(&self, settings: &CollectSettings) -> Status {
+        self.unavailable(settings)
+            .unwrap_or_else(|| self.brief_of(&settings.dir))
+    }
+
+    /// The status of a dataset folder that is not available: never the figures of before.
+    fn unavailable(&self, settings: &CollectSettings) -> Option<Status> {
+        let problem = settings.folder_problem()?;
+        let s = self.status.lock_recover();
+        Some(Status {
+            folder_problem: Some(problem),
+            last_saved_at: s.last_saved_at.clone(),
+            last_error: s.last_error.clone(),
+            ..Status::default()
+        })
     }
 
     /// Everything the collector knows of `dir`: its summary and usage (the collector's when it
@@ -657,6 +701,11 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
             "checking the free disk space",
             store::Store::poll_rearm,
         );
+        guarded(
+            &mut st,
+            "looking for the dataset folder",
+            store::Store::poll_folder,
+        );
         #[cfg(test)]
         while PAUSE.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(2));
@@ -703,7 +752,7 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
 }
 
 /// How long the collector thread may wait for the next message before it has work of its own:
-/// the disk re-arm check while collection is stopped (`disabled`, every
+/// the check for free space or for the missing folder while collection is stopped (`disabled`, every
 /// [`store::FREE_CHECK_INTERVAL`]), the prune timer's time left (`prune_in`, while collection is
 /// on), the sooner of the two; None = nothing to do until a message comes (it blocks).
 fn next_wake(disabled: bool, prune_in: Option<Duration>) -> Option<Duration> {
@@ -1152,6 +1201,56 @@ mod tests {
             next_wake(true, Some(PRUNE_INTERVAL)),
             Some(store::FREE_CHECK_INTERVAL)
         );
+    }
+
+    /// With collection off or without caps, a running thread still hears that the folder is gone
+    /// (it forgets the figures and that it was stopped); no thread is started for that.
+    #[test]
+    fn a_running_collector_hears_of_a_missing_folder_with_collection_off() {
+        let tmp = Tmp::new();
+        let mut s = settings_for(&tmp.0.join("drive/dataset"));
+        s.enabled = false;
+        for max_bytes in [0, 1] {
+            s.max_bytes = max_bytes;
+            s.max_age_days = 0;
+            let idle = Collector::new();
+            idle.request_prune(s.clone());
+            assert!(matches!(*idle.thread.lock().unwrap(), Thread::Idle));
+            let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+            collector(tx, "x").request_prune(s.clone());
+            assert!(matches!(rx.try_recv(), Ok(Msg::Prune(_))), "{max_bytes}");
+        }
+        // Collection on: the thread is started to say it.
+        s.enabled = true;
+        let c = Collector::new();
+        c.request_prune(s);
+        assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
+        c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    }
+
+    /// P1: a page reads of a missing folder why, and never the figures it had before.
+    #[test]
+    fn the_status_of_a_missing_folder_has_its_reason_and_no_figures() {
+        let tmp = Tmp::new();
+        let c = Collector::new();
+        let s = settings_for(&tmp.0.join("drive/dataset"));
+        {
+            let mut st = c.status.lock().unwrap();
+            st.dir = Some(s.dir.clone());
+            st.summary.frames = 7;
+        }
+        for st in [c.status_for(&s), c.brief_for(&s)] {
+            let p = st.folder_problem.clone().unwrap();
+            assert!(p.contains(&s.dir.display().to_string()), "{p}");
+            assert_eq!(st.summary.frames, 0);
+            let h = health::Health::of(true, &st, health::Counts::default());
+            assert_eq!(h.note, None, "the missing folder is said on its own");
+        }
+        std::fs::create_dir(tmp.0.join("drive")).unwrap();
+        assert!(c.brief_for(&s).folder_problem.is_some());
+        std::fs::create_dir(&s.dir).unwrap();
+        let st = c.brief_for(&s);
+        assert_eq!((st.folder_problem, st.summary.frames), (None, 7));
     }
 
     /// RA-111: with collection off and both caps 0 the sweeper's request starts no thread.

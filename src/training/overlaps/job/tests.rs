@@ -746,3 +746,28 @@ fn real_script_on_a_copy() {
     println!("{:.1} s: {}", started.elapsed().as_secs_f64(), out.summary);
     println!("{}", out.result);
 }
+
+/// Review round 1 of P1: a check (and its dry run, which plans the same job) of a missing folder says
+/// so before it asks for a GPU; one queued before the folder went says it when it starts.
+#[test]
+fn a_check_refuses_a_missing_folder_under_review() {
+    let t = tmp("no-folder");
+    let dir = t.0.join("dataset");
+    std::fs::create_dir(&dir).unwrap();
+    let mut cfg = config(&t.0);
+    cfg.collect.review_dir = Some(dir.clone());
+    let req = || OverlapsRequest::parse("").unwrap();
+    let queued = plan_overlaps(&cfg, req(), &host()).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let missing = |e: anyhow::Error| {
+        let e = format!("{e:#}");
+        assert!(e.contains("is not available"), "{e}");
+        assert!(e.contains(&dir.display().to_string()), "{e}");
+    };
+    let none = capability::capability(
+        &crate::backend::detect::HardwareInfo::new("linux", "x86_64", vec![]),
+        None,
+    );
+    missing(plan_overlaps(&cfg, req(), &none).unwrap_err());
+    missing(queued.select().unwrap_err());
+}

@@ -232,10 +232,32 @@ impl ReviewCtx {
         self.config.collect.review_folder_problem(&self.dir)
     }
 
+    /// The answer of a route that works on the folder under review while it is unavailable
+    /// ([`folder_unavailable`]); None when it is there (or still to be made: nothing collected yet).
+    /// Every such route asks this before it counts, queues or changes anything, so a missing drive
+    /// never reads as "nothing found".
+    pub(super) fn require_folder(&self) -> Option<Response> {
+        self.folder_problem().map(folder_unavailable)
+    }
+
+    /// The answer `fields` of a bulk tool that did (or, dry, counted) `o`. Unless every matching frame
+    /// was done, the folder is asked for once more: a drive that went meanwhile reads as frames that
+    /// are gone, or that have nothing to change.
+    pub(super) fn bulk_answer(&self, o: &bulk::BulkOutcome, fields: serde_json::Value) -> Response {
+        let all_done = o.done_count > 0 && o.done_count >= o.eligible;
+        match (!all_done).then(|| self.folder_problem()).flatten() {
+            None => success(fields),
+            Some(why) if o.done_count > 0 => folder_unavailable(format!(
+                "{why} {} frame(s) were changed before it went.",
+                o.done_count
+            )),
+            Some(why) => folder_unavailable(why),
+        }
+    }
+
     /// [`not_found`], or [`folder_unavailable`] when that is why the folder has no such frame.
     fn no_frame(&self) -> Response {
-        self.folder_problem()
-            .map_or_else(not_found, folder_unavailable)
+        self.require_folder().unwrap_or_else(not_found)
     }
 }
 
@@ -727,7 +749,15 @@ pub(super) async fn labels_post(
         );
         let saved = match saved {
             Ok(saved) => saved,
-            Err(why) => return not_saved(&rel, why),
+            Err(why) => {
+                // The folder went meanwhile: no other tab saved the frame.
+                let gone = matches!(
+                    why,
+                    labels::NotWritten::Conflict(_) | labels::NotWritten::Failed(_)
+                );
+                let missing = gone.then(|| ctx.require_folder()).flatten();
+                return missing.unwrap_or_else(|| not_saved(&rel, why));
+            }
         };
         // The dataset check's open count may have changed (an answer, a box moved under a
         // suggestion): the Train strip shows none until the next walk.
@@ -3242,6 +3272,58 @@ mod tests {
         labels::write(&frame.labels, &f).unwrap();
     }
 
+    /// A frame with nothing to accept, ahead of two that can be accepted: it takes no place of the
+    /// limit, is one count and no error, and "run it again" stands only while that helps.
+    #[tokio::test]
+    async fn accept_auto_passes_a_frame_it_cannot_accept_and_says_when_to_run_again() {
+        let d = ds();
+        for (day, wanted) in [
+            ("2026-10-20", true),
+            ("2026-10-21", true),
+            ("2026-10-22", false),
+        ] {
+            let stem = format!("{}T010203004Z_a", day.replace('-', ""));
+            let rel = put_frame(&d.dir, "drive", day, &stem, 0.9);
+            put_auto_labels(&d.dir, &rel, true);
+            if !wanted {
+                let frame = Frame::resolve(&d.dir, &rel).unwrap();
+                let mut f = frame.labels().unwrap().unwrap();
+                f.boxes[0].label = "clock".into();
+                labels::write(&frame.labels, &f).unwrap();
+            }
+        }
+        let left = "1 frame(s) cannot be accepted in bulk and are left for you to review.";
+        for (accepted, more, end) in [
+            (
+                1,
+                1,
+                " 1 more eligible beyond the limit of 1; run it again.",
+            ),
+            (1, 0, ""),
+            (0, 0, ""),
+        ] {
+            for dry_run in [true, false] {
+                let body = format!(r#"{{"dry_run": {dry_run}, "limit": 1}}"#);
+                let (s, v) = json(&d.state, post_json("/v1/review/accept-auto", &body)).await;
+                assert_eq!(s, StatusCode::OK, "{v}");
+                let done = if dry_run { "would_accept" } else { "accepted" };
+                assert_eq!(
+                    [&v[done], &v["cannot_accept"], &v["more"]],
+                    [accepted, 1, more],
+                    "{v}"
+                );
+                if !dry_run {
+                    let message = format!(
+                        "Accepted {accepted} frame(s) the auto-labelers settled (saved as \
+                         reviewed). {left}{end}"
+                    );
+                    assert_eq!(v["message"], message, "{v}");
+                    assert_eq!(v["failed"], serde_json::json!([]));
+                }
+            }
+        }
+    }
+
     both_ways!(
         bulk_accept_saves_only_the_frames_the_triage_settles,
         bulk_accept_saves_only_the_frames_the_triage_settles_indexed,
@@ -3279,6 +3361,11 @@ mod tests {
         assert_eq!(
             (v["eligible"].as_u64(), v["accepted"].as_u64()),
             (Some(2), Some(0))
+        );
+        assert_eq!(
+            [&v["would_accept"], &v["boxes"], &v["boxes_rejected"]],
+            [2, 2, 2],
+            "{v}"
         );
         assert_eq!(v["frames"].as_array().unwrap().len(), 2);
         let fa = Frame::resolve(&d.dir, &a)
@@ -4189,7 +4276,7 @@ mod tests {
         );
         assert_eq!(
             v["reviewed_with_unwanted"],
-            serde_json::json!({"frames": 1, "boxes": 1, "classes": ["clock"]})
+            serde_json::json!({"frames": 1, "boxes": 1, "drawn": 0, "classes": ["clock"]})
         );
         assert_eq!(
             labels_of(&d.dir, &a).boxes[1].state,
@@ -4308,7 +4395,7 @@ mod tests {
                 model("car"),
                 auto_box("car", 0.9, Triage::Accept),
                 auto_box("dog", 0.8, Triage::Review),
-                human,
+                human.clone(),
             ],
         );
         let r = put_frame(&d.dir, "r", None, vec![model("person"), model("car")]);
@@ -4318,6 +4405,10 @@ mod tests {
         for b in &mut f.boxes {
             b.state = BoxState::Accepted;
         }
+        // One more, drawn by hand.
+        let mut drawn = human.clone();
+        drawn.state = BoxState::Added;
+        f.boxes.push(drawn);
         labels::write(&frame.labels, &f).unwrap();
 
         // An unchanged save rejects nothing.
@@ -4348,7 +4439,7 @@ mod tests {
         );
         assert_eq!(
             v["reviewed_with_unwanted"],
-            serde_json::json!({"frames": 1, "boxes": 1, "classes": ["car"]})
+            serde_json::json!({"frames": 1, "boxes": 2, "drawn": 1, "classes": ["car"]})
         );
         let fu = labels_of(&d.dir, &u);
         assert_eq!(fu.status, Status::Unreviewed);
@@ -4407,9 +4498,10 @@ mod tests {
                 v["boxes"].as_u64(),
                 v["rejected"].as_u64()
             ),
-            (Some(1), Some(1), Some(0)),
+            (Some(1), Some(2), Some(0)),
             "{v}"
         );
+        assert_eq!(v["drawn"], 1, "{v}");
         assert_eq!(v["classes"], serde_json::json!(["car"]));
         assert_eq!(labels_of(&d.dir, &r).boxes[1].state, BoxState::Accepted);
         let (s, v) = json(&d.state, post_json(uri, "{}")).await;
@@ -4420,9 +4512,12 @@ mod tests {
                 v["boxes"].as_u64(),
                 v["rejected"].as_u64()
             ),
-            (Some(1), Some(1), Some(1)),
+            (Some(1), Some(2), Some(1)),
             "{v}"
         );
+        assert_eq!(v["drawn"], 1, "{v}");
+        let said = v["message"].as_str().unwrap();
+        assert!(said.contains("1 of these boxes was drawn by hand"), "{v}");
         assert_eq!(v["frames"], serde_json::json!([r.clone()]));
         let fr = labels_of(&d.dir, &r);
         assert_eq!(
@@ -4708,6 +4803,341 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(v.get("folder_missing").is_none(), "{v}");
         assert_eq!(v["total"], 1, "{v}");
+    }
+
+    /// P1: every route that works on the folder under review says it is missing (503,
+    /// `folder_missing`), dry runs too, and none makes it.
+    #[tokio::test]
+    async fn every_route_on_the_folder_under_review_names_a_missing_folder() {
+        let d = ds();
+        let rel = put_frame(&d.dir, "cam", "2026-10-22", "20261022T010203004Z_abcd", 0.9);
+        let q = encode_uri_component(&rel);
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                c.collect.dir = Some(d.root.join("collected"));
+                Ok(())
+            })
+            .unwrap();
+        std::fs::rename(&d.dir, d.root.join("unplugged")).unwrap();
+        // The page has asked once (its next question may come with the parent made again).
+        assert!(review_ctx(&d.state).folder_problem().is_some());
+        let src = d.root.join("labels");
+        std::fs::create_dir(&src).unwrap();
+        let spot = r#""camera": "cam", "label": "car", "bbox": [2, 2, 30, 40]"#;
+        let sized = format!(r#"{spot}, "width": 64, "height": 48"#);
+        let mut posts: Vec<(&str, String)> = Vec::new();
+        for (uri, fields) in [
+            ("/v1/review/accept-auto", ""),
+            ("/v1/review/accept-repeats", ""),
+            ("/v1/review/reject-low", r#""min_score": 0.3"#),
+            ("/v1/review/reject-stacked", ""),
+            ("/v1/review/restore-reopened", ""),
+            ("/v1/review/suggest-overlaps", ""),
+            ("/v1/review/reject-other-class", ""),
+            ("/v1/review/reject-unwanted-reviewed", ""),
+            ("/v1/review/reject-spot", sized.as_str()),
+            ("/v1/review/accept-spot", sized.as_str()),
+        ] {
+            for dry in [true, false] {
+                let sep = if fields.is_empty() { "" } else { ", " };
+                posts.push((uri, format!(r#"{{{fields}{sep}"dry_run": {dry}}}"#)));
+            }
+        }
+        posts.push((
+            "/v1/review/spots/parked",
+            format!(r#"{{"frame": "{rel}", "label": "car", "bbox": [2, 2, 30, 40]}}"#),
+        ));
+        posts.push(("/v1/review/spots/retire", format!("{{{sized}}}")));
+        posts.push(("/v1/review/spots/moved", r#"{"camera": "cam"}"#.into()));
+        posts.push(("/v1/review/export", "{}".into()));
+        posts.push(("/v1/review/rescan", "{}".into()));
+        posts.push(("/v1/review/rescan", r#"{"repair_index": true}"#.into()));
+        posts.push((
+            "/v1/review/import",
+            serde_json::json!({ "dir": src }).to_string(),
+        ));
+        let save = format!("/v1/review/labels?frame={q}");
+        posts.push((&save, serde_json::to_string(&LabelFile::default()).unwrap()));
+        let mut requests: Vec<(String, Request<Body>)> = posts
+            .iter()
+            .map(|(uri, body)| (format!("{uri} {body}"), post_json(uri, body)))
+            .collect();
+        for uri in [
+            "/v1/review/history?camera=cam".to_string(),
+            "/v1/review/spots?camera=cam".into(),
+            format!("/v1/review/labels?frame={q}"),
+            format!("/v1/dataset/image?path={q}"),
+            format!("/v1/dataset/sidecar?path={q}"),
+        ] {
+            requests.push((uri.clone(), get(&uri)));
+        }
+        let mut wrong = Vec::new();
+        // A new route is added above, or here when it does not need the folder.
+        let not_needed = [
+            "/train/review",
+            "/v1/review/next",
+            "/v1/review/classes",
+            "/v1/review/class-catalog",
+            "/v1/review/folder",
+        ];
+        for (route, _) in super::routes() {
+            let asked = requests.iter().any(|(what, _)| {
+                what.strip_prefix(route)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '?']))
+            });
+            if !asked && !not_needed.contains(&route) {
+                wrong.push(format!("{route} is not asked here"));
+            }
+        }
+        for (what, req) in requests {
+            let (s, v) = json(&d.state, req).await;
+            let said = v["message"].as_str().unwrap_or_default();
+            if s != StatusCode::SERVICE_UNAVAILABLE
+                || v["folder_missing"] != true
+                || !said.contains(&d.dir.display().to_string())
+            {
+                wrong.push(format!("{what}: {s} {v}"));
+            }
+            if d.dir.exists() {
+                wrong.push(format!("{what}: made the folder"));
+                std::fs::remove_dir_all(&d.dir).unwrap();
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A frame whose label file is gone when its turn comes is neither done nor failed, so a bulk
+    /// answer asks for the folder whenever not every matching frame was done.
+    #[tokio::test]
+    async fn a_bulk_answer_names_the_folder_unless_every_frame_was_done() {
+        let d = ds();
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        std::fs::create_dir_all(&d.dir).unwrap();
+        let ctx = review_ctx(&d.state);
+        assert!(ctx.folder_problem().is_none());
+        std::fs::rename(&d.dir, d.root.join("unplugged")).unwrap();
+        for (eligible, done_count, answer) in [
+            (2, 2, StatusCode::OK),
+            (2, 1, StatusCode::SERVICE_UNAVAILABLE),
+            (0, 0, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let o = bulk::BulkOutcome {
+                eligible,
+                done_count,
+                ..Default::default()
+            };
+            let r = ctx.bulk_answer(&o, serde_json::json!({}));
+            assert_eq!(r.status(), answer, "{done_count} of {eligible}");
+            if done_count == 1 {
+                let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+                let said = String::from_utf8_lossy(&b).into_owned();
+                assert!(
+                    said.contains("1 frame(s) were changed before it went"),
+                    "{said}"
+                );
+            }
+        }
+    }
+
+    /// Review round 2: the drive goes while a save or a bulk run waits for the folder's lock. That is
+    /// what the answer says, not that someone else saved the frame, nor "the frame is gone". (Windows
+    /// does not rename a folder with an open file in it, so the test cannot take the drive away there.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_goes_during_a_write_is_named_too() {
+        let d = ds();
+        let rel = put_frame(&d.dir, "cam", "2026-10-22", "20261022T010203004Z_abcd", 0.9);
+        put_auto_labels(&d.dir, &rel, true);
+        let file = Frame::resolve(&d.dir, &rel).unwrap().labels;
+        let mut auto = labels::read(&file).unwrap().unwrap();
+        auto.boxes[0].source = labels::Source::Auto;
+        labels::write(&file, &auto).unwrap();
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        let save = format!("/v1/review/labels?frame={}", encode_uri_component(&rel));
+        let (_, l) = json(&d.state, get(&save)).await;
+        let with_revision = format!("{save}&revision={}", l["revision"].as_str().unwrap());
+        let labels = l["labels"].to_string();
+        let before = std::fs::read(&file).unwrap();
+        let away = d.root.join("unplugged");
+        for (uri, body) in [
+            (with_revision.as_str(), labels.as_str()),
+            (&save, &labels),
+            ("/v1/review/accept-auto", "{}"),
+            ("/v1/review/reject-low", r#"{"min_score": 0.95}"#),
+        ] {
+            let held = std::fs::File::create(d.dir.join(".labels.lock")).unwrap();
+            fs4::FileExt::lock(&held).unwrap();
+            let (state, req) = (d.state.clone(), post_json(uri, body));
+            let answer = tokio::spawn(async move { json(&state, req).await });
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            assert!(!answer.is_finished(), "{uri} waits for the lock");
+            std::fs::rename(&d.dir, &away).unwrap();
+            drop(held);
+            let (s, v) = answer.await.unwrap();
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {v}");
+            assert_eq!(v["folder_missing"], true, "{uri}: {v}");
+            let said = v["message"].as_str().unwrap();
+            assert!(said.contains(&d.dir.display().to_string()), "{said}");
+            assert!(!d.dir.exists(), "{uri} made the folder");
+            std::fs::rename(&away, &d.dir).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{uri}");
+        }
+        // Back again: the same save goes through at the revision the page holds.
+        let (s, v) = json(&d.state, post_json(&with_revision, &labels)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+
+    /// Review round 1 of P1: with the dataset folder itself under review and its drive's folder made
+    /// again by something else, a route still says the folder is missing and makes nothing there.
+    #[tokio::test]
+    async fn a_drive_folder_made_again_does_not_make_the_dataset_folder_new() {
+        let d = ds();
+        let drive = d.root.join("drive");
+        let dir = drive.join("dataset");
+        std::fs::create_dir(&drive).unwrap();
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.dir = Some(dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        put_frame(&dir, "cam", "2026-10-22", "20261022T010203004Z_abcd", 0.9);
+        let total = async || {
+            let (s, v) = json(&d.state, get("/v1/review/next")).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            (v["total"].as_u64(), v["folder_missing"] == true)
+        };
+        assert_eq!(total().await, (Some(1), false));
+        let away = d.root.join("away");
+        std::fs::rename(&drive, &away).unwrap();
+        std::fs::create_dir(&drive).unwrap();
+        assert!(total().await.1);
+        let (s, v) = json(
+            &d.state,
+            post_json("/v1/review/accept-auto", r#"{"dry_run": true}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        assert!(!dir.exists());
+        std::fs::remove_dir(&drive).unwrap();
+        std::fs::rename(&away, &drive).unwrap();
+        assert_eq!(total().await, (Some(1), false));
+    }
+
+    /// Review round 1 of P1: the auto-label preview and start refuse a missing folder like Review's
+    /// own routes, not with "0 frames".
+    #[tokio::test]
+    async fn the_autolabel_routes_name_a_missing_folder() {
+        let d = ds();
+        let gone = d.root.join("unplugged");
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(gone.clone());
+                Ok(())
+            })
+            .unwrap();
+        for uri in ["/v1/autolabel/preview", "/train/autolabel/start"] {
+            let req = Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from("mode=labelers&gdino=tiny"))
+                .unwrap();
+            let (s, v) = json(&d.state, req).await;
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {v}");
+            assert_eq!(v["folder_missing"], true, "{uri}: {v}");
+            let m = v["message"].as_str().unwrap();
+            assert!(m.contains(&gone.display().to_string()), "{uri}: {m}");
+        }
+        assert!(!gone.exists());
+    }
+
+    /// P1: a class save is saved whether or not the folder is there; with it missing the answer says
+    /// that the pending boxes were not rejected, and how to have it done later.
+    #[tokio::test]
+    async fn a_class_save_says_that_a_missing_folder_was_not_changed() {
+        let d = ds_with(|c| {
+            c.collect.classes = ["person", "car", "dog"].map(String::from).to_vec();
+        });
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!d.dir.exists());
+        let uri = "/v1/review/classes";
+        let (s, v) = json(
+            &d.state,
+            post_json(uri, r#"{"classes": ["person", "car"], "hidden": ["car"]}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["success"], true, "{v}");
+        assert_eq!(v["folder_missing"], true, "{v}");
+        assert_eq!(v["reviewed_with_unwanted"]["frames"], 0, "{v}");
+        let note = v["note"].as_str().unwrap();
+        assert!(note.contains(&d.dir.display().to_string()), "{note}");
+        assert!(note.contains("not rejected"), "{note}");
+        assert!(note.contains("Reject boxes of unwanted classes"), "{note}");
+        assert!(!d.dir.exists());
+        let c = d.state.config_read();
+        assert_eq!(c.collect.classes, ["person", "car"]);
+        assert_eq!(c.collect.hidden_classes, ["car"]);
+        drop(c);
+        // Nothing newly unwanted: nothing was left undone.
+        let (_, v) = json(
+            &d.state,
+            post_json(
+                uri,
+                r#"{"classes": ["person", "car", "cat"], "hidden": ["car"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(v["success"], true, "{v}");
+        assert!(
+            v.get("note").is_none() && v.get("folder_missing").is_none(),
+            "{v}"
+        );
+        // A dataset folder nothing was collected into yet is empty, not missing.
+        let new = d.root.join("new");
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.dir = Some(new.clone());
+                c.collect.review_dir = None;
+                Ok(())
+            })
+            .unwrap();
+        let (s, v) = json(&d.state, post_json(uri, r#"{"classes": ["person"]}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!(
+            v.get("note").is_none() && v.get("folder_missing").is_none(),
+            "{v}"
+        );
+        for uri in ["/v1/review/accept-auto", "/v1/review/reject-other-class"] {
+            let (s, v) = json(&d.state, post_json(uri, r#"{"dry_run": true}"#)).await;
+            assert_eq!((s, &v["eligible"]), (StatusCode::OK, &0.into()), "{v}");
+        }
+        let (s, v) = json(&d.state, get("/v1/review/spots?camera=cam")).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!(!d.dir.exists() && !new.exists());
     }
 
     both_ways!(

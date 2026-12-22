@@ -2187,7 +2187,7 @@ blue_onyx_prism_dataset_dropped_total{reason="error"} <v>
 # HELP blue_onyx_prism_dataset_bytes Bytes of the frames and sidecars in the dataset folder.
 # TYPE blue_onyx_prism_dataset_bytes gauge
 blue_onyx_prism_dataset_bytes <v>
-# HELP blue_onyx_prism_dataset_collect_disabled 1 while the collector is disabled for low disk space or a full disk.
+# HELP blue_onyx_prism_dataset_collect_disabled 1 while the collector is stopped for low disk space, a full disk or a missing dataset folder.
 # TYPE blue_onyx_prism_dataset_collect_disabled gauge
 blue_onyx_prism_dataset_collect_disabled <v>
 # HELP blue_onyx_prism_inflight_requests Detection requests being handled now (body read, queue wait, inference).

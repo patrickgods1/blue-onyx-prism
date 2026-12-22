@@ -15,6 +15,7 @@ use super::OverlapsRequest;
 use super::select::{self, Selection};
 use super::write::{self, Written};
 use super::zoom::{self, CropResult};
+use crate::collect::config::{Absent, review_folder_problem};
 use crate::collect::labels::bulk::Wanted;
 use crate::resources::catalog::Platform;
 use crate::resources::export::train::TrainPaths;
@@ -22,7 +23,7 @@ use crate::training::capability::Accelerator;
 use crate::training::commit::{self, Headroom};
 use crate::training::pyenv::{check, stage};
 use crate::training::task::{Task, TaskContext, TaskKind, TaskOutcome, TaskReport};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,6 +44,8 @@ pub struct OverlapsJob {
     pub id: String,
     pub request: OverlapsRequest,
     pub dataset_dir: PathBuf,
+    /// What it means when that folder is not there.
+    pub dataset_absent: Absent,
     /// `collect.classes`, all of them: the zoom must see a truck even when trucks are hidden, or a
     /// car pair would lose its detection.
     pub classes: Vec<String>,
@@ -110,8 +113,11 @@ impl OverlapsJob {
         }
     }
 
-    /// Stage 1: the work of this run ([`select::select`]).
+    /// Stage 1: the work of this run ([`select::select`]); fails when the folder went since the plan.
     pub fn select(&self) -> Result<Selection> {
+        if let Some(p) = review_folder_problem(&self.dataset_dir, self.dataset_absent) {
+            bail!("{p}");
+        }
         select::select(
             &self.dataset_dir,
             &self.request.frames,

@@ -50,6 +50,7 @@ use super::preview::{AutolabelPreview, Counts, StatusSplit};
 use super::relabel::{Detector, Image};
 use super::triage::{self, FrameProposals};
 use super::{AutolabelRequest, Category, night};
+use crate::collect::config::{Absent, review_folder_problem};
 use crate::collect::labels::{self, Frame, LabelFile, Triage, queue, spots};
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{self, Platform, Resource, ResourceKind};
@@ -147,6 +148,8 @@ pub struct AutolabelJob {
     pub id: String,
     pub request: AutolabelRequest,
     pub dataset_dir: PathBuf,
+    /// What it means when that folder is not there.
+    pub dataset_absent: Absent,
     pub classes: Vec<String>,
     /// Prompt phrases per class.
     pub synonyms: BTreeMap<String, Vec<String>>,
@@ -745,9 +748,19 @@ impl AutolabelJob {
         }
     }
 
+    /// Fails when the folder this run labels is missing ([`review_folder_problem`]): its drive is
+    /// gone, which must not read as "no frame matches".
+    pub(super) fn check_folder(&self) -> Result<()> {
+        match review_folder_problem(&self.dataset_dir, self.dataset_absent) {
+            Some(p) => bail!("{p}"),
+            None => Ok(()),
+        }
+    }
+
     /// Stage 1: the frames of this run; notes about a model's training record go to `warnings`. The
     /// run and [`Self::preview`] both come here.
     fn select_for_run(&self, warnings: &mut Vec<String>) -> Result<Selection> {
+        self.check_folder()?;
         let r = &self.request;
         let seen = match &self.model {
             Some(plan) if r.missing_only => Some(self.seen(plan, warnings)?),
@@ -2204,7 +2217,8 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
             rec.version
         );
     }
-    if let Some(why) = config.collect.review_folder_problem(&rec.dataset_dir) {
+    // The run labelled frames in it: not there is missing, whatever the config says of it now.
+    if let Some(why) = review_folder_problem(&rec.dataset_dir, Absent::Never) {
         bail!("{why}");
     }
     let frames_file = work.join(FRAMES_FILE);
@@ -2249,6 +2263,7 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
         headroom: crate::training::commit::now,
         request: rec.request,
         dataset_dir: rec.dataset_dir,
+        dataset_absent: Absent::Never,
         classes: rec.classes,
     };
     let spot_memory = if job.request.sam3 {

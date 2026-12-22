@@ -17,7 +17,8 @@ pub enum Dropped {
     Rate,
     /// A near duplicate of a frame of the same camera saved shortly before.
     Dup,
-    /// Collection is disabled for low disk space or a full disk.
+    /// Collection is stopped for low disk space, a full disk or a dataset folder that is not
+    /// available.
     Disk,
     /// The frame could not be decoded or written (other I/O error).
     Error,
@@ -48,7 +49,9 @@ impl Dropped {
             Dropped::QueueFull => "Images came in faster than the disk could save them",
             Dropped::Rate => "Held back by a bucket's rate or minimum interval",
             Dropped::Dup => "Looked like a frame of the same camera saved shortly before",
-            Dropped::Disk => "Collection was stopped for low disk space",
+            Dropped::Disk => {
+                "Collection was stopped: low disk space, or the dataset folder was not available"
+            }
             Dropped::Error => "Could not be read or written",
         }
     }
@@ -225,7 +228,7 @@ fn render_into(m: &DatasetMetrics, out: &mut String, prefix: &str) {
     let _ = writeln!(out, "{prefix}dataset_bytes {}", m.bytes());
     let _ = writeln!(
         out,
-        "# HELP {prefix}dataset_collect_disabled 1 while the collector is disabled for low disk space or a full disk."
+        "# HELP {prefix}dataset_collect_disabled 1 while the collector is stopped for low disk space, a full disk or a missing dataset folder."
     );
     let _ = writeln!(out, "# TYPE {prefix}dataset_collect_disabled gauge");
     let _ = writeln!(

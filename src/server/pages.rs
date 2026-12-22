@@ -344,6 +344,11 @@ struct WelcomeTemplate {
     dataset_frames: u64,
     /// Why collection stopped on its own, while it is stopped.
     dataset_stopped: Option<String>,
+    /// Why the dataset folder is not available: its frame count is then unknown.
+    dataset_missing: Option<String>,
+    /// Show the review counts (or why there are none); false when `dataset_missing` says the same
+    /// of the same folder below them.
+    review_counts: bool,
     /// `collect.enabled`: off, Home suggests it in one line.
     collecting: bool,
     /// Detection requests refused by `detection_clients` that it still refuses, with the line
@@ -398,14 +403,14 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             &devices_in_use(reg),
         );
         let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
-        let (collecting, dataset_dir) = {
+        let (settings, review_elsewhere) = {
             let cfg = state.config_read();
-            (
-                cfg.collect.enabled,
-                crate::collect::CollectSettings::for_config(&cfg).dir,
-            )
+            let s = crate::collect::CollectSettings::for_config(&cfg);
+            let elsewhere = cfg.collect.resolved_review_dir(&cfg.data_root()) != s.dir;
+            (s, elsewhere)
         };
-        let dataset = crate::collect::global().brief_of(&dataset_dir);
+        let collecting = settings.enabled;
+        let dataset = crate::collect::global().brief_for(&settings);
         render(&WelcomeTemplate {
             page: Page::new("home"),
             version: crate::VERSION,
@@ -446,8 +451,10 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             revert: crate::training::switch::revert_view(&state.config_read()),
             dataset_state: crate::collect::health::state_word(
                 collecting,
-                dataset.disabled.is_some(),
+                dataset.disabled.is_some() || dataset.folder_problem.is_some(),
             ),
+            review_counts: dataset.folder_problem.is_none() || review_elsewhere || !collecting,
+            dataset_missing: dataset.folder_problem,
             dataset_frames: dataset.summary.frames,
             dataset_stopped: dataset.disabled,
             collecting,

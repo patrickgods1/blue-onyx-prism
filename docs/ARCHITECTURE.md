@@ -1301,13 +1301,60 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
 - A disk guard stops collecting on low free space and re-arms when space is back
   ([Disk](training/collect.md#disk)).
 
+### The dataset folder's drive
+
+- One rule says whether a folder that is not there is missing or still to be made
+  (`collect::config::folder_problem`), used by the collector, imports and everything that reads the folder under
+  review: the default folder may be made, a chosen `collect.dir` when its parent is there, a chosen
+  `collect.review_dir` never. A link whose target is gone is missing for all three.
+- A parent that is there does not prove that the drive is: another writer (saved images, logs) can have made the
+  drive's folder again. So the process remembers the chosen folders it asked for (`config::ASKED`). One it saw,
+  made or reported missing is never new again; only the folder itself being there ends that. The default folder
+  has no such history.
+- That memory ends with the process. After a restart with the drive gone, a parent made again before the first
+  look, or an empty mount point, reads as a place for a new dataset
+  ([Disk](training/collect.md#disk) says how to choose a folder where this cannot happen). A look before the logs
+  and caches are opened would close only the first case, not the mount point, and could hold up the start of the
+  service on a dead share.
+- A dataset folder is made one level at a time, from the dataset folder down (`config::make_dataset_folder`,
+  `layout::create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second
+  dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
+  makes one the process remembers; the frame writer's retry makes only levels below it. The `train import`
+  command remembers nothing, so while a chosen `collect.dir` or `collect.review_dir` is not there it makes no
+  dataset folder, whatever the paths are (`training::cli::plan_import`): in a drive's place the running service
+  would go on collecting, and a training run would read an empty list of held-out days. Inside a folder that
+  is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
+  queue and label files are only written into folders that exist.
+- While it is missing (`store::Store::look`) no frame is written and retention walks nothing. What was
+  remembered of it (summary, usage, day cache) is dropped, so an old or empty figure is never adopted, and is
+  read again on return. The folder is looked for every 30 s on the collector thread, also with no frame arriving,
+  and at once when a write fails.
+- The pages ask the rule themselves (`Collector::status_for`), so they are right before the collector notices.
+- A folder that goes while a save or a bulk tool runs is named too: the save asks again before it answers
+  "changed" or "failed", a bulk tool when not every frame went through (`ReviewCtx::bulk_answer`).
+- The proposals of a crashed auto-label wait for the folder the run labelled, whatever the config says of it
+  now: it was there, so it is missing, not new (`autolabel::job::recover_crashed`).
+- Auto-label (preview, plan and start) and the overlap check ask it too. A run an import chains asks only when it
+  starts, because the import may still have to make the folder (`autolabel::plan_after_import`).
+- Training runs need the list of camera days held out for good in it (`training::frozen_heldout`): with the
+  folder missing the list is unknown, not empty, so no run and no plan preview starts. This is stricter than the
+  rule: a chosen folder that the collector may still make stops a run too, because a new process cannot tell it
+  from a drive that is gone. Only the default folder may be missing. An export retry plans no dataset and needs
+  neither.
+
 ### The frame writer
 
 - Writes are atomic, under `<data root>/dataset/<scene>/<camera>/<date>/`.
 - There is one frame writer, `layout::write_frame`, shared with the footage import: it writes the image, the
   sidecar and the index line all or nothing (a failed sidecar write removes the image, a failed index append
   removes both).
-- The folder's caps are applied by `retention::prune_dataset`.
+- The folder's caps are applied by `retention::prune_dataset`. It deletes only what this writer wrote: an image
+  its day's index lists, or, without a line (a dataset copied without its index), one with a frame's name
+  (`layout::is_frame_stem`) and a sidecar that reads as that frame's record (`reindex::sidecar_of`, the rule of
+  the index repair and of the orphan sidecars too). Any other image was put there by a person,
+  also one with a LabelMe `<stem>.json` beside it: it is kept with the files beside it, and counted on its own
+  (`DatasetUsage::hand_placed_bytes`). A LabelMe file saved over the sidecar of a frame the index lists goes with
+  that frame. A day whose index cannot be read keeps such images too.
 
 ### Index repair
 
@@ -1452,7 +1499,11 @@ flowchart LR
 
 ### Unavailable folders and uninstall
 
-- An unavailable review folder is `folder_missing`, never an empty dataset.
+- An unavailable review folder is `folder_missing`, never an empty dataset
+  ([The dataset folder's drive](#the-dataset-folders-drive)). Every Review route that counts, queues or changes
+  something asks `ReviewCtx::require_folder` first, dry runs too, and one that looks a frame up answers through
+  `ReviewCtx::no_frame`.
+- Nothing makes the folder in the drive's place.
 - Uninstall keeps data unless asked
   ([Uninstalling keeps your data](guides/install.md#uninstalling-keeps-your-data)).
 
@@ -1557,7 +1608,13 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - They are left out of the prefill and of auto-label runs, and not drawn.
 - Making a class unwanted rejects pending model/auto boxes on unreviewed frames only
   (`bulk::bulk_reject_unwanted`).
-- Reviewed frames change only on the user's confirmation.
+- Reviewed frames change only on the user's confirmation. One question, `TrainArea.unwantedQuestion`, serves
+  Review, Dataset and Auto-label; it and the server's message after it say how many boxes a person drew
+  (`ReviewedUnwanted::drawn`): `labels::normalize` drops those at the frame's next save, so they are not "kept".
+- What a bulk question says it will do is counted by the code that does it (`bulk::accept_edit` for the dry run
+  and the run of accept-auto), never estimated from the filter.
+- A frame accept-auto cannot accept takes no place of its limit: it stays at the head of the queue, and enough
+  of them would hold up every frame behind them. "Run it again" is said only when another run would accept more.
 
 ### Duplicates
 
@@ -1843,7 +1900,9 @@ The Jobs tab is `server/train/jobs.rs`, `runs/history.rs` and `training/eta.rs`:
   - `latest(delay)` (latest wins + debounce);
   - the Jobs card's `follow` poll;
   - `here(loc)`: a reload keeps a tab's own query, never a POST address;
-  - pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars (`tests/it/js_training.rs`).
+  - pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars (`tests/it/js_training.rs`);
+  - pure `unwantedQuestion`, the one question before boxes of reviewed frames are rejected
+    (`tests/it/js_review_bulk.rs`).
 
 ### Trained models tab
 
@@ -2124,6 +2183,8 @@ The sweeper deletes only rebuildable files:
 ### What the sweeper never deletes
 
 - Never labels, datasets, exports, models, runs, a failed run's `work` (the retry checkpoint) or logs.
+- The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
+  into a day folder.
 
 ### Saved-image retention
 
