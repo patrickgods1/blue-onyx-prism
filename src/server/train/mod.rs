@@ -20,6 +20,7 @@ pub(super) mod tasks;
 
 use super::{AppState, blocking, encode_uri_component, render};
 use crate::collect::CollectSettings;
+use crate::collect::labels::export::export_when;
 use crate::collect::labels::queue::{self, ClassCoverage, Tally};
 use crate::collect::layout::SCENES;
 use crate::server::Shared;
@@ -927,18 +928,6 @@ pub(super) struct ExportRow {
     pub(super) saved: bool,
     /// A saved folder that is not there any more.
     pub(super) missing: bool,
-}
-
-/// An export folder's name as a time in the process-wide zone ([`export_when_in`]).
-fn export_when(name: &str) -> String {
-    export_when_in(crate::clock::zone(), name)
-}
-
-/// The export folder `name` (a frame stamp such as `20261106T064704883Z` from before the time
-/// zone setting, or `20261106T064704883-0800` since; [`crate::clock::parse_frame_stamp`]) as a
-/// time in `zone`; the folder's name for any other.
-fn export_when_in(zone: crate::clock::Zone, name: &str) -> String {
-    crate::clock::parse_frame_stamp(name).map_or_else(|| name.to_string(), |t| zone.display(t))
 }
 
 /// The Train tab with dataset folder `path` ticked (`?dataset=`, the form's value).
@@ -2511,6 +2500,7 @@ mod tests {
 
     #[test]
     fn export_rows_read_the_report_and_survive_without_one() {
+        use crate::collect::labels::export::export_when_in;
         let dir = scratch();
         let e = dir.join("20261106T064704883Z");
         std::fs::create_dir_all(&e).unwrap();

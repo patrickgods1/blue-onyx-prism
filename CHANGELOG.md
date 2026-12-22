@@ -41,7 +41,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A camera day is never trained on and tested on because two exports split it differently.** With several
   exports ticked, one could hold a day out while another had other frames of the same camera and day to train
   on. Frames of one day are near copies, so the scores read too high. Such a day is now used for testing only,
-  and the run names the days and the exports; when nothing is left to train on, it says which export to untick.
+  and the run names the days and the exports. When nothing is left to train on, the run is refused, and says
+  which export to leave out, or to use alone, where that helps.
   A new run of such mixed exports has another held-out set, so its scores no longer compare with those of
   older runs. Runs of exports that agree are unchanged.
 - **Review no longer loses or misplaces an edit made while a save is on its way.** The frame could still be
@@ -49,10 +50,17 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   box of the next frame, and a save during a drag kept the half-way position. Now the page pauses from the
   save until the next frame is there, and shows it when that takes a moment. After 20 s without an answer it
   is free again, with your edits, and says that the save may or may not have arrived.
-- **A refused save in Review stays with its frame.** The message names the frame, **Reload frame** can be
-  pressed at once (it was covered for about 8 s), and Back or Next can no longer leave the frame meanwhile.
+- **A refused save in Review stays with its frame.** When the frame changed since you opened it, the message
+  names it and **Reload frame** can be pressed at once (it was covered for about 8 s). Back or Next can no
+  longer leave the frame meanwhile.
   Saving again after the next frame failed to load, and reloading the page during a save, no longer say that
   someone else changed the frame.
+- **Accept or Reject this spot on all frames now changes the frame on screen at once.** It used to wait for
+  the other frames, so a save in between stored the box as it was before. It stops when you change that box
+  while the other frames are counted.
+- **A decision made in Review while you drag a box is kept.** With the mouse button still down, a key such as
+  Reject could be lost when a second finger or a save stopped the drag, and Delete could move another box to
+  the deleted one's place. Now any other key ends the drag where the box is.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
   used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the

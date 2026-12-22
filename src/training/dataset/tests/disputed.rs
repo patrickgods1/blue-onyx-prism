@@ -1,4 +1,4 @@
-//! Camera days the ticked exports disagree about ([`DisputedDay`]): held out by one, for training
+//! Camera days the exports of a run disagree about ([`DisputedDay`]): held out by one, for training
 //! in another. Such a day is used for testing only.
 
 use super::*;
@@ -123,7 +123,7 @@ fn a_day_split_between_two_exports_is_used_for_testing_only() {
     assert_eq!(w.len(), 1, "{:?}", p.warnings);
     assert!(
         w[0].starts_with(
-            "15 frame(s) of 1 camera day(s) are used for testing only, because the ticked \
+            "15 frame(s) of 1 camera day(s) are used for testing only, because the \
              exports disagree about them: gate/2026-10-01 (for testing in a, for training in b)"
         ),
         "{}",
@@ -131,6 +131,14 @@ fn a_day_split_between_two_exports_is_used_for_testing_only() {
     );
     assert!(says(&p, "older export").is_empty());
     assert_eq!(p.stats.frozen_moved, 0);
+    assert!(
+        w[0].ends_with(
+            "To train on these days, export again with one split that has them in training, and \
+             leave out the exports it replaces"
+        ),
+        "{}",
+        w[0]
+    );
     // The order of the exports changes nothing but the numbers.
     let s = {
         let [a, b] = split_between_two();
@@ -197,6 +205,75 @@ fn a_split_inside_one_export_stays() {
     assert_eq!(q.heldout.len(), 25);
     assert_apart(&s, &q);
     assert_eq!(stat(&q, "disputed_moved"), 15);
+    // `a` has frames of the day on both sides, and most of those that moved: named on both.
+    let w = says(&q, "disagree");
+    assert!(
+        w[0].contains("gate/2026-10-01 (for testing in a, for training in a, b)"),
+        "{}",
+        w[0]
+    );
+}
+
+/// The dataset folder grew and was exported again with another split: the new export repeats the
+/// held-out frames of the first for training and has new frames of the day.
+#[test]
+fn an_export_made_again_with_another_split_disputes_the_day() {
+    let first = src(
+        "a",
+        vec![fr("gate", D1, "a", 10, "person", HELD), other_days()],
+    );
+    let again = src(
+        "b",
+        vec![
+            fr("gate", D1, "a", 10, "person", TRAIN),
+            fr("gate", D1, "new", 6, "person", TRAIN),
+            other_days(),
+        ],
+    );
+    let mut prints = BTreeSet::new();
+    for s in [[first.clone(), again.clone()], [again, first]] {
+        let p = plan(&s, &opts()).unwrap();
+        assert_eq!(p.stats.duplicates_dropped, 70);
+        assert_eq!(p.heldout.len(), 16);
+        assert_apart(&s, &p);
+        assert_eq!(stat(&p, "disputed_moved"), 6);
+        let w = says(&p, "disagree");
+        assert!(
+            w[0].contains("(for testing in a, for training in b)"),
+            "{}",
+            w[0]
+        );
+        prints.insert(p.heldout_fingerprint);
+    }
+    assert_eq!(prints.len(), 1);
+}
+
+/// An export is named as the pages name it, by its folder's time, with the folder's name; a folder
+/// with another name by its path.
+#[test]
+fn exports_are_named_as_on_the_page() {
+    // Another test may change the process-wide zone the names are in.
+    let _zone = crate::clock::TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = "20261221T101500000Z";
+    let when = crate::clock::zone().display(crate::clock::parse_frame_stamp(folder).unwrap());
+    let mut s = split_between_two();
+    s[0].dir = Path::new("exports").join(folder);
+    s[1].dir = Path::new("exports").join("mine");
+    let named = format!(
+        "(for testing in {when} [{folder}], for training in {})",
+        s[1].dir.display()
+    );
+    let p = plan(&s, &opts()).unwrap();
+    let w = says(&p, "disagree");
+    assert!(w[0].contains(&named), "{}", w[0]);
+    let mut s = all_held(&[]);
+    s[0].dir = Path::new("exports").join(folder);
+    s[1].dir = Path::new("exports").join("mine");
+    let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
+    assert!(e.contains(&named), "{e}");
+    assert!(e.contains(&format!("Leave out {when} [{folder}]: ")), "{e}");
 }
 
 #[test]
@@ -260,7 +337,13 @@ fn a_frozen_and_disputed_day_is_reported_once_as_frozen() {
     ];
     let p = plan(&s, &o).unwrap();
     assert_eq!(p.stats.frozen_moved, 15);
-    assert_eq!(says(&p, "held out for good").len(), 1);
+    let w = says(&p, "are held out here, never trained on");
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].contains("the other days are split again, also those an export held out"),
+        "{}",
+        w[0]
+    );
     assert_agreed(&p);
     // Another day beside it, disputed only: each has its own line.
     let s = [
@@ -286,6 +369,77 @@ fn a_frozen_and_disputed_day_is_reported_once_as_frozen() {
     let w = says(&p, "disagree");
     assert_eq!(w.len(), 1);
     assert!(!w[0].contains("2026-10-01"), "{}", w[0]);
+}
+
+/// The one other day trains although `a` held it out, and the frozen warning says so: the disputed
+/// day is held out for good, so no other warning can.
+#[test]
+fn a_frozen_and_disputed_day_says_what_it_did_to_the_others() {
+    let s = [
+        src(
+            "a",
+            vec![
+                fr("gate", D1, "a", 10, "person", HELD),
+                fr("yard", D2, "a", 10, "person", HELD),
+            ],
+        ),
+        src("b", vec![fr("gate", D1, "b", 15, "person", TRAIN)]),
+    ];
+    let o = Options {
+        frozen_heldout: set(["gate/2026-10-01"]),
+        ..opts()
+    };
+    let p = plan(&s, &o).unwrap();
+    assert_eq!(train_days(&s, &p), set(["yard/2026-10-02"]));
+    assert_apart(&s, &p);
+    let w = says(&p, "held out for good (gate/2026-10-01)");
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].ends_with(
+            "export again so the export agrees. With these days held out, the exports' own split \
+             leaves nothing to train on, so every other day is used for training and \
+             validation, also one an export held out (but none held out for good)"
+        ),
+        "{}",
+        w[0]
+    );
+    // Without a dispute the frozen warning is as it was.
+    let s = [src(
+        "a",
+        vec![
+            fr("gate", D1, "a", 10, "person", TRAIN),
+            fr("yard", D2, "a", 10, "person", TRAIN),
+        ],
+    )];
+    let p = plan(&s, &o).unwrap();
+    let w = says(&p, "held out for good");
+    assert!(
+        w[0].ends_with("export again so the export agrees"),
+        "{}",
+        w[0]
+    );
+}
+
+/// Another day is held out for good: it does not train, and the warning does not say it does.
+#[test]
+fn the_other_days_that_train_do_not_include_one_held_out_for_good() {
+    let s = all_held(&[D2, D3]);
+    let o = Options {
+        heldout_share: 0.0,
+        frozen_heldout: set(["gate/2026-10-03"]),
+        ..opts()
+    };
+    let p = plan(&s, &o).unwrap();
+    assert_eq!(train_days(&s, &p), set(["gate/2026-10-02"]));
+    let w = says(&p, "disagree");
+    assert!(
+        w[0].ends_with(
+            "so every other day is used for training and validation, also one an export held out \
+             (but none held out for good)"
+        ),
+        "{}",
+        w[0]
+    );
 }
 
 /// Export `a` holds everything out and `b`'s only day is one of them: after the dispute the
@@ -325,9 +479,11 @@ fn every_review_frame_held_out_after_it() {
         let w = says(&p, "disagree");
         assert_eq!(w.len(), 1, "{:?}", p.warnings);
         let what = if share > 0.0 {
-            "the other days are split again"
+            "the other days are split again, also those an export held out (but none held out for \
+             good)"
         } else {
-            "every other day trains, also one an export held out"
+            "every other day is used for training and validation, also one an export held out \
+             (but none held out for good)"
         };
         assert!(w[0].ends_with(what), "{}", w[0]);
         // One other day: it trains whole, the disputed day is the test.
@@ -337,7 +493,7 @@ fn every_review_frame_held_out_after_it() {
         assert_eq!(p.heldout.len(), 25);
         assert_eq!(train_days(&s, &p), set(["gate/2026-10-02"]));
         assert!(says(&p, "one camera on one day").is_empty());
-        assert_eq!(says(&p, "every other day trains").len(), 1);
+        assert_eq!(says(&p, "every other day is used for training").len(), 1);
     }
     // With public frames the exports' split stays, and the public frames train alone.
     let mut public = src("pub", vec![fr(UNKNOWN, UNKNOWN, "p", 30, "person", TRAIN)]);
@@ -359,15 +515,23 @@ fn every_review_frame_held_out_after_it() {
 }
 
 #[test]
-fn nothing_left_to_train_names_the_days_and_the_export_to_untick() {
+fn nothing_left_to_train_names_the_days_and_the_export_to_leave_out() {
     let e = format!("{:#}", plan(&all_held(&[]), &opts()).unwrap_err());
     assert_eq!(
         e,
-        "no training frame has a box of the classes [\"car\", \"person\"], because the ticked \
+        "no training frame has a box of the classes [\"car\", \"person\"], because the \
          exports disagree about 1 camera day(s), which are then used for testing only: \
-         gate/2026-10-01 (for testing in a, for training in b). Untick a: the run then trains on \
-         the other export(s). Or export again, so that the exports agree"
+         gate/2026-10-01 (for testing in a, for training in b). Leave out a: the run then trains on \
+         the other export(s). Or export again with one split that has these days in training, \
+         and leave out the exports it replaces"
     );
+    // With no held-out share a run need not be tested on anything: the advice stands.
+    let none = Options {
+        heldout_share: 0.0,
+        ..opts()
+    };
+    let e = format!("{:#}", plan(&all_held(&[]), &none).unwrap_err());
+    assert!(e.contains(" Leave out a: "), "{e}");
     // Each export trains on the day the other holds out: either alone trains, without `a` on more.
     let s = [
         src(
@@ -390,11 +554,11 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_untick() {
         e.contains(
             "2 camera day(s), which are then used for testing only: gate/2026-10-01 (for testing \
              in a, for training in b); gate/2026-10-02 (for testing in b, for training in a). \
-             Untick a: "
+             Leave out a: "
         ),
         "{e}"
     );
-    // The day's objects are all in the export that holds it out: unticking that one would not
+    // The day's objects are all in the export that holds it out: leaving that one out would not
     // help, the other one does.
     let s = [
         src(
@@ -407,7 +571,7 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_untick() {
         src("b", vec![fr("gate", D1, "b", 15, "", TRAIN)]),
     ];
     let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
-    assert!(e.contains("Untick b: "), "{e}");
+    assert!(e.contains("Leave out b: "), "{e}");
     // Two exports hold it out: only without the third do the others agree.
     let s = [
         src("a", vec![fr("gate", D1, "a", 10, "person", HELD)]),
@@ -415,7 +579,45 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_untick() {
         src("c", vec![fr("gate", D1, "c", 10, "person", TRAIN)]),
     ];
     let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
-    assert!(e.contains("Untick c: "), "{e}");
+    assert!(e.contains("Leave out c: "), "{e}");
+    // Two on each side: none to leave out, but `b` alone trains, and on the most frames.
+    let four = |n: usize| {
+        [
+            src("a", vec![fr("gate", D1, "a", n, "person", HELD)]),
+            src("b", vec![fr("gate", D1, "b", 3 * n, "person", TRAIN)]),
+            src("c", vec![fr("gate", D1, "c", n, "person", HELD)]),
+            src("d", vec![fr("gate", D1, "d", n, "person", TRAIN)]),
+        ]
+    };
+    let e = format!("{:#}", plan(&four(10), &opts()).unwrap_err());
+    assert!(
+        e.ends_with(
+            "Use only b: the run then trains on its frames. Or export again with one split that \
+             has these days in training, and leave out the exports it replaces"
+        ),
+        "{e}"
+    );
+    // One frame each: no run of them could be tested, so no export is named.
+    let s = [
+        src("a", vec![fr("gate", D1, "a", 1, "person", HELD)]),
+        src("b", vec![fr("gate", D1, "b", 1, "person", TRAIN)]),
+    ];
+    let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
+    assert!(
+        e.ends_with(
+            "for training in b). Review frames of these classes from other camera days, or export \
+             again with one split that has these days in training, and leave out the exports it \
+             replaces"
+        ),
+        "{e}"
+    );
+    // Without `a` one frame is left, which trains with nothing to test on: `b` is named.
+    let s = [
+        src("a", vec![fr("gate", D1, "a", 2, "person", HELD)]),
+        src("b", vec![fr("gate", D1, "b", 1, "person", TRAIN)]),
+    ];
+    let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
+    assert!(e.contains("Leave out b: "), "{e}");
     // Not the dispute's doing: the usual words.
     let mut s = split_between_two();
     s[1].frames.iter_mut().for_each(|f| f.boxes.clear());
@@ -426,6 +628,66 @@ fn nothing_left_to_train_names_the_days_and_the_export_to_untick() {
     let e = format!("{:#}", plan(&s, &opts()).unwrap_err());
     assert!(e.contains("review more frames with objects"), "{e}");
     assert!(!e.contains("disagree"), "{e}");
+}
+
+/// The error blames the dispute only for frames that would have trained without it: in the run's
+/// scenes, without an ignore region or an untrained label where those leave a frame out.
+#[test]
+fn frames_that_would_not_train_anyway_are_not_the_disputes_doing() {
+    let person = Options {
+        classes: Some(vec!["person".into()]),
+        ..opts()
+    };
+    let region = |f: &mut Frame| f.ignore = f.boxes.clone();
+    let car = |f: &mut Frame| {
+        f.boxes.push(YoloBox {
+            class: "car".into(),
+            ..f.boxes[0].clone()
+        });
+    };
+    let night = |f: &mut Frame| f.scene = Some("night".into());
+    type Change<'a> = &'a dyn Fn(&mut Frame);
+    let cases: [(&str, Change<'_>, Options, Options); 3] = [
+        (
+            "scene",
+            &night,
+            Options {
+                scene: SceneFilter::NIGHT_IR,
+                ..person.clone()
+            },
+            Options {
+                scene: SceneFilter::DAY,
+                ..person.clone()
+            },
+        ),
+        (
+            "ignore regions",
+            &region,
+            person.clone(),
+            Options {
+                ignore: IgnoreMode::DropFrame,
+                ..person.clone()
+            },
+        ),
+        (
+            "excluded class",
+            &car,
+            person.clone(),
+            Options {
+                excluded: Excluded::DropFrame,
+                ..person.clone()
+            },
+        ),
+    ];
+    for (what, change, trains, does_not) in cases {
+        let mut s = all_held(&[]);
+        s[1].frames.iter_mut().for_each(change);
+        let e = format!("{:#}", plan(&s, &trains).unwrap_err());
+        assert!(e.contains("disagree"), "{what}: {e}");
+        let e = format!("{:#}", plan(&s, &does_not).unwrap_err());
+        assert!(!e.contains("disagree"), "{what}: {e}");
+        assert!(e.contains("review more frames with objects"), "{what}: {e}");
+    }
 }
 
 #[test]
@@ -477,21 +739,73 @@ fn the_warning_names_ten_days_and_counts_the_rest() {
         w[0]
     );
     assert!(!w[0].contains("2026-09-11"), "{}", w[0]);
+    // Ten over all the groups of exports, not in each.
+    let many = |cam: &str, tag: &str, n: usize, split: SplitHint| -> Vec<Frame> {
+        (1..=n)
+            .flat_map(|i| fr(cam, &day(i), tag, 1, "person", split))
+            .collect()
+    };
+    let s = [
+        src(
+            "a",
+            vec![
+                many("c1", "a", 8, HELD),
+                many("c2", "a", 5, HELD),
+                other_days(),
+            ],
+        ),
+        src(
+            "b",
+            vec![many("c1", "b", 8, TRAIN), many("c3", "b", 3, HELD)],
+        ),
+        src(
+            "c",
+            vec![many("c2", "c", 5, TRAIN), many("c3", "c", 3, TRAIN)],
+        ),
+    ];
+    let p = plan(&s, &opts()).unwrap();
+    let w = says(&p, "disagree");
+    assert!(
+        w[0].contains(
+            "c1/2026-09-08 (for testing in a, for training in b); c2/2026-09-01, c2/2026-09-02 and \
+             3 more (for testing in a, for training in c); 3 day(s) (for testing in b, for \
+             training in c)"
+        ),
+        "{}",
+        w[0]
+    );
 }
 
-/// A class whose only boxes are on a disputed day says why it has none to train on.
+/// A class whose boxes are held out for a disputed day says so, with numbers that add up: every
+/// box of the class there counts, also those of the export that holds the day out.
 #[test]
 fn a_class_only_on_disputed_days_says_so() {
     let mut s = split_between_two();
-    s[1].frames
-        .iter_mut()
-        .flat_map(|f| &mut f.boxes)
-        .for_each(|b| b.class = "car".into());
+    for x in &mut s {
+        for f in x.frames.iter_mut().filter(|f| f.camera == "gate") {
+            f.boxes.iter_mut().for_each(|b| b.class = "car".into());
+        }
+    }
     let p = plan(&s, &opts()).unwrap();
     let w = says(&p, "class 'car' has no training box");
-    assert_eq!(w.len(), 1, "{:?}", p.warnings);
+    assert_eq!(
+        w,
+        [
+            "class 'car' has no training box: its 25 box(es) are only on camera days the exports \
+             disagree about, which are used for testing only, so the model cannot learn it; \
+             review frames with it from other camera days, or export again with one split that \
+             has these boxes in training, and leave out the exports it replaces"
+        ]
+    );
+    // Some on a day the exports agree to hold out.
+    s[0].frames.extend(fr("pond", D1, "p", 7, "car", HELD));
+    let p = plan(&s, &opts()).unwrap();
+    let w = says(&p, "class 'car' has no training box");
     assert!(
-        w[0].contains("15 of its box(es) are on camera days the ticked exports disagree about"),
+        w[0].contains(
+            "its 32 box(es) are only in held-out frames: 25 on camera days the exports disagree \
+             about (used for testing only), 7 on others, so the model cannot learn it"
+        ),
         "{}",
         w[0]
     );

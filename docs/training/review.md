@@ -135,7 +135,8 @@ rejected before the frame can be saved as reviewed.
 - **Select** a box by clicking it. **Draw** a new one by dragging on the image.
 - **Resize** the selected box by dragging any edge or corner, or **move** it by dragging inside it. Touch
   screens show handles at the corners and sides instead; a small box gets corners only, and a very small one
-  none, so a drag moves it. A moved or resized box is accepted.
+  none, so a drag moves it. A moved or resized box is accepted. Any key pressed during the drag ends it where
+  the box is by then (undo takes it back to its start), except the save key (below), Space and `h`.
 - **Deciding a box moves to the next one**: the next likely (★) box, then the next flagged (`?`) one, then the
   next pending one, then each accepted or rejected box not checked yet (the check pass, marked *to check*).
 - **Zoom.** The frame is a zoomable editor. The wheel always zooms over it, up to 16x, with sharp pixels at
@@ -160,18 +161,22 @@ The colours are in the legend under the frame (on two lines where one is too nar
 
 ### While a save is on its way
 
-**Save & next** pauses the page until the next frame is on screen: nothing edits a box, moves on or saves
-again, so no edit is lost with the frame you leave or lands on the next one. On a slow save the frame dims and
-says *Saving…*, then *Saved. Loading the next frame…*. Scrolling and leaving through a link stay possible. A
-drag that is still running when you press the save key stops where it began. A key you still hold when the
-next frame comes does nothing until you press it again.
+**Save & next** and **Skip** (it saves the frame as skipped) pause the page until the next frame is on screen:
+nothing edits a box, moves on or saves again, so no edit is lost with the frame you leave or lands on the next
+one. When that takes more than a second the frame dims and the page says *Saving…*, then *Saved. Loading the
+next frame…*. The page still scrolls with the wheel (over the frame it zooms), a finger, Page Up, Page Down,
+Home and End, but not with the arrow keys or Space. The View sliders and links work too. A drag that is still
+running when you press the save key stops where it began. A key you still hold when the next frame comes does
+nothing until you press it again, except Space (pan) and `h` (hide the boxes), which go on working, unless the
+focus is on a control that takes the key itself (a list, slider or text field; for Space also a button or a
+checkbox).
 
 | What happens | What the page does |
 |---|---|
-| The save is refused | The frame and your edits stay on screen, with the reason. When the frame changed since you opened it, **Reload frame** shows what is stored and drops your edits. |
-| No answer within 20 s | The page is free again and your edits are kept. The save may or may not have arrived: save again. If that is refused, the earlier save may be your own: **Reload frame** shows it. |
-| Saved, but the next frame does not come within 20 s | The page says the frame is saved. **Next** tries again. |
-| You reload the page during a save | The frame opens with your edits if the save had not arrived, else as it was saved. |
+| The save is refused | The frame and your edits stay on screen, with the reason. When the frame changed since you opened it, **Reload frame** shows what is stored and drops your edits. A filter you changed just before applies from the next frame. |
+| No answer within 20 s (counted again after you sign in) | The page is free again and your edits are kept. The save may or may not have arrived: press the same button again. If that is refused, the earlier save may be your own: **Reload frame** shows it. |
+| Saved, but the next frame is not there within the same 20 s | The page says the frame is saved. **Next** tries again. |
+| You reload the page during a save | The frame opens with your edits if the save had not arrived, else as it was saved. Edits made after a save that got no answer are dropped when that save arrived after all; the page says so. |
 
 ### What is around the frame
 

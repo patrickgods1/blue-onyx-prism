@@ -1526,25 +1526,43 @@ From a save until the next frame is on screen the Review page is locked, so an e
 frame it was made on, never lands on the next one, and an error always belongs to the frame on screen
 ([While a save is on its way](training/review.md#while-a-save-is-on-its-way)).
 
-- One rule says what is stopped: `ReviewRules.lockRule`. One capture-phase listener per event type applies it
-  to the whole page (`assets/review-lock.js`): a new control is covered without knowing of it, and no handler
-  asks whether a save is running.
-- What ends a gesture (keyup, pointerup, pointercancel), scrolling, links and an open dialog's keys pass. The
-  sign-in dialog opens during a save and holds its request.
+- One rule says what is stopped: `ReviewRules.lockRule`. One capture-phase listener per event type of
+  `ReviewRules.LOCK_STOPS` applies it (`assets/review-lock.js`): keys on the whole page, everything else
+  inside Review. A new control is covered without knowing of it, and no handler asks whether a save is running.
+- What ends a gesture (keyup, pointerup, pointercancel), scrolling, links and an open dialog's keys pass. So
+  do the sliders: each changes the view only. A new slider that edits needs a rule of its own.
 - A key held or a button pressed across the lock's start or end stays stopped until it is pressed again. That
   goes by new presses, not keyups, because macOS sends no keyup for a key let go while Cmd is down.
+- Keys that only set a held state (Space to pan, `h` to hide the boxes; `holds` in `assets/review.js`) reach
+  the page all the same: Space may still be down on the next frame, where a drag must pan and not draw. A
+  control with the focus that uses the key itself keeps it (Space: a button, select, checkbox, slider or text
+  field; `h`: a select, slider or text field).
 - Page work that is no event (a filter's delayed reload, a job's or a bulk action's end, Rescan, the index
-  refresh, a spot's answer) goes through `whenFree` and runs after the lock. New code that changes the frame
-  or its boxes after a request does the same.
+  refresh, the answer to *this spot on all frames*) goes through `whenFree` and runs after the lock. New code
+  that changes the frame or its boxes after a request does the same. The other spot answers (forget, park,
+  camera moved) touch neither and do not wait.
+- *This spot on all frames* changes the frame on screen right after the question, before the request
+  (`spotEverywhere`), so a save before the answer holds the decision. It asks about the box as it was counted:
+  a box edited meanwhile (class, place, reason) stops it. The answer drops the labels fetched ahead for the next
+  frame (`prefetched`), which are from before the server wrote.
+- After a save that did not land, `whenFree` in `assets/review.js` refreshes the counts only: the frame and
+  the error stay. A result is added after that error (`sayToo`), which goes when its frame goes (`sayHere`).
 - `save` in `assets/review.js` calls off a frame change still on its way (`callOffNext`) and stops a drag
-  (`abortGesture`) before it reads the boxes.
+  (`abortGesture`) before it reads the boxes. Every other key ends a drag first, where the box is (`endDrag`
+  in the keydown handler; not Space and `h`), and so does an edit that comes without a key (`snapshot`). The
+  undo step `abortGesture` takes back is then always the drag's own. A frame that was coming goes back where it
+  came from (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
   answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
-  the save may still land: `cur.unsure` words the next refusal.
+  the save may still land: `cur.sent` keeps what it sent and words the next refusal.
+- Only a 4xx, or a refusal in the body, says that a save was not stored (`notStored`). After a 5xx, which can
+  come after the write, or an answer that could not be read, `cur.sent` stays.
+- The sign-in dialog opens during a save and holds its request. The time limit does not run out while it is
+  open and starts again when it closes.
 - `cur.revision` takes the save answer's revision as soon as it lands, so a second save of the same frame is
   no conflict when the next frame failed to load.
-- A draft kept while its save has no answer is marked `saving` (`ReviewDraft.draftOf`), so a reload does not
-  say that someone else saved the frame.
+- A draft kept while its save has no answer holds what that save sent (`ReviewDraft.draftOf`). A reload then
+  tells its own save from someone else's, and says so when edits made after that save were dropped.
 
 ### Protected and reopened frames
 
@@ -1952,11 +1970,11 @@ flowchart TD
   `MIN_VALID_GROUPS` (3) camera days it falls back to a frame-by-frame split, with a warning.
 - Validation adds whole days up to `VALID_CLASS_FLOORS`.
 - Listed held-out days (`Options.frozen_heldout`) are held out even from an older export's train split.
-- A camera day the ticked exports disagree about (held out in one, not in another) is used for testing only,
+- A camera day the exports of a run disagree about (held out in one, not in another) is used for testing only,
   with a warning (`disputed_days`, `Stats.disputed_days`): frames of one day are near copies, so the scores
   would read too high. It is found after the duplicates are removed and then treated like a listed day, so no
-  fallback split trains on it; but where one other day is left, that day trains whole instead of being split
-  frame by frame. A split inside one export stays that export's.
+  fallback split trains on it; but where one other day is left, it is used whole for training and validation
+  instead of being split frame by frame. A split inside one export stays that export's.
 - Ignore mode: `dataset::IgnoreMode`.
 - Static cap (`Options::static_cap`): `collect/labels/statics.rs`, pure; persons and animals never
   form spots.

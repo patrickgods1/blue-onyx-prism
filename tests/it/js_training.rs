@@ -11,7 +11,7 @@
 use crate::js_harness::{have_node, run_node_ok};
 
 /// A stub DOM with the selectors the tab scripts use (`tag`, `#id`, `.cls`, `[attr]`,
-/// `[attr="v"]`, `:checked`, the descendant combinator and `,`), a fake clock behind `setTimeout`
+/// `[attr="v"]`, `:checked`, `:not(:disabled)`, the descendant combinator and `,`), a fake clock behind `setTimeout`
 /// and a fake `fetch` the driver answers. `process.argv[2]` is the assets folder.
 const KIT: &str = r##"
 const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
@@ -22,7 +22,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await tick(); };
 // One compound selector ("tr[data-run=\"a\"]", ".tr-settings", "input:checked") as a test.
 function compound(s) {
   const tests = [];
-  const re = /^([a-z][a-z0-9]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(checked)/gi;
+  const re = /^([a-z][a-z0-9]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(checked)|:(not\(:disabled\))/gi;
   let m, at = 0;
   while ((m = re.exec(s)) && m.index === at) {
     at = re.lastIndex;
@@ -31,6 +31,7 @@ function compound(s) {
     else if (m[3]) { const c = m[3]; tests.push(e => e.classList.contains(c)); }
     else if (m[4]) { const k = m[4], v = m[5]; tests.push(e => e.hasAttribute(k) && (v === undefined || e.getAttribute(k) === v)); }
     else if (m[6]) tests.push(e => !!e.checked);
+    else if (m[7]) tests.push(e => !e.disabled);
   }
   if (at !== s.length) throw new Error('the stub DOM cannot match ' + JSON.stringify(s));
   return e => tests.every(t => t(e));
@@ -532,6 +533,38 @@ fn the_runs_line_names_each_run() {
   assert.strictEqual(form.querySelector('#train-name-hint').textContent, '4 runs: each gets its own name (<scene>-<model>-<date>).');
   m1.checked = false; m2.checked = false; m1.dispatch('change');
   assert.strictEqual(bar.textContent, 'Tick a model to train.', 'no model ticked');
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##);
+}
+
+/// The pre-flight report's line on camera days the exports disagree about: frames and days, each
+/// with its own singular, the same words as `train prepare --dry-run` (`preflight::text`).
+#[test]
+fn the_preflight_counts_frames_and_days_the_exports_disagree_about() {
+    if !have_node() {
+        return;
+    }
+    run(r##"
+(async () => {
+  const show = async (moved, days, repeats) => {
+    const ds = h('input', {type: 'checkbox', name: 'dataset', value: '/exports/a', checked: true});
+    const form = h('form', {id: 'train'}, [ds, h('div', {id: 'train-balance'}), h('div', {id: 'train-balance-preview'})]);
+    form.elements = {};
+    const pre = h('div', {id: 'train-preflight'});
+    const report = {train_frames: 9, disputed_moved: moved, disputed_days: days, duplicates_dropped: repeats};
+    const W = page({path: '/train/train', body: h('body', {}, [form, pre]), scripts: TRAIN_TAB,
+      route: req => req.url === '/v1/train/balance-preview' ? {json: {success: true, runs: [{scene: 'all', preflight: report}]}} : null});
+    await W.advance(1000);
+    return pre.textContent;
+  };
+  const words = ' the exports disagree about (used for testing only)';
+  const many = await show(24, 2, 3);
+  assert.ok(many.includes('Left out of training: 3 that repeat a frame of another export; 24 frames of 2 camera days' + words + '.'), many);
+  const one = await show(1, 1, 0);
+  assert.ok(one.includes('Left out of training: 1 frame of 1 camera day' + words + '.'), one);
+  const none = await show(0, 0, 0);
+  assert.ok(!none.includes('disagree') && none.includes('9 training frames'), none);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 "##);

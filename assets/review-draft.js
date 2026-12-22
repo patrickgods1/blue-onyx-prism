@@ -14,11 +14,16 @@
     return cur && dirty ? 'save' : 'drop';
   }
 
-  // The draft of frame `cur` as storage keeps it. `saving`: a save of these edits is on its way, or
-  // got no answer: it may have landed by the time the page is back.
-  function draftOf(cur, selected, saving) {
+  // Labels as text, to tell whether they were edited since: without the page's own `_` fields.
+  function textOf(labels) {
+    return JSON.stringify(labels, function (k, v) { return k.charAt(0) === '_' ? undefined : v; });
+  }
+
+  // The draft of frame `cur` as storage keeps it. `sent` (`cur.sent`): the labels, as text, of a save
+  // that is on its way or got no answer: it may have landed by the time the page is back.
+  function draftOf(cur, selected) {
     var d = { id: cur.frame, rev: cur.revision, labels: cur.labels, selected: selected };
-    if (saving) d.saving = true;
+    if (cur.sent) d.sent = cur.sent;
     return d;
   }
 
@@ -27,13 +32,14 @@
   //   'other'    another frame's: dropped, nothing said
   //   'stale'    this frame, saved by someone since (or the draft has no box list): dropped, and
   //              the page says the edits were dropped (nobody's edits are overwritten unseen)
-  //   'sent'     as stale, but the draft's own save was on its way: most likely that save, so the
+  //   'sent'     as stale, but the draft is what its own save sent: most likely that save, so the
   //              page does not say that someone else saved the frame
+  //   'edited'   as sent, but edited after that save went out: those edits are dropped
   //   'restore'  this frame at the same revision: dropped from storage, its labels back on screen
   function restoreChoice(draft, id, rev) {
     var v = globalThis.PrismDraft.verdict(draft, id, rev);
     if (v === 'none' || v === 'other') return v;
-    if (v === 'drop' && draft.saving) return 'sent';
+    if (v === 'drop' && draft.sent) return textOf(draft.labels) === draft.sent ? 'sent' : 'edited';
     if (v === 'drop' || !draft.labels || !Array.isArray(draft.labels.boxes)) return 'stale';
     return 'restore';
   }
@@ -58,6 +64,6 @@
   }
 
   globalThis.ReviewDraft = {
-    keepChoice: keepChoice, draftOf: draftOf, restoreChoice: restoreChoice, selectedOf: selectedOf, linkFrame: linkFrame, start: start
+    keepChoice: keepChoice, textOf: textOf, draftOf: draftOf, restoreChoice: restoreChoice, selectedOf: selectedOf, linkFrame: linkFrame, start: start
   };
 })();

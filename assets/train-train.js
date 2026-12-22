@@ -742,9 +742,12 @@
         [p.parked_capped, "over the parked-spot cap"],
         [p.static_capped, "showing nothing but parked objects, over the cap per static spot (" + p.static_spots + " spot" + (p.static_spots === 1 ? "" : "s") + " in the data; change the cap on the Refine tab)"],
         [p.duplicates_dropped, "that repeat a frame of another export"],
-        [p.disputed_moved, "of camera days the ticked exports disagree about (used for testing only)"],
         [p.scene_filtered, "outside this run's scenes"]
       ].filter(function (x) { return x[0] > 0; }).map(function (x) { return x[0] + " " + x[1]; });
+      if (p.disputed_moved > 0) {
+        left.push(PrismFmt.plural(p.disputed_moved, "frame") + " of " + PrismFmt.plural(p.disputed_days, "camera day") +
+          " the exports disagree about (used for testing only)");
+      }
       if (left.length) d.appendChild(mk("p", "muted small", "Left out of training: " + left.join("; ") + "."));
       if (p.ignore_kept > 0) {
         var per = Object.keys(p.ignore_boxes_background || {}).sort().map(function (k) { return k + " " + p.ignore_boxes_background[k]; });

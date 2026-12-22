@@ -219,8 +219,6 @@ fn the_report_counts_splits_scenes_and_the_bulk_share() {
     );
 }
 
-/// The pre-flight says when the memory commit check would refuse a run started now (the dev box:
-/// 5 GB free, no growth on C:), with the checkbox's words, and is silent when it fits.
 /// A camera day the exports disagree about: counted in the report and its text, and named in the
 /// warnings of the plan the page and `train prepare --dry-run` show.
 #[test]
@@ -241,9 +239,30 @@ fn a_disputed_camera_day_is_counted_and_named() {
     let r = report(&p, &s, &opts(), None);
     assert_eq!((r.disputed_moved, r.heldout_frames), (7, 27));
     assert_eq!(serde_json::to_value(&r).unwrap()["disputed_moved"], 7);
-    let line = "left out: 7 frame(s) of camera days the ticked exports disagree about (used for \
-                testing only)\n";
+    let line = "left out: 7 frames of 1 camera day the exports disagree about (used for testing \
+                only)\n";
     assert!(text(&r).contains(line), "{}", text(&r));
+    assert_eq!(serde_json::to_value(&r).unwrap()["disputed_days"], 1);
+    // One frame, two days.
+    let mut one = r.clone();
+    one.disputed_moved = 1;
+    assert!(text(&one).contains("left out: 1 frame of 1 camera day the"));
+    let mut later = s.clone();
+    for (x, tag) in later.iter_mut().zip(["n", "o"]) {
+        let split = if tag == "n" {
+            SplitHint::Heldout
+        } else {
+            SplitHint::Train
+        };
+        let name = format!("day.held.2026-11-02.{tag}");
+        x.frames.push(frame(&name, "day", vec![cat()], split));
+    }
+    let p2 = planned(&later, &opts()).unwrap();
+    let t2 = text(&report(&p2, &later, &opts(), None));
+    assert!(
+        t2.contains("left out: 8 frames of 2 camera days the"),
+        "{t2}"
+    );
     assert!(
         says(
             &r.warnings,
@@ -263,6 +282,8 @@ fn a_disputed_camera_day_is_counted_and_named() {
     assert!(!text(&report(&p, &s, &opts(), None)).contains("disagree"));
 }
 
+/// The pre-flight says when the memory commit check would refuse a run started now (the dev box:
+/// 5 GB free, no growth on C:), with the checkbox's words, and is silent when it fits.
 #[test]
 fn the_preflight_shows_a_memory_refusal_with_the_override() {
     use crate::training::commit::tests::{headroom, this_box};
