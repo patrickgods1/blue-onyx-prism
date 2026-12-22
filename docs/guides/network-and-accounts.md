@@ -531,7 +531,8 @@ their own code as the service.
 
 - The Config page shows the three read-only, and `POST /config` refuses a changed value.
 - To change one, edit the config file (`--onnxruntime-dir` and `--openvino-dir` work too; `download_dir`
-  has no flag), then restart.
+  has no flag), then restart the service or the program: **Restart server** cannot replace a library that is
+  already loaded.
 - `onnxruntime_dir` must be a folder: a file there is refused and the search goes on, while
   `ORT_DYLIB_PATH`, which only whoever controls the service can set, may name a file.
 

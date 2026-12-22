@@ -1,18 +1,21 @@
 //! `<auth>/.lock`: the one lock of the secrets folder. Every read-modify-write of a file in
-//! `auth/` (accounts, the setup code, the admin token's move) holds it, in the service and in the
-//! CLI alike, so two writers never lose each other's change. It is held for one read, change and
-//! rename, never while a password is hashed (hash first, then lock, read again, apply, write).
+//! `auth/` (accounts, the setup code, sessions and devices, the API tokens, the generated HTTPS
+//! certificate) holds it, in the service and in the CLI alike, so two writers never lose each
+//! other's change. It is held for one read, change and rename, never while a password is hashed or
+//! a certificate made (hash first, then lock, read again, apply, write).
 //!
 //! The pattern of `.labels.lock` (`collect::labels`): a zero-byte file never deleted, an `fs4`
 //! exclusive lock polled with a short backoff, the lock released explicitly on drop. Unlike label
 //! writes, which go on without a lock that cannot work, an account change fails closed: a lock
-//! that cannot be taken within [`LOCK_WAIT`] is an error and nothing is written.
+//! that cannot be taken within [`LOCK_WAIT`] is an error and nothing is written ([`lock`],
+//! [`lock_within`]). Only the certificate may go on without it ([`crate::tls`], "One writer"),
+//! which is why [`acquire`] says which way it failed ([`NoLock`]).
 //!
 //! The lock is per open file, so it also orders threads of one process (each call opens its own
 //! handle) on every OS.
 
 use crate::private_dir::nofollow;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,14 +51,44 @@ pub fn lock(auth: &Path) -> Result<AuthLock> {
 
 /// [`lock`] with its own longest wait.
 pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
+    acquire(auth, wait).map_err(|e| match e {
+        NoLock::Held { .. } => anyhow::anyhow!(
+            "{e}, so nothing was changed. Try again; if it persists, restart the service"
+        ),
+        NoLock::Unusable { .. } => anyhow::anyhow!(
+            "{e}, so nothing was changed; check that this runs as the service's account (the \
+             folder is readable by it and administrators only) and keep the data folder on a \
+             local disk"
+        ),
+    })
+}
+
+/// Why there is no lock.
+#[derive(Debug, thiserror::Error)]
+pub enum NoLock {
+    /// Another process kept it for the whole wait.
+    #[error(
+        "{} stayed locked for {} s: another blue-onyx-prism process (the service or a command) \
+         holds it and seems stuck",
+        path.display(),
+        wait.as_secs()
+    )]
+    Held { path: PathBuf, wait: Duration },
+    /// The file does not open, or this disk has no locks.
+    #[error("could not lock {} ({source})", path.display())]
+    Unusable {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+/// Take `<auth>/.lock`, waiting at most `wait`; for a caller that may go on without it.
+pub fn acquire(auth: &Path, wait: Duration) -> std::result::Result<AuthLock, NoLock> {
     let path = auth.join(LOCK_FILE);
-    let file = open(&path).with_context(|| {
-        format!(
-            "opening the lock {}; check that this runs as the service's account (the folder \
-             is readable by it and administrators only)",
-            path.display()
-        )
-    })?;
+    let file = match open(&path) {
+        Ok(f) => f,
+        Err(source) => return Err(NoLock::Unusable { path, source }),
+    };
     let waited = crate::fsx::lock_wait_with(
         &file,
         crate::fsx::LockKind::Exclusive,
@@ -65,18 +98,10 @@ pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
     );
     match waited {
         Ok(crate::fsx::Waited::Held) => Ok(AuthLock { file, path }),
-        Ok(crate::fsx::Waited::TimedOut | crate::fsx::Waited::Stopped) => bail!(
-            "{} stayed locked for {} s, so nothing was changed: another blue-onyx-prism \
-             process (the service or a command) is changing accounts and seems stuck. Try \
-             again; if it persists, restart the service",
-            path.display(),
-            wait.as_secs()
-        ),
-        Err(e) => bail!(
-            "could not lock {} ({e}), so nothing was changed; keep the data folder on a \
-             local disk",
-            path.display()
-        ),
+        Ok(crate::fsx::Waited::TimedOut | crate::fsx::Waited::Stopped) => {
+            Err(NoLock::Held { path, wait })
+        }
+        Err(source) => Err(NoLock::Unusable { path, source }),
     }
 }
 
@@ -124,6 +149,8 @@ mod tests {
         );
         assert!(started.elapsed() >= Duration::from_millis(100));
         assert!(e.contains("nothing was changed"), "{e}");
+        // The certificate's writer waits for it too, so the text names no kind of change.
+        assert!(!e.contains("accounts"), "{e}");
         drop(held);
         let again = lock_within(&dir, Duration::from_millis(100)).unwrap();
         drop(again);

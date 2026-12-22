@@ -25,6 +25,24 @@
 //! Changes found while running are not replaced: the file may be mid-write by `tls-regenerate`,
 //! and the certificate in memory keeps serving until a good pair is on disk.
 //!
+//! # One writer
+//!
+//! The service, `setup-code`, `tls-fingerprint` and `tls-regenerate` may all write the pair, and
+//! the fingerprint a command prints must be the one the service serves. So every write holds
+//! `<data root>/auth/.lock` ([`crate::accounts::lock`]), and all but `tls-regenerate` read the
+//! pair again once they have it: one that another process made or renewed meanwhile is used, not
+//! replaced. A pair that does not load is judged only under the lock too, since the key is written
+//! before the certificate and a reader between the two sees a pair that does not go together. The
+//! new pair is made before the lock is taken, and a good pair needs no lock at all.
+//!
+//! No lock within [`LOCK_WAIT`]:
+//! - The lock cannot work (its file does not open, a disk without locks): the write goes on
+//!   without it, with a warning. Two certificates are a lesser fault than none.
+//! - Another process holds it all that time (it is stuck: a lock is held for milliseconds): the
+//!   service makes a missing or damaged pair without it, with a warning, or the web UI would stay
+//!   down as long as that process lives. A renewal is put off, since the certificate there still
+//!   serves. A command is an error and writes nothing.
+//!
 //! # Own files
 //!
 //! Used as given (the chain allowed, leaf first; the key as PKCS#8, PKCS#1 or SEC1), never
@@ -44,6 +62,7 @@
 //! default is never relied on. TLS 1.2 and 1.3 (rustls' defaults), ALPN `http/1.1` only, no
 //! client certificates.
 
+use crate::accounts::lock::{self, AuthLock, NoLock};
 use crate::config::Config;
 use anyhow::{Context, Result, bail};
 use arc_swap::ArcSwap;
@@ -77,6 +96,9 @@ pub const RENEW_BEFORE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const WARN_BEFORE: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// Most often a handshake checks the files.
 pub const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// Longest wait for `auth/.lock` (module docs, One writer). Shorter than an account change's: the
+/// HTTPS listener is down meanwhile, and a stop waits for it (`server::listen::SERVER_STOP_BOUND`).
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// The crypto provider of every TLS config here: aws-lc-rs, the one rustls is built with.
 pub fn provider() -> Arc<CryptoProvider> {
@@ -533,14 +555,19 @@ pub fn expiry(not_after: Option<SystemTime>, now: SystemTime, generated: bool) -
     }
 }
 
-/// Write a new pair under `<data_root>/auth/tls` (key first: a reader that sees the new
-/// certificate finds its key) and load it.
-fn write_generated(data_root: &Path, identity: &Identity, now: SystemTime) -> Result<Loaded> {
-    let auth = crate::private_dir::ensure(data_root)?;
-    let dir = crate::private_dir::ensure_child(&auth, DIR_NAME)?;
-    let made = generate(identity, now)?;
+/// `auth/.lock`, or why a write of the pair goes on without it.
+type Lock = std::result::Result<AuthLock, NoLock>;
+
+/// Write `made` as the pair under `<auth>/tls` (key first: a reader that sees the new certificate
+/// finds its key) and load it. A write without the lock is warned about once it is done: a write
+/// that fails is tried again and again, and its callers log that error only now and then.
+fn write_generated(auth: &Path, made: &Generated, lock: &Lock) -> Result<Loaded> {
+    let dir = crate::private_dir::ensure_child(auth, DIR_NAME)?;
     crate::private_dir::write_file(&dir, KEY_FILE, &made.key_pem)?;
     crate::private_dir::write_file(&dir, CERT_FILE, &made.cert_pem)?;
+    if let Err(e) = lock {
+        warn!("{e}; wrote the HTTPS certificate without the lock");
+    }
     read_pair(&dir.join(CERT_FILE), &dir.join(KEY_FILE)).map_err(|p| match p {
         PairProblem::Missing => anyhow::anyhow!(
             "the certificate written to {} is gone again; check what else writes there",
@@ -560,6 +587,86 @@ pub enum Mode {
     Report,
 }
 
+/// What a write does when another process holds `auth/.lock` past the wait (module docs, One
+/// writer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IfHeld {
+    /// Write without it.
+    GoOn,
+    /// Write nothing: an error.
+    Fail,
+}
+
+/// Take `<auth>/.lock` for a write of the pair. `Ok` of a [`NoLock`]: go on without it.
+fn lock_pair(auth: &Path, wait: Duration, if_held: IfHeld) -> Result<Lock> {
+    match lock::acquire(auth, wait) {
+        Err(e @ NoLock::Held { .. }) if if_held == IfHeld::Fail => bail!(
+            "{e}, so the HTTPS certificate was not written. Try again; if it persists, restart \
+             the service"
+        ),
+        lock => Ok(lock),
+    }
+}
+
+/// Why a generated pair on disk calls for a new one.
+#[derive(Debug)]
+enum Need {
+    /// There is none.
+    Missing,
+    /// It does not load: why.
+    Damaged(String),
+    /// Under [`RENEW_BEFORE`] left ([`Mode::Serve`] only): it still serves.
+    Renewal(Loaded),
+}
+
+/// The generated pair at `cert` / `key` when it is good for `mode` at `now`.
+fn good_pair(
+    cert: &Path,
+    key: &Path,
+    now: SystemTime,
+    mode: Mode,
+) -> std::result::Result<Loaded, Need> {
+    match read_pair(cert, key) {
+        Ok(l) if mode == Mode::Serve && expiry(l.not_after, now, true) == Expiry::Renew => {
+            Err(Need::Renewal(l))
+        }
+        Ok(l) => Ok(l),
+        Err(PairProblem::Missing) => Err(Need::Missing),
+        Err(PairProblem::Bad(why)) => Err(Need::Damaged(why)),
+    }
+}
+
+/// A generated pair good for `mode`: a new one, or the one on disk when it is good by the time
+/// the lock is held (another process made it, or was half way through writing it). For a caller
+/// that found none; it must not hold `auth/.lock`. With the pair, why it was made (None: found).
+fn make_pair(
+    data_root: &Path,
+    identity: &dyn Fn() -> Identity,
+    now: SystemTime,
+    mode: Mode,
+    wait: Duration,
+    if_held: IfHeld,
+) -> Result<(Loaded, Option<Need>)> {
+    // Before the lock: naming this machine may run a program that takes seconds.
+    let made = generate(&identity(), now)?;
+    let auth = crate::private_dir::ensure(data_root)?;
+    let lock = lock_pair(&auth, wait, if_held)?;
+    let dir = auth.join(DIR_NAME);
+    let need = match good_pair(&dir.join(CERT_FILE), &dir.join(KEY_FILE), now, mode) {
+        Ok(found) => return Ok((found, None)),
+        Err(need) => need,
+    };
+    if mode == Mode::Report
+        && let Need::Damaged(why) = &need
+    {
+        bail!(
+            "{why}. Run `blue-onyx-prism tls-regenerate` to replace the pair (browsers then ask \
+             once more)"
+        );
+    }
+    Ok((write_generated(&auth, &made, &lock)?, Some(need)))
+}
+
 /// The certificate of `source` at `now`: the generated pair (made when missing; replaced when
 /// damaged or due for renewal as `mode` allows), or the own files.
 pub fn load(
@@ -568,57 +675,75 @@ pub fn load(
     now: SystemTime,
     mode: Mode,
 ) -> Result<Loaded> {
+    load_within(source, identity, now, mode, LOCK_WAIT)
+}
+
+/// [`load`] with its own longest wait for `auth/.lock`.
+fn load_within(
+    source: &Source,
+    identity: &dyn Fn() -> Identity,
+    now: SystemTime,
+    mode: Mode,
+    wait: Duration,
+) -> Result<Loaded> {
     let (cert, key) = source.paths();
-    match source {
+    let data_root = match source {
         Source::Files { .. } => {
             let loaded = read_pair(&cert, &key).map_err(|p| own_files_error(&cert, &key, p))?;
             note_expiry(&loaded, source, now);
-            Ok(loaded)
+            return Ok(loaded);
         }
-        Source::Generated { data_root } => {
-            // The folders first: their protection is checked on every start.
-            let auth = crate::private_dir::ensure(data_root)?;
-            crate::private_dir::ensure_child(&auth, DIR_NAME)?;
-            let loaded = match read_pair(&cert, &key) {
-                Ok(l) => l,
-                Err(PairProblem::Missing) => {
-                    let l = write_generated(data_root, &identity(), now)?;
-                    info!(
-                        cert = %cert.display(),
-                        fingerprint = %l.fingerprint,
-                        "created a self-signed HTTPS certificate; browsers warn about it once, \
-                         compare the fingerprint they show with this one before accepting it"
-                    );
-                    return Ok(l);
-                }
-                Err(PairProblem::Bad(why)) => match mode {
-                    Mode::Report => bail!(
-                        "{why}. Run `blue-onyx-prism tls-regenerate` to replace the pair (browsers \
-                         then ask once more)"
-                    ),
-                    Mode::Serve => {
-                        warn!(
-                            "{why}; replacing it with a new self-signed certificate, so browsers \
-                             that accepted the old one ask once more"
-                        );
-                        return write_generated(data_root, &identity(), now);
-                    }
-                },
-            };
-            if mode == Mode::Serve && expiry(loaded.not_after, now, true) == Expiry::Renew {
-                let l = write_generated(data_root, &identity(), now)?;
-                info!(
-                    fingerprint = %l.fingerprint,
-                    "the HTTPS certificate had less than {} days left; made a new one, so \
-                     browsers ask once more",
-                    RENEW_BEFORE.as_secs() / DAY.as_secs()
-                );
-                return Ok(l);
-            }
+        Source::Generated { data_root } => data_root,
+    };
+    // The folders first: their protection is checked on every start.
+    let auth = crate::private_dir::ensure(data_root)?;
+    crate::private_dir::ensure_child(&auth, DIR_NAME)?;
+    let need = match good_pair(&cert, &key, now, mode) {
+        Ok(loaded) => {
             note_expiry(&loaded, source, now);
-            Ok(loaded)
+            return Ok(loaded);
         }
+        Err(need) => need,
+    };
+    let if_held = match (mode, &need) {
+        (Mode::Serve, Need::Missing | Need::Damaged(_)) => IfHeld::GoOn,
+        _ => IfHeld::Fail,
+    };
+    let (loaded, made) = match (
+        make_pair(data_root, identity, now, mode, wait, if_held),
+        need,
+    ) {
+        (Ok(pair), _) => pair,
+        (Err(e), Need::Renewal(present)) => {
+            warn!(
+                "could not renew the HTTPS certificate: {e:#}; the one there keeps serving, and \
+                 the renewal is tried again while the service runs"
+            );
+            return Ok(present);
+        }
+        (Err(e), _) => return Err(e),
+    };
+    match made {
+        None => note_expiry(&loaded, source, now),
+        Some(Need::Missing) => info!(
+            cert = %cert.display(),
+            fingerprint = %loaded.fingerprint,
+            "created a self-signed HTTPS certificate; browsers warn about it once, compare the \
+             fingerprint they show with this one before accepting it"
+        ),
+        Some(Need::Damaged(why)) => warn!(
+            fingerprint = %loaded.fingerprint,
+            "{why}; replaced it with a new self-signed certificate, so browsers that accepted \
+             the old one ask once more"
+        ),
+        Some(Need::Renewal(_)) => info!(
+            fingerprint = %loaded.fingerprint,
+            "the HTTPS certificate had less than {} days left; made a new one, so browsers ask \
+             once more",
+            RENEW_BEFORE.as_secs() / DAY.as_secs()
+        ),
     }
+    Ok(loaded)
 }
 
 /// The error of own files that do not load: what failed and what to do. It names no retry
@@ -665,9 +790,23 @@ fn note_expiry(loaded: &Loaded, source: &Source, now: SystemTime) {
     }
 }
 
-/// Replace the generated pair of `data_root` with a new one (`tls-regenerate`).
+/// Replace the generated pair of `data_root` with a new one (`tls-regenerate`), whatever is
+/// there. The caller must not hold `auth/.lock`.
 pub fn regenerate(data_root: &Path, identity: &Identity, now: SystemTime) -> Result<Loaded> {
-    write_generated(data_root, identity, now)
+    regenerate_within(data_root, identity, now, LOCK_WAIT)
+}
+
+/// [`regenerate`] with its own longest wait for `auth/.lock`.
+fn regenerate_within(
+    data_root: &Path,
+    identity: &Identity,
+    now: SystemTime,
+    wait: Duration,
+) -> Result<Loaded> {
+    let made = generate(identity, now)?;
+    let auth = crate::private_dir::ensure(data_root)?;
+    let lock = lock_pair(&auth, wait, IfHeld::Fail)?;
+    write_generated(&auth, &made, &lock)
 }
 
 /// A clock: the tests move it.
@@ -809,6 +948,11 @@ impl Resolver {
     /// Reload a changed pair, renew a generated one that is due, note an expiry once a day
     /// (blocking; [`Resolver::maybe_check`] runs it on its own thread, the tests directly).
     pub fn refresh(&self) {
+        self.refresh_within(LOCK_WAIT);
+    }
+
+    /// [`Resolver::refresh`] with its own longest wait for `auth/.lock`.
+    fn refresh_within(&self, wait: Duration) {
         use crate::sync::LockExt;
         let now = (self.inner.clock)();
         let source = &self.inner.source;
@@ -848,12 +992,18 @@ impl Resolver {
         match (source, expiry(cur.not_after, now, source.generated())) {
             (_, Expiry::Fine) => {}
             (Source::Generated { data_root }, Expiry::Renew) => {
-                match write_generated(data_root, &(self.inner.identity)(), now) {
-                    Ok(l) => {
+                let who = self.inner.identity.as_ref();
+                match make_pair(data_root, who, now, Mode::Serve, wait, IfHeld::Fail) {
+                    Ok((l, made)) => {
                         info!(
                             fingerprint = %l.fingerprint,
-                            "renewed the HTTPS certificate ({} days or less were left); browsers \
-                             ask once more",
+                            "{} the HTTPS certificate ({} days or less were left); browsers ask \
+                             once more",
+                            if made.is_some() {
+                                "renewed"
+                            } else {
+                                "another process renewed"
+                            },
                             RENEW_BEFORE.as_secs() / DAY.as_secs()
                         );
                         self.inner.current.store(Arc::new(l));
@@ -862,8 +1012,9 @@ impl Resolver {
                         let mut noted = self.inner.noted_day.lock_recover();
                         if *noted != Some(day_of(now)) {
                             warn!(
-                                "could not renew the HTTPS certificate: {e:#}; it keeps serving \
-                                 until it expires. Check that the service may write in {}",
+                                "could not renew the HTTPS certificate: {e:#}; it keeps serving, \
+                                 and the renewal is tried again. Check that the service may \
+                                 write in {}",
                                 generated_dir(data_root).display()
                             );
                             *noted = Some(day_of(now));

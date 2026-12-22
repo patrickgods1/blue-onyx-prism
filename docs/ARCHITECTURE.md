@@ -375,7 +375,11 @@ flowchart TD
   slot at once (`replace_at_once`) and an old one that served finishes its requests. A disabled model's worker
   stops after its queue drains.
 - Runtime-level fields wait for a restart (`config_merge::pending` lists them, some as needing a process
-  restart).
+  restart: `PROCESS_GLOBALS`; *Restart server* leaves those as they run, so they stay listed,
+  `runner::Process::in_force`). A key read live must be in `config_merge::live_global` (a model entry's in
+  `LIVE_MODEL_FIELDS`), or its change is reported as waiting for a restart. The test
+  `config_reference_says_when_each_key_applies` holds these lists against the "Applies" words of
+  [reference/config.md](reference/config.md).
 - The time zone applies live too (`clock::change` in `apply_config`), only when it differs from what runs.
 - **Generations.** *Restart server* (`POST /config/restart`) cancels the generation token: the runner reloads
   the config file and builds the next generation while the old one serves, swaps it into `Shared` once none of
@@ -751,7 +755,8 @@ Accounts (`src/accounts/`):
 
 - `auth/users.json` fails closed: only a missing file is setup mode.
 - Argon2id behind a hashing semaphore.
-- Every `auth/` read-modify-write is under `auth/.lock`, and never while hashing.
+- Every `auth/` read-modify-write is under `auth/.lock` (`accounts/lock.rs`), and never while hashing. An
+  account change fails closed without the lock; only the [TLS certificate](#tls-certificate) may go on.
 - Sessions and device cookies (`accounts/sessions.rs`, `devices.rs`, `cookies.rs`) store only SHA-256 of their
   ids.
 - A new account starts at a random `generation` and a device stores its account's `created` (compared by
@@ -775,6 +780,14 @@ TLS (`tls.rs`):
 - an `auth` or `auth/tls` that is any reparse point (cloud-file placeholders too) is refused (`refuse_link`);
 - stable (browsers remember the exception per certificate), renewed under 30 days left, reloaded on file
   change;
+- one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
+  `auth/.lock`, and all but `tls-regenerate` read it again under the lock and use what another process made
+  meanwhile (`tls::make_pair`), so a printed fingerprint is the served one. The key is written before the
+  certificate, so a pair that does not go together is judged only under the lock. A good pair needs no lock, and
+  a handshake never waits for it (`Resolver::refresh` has its own thread);
+- without the lock (`tls::lock_pair`): one that cannot work is gone without, with a warning. One held past
+  `tls::LOCK_WAIT` (5 s, a stuck process) is an error for a command and puts a renewal off; the service makes a
+  missing or damaged pair without it, so that HTTPS does not stay down;
 - own `tls_cert_path`/`tls_key_path` are config-file only and never written;
 - `tls::pinned_client` (reqwest pinned to the cert's SHA-256) serves the CLI's `diagnostics`, the load test
   and `tests/common`'s `admin_client`;
@@ -809,6 +822,7 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - OpenVINO is found through `openvino-finder`. On Windows `OPENVINO_INSTALL_DIR` points it at
   `<download root>/openvino` when that folder is present; on Unix `backend/libs.rs` loads `openvino_c` by path
   from there. Without that folder the OS library path is used.
+- A process loads one OpenVINO: a changed `openvino_dir` needs a process restart once one is loaded.
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU

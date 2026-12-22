@@ -793,7 +793,8 @@ pub(super) enum ApplyWhen {
     Now,
     /// A server restart (a new registry generation) applies it.
     Restart,
-    /// Only a restart of the process applies it (the listener, the log file).
+    /// Only a restart of the process applies it (the listeners, the log file, the runtime
+    /// libraries).
     Process,
 }
 
@@ -2510,6 +2511,8 @@ mod tests {
             crate::config::LogFormat::Text => crate::config::LogFormat::Json,
             crate::config::LogFormat::Json => crate::config::LogFormat::Text,
         };
+        c.openvino_dir = Some("openvino-elsewhere".into());
+        c.onnxruntime_dir = Some("ort-elsewhere".into());
         let p = pending(&base, &c);
         assert_eq!(p.process.len(), ApplyWhen::PROCESS.len(), "{:?}", p.process);
         assert!(p.global.is_empty(), "{:?}", p.global);

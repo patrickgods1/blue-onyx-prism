@@ -357,7 +357,7 @@ pub struct ModelConfig {
     /// Load this model at startup. Disabled models stay in the config but are not loaded or
     /// served.
     pub enabled: bool,
-    /// Concurrent inferences of this model (None = the global `inflight`). Restart.
+    /// Concurrent inferences of this model (None = the global `inflight`). Model reload.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inflight: Option<usize>,
     /// OpenVINO GPU compile hint of this model, `latency` or `throughput` (None = the global

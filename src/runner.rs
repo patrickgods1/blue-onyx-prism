@@ -53,8 +53,8 @@ use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -464,6 +464,12 @@ struct Process {
     /// The HTTPS listener's settings at process start (`https_port`, `tls_cert_path`,
     /// `tls_key_path`): like the port, a change is pending until the process restarts.
     https: (u16, Option<PathBuf>, Option<PathBuf>),
+    /// `log_path` and `log_format` at process start: the log file is opened once.
+    log_file: (Option<PathBuf>, crate::config::LogFormat),
+    /// `openvino_dir` and `onnxruntime_dir` of the generation that first had that library loaded
+    /// (empty: none had), which the process keeps ([`Process::in_force`]).
+    openvino_dir: OnceLock<Option<PathBuf>>,
+    onnxruntime_dir: OnceLock<Option<PathBuf>>,
     /// What every generation's [`AppState`] shares ([`server::ProcessParts`]): the run's start,
     /// the config path, the log handle, the process-lifetime metrics (counters and histograms
     /// survive generation restarts), the live config store (revision, change log; a restart that
@@ -504,6 +510,9 @@ impl Process {
                 config.tls_cert_path.clone(),
                 config.tls_key_path.clone(),
             ),
+            log_file: (config.log_path.clone(), config.log_format),
+            openvino_dir: OnceLock::new(),
+            onnxruntime_dir: OnceLock::new(),
             parts: server::ProcessParts {
                 metrics: Arc::new(Metrics::new(crate::VERSION)),
                 config: config_store,
@@ -620,6 +629,43 @@ impl Process {
         }
     }
 
+    /// What runs in a generation of `config`: `config`, but every setting only a process restart
+    /// applies ([`crate::config_merge::PROCESS_GLOBALS`]) as this process has it, so that a changed
+    /// one stays pending until then. A runtime's folder is one of those only once its library is
+    /// loaded: a generation that is the first to load it takes `config`'s.
+    fn in_force(&self, config: &Config, openvino_loaded: bool, ort_loaded: bool) -> Config {
+        let mut running = config.clone();
+        running.normalize();
+        running.port = self.bound_port;
+        running.bind_address = self.bound_address;
+        (
+            running.https_port,
+            running.tls_cert_path,
+            running.tls_key_path,
+        ) = self.https.clone();
+        (running.log_path, running.log_format) = self.log_file.clone();
+        for (loaded, first, dir) in [
+            (
+                openvino_loaded,
+                &self.openvino_dir,
+                &mut running.openvino_dir,
+            ),
+            (
+                ort_loaded,
+                &self.onnxruntime_dir,
+                &mut running.onnxruntime_dir,
+            ),
+        ] {
+            if loaded {
+                first.get_or_init(|| dir.clone());
+            }
+            if let Some(kept) = first.get() {
+                dir.clone_from(kept);
+            }
+        }
+        running
+    }
+
     /// The `AppState` of a generation running `config` on `registry`.
     fn state_for(
         &self,
@@ -630,21 +676,12 @@ impl Process {
         shutdown: &CancellationToken,
         loaded_ort: Option<crate::resources::catalog::Flavor>,
     ) -> Arc<AppState> {
-        let mut running = config.clone();
-        running.normalize();
-        // What is running is the address bound at process start (a changed port or address
-        // shows as pending until the process restarts).
-        running.port = self.bound_port;
-        running.bind_address = self.bound_address;
-        (
-            running.https_port,
-            running.tls_cert_path,
-            running.tls_key_path,
-        ) = self.https.clone();
+        let openvino_loaded = registry.loaded_runtimes().openvino;
+        let running = self.in_force(config, openvino_loaded, loaded_ort.is_some());
         let resources = crate::resources::status::ResourcesCtx {
             provisioner: self.provisioner.clone(),
             provision: provision.clone(),
-            openvino_loaded: registry.loaded_runtimes().openvino,
+            openvino_loaded,
             ort_loaded: loaded_ort,
         };
         Arc::new(AppState::assemble(
@@ -1432,6 +1469,80 @@ mod tests {
         // New in this generation, or failed in the old one: nothing is served to protect.
         assert!(takeover_ready(&names(&["a"]), &names(&["b"])));
         assert!(takeover_ready(&[], &names(&["a"])));
+    }
+
+    /// *Restart server* builds a new generation, which leaves what only a process restart applies
+    /// as it was: each such setting ([`crate::config_merge::PROCESS_GLOBALS`]) stays pending. The
+    /// folder of a runtime does so only once its library is loaded.
+    #[test]
+    fn a_server_restart_keeps_what_only_a_process_restart_applies() {
+        use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending};
+        let dir = crate::test_dirs::TempDir::new("runner-in-force");
+        let start = Config {
+            download_dir: Some(dir.to_path_buf()),
+            ..Config::default()
+        };
+        let process = || {
+            Process::new(
+                &start,
+                dir.join("config.json"),
+                LogReloadHandle::detached(crate::config::LogLevel::Info),
+                Arc::new(Provisioner::new()),
+                Instant::now(),
+                start.port,
+            )
+        };
+        let edited = Config {
+            port: start.port + 100,
+            bind_address: std::net::Ipv4Addr::LOCALHOST.into(),
+            https_port: start.https_port + 100,
+            tls_cert_path: Some("cert.pem".into()),
+            tls_key_path: Some("key.pem".into()),
+            log_path: Some("logs-elsewhere".into()),
+            log_format: crate::config::LogFormat::Json,
+            openvino_dir: Some("openvino-elsewhere".into()),
+            onnxruntime_dir: Some("onnxruntime-elsewhere".into()),
+            ..start.clone()
+        };
+        let (was, now) = (flatten_all(&start), flatten_all(&edited));
+        for k in PROCESS_GLOBALS {
+            assert_ne!(was.get(*k), now.get(*k), "change {k} above");
+        }
+        // The keys whose old value still runs once `edited` was taken over by a restart.
+        let kept = |running: &Config| {
+            let p = pending(running, &edited);
+            assert!(p.global.is_empty() && p.models.is_empty(), "{p:?}");
+            let runs = flatten_all(running);
+            let kept: Vec<&str> = PROCESS_GLOBALS
+                .iter()
+                .copied()
+                .filter(|k| runs.get(*k) == was.get(*k))
+                .collect();
+            assert_eq!(p.process.len(), kept.len(), "{p:?}");
+            kept
+        };
+        let folders = ["openvino_dir", "onnxruntime_dir"];
+
+        // Both libraries loaded from the start: nothing of it is applied, at every restart.
+        let p = process();
+        assert_eq!(p.in_force(&start, true, true).log_path, None);
+        for _ in 0..2 {
+            assert_eq!(kept(&p.in_force(&edited, true, true)), PROCESS_GLOBALS);
+        }
+        // Loaded earlier, but not usable in this generation: still the one of this process.
+        assert_eq!(kept(&p.in_force(&edited, false, false)), PROCESS_GLOBALS);
+
+        // None loaded so far: the restart loads them from the new folders.
+        let p = process();
+        p.in_force(&start, false, false);
+        let mut others = PROCESS_GLOBALS.to_vec();
+        others.retain(|k| !folders.contains(k));
+        assert_eq!(kept(&p.in_force(&edited, false, false)), others);
+        assert_eq!(kept(&p.in_force(&edited, true, true)), others);
+        // And from then on those are the ones that stay.
+        let back = p.in_force(&start, true, true);
+        assert_eq!(back.openvino_dir, edited.openvino_dir);
+        assert_eq!(back.onnxruntime_dir, edited.onnxruntime_dir);
     }
 
     fn registry_of(models: &[(&str, crate::startup::ModelState)]) -> ModelRegistry {
