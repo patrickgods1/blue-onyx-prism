@@ -2395,7 +2395,7 @@ process.stdout.write(JSON.stringify({
   all: I.lines({ imported: 1, same: 2, untouched: 1, unchecked: 4, unmatched: 5, clashes: many }),
   none: I.lines(none),
   listed: I.listed(many),
-  few: I.listed(many.slice(0, 2)),
+  few: I.listed(many.slice(0, 2).concat(clash(2, 'changed_since_listed'))),
   one: I.question(many.slice(0, 1)),
   question: I.question(many),
   anyway: I.anyway(many),
@@ -2408,8 +2408,8 @@ process.stdout.write(JSON.stringify({
         got["all"],
         json!([
             "Imported 1 frame.",
-            "Left alone: 2 files already the same as in Review, 1 file not edited since the export, \
-             4 files not checked in X-AnyLabeling, 5 files without a frame in the dataset.",
+            "Left alone: 2 files already the same as in Review, 1 file with nothing new since \
+             the export or the last import, 4 files not checked in X-AnyLabeling, 5 files without a frame in the dataset.",
             "53 files not imported because Review may hold newer work: listed below."
         ])
     );
@@ -2420,7 +2420,8 @@ process.stdout.write(JSON.stringify({
         got["few"],
         json!([
             "ir/cam/2026-10-21/f0.jpg: its labels changed since the export",
-            "ir/cam/2026-10-21/f1.jpg: no usable record of its export, so it is not known what changed since"
+            "ir/cam/2026-10-21/f1.jpg: no usable record of its export, so it is not known what changed since",
+            "ir/cam/2026-10-21/f2.jpg: its labels changed since it was listed"
         ])
     );
     assert!(got["one"].as_str().unwrap().contains("on 1 frame with"));

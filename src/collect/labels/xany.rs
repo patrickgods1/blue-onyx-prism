@@ -15,11 +15,12 @@
 //! the label write lock, the first of these that holds decides ([`Importer::decide`]):
 //!
 //! 1. the frame is already what the import would make it: nothing is written;
-//! 2. its file is as exported, and it was exported as reviewed or its labels changed since: nothing
-//!    is written (the file holds nothing new);
+//! 2. its file is as at the export or the last import, and it was reviewed then or its labels changed
+//!    since: nothing is written (the file holds nothing new), unless its label file is gone;
 //! 3. its labels are as exported: imported;
 //! 4. else (or without a record of the frame) a [`Clash`]: left alone and listed, until the caller
-//!    names it with the revision it was listed at ([`ImportRequest::anyway`]).
+//!    names it with the revision it was listed at ([`ImportRequest::anyway`]); a frame no longer at
+//!    that revision is listed again ([`ClashWhy::ChangedSinceListed`]).
 //!
 //! A frame has one file: `<flat name>.json`, else the first that names it. Any other is an error.
 //!
@@ -230,7 +231,7 @@ pub fn rects(x: &XFile) -> (Vec<Rect>, Vec<String>) {
 }
 
 /// For each of `rects`, the box of `boxes` it is (its index): IoU >= [`IMPORT_MATCH_IOU`], one of the
-/// same label preferred, then the highest IoU; each box taken once.
+/// same label preferred, then one not rejected, then the highest IoU; each box taken once.
 fn matches(boxes: &[LabelBox], rects: &[Rect]) -> Vec<Option<usize>> {
     let mut taken = BTreeSet::new();
     rects
@@ -240,7 +241,10 @@ fn matches(boxes: &[LabelBox], rects: &[Rect]) -> Vec<Option<usize>> {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !taken.contains(i))
-                .map(|(i, b)| (i, b.label == *label, iou(&b.bbox, bbox)))
+                .map(|(i, b)| {
+                    let preferred = (b.label == *label, b.state != BoxState::Rejected);
+                    (i, preferred, iou(&b.bbox, bbox))
+                })
                 .filter(|(_, _, v)| *v >= IMPORT_MATCH_IOU)
                 .max_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
                 .map(|(i, _, _)| i);
@@ -352,6 +356,8 @@ pub enum ClashWhy {
     /// Its labels are not those of the export (or of the last import): changed in Review, or by a
     /// run that sent the frame back to review.
     ChangedSinceExport,
+    /// [`ImportRequest::anyway`] names it, but its label file is no longer at the revision given.
+    ChangedSinceListed,
     /// The folder has no usable record of the frame ([`record`]), so what changed is not known.
     NoRecord,
 }
@@ -376,7 +382,7 @@ pub struct ImportReport {
     pub imported: usize,
     /// Files whose frame already is what they say.
     pub same: usize,
-    /// Files as they were exported, of frames whose labels may have changed since: nothing to import.
+    /// Files as they were at the export or the last import, with nothing new for their frames.
     pub untouched: usize,
     /// Files left alone because they are not checked.
     pub unchecked: usize,
@@ -570,7 +576,10 @@ impl Importer<'_> {
         let flat = flat_name(&frame.rel);
         let own = format!("{}.json", flat.trim_end_matches(".jpg"));
         if name != own && self.listing.contains(&own) {
-            bail!("a second file for {}; {own} is used", frame.rel.jpg());
+            bail!(
+                "a second file for {}; {own} is the frame's file",
+                frame.rel.jpg()
+            );
         }
         let checked = match &x.checked {
             CheckedMark::Flag(c) => *c,
@@ -678,14 +687,18 @@ impl Importer<'_> {
         }
         let same_labels = entry.is_some_and(|e| e.same_labels(&current))
             && !brings_back_a_reject(saved.as_ref(), rects);
-        if entry.is_some_and(|e| e.same_shapes(&current) && (e.reviewed() || !same_labels)) {
+        // Without a label file there is no work of Review to keep, and the file may restore it.
+        if saved.is_some()
+            && entry.is_some_and(|e| e.same_shapes(&current) && (e.reviewed() || !same_labels))
+        {
             return Ok((Outcome::Untouched, None));
         }
         // Only now: a file nobody touched is no error when its class went since the export.
         let new = new?;
         let revision = super::revision(&frame.labels)?;
-        let go = match anyway.and_then(|a| a.get(name)) {
-            Some(listed_at) => *listed_at == revision,
+        let listed_at = anyway.and_then(|a| a.get(name));
+        let go = match listed_at {
+            Some(at) => *at == revision,
             None => same_labels,
         };
         if !go {
@@ -693,9 +706,10 @@ impl Importer<'_> {
                 file: name.to_string(),
                 frame: frame.rel.jpg(),
                 revision,
-                why: match entry {
-                    Some(_) => ClashWhy::ChangedSinceExport,
-                    None => ClashWhy::NoRecord,
+                why: match (listed_at, entry) {
+                    (Some(_), _) => ClashWhy::ChangedSinceListed,
+                    (None, Some(_)) => ClashWhy::ChangedSinceExport,
+                    (None, None) => ClashWhy::NoRecord,
                 },
             };
             return Ok((Outcome::Clash(clash), None));
@@ -749,6 +763,26 @@ mod tests {
             reject_reason: None,
             auto: Default::default(),
         }
+    }
+
+    /// The label decides first, then that the box is not rejected, then the IoU.
+    #[test]
+    fn a_shape_matches_its_label_before_a_live_box_before_the_closest() {
+        let at = [10.0, 10.0, 110.0, 110.0];
+        let near = [11.0, 10.0, 111.0, 110.0];
+        let boxes = [
+            model_box("raccoon", at, BoxState::Accepted),
+            model_box("person", at, BoxState::Rejected),
+        ];
+        let shape = |label: &str| (label.to_string(), at, None, false);
+        assert_eq!(matches(&boxes, &[shape("person")]), [Some(1)]);
+        assert_eq!(matches(&boxes, &[shape("dog")]), [Some(0)]);
+        let boxes = [
+            model_box("person", near, BoxState::Accepted),
+            model_box("person", at, BoxState::Rejected),
+        ];
+        let twice = [shape("person"), shape("person"), shape("person")];
+        assert_eq!(matches(&boxes, &twice), [Some(0), Some(1), None]);
     }
 
     #[test]

@@ -60,6 +60,7 @@
   var SHOWN = 50;
   var WHY = {
     changed_since_export: 'its labels changed since the export',
+    changed_since_listed: 'its labels changed since it was listed',
     no_record: 'no usable record of its export, so it is not known what changed since'
   };
   var files = function (n) { return plural(n, 'file'); };
@@ -68,7 +69,7 @@
     lines: function (r) {
       var left = [
         r.same && files(r.same) + ' already the same as in Review',
-        r.untouched && files(r.untouched) + ' not edited since the export',
+        r.untouched && files(r.untouched) + ' with nothing new since the export or the last import',
         r.unchecked && files(r.unchecked) + ' not checked in X-AnyLabeling',
         r.unmatched && files(r.unmatched) + ' without a frame in the dataset'
       ].filter(Boolean);
@@ -226,8 +227,9 @@
     }).catch(function (e) { report(box, [e.message]); });
   });
 
-  // The files the last import left alone because Review may hold newer work, and the request that
-  // found them ("Import anyway" goes to the same folder, whatever the form says by then).
+  // The files the last answered import left alone because Review may hold newer work, and the request
+  // that found them ("Import anyway" goes to the same folder, whatever the form says by then). Hidden
+  // while a request runs; one that fails changes nothing here, so they show again.
   var clashes = [], clashedIn = null;
   function showClashes(list, body) {
     clashes = list;
@@ -238,17 +240,17 @@
     $('rv-import-clashes').hidden = !list.length;
   }
 
-  // One import at a time from this page; `again`: the clashes to show again when it fails. The
-  // button is not `disabled` meanwhile: that would drop the keyboard's focus from it.
+  // One import at a time from this page. The button is not `disabled` meanwhile: that would drop the
+  // keyboard's focus from it.
   var importing = false;
   function setImporting(on) {
     importing = on;
     $('rv-import').querySelector('button[type=submit]').setAttribute('aria-disabled', String(on));
   }
-  function runImport(body, again) {
+  function runImport(body) {
     if (importing) return;
     var box = $('rv-import-msg');
-    showClashes([], null);
+    $('rv-import-clashes').hidden = true;
     setImporting(true);
     report(box, ['Importing...']);
     var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
@@ -264,7 +266,7 @@
     }).catch(function (e) {
       setImporting(false);
       report(box, [e.message]);
-      showClashes(again, body);
+      $('rv-import-clashes').hidden = !clashes.length;
     });
   }
 
@@ -274,20 +276,19 @@
     runImport({
       dir: f.elements.dir.value.trim(),
       treat_unchecked_as_reviewed: f.elements.treat_unchecked_as_reviewed.checked
-    }, []);
+    });
   });
 
   $('rv-import-anyway').addEventListener('click', function () {
     if (!clashes.length || !window.confirm(globalThis.DatasetImport.question(clashes))) return;
-    var list = clashes;
     var body = {
       dir: clashedIn.dir,
       treat_unchecked_as_reviewed: clashedIn.treat_unchecked_as_reviewed,
-      anyway: globalThis.DatasetImport.anyway(list)
+      anyway: globalThis.DatasetImport.anyway(clashes)
     };
     // The button goes with its list: the keyboard and a screen reader continue at the result.
     $('rv-import-msg').focus();
-    runImport(body, list);
+    runImport(body);
   });
 
   // What a class save rejected on its own (`auto_rejected` of POST /v1/review/classes), or ''.

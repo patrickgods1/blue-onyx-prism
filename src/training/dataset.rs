@@ -3001,6 +3001,7 @@ impl Reused {
 #[derive(Default)]
 struct Naming {
     named: BTreeMap<FrameRef, names::ImageName>,
+    /// The stems taken ([`names::image_name`]).
     used: BTreeSet<String>,
 }
 

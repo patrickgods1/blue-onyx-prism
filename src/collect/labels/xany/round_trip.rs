@@ -396,6 +396,7 @@ fn import_anyway_takes_the_listed_files_at_their_revision() {
     t.review("a", |f| f.boxes[0].difficult = true);
     let again = t.anyway(&r.clashes[..1]);
     let c = clash(&again);
+    assert_eq!(c.why, ClashWhy::ChangedSinceListed);
     assert_ne!(c.revision, r.clashes[0].revision);
     assert_eq!(labelled(&t.labels("a")), ["dog", "person"]);
     // Also when the new save says what was exported: what was agreed to is that revision.
@@ -707,6 +708,67 @@ fn a_box_rejected_in_bulk_since_the_export_does_not_come_back() {
     assert_eq!(counts(&t.import()), IMPORTED);
 }
 
+/// A shape is the live one of two boxes in its place, so a duplicate rejected before the export does
+/// not count as brought back.
+#[test]
+fn a_shape_is_the_live_box_and_not_its_rejected_twin() {
+    for shift in [0.0, 0.004] {
+        let t = Trip::new();
+        let live = auto_box("person", 0.9, Triage::Accept);
+        let mut twin = live.clone();
+        twin.state = BoxState::Rejected;
+        twin.reason = Some(super::super::stacks::DUPLICATE_REASON.into());
+        let mut live_too = live.clone();
+        live_too.bbox[0] += shift; // still the same hundredth of a pixel
+        t.frame("a", vec![live_too, twin.clone()]);
+        t.frame("b", vec![twin, live]);
+        t.export();
+        assert_eq!(t.import_unchecked_too().imported, 2, "shift {shift}");
+        for stem in ["a", "b"] {
+            let f = t.labels(stem);
+            assert_eq!((f.boxes.len(), f.training().count()), (2, 1), "{f:?}");
+        }
+    }
+}
+
+/// Another label over a rejected box is a new decision: the reject does not come back.
+#[test]
+fn another_label_over_a_rejected_box_is_imported() {
+    let t = Trip::new();
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.export();
+    t.change("a", |f| {
+        f.boxes[0].state = BoxState::Rejected;
+        f.boxes[0].reason = Some(super::super::bulk::LOW_SCORE_REASON.into());
+    });
+    t.edit("a", relabel);
+    t.edit("a", check);
+    let r = t.import();
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+}
+
+/// Without its label file a reviewed frame has no work of Review to protect: the file, unedited, is
+/// offered, and Import anyway restores the labels.
+#[test]
+fn a_reviewed_frame_whose_label_file_is_gone_can_be_restored() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    let before = t.labels("a");
+    std::fs::remove_file(t.at("a").labels).unwrap();
+    let r = t.import();
+    assert_eq!(clash(&r).why, ClashWhy::ChangedSinceExport);
+    assert!(!t.at("a").labels.exists(), "asked first");
+    let r = t.anyway(&r.clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    let now = t.labels("a");
+    assert_eq!(
+        (now.status, labelled(&now)),
+        (before.status, labelled(&before))
+    );
+}
+
 /// Both sides made the same change; the import then knows it, so later Review work stays.
 #[test]
 fn a_file_that_says_the_same_is_known_from_then_on() {
@@ -741,11 +803,13 @@ fn a_second_file_for_a_frame_is_an_error_and_changes_nothing() {
     let (file, backup) = (Trip::json("a"), Trip::json("a_old"));
     std::fs::copy(t.x.join(&file), t.x.join(&backup)).unwrap();
     t.edit("a", relabel);
-    let second = |r: &ImportReport, of: &str, used: &str| {
+    let second = |r: &ImportReport, of: &str, used: &str, what: &str| {
         assert_eq!(r.errors.len(), 1, "{r:?}");
         let e = &r.errors[0];
         assert!(
-            e.starts_with(of) && e.contains("a second file") && e.contains(used),
+            e.starts_with(of)
+                && e.contains("a second file")
+                && e.ends_with(&format!("; {used} is {what}")),
             "{e}"
         );
     };
@@ -753,21 +817,21 @@ fn a_second_file_for_a_frame_is_an_error_and_changes_nothing() {
     for (imported, same) in [(1, 0), (0, 1)] {
         let r = t.import();
         assert_eq!((r.imported, r.same, r.clashes.len()), (imported, same, 0));
-        second(&r, &backup, &file);
+        second(&r, &backup, &file, "the frame's file");
         assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
     }
     let rev = revision(&t.at("a").labels).unwrap();
     let named = BTreeMap::from([(backup.clone(), rev)]);
     let r = t.run(&t.request(Some(&named)));
     assert_eq!(r.imported, 0);
-    second(&r, &backup, &file);
+    second(&r, &backup, &file, "the frame's file");
     // Neither has that name: the first is used.
     let first = Trip::json("a_new");
     std::fs::rename(t.x.join(&file), t.x.join(&first)).unwrap();
     t.edit("a_new", |v| v["shapes"][0]["label"] = "cat".into());
     let r = t.import();
     assert_eq!((r.imported, r.clashes.len()), (1, 0), "{r:?}");
-    second(&r, &backup, &first);
+    second(&r, &backup, &first, "used");
     assert_eq!(labelled(&t.labels("a")), ["cat"]);
 }
 

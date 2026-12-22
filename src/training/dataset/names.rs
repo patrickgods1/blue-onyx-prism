@@ -6,10 +6,10 @@
 //! An image is named `s<N>-<stem>.<ext>`: `N` is the index of its source in the run's sources,
 //! `<stem>.<ext>` its file name with every byte but ASCII letters, digits, `-`, `_` and `.` made
 //! `_` (one `_` per character). A name is at most [`MAX_NAME_BYTES`]; only the stem is cut to fit,
-//! so the extension (what trainers such as Ultralytics pick images by) always stays. A name taken
-//! by an earlier image gets `-2`, `-3`, ... before its extension (the stem cut further to fit).
-//! The label file is `<the same stem>.txt` ([`ImageName::label`]), never the stem of a cut
-//! string, so two images never share a label file.
+//! so the extension (what trainers such as Ultralytics pick images by) always stays. A stem taken
+//! by an earlier image, whatever its extension or its case, gets `-2`, `-3`, ... (cut further to
+//! fit). The label file is `<the same stem>.txt` ([`ImageName::label`]), so two images never share
+//! a label file, nor an image file where the file system ignores case (NTFS, APFS, exFAT).
 //!
 //! Datasets written before (QA-040) cut the whole name at 120 bytes, extension included:
 //! [`legacy_spelling`] gives that spelling exactly, so readers match both. Short names (every
@@ -71,7 +71,8 @@ fn fitted(prefix: &str, stem: &str, suffix: &str, ext: &str) -> String {
 }
 
 /// The name of source `source`'s image `file` (its file name), the first of `s<N>-<stem>.<ext>`,
-/// `s<N>-<stem>-2.<ext>`, ... not in `used`, which it is added to (see the module docs).
+/// `s<N>-<stem>-2.<ext>`, ... whose stem in lower case is not in `used`, which it is added to (see
+/// the module docs).
 pub fn image_name(source: usize, file: &str, used: &mut BTreeSet<String>) -> ImageName {
     let clean = sanitize(file);
     let (stem, ext) = split_ext(&clean);
@@ -84,8 +85,8 @@ pub fn image_name(source: usize, file: &str, used: &mut BTreeSet<String>) -> Ima
             format!("-{k}")
         };
         let image = fitted(&prefix, stem, &suffix, ext);
-        if used.insert(image.clone()) {
-            let stem = image.strip_suffix(ext).unwrap_or(&image).to_string();
+        let stem = image.strip_suffix(ext).unwrap_or(&image).to_string();
+        if used.insert(stem.to_ascii_lowercase()) {
             return ImageName { image, stem };
         }
         k += 1;
@@ -146,6 +147,22 @@ mod tests {
         for f in ["a.jpg", "day.cam.2026-10-01.x y.JPG", "noext"] {
             assert_eq!(spelling(3, f), legacy_spelling(3, f), "{f}");
         }
+    }
+
+    // N25: one label file per stem, and one file per name whatever its case (NTFS, APFS, exFAT).
+    #[test]
+    fn names_that_share_a_stem_or_differ_only_in_case_stay_distinct() {
+        let mut used = BTreeSet::new();
+        let mut name = |f: &str| image_name(0, f, &mut used).image;
+        assert_eq!(name("IMG_1.jpg"), "s0-IMG_1.jpg");
+        assert_eq!(name("img_1.jpg"), "s0-img_1-2.jpg");
+        assert_eq!(name("Img_1.PNG"), "s0-Img_1-3.PNG");
+        assert_eq!(name("a.jpg"), "s0-a.jpg");
+        assert_eq!(name("a.png"), "s0-a-2.png");
+        // Taken by an image of that very name.
+        assert_eq!(name("b-2.jpg"), "s0-b-2.jpg");
+        assert_eq!(name("b.jpg"), "s0-b.jpg");
+        assert_eq!(name("B.png"), "s0-B-3.png");
     }
 
     // QA-040: the cut keeps the extension; the label is the image's own stem.
