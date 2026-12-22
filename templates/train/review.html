@@ -67,6 +67,10 @@
       <canvas id="rv-overview" class="rv-overview" width="1" height="1" hidden aria-label="Overview of the whole frame: the outlined part is the one the frame shows. Tap or click a box to select it, or elsewhere to move the view there."></canvas>
       <div class="rv-canvas-fit"><canvas id="rv-canvas" width="640" height="360" tabindex="0" aria-label="The frame with its boxes. Click a box to select it, drag its edges or corners to resize it, drag inside it to move it, drag elsewhere to draw a new one; the wheel zooms."></canvas></div>
     </div>
+    <!-- A save on its way: said over the frame, or on one column over the bars; out of the flow
+         (review-lock.js). Empty otherwise. Outside the frame box, a size container: some browsers
+         place a fixed element in one against it, not against the screen. -->
+    <p id="rv-lock" class="rv-lock" role="status"></p>
     <!-- The view buttons, under the frame (one size, shown and hidden in place; View opens upward on
          two columns). -->
     <div class="review-meta-row rv-tools"><span class="rv-slot rv-tool-zoom" data-slot="zoom"><span id="rv-zoom" class="muted review-zoom"></span></span><span class="rv-slot rv-tool-zoomout" data-slot="zoomout"><button type="button" id="rv-zoom-out" class="small secondary" title="Zoom out">−</button></span><span class="rv-slot rv-tool-zoomin" data-slot="zoomin"><button type="button" id="rv-zoom-in" class="small secondary" title="Zoom in">+</button></span><span class="rv-slot rv-tool-zoombox" data-slot="zoombox"><button type="button" id="rv-zoombox" class="small secondary rv-off">Zoom to box</button></span><span class="rv-slot rv-tool-image" data-slot="image"><button type="button" id="rv-imgmode" class="small secondary">Enhance</button></span><span class="rv-slot rv-tool-draw" data-slot="draw"><button type="button" id="rv-draw" class="small secondary" aria-pressed="false">Draw</button></span><span class="rv-slot rv-tool-redraw" data-slot="redraw"><button type="button" id="rv-redraw" class="small secondary rv-off" aria-pressed="false">Redraw</button></span><span class="rv-slot rv-tool-view" data-slot="view"><details id="rv-view-menu" class="rv-view-menu"><summary>View</summary><div class="rv-view-items">
@@ -208,6 +212,7 @@
 <script src="/static/review-panel-width.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review-filters.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review-rescan.js?v={{ crate::server::pages::asset_tag() }}"></script>
+<script src="/static/review-lock.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/review.js?v={{ crate::server::pages::asset_tag() }}"></script>
 {% include "train/browse_dialog.html" %}
 {% endblock %}

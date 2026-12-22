@@ -337,9 +337,9 @@ const document = {
   }
 };
 const make = new Function('R', 'document',
-  'var cur = null, dups = null, undo = [], dirty = false, selected = -1, classes = ["person", "car"], hiddenClasses = [];' +
+  'var cur = null, dups = null, undo = [], dirty = false, selected = -1, gesture = null, classes = ["person", "car"], hiddenClasses = [];' +
   'var resolved = R.resolved;' +
-  ['snapshot', 'isReview', 'proposalTodo', 'restTodo', 'markBulkButtons'].map(fn).join('\n') +
+  ['snapshot', 'pushUndo', 'endDrag', 'isReview', 'proposalTodo', 'restTodo', 'markBulkButtons'].map(fn).join('\n') +
   ['boxes', 'isUnwanted', 'dupGroups', 'pendingDupDrops'].map(oneLine).join('\n') +
   // The head of renderSide, as it runs.
   '\nfunction render() { dups = dupGroups(); markBulkButtons(dups); }' +

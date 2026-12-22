@@ -1021,6 +1021,43 @@
     return shown ? 'counts' : 'frame';
   }
 
+  // What the page does with an event while a save holds the frame (`on`: the save and the next
+  // frame's load, review-lock.js), or when the key or press behind it began under a save (`stale`:
+  // an arrow still held, a button let go on the next frame): an edit then would be lost, or land on
+  // the frame that comes next.
+  //   'pass'     everyone gets it;
+  //   'browser'  the page does not, the browser does what it does with it (scroll, focus, shortcuts);
+  //   'page'     the page does, the browser does not;
+  //   'block'    nobody does.
+  // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt, hold (a key that only sets what the page does
+  // while it is down: Space to pan, `h` to hide the boxes; it may still be down on the next frame,
+  // where a drag must pan and not draw)}. `place`: 'dialog' (a dialog is open: the keys
+  // are its own, the sign-in one opens during a save), 'link' (in or on a link: leaving stays
+  // possible), 'slider' (every slider here changes the view only), 'field' (any other select or
+  // input), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup, pointerup,
+  // pointercancel) always passes, or a drag or a held key would stick; so does what edits nothing
+  // (moves, the wheel).
+  // A control never shows a value the page did not hear of: what would change it is stopped before
+  // it does (a select's keys and its opening, `beforeinput` for text, a paste too).
+  var LOCK_STOPS = ['keydown', 'pointerdown', 'mousedown', 'click', 'dblclick', 'beforeinput', 'input', 'change', 'submit'];
+  function lockRule(on, stale, ev) {
+    if (!on && !stale) return 'pass';
+    if (LOCK_STOPS.indexOf(ev.type) < 0 || ev.place === 'dialog') return 'pass';
+    if (ev.type !== 'keydown') {
+      if (ev.place === 'link' || ev.place === 'slider') return 'pass';
+      // A finger may still scroll. The mousedown after it is blocked: the focus stays, no select opens.
+      return ev.type === 'pointerdown' ? 'browser' : 'block';
+    }
+    if (ev.hold) return 'page';
+    var k = ev.key || '';
+    // A select opens with these, and on Windows changes with those (elsewhere they scroll).
+    if (ev.place === 'field' && (k === 'F4' || (ev.alt && /^Arrow/.test(k)) || /^(Home|End|Page(Up|Down))$/.test(k))) return 'block';
+    if (ev.alt) return 'browser';
+    if (ev.ctrl) return /^[sz]$/i.test(k) ? 'block' : 'browser';
+    if (k === 'Enter' || k === ' ') return ev.place === 'link' || ev.place === 'shell' ? 'browser' : 'block';
+    return k.length === 1 || /^(Arrow(Up|Down|Left|Right)|Delete|Backspace)$/.test(k) ? 'block' : 'browser';
+  }
+
   globalThis.ReviewRules = {
     STACK_IOU: STACK_IOU,
     OVERLAP_IOU: OVERLAP_IOU,
@@ -1082,6 +1119,8 @@
     rangeOrder: rangeOrder,
     refineForSave: refineForSave,
     nextPlan: nextPlan,
-    nextLanding: nextLanding
+    nextLanding: nextLanding,
+    LOCK_STOPS: LOCK_STOPS,
+    lockRule: lockRule
   };
 }());

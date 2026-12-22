@@ -47,6 +47,7 @@ const pageGlobals = {
   ReviewPanelWidth: 'readonly', // review-panel-width.js
   ReviewFilters: 'readonly', // review-filters.js
   ReviewRescan: 'readonly', // review-rescan.js
+  ReviewLock: 'readonly', // review-lock.js
 };
 
 module.exports = [
