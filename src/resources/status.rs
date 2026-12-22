@@ -667,10 +667,7 @@ fn not_ours_reason(res: &Resource, config: &Config) -> String {
 /// The downloaded update of the runtime `res` waiting beside its install for the next start
 /// that loads it (`manager::pending_dir`, its manifest names `res`), with its size on disk.
 pub(super) fn pending_update(res: &Resource, config: &Config) -> Option<(PathBuf, u64)> {
-    if !matches!(
-        res.kind,
-        ResourceKind::OpenVinoRuntime | ResourceKind::OnnxRuntime(_) | ResourceKind::CudaLibs
-    ) {
+    if !res.kind.is_runtime() {
         return None;
     }
     let p = manager::pending_dir(&target_dir(config, res)).filter(|p| p.is_dir())?;

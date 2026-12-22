@@ -130,6 +130,8 @@ pub(crate) fn apply_config_locked(
                 }
             }
         }
+        // Not after a refused change (two models of one name): the new generation would refuse the
+        // whole config for it, and go back to the one that ran.
         if let (Some(ctx), Some(plan)) = (&state.resources, &provision)
             && out.errors.is_empty()
         {
@@ -680,5 +682,32 @@ mod tests {
             assert_eq!(msg.contains("still waits"), port.is_some(), "{msg}");
             state.registry.shutdown();
         }
+    }
+
+    /// A device applied from the benchmark page: its answer tells of the restart the save asked
+    /// for.
+    #[tokio::test]
+    async fn a_benchmark_device_on_an_installed_runtime_says_the_server_restarts() {
+        let dir = crate::test_dirs::TempDir::new("apply-runtime-benchmark");
+        let state = state_with_a_new_runtime(&dir);
+        let on = |c: &mut Config| {
+            c.models[0].enabled = true;
+            c.models[0].device = Some("ort:cpu".into());
+            Ok(())
+        };
+        let msg = crate::server::save_config(&state, "test", on).unwrap();
+        assert!(!state.restart.is_cancelled(), "{msg}");
+        let form = "model=m&device=openvino:cpu";
+        let (s, _, b) = call(&state, post_form("/v1/benchmark/apply", form, false)).await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert!(state.restart.is_cancelled(), "{j}");
+        let msg = j["message"].as_str().unwrap();
+        let text =
+            " The server restarts by itself to load a runtime they need (already installed).";
+        assert!(msg.ends_with(text), "{msg}");
+        assert_eq!(j["restarting"], true);
+        assert_eq!(j["needsRestart"], false);
+        state.registry.shutdown();
     }
 }

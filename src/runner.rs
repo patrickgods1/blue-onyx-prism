@@ -748,7 +748,9 @@ impl Process {
                 current.clone()
             }
         };
-        if next.log_level != current.log_level
+        // Not the running config's: the disk watch may have read the file already, and it leaves the
+        // level to this. So does a restart that failed.
+        if next.log_level != self.log.level()
             && let Err(e) = self.log.set_level(next.log_level)
         {
             warn!("{e:#}");
@@ -1308,7 +1310,9 @@ fn run_server_inner(
 /// applied since (a model disabled with Save would be served again), and once the store has it, the
 /// next save writes it over the file.
 ///
-/// Read between two saves, so that what the first one holds and applies live is in the second.
+/// Read between two saves, so what a save applied is in both. Not so for the two writers that save
+/// without applying (the log level, an exported model added to the config) and an edit of the file:
+/// until the disk watch applies it (about 2 s), the first config has a change that the second lacks.
 fn saved_and_running(state: &AppState) -> (u64, Config, Arc<Config>) {
     let _one = state.apply_lock.lock_recover();
     let (revision, live) = state.config.snapshot();

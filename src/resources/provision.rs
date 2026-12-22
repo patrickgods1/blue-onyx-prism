@@ -230,7 +230,7 @@ impl Provisioner {
         for target in manager::runtime_targets(&root) {
             manager::recover_missing(&root, &target);
         }
-        for dir in runtimes_to_load(config, &root, loaded_ort, hw) {
+        for dir in runtime_dirs(config, &root, loaded_ort, hw) {
             manager::apply_pending(&dir);
         }
         let mut installed = resolve::detect_installed(config, &root, None);
@@ -361,7 +361,7 @@ impl Provisioner {
 /// loader finds, unless an earlier generation of this process loaded one already; the CUDA
 /// libraries with the CUDA flavor on an NVIDIA machine. A staged update of a runtime outside this
 /// list is left for the start that loads it ([`manager::apply_pending`] only swaps our installs).
-fn runtimes_to_load(
+fn runtime_dirs(
     config: &Config,
     root: &std::path::Path,
     loaded_ort: Option<Flavor>,
@@ -608,9 +608,9 @@ impl Wait {
                 }
                 WaitStatus::Pending(text)
             }
-            (None, Some(title)) => {
-                WaitStatus::AwaitingRestart(format!("{title} installed; restarting to load it"))
-            }
+            (None, Some(title)) => WaitStatus::AwaitingRestart(format!(
+                "{title} installed; waiting for the restart that loads it"
+            )),
             (None, None) => WaitStatus::Ready,
         }
     }
@@ -703,8 +703,9 @@ impl Provision {
     /// for it without its libraries. An update never does: what is installed keeps working.
     ///
     /// A runtime this plan does not list was installed when the plan was made, and was downloaded
-    /// again, or landed just before. It counts when it is not loaded and a model that is not ready
-    /// is planned on it.
+    /// again, or landed just before. It counts when it is not loaded and a model is planned on it,
+    /// also one that is ready on another device meanwhile. Whether the CUDA libraries are loaded is
+    /// not known, so they count only for a model that is not ready.
     pub fn restart_for(
         &self,
         resource: &Resource,
@@ -741,9 +742,10 @@ impl Provision {
         }
         if !self.resolution.needs.iter().any(|n| n.id() == resource.id) {
             let waits = |m: &resolve::ModelPlan| {
-                not_ready.iter().any(|n| same_model_name(n, &m.model))
-                    && m.device
-                        .is_some_and(|d| self.runtimes_of(d).contains(&resource.kind))
+                m.device
+                    .is_some_and(|d| self.runtimes_of(d).contains(&resource.kind))
+                    && (resource.kind != ResourceKind::CudaLibs
+                        || not_ready.iter().any(|n| same_model_name(n, &m.model)))
             };
             return if resource.kind == ResourceKind::OpenVinoRuntime && loaded.openvino {
                 Err("OpenVINO is loaded already".into())
@@ -786,7 +788,8 @@ impl Provision {
 }
 
 /// The runtimes this process has loaded. A new generation can load the others, except an ONNX
-/// Runtime library beside the one that is held.
+/// Runtime library beside the one that is held, and a new copy of an OpenVINO library that opened
+/// but failed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Loaded {
     pub openvino: bool,
@@ -981,7 +984,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reloaded_model_asks_for_a_runtime_installed_since_the_start() {
+    fn a_config_change_asks_for_a_runtime_installed_since_the_start() {
         const OV: &str = catalog::OPENVINO_RUNTIME_ID;
         const LIBS: &str = catalog::CUDA_LIBS_ID;
         let (cpu, cuda) = (Flavor::Cpu.resource_id(), Flavor::Cuda.resource_id());
@@ -1067,7 +1070,7 @@ pub(crate) mod tests {
     /// With `allow_large_downloads` off, a config change asks for what is there as the end of a
     /// download does: only once the flavor and its libraries both are.
     #[test]
-    fn a_reloaded_model_asks_for_large_runtimes_fetched_by_hand_together() {
+    fn a_config_change_asks_for_large_runtimes_fetched_by_hand_together() {
         const OV: &str = catalog::OPENVINO_RUNTIME_ID;
         const LIBS: &str = catalog::CUDA_LIBS_ID;
         let cuda = Flavor::Cuda.resource_id();
@@ -1154,8 +1157,9 @@ pub(crate) mod tests {
     }
 
     /// All was installed when the plan was made, so it lists nothing; then one is downloaded again.
+    /// The model may be ready on another device, as one on `auto` is.
     #[test]
-    fn a_runtime_no_plan_lists_is_loaded_for_a_model_that_is_not_ready() {
+    fn a_runtime_no_plan_lists_is_loaded_for_a_model_planned_on_it() {
         const OV: &str = catalog::OPENVINO_RUNTIME_ID;
         const LIBS: &str = catalog::CUDA_LIBS_ID;
         let cuda = Flavor::Cuda.resource_id();
@@ -1172,8 +1176,10 @@ pub(crate) mod tests {
                 let none = Loaded::default();
                 let waits = waits_for.contains(&id);
                 assert_eq!(ask(&["m".into()], none), waits, "{id} for {device}");
-                assert!(!ask(&[], none), "{id}: it is ready");
-                assert!(!ask(&["other".into()], none), "{id}: another one is not");
+                // Whether the CUDA libraries are loaded is not known: only for one that fails.
+                let ready = waits && id != LIBS;
+                assert_eq!(ask(&[], none), ready, "{id} for {device}, ready");
+                assert_eq!(ask(&["other".into()], none), ready, "{id} for {device}");
                 let loaded = Loaded {
                     openvino: true,
                     ..holding(Some(Some(Flavor::Cpu)))
@@ -1181,5 +1187,10 @@ pub(crate) mod tests {
                 assert!(!ask(&["m".into()], loaded), "{id}: loaded, or held off");
             }
         }
+        // On `auto`, ready on ONNX Runtime CPU.
+        let plan = plan_with("auto", &[OV, Flavor::Cpu.resource_id()], None, false);
+        let res = catalog::find(OV, "linux", "x86_64").unwrap();
+        let on_ort = holding(Some(Some(Flavor::Cpu)));
+        assert_eq!(plan.restart_for(res, &[], on_ort, |_| true), Ok(()));
     }
 }

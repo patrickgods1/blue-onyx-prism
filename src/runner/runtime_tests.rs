@@ -377,15 +377,28 @@ fn a_download_that_ends_before_the_new_plan_is_recorded_is_loaded() {
     g.retire();
 }
 
-/// An event that no longer says anything new, for a generation that had the runtime at its start.
+/// An event for a generation that had the runtime at its start says something new only when it did
+/// not load: the model is ready, on another one.
 #[test]
-fn a_runtime_there_at_the_start_restarts_nothing() {
-    let s = Service::new(|c| c.models[0].enabled = true);
-    s.install_by_hand();
-    let g = s.start();
-    s.tell_installed(openvino());
-    assert!(g.stays());
-    g.retire();
+fn a_runtime_there_at_the_start_is_loaded_again_only_when_it_did_not_load() {
+    for works in [true, false] {
+        let s = Service::new(|c| c.models[0].enabled = true);
+        if works {
+            FAKE.set(Some(Box::new(|_, _, _| WORKING)));
+        }
+        s.install_by_hand();
+        let g = s.start();
+        let m = g.next.registry.by_name("m").unwrap();
+        wait_until("ready", || m.state.is_ready());
+        drop(m);
+        s.tell_installed(openvino());
+        if works {
+            assert!(g.stays());
+        } else {
+            assert!(g.restarts_for_runtime());
+        }
+        g.retire();
+    }
 }
 
 /// The model runs on the old version; the new one waits beside it for the next process.
@@ -643,6 +656,7 @@ struct User {
     store: Arc<crate::config_store::ConfigStore>,
     provisioner: Arc<Provisioner>,
     starts: Arc<std::sync::atomic::AtomicUsize>,
+    log: LogReloadHandle,
     rt: tokio::runtime::Runtime,
 }
 
@@ -741,6 +755,8 @@ fn run_loop(
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
     let (served, root) = (config.clone(), dir.to_path_buf());
+    let log = LogReloadHandle::detached(config.log_level);
+    let users_log = log.clone();
     let user = std::thread::spawn(move || {
         let _stop = stop.drop_guard();
         let (store, provisioner) = parts.recv_timeout(SOON).unwrap();
@@ -750,6 +766,7 @@ fn run_loop(
             store,
             provisioner,
             starts,
+            log: users_log,
             rt: build_runtime().unwrap(),
         });
     });
@@ -760,7 +777,7 @@ fn run_loop(
         &rt,
         config,
         dir.join("config.json"),
-        LogReloadHandle::detached(crate::config::LogLevel::Info),
+        log,
         shutdown,
         provisioner(),
     );
@@ -958,6 +975,36 @@ fn a_restart_with_a_damaged_config_file_keeps_what_was_saved() {
             assert_eq!(user.starts(), 2);
             user.save(|c| c.save_image_max_age_days = 9);
             has_the_four(user);
+        },
+    );
+}
+
+/// The log level of a file edited by hand applies with *Restart server*, also after the server has
+/// read the file (which applies the settings that need no restart, but not this one).
+#[test]
+fn a_log_level_edited_by_hand_applies_with_a_restart() {
+    use crate::config::LogLevel;
+    if !alone("a_log_level_edited_by_hand_applies_with_a_restart") {
+        return;
+    }
+    let dir = TempDir::new("runner-log-level");
+    let config = waiting_for_openvino(&dir);
+    install(&dir, openvino());
+    run_loop(
+        config,
+        &dir,
+        |_, _, _, _| WORKING,
+        |user| {
+            user.save(|c| c.request_timeout_secs = 7);
+            let mut file = user.file();
+            file["log_level"] = "debug".into();
+            let text = serde_json::to_vec(&file).unwrap();
+            std::fs::write(user.dir.join("config.json"), text).unwrap();
+            user.ask(reqwest::Method::GET, "/v1/config");
+            assert_eq!(user.store.snapshot().1.log_level, LogLevel::Debug);
+            assert_eq!(user.log.level(), LogLevel::Info);
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.log.level(), LogLevel::Debug);
         },
     );
 }

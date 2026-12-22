@@ -296,7 +296,8 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
   cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
   from NVIDIA's PyPI wheels) provides them. It is only downloaded with `allow_large_downloads`,
-  `fetch --allow-large` or `fetch --resource nvidia-cuda-libs`, and the libraries are covered by the
+  `fetch --allow-large`, `fetch --resource nvidia-cuda-libs` or its Download button on the Config page, and
+  the libraries are covered by the
   [NVIDIA Software License Agreement](https://docs.nvidia.com/cuda/eula/) (CUDA, cuDNN
   redistributables). TensorRT is never downloaded.
 

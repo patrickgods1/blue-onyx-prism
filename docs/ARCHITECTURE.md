@@ -335,7 +335,7 @@ flowchart TD
     reload -->|any other case| first["Replacement takes the slot at once, replace_at_once: an old worker that served finishes its requests"]
     apply -->|runtime-level field| wait["Running value kept, listed by config_merge::pending"]
     wait -.->|Restart server| gen
-    apply -->|"a reloaded model needs a runtime installed since the start"| gen
+    apply -->|"a model needs a runtime installed since the start"| gen
     installed["Runtime installed: Provision::restart_for"] --> gen["Next generation built: new registry and AppState, old one serves"]
     gen -->|models the old one serves done loading, at most TAKEOVER_WAIT| swap["Shared::swap: same listener, new generation serves"]
     swap --> retire["Old generation drains for DRAIN, then its workers stop"]
@@ -1252,8 +1252,10 @@ these ask for that (`AppState::restart_for_runtime`):
   when the generation started, and is not loaded. The comparison with what was installed makes a library that
   does not load be tried by one new generation and not again at every save.
 - **A runtime that did not load is downloaded again.** No plan lists it: it was installed when the generation
-  started, and Remove makes no plan. The watcher restarts when it is not loaded and a model that is not ready
-  is planned on it (`Provision::restart_for`).
+  started, and Remove makes no plan. The watcher restarts when it is not loaded and a model is planned on it,
+  also one that is ready on another device meanwhile (`Provision::restart_for`; for the CUDA libraries, whose
+  loaded state is not known, only one that is not ready). An OpenVINO library that opened but failed stays in
+  the process: then only a process restart uses the new copy.
 
 None of them asks for an ONNX Runtime library while the process holds another one, nor for the CUDA libraries
 while it holds a flavor other than CUDA: only a process restart loads those. What the process holds decides
