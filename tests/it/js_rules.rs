@@ -2396,8 +2396,8 @@ process.stdout.write(JSON.stringify({
   none: I.lines(none),
   listed: I.listed(many),
   few: I.listed(many.slice(0, 2).concat(clash(2, 'changed_since_listed'))),
-  one: I.question(many.slice(0, 1)),
-  question: I.question(many),
+  one: I.question(many.slice(0, 1), 'D:/x'),
+  question: I.question(many, 'D:/x'),
   anyway: I.anyway(many),
   problems: I.problems({ errors: ['a.json: e'], warnings: ['b.json: w'], notes: ['folder'] }),
   noProblems: I.problems(none),
@@ -2421,13 +2421,13 @@ process.stdout.write(JSON.stringify({
         json!([
             "ir/cam/2026-10-21/f0.jpg: its labels changed since the export",
             "ir/cam/2026-10-21/f1.jpg: no usable record of its export, so it is not known what changed since",
-            "ir/cam/2026-10-21/f2.jpg: its labels changed since it was listed"
+            "ir/cam/2026-10-21/f2.jpg: its label file was saved again since it was listed"
         ])
     );
     assert!(got["one"].as_str().unwrap().contains("on 1 frame with"));
     assert_eq!(
         got["question"],
-        "Replace the work done in Review on 53 frames with what the X-AnyLabeling files say? This cannot be undone."
+        "Replace the work done in Review on 53 frames with what the X-AnyLabeling files in D:/x say? This cannot be undone."
     );
     let anyway = got["anyway"].as_object().unwrap();
     assert_eq!((anyway.len(), &anyway["f52.json"]), (53, &json!("r52")));

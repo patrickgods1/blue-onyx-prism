@@ -60,7 +60,7 @@
   var SHOWN = 50;
   var WHY = {
     changed_since_export: 'its labels changed since the export',
-    changed_since_listed: 'its labels changed since it was listed',
+    changed_since_listed: 'its label file was saved again since it was listed',
     no_record: 'no usable record of its export, so it is not known what changed since'
   };
   var files = function (n) { return plural(n, 'file'); };
@@ -91,9 +91,9 @@
       return out;
     },
     // The question before "Import anyway", which sends all of them, listed or not.
-    question: function (clashes) {
+    question: function (clashes, dir) {
       return 'Replace the work done in Review on ' + plural(clashes.length, 'frame') +
-        ' with what the X-AnyLabeling files say? This cannot be undone.';
+        ' with what the X-AnyLabeling files in ' + dir + ' say? This cannot be undone.';
     },
     // The request's `anyway`: file -> the revision it was listed at.
     anyway: function (clashes) {
@@ -280,7 +280,7 @@
   });
 
   $('rv-import-anyway').addEventListener('click', function () {
-    if (!clashes.length || !window.confirm(globalThis.DatasetImport.question(clashes))) return;
+    if (!clashes.length || !window.confirm(globalThis.DatasetImport.question(clashes, clashedIn.dir))) return;
     var body = {
       dir: clashedIn.dir,
       treat_unchecked_as_reviewed: clashedIn.treat_unchecked_as_reviewed,
