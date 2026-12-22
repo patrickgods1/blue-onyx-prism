@@ -228,6 +228,9 @@ pub struct Report {
     /// Static spots of the train / valid pool ([`dataset::Stats::static_spots`]).
     pub static_spots: usize,
     pub duplicates_dropped: usize,
+    /// Frames held out only because the exports disagree about their camera day
+    /// ([`dataset::Stats::disputed_moved`]; the plan's warning names the days and the exports).
+    pub disputed_moved: usize,
     pub scene_filtered: usize,
     /// Plain sentences beside the counts.
     pub notes: Vec<String>,
@@ -359,6 +362,7 @@ pub fn report(plan: &Plan, sources: &[Source], opts: &Options, unreviewed: Optio
         static_capped: s.static_capped,
         static_spots: s.static_spots,
         duplicates_dropped: s.duplicates_dropped,
+        disputed_moved: s.disputed_moved,
         scene_filtered: s.scene_filtered,
         notes,
         warnings: plan.warnings.clone(),
@@ -460,6 +464,10 @@ pub fn text(r: &Report) -> String {
         (
             r.duplicates_dropped,
             "that repeat a frame of another export",
+        ),
+        (
+            r.disputed_moved,
+            "of camera days the ticked exports disagree about (used for testing only)",
         ),
         (r.scene_filtered, "outside the scene filter"),
     ];
