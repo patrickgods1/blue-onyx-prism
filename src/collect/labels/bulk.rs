@@ -64,6 +64,33 @@ pub fn is_dismissal(reason: Option<&str>) -> bool {
 /// The reason a box rejected by [`reject_other_class`] carries.
 pub const OTHER_CLASS_REASON: &str = "other_class";
 
+/// What an edit changed on one frame (or, counted, would change).
+#[derive(Debug, Default, Clone, Copy)]
+struct Edited {
+    /// Boxes changed, the renamed ones left out.
+    boxes: usize,
+    renamed: usize,
+    /// Of `boxes`, those drawn by hand ([`BulkOutcome::drawn`]).
+    drawn: usize,
+}
+
+impl From<(usize, usize)> for Edited {
+    /// (boxes changed, boxes renamed).
+    fn from((boxes, renamed): (usize, usize)) -> Self {
+        Self {
+            boxes,
+            renamed,
+            drawn: 0,
+        }
+    }
+}
+
+impl Edited {
+    fn any(self) -> bool {
+        self.boxes + self.renamed > 0
+    }
+}
+
 /// What a bulk edit did (or, in a dry run, would do).
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct BulkOutcome {
@@ -76,6 +103,18 @@ pub struct BulkOutcome {
     /// than rejected (left out of the JSON when 0).
     #[serde(skip_serializing_if = "is_zero")]
     pub relabelled: usize,
+    /// Of `boxes`, those a reviewer drew by hand ([`Scope::Reviewed`] only): the frame's next save
+    /// drops them ([`super::normalize`]). Left out of the JSON when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub drawn: usize,
+    /// [`bulk_accept`] only: the pending boxes rejected, not accepted (`boxes` counts the accepted
+    /// ones). Left out of the JSON when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rejected: usize,
+    /// A dry run of [`bulk_accept`]: the frames within the limit the run would save. Left out of the
+    /// JSON when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub would_accept: usize,
     /// The first frames changed (a dry run: the first eligible frames), at most [`LISTED`].
     pub done: Vec<String>,
     /// Frames changed (0 in a dry run).
@@ -95,6 +134,13 @@ impl BulkOutcome {
         if self.done.len() < LISTED {
             self.done.push(rel.to_string());
         }
+    }
+
+    /// Add one frame's boxes.
+    fn add(&mut self, e: Edited) {
+        self.boxes += e.boxes + e.renamed;
+        self.relabelled += e.renamed;
+        self.drawn += e.drawn;
     }
 
     fn failed(&mut self, rel: &str, why: &str) {
@@ -409,6 +455,16 @@ fn unwanted_action<'a>(
     }
 }
 
+/// The training boxes of `f` of an unwanted class (what [`reject_unwanted_reviewed`] rejects) that a
+/// reviewer drew by hand.
+fn count_drawn_unwanted(f: &LabelFile, wanted: &Wanted<'_>) -> usize {
+    f.boxes
+        .iter()
+        .filter(|b| b.source == Source::Human)
+        .filter(|b| unwanted_action(b, wanted, Pick::Training) == Some(None))
+        .count()
+}
+
 /// Apply [`unwanted_action`] to the boxes of `f`: (rejected, renamed).
 fn apply_unwanted(f: &mut LabelFile, wanted: &Wanted<'_>, pick: Pick) -> (usize, usize) {
     let (mut rejected, mut renamed) = (0, 0);
@@ -533,22 +589,33 @@ pub fn bulk_reject_unwanted(
     dry_run: bool,
 ) -> BulkOutcome {
     let count = |l: &LabelFile| match scope {
-        Scope::Unreviewed => count_other_class(l, wanted),
-        Scope::Reviewed => (count_unwanted_reviewed(l, wanted), 0),
+        Scope::Unreviewed => count_other_class(l, wanted).into(),
+        Scope::Reviewed => Edited {
+            boxes: count_unwanted_reviewed(l, wanted),
+            renamed: 0,
+            drawn: count_drawn_unwanted(l, wanted),
+        },
     };
     let edit = |l: &mut LabelFile| match scope {
-        Scope::Unreviewed => reject_other_class(l, wanted),
-        Scope::Reviewed => (reject_unwanted_reviewed(l, wanted), 0),
+        Scope::Unreviewed => reject_other_class(l, wanted).into(),
+        Scope::Reviewed => {
+            let drawn = count_drawn_unwanted(l, wanted);
+            Edited {
+                boxes: reject_unwanted_reviewed(l, wanted),
+                renamed: 0,
+                drawn,
+            }
+        }
     };
     let files = super::label_files(dir);
     let eligible = queue::over_days(&files, &|day| {
         day.iter()
             .filter_map(|(rel, path)| {
-                let (n, renamed) = super::read(path)
+                let n = super::read(path)
                     .ok()
                     .flatten()
-                    .map_or((0, 0), |l| count(&l));
-                (n + renamed > 0).then(|| (rel.clone(), n, renamed))
+                    .map_or(Edited::default(), |l| count(&l));
+                n.any().then(|| (rel.clone(), n))
             })
             .collect()
     });
@@ -560,6 +627,9 @@ pub fn bulk_reject_unwanted(
 pub struct ReviewedUnwanted {
     pub frames: usize,
     pub boxes: usize,
+    /// Of `boxes`, those a reviewer drew by hand: rejected, they are gone at the frame's next save
+    /// ([`super::normalize`]); the others stay as rejected boxes.
+    pub drawn: usize,
     /// Their labels, sorted.
     pub classes: Vec<String>,
 }
@@ -584,13 +654,14 @@ pub fn reviewed_with_unwanted(dir: &Path, wanted: &Wanted<'_>) -> ReviewedUnwant
                     .filter(|b| unwanted_action(b, wanted, Pick::Training) == Some(None))
                     .map(|b| b.label.clone())
                     .collect();
-                (!found.is_empty()).then_some(found)
+                (!found.is_empty()).then(|| (found, count_drawn_unwanted(&l, wanted)))
             })
             .collect()
     });
-    for found in frames {
+    for (found, drawn) in frames {
         out.frames += 1;
         out.boxes += found.len();
+        out.drawn += drawn;
         labels.extend(found);
     }
     out.classes = labels.into_iter().collect();
@@ -639,11 +710,11 @@ pub fn bulk_reject_stacked(
             overlaps_left_reviewed += usize::from(reviewed);
         }
         if n > 0 {
-            eligible.push((rel, n, 0));
+            eligible.push((rel, (n, 0).into()));
         }
     }
     let outcome = edit_listed(dir, eligible, limit, dry_run, &|_| None, &|l| {
-        (stacks::reject_stacked(l, wanted), 0)
+        (stacks::reject_stacked(l, wanted), 0).into()
     });
     StackedOutcome {
         outcome,
@@ -721,60 +792,60 @@ fn edit_unreviewed(
     let mut eligible = Vec::new();
     let mut walker = Walker::new(dir);
     for item in built.items.into_iter().filter(|i| keep(&i.frame)) {
-        let (n, renamed) = Frame::resolve_in(&mut walker, &item.frame)
+        let n: Edited = Frame::resolve_in(&mut walker, &item.frame)
             .and_then(|fr| fr.labels().ok().flatten())
-            .map_or((0, 0), |l| count(&l));
-        if n + renamed > 0 {
-            eligible.push((item.frame, n, renamed));
+            .map_or((0, 0), |l| count(&l))
+            .into();
+        if n.any() {
+            eligible.push((item.frame, n));
         }
     }
-    edit_listed(dir, eligible, limit, dry_run, &|_| None, edit)
+    edit_listed(dir, eligible, limit, dry_run, &|_| None, &|l| {
+        edit(l).into()
+    })
 }
 
-/// Edit the frames `eligible` lists (rel, boxes rejected, boxes renamed as counted), at most
-/// `limit`, each re-checked under the write lock ([`super::update`]); a frame without a label
+/// Edit the frames `eligible` lists (rel, the boxes as counted), at most `limit`, each re-checked under the write lock ([`super::update`]); a frame without a label
 /// file is edited from `fresh` (None: passed over). `dry_run` only sums the counts.
 fn edit_listed(
     dir: &Path,
-    eligible: Vec<(String, usize, usize)>,
+    eligible: Vec<(String, Edited)>,
     limit: usize,
     dry_run: bool,
     fresh: &dyn Fn(&Frame) -> Option<LabelFile>,
-    edit: &dyn Fn(&mut LabelFile) -> (usize, usize),
+    edit: &dyn Fn(&mut LabelFile) -> Edited,
 ) -> BulkOutcome {
     let mut out = BulkOutcome {
         eligible: eligible.len(),
         ..BulkOutcome::default()
     };
     if dry_run {
-        out.boxes = eligible.iter().map(|(_, n, r)| n + r).sum();
-        out.relabelled = eligible.iter().map(|(_, _, r)| r).sum();
-        out.done = eligible
-            .iter()
-            .take(LISTED)
-            .map(|(r, _, _)| (*r).to_string())
-            .collect();
+        for (rel, n) in &eligible {
+            out.add(*n);
+            if out.done.len() < LISTED {
+                out.done.push(rel.clone());
+            }
+        }
         return out;
     }
     let mut walker = Walker::new(dir);
-    for (rel, _, _) in eligible.into_iter().take(limit) {
+    for (rel, _) in eligible.into_iter().take(limit) {
         let rel = rel.as_str();
         let Some(frame) = Frame::resolve_in(&mut walker, rel) else {
             out.failed(rel, "the frame is gone");
             continue;
         };
-        let (mut n, mut renamed) = (0, 0);
+        let mut n = Edited::default();
         let r = super::update(&frame.labels, |cur| {
             let Some(mut l) = cur.or_else(|| fresh(&frame)) else {
                 return Ok(None);
             };
-            (n, renamed) = edit(&mut l);
-            Ok((n + renamed > 0).then_some(l))
+            n = edit(&mut l);
+            Ok(n.any().then_some(l))
         });
         match r {
             Ok(true) => {
-                out.boxes += n + renamed;
-                out.relabelled += renamed;
+                out.add(n);
                 out.done(rel);
             }
             Ok(false) => {}
@@ -784,45 +855,81 @@ fn edit_listed(
     out
 }
 
-/// Accept one frame the queue listed as eligible: re-checked under the write lock (it may have
-/// changed since), its pending boxes of unwanted classes rejected first ([`reject_other_class`]:
-/// a bulk accept must not turn them into labels), saved as reviewed ([`super::normalize`]) with
-/// `bulk_accepted`; a pending box stacked on a better one is rejected as a duplicate rather than
-/// accepted ([`stacks::reject_pending_stacked`]). `Ok(None)` when it is not eligible (any more),
-/// also when the rejects left nothing to accept: those stay written, the frame unreviewed. Else
-/// the boxes it accepted.
+/// What accepting one frame does ([`accept_edit`]).
+#[derive(Debug)]
+struct Accept {
+    /// The label file to write.
+    file: LabelFile,
+    /// The boxes accepted; None when the rejects left nothing to accept (the frame stays
+    /// unreviewed).
+    accepted: Option<usize>,
+    /// The pending boxes rejected: of unwanted classes, stacked on a better box, and hints the
+    /// auto-labelers did not confirm.
+    rejected: usize,
+}
+
+/// Accept the label file `cur` of a frame (`rec`, its sidecar): its pending boxes of unwanted
+/// classes rejected first ([`reject_other_class`]: a bulk accept must not turn them into labels),
+/// then saved as reviewed ([`super::normalize`]) with `bulk_accepted`; a pending box stacked on a
+/// better one is rejected as a duplicate rather than accepted
+/// ([`stacks::reject_pending_stacked`]). `Ok(None)` when it is not eligible (any more). The run
+/// ([`accept_frame`]) and its dry run both count here.
+fn accept_edit(
+    cur: Option<LabelFile>,
+    rec: &super::super::record::Record,
+    wanted: &Wanted<'_>,
+    now: &str,
+) -> anyhow::Result<Option<Accept>> {
+    let Some(mut f) = cur.filter(super::auto_accept_eligible) else {
+        return Ok(None);
+    };
+    let (mut rejected, renamed) = reject_other_class(&mut f, wanted);
+    if !super::auto_accept_eligible(&f) {
+        return Ok((rejected + renamed > 0).then_some(Accept {
+            file: f,
+            accepted: None,
+            rejected,
+        }));
+    }
+    rejected += stacks::reject_pending_stacked(&mut f, wanted);
+    let becomes = |state: BoxState| {
+        f.boxes
+            .iter()
+            .filter(|b| b.state == BoxState::Pending && super::resolve_pending(b) == state)
+            .count()
+    };
+    let accepted = Some(becomes(BoxState::Accepted));
+    rejected += becomes(BoxState::Rejected);
+    f.status = Status::Reviewed;
+    let mut file = super::normalize(f, wanted.classes, rec.width, rec.height, now)?;
+    file.bulk_accepted = true;
+    Ok(Some(Accept {
+        file,
+        accepted,
+        rejected,
+    }))
+}
+
+/// Accept one frame the queue listed as eligible: [`accept_edit`] of its label file as it is now,
+/// under the write lock (it may have changed since). Returns the boxes accepted (None: the frame
+/// was not saved as reviewed; the rejects of an [`Accept`] without any stay written) and the
+/// pending boxes rejected.
 fn accept_frame(
     dir: &Path,
     rel: &str,
     wanted: &Wanted<'_>,
     now: &str,
-) -> anyhow::Result<Option<usize>> {
+) -> anyhow::Result<(Option<usize>, usize)> {
     let frame = Frame::resolve(dir, rel).ok_or_else(|| anyhow::anyhow!("the frame is gone"))?;
     let rec = frame.record()?;
-    let mut accepted = None;
+    let mut done = (None, 0);
     super::update(&frame.labels, |cur| {
-        let Some(mut f) = cur.filter(super::auto_accept_eligible) else {
-            return Ok(None);
-        };
-        let (rejected, renamed) = reject_other_class(&mut f, wanted);
-        if !super::auto_accept_eligible(&f) {
-            return Ok((rejected + renamed > 0).then_some(f));
-        }
-        stacks::reject_pending_stacked(&mut f, wanted);
-        accepted = Some(
-            f.boxes
-                .iter()
-                .filter(|b| {
-                    b.state == BoxState::Pending && super::resolve_pending(b) == BoxState::Accepted
-                })
-                .count(),
-        );
-        f.status = Status::Reviewed;
-        let mut n = super::normalize(f, wanted.classes, rec.width, rec.height, now)?;
-        n.bulk_accepted = true;
-        Ok(Some(n))
+        Ok(accept_edit(cur, &rec, wanted, now)?.map(|a| {
+            done = (a.accepted, a.rejected);
+            a.file
+        }))
     })?;
-    Ok(accepted)
+    Ok(done)
 }
 
 /// Accept one eligible frame (tests; [`bulk_accept`]'s save of one frame); `Ok(false)` when it is
@@ -834,7 +941,7 @@ pub fn accept_one(dir: &Path, rel: &str, classes: &[String], now: &str) -> anyho
         classes,
         hidden: &[],
     };
-    accept_frame(dir, rel, &wanted, now).map(|n| n.is_some())
+    accept_frame(dir, rel, &wanted, now).map(|(n, _)| n.is_some())
 }
 
 /// The frames of `dir` that `filters`, with the status forced to unreviewed and `auto` to `auto`,
@@ -874,7 +981,9 @@ fn listed(eligible: &[String], dry_run: bool) -> BulkOutcome {
 /// accept) and that `keep` selects as reviewed with `bulk_accepted`, at most `limit` in queue
 /// order, the labels checked against `classes` at time `now`. Pending boxes of classes that map
 /// to none of `classes`, or of the hidden classes `filters.wanted` names (the caller's live
-/// `collect.hidden_classes`), are rejected, not accepted ([`accept_frame`]). `dry_run` only counts.
+/// `collect.hidden_classes`), are rejected, not accepted ([`accept_edit`]). `dry_run` only counts,
+/// for the frames within `limit` and by the code that accepts: the frames it would save
+/// (`would_accept`), the boxes accepted on them (`boxes`) and the pending boxes rejected.
 pub fn bulk_accept(
     dir: &Path,
     filters: &Filters,
@@ -886,9 +995,6 @@ pub fn bulk_accept(
 ) -> BulkOutcome {
     let eligible = eligible_unreviewed(dir, filters, AutoFilter::Accept, keep);
     let mut out = listed(&eligible, dry_run);
-    if dry_run {
-        return out;
-    }
     let wanted = Wanted {
         classes,
         hidden: filters
@@ -896,17 +1002,38 @@ pub fn bulk_accept(
             .as_ref()
             .map_or(&[], |(_, hidden)| hidden.as_slice()),
     };
+    if dry_run {
+        let mut walker = Walker::new(dir);
+        for rel in eligible.iter().take(limit) {
+            let would = Frame::resolve_in(&mut walker, rel).and_then(|frame| {
+                let rec = frame.record().ok()?;
+                accept_edit(frame.labels().ok()?, &rec, &wanted, now).ok()?
+            });
+            if let Some(a) = would {
+                out.rejected += a.rejected;
+                if let Some(n) = a.accepted {
+                    out.would_accept += 1;
+                    out.boxes += n;
+                }
+            }
+        }
+        return out;
+    }
     for rel in eligible.iter().take(limit) {
         match accept_frame(dir, rel, &wanted, now) {
-            Ok(Some(n)) => {
-                out.boxes += n;
-                out.done(rel);
+            Ok((accepted, rejected)) => {
+                out.rejected += rejected;
+                if let Some(n) = accepted {
+                    out.boxes += n;
+                    out.done(rel);
+                } else {
+                    out.failed(
+                        rel,
+                        "it changed since the list was built, or holds nothing wanted to accept, \
+                         and needs a look; review it by hand",
+                    );
+                }
             }
-            Ok(None) => out.failed(
-                rel,
-                "it changed since the list was built, or holds nothing wanted to accept, and \
-                 needs a look; review it by hand",
-            ),
             Err(e) => out.failed(rel, &format!("{e:#}")),
         }
     }
@@ -959,11 +1086,11 @@ pub fn bulk_spot(
         };
         let n = spot.count(&l, verdict);
         if n > 0 {
-            eligible.push((item.frame, n, 0));
+            eligible.push((item.frame, (n, 0).into()));
         }
     }
     edit_listed(dir, eligible, limit, dry_run, &fresh, &|l| {
-        (spot.apply(l, verdict), 0)
+        (spot.apply(l, verdict), 0).into()
     })
 }
 
@@ -2382,6 +2509,7 @@ mod tests {
             ReviewedUnwanted {
                 frames: 1,
                 boxes: 2,
+                drawn: 0,
                 classes: vec!["car".into()],
             }
         );
@@ -2517,6 +2645,131 @@ mod tests {
                 (BoxState::Rejected, Some(OTHER_CLASS_REASON)),
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn drawn_box(label: &str) -> super::super::LabelBox {
+        super::super::LabelBox {
+            source: Source::Human,
+            state: BoxState::Added,
+            score: None,
+            auto: super::super::AutoInfo::default(),
+            ..auto_box(label, 0.9, Triage::Accept)
+        }
+    }
+
+    /// 0.3.1 audit D3: how many of the boxes a reviewed-frame reject takes were drawn by hand (a save
+    /// drops those), the same in the count before and in the write.
+    #[test]
+    fn the_reviewed_reject_counts_the_boxes_drawn_by_hand() {
+        let accepted = |label: &str| super::super::LabelBox {
+            state: BoxState::Accepted,
+            ..auto_box(label, 0.9, Triage::Accept)
+        };
+        let cl = vec!["person".to_string(), "car".into()];
+        let hidden = vec!["car".to_string()];
+        let w = wanted(&cl, &hidden);
+        // (boxes of the frame, boxes rejected, of those drawn)
+        for (boxes, rejected, drawn) in [
+            (
+                vec![
+                    accepted("person"),
+                    accepted("car"),
+                    drawn_box("car"),
+                    drawn_box("person"),
+                ],
+                2,
+                1,
+            ),
+            (vec![drawn_box("car"), drawn_box("car")], 2, 2),
+            (vec![accepted("car")], 1, 0),
+        ] {
+            let dir = std::env::temp_dir().join(format!("bop-drawn-{}", uuid::Uuid::new_v4()));
+            let rel = put_frame(&dir, "r", None, vec![]);
+            let frame = Frame::resolve(&dir, &rel).unwrap();
+            let kept = boxes.len();
+            super::super::write(
+                &frame.labels,
+                &LabelFile {
+                    status: Status::Reviewed,
+                    boxes,
+                    ..LabelFile::default()
+                },
+            )
+            .unwrap();
+            let counted = reviewed_with_unwanted(&dir, &w);
+            assert_eq!((counted.boxes, counted.drawn), (rejected, drawn));
+            let dry = bulk_reject_unwanted(&dir, &w, Scope::Reviewed, usize::MAX, true);
+            assert_eq!((dry.boxes, dry.drawn), (rejected, drawn));
+            let o = bulk_reject_unwanted(&dir, &w, Scope::Reviewed, usize::MAX, false);
+            assert_eq!((o.boxes, o.drawn, o.done_count), (rejected, drawn, 1));
+            // The write keeps every box, rejected; the frame's next save drops the drawn ones.
+            let f = labels_of(&dir, &rel);
+            assert_eq!(f.boxes.len(), kept);
+            let saved = super::super::normalize(f, &cl, 64, 48, "t").unwrap();
+            assert_eq!(saved.boxes.len(), kept - drawn);
+            // Past the limit nothing is counted as done.
+            let o = bulk_reject_unwanted(&dir, &w, Scope::Reviewed, 0, false);
+            assert_eq!((o.boxes, o.drawn), (0, 0));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// D3: the accept's dry run counts the boxes by the code that accepts: frames within the limit
+    /// only, a frame that would fail not among the accepted.
+    #[test]
+    fn the_accepts_dry_run_counts_what_the_run_then_does() {
+        let dir = std::env::temp_dir().join(format!("bop-accept-{}", uuid::Uuid::new_v4()));
+        let classes = vec!["person".to_string(), "car".into(), "cat".into()];
+        let at = |label: &str, x: f32| {
+            let mut b = auto_box(label, 0.9, Triage::Accept);
+            b.bbox = [x, 2.0, x + 10.0, 40.0];
+            b
+        };
+        let mut hint = model_box("person", Origin::Suppressed);
+        hint.bbox = [48.0, 2.0, 58.0, 40.0];
+        // Two accepted; a hidden class, a duplicate and an unconfirmed hint rejected.
+        put_frame(
+            &dir,
+            "mixed",
+            None,
+            vec![
+                at("person", 1.0),
+                at("car", 20.0),
+                at("car", 20.5),
+                at("cat", 34.0),
+                hint,
+            ],
+        );
+        put_frame(&dir, "plain", None, vec![at("car", 1.0)]);
+        // Nothing wanted to accept: not saved as reviewed, its box rejected all the same.
+        put_frame(&dir, "only", None, vec![at("cat", 1.0)]);
+        // A box outside the frame: the save refuses it, so nothing of this frame is counted.
+        put_frame(&dir, "bad", None, vec![at("car", 100.0)]);
+        let filters = Filters {
+            source: queue::QueueSource::All,
+            wanted: Some((classes.clone(), vec!["cat".to_string()])),
+            ..Filters::default()
+        };
+        let run = |limit: usize, dry: bool| {
+            bulk_accept(&dir, &filters, &classes, limit, "t", dry, &|_| true)
+        };
+        let dry = run(10, true);
+        assert_eq!(dry.eligible, 4);
+        assert_eq!((dry.would_accept, dry.boxes, dry.rejected), (2, 3, 4));
+        assert_eq!(dry.done_count, 0);
+        // Within the limit only: frame by frame it adds up to what each run then does.
+        assert_eq!(run(0, true).would_accept, 0);
+        for limit in [1, 2, 10] {
+            let dry = run(limit, true);
+            let o = run(limit, false);
+            assert_eq!(
+                (o.done_count, o.boxes, o.rejected),
+                (dry.would_accept, dry.boxes, dry.rejected),
+                "{:?}",
+                o.failed
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

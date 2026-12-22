@@ -464,29 +464,30 @@ impl CollectConfig {
         }
     }
 
-    /// Why the folder under review `dir` cannot be used, in the Review page's words; None when it
-    /// can. A folder that does not exist, an unmounted drive first of all, would otherwise look like
-    /// an empty dataset. Only the dataset folder may be absent, when its parent is there: nothing
-    /// was collected yet (a parent that is gone too is an unplugged drive). A chosen `review_dir`
-    /// must exist. The Review routes answer it as `folder_missing`; the dataset check refuses with
-    /// it.
-    pub fn review_folder_problem(&self, dir: &Path) -> Option<String> {
-        let e = std::fs::read_dir(dir).err()?;
-        if e.kind() == std::io::ErrorKind::NotFound
-            && self.review_dir.is_none()
-            && (self.dir.is_none() || dir.parent().is_some_and(Path::is_dir))
-        {
-            return None;
+    /// Whether the dataset folder ([`Self::resolved_dir`]) may be made when it is not there.
+    fn dir_absent(&self) -> Absent {
+        match self.dir.as_deref().filter(|d| !d.as_os_str().is_empty()) {
+            None => Absent::Make,
+            Some(_) => Absent::MakeInParent,
         }
-        let why = match e.kind() {
-            std::io::ErrorKind::NotFound => String::new(),
-            _ => format!(" ({e})"),
+    }
+
+    /// Why the folder under review `dir` cannot be used, in the Review page's words; None when it
+    /// can ([`folder_problem`]). A folder that does not exist, an unmounted drive first of all,
+    /// would otherwise look like an empty dataset. Only the dataset folder may be absent, by the
+    /// rule the collector makes it by; a chosen `review_dir` must exist. The Review routes answer
+    /// it as `folder_missing`; the dataset check refuses with it.
+    pub fn review_folder_problem(&self, dir: &Path) -> Option<String> {
+        let chosen = self
+            .review_dir
+            .as_deref()
+            .is_some_and(|d| !d.as_os_str().is_empty());
+        let absent = if chosen {
+            Absent::Never
+        } else {
+            self.dir_absent()
         };
-        Some(format!(
-            "The folder under review is not available: {}{why}; connect the drive or choose another \
-             folder.",
-            dir.display()
-        ))
+        folder_problem("The folder under review", dir, absent)
     }
 
     /// `hidden_classes` without the names `classes` no longer lists (after a class list
@@ -660,6 +661,8 @@ pub struct CollectSettings {
     pub enabled: bool,
     /// Absolute dataset folder.
     pub dir: PathBuf,
+    /// Whether `dir` may be made when it is not there.
+    pub absent: Absent,
     pub buckets: Buckets,
     pub max_bytes: u64,
     pub max_age_days: u32,
@@ -678,6 +681,7 @@ impl CollectSettings {
         Self {
             enabled: c.enabled,
             dir: c.resolved_dir(data_root),
+            absent: c.dir_absent(),
             buckets: c.buckets.clone(),
             max_bytes: c.max_bytes(),
             max_age_days: c.max_age_days,
@@ -691,10 +695,69 @@ impl CollectSettings {
         Self::from_config(&config.collect, &config.data_root())
     }
 
+    /// Why nothing can be collected into the dataset folder now, in plain words naming it; None
+    /// when it is there or may be made ([`folder_problem`]).
+    pub fn folder_problem(&self) -> Option<String> {
+        dataset_folder_problem(&self.dir, self.absent)
+    }
+
+    /// Whether `dir`, the folder an import writes into, may be made: the dataset folder by its own
+    /// rule, one chosen for that import when its parent is there.
+    pub fn absent_at(&self, dir: &Path) -> Absent {
+        if dir == self.dir {
+            self.absent
+        } else {
+            Absent::MakeInParent
+        }
+    }
+
     /// Below-threshold detections are worth computing: collection and `near_threshold` on.
     pub fn wants_below_threshold(&self) -> bool {
         self.enabled && self.buckets.near_threshold.enabled
     }
+}
+
+/// What a dataset folder that is not there means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absent {
+    /// The default folder: nothing was collected yet, and the first frame makes it.
+    Make,
+    /// A chosen `collect.dir`: the first frame makes it when its parent is there. A parent that is
+    /// gone too is an unplugged drive.
+    MakeInParent,
+    /// A chosen `collect.review_dir`: it held a dataset when it was chosen, so it is missing.
+    Never,
+}
+
+/// Why the dataset folder `dir` (`what` in the sentence) cannot be used now, None when it can: the
+/// one rule for a missing drive, used by the collector, imports and everything that reads the
+/// folder under review. Where it answers None for a folder that is not there, the folder may be
+/// made, one level only ([`super::layout::create_folder`]): never a folder in the place of a drive.
+pub fn folder_problem(what: &str, dir: &Path, absent: Absent) -> Option<String> {
+    let e = std::fs::read_dir(dir).err()?;
+    let gone = e.kind() == std::io::ErrorKind::NotFound;
+    let may_make = match absent {
+        Absent::Make => true,
+        Absent::MakeInParent => dir.parent().is_some_and(Path::is_dir),
+        Absent::Never => false,
+    };
+    if gone && may_make {
+        return None;
+    }
+    let why = if gone {
+        String::new()
+    } else {
+        format!(" ({e})")
+    };
+    Some(format!(
+        "{what} is not available: {}{why}; connect the drive or choose another folder.",
+        dir.display()
+    ))
+}
+
+/// [`folder_problem`] of a folder frames are written to, in the words of the collector and imports.
+pub fn dataset_folder_problem(dir: &Path, absent: Absent) -> Option<String> {
+    folder_problem("The dataset folder", dir, absent)
 }
 
 /// Point the Review tab at `dir` (`collect.review_dir` of `config`; None or the dataset folder
@@ -721,6 +784,52 @@ pub fn set_review_dir(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// P1: one rule for a folder that is not there: the default may be made, a chosen one in a
+    /// parent that is there, a chosen review folder never.
+    #[test]
+    fn a_missing_folder_is_told_from_one_still_to_be_made() {
+        let root = std::env::temp_dir().join(format!("bop-absent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let with = |dir: Option<PathBuf>, review: Option<PathBuf>| CollectConfig {
+            dir,
+            review_dir: review,
+            ..CollectConfig::default()
+        };
+        let collect = |c: &CollectConfig| CollectSettings::from_config(c, &root).folder_problem();
+        let review = |c: &CollectConfig| c.review_folder_problem(&c.resolved_review_dir(&root));
+        let gone = root.join("drive/dataset");
+        for (c, missing) in [
+            (with(None, None), false),
+            (with(Some(PathBuf::new()), Some(PathBuf::new())), false),
+            (with(Some(root.join("new")), None), false),
+            (with(Some("new".into()), None), false),
+            (with(Some(gone.clone()), None), true),
+        ] {
+            assert_eq!(collect(&c).is_some(), missing, "{:?}", c.dir);
+            assert_eq!(review(&c).is_some(), missing, "{:?}", c.dir);
+        }
+        let c = with(None, Some(root.join("other")));
+        assert_eq!(collect(&c), None);
+        assert!(
+            review(&c)
+                .unwrap()
+                .starts_with("The folder under review is not available: ")
+        );
+        let p = collect(&with(Some(gone.clone()), None)).unwrap();
+        assert_eq!(
+            p,
+            format!(
+                "The dataset folder is not available: {}; connect the drive or choose another \
+                 folder.",
+                gone.display()
+            )
+        );
+        // A file in its place is no folder.
+        std::fs::write(root.join("new"), b"x").unwrap();
+        assert!(collect(&with(Some(root.join("new")), None)).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn set_review_dir_keeps_another_folder_and_drops_the_dataset_folder() {

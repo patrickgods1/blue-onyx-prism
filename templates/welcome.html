@@ -12,7 +12,7 @@
 <section class="facts">
   <div><span class="k">Running on</span> <span class="v">{{ status.running }}</span></div>
   <div><span class="k">Uptime</span> <span class="v">{{ uptime }}</span></div>
-  <div id="home-dataset"><span class="k">Dataset</span> <span class="v">{{ dataset_state }} &middot; {{ dataset_frames }} collected {% call ui::term("frames_collected", "frames collected") %}{% endcall %}<span data-home="counts"> &middot; <span data-home="to-review">&hellip;</span> to review {% call ui::term("frames_to_review", "frames to review") %}{% endcall %} &middot; <span data-home="reviewed">&hellip;</span> reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}</span><span data-home="problem" class="error-text" hidden></span> (<a href="/train/collect">Collect</a>)</span></div>
+  <div id="home-dataset"><span class="k">Dataset</span> <span class="v">{{ dataset_state }} &middot; {% if dataset_missing.is_some() %}folder not available{% else %}{{ dataset_frames }} collected {% call ui::term("frames_collected", "frames collected") %}{% endcall %}{% endif %}{% if review_counts %}<span data-home="counts"> &middot; <span data-home="to-review">&hellip;</span> to review {% call ui::term("frames_to_review", "frames to review") %}{% endcall %} &middot; <span data-home="reviewed">&hellip;</span> reviewed {% call ui::term("frames_reviewed", "frames reviewed") %}{% endcall %}</span><span data-home="problem" class="error-text" hidden></span>{% endif %} (<a href="/train/collect">Collect</a>)</span></div>
 </section>
 <details class="more-line" id="home-hardware"><summary>Hardware and runtimes: {{ auto_pick }} <span class="more-word" aria-hidden="true">More</span></summary>
 <section class="facts">
@@ -25,6 +25,7 @@
 </section>
 </details>
 {% if let Some(d) = dataset_stopped %}<p class="error">Dataset collection stopped: {{ d }}. It starts again by itself once space is free; see the <a href="/train/collect">Collect</a> tab, and what uses the disk on <a href="/config#storage">Config &gt; Resources &gt; Storage</a>.</p>{% endif %}
+{% if let Some(p) = dataset_missing %}{% if collecting %}<p class="error" id="home-dataset-missing">Dataset collection stopped. {{ p }} No frame is saved until then; detection goes on as usual, and collecting starts again by itself once the folder is there. See the <a href="/train/collect">Collect</a> tab.</p>{% endif %}{% endif %}
 {% if !collecting %}<p class="muted">Want a model trained on your own cameras? <a href="/train/collect">Turn on collecting</a> to start gathering frames.</p>{% endif %}
 {% if let Some(n) = force_cpu_note %}<p class="warn">{{ n }} <a href="/config#inference">Change</a></p>{% endif %}
 {% if let Some(n) = openvino_note %}<p class="warn">{{ n }}</p>{% endif %}

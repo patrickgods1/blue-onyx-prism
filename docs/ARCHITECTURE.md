@@ -1301,13 +1301,33 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
 - A disk guard stops collecting on low free space and re-arms when space is back
   ([Disk](training/collect.md#disk)).
 
+### The dataset folder's drive
+
+- One rule says whether a folder that is not there is missing or still to be made
+  (`collect::config::folder_problem`), used by the collector, imports and everything that reads the folder under
+  review: the default folder may be made, a chosen `collect.dir` when its parent is there, a chosen
+  `collect.review_dir` never.
+- A dataset folder is made one level at a time, from the dataset folder down (`layout::create_folder`,
+  `create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second dataset
+  on the system disk. The frame writer and an import's `imports.jsonl` are all that make it. Inside a folder that
+  is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
+  queue and label files are only written into folders that exist.
+- While it is missing (`store::Store::look`) no frame is written and retention walks nothing. What was
+  remembered of it (summary, usage, day cache) is dropped, so an old or empty figure is never adopted, and is
+  read again on return. The folder is looked for every 30 s on the collector thread, also with no frame arriving,
+  and at once when a write fails.
+- The pages ask the rule themselves (`Collector::status_for`), so they are right before the collector notices.
+
 ### The frame writer
 
 - Writes are atomic, under `<data root>/dataset/<scene>/<camera>/<date>/`.
 - There is one frame writer, `layout::write_frame`, shared with the footage import: it writes the image, the
   sidecar and the index line all or nothing (a failed sidecar write removes the image, a failed index append
   removes both).
-- The folder's caps are applied by `retention::prune_dataset`.
+- The folder's caps are applied by `retention::prune_dataset`. It deletes only what this writer wrote: an image
+  with its sidecar, or one its day's index lists (its sidecar was lost). Any other image was put there by a
+  person: it is kept, and counted on its own (`DatasetUsage::hand_placed_bytes`). A day whose index cannot be
+  read keeps such images too.
 
 ### Index repair
 
@@ -1452,7 +1472,11 @@ flowchart LR
 
 ### Unavailable folders and uninstall
 
-- An unavailable review folder is `folder_missing`, never an empty dataset.
+- An unavailable review folder is `folder_missing`, never an empty dataset
+  ([The dataset folder's drive](#the-dataset-folders-drive)). Every Review route that counts, queues or changes
+  something asks `ReviewCtx::require_folder` first, dry runs too, and one that looks a frame up answers through
+  `ReviewCtx::no_frame`.
+- Nothing makes the folder in the drive's place.
 - Uninstall keeps data unless asked
   ([Uninstalling keeps your data](guides/install.md#uninstalling-keeps-your-data)).
 
@@ -1539,7 +1563,11 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - They are left out of the prefill and of auto-label runs, and not drawn.
 - Making a class unwanted rejects pending model/auto boxes on unreviewed frames only
   (`bulk::bulk_reject_unwanted`).
-- Reviewed frames change only on the user's confirmation.
+- Reviewed frames change only on the user's confirmation. One question, `TrainArea.unwantedQuestion`, serves
+  Review, Dataset and Auto-label; it and the server's message after it say how many boxes a person drew
+  (`ReviewedUnwanted::drawn`): `labels::normalize` drops those at the frame's next save, so they are not "kept".
+- What a bulk question says it will do is counted by the code that does it (`bulk::accept_edit` for the dry run
+  and the run of accept-auto), never estimated from the filter.
 
 ### Duplicates
 
@@ -1825,7 +1853,9 @@ The Jobs tab is `server/train/jobs.rs`, `runs/history.rs` and `training/eta.rs`:
   - `latest(delay)` (latest wins + debounce);
   - the Jobs card's `follow` poll;
   - `here(loc)`: a reload keeps a tab's own query, never a POST address;
-  - pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars (`tests/it/js_training.rs`).
+  - pure `lastLine` / `importLine` / `refineLine` / `trainLine` for the bars (`tests/it/js_training.rs`);
+  - pure `unwantedQuestion`, the one question before boxes of reviewed frames are rejected
+    (`tests/it/js_review_bulk.rs`).
 
 ### Trained models tab
 
@@ -2106,6 +2136,8 @@ The sweeper deletes only rebuildable files:
 ### What the sweeper never deletes
 
 - Never labels, datasets, exports, models, runs, a failed run's `work` (the retry checkpoint) or logs.
+- The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
+  into a day folder.
 
 ### Saved-image retention
 

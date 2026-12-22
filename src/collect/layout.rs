@@ -828,11 +828,39 @@ fn append_index_with(day: &Path, line: &IndexLine, process: bool) -> std::io::Re
     out
 }
 
+/// Make the folder `dir` in a parent that is there. One that exists is success.
+///
+/// The only way a dataset folder is made: `create_dir_all` would make the whole path again when
+/// the drive it is on is not connected, and frames would then go to the system disk (P1).
+pub fn create_folder(dir: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Err(_) if dir.is_dir() => Ok(()),
+        r => r,
+    }
+}
+
+/// Make the day folder `day` (`<dataset>/<scene>/<camera>/<date>`) one level at a time, from the
+/// dataset folder down, each through [`create_folder`]: with the dataset's drive gone it fails with
+/// `NotFound` and makes nothing. Retention removes an emptied day, camera and scene folder, and can
+/// take one of them between two levels here, so a level that vanished is made once more.
+pub fn create_day(day: &Path) -> std::io::Result<()> {
+    let root = index_root(day);
+    let make = || {
+        let mut levels: Vec<&Path> = day.ancestors().take_while(|p| *p != root).collect();
+        levels.push(root);
+        levels.into_iter().rev().try_for_each(create_folder)
+    };
+    match make() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => make(),
+        r => r,
+    }
+}
+
 /// Write `bytes` to `path`, a file of the day folder `day` the caller has just created, through
-/// [`write_atomic`]; when the folder is gone, create it once more and write again. Retention
+/// [`write_atomic`]; when the folder is gone, create it once more ([`create_day`]) and write again. Retention
 /// removes an empty day folder (left by an interrupted write, or emptied by the caps) under
-/// [`INDEX_LOCK_FILE`], and a writer's `create_dir_all` can land just before that removal. A
-/// writer does not hold the lock from its `create_dir_all` to its index append instead: an import
+/// [`INDEX_LOCK_FILE`], and a writer's [`create_day`] can land just before that removal. A
+/// writer does not hold the lock from its [`create_day`] to its index append instead: an import
 /// decodes and re-encodes images in between, and the collector thread would wait behind it for
 /// every frame Blue Iris sends. Once the image is in, the folder is not empty and `remove_dir`
 /// cannot take it, so the only window is up to the first write, and one retry covers it (another
@@ -840,7 +868,7 @@ fn append_index_with(day: &Path, line: &IndexLine, process: bool) -> std::io::Re
 pub fn write_in_day(day: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     match write_atomic(path, bytes) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !day.is_dir() => {
-            std::fs::create_dir_all(day)?;
+            create_day(day)?;
             write_atomic(path, bytes)
         }
         r => r,
@@ -924,7 +952,7 @@ pub fn write_frame(
     };
     let json = serde_json::to_vec_pretty(&*record)
         .map_err(|e| FrameWriteError::Encode(anyhow::Error::from(e)))?;
-    std::fs::create_dir_all(day).map_err(io(FrameStep::Folder))?;
+    create_day(day).map_err(io(FrameStep::Folder))?;
     let jpg = day.join(format!("{stem}.jpg"));
     fault(FrameStep::Image)
         .and_then(|()| write_in_day(day, &jpg, &bytes))
@@ -1934,7 +1962,7 @@ mod tests {
         let dir = tmp("write-in-day");
         let day = dir.join("day/cam/2026-10-22");
         std::fs::create_dir_all(&day).unwrap();
-        // Retention removed it, still empty, between `create_dir_all` and the image.
+        // Retention removed it, still empty, between `create_day` and the image.
         std::fs::remove_dir(&day).unwrap();
         std::fs::remove_dir(day.parent().unwrap()).unwrap();
         let jpg = day.join("a.jpg");
@@ -1943,6 +1971,38 @@ mod tests {
         // A folder that is there and another error stay errors.
         let file_as_day = day.join("a.jpg");
         assert!(write_in_day(&file_as_day, &file_as_day.join("b.jpg"), b"x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1: a frame write makes the dataset folder only inside a folder that is there. With
+    /// its drive gone it fails and nothing is made, the retry of [`write_in_day`] included.
+    #[test]
+    fn a_frame_write_never_makes_the_folder_of_a_drive_that_is_gone() {
+        let dir = tmp("gone-drive");
+        let drive = dir.join("drive");
+        let day = drive.join("dataset/ir/cam/2026-10-22");
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
+        let mut rec = crate::collect::record::empty_record();
+        let e = write_frame(&day, "a", &jpeg, &mut rec).unwrap_err();
+        assert!(
+            matches!(&e, FrameWriteError::Io { step: FrameStep::Folder, error }
+                if error.kind() == std::io::ErrorKind::NotFound),
+            "{e:?}"
+        );
+        assert!(write_in_day(&day, &day.join("a.jpg"), b"img").is_err());
+        assert!(!drive.exists());
+        // The drive is there: its dataset folder is made on the first frame.
+        std::fs::create_dir(&drive).unwrap();
+        write_frame(&day, "a", &jpeg, &mut rec).unwrap();
+        assert!(day.join("a.jpg").is_file());
+        // Retention took the emptied day, camera and scene folders before a write: made again.
+        std::fs::remove_dir_all(drive.join("dataset/ir")).unwrap();
+        write_in_day(&day, &day.join("a.jpg"), b"img").unwrap();
+        assert!(day.join("a.jpg").is_file());
+        // Gone again between two writes.
+        std::fs::remove_dir_all(&drive).unwrap();
+        assert!(write_frame(&day, "b", &jpeg, &mut rec).is_err());
+        assert!(!drive.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

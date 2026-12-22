@@ -29,6 +29,7 @@ use super::select;
 use super::source::{self, ImportSource};
 use super::write::{self, ImportLine};
 use super::{ImportRequest, MAX_CANDIDATES_TOTAL, MAX_URL_BYTES, Selection};
+use crate::collect::config::{Absent, dataset_folder_problem};
 use crate::collect::record::Provenance;
 use crate::image_stats::ImageStats;
 use crate::resources::catalog::{self, Platform, Resource};
@@ -67,6 +68,8 @@ pub struct ImportJob {
     pub confirmed_at: String,
     /// The dataset folder (`collect.dir`).
     pub dataset_dir: PathBuf,
+    /// Whether it may be made when it is not there ([`Self::folder_problem`]).
+    pub dataset_absent: Absent,
     /// `<training dir>/imports/<id>`: downloads and extracted candidates (deleted at the end).
     pub work: PathBuf,
     pub paths: TrainPaths,
@@ -1040,6 +1043,10 @@ impl ImportJob {
         report: &mut dyn FnMut(TaskReport<'_>),
         guard: &Guard,
     ) -> Result<TaskOutcome> {
+        // Its drive may have gone while the import was queued.
+        if let Some(p) = self.folder_problem() {
+            bail!("{p}");
+        }
         let cancel = &guard.stop;
         let r = &self.request;
         let mut warnings: Vec<String> = Vec::new();
@@ -1538,6 +1545,9 @@ impl ImportJob {
                 }
             }
         }
+        if let Some(p) = self.folder_problem() {
+            bail!("{p}");
+        }
         disk::check(need, &self.work, &self.dataset_dir)?;
         let full = self.full_frames(
             ctx.runner,
@@ -1822,13 +1832,30 @@ impl ImportJob {
         r
     }
 
+    /// Why no frame can be written to the dataset folder now: its drive is gone, say. Nothing of an
+    /// import makes the folder then.
+    fn folder_problem(&self) -> Option<String> {
+        dataset_folder_problem(&self.dataset_dir, self.dataset_absent)
+    }
+
     /// The import's error for `e`: the guard's message when it tripped or the disk is full
-    /// (with what was written and the work folder's fate), else `e`.
+    /// (with what was written and the work folder's fate), that the dataset folder is gone when it
+    /// is (with what was written), else `e`.
     fn explain(&self, e: anyhow::Error, guard: &Guard) -> anyhow::Error {
         let trip = match guard.tripped() {
             Some(t) => t,
             None if disk::is_disk_full(&e) => Trip::Full,
-            None => return e,
+            None => {
+                let stopped = guard.stop.load(Ordering::SeqCst);
+                return match self.folder_problem().filter(|_| !stopped) {
+                    Some(p) if !e.to_string().contains(&p) => {
+                        let notes = guard.notes();
+                        let sep = if notes.is_empty() { "" } else { " " };
+                        e.context(format!("{p}{sep}{}", notes.join("; ")))
+                    }
+                    _ => e,
+                };
+            }
         };
         let mut m = guard.message(trip);
         for n in guard.notes() {

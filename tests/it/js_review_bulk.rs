@@ -145,7 +145,7 @@ const B = globalThis.ReviewBulk;
 
   // Accept auto: the dry run with the filters set, the confirm, the run, the report, a reload.
   const acc = ids['rv-accept-auto'], accBox = ids['rv-accept-auto-msg'];
-  postAnswers.push({ eligible: 3 }, { accepted: 3, failed: [] });
+  postAnswers.push({ eligible: 3, limit: 500, would_accept: 3, boxes: 5, boxes_rejected: 1 }, { accepted: 3, failed: [] });
   reloads = 0;
   acc.click();
   assert.strictEqual(acc.disabled, true);
@@ -155,7 +155,7 @@ const B = globalThis.ReviewBulk;
     { url: '/v1/review/accept-auto', body: { bucket: 'b1', camera: 'gate', label: 'cat,dog', source: 'queue', dry_run: true } },
     { url: '/v1/review/accept-auto', body: { bucket: 'b1', camera: 'gate', label: 'cat,dog', source: 'queue', dry_run: false } }
   ]);
-  assert.deepStrictEqual(confirms, ['Accept 3 frame(s) whose boxes the auto-labeler marked accept? They are saved as reviewed: those boxes accepted, unconfirmed hint boxes rejected. Frames with a box flagged for review are left alone.']);
+  assert.deepStrictEqual(confirms, ['Accept 3 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 5 boxes accepted, 1 waiting box rejected (unconfirmed hints and unwanted classes). Frames with a box flagged for review are left alone.']);
   assert.deepStrictEqual(accBox.lines, ['Accepted 3 frame(s).']);
   assert.deepStrictEqual(accBox.warnings, []);
   assert.strictEqual(accBox.className, 'review-report ok-text');
@@ -169,14 +169,32 @@ const B = globalThis.ReviewBulk;
   assert.strictEqual(posts.length, 1);
   assert.deepStrictEqual(confirms, []);
   assert.deepStrictEqual(accBox.lines, ['Nothing here.']);
-  // No to the confirm.
+  // Frames match but none would be accepted: not asked as if they were, never "nothing matches".
+  for (const [j, line] of [
+    [{ eligible: 1, limit: 500, would_accept: 0 }, '1 frame matches, but it cannot be accepted in bulk: review it by hand.'],
+    [{ eligible: 4, limit: 500, would_accept: 0 }, '4 frames match, but none can be accepted in bulk: review them by hand.'],
+    [{ eligible: 800, limit: 500, would_accept: 0 }, '800 frames match, but none of the first 500 can be accepted in bulk: review them by hand.']
+  ]) {
+    postAnswers.push(j);
+    acc.click();
+    await flush();
+    assert.deepStrictEqual(accBox.lines, [line]);
+  }
+  assert.deepStrictEqual(confirms, []);
+  // No to the confirm: one frame of one box; past the limit with frames that would fail.
   posts.length = 0;
   confirmAnswer = false;
-  postAnswers.push({ eligible: 2 });
+  postAnswers.push({ eligible: 800, limit: 500, would_accept: 498, boxes: 620, boxes_rejected: 0 });
+  acc.click();
+  await flush();
+  assert.deepStrictEqual(confirms, ['Accept 498 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 620 boxes accepted. 800 frames match; one run takes the first 500. 2 frames that match cannot be accepted in bulk and are left for you to review. Frames with a box flagged for review are left alone.']);
+  confirms.length = 0; posts.length = 0;
+  postAnswers.push({ eligible: 2, limit: 500, would_accept: 1, boxes: 1, boxes_rejected: 2 });
   acc.click();
   await flush();
   assert.strictEqual(posts.length, 1);
   assert.deepStrictEqual(accBox.lines, ['Nothing accepted.']);
+  assert.deepStrictEqual(confirms, ['Accept 1 frame whose boxes the auto-labeler marked accept? It is saved as reviewed: 1 box accepted, 2 waiting boxes rejected (unconfirmed hints and unwanted classes). 1 frame that matches cannot be accepted in bulk and is left for you to review. Frames with a box flagged for review are left alone.']);
   confirmAnswer = true;
   // An error: red, the button back.
   postAnswers.push(new Error('HTTP 500'));
@@ -215,7 +233,7 @@ const B = globalThis.ReviewBulk;
   const other = ids['rv-reject-other'], otherBox = ids['rv-reject-other-msg'];
   posts.length = 0; confirms.length = 0;
   postAnswers.push({ boxes: 6, relabelled: 2, eligible: 4 },
-    { boxes: 6, message: 'Changed 6.', reviewed_with_unwanted: { frames: 2, boxes: 3, classes: ['kite', 'boat'] } },
+    { boxes: 6, message: 'Changed 6.', reviewed_with_unwanted: { frames: 2, boxes: 3, drawn: 1, classes: ['kite', 'boat'] } },
     { boxes: 3, message: 'Rejected 3.', failed: ['c.jpg'] });
   other.click();
   await flush();
@@ -223,7 +241,7 @@ const B = globalThis.ReviewBulk;
   assert.deepStrictEqual(posts[2].body, {});
   assert.deepStrictEqual(confirms, [
     'Reject 4 pending model / auto box(es) of unwanted classes (hidden, or not in the class list) on 4 frame(s)? They are kept as evidence (reason other_class); the frames stay unreviewed and a reviewer can still change them per frame. 2 box(es) whose label is a class of the list under another spelling (e.g. pottedplant) are renamed to the list\'s spelling instead.',
-    '2 reviewed frame(s) have 3 accepted box(es) of kite, boat. Reject those too? They are kept as evidence (reason other_class) and the frames stay reviewed; Cancel keeps them as training labels.'
+    '2 reviewed frames have 3 accepted boxes of kite, boat. Reject those too? 1 of these boxes was drawn by hand. It is removed when the frame is next saved and cannot be brought back. The others are kept as rejected. The frames stay reviewed; Cancel keeps the boxes as training labels.'
   ]);
   assert.deepStrictEqual(otherBox.lines, ['Changed 6.']);
   assert.deepStrictEqual(otherBox.children.map((c) => [c.className, c.text]), [['', 'Rejected 3.'], ['error-text', 'c.jpg']]);
@@ -235,6 +253,22 @@ const B = globalThis.ReviewBulk;
   assert.deepStrictEqual(otherBox.lines, ['No pending box of an unwanted class (hidden, or not in the class list) on the unreviewed frames the filters select.']);
   assert.deepStrictEqual(otherBox.children.map((c) => c.text), ['Reviewed frames left as they are (1 with boxes of kite).']);
   confirmAnswer = true;
+
+  // The folder under review is missing (503): the server's sentence in that button's own place,
+  // never "nothing matches", and no question.
+  confirms.length = 0;
+  const gone = 'The folder under review is not available: D:\\cctv; connect the drive or choose another folder.';
+  for (const [button, place] of [['rv-accept-auto', 'rv-accept-auto-msg'], ['rv-reject-low', 'rv-reject-low-msg'],
+    ['rv-reject-other', 'rv-reject-other-msg'], ['rv-suggest-overlaps', 'rv-suggest-msg'],
+    ['rv-reject-stacked', 'rv-reject-stacked-msg'], ['rv-restore-reopened', 'rv-restore-reopened-msg']]) {
+    postAnswers.push(new Error(gone));
+    ids[button].click();
+    await flush();
+    assert.deepStrictEqual(ids[place].lines, [gone], button);
+    assert.strictEqual(ids[place].className, 'review-report error-text', button);
+    assert.strictEqual(ids[button].disabled, false, button);
+  }
+  assert.deepStrictEqual(confirms, []);
 
   // Suggest overlaps: no `source`; a memory refusal stops unless Start anyway is ticked; queued:
   // followed.
@@ -292,6 +326,57 @@ fn bulk_tools_dry_run_confirm_run_and_follow_their_jobs() {
         return;
     }
     run_node_ok(DRIVER, &[asset("review-bulk.js").as_os_str()]);
+}
+
+/// The one question before accepted boxes of unwanted classes on reviewed frames are rejected
+/// (`TrainArea.unwantedQuestion`), used by Review, Dataset and Auto-label: how many were drawn by hand
+/// and are gone at the next save, singular and plural. `process.argv[2]`: train-area.js, then the
+/// three pages.
+const UNWANTED: &str = r#"
+const assert = require('assert');
+const fs = require('fs');
+require(process.argv[2]);
+const q = globalThis.TrainArea.unwantedQuestion;
+const kept = ' The frame stays reviewed; Cancel keeps the ';
+for (const [r, text] of [
+  [{ frames: 2, boxes: 5, drawn: 2, classes: ['kite', 'boat'] },
+    '2 reviewed frames have 5 accepted boxes of kite, boat. Reject those too? 2 of these boxes were drawn by hand. They are removed when the frame is next saved and cannot be brought back. The others are kept as rejected. The frames stay reviewed; Cancel keeps the boxes as training labels.'],
+  [{ frames: 1, boxes: 2, drawn: 1, classes: ['kite'] },
+    '1 reviewed frame has 2 accepted boxes of kite. Reject those too? 1 of these boxes was drawn by hand. It is removed when the frame is next saved and cannot be brought back. The other one is kept as rejected.' + kept + 'boxes as training labels.'],
+  [{ frames: 1, boxes: 1, drawn: 1, classes: ['kite'] },
+    '1 reviewed frame has 1 accepted box of kite. Reject it too? This box was drawn by hand. It is removed when the frame is next saved and cannot be brought back.' + kept + 'box as a training label.'],
+  [{ frames: 1, boxes: 3, drawn: 3, classes: ['kite'] },
+    '1 reviewed frame has 3 accepted boxes of kite. Reject those too? These boxes were drawn by hand. They are removed when the frame is next saved and cannot be brought back.' + kept + 'boxes as training labels.'],
+  [{ frames: 1, boxes: 3, drawn: 0, classes: ['kite'] },
+    '1 reviewed frame has 3 accepted boxes of kite. Reject those too? They are kept as rejected.' + kept + 'boxes as training labels.'],
+  [{ frames: 1, boxes: 1, drawn: 0, classes: ['kite'] },
+    '1 reviewed frame has 1 accepted box of kite. Reject it too? It is kept as rejected.' + kept + 'box as a training label.']
+]) assert.strictEqual(q(r), text);
+// The three pages ask it, and none words it on its own.
+for (const page of process.argv.slice(3)) {
+  const js = fs.readFileSync(page, 'utf8');
+  assert.ok(/\.unwantedQuestion\(r\)/.test(js), page);
+  assert.ok(js.indexOf('Reject those too?') < 0, page);
+}
+// A class save with the folder missing: both forms show the server's note.
+for (const page of process.argv.slice(4)) assert.ok(/if \(j\.note\)/.test(fs.readFileSync(page, 'utf8')), page);
+console.log('ok');
+"#;
+
+#[test]
+fn the_unwanted_boxes_question_says_what_becomes_of_drawn_boxes() {
+    if !have_node() {
+        return;
+    }
+    run_node_ok(
+        UNWANTED,
+        &[
+            asset("train-area.js").as_os_str(),
+            asset("review-bulk.js").as_os_str(),
+            asset("train-dataset.js").as_os_str(),
+            asset("train-autolabel.js").as_os_str(),
+        ],
+    );
 }
 
 /// Accept proposals and Reject the rest (`#rv-accept-all`, `#rv-reject-rest` and their

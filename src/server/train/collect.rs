@@ -205,6 +205,8 @@ struct DatasetTemplate {
     dedup_mode: &'static str,
     near_margin: String,
     disabled: Option<String>,
+    /// Why the dataset folder is not available: everything counted in it is then unknown.
+    folder_problem: Option<String>,
     /// The folder's size and what the cap covers, in one sentence.
     disk_line: String,
     health: Health,
@@ -234,15 +236,16 @@ fn size(bytes: u64) -> String {
     crate::text::bytes(bytes)
 }
 
-/// Two sizes (bytes) and their total for the disk line, in the one unit the byte rule
+/// Sizes (bytes) and their total for the disk line, in the one unit the byte rule
 /// ([`crate::text::bytes_unit`]) gives the total, each part rounded as the byte rule rounds
 /// ([`crate::text::shown_steps`]: a part in the total's unit reads as [`crate::text::bytes`]
 /// writes it). The total is the sum of the rounded parts, so the line adds up as read. A part
 /// above zero that would read zero in that unit is written by the byte rule on its own ("12 MB"
-/// beside GB, never "0.0 GB" beside a real size). Returns (total, first, second).
-fn sizes_adding_up(a: u64, b: u64) -> (String, String, String) {
+/// beside GB, never "0.0 GB" beside a real size). Returns the total and the parts.
+fn sizes_adding_up<const N: usize>(parts: [u64; N]) -> (String, [String; N]) {
     use crate::text::{shown_steps, steps_text};
-    let (div, decimals, unit) = crate::text::bytes_unit(a.saturating_add(b));
+    let all = parts.iter().copied().fold(0, u64::saturating_add);
+    let (div, decimals, unit) = crate::text::bytes_unit(all);
     let part = |x: u64| {
         let t = shown_steps(x, div, decimals);
         if t > 0 || x == 0 {
@@ -251,13 +254,17 @@ fn sizes_adding_up(a: u64, b: u64) -> (String, String, String) {
             crate::text::bytes(x)
         }
     };
-    let total = shown_steps(a, div, decimals).saturating_add(shown_steps(b, div, decimals));
-    (steps_text(total, decimals, unit), part(a), part(b))
+    let total = parts
+        .iter()
+        .map(|x| shown_steps(*x, div, decimals))
+        .fold(0, u64::saturating_add);
+    (steps_text(total, decimals, unit), parts.map(part))
 }
 
 /// The Status card's disk line: the total, what counts toward the cap, and the frames retention
 /// never deletes (`labels::is_protected`: reviewed, or with boxes waiting for a decision; not the
-/// Train area's "frames to review"). With protected frames the total is the two parts' sum (the
+/// Train area's "frames to review"), then the images someone put into the folder, which it does not
+/// delete either. With frames or images of these kinds the total is the parts' sum (the
 /// store's figures of one moment, [`sizes_adding_up`]), not the last walk's folder size.
 fn disk_line(s: &Status, c: &CollectConfig) -> String {
     // The cap is binary (GiB, as retention counts it: [`CollectConfig::max_bytes`]); every size
@@ -267,17 +274,29 @@ fn disk_line(s: &Status, c: &CollectConfig) -> String {
         clean(c.max_gb),
         size(c.max_bytes())
     );
-    if s.usage.protected_frames == 0 {
+    let u = &s.usage;
+    let (kept, own) = (u.protected_frames, u.hand_placed_frames);
+    if kept == 0 && own == 0 {
         return format!("{} of {cap}", size(s.summary.bytes));
     }
-    let kept = s.usage.protected_frames;
-    let unit = if kept == 1 { "frame" } else { "frames" };
-    let (used, prunable, protected) =
-        sizes_adding_up(s.usage.prunable_bytes, s.usage.protected_bytes);
-    format!(
-        "{used} in all: {prunable} toward {cap}, plus {protected} in {kept} {unit} \
-         that are never deleted (reviewed, or with boxes waiting for a decision)"
-    )
+    let (used, [prunable, protected, placed]) =
+        sizes_adding_up([u.prunable_bytes, u.protected_bytes, u.hand_placed_bytes]);
+    let mut line = format!("{used} in all: {prunable} toward {cap}");
+    if kept > 0 {
+        let unit = if kept == 1 { "frame" } else { "frames" };
+        line.push_str(&format!(
+            ", plus {protected} in {kept} {unit} that are never deleted (reviewed, or with boxes \
+             waiting for a decision)"
+        ));
+    }
+    if own > 0 {
+        let unit = if own == 1 { "image" } else { "images" };
+        line.push_str(&format!(
+            ", plus {placed} in {own} {unit} not saved by the collector or an import (put into \
+             the folder by hand), never deleted either"
+        ));
+    }
+    line
 }
 
 /// The folder under review's counts, as the Train area's strip words them ([`Tally`]); None while
@@ -297,7 +316,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         let cfg = state.config_read();
         (cfg.collect.clone(), CollectSettings::for_config(&cfg))
     };
-    let status = crate::collect::global().status_of(&settings.dir);
+    let status = crate::collect::global().status_for(&settings);
     let review_dir = {
         let cfg = state.config_read();
         cfg.collect.resolved_review_dir(&cfg.data_root())
@@ -316,7 +335,10 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
     let health = Health::of(c.enabled, &status, Counts::now());
     let disk_line = disk_line(&status, &c);
     let Status {
-        summary, disabled, ..
+        summary,
+        disabled,
+        folder_problem,
+        ..
     } = status;
     let buckets = Bucket::ALL
         .into_iter()
@@ -410,6 +432,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         dedup_mode: c.dedup_mode.as_str(),
         near_margin: clean(c.buckets.near_margin()),
         disabled,
+        folder_problem,
         disk_line,
         drops: health
             .counts
@@ -502,7 +525,7 @@ pub(in crate::server) async fn review(
             .filter(|(k, _)| k == "frame")
             .map(|(_, v)| v)
             .collect();
-        let dir = CollectSettings::for_config(&state.config_read()).dir;
+        let settings = CollectSettings::for_config(&state.config_read());
         if rels.is_empty() {
             return render(&view(
                 &state,
@@ -510,6 +533,10 @@ pub(in crate::server) async fn review(
                 Some("No frame selected: tick the frames to send to review first.".into()),
             ));
         }
+        if let Some(p) = settings.folder_problem() {
+            return render(&view(&state, None, Some(format!("Nothing queued: {p}"))));
+        }
+        let dir = settings.dir;
         match layout::append_review(&dir, &rels) {
             Ok(n) => render(&view(
                 &state,
@@ -564,21 +591,22 @@ async fn serve(
         return form::missing("path").into_response();
     };
     blocking(move || {
-        let dirs = {
+        let (collect, settings, root) = {
             let cfg = state.config_read();
             let root = cfg.data_root();
-            [
-                cfg.collect.resolved_review_dir(&root),
-                cfg.collect.resolved_dir(&root),
-            ]
+            (cfg.collect.clone(), CollectSettings::for_config(&cfg), root)
         };
+        let dirs = [collect.resolved_review_dir(&root), settings.dir.clone()];
         let Some(r) = layout::parse_rel(&rel).filter(|_| rel.ends_with(".jpg")) else {
             return not_found();
         };
         let wanted = if ext == "jpg" { r.jpg() } else { r.json() };
         // The Review tab's folder first (an import saved elsewhere), then the dataset folder.
         let Some(path) = dirs.iter().find_map(|d| layout::resolve(d, &wanted, ext)) else {
-            return not_found();
+            return collect
+                .review_folder_problem(&dirs[0])
+                .or_else(|| settings.folder_problem())
+                .map_or_else(not_found, crate::server::review::folder_unavailable);
         };
         match std::fs::read(&path) {
             Ok(bytes) => {
@@ -618,7 +646,8 @@ pub(in crate::server) async fn sidecar(
     serve(state, query.ok().map(|Query(q)| q), "json").await
 }
 
-/// `GET /v1/dataset`: the settings, the summary, the disk stop reason, how much is protected
+/// `GET /v1/dataset`: the settings, the summary, why collection stopped on its own (`disabled`),
+/// why the folder is not available (`folder_problem`: the counts are then unknown, not 0), how much is protected
 /// (`usage`) and whether collection works (`collection`, [`Health`]).
 pub(in crate::server) async fn json(State(state): State<Arc<AppState>>) -> Response {
     blocking(move || {
@@ -626,7 +655,7 @@ pub(in crate::server) async fn json(State(state): State<Arc<AppState>>) -> Respo
             let cfg = state.config_read();
             (cfg.collect.clone(), CollectSettings::for_config(&cfg))
         };
-        let s = crate::collect::global().status_of(&settings.dir);
+        let s = crate::collect::global().status_for(&settings);
         let queued = layout::read_review(&settings.dir.join(REVIEW_QUEUE_FILE)).len();
         let health = Health::of(c.enabled, &s, Counts::now());
         Json(serde_json::json!({
@@ -634,7 +663,8 @@ pub(in crate::server) async fn json(State(state): State<Arc<AppState>>) -> Respo
             "enabled": c.enabled,
             "dir": settings.dir,
             "settings": c,
-            "disabled": s.disabled,
+            "disabled": s.disabled.or_else(|| s.folder_problem.clone().filter(|_| c.enabled)),
+            "folder_problem": s.folder_problem,
             "review_queue": queued,
             "summary": s.summary,
             "usage": s.usage,
@@ -674,6 +704,7 @@ mod tests {
             prunable_bytes: 1_000_000,
             protected_bytes: 2_000_000,
             protected_frames: 7,
+            ..Default::default()
         };
         let l = disk_line(&s, &cap);
         assert!(
@@ -696,27 +727,26 @@ mod tests {
         );
         // A small part beside a GB total keeps its own unit, never "0.0 GB".
         assert_eq!(
-            sizes_adding_up(5_000_000_000, 12_000_000),
-            ("5.0 GB".into(), "5.0 GB".into(), "12 MB".into())
+            sizes_adding_up([5_000_000_000, 12_000_000]),
+            ("5.0 GB".into(), ["5.0 GB".into(), "12 MB".into()])
         );
         assert_eq!(
-            sizes_adding_up(5_000_000_000, 1024),
-            ("5.0 GB".into(), "5.0 GB".into(), "1 kB".into())
+            sizes_adding_up([5_000_000_000, 1024]),
+            ("5.0 GB".into(), ["5.0 GB".into(), "1 kB".into()])
         );
         // Each part rounds as the byte rule does: 9,950,000 B is "9.9 MB" there (the float is
         // just under the tie), never "10.0 MB" by a rounding of its own.
         assert_eq!(
-            sizes_adding_up(9_950_000, 0),
+            sizes_adding_up([9_950_000, 0]),
             (
                 "9.9 MB".into(),
-                crate::text::bytes(9_950_000),
-                "0.0 MB".into()
+                [crate::text::bytes(9_950_000), "0.0 MB".into()]
             )
         );
         // The total's unit is the byte rule's: just under 1 GB reads 1000 MB, as on the page.
         assert_eq!(
-            sizes_adding_up(999_960_000, 0),
-            ("1000 MB".into(), "1000 MB".into(), "0 MB".into())
+            sizes_adding_up([999_960_000, 0]),
+            ("1000 MB".into(), ["1000 MB".into(), "0 MB".into()])
         );
         assert!(
             l.contains(
@@ -724,6 +754,31 @@ mod tests {
                  waiting for a decision)"
             ),
             "{l}"
+        );
+        // Images someone put into the folder explain the rest of a folder over its limit.
+        s.usage.prunable_bytes = 1_000_000;
+        s.usage.protected_bytes = 2_000_000;
+        s.usage.hand_placed_bytes = 4_000_000;
+        s.usage.hand_placed_frames = 1;
+        let o = disk_line(&s, &cap);
+        assert!(o.starts_with("7.0 MB in all: 1.0 MB toward"), "{o}");
+        assert!(o.contains("plus 2.0 MB in 7 frames"), "{o}");
+        assert!(
+            o.ends_with(
+                ", plus 4.0 MB in 1 image not saved by the collector or an import (put into the \
+                 folder by hand), never deleted either"
+            ),
+            "{o}"
+        );
+        s.usage.protected_bytes = 0;
+        s.usage.protected_frames = 0;
+        s.usage.hand_placed_frames = 3;
+        let o = disk_line(&s, &cap);
+        assert!(o.starts_with("5.0 MB in all: 1.0 MB toward"), "{o}");
+        assert!(!o.contains("reviewed"), "{o}");
+        assert!(
+            o.contains("limit (5.4 GB), plus 4.0 MB in 3 images not saved"),
+            "{o}"
         );
     }
 
@@ -767,6 +822,8 @@ mod tests {
         assert!(h["dropped"][0]["plain"].is_string());
         assert!(h.get("last_frame_at").is_some() && h.get("last_error_at").is_some());
         assert_eq!(v["usage"]["protected_frames"], 0);
+        assert_eq!(v["usage"]["hand_placed_frames"], 0);
+        assert_eq!(v["usage"]["hand_placed_bytes"], 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -836,6 +893,86 @@ mod tests {
         assert!(body.contains(">collecting &middot; 1 collected"), "{body}");
         assert!(!body.contains("Turn on collecting"), "{body}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P1: with the dataset folder's drive gone, Home, the Collect tab and `/v1/dataset` say so,
+    /// name the folder and show no count; nothing makes it.
+    #[tokio::test]
+    async fn a_missing_dataset_folder_is_said_and_never_counted_as_empty() {
+        let (_, root) = dataset_state();
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("drive/dataset");
+        let (state, _) = collecting_state(Some(dir.clone()));
+        let path = html(&dir.display().to_string());
+        let (_, home) = get_text(&state, "/").await;
+        assert!(
+            home.contains(">stopped &middot; folder not available"),
+            "{home}"
+        );
+        assert!(
+            home.contains("Dataset collection stopped. The dataset folder is not"),
+            "{home}"
+        );
+        assert!(home.contains(&path) && home.contains("connect the drive or choose"));
+        assert!(!home.contains("0 collected"), "{home}");
+        assert!(
+            !home.contains("once space is free"),
+            "not the disk stop: {home}"
+        );
+        let (_, page) = get_text(&state, "/train/collect").await;
+        assert!(
+            page.contains("Collection stopped. The dataset folder is not"),
+            "{page}"
+        );
+        assert!(page.contains(&path));
+        for wrong in [
+            "No frames yet",
+            "No imports yet",
+            "/train/collect/resume",
+            " of the 5 GiB",
+        ] {
+            assert!(!page.contains(wrong), "{wrong}: {page}");
+        }
+        assert!(page.contains("not known while the folder is not available"));
+        let (_, json) = get_text(&state, "/v1/dataset").await;
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["success"], true);
+        assert!(
+            v["folder_problem"]
+                .as_str()
+                .unwrap()
+                .contains("not available"),
+            "{v}"
+        );
+        assert_eq!(v["disabled"], v["folder_problem"]);
+        assert_eq!(v["summary"]["frames"], 0, "the shape stays");
+        let (_, _, body) = call(
+            &state,
+            post("/train/collect/review", "frame=ir/cam/2026-10-22/a.jpg"),
+        )
+        .await;
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains("Nothing queued: The dataset folder is not"),
+            "{body}"
+        );
+        assert!(!root.join("drive").exists());
+        // The drive is back: its folder is still to be made, an empty dataset.
+        std::fs::create_dir(root.join("drive")).unwrap();
+        let (_, home) = get_text(&state, "/").await;
+        assert!(home.contains(">collecting &middot; 0 collected"), "{home}");
+        let (_, json) = get_text(&state, "/v1/dataset").await;
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            v["folder_problem"].is_null() && v["disabled"].is_null(),
+            "{v}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `s` as askama writes it (a Windows path has no character it escapes but `'` and `&`).
+    fn html(s: &str) -> String {
+        s.replace('&', "&#38;").replace('\'', "&#39;")
     }
 
     #[tokio::test]

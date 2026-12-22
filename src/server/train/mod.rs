@@ -146,7 +146,7 @@ pub(crate) struct Summary {
     /// `collect.enabled`.
     pub(crate) collecting: bool,
     /// Frames collected: the frames the dataset folder's index files list (the collector's own
-    /// count, `collect::global().brief_of`; what Home and the Collect tab show).
+    /// count, `collect::global().brief_for`; what Home and the Collect tab show).
     pub(crate) frames_collected: u64,
     /// The review counts below are known; false while the first walk of a folder runs.
     pub(crate) counted: bool,
@@ -1244,11 +1244,10 @@ pub(super) fn summary_of(
 ) -> (Summary, Option<Arc<Tally>>) {
     let config = state.config_read().clone();
     let review_dir = config.collect.resolved_review_dir(&config.data_root());
-    let dataset_dir = CollectSettings::for_config(&config).dir;
     let walked = walked_with(&review_dir, wait, gap, spawn_walk);
     let tally = walked.as_ref().map(|w| w.0.clone());
     let gap = walked.map(|w| w.1);
-    let brief = crate::collect::global().brief_of(&dataset_dir);
+    let brief = crate::collect::global().brief_for(&CollectSettings::for_config(&config));
     let runs = crate::server::train::runs::records(state);
     let tasks = crate::server::train::runs::tasks(state);
     // The exports folder is listed once, for the newest export's frames and the offered count.

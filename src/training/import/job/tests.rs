@@ -1830,3 +1830,49 @@ fn a_skipped_frame_is_not_counted_beside_a_written_one_of_the_same_time() {
     assert_eq!(cameras, ["cam10"]);
     assert_eq!(scenes.values().sum::<usize>(), rels.len());
 }
+
+/// P1: an import into a folder whose drive is gone is refused at its plan, and a queued one before
+/// its first stage; neither makes the folder.
+#[test]
+fn an_import_never_makes_the_folder_of_a_drive_that_is_gone() {
+    let t = tmp("gone-drive");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("snaps")).unwrap();
+    std::fs::write(root.join("snaps/Gate.20240101_120000.jpg"), jpeg(1, false)).unwrap();
+    let mut req = ImportRequest::new(ImportSource::Path(root.join("snaps")));
+    req.license_confirmed = true;
+    req.selection = Selection::Dhash;
+    let none = capability::capability(&HardwareInfo::new("linux", "x86_64", vec![]), None);
+    let drive = root.join("drive");
+    let mut cfg = config(root);
+    cfg.collect.dir = Some(drive.join("dataset"));
+    let e = plan_import(&cfg, req.clone(), &none)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(
+        e.contains(&drive.join("dataset").display().to_string()),
+        "{e}"
+    );
+    let mut other = req.clone();
+    other.out_dir = Some(drive.join("frames"));
+    let e = plan_import(&config(root), other, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(!drive.exists());
+    // Planned while it was there, gone when the queue comes to it.
+    std::fs::create_dir(&drive).unwrap();
+    let job = plan_import(&cfg, req, &none).unwrap();
+    std::fs::remove_dir(&drive).unwrap();
+    let (r, stages) = run(&job, &ImportFake::new(0, 0));
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.contains("is not available"), "{e}");
+    assert!(stages.is_empty(), "before any work: {stages:?}");
+    assert!(!drive.exists());
+    // Back: the same job writes its frame.
+    std::fs::create_dir(&drive).unwrap();
+    let (r, _) = run(&job, &ImportFake::new(0, 0));
+    assert_eq!(r.unwrap().result["frames"], 1);
+    assert_eq!(records(&drive.join("dataset")).len(), 1);
+}

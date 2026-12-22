@@ -18,8 +18,7 @@
 //! guard) from happening.
 
 use super::{
-    Answer, AppState, ReviewCtx, blocking, folder_unavailable, json_body, json_fail, now,
-    review_ctx, success,
+    Answer, AppState, ReviewCtx, blocking, json_body, json_fail, now, review_ctx, success,
 };
 use crate::collect::CollectSettings;
 use crate::collect::labels::export::{
@@ -264,8 +263,8 @@ pub(in crate::server) async fn export(
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let filter = match class_filter(b.labels, b.include_empty, &ctx.classes) {
             Ok(f) => f,
@@ -369,8 +368,8 @@ pub(in crate::server) async fn import(
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let src = match named_folder(&state, "dir", &b.dir, &ctx.root) {
             Ok(Some(p)) if p.is_dir() => p,
@@ -559,8 +558,8 @@ pub(in crate::server) async fn rescan(
     }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
-        if let Some(message) = ctx.folder_problem() {
-            return folder_unavailable(message);
+        if let Some(missing) = ctx.require_folder() {
+            return missing;
         }
         let dir = ctx.dir;
         let Some(_one) = Rescanning::start(&dir) else {
@@ -661,7 +660,9 @@ fn newly_unwanted(old: &bulk::Wanted<'_>, new: &bulk::Wanted<'_>) -> Vec<String>
 /// review are rejected right away (`auto_rejected: {frames, boxes, relabelled, failed}`,
 /// [`bulk::bulk_reject_unwanted`]) and `reviewed_with_unwanted: {frames, boxes, classes}` counts
 /// the reviewed frames still holding accepted boxes of unwanted classes (the page asks before
-/// `POST /v1/review/reject-unwanted-reviewed`); both zero otherwise.
+/// `POST /v1/review/reject-unwanted-reviewed`); both zero otherwise. With the folder under review
+/// missing the save stands and nothing is rejected: `folder_missing: true` and a `note` for the
+/// person, with how to have it done later.
 pub(in crate::server) async fn classes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -709,7 +710,18 @@ pub(in crate::server) async fn classes(
             hidden: &old_hidden,
         };
         let gone = newly_unwanted(&old, &wanted);
-        let (rejected, reviewed) = if gone.is_empty() {
+        // The list is saved already, so a missing folder is a note, not an error. Nothing asks for
+        // these boxes again by itself: the note names the button that does it later.
+        let missing = (!gone.is_empty())
+            .then(|| review_ctx(&state).folder_problem())
+            .flatten();
+        if let Some(problem) = &missing {
+            tracing::warn!(
+                classes = %gone.join(", "),
+                "review: classes no longer wanted; their pending boxes were not rejected. {problem}"
+            );
+        }
+        let (rejected, reviewed) = if gone.is_empty() || missing.is_some() {
             (
                 bulk::BulkOutcome::default(),
                 bulk::ReviewedUnwanted::default(),
@@ -734,7 +746,7 @@ pub(in crate::server) async fn classes(
             );
             (o, bulk::reviewed_with_unwanted(&dir, &wanted))
         };
-        success(serde_json::json!({
+        let mut answer = serde_json::json!({
             "message": msg,
             "classes": classes,
             "hidden": hidden,
@@ -747,7 +759,17 @@ pub(in crate::server) async fn classes(
                 "failed": rejected.failed,
             },
             "reviewed_with_unwanted": reviewed,
-        }))
+        });
+        if let (Some(problem), Some(a)) = (missing, answer.as_object_mut()) {
+            let note = format!(
+                "The boxes of {} were not rejected. {problem} When the folder is back, use Review > \
+                 Bulk tools > \"Reject boxes of unwanted classes\", with Frames set to all collected.",
+                gone.join(", ")
+            );
+            a.insert("folder_missing".into(), true.into());
+            a.insert("note".into(), note.into());
+        }
+        success(answer)
     })
     .await)
 }

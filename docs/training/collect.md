@@ -223,14 +223,19 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
     line shows them;
   - a frame whose label file cannot be read, in case it holds a person's work.
 
+  An image you put into a day folder yourself is never deleted either. The clean-up takes an image for a
+  collected frame only when it has its sidecar, or its day's `index.jsonl` lists it (a frame whose sidecar was
+  lost). It does not count toward `max_gb`, and it is no frame of the dataset: add it with
+  [Import](import.md).
+
   A label file with nothing left to look at does not protect its frame. That covers an auto-label
   run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects by
   score, by class or as a stacked duplicate.
 - **What the Collect tab shows.** The size cap applies to the frames that can be deleted.
   - The *Disk used (frames and their details files)* line shows the total, the part that counts
-    toward the cap and the protected reviewed data.
+    toward the cap, the protected reviewed data, and the images put into the folder by hand.
   - Units: SI, by the pages' one byte rule (GB from 1 GB on, whole MB from 10 MB), all in the total's
-    unit. The total is the sum of the two parts as shown (both from the store's figures of one
+    unit. The total is the sum of the parts as shown (all from the store's figures of one
     moment). A part too small to show in that unit is written on its own ("12 MB" beside GB).
   - The cap itself is binary, `max_gb` GiB (the field reads *Max size (GiB)*); the line names it and
     its SI size (*the 5 GiB limit (5.4 GB)*).
@@ -245,6 +250,21 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - It starts again by itself once 1.25 GB is free (the stop point plus `store::REARM_MARGIN_MB`,
     256 MB), checked every 30 seconds whether or not frames arrive. **Resume** on the page or a change
     to the `collect` settings restart it sooner. If free space cannot be read, only those two do.
+- **The folder's drive is gone** (an unplugged or unmounted drive, a share that is offline):
+  - nothing is saved, and nothing is created in its place. Detection goes on as usual. Frames count as
+    `dataset_dropped_total{reason="disk"}` and `dataset_collect_disabled` is 1;
+  - Home, the Collect tab and `/v1/dataset` (`folder_problem`) name the folder and show no counts for it; the log
+    has one warning, and one line when the folder is back;
+  - collecting starts again by itself within a minute once the folder is there, with its counts read again. Or
+    choose another folder on the Collect tab.
+- **When a missing folder is created:** the default folder (`dataset` under the data folder) with the first
+  frame; a folder you chose (`collect.dir`) only when the folder it is in exists, and never more than that one
+  level. So give the dataset a folder inside a folder on the drive (`D:\cctv\dataset`,
+  `/mnt/usb/cctv/dataset`), and create the upper one (`cctv`) yourself first.
+- **Linux: an empty mount point looks like an empty folder.** When a drive is unmounted, its mount point
+  (`/mnt/usb`) often stays behind as an empty folder on the system disk. The service cannot tell it from an empty
+  drive, so frames for `/mnt/usb/dataset` would go there, and so would those of a mount point used as the
+  dataset folder itself. `/mnt/usb/cctv/dataset` is safe: its parent is gone with the drive.
 - **Other write errors** (permissions, a read-only folder) drop the frame (`reason="error"`) with a
   throttled warning, and show as the last error on the Collect tab.
 
@@ -269,7 +289,8 @@ Home shows one Dataset line:
 - the frames collected, the frames to review and reviewed (the Train area's counts, the same words and
   definitions as its strip);
 - a link to the Collect tab;
-- while collection is stopped, the stop reason below it.
+- while collection is stopped, the stop reason below it. While the folder is not available, "folder not
+  available" in place of the frames collected.
 
 **Test page uploads** are never collected, so a test image `dog.jpg` does not become a camera `dog`.
 
@@ -292,7 +313,7 @@ The collector's Prometheus series (all names are also in the
 | `blue_onyx_prism_dataset_frames_total{bucket}` | Frames saved per bucket (a frame counts in each bucket it was kept for). |
 | `blue_onyx_prism_dataset_dropped_total{reason}` | `queue_full`, `rate`, `dup`, `disk`, `error`. |
 | `blue_onyx_prism_dataset_bytes` | Image and sidecar bytes in the folder (from the index). |
-| `blue_onyx_prism_dataset_collect_disabled` | 1 while collection is stopped for disk space. |
+| `blue_onyx_prism_dataset_collect_disabled` | 1 while collection is stopped for disk space or because its folder is not available. |
 
 ## How the later stages use it
 

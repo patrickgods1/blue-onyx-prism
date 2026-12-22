@@ -75,7 +75,8 @@ fn images(n: u64) -> String {
 }
 
 /// The one sentence that explains an empty dataset, None when there is nothing to explain:
-/// collection is off, stopped for disk space (the stop is shown on its own), or saving frames.
+/// collection is off, stopped for disk space or a missing folder (the stop is shown on its own), or
+/// saving frames.
 pub fn note(
     enabled: bool,
     stopped: bool,
@@ -110,7 +111,7 @@ pub fn note(
     ))
 }
 
-/// Home's word for the collector: `collecting`, `stopped` (by itself, the disk guard) or
+/// Home's word for the collector: `collecting`, `stopped` (by itself: the disk guard, a missing folder) or
 /// `not collecting`.
 pub fn state_word(enabled: bool, stopped: bool) -> &'static str {
     match (enabled, stopped) {
@@ -161,7 +162,7 @@ impl Health {
             last_error_when: last_error_at.as_deref().map(|t| zone.display_stored(t)),
             note: note(
                 enabled,
-                s.disabled.is_some(),
+                s.disabled.is_some() || s.folder_problem.is_some(),
                 &counts,
                 s.last_error.as_ref(),
             ),

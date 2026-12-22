@@ -63,6 +63,22 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   other file's labels, and the damaged file was skipped without a word.
 - **A file X-AnyLabeling marked as failed is counted as unchecked in an import.** It used to be skipped
   without a word. *Import unchecked files too* never imports it.
+- **The dataset's clean-up never deletes images you put into a day folder yourself.** They were taken for
+  collected frames and went with the oldest once the folder passed its size or age limit. They stay now, do not
+  count toward the limit, and the Collect tab shows them on their own.
+- **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
+  said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
+  the message after it now give that number.
+- **The bulk accept question counts what it will do.** It names the frames, the boxes that are accepted and the
+  waiting boxes that are rejected, and leaves out frames that would fail.
+- **The collector never makes the dataset folder again when its drive is gone.** With the drive unplugged, frames
+  went into a new folder of the same name on the system disk. Now nothing is saved until the drive is back;
+  detection goes on, Home and Collect name the folder, and collecting starts again by itself. An import into such
+  a folder is refused before it starts.
+- **Review says that the folder is missing instead of "nothing found".** With the drive of the folder under review
+  unplugged, the bulk tools, the camera spots and the overlap check answered as if nothing matched, and a spot
+  could make an empty folder in the drive's place. A class list saved meanwhile says that the waiting boxes were
+  not rejected, and how to have it done later.
 
 ### Security
 

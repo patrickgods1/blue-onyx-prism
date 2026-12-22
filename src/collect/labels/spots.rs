@@ -160,7 +160,8 @@ pub fn update<T>(
     if spots != before {
         let path = store_path(dir, camera)?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            // Only `spots/`, never the dataset folder: its drive may be gone.
+            layout::create_folder(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
         let mut text = serde_json::to_vec_pretty(&spots)?;
@@ -575,6 +576,29 @@ mod tests {
 
     fn hits(m: &CameraMemory, label: &str) -> usize {
         m.rejections_at(&auto_box(label), FRAME, 640, 480)
+    }
+
+    /// P1: the spot store makes its own folder inside a dataset folder that is there, never
+    /// the dataset folder.
+    #[test]
+    fn a_missing_dataset_folder_is_never_made_for_a_spot() {
+        let root = temp();
+        let dir = root.join("dataset");
+        let at = Place {
+            camera: "cam",
+            width: 640,
+            height: 480,
+            label: "car",
+            bbox: AT,
+        };
+        assert!(add_parked(&dir, &at, "2026-10-10").is_err());
+        assert!(camera_moved(&dir, "cam", "2026-10-10T00:00:00Z", Zone::Utc).is_err());
+        assert!(!dir.exists());
+        std::fs::create_dir(&dir).unwrap();
+        for new in [true, false] {
+            assert_eq!(add_parked(&dir, &at, "2026-10-10").unwrap().1, new);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

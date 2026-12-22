@@ -351,9 +351,10 @@ fn frame_error(e: FrameWriteError, f: &Frame, dir: &Path, rel: &Rel) -> anyhow::
     }
 }
 
-/// Append `line` to `<dir>/imports.jsonl`.
+/// Append `line` to `<dir>/imports.jsonl`. An import that kept no frame has not made the folder yet
+/// ([`layout::create_folder`]: one level, never in the place of a drive that is gone).
 pub fn append_import(dir: &Path, line: &ImportLine) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    layout::create_folder(dir).with_context(|| format!("creating {}", dir.display()))?;
     layout::append_line(&dir.join(IMPORTS_FILE), &serde_json::to_string(line)?)
         .with_context(|| format!("writing {}", dir.join(IMPORTS_FILE).display()))
 }

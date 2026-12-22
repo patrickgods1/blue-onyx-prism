@@ -312,10 +312,10 @@
       return postJson("/v1/review/classes", { classes: list.slice(), hidden: hidden.concat(skipped) }).then(function (j) {
         catalog.classes = j.classes || list;
         if (j.hidden) catalog.hidden = j.hidden;
+        // The folder under review is missing: hidden, nothing rejected, and a run could not start.
+        if (j.note) throw new Error("The classes are hidden, but the run is not queued. " + j.note);
         var r = j.reviewed_with_unwanted;
-        if (!r || !(r.frames > 0)) return null;
-        if (!window.confirm(r.frames + " reviewed frame(s) have " + r.boxes + " accepted box(es) of " + (r.classes || []).join(", ") +
-          ". Reject those too? They are kept as evidence (reason other_class) and the frames stay reviewed; Cancel keeps them as training labels.")) return null;
+        if (!r || !(r.frames > 0) || !window.confirm(TA.unwantedQuestion(r))) return null;
         return postJson("/v1/review/reject-unwanted-reviewed", {});
       });
     };
