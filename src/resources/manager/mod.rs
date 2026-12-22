@@ -1379,6 +1379,8 @@ mod progress;
 mod worker;
 
 pub(crate) use in_use::apply_pending;
+#[cfg(test)]
+pub(crate) use in_use::{Placed, place};
 pub use in_use::{before_load, pending_dir, staged_version};
 pub(crate) use leftovers::{recover_missing, runtime_targets, set_aside_name, sweep_stale};
 pub use progress::*;

@@ -78,12 +78,17 @@ fn openvino() -> &'static Resource {
 
 /// Put `version` of `res` into `dir`, as an install that lists no files.
 fn install_as(dir: &Path, res: &Resource, version: &str) {
+    install_with(dir, res, version, &[]);
+}
+
+/// The same for an install that lists `files`; none is written.
+fn install_with(dir: &Path, res: &Resource, version: &str, files: &[&str]) {
     std::fs::create_dir_all(dir).unwrap();
     let manifest = Manifest {
         id: res.id.into(),
         version: version.into(),
         sha256: Vec::new(),
-        files: Vec::new(),
+        files: files.iter().map(|f| f.to_string()).collect(),
     };
     let text = serde_json::to_vec(&manifest).unwrap();
     std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
@@ -448,8 +453,8 @@ fn a_runtime_repaired_before_a_model_is_switched_back_to_it_is_loaded_once() {
     }
 }
 
-/// The model runs on the old version; the new one waits beside it for the next process, also for a
-/// model that is switched to it later.
+/// The model runs on the old version when the new one is there, beside it. Nothing holds the old one
+/// here, so the first save's plan swaps the new one in. That is no reason to restart either.
 #[test]
 fn a_staged_update_restarts_nothing() {
     let mut s = Service::new(|c| {
@@ -952,6 +957,36 @@ fn a_runtime_that_does_not_load_ends_no_server() {
         has_the_four(user);
         assert_eq!(user.file()["save_image_max_age_days"], 9);
         assert_eq!(user.file()["intra_threads"], 3);
+    });
+}
+
+/// This process has OpenVINO in use when one of its files is deleted, so the repair waits beside it
+/// for the next process. Every generation needs the runtime again and hears at once that it is there;
+/// none of them could use it.
+#[test]
+fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
+    if !alone("a_staged_repair_of_a_runtime_in_use_restarts_nothing") {
+        return;
+    }
+    let dir = TempDir::new("runner-staged-repair");
+    // Never let go: should the download not count as done, it waits here instead of starting.
+    let _downloads = DownloadLock::try_acquire(&dir).unwrap().unwrap();
+    let mut config = waiting_for_openvino(&dir);
+    config.auto_download = true;
+    let res = openvino();
+    let target = dir.join(res.dest);
+    install(&dir, res);
+    manager::before_load(&target);
+    install_with(&target, res, res.version, &["deleted"]);
+    let staging = dir.join("staging");
+    install_as(&staging, res, res.version);
+    let placed = manager::place(res, &staging, &target).unwrap();
+    assert!(matches!(placed, manager::Placed::Staged(_)), "{placed:?}");
+    let on_start = |_, _: &Process, _: &Config, _| WORKING;
+    run_loop(config, &dir, on_start, |user| {
+        user.ask(reqwest::Method::GET, "/v1/config");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(user.starts(), 1);
     });
 }
 

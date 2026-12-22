@@ -117,7 +117,7 @@ impl Drop for ExclusiveUse {
 
 /// Where [`place`] put a finished install.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Placed {
+pub(crate) enum Placed {
     /// At `target`, usable now.
     InPlace,
     /// In [`pending_dir`]: the runtime is loaded by a process; the next start swaps it in.
@@ -129,7 +129,7 @@ pub(super) enum Placed {
 /// directory) that a process has loaded (see the module docs). Whether the directory is then
 /// replaced as a whole or merged into is [`put_in_place`]'s rule, here and when the staged update
 /// is applied.
-pub(super) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
+pub(crate) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
     let ours = res.kind.is_runtime()
         && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id);
     let Some(pending) = pending_dir(target).filter(|_| ours) else {

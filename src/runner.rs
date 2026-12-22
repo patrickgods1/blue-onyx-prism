@@ -1413,6 +1413,16 @@ fn spawn_watcher(
                     continue;
                 };
                 info!("{text}");
+                // The installed copy is in use, so no generation of this process could load the new
+                // one: the next would need it again, hear at once that it is there, and restart too.
+                if crate::resources::manager::staged_version(id, &target).is_some() {
+                    info!(
+                        resource = id,
+                        "the installed copy is in use; restart the service or the program to use \
+                         the new one"
+                    );
+                    continue;
+                }
                 let Some(state) = state.upgrade() else {
                     return;
                 };
@@ -1425,9 +1435,7 @@ fn spawn_watcher(
                     .latest_provision()
                     .unwrap_or_else(|| provision.clone());
                 // Before the next config change, which may be the one that needs it.
-                if crate::resources::manager::staged_version(id, &target).is_none() {
-                    state.landed.lock_recover().insert(id);
-                }
+                state.landed.lock_recover().insert(id);
                 drop(applying);
                 let r = &plan.resolution;
                 let listed = r.needs.iter().chain(&r.optional).map(|n| n.resource);

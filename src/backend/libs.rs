@@ -1138,7 +1138,7 @@ pub(crate) fn cuda_libs_preloaded() -> Option<PathBuf> {
 }
 
 /// This process has tried to preload the CUDA libraries. It keeps the result, also one where nothing
-/// loaded: only another process loads what is installed later.
+/// loaded, and does not preload them again.
 pub(crate) fn cuda_libs_tried() -> bool {
     CUDA_PRELOADED.lock_recover().is_some()
 }

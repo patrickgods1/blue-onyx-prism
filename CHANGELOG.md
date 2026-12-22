@@ -134,6 +134,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   such a switch says so. The large CUDA downloads count too when you fetch them by hand with
   `allow_large_downloads` off: one restart, once both are installed. If another build of ONNX Runtime is in
   use already, restart the service or the program yourself.
+- **A damaged runtime no longer makes the server restart over and over.** When a file of a runtime in use was
+  deleted (by antivirus software, for example), the repaired copy waited beside it for the next start of the
+  service, but the server restarted itself again and again to load it. Now it does not, and the log says to
+  restart the service or the program.
 - **A restart no longer ends the server when no runtime loads.** If an installed runtime turns out not to work
   and there is no other, the server keeps serving its pages and the models show why they failed. Before, the
   program ended.

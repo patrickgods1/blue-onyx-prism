@@ -1258,11 +1258,15 @@ these ask for that (`AppState::restart_for_runtime`):
   also one that is ready on another device meanwhile (`Provision::restart_for`). An OpenVINO library that
   opened but failed stays in the process: then only a process restart uses the new copy.
 
+A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
+generation could not load it either, would need it again, and would hear at once that it is there. The log
+says to restart the service or the program.
+
 None of them asks for an ONNX Runtime library while the process holds one, nor for the CUDA libraries while it
-holds a flavor other than CUDA or once it has tried to load them (it keeps the first result, also when none
-loaded): only a process restart loads those. What the process holds decides (`provision::Loaded::rules_out`),
-not the plan, which the first generation makes before it loads its flavor. A runtime that is only a model's
-CPU fallback starts no generation while every model is ready; the next one loads it.
+holds a flavor other than CUDA or once it has tried to preload them (it does so once, also when none loaded):
+a process restart takes those. What the process holds decides (`provision::Loaded::rules_out`), not the plan,
+which the first generation makes before it loads its flavor. A runtime that is only a model's CPU fallback
+starts no generation while every model is ready; the next one loads it.
 
 ### On-demand resources
 
