@@ -88,6 +88,25 @@ pub fn loaded_openvino_c() -> Option<PathBuf> {
     loaded.or_else(|| find_openvino_c(&mut Vec::new()))
 }
 
+/// This process set `OPENVINO_INSTALL_DIR` ([`prepare_environment`]).
+#[cfg(windows)]
+static INSTALL_DIR_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process keeps the OpenVINO folder it has, so that only a process restart applies
+/// another `openvino_dir`. openvino-sys never lets go of a library, also of one that was too old
+/// or whose core failed. On Windows the folder is fixed even earlier: [`prepare_environment`]
+/// leaves an `OPENVINO_INSTALL_DIR` that is set as it is, its own as well.
+pub fn openvino_folder_fixed() -> bool {
+    #[cfg(windows)]
+    if INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    // openvino-sys has no question for this, but once it holds a library, a load from anywhere
+    // succeeds and does nothing. There is never a file below the program's own file, so without
+    // one this load fails and changes nothing.
+    std::env::current_exe().is_ok_and(|exe| openvino_sys::load_from(exe.join("none")).is_ok())
+}
+
 /// What `prepare_environment` decided, for `diagnostics()`.
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -237,6 +256,7 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
         // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
         // so this is sound even with other threads running.
         unsafe { std::env::set_var(ENV_INSTALL_DIR, dir) };
+        INSTALL_DIR_SET.store(true, std::sync::atomic::Ordering::Relaxed);
         note(format!("set {ENV_INSTALL_DIR}={}", dir.display()));
     }
     #[cfg(not(windows))]
@@ -1676,6 +1696,23 @@ pub(crate) fn system_cuda_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only Windows ties the process to a folder before a library is loaded from it: the finder
+    /// is told through `OPENVINO_INSTALL_DIR`, which later calls leave as it is.
+    #[test]
+    fn a_folder_without_a_library_is_fixed_on_windows_only() {
+        if !crate::test_dirs::in_own_process(
+            "backend::libs::tests::a_folder_without_a_library_is_fixed_on_windows_only",
+        ) {
+            return;
+        }
+        let dir = crate::test_dirs::TempDir::new("openvino-empty");
+        assert!(!openvino_folder_fixed());
+        prepare_environment(Some(&dir.join("not-there"))).unwrap();
+        assert!(!openvino_folder_fixed());
+        prepare_environment(Some(&dir)).unwrap();
+        assert_eq!(openvino_folder_fixed(), cfg!(windows));
+    }
 
     #[test]
     fn install_dir_override_is_explained() {

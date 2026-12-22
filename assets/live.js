@@ -615,13 +615,16 @@
     }
   });
 
-  // Header: "N pending changes - restart to apply".
+  // Header: "N pending changes - restart to apply". The button beside it restarts the server, so it
+  // goes when every change waits for a process restart, which that button does not do.
   function header(j) {
     var box = document.getElementById("pending-restart");
     if (!box) return;
     var n = j.pendingCount || 0, a = box.querySelector("a");
     box.hidden = n === 0;
-    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart to apply";
+    var process = (j.pending && j.pending.process) || [], processOnly = n > 0 && process.length === n;
+    a.textContent = n + " pending change" + (n === 1 ? "" : "s") + " — restart " + (processOnly ? "the service or the program " : "") + "to apply";
+    box.querySelector("button").hidden = processOnly;
     a.title = ((j.pending && j.pending.all) || []).join("\n");
   }
   listeners.push(header);

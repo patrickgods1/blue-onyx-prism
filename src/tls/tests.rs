@@ -733,7 +733,8 @@ fn a_renewal_by_another_process_is_taken_over() {
 }
 
 /// `tls-fingerprint` while another process renews the pair (the new key is there, its
-/// certificate not yet): it waits for the writer and reports the new certificate.
+/// certificate not yet): it waits for the writer and reports the new certificate. While the lock
+/// is held it says that, and does not call the pair damaged.
 #[test]
 fn a_report_waits_for_a_half_written_pair() {
     let root = scratch();
@@ -745,6 +746,17 @@ fn a_report_waits_for_a_half_written_pair() {
     crate::private_dir::write_file(&auth.join(DIR_NAME), KEY_FILE, &made.key_pem).unwrap();
     let (read, was_read) = std::sync::mpsc::channel();
     let source = generated_source(&root);
+    let e = error_of(load_within(
+        &source,
+        &identity,
+        now,
+        Mode::Report,
+        Duration::from_millis(20),
+    ));
+    assert!(
+        e.contains("stayed locked") && !e.contains("tls-regenerate"),
+        "{e}"
+    );
     let report = std::thread::spawn(move || {
         let who = move || {
             read.send(()).unwrap();
@@ -801,7 +813,9 @@ fn a_lock_held_past_the_wait_stops_the_commands_only() {
     // No pair.
     for e in [error_of(load(Mode::Report)), error_of(regenerate())] {
         assert!(
-            e.contains("stayed locked") && e.contains("not written"),
+            e.contains("stayed locked")
+                && e.contains("not written")
+                && e.contains("restart the machine"),
             "{e}"
         );
     }
@@ -844,6 +858,54 @@ fn a_lock_held_past_the_wait_puts_a_renewal_off() {
     drop(held);
     r.refresh_within(wait);
     assert_ne!(all_as_on_disk(&root, vec![Ok(r.fingerprint())]), old);
+}
+
+/// A certificate past its end serves nobody, so the service replaces it without the lock, like a
+/// missing one: at a start and while it runs.
+#[test]
+fn an_expired_certificate_is_replaced_past_a_held_lock() {
+    let root = scratch();
+    let source = generated_source(&root);
+    let now = SystemTime::now();
+    let wait = Duration::from_millis(20);
+    let clock = TestClock::at(now - Duration::from_secs(100 * 86_400));
+    let old = regenerate(&root.0, &identity(), made_with_left(now, 0))
+        .unwrap()
+        .fingerprint;
+    let r = Resolver::with(source.clone(), identity_fn(), clock.clock(), Duration::ZERO).unwrap();
+    assert_eq!(r.fingerprint(), old);
+    let _held = held_lock(&root);
+    clock.set(now);
+    r.refresh_within(wait);
+    let second = all_as_on_disk(&root, vec![Ok(r.fingerprint())]);
+    assert_ne!(second, old);
+
+    let later = now + VALIDITY;
+    let l = load_within(&source, &identity, later, Mode::Serve, wait).unwrap();
+    assert_ne!(all_as_on_disk(&root, vec![Ok(l.fingerprint)]), second);
+}
+
+/// A pair another process finished while the wait for its lock ran out is used as it is.
+#[test]
+fn a_good_pair_after_a_timed_out_wait_is_used() {
+    let root = scratch();
+    let source = generated_source(&root);
+    let now = SystemTime::now();
+    let (cert, key) = source.paths();
+    let theirs = generate(&identity(), now).unwrap();
+    let _held = held_lock(&root);
+    for mode in [Mode::Report, Mode::Serve] {
+        // Asked after the first look at the pair, which found none.
+        let who = || {
+            std::fs::write(&key, &theirs.key_pem).unwrap();
+            std::fs::write(&cert, &theirs.cert_pem).unwrap();
+            identity()
+        };
+        let l = load_within(&source, &who, now, mode, Duration::ZERO).unwrap();
+        assert_eq!(l.fingerprint, fingerprint_sha256(&der_of(&theirs.cert_pem)));
+        std::fs::remove_file(&cert).unwrap();
+        std::fs::remove_file(&key).unwrap();
+    }
 }
 
 /// Where the lock cannot work (here its place is taken by a folder) the certificate is made

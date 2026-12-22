@@ -24,6 +24,10 @@ pub const LOCK_FILE: &str = ".lock";
 /// Longest wait for the lock. A holder keeps it for milliseconds; running out means another
 /// process stopped while holding it (a lock dies with its process, so that one is still running).
 pub const LOCK_WAIT: Duration = Duration::from_secs(30);
+/// What a person can do about a lock that stays held ([`NoLock::Held`]).
+pub const HELD_ADVICE: &str = "Close that process (a blue-onyx-prism command, the service, or \
+     another program that has the file open) and try again; if you cannot find it, restart the \
+     machine";
 /// Longest pause between tries of a held lock.
 const LOCK_POLL: Duration = Duration::from_millis(2);
 
@@ -52,9 +56,7 @@ pub fn lock(auth: &Path) -> Result<AuthLock> {
 /// [`lock`] with its own longest wait.
 pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
     acquire(auth, wait).map_err(|e| match e {
-        NoLock::Held { .. } => anyhow::anyhow!(
-            "{e}, so nothing was changed. Try again; if it persists, restart the service"
-        ),
+        NoLock::Held { .. } => anyhow::anyhow!("{e}, so nothing was changed. {HELD_ADVICE}"),
         NoLock::Unusable { .. } => anyhow::anyhow!(
             "{e}, so nothing was changed; check that this runs as the service's account (the \
              folder is readable by it and administrators only) and keep the data folder on a \
@@ -68,8 +70,7 @@ pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
 pub enum NoLock {
     /// Another process kept it for the whole wait.
     #[error(
-        "{} stayed locked for {} s: another blue-onyx-prism process (the service or a command) \
-         holds it and seems stuck",
+        "{} stayed locked for {} s by another process",
         path.display(),
         wait.as_secs()
     )]

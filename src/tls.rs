@@ -22,26 +22,28 @@
 //! certificate: nobody trusts it through a CA or a pin that a new one would break; what trusts it
 //! is the exception each browser stored, and a new certificate costs one more warning there. The
 //! alternative, an HTTPS listener that stays down until someone deletes the files, is worse.
-//! Changes found while running are not replaced: the file may be mid-write by `tls-regenerate`,
-//! and the certificate in memory keeps serving until a good pair is on disk.
+//! Changes found while running are not replaced before a renewal is due: the file may be
+//! mid-write by `tls-regenerate`, and the certificate in memory keeps serving until a good pair is
+//! on disk.
 //!
 //! # One writer
 //!
 //! The service, `setup-code`, `tls-fingerprint` and `tls-regenerate` may all write the pair, and
-//! the fingerprint a command prints must be the one the service serves. So every write holds
+//! the fingerprint a command prints should be the one the service serves (it is until the service
+//! renews that certificate, which no command does). So every write holds
 //! `<data root>/auth/.lock` ([`crate::accounts::lock`]), and all but `tls-regenerate` read the
 //! pair again once they have it: one that another process made or renewed meanwhile is used, not
 //! replaced. A pair that does not load is judged only under the lock too, since the key is written
 //! before the certificate and a reader between the two sees a pair that does not go together. The
 //! new pair is made before the lock is taken, and a good pair needs no lock at all.
 //!
-//! No lock within [`LOCK_WAIT`]:
+//! No lock within [`LOCK_WAIT`], and still no good pair:
 //! - The lock cannot work (its file does not open, a disk without locks): the write goes on
 //!   without it, with a warning. Two certificates are a lesser fault than none.
 //! - Another process holds it all that time (it is stuck: a lock is held for milliseconds): the
-//!   service makes a missing or damaged pair without it, with a warning, or the web UI would stay
-//!   down as long as that process lives. A renewal is put off, since the certificate there still
-//!   serves. A command is an error and writes nothing.
+//!   service replaces a missing, damaged or expired pair without it, with a warning, or the web UI
+//!   would stay down as long as that process lives. The renewal of a certificate that still serves
+//!   is put off. A command is an error and writes nothing.
 //!
 //! # Own files
 //!
@@ -566,7 +568,7 @@ fn write_generated(auth: &Path, made: &Generated, lock: &Lock) -> Result<Loaded>
     crate::private_dir::write_file(&dir, KEY_FILE, &made.key_pem)?;
     crate::private_dir::write_file(&dir, CERT_FILE, &made.cert_pem)?;
     if let Err(e) = lock {
-        warn!("{e}; wrote the HTTPS certificate without the lock");
+        warn!("wrote the HTTPS certificate without the lock: {e}");
     }
     read_pair(&dir.join(CERT_FILE), &dir.join(KEY_FILE)).map_err(|p| match p {
         PairProblem::Missing => anyhow::anyhow!(
@@ -582,30 +584,17 @@ fn write_generated(auth: &Path, made: &Generated, lock: &Lock) -> Result<Loaded>
 pub enum Mode {
     /// The service: a damaged pair is replaced, one due for renewal renewed (module docs).
     Serve,
-    /// `tls-fingerprint`: makes a pair when there is none, and otherwise never changes the
-    /// certificate it reports (a damaged pair is an error).
+    /// `tls-fingerprint` and `setup-code`: make a pair when there is none, and otherwise never
+    /// change the certificate they report (a damaged pair is an error).
     Report,
 }
 
-/// What a write does when another process holds `auth/.lock` past the wait (module docs, One
-/// writer).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IfHeld {
-    /// Write without it.
-    GoOn,
-    /// Write nothing: an error.
-    Fail,
-}
-
-/// Take `<auth>/.lock` for a write of the pair. `Ok` of a [`NoLock`]: go on without it.
-fn lock_pair(auth: &Path, wait: Duration, if_held: IfHeld) -> Result<Lock> {
-    match lock::acquire(auth, wait) {
-        Err(e @ NoLock::Held { .. }) if if_held == IfHeld::Fail => bail!(
-            "{e}, so the HTTPS certificate was not written. Try again; if it persists, restart \
-             the service"
-        ),
-        lock => Ok(lock),
-    }
+/// The error of a command that writes nothing because another process holds `auth/.lock`.
+fn not_written(held: &NoLock) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{held}, so the HTTPS certificate was not written. {}",
+        lock::HELD_ADVICE
+    )
 }
 
 /// Why a generated pair on disk calls for a new one.
@@ -615,8 +604,13 @@ enum Need {
     Missing,
     /// It does not load: why.
     Damaged(String),
-    /// Under [`RENEW_BEFORE`] left ([`Mode::Serve`] only): it still serves.
+    /// Under [`RENEW_BEFORE`] left, or expired ([`Mode::Serve`] only).
     Renewal(Loaded),
+}
+
+/// Whether the certificate has not ended at `now`: its renewal can then wait.
+fn still_serves(l: &Loaded, now: SystemTime) -> bool {
+    l.not_after.is_none_or(|end| end > now)
 }
 
 /// The generated pair at `cert` / `key` when it is good for `mode` at `now`.
@@ -639,22 +633,33 @@ fn good_pair(
 /// A generated pair good for `mode`: a new one, or the one on disk when it is good by the time
 /// the lock is held (another process made it, or was half way through writing it). For a caller
 /// that found none; it must not hold `auth/.lock`. With the pair, why it was made (None: found).
+/// Another process that keeps the lock past `wait` is an error where the module docs (One writer)
+/// say so.
 fn make_pair(
     data_root: &Path,
     identity: &dyn Fn() -> Identity,
     now: SystemTime,
     mode: Mode,
     wait: Duration,
-    if_held: IfHeld,
 ) -> Result<(Loaded, Option<Need>)> {
     // Before the lock: naming this machine may run a program that takes seconds.
     let made = generate(&identity(), now)?;
     let auth = crate::private_dir::ensure(data_root)?;
-    let lock = lock_pair(&auth, wait, if_held)?;
+    let lock = lock::acquire(&auth, wait);
     let dir = auth.join(DIR_NAME);
     let need = match good_pair(&dir.join(CERT_FILE), &dir.join(KEY_FILE), now, mode) {
         Ok(found) => return Ok((found, None)),
         Err(need) => need,
+    };
+    // Before the pair is called damaged below: the holder may be half way through writing it.
+    let lock = match (lock, &need) {
+        (Err(held @ NoLock::Held { .. }), _) if mode == Mode::Report => {
+            return Err(not_written(&held));
+        }
+        (Err(held @ NoLock::Held { .. }), Need::Renewal(l)) if still_serves(l, now) => {
+            return Err(held.into());
+        }
+        (lock, _) => lock,
     };
     if mode == Mode::Report
         && let Need::Damaged(why) = &need
@@ -705,20 +710,10 @@ fn load_within(
         }
         Err(need) => need,
     };
-    let if_held = match (mode, &need) {
-        (Mode::Serve, Need::Missing | Need::Damaged(_)) => IfHeld::GoOn,
-        _ => IfHeld::Fail,
-    };
-    let (loaded, made) = match (
-        make_pair(data_root, identity, now, mode, wait, if_held),
-        need,
-    ) {
+    let (loaded, made) = match (make_pair(data_root, identity, now, mode, wait), need) {
         (Ok(pair), _) => pair,
         (Err(e), Need::Renewal(present)) => {
-            warn!(
-                "could not renew the HTTPS certificate: {e:#}; the one there keeps serving, and \
-                 the renewal is tried again while the service runs"
-            );
+            warn_not_renewed(&present, now, data_root, &e);
             return Ok(present);
         }
         (Err(e), _) => return Err(e),
@@ -744,6 +739,25 @@ fn load_within(
         ),
     }
     Ok(loaded)
+}
+
+/// Log why `present` was not renewed. It stays in use, expired or not.
+fn warn_not_renewed(present: &Loaded, now: SystemTime, data_root: &Path, e: &anyhow::Error) {
+    let state = if still_serves(present, now) {
+        "the one in use keeps serving"
+    } else {
+        "the one in use has expired"
+    };
+    let hint = if e.is::<NoLock>() {
+        String::new()
+    } else {
+        let dir = generated_dir(data_root);
+        format!(". Check that the service may write in {}", dir.display())
+    };
+    warn!(
+        "could not renew the HTTPS certificate; {state}, and the renewal is tried again: \
+         {e:#}{hint}"
+    );
 }
 
 /// The error of own files that do not load: what failed and what to do. It names no retry
@@ -805,7 +819,10 @@ fn regenerate_within(
 ) -> Result<Loaded> {
     let made = generate(identity, now)?;
     let auth = crate::private_dir::ensure(data_root)?;
-    let lock = lock_pair(&auth, wait, IfHeld::Fail)?;
+    let lock = match lock::acquire(&auth, wait) {
+        Err(held @ NoLock::Held { .. }) => return Err(not_written(&held)),
+        lock => lock,
+    };
     write_generated(&auth, &made, &lock)
 }
 
@@ -993,7 +1010,7 @@ impl Resolver {
             (_, Expiry::Fine) => {}
             (Source::Generated { data_root }, Expiry::Renew) => {
                 let who = self.inner.identity.as_ref();
-                match make_pair(data_root, who, now, Mode::Serve, wait, IfHeld::Fail) {
+                match make_pair(data_root, who, now, Mode::Serve, wait) {
                     Ok((l, made)) => {
                         info!(
                             fingerprint = %l.fingerprint,
@@ -1011,12 +1028,7 @@ impl Resolver {
                     Err(e) => {
                         let mut noted = self.inner.noted_day.lock_recover();
                         if *noted != Some(day_of(now)) {
-                            warn!(
-                                "could not renew the HTTPS certificate: {e:#}; it keeps serving, \
-                                 and the renewal is tried again. Check that the service may \
-                                 write in {}",
-                                generated_dir(data_root).display()
-                            );
+                            warn_not_renewed(&cur, now, data_root, &e);
                             *noted = Some(day_of(now));
                         }
                     }

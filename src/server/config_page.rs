@@ -1173,7 +1173,8 @@ pub(super) fn save_config(
     }
     let pending = crate::config_merge::pending(&state.running(), &state.config_read());
     if pending.restart_needed() {
-        msg.push_str(" Restart the server to apply the other changes.");
+        msg.push(' ');
+        msg.push_str(pending.what_to_do());
     }
     if let Some(level) = level {
         match apply_log_level(state, level) {
@@ -1895,6 +1896,20 @@ mod tests {
         );
     }
 
+    /// *Restart server* does not apply a changed port, so the answer to a save asks for no such
+    /// restart.
+    #[tokio::test]
+    async fn a_saved_port_asks_for_a_process_restart() {
+        let state = test_state();
+        let (_, _, b) = call(&state, post_form("/config", "port=4000", true)).await;
+        let page = String::from_utf8(b).unwrap();
+        assert!(!page.contains("Restart the server to apply"), "{page}");
+        assert!(
+            page.contains("Restart the service or the program to apply"),
+            "{page}"
+        );
+    }
+
     #[tokio::test]
     async fn config_save_and_validation() {
         let state = test_state();
@@ -1923,7 +1938,12 @@ mod tests {
         );
         let (_, _, b) = call(&state, post_form("/config", &good, true)).await;
         let page = String::from_utf8(b).unwrap();
+        // Force CPU does; the port needs more than that restart.
         assert!(page.contains("Restart the server to apply"), "{page}");
+        assert!(
+            page.contains("they wait until the service or the program is restarted"),
+            "{page}"
+        );
         let saved = Config::load(&path).unwrap();
         assert_eq!(saved.port, 4000);
         assert!(saved.force_cpu);

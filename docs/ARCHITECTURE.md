@@ -782,12 +782,14 @@ TLS (`tls.rs`):
   change;
 - one writer: the service, `setup-code`, `tls-fingerprint` and `tls-regenerate` write the pair only under
   `auth/.lock`, and all but `tls-regenerate` read it again under the lock and use what another process made
-  meanwhile (`tls::make_pair`), so a printed fingerprint is the served one. The key is written before the
+  meanwhile (`tls::make_pair`), so a printed fingerprint is that of the certificate in use (until the service
+  renews it: `tls-fingerprint` prints one that is due for renewal and leaves it). The key is written before the
   certificate, so a pair that does not go together is judged only under the lock. A good pair needs no lock, and
   a handshake never waits for it (`Resolver::refresh` has its own thread);
-- without the lock (`tls::lock_pair`): one that cannot work is gone without, with a warning. One held past
-  `tls::LOCK_WAIT` (5 s, a stuck process) is an error for a command and puts a renewal off; the service makes a
-  missing or damaged pair without it, so that HTTPS does not stay down;
+- when the lock cannot be had: if locks do not work there at all, the certificate is written without one, with a
+  warning. If another process still holds it after `tls::LOCK_WAIT` (5 s, so that process is stuck), a command
+  stops with an error and writes nothing. The service puts off renewing a certificate that is still valid, but
+  replaces a missing, damaged or expired one without the lock, so that HTTPS does not stay down;
 - own `tls_cert_path`/`tls_key_path` are config-file only and never written;
 - `tls::pinned_client` (reqwest pinned to the cert's SHA-256) serves the CLI's `diagnostics`, the load test
   and `tests/common`'s `admin_client`;
@@ -822,7 +824,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - OpenVINO is found through `openvino-finder`. On Windows `OPENVINO_INSTALL_DIR` points it at
   `<download root>/openvino` when that folder is present; on Unix `backend/libs.rs` loads `openvino_c` by path
   from there. Without that folder the OS library path is used.
-- A process loads one OpenVINO: a changed `openvino_dir` needs a process restart once one is loaded.
+- A process keeps the first OpenVINO library it loads, also one that is too old or fails to start; on Windows it
+  keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that. From then on
+  (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart.
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU

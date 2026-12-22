@@ -466,8 +466,8 @@ struct Process {
     https: (u16, Option<PathBuf>, Option<PathBuf>),
     /// `log_path` and `log_format` at process start: the log file is opened once.
     log_file: (Option<PathBuf>, crate::config::LogFormat),
-    /// `openvino_dir` and `onnxruntime_dir` of the generation that first had that library loaded
-    /// (empty: none had), which the process keeps ([`Process::in_force`]).
+    /// `openvino_dir` and `onnxruntime_dir` of the generation from which on the process is tied to
+    /// that folder (empty: not yet), so they stay ([`Process::in_force`]).
     openvino_dir: OnceLock<Option<PathBuf>>,
     onnxruntime_dir: OnceLock<Option<PathBuf>>,
     /// What every generation's [`AppState`] shares ([`server::ProcessParts`]): the run's start,
@@ -631,9 +631,10 @@ impl Process {
 
     /// What runs in a generation of `config`: `config`, but every setting only a process restart
     /// applies ([`crate::config_merge::PROCESS_GLOBALS`]) as this process has it, so that a changed
-    /// one stays pending until then. A runtime's folder is one of those only once its library is
-    /// loaded: a generation that is the first to load it takes `config`'s.
-    fn in_force(&self, config: &Config, openvino_loaded: bool, ort_loaded: bool) -> Config {
+    /// one stays pending until then. A runtime's folder is one of those only once the process is
+    /// tied to it: `openvino_fixed` ([`crate::backend::libs::openvino_folder_fixed`]) and
+    /// `ort_loaded`. Until then each generation looks in `config`'s.
+    fn in_force(&self, config: &Config, openvino_fixed: bool, ort_loaded: bool) -> Config {
         let mut running = config.clone();
         running.normalize();
         running.port = self.bound_port;
@@ -644,25 +645,24 @@ impl Process {
             running.tls_key_path,
         ) = self.https.clone();
         (running.log_path, running.log_format) = self.log_file.clone();
-        for (loaded, first, dir) in [
-            (
-                openvino_loaded,
-                &self.openvino_dir,
-                &mut running.openvino_dir,
-            ),
-            (
-                ort_loaded,
-                &self.onnxruntime_dir,
-                &mut running.onnxruntime_dir,
-            ),
-        ] {
-            if loaded {
+        let keep = |tied: bool, first: &OnceLock<Option<PathBuf>>, dir: &mut Option<PathBuf>| {
+            if tied {
                 first.get_or_init(|| dir.clone());
             }
             if let Some(kept) = first.get() {
                 dir.clone_from(kept);
             }
-        }
+        };
+        keep(
+            openvino_fixed,
+            &self.openvino_dir,
+            &mut running.openvino_dir,
+        );
+        keep(
+            ort_loaded,
+            &self.onnxruntime_dir,
+            &mut running.onnxruntime_dir,
+        );
         running
     }
 
@@ -676,12 +676,12 @@ impl Process {
         shutdown: &CancellationToken,
         loaded_ort: Option<crate::resources::catalog::Flavor>,
     ) -> Arc<AppState> {
-        let openvino_loaded = registry.loaded_runtimes().openvino;
-        let running = self.in_force(config, openvino_loaded, loaded_ort.is_some());
+        let openvino_fixed = crate::backend::libs::openvino_folder_fixed();
+        let running = self.in_force(config, openvino_fixed, loaded_ort.is_some());
         let resources = crate::resources::status::ResourcesCtx {
             provisioner: self.provisioner.clone(),
             provision: provision.clone(),
-            openvino_loaded,
+            openvino_loaded: registry.loaded_runtimes().openvino,
             ort_loaded: loaded_ort,
         };
         Arc::new(AppState::assemble(
@@ -713,7 +713,7 @@ impl Process {
 
     /// The config of the next generation after `POST /config/restart`: the config file again,
     /// or `current` when it cannot be read or has no models. Applies a changed log level and
-    /// warns about the fields that need a process restart.
+    /// warns about the settings that wait for a process restart.
     fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
         let next = match Config::load(&self.parts.config_path) {
@@ -738,30 +738,14 @@ impl Process {
         if next.timezone != current.timezone {
             crate::clock::change(next.timezone);
         }
-        if next.log_path != current.log_path || next.log_format != current.log_format {
+        // A runtime folder counts once this process is tied to one: `false` records none here.
+        let running = self.in_force(&next, false, false);
+        let waiting = crate::config_merge::pending(&running, &next).process;
+        if !waiting.is_empty() {
             warn!(
-                "log_path and log_format changes take effect after the process is restarted \
-                 (restart the service or the program)"
-            );
-        }
-        if (next.port, next.bind_address) != (current.port, current.bind_address) {
-            warn!(
-                port = next.port,
-                bind_address = %next.bind_address,
-                "port and bind_address changes take effect after the process is restarted"
-            );
-        }
-        if (next.https_port, &next.tls_cert_path, &next.tls_key_path)
-            != (
-                current.https_port,
-                &current.tls_cert_path,
-                &current.tls_key_path,
-            )
-        {
-            warn!(
-                https_port = next.https_port,
-                "https_port, tls_cert_path and tls_key_path changes take effect after the process \
-                 is restarted (restart the service or the program)"
+                "Restart server does not apply these settings, only a restart of the service or \
+                 the program does: {}",
+                waiting.join("; ")
             );
         }
         next
@@ -1473,7 +1457,7 @@ mod tests {
 
     /// *Restart server* builds a new generation, which leaves what only a process restart applies
     /// as it was: each such setting ([`crate::config_merge::PROCESS_GLOBALS`]) stays pending. The
-    /// folder of a runtime does so only once its library is loaded.
+    /// folder of a runtime does so only once the process is tied to it.
     #[test]
     fn a_server_restart_keeps_what_only_a_process_restart_applies() {
         use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending};
@@ -1523,16 +1507,16 @@ mod tests {
         };
         let folders = ["openvino_dir", "onnxruntime_dir"];
 
-        // Both libraries loaded from the start: nothing of it is applied, at every restart.
+        // Tied to both folders from the start: nothing of it is applied, at every restart.
         let p = process();
         assert_eq!(p.in_force(&start, true, true).log_path, None);
         for _ in 0..2 {
             assert_eq!(kept(&p.in_force(&edited, true, true)), PROCESS_GLOBALS);
         }
-        // Loaded earlier, but not usable in this generation: still the one of this process.
+        // Also in a generation that uses neither runtime.
         assert_eq!(kept(&p.in_force(&edited, false, false)), PROCESS_GLOBALS);
 
-        // None loaded so far: the restart loads them from the new folders.
+        // Tied to none so far: the restart looks in the new folders.
         let p = process();
         p.in_force(&start, false, false);
         let mut others = PROCESS_GLOBALS.to_vec();
@@ -1543,6 +1527,57 @@ mod tests {
         let back = p.in_force(&start, true, true);
         assert_eq!(back.openvino_dir, edited.openvino_dir);
         assert_eq!(back.onnxruntime_dir, edited.onnxruntime_dir);
+    }
+
+    /// A library that was loaded stays for the life of the process, also when no OpenVINO core
+    /// came of it (too old, say): a changed `openvino_dir` then waits for a process restart.
+    #[test]
+    fn a_library_without_a_core_keeps_its_folder() {
+        if !crate::test_dirs::in_own_process(
+            "runner::tests::a_library_without_a_core_keeps_its_folder",
+        ) {
+            return;
+        }
+        let dir = crate::test_dirs::TempDir::new("runner-openvino-kept");
+        let start = Config {
+            download_dir: Some(dir.to_path_buf()),
+            auto_download: false,
+            openvino_dir: Some("openvino-first".into()),
+            ..Config::default()
+        };
+        let process = Process::new(
+            &start,
+            dir.join("config.json"),
+            LogReloadHandle::detached(crate::config::LogLevel::Info),
+            Arc::new(Provisioner::new()),
+            Instant::now(),
+            start.port,
+        );
+        let registry = Arc::new(registry_of(&[]));
+        let runs = |config: &Config| {
+            let provision = Arc::new(process.provisioner.prepare(config, None));
+            let token = CancellationToken::new();
+            let state = process.state_for(config, &registry, &provision, &token, &token, None);
+            state.running().openvino_dir.clone()
+        };
+        // Any library does: what counts is that openvino-sys holds one.
+        openvino_sys::load_from(
+            if cfg!(windows) {
+                "kernel32.dll"
+            } else if cfg!(target_os = "macos") {
+                "/usr/lib/libSystem.B.dylib"
+            } else {
+                "libc.so.6"
+            }
+            .into(),
+        )
+        .unwrap();
+        assert_eq!(runs(&start), start.openvino_dir);
+        let edited = Config {
+            openvino_dir: Some("openvino-elsewhere".into()),
+            ..start.clone()
+        };
+        assert_eq!(runs(&edited), start.openvino_dir);
     }
 
     fn registry_of(models: &[(&str, crate::startup::ModelState)]) -> ModelRegistry {
