@@ -102,9 +102,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Limits: at least twice the slowest green run of the step (18, 3 and 6 min).
+      # Limits: at least twice the slowest green run of the step (24, 3 and 6 min).
       - name: Build release
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
       - name: Lint shell scripts
         if: runner.os == 'Linux'
