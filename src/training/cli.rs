@@ -1409,51 +1409,44 @@ fn cmd_classes(config: &Config, a: &ClassesArgs) -> Result<bool> {
     Ok(true)
 }
 
-/// Whether `a` and `b` are one folder that need not be there yet: the folder each is in, resolved, and
-/// its name (a link's target in the link's place), without case where file names have none; else as text.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| {
-        let p = match std::fs::read_link(p) {
-            Ok(target) => p.parent()?.join(target),
-            Err(_) => p.to_path_buf(),
-        };
-        Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?))
-    };
-    let (a, b) = match (real(a), real(b)) {
-        (Some(a), Some(b)) => (a, b),
-        _ => (a.to_path_buf(), b.to_path_buf()),
-    };
-    a == b
-        || cfg!(any(windows, target_os = "macos"))
-            && a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-}
-
-/// The import `train import` runs ([`super::import::plan_import`]). It never makes a folder chosen as
-/// `collect.dir` or `collect.review_dir`, however it is spelled: only the service remembers that it saw
-/// one there. In the place of a drive that is gone it would go on collecting, and a training run would
-/// read an empty list of held-out days.
+/// The import `train import` runs ([`super::import::plan_import`]). While a folder chosen as
+/// `collect.dir` or `collect.review_dir` is not there, it goes only into a folder that is: only the
+/// service remembers that it saw the chosen one, and a new folder could be that one in the place of a
+/// drive that is gone (paths do not tell). The service would go on collecting there, and a training run
+/// would read an empty list of held-out days.
 fn plan_import(
     config: &Config,
     req: super::import::ImportRequest,
     cap: &Capability,
 ) -> Result<super::import::ImportJob> {
     let job = super::import::plan_import(config, req, cap)?;
-    if job.dataset_dir.is_dir() {
-        return Ok(job);
-    }
+    let dir = &job.dataset_dir;
     let c = &config.collect;
     for (key, chosen) in [
         ("collect.dir", &c.dir),
         ("collect.review_dir", &c.review_dir),
     ] {
-        let chosen = chosen.as_deref().filter(|d| !d.as_os_str().is_empty());
-        if chosen.is_some_and(|d| same_folder(&job.dataset_dir, &config.data_path(d))) {
-            bail!(
-                "the folder chosen as {key} is not there: {}; connect its drive, or create the folder \
-                 if it is new (this command does not)",
-                job.dataset_dir.display()
-            );
+        let Some(chosen) = chosen.as_deref().filter(|d| !d.as_os_str().is_empty()) else {
+            continue;
+        };
+        let chosen = config.data_path(chosen);
+        if dir.is_dir() || chosen.is_dir() {
+            continue;
         }
+        let why = if chosen == *dir {
+            format!("({key}) is not there; its drive may be gone")
+        } else {
+            format!(
+                "is not there, and neither is {} ({key}); this could be the same folder on a drive that \
+                 is gone",
+                chosen.display()
+            )
+        };
+        bail!(
+            "the import's folder {} {why}. Connect the drive, or create the import's folder yourself if \
+             it is new.",
+            dir.display()
+        );
     }
     Ok(job)
 }
@@ -2626,11 +2619,18 @@ mod tests {
         }
     }
 
-    /// Review rounds 2 and 3 of P1: this process does not know that the service saw a chosen folder, so
-    /// it never makes one, however it is spelled: in the place of a drive that is gone the service would
-    /// go on collecting, and a run would read an empty list of held-out days from a `review_dir`.
+    /// P1: this process does not know that the service saw a chosen folder. While one is not there, the
+    /// folder an import would make could be that one, whatever the paths say: in the place of a drive
+    /// that is gone the service would go on collecting, and a run would read an empty list of held-out
+    /// days.
     #[test]
     fn the_import_command_does_not_make_a_chosen_dataset_folder() {
+        for key in ["collect.dir", "collect.review_dir"] {
+            the_import_command_with_a_missing(key);
+        }
+    }
+
+    fn the_import_command_with_a_missing(key: &str) {
         let root = std::env::temp_dir().join(format!("bop-cli-import-{}", uuid::Uuid::new_v4()));
         let footage = root.join("footage");
         std::fs::create_dir_all(&footage).unwrap();
@@ -2654,69 +2654,52 @@ mod tests {
             req.out_dir = out_dir;
             plan_import(config, req, &cap).map(|j| j.dataset_dir)
         };
-        // The default folder, and one of the command's own.
-        assert_eq!(plan(&config, None).unwrap(), root.join("dataset"));
-        assert_eq!(
-            plan(&config, Some(root.join("own"))).unwrap(),
-            root.join("own")
-        );
+        let own = root.join("own");
+        let default = root.join("dataset");
+        // Nothing chosen: the default folder, and one of the command's own.
+        assert_eq!(plan(&config, None).unwrap(), default);
+        assert_eq!(plan(&config, Some(own.clone())).unwrap(), own);
         std::fs::create_dir(root.join("drive")).unwrap();
         let chosen = root.join("drive").join("frames");
-        // The same folder, spelled another way.
-        let mut spelled = vec![
-            chosen.clone(),
-            root.join("footage/../drive/frames"),
-            root.join("drive/./frames/"),
-            "drive/frames".into(),
-            // `/private/tmp` for `/tmp` (macOS), `\\?\C:` for `C:`, long names for short (Windows).
-            root.canonicalize().unwrap().join("drive").join("frames"),
-        ];
+        let set = |config: &mut Config, dir: &Path| {
+            config.collect.dir = (key == "collect.dir").then(|| dir.into());
+            config.collect.review_dir = (key == "collect.review_dir").then(|| dir.into());
+        };
+        set(&mut config, &chosen);
+        let usual = plan(&config, None).unwrap_err().to_string();
+        assert_eq!(usual.contains("neither"), key == "collect.review_dir");
+        let e = plan(&config, Some(chosen.clone())).unwrap_err().to_string();
+        assert!(e.contains(&format!("({key})")), "{e}");
+        assert_eq!(e.matches(&chosen.display().to_string()).count(), 1, "{e}");
+        let e = plan(&config, Some(own.clone())).unwrap_err().to_string();
+        for part in [
+            &own.display().to_string(),
+            &chosen.display().to_string(),
+            key,
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        // Made by hand.
+        std::fs::create_dir(&own).unwrap();
+        assert_eq!(plan(&config, Some(own.clone())).unwrap(), own);
+        // Links that end where the folder would be made.
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(root.join("drive"), root.join("link")).unwrap();
-            spelled.push(root.join("link/frames"));
-        }
-        if cfg!(any(windows, target_os = "macos")) {
-            spelled.push(root.join("drive/Frames"));
-        }
-        let own = root.join("drive").join("own");
-        for key in ["collect.dir", "collect.review_dir"] {
-            for configured in &spelled {
-                config.collect.dir = (key == "collect.dir").then(|| configured.clone());
-                config.collect.review_dir =
-                    (key == "collect.review_dir").then(|| configured.clone());
-                for out_dir in &spelled {
-                    let what = format!("{key} {} {}", configured.display(), out_dir.display());
-                    let e = plan(&config, Some(out_dir.clone())).expect_err(&what);
-                    let e = e.to_string();
-                    assert!(
-                        e.contains(&format!("chosen as {key} ")) && e.contains("create the folder"),
-                        "{what}: {e}"
-                    );
-                }
-                assert_eq!(plan(&config, None).is_ok(), key == "collect.review_dir");
-                // A new one of the command's own beside it.
-                assert_eq!(plan(&config, Some(own.clone())).unwrap(), own);
+            let (first, second) = (root.join("first"), root.join("second"));
+            std::os::unix::fs::symlink(&chosen, &first).unwrap();
+            std::os::unix::fs::symlink(&first, &second).unwrap();
+            for link in [second.clone(), root.join("second/")] {
+                set(&mut config, &link);
+                plan(&config, Some(chosen.clone())).unwrap_err();
+                set(&mut config, &chosen);
+                plan(&config, Some(link)).unwrap_err();
             }
         }
-        // Itself a link, to where the folder would be made.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("drive/frames", root.join("direct")).unwrap();
-            config.collect.dir = None;
-            config.collect.review_dir = Some(root.join("direct"));
-            let e = plan(&config, Some(chosen.clone())).unwrap_err().to_string();
-            assert!(e.contains("chosen as collect.review_dir "), "{e}");
-        }
-        // There: any spelling will do.
+        // The chosen one there: new folders are made as ever.
         std::fs::create_dir(&chosen).unwrap();
-        for d in &spelled {
-            config.collect.dir = Some(d.clone());
-            plan(&config, None).unwrap();
-            for out_dir in &spelled {
-                plan(&config, Some(out_dir.clone())).unwrap();
-            }
-        }
+        let new = root.join("new");
+        assert_eq!(plan(&config, Some(new.clone())).unwrap(), new);
+        assert!(plan(&config, None).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
 

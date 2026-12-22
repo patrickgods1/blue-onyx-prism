@@ -1320,11 +1320,11 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   `layout::create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second
   dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
   makes one the process remembers; the frame writer's retry makes only levels below it. The `train import`
-  command remembers nothing, so it never makes a chosen `collect.dir` or `collect.review_dir`, however
-  `--out-dir` spells it (`training::cli::plan_import`): in a drive's place the running service would go on
-  collecting there, and a training run would read an empty list of held-out days. Inside a folder that is there,
-  a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the queue and
-  label files are only written into folders that exist.
+  command remembers nothing, so while a chosen `collect.dir` or `collect.review_dir` is not there it makes no
+  folder at all, whatever the paths are (`training::cli::plan_import`): in a drive's place the running service
+  would go on collecting, and a training run would read an empty list of held-out days. Inside a folder that
+  is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
+  queue and label files are only written into folders that exist.
 - While it is missing (`store::Store::look`) no frame is written and retention walks nothing. What was
   remembered of it (summary, usage, day cache) is dropped, so an old or empty figure is never adopted, and is
   read again on return. The folder is looked for every 30 s on the collector thread, also with no frame arriving,

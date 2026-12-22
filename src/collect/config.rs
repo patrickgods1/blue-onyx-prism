@@ -749,8 +749,10 @@ enum Asked {
 static ASKED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Asked>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Whether nothing at all is at `path`; a link whose target is gone is something.
+/// Whether nothing at all is at `path`; a link whose target is gone is something. Asked without the `/`
+/// or `/.` at its end, which would ask for the link's target.
 fn nothing_at(path: &Path) -> bool {
+    let path: PathBuf = path.components().collect();
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
@@ -1009,8 +1011,11 @@ mod tests {
         let link = root.join("dataset");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         for absent in [Absent::Make, Absent::MakeInParent, Absent::Never] {
-            let p = dataset_folder_problem(&link, absent).unwrap();
-            assert!(!p.contains("create this folder"), "{p}");
+            for link in [&link, &root.join("dataset/"), &root.join("dataset/.")] {
+                let p = dataset_folder_problem(link, absent).unwrap();
+                assert!(p.contains("a link to a folder"), "{}: {p}", link.display());
+                assert!(!p.contains("create this folder"), "{p}");
+            }
             std::fs::create_dir(&target).unwrap();
             assert_eq!(dataset_folder_problem(&link, absent), None, "{absent:?}");
             std::fs::remove_dir(&target).unwrap();
