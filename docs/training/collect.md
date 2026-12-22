@@ -268,7 +268,7 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - A chosen folder that the service has seen, or has reported missing, is not created again until the service
     restarts, even when something else has made the folder above it again. If you deleted it yourself, or it is
     new and its upper folder was missing at first, create it by hand.
-  - `blue-onyx-prism train import` creates no folder while one you chose (`collect.dir` or `collect.review_dir`)
+  - `blue-onyx-prism train import` creates no dataset folder while one you chose (`collect.dir` or `collect.review_dir`)
     is not there: it cannot know whether the service saw one there. Connect the drive, or create the import's
     folder yourself if it is new.
   - A dataset folder that is a link to a folder that is gone is missing too, also the default one.
@@ -278,8 +278,10 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
     an empty folder. Frames for `/mnt/usb/dataset` would go there, and so would those of a mount point used as
     the dataset folder itself (that one also while the service runs). `/mnt/usb/cctv/dataset` is safe: its parent
     is gone with the drive.
-  - *Logs, the cache or saved images on the same drive.* They are created with every folder above them, so
-    `/mnt/usb/cctv/logs` makes `cctv` again. Keep them outside the folder the dataset is in.
+  - *Logs, the cache, saved images or the training folder on the same drive.* They are created with every folder
+    above them, so `/mnt/usb/cctv/logs` makes `cctv` again. Keep them outside the folder the dataset is in. Never
+    put the training folder (`training.dir`) inside the dataset folder: a job then makes the dataset folder itself
+    again, also while the service runs.
 - **Other write errors** (permissions, a read-only folder) drop the frame (`reason="error"`) with a
   throttled warning, and show as the last error on the Collect tab.
 

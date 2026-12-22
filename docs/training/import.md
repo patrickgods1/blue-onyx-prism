@@ -26,8 +26,9 @@ Review tab (they are queued for review), like collected frames.
 
 The import is refused before any work when that folder's drive is not connected, and never creates it in the
 drive's place ([Disk](collect.md#disk)). The page creates a new folder only when the folder above it exists. The
-command line creates no folder at all while one you chose (`collect.dir` or `collect.review_dir`) is not there:
-connect its drive, or create the import's folder yourself if it is new.
+command line creates no dataset folder while one you chose (`collect.dir` or `collect.review_dir`) is not there:
+connect its drive, or create the import's folder yourself if it is new. It still imports into a folder that
+exists.
 
 To write them to another folder instead, use `--out-dir <dir>` (the page's *Save frames to*, with a native
 folder picker):

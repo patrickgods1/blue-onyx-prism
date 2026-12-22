@@ -1321,7 +1321,7 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
   makes one the process remembers; the frame writer's retry makes only levels below it. The `train import`
   command remembers nothing, so while a chosen `collect.dir` or `collect.review_dir` is not there it makes no
-  folder at all, whatever the paths are (`training::cli::plan_import`): in a drive's place the running service
+  dataset folder, whatever the paths are (`training::cli::plan_import`): in a drive's place the running service
   would go on collecting, and a training run would read an empty list of held-out days. Inside a folder that
   is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
   queue and label files are only written into folders that exist.
