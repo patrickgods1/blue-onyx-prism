@@ -37,8 +37,11 @@ on:
     paths: *paths
   workflow_dispatch:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own: GitHub cancels
+# an older pending run of a group even with cancel-in-progress false, and the release gate
+# (packaging/release/ci_green.py) counts "cancelled" as red.
 concurrency:
-  group: packaging-${{ github.ref }}
+  group: packaging-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -94,7 +97,11 @@ jobs:
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           targets: ${{ matrix.target }}
+      # Saved by runs on main only (PRs restore main's): every PR's own entries filled the
+      # repository's cache limit, which evicted main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Limits: at least twice the slowest green run of the step (18, 3 and 6 min).
       - name: Build release
         timeout-minutes: 40

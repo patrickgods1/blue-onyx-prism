@@ -2761,6 +2761,9 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 - **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`; the glibc floor is in
   `packaging/linux/glibc-floor`; `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py`
   (CI runs it with `--check`).
+- **No build cache in a release.** `.github/workflows/release.yml` restores no build cache (no
+  `Swatinem/rust-cache`), so the files it attests and releases are built from the checked-out commit, never
+  from stored output.
 - The steps are in the [release checklist](RELEASE_CHECKLIST.md).
 
 ## Design decisions

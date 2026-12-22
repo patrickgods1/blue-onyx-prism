@@ -33,8 +33,11 @@ on:
     paths: *paths
   workflow_dispatch:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own: GitHub cancels
+# an older pending run of a group even with cancel-in-progress false, and the release gate
+# (packaging/release/ci_green.py) counts "cancelled" as red.
 concurrency:
-  group: docker-${{ github.ref }}
+  group: docker-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

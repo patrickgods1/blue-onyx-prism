@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push cancels the same PR's run. Every other run gets a group of its own: GitHub cancels
+# an older pending run of a group even with cancel-in-progress false, and the release gate
+# (packaging/release/ci_green.py) counts "cancelled" as red.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -46,7 +53,11 @@ jobs:
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
           components: rustfmt, clippy
+      # Saved by runs on main only (PRs restore main's): every PR's own entries filled the
+      # repository's cache limit, which evicted main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tests drive scripts/*.py, so the interpreter is chosen here, not by the runner image.
       # 3.13 is the training env's Python (export::PYTHON_VERSION); 3.13.17 is the last 3.13 that
       # actions/python-versions has for Windows and macOS arm64 (later ones are source-only).
@@ -259,15 +270,21 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories bans licenses sources
+      # The checks below are independent: each runs even when an earlier one failed.
       - name: THIRD_PARTY_LICENSES.md matches Cargo.lock
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/gen_third_party.py --check
       # Pins that must agree: requirements vs hashed locks, catalog vs requirements, every workflow's
       # Rust vs rust-toolchain.toml, the Dockerfile's OpenVINO image vs the catalog; deny.toml review dates.
       - name: Dependency pins consistent
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/ci/check_deps.py consistency
       - name: Doc links and section pointers
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/check_refs.py --check
       - name: README charts match their data
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/gen_readme_charts.py --check
       - name: The shipped README's pinned links
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/pin_readme.py --self-test
