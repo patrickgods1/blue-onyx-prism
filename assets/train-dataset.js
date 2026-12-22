@@ -56,11 +56,11 @@
   };
 
   // The X-AnyLabeling import's report ({imported, same, untouched, unchecked, unmatched, clashes:
-  // [{file, frame, revision, why}]}).
+  // [{file, frame, revision, why}], notes, errors, warnings}).
   var SHOWN = 50;
   var WHY = {
-    changed_in_review: 'changed in Review since the export',
-    no_record: 'no export record in the folder, so it is not known what changed in Review'
+    changed_since_export: 'its labels changed since the export',
+    no_record: 'no usable record of its export, so it is not known what changed since'
   };
   var files = function (n) { return plural(n, 'file'); };
   globalThis.DatasetImport = {
@@ -77,6 +77,11 @@
       var n = (r.clashes || []).length;
       if (n) out.push(files(n) + ' not imported because Review may hold newer work: listed below.');
       return out;
+    },
+    // The problems under them. The page shows the first ones only, so what concerns the whole
+    // folder goes before the lists by file.
+    problems: function (r) {
+      return (r.notes || []).concat(r.errors || [], r.warnings || []);
     },
     // The entries of the list of clashes, at most SHOWN of them and how many more there are.
     listed: function (clashes) {
@@ -233,25 +238,31 @@
     $('rv-import-clashes').hidden = !list.length;
   }
 
-  // One import at a time from this page; `again`: the clashes to show again when it fails.
+  // One import at a time from this page; `again`: the clashes to show again when it fails. The
+  // button is not `disabled` meanwhile: that would drop the keyboard's focus from it.
+  var importing = false;
+  function setImporting(on) {
+    importing = on;
+    $('rv-import').querySelector('button[type=submit]').setAttribute('aria-disabled', String(on));
+  }
   function runImport(body, again) {
+    if (importing) return;
     var box = $('rv-import-msg');
-    var submit = $('rv-import').querySelector('button[type=submit]');
     showClashes([], null);
-    submit.disabled = true;
+    setImporting(true);
     report(box, ['Importing...']);
     var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
     var sent = postJson('/v1/review/import', body);
     sent.then(unfollow, unfollow);
     sent.then(function (j) {
-      submit.disabled = false;
+      setImporting(false);
       var r = j.report;
-      report(box, globalThis.DatasetImport.lines(r), (r.errors || []).concat(r.warnings || []));
+      report(box, globalThis.DatasetImport.lines(r), globalThis.DatasetImport.problems(r));
       showClashes(r.clashes || [], body);
       counted();
       return refreshCards();
     }).catch(function (e) {
-      submit.disabled = false;
+      setImporting(false);
       report(box, [e.message]);
       showClashes(again, body);
     });

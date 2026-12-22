@@ -8,9 +8,10 @@
 //! coordinates in hundredths of a pixel (what the export writes). A change to what goes into them
 //! needs a new [`RECORD_VERSION`], since an old record then compares with nothing.
 
-use super::super::{BoxState, LabelBox, LabelFile, Source, Status, revision_of};
-use super::Rect;
-use crate::json_aside::read_retrying;
+use super::super::{
+    BoxState, LabelBox, LabelFile, Source, Status, read_regular_retrying, revision_of,
+};
+use super::{MAX_IMPORT_FILE_BYTES, Rect, place_of};
 use crate::model::coco::same_class;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -44,9 +45,14 @@ impl Entry {
         })
     }
 
-    /// Exported (or imported) as a reviewed frame, and the file still holds what `now` says.
-    pub fn is_untouched(&self, now: &Self) -> bool {
-        self.reviewed && self.shapes == now.shapes
+    /// The frame was a reviewed one.
+    pub fn reviewed(&self) -> bool {
+        self.reviewed
+    }
+
+    /// The file still holds the shapes and checked state of `now`.
+    pub fn same_shapes(&self, now: &Self) -> bool {
+        self.shapes == now.shapes
     }
 
     /// The labels in Review are still those of `now`.
@@ -159,10 +165,10 @@ impl ExportRecord {
     /// The record in `folder`: empty when there is none (an export of an older version) or it
     /// cannot be used ([`Self::unusable`]).
     pub fn load(folder: &Path) -> Self {
-        match read_retrying(&folder.join(RECORD_FILE)) {
+        match read_regular_retrying(&folder.join(RECORD_FILE), MAX_IMPORT_FILE_BYTES) {
             Ok(None) => Self::default(),
             Ok(Some(bytes)) => Self::parse(&bytes),
-            Err(e) => Self::unusable_because(format!("could not be read ({e})")),
+            Err(e) => Self::unusable_because(format!("could not be read ({e:#})")),
         }
     }
 
@@ -181,13 +187,17 @@ impl ExportRecord {
                 "is of version {}, newer than this build understands (update Blue Onyx Prism)",
                 h.version
             )),
-            Err(e) => Self::unusable_because(format!("is damaged ({e})")),
+            Ok(h) if h.version != RECORD_VERSION => Self::unusable_because(format!(
+                "is of version {}, which this build does not read",
+                h.version
+            )),
+            Err(e) => Self::unusable_because(format!("is damaged ({})", place_of(&e))),
             Ok(_) => match serde_json::from_slice::<Stored>(bytes) {
                 Ok(s) => Self {
                     frames: s.frames,
                     ..Self::default()
                 },
-                Err(e) => Self::unusable_because(format!("is damaged ({e})")),
+                Err(e) => Self::unusable_because(format!("is damaged ({})", place_of(&e))),
             },
         }
     }

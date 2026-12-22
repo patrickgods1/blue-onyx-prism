@@ -220,19 +220,30 @@ failed (`"checked": "failed"`), or with any other value there, always counts as 
 **Review's work stays.** For each file that counts, the first line that holds decides (`xany::import`):
 
 1. The frame already has the labels the file says: nothing is written (`same`).
-2. The frame was exported as reviewed and you did not edit its file: nothing is written, whatever changed in
-   Review since (`untouched`).
-3. Nobody changed the frame in Review since the export: the file is imported (`imported`). An auto-label run
-   that only proposed boxes on an unreviewed frame is no change.
-4. Otherwise both sides changed, or the folder has no record of the frame (an export made before 0.3.1, or
-   `export-record.json` missing, damaged or written by a newer version). The frame stays as it is and the file
-   is listed (`clashes`: `file`, `frame`, `revision`, `why`).
+2. You did not edit the file, and the frame was exported as reviewed or its labels changed since: the file
+   holds nothing new, so nothing is written (`untouched`).
+3. The frame's labels did not change since the export: the file is imported (`imported`). An auto-label run that
+   only proposed boxes on an unreviewed frame is no change. A box rejected in bulk on an unreviewed frame
+   (**Reject low**, an unwanted class, a stacked duplicate) that the file holds counts as one, also when it was
+   rejected before the export and you drew it again.
+4. Otherwise both sides changed (`changed_since_export`), or the folder has no usable record of the frame
+   (`no_record`: an export made before 0.3.1, or `export-record.json` missing, damaged or of another version).
+   The frame stays as it is and the file is listed (`clashes`: `file`, `frame`, `revision`, `why`).
+
+**One file per frame.** The file with the exported name (`<name>.json`) is the frame's file. Any other file that
+names the same frame, such as a backup copy, is an error for that file. Without a file of that name, the first
+in the order of names counts.
+
+**One folder per export.** Do not copy single files from one export's folder into another's. The record there is
+about the other export, so the import cannot tell that Review changed since, and Review's newer work would be
+replaced. Import each folder by itself.
 
 **Import anyway**, with the list on the Dataset tab, imports the listed files after you confirm. It replaces
 what Review holds for those frames, and nothing brings that back. The request names each file with the
 `revision` it was listed at (`"anyway": {"<file>": "<revision>"}`) and imports only those. A frame saved in
 Review meanwhile is listed again. After an import the record holds the new state, so a file you edit again
-later imports without a question.
+later imports without a question. A record that is damaged or of another version is left as it is, so every
+import asks about the files that differ; delete `export-record.json` to be asked only once more.
 
 The rectangles of an imported file become the frame's complete set of training boxes:
 
@@ -244,8 +255,8 @@ The rectangles of an imported file become the frame's complete set of training b
   is rejected (a model or auto box) or dropped (a human box).
 - **Result:** the frame is saved as `reviewed`. With no rectangle it is `empty_confirmed`.
 - **Refused files:** a file whose image size differs from the frame's (a resized copy), or whose labels are
-  not in the class list, is an error for that file only. A file you did not edit is no error when its class
-  left the list after the export.
+  not in the class list, is an error for that file only. So is a file with an exported frame's name that is
+  not whole. A file you did not edit is no error when its class left the list after the export.
 - **A stopped import** (the service stops) keeps the frames it did. Import the folder again to go on.
 
 ### Safety

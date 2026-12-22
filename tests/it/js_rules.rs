@@ -2389,7 +2389,7 @@ require(req.dataset);
 const I = globalThis.DatasetImport;
 const clash = (i, why) => ({ file: 'f' + i + '.json', frame: 'ir/cam/2026-10-21/f' + i + '.jpg', revision: 'r' + i, why });
 const many = [];
-for (let i = 0; i < 53; i++) many.push(clash(i, i ? 'no_record' : 'changed_in_review'));
+for (let i = 0; i < 53; i++) many.push(clash(i, i ? 'no_record' : 'changed_since_export'));
 const none = { imported: 0, same: 0, untouched: 0, unchecked: 0, unmatched: 0, clashes: [] };
 process.stdout.write(JSON.stringify({
   all: I.lines({ imported: 1, same: 2, untouched: 1, unchecked: 4, unmatched: 5, clashes: many }),
@@ -2399,6 +2399,8 @@ process.stdout.write(JSON.stringify({
   one: I.question(many.slice(0, 1)),
   question: I.question(many),
   anyway: I.anyway(many),
+  problems: I.problems({ errors: ['a.json: e'], warnings: ['b.json: w'], notes: ['folder'] }),
+  noProblems: I.problems(none),
 }));
 "#;
     let got = node_with(driver, &json!({"dataset": asset("train-dataset.js")}));
@@ -2417,8 +2419,8 @@ process.stdout.write(JSON.stringify({
     assert_eq!(
         got["few"],
         json!([
-            "ir/cam/2026-10-21/f0.jpg: changed in Review since the export",
-            "ir/cam/2026-10-21/f1.jpg: no export record in the folder, so it is not known what changed in Review"
+            "ir/cam/2026-10-21/f0.jpg: its labels changed since the export",
+            "ir/cam/2026-10-21/f1.jpg: no usable record of its export, so it is not known what changed since"
         ])
     );
     assert!(got["one"].as_str().unwrap().contains("on 1 frame with"));
@@ -2428,6 +2430,9 @@ process.stdout.write(JSON.stringify({
     );
     let anyway = got["anyway"].as_object().unwrap();
     assert_eq!((anyway.len(), &anyway["f52.json"]), (53, &json!("r52")));
+    // The page shows the first problems only: the folder's come first.
+    assert_eq!(got["problems"], json!(["folder", "a.json: e", "b.json: w"]));
+    assert_eq!(got["noProblems"], json!([]));
 }
 
 /// The export report's lines on the camera days held out for good (`DatasetHeldout.lines` in

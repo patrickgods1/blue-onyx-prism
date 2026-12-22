@@ -684,7 +684,7 @@ fn not_saved(rel: &str, why: labels::NotWritten) -> Response {
 /// ([`labels::normalize`]) and saved atomically; answers like the GET. With `revision` (the one
 /// the GET answered; empty = not saved then) the save is refused with 409 and `conflict: true`
 /// when the file changed meanwhile; without it, it overwrites whatever was saved meanwhile
-/// (X-AnyLabeling and other clients). Neither replaces a stored file that cannot be read or is of
+/// (scripts and other clients). Neither replaces a stored file that cannot be read or is of
 /// a newer version, and a damaged one is kept beside the new one ([`labels::write_checked`],
 /// [`not_saved`]). A body without a `refine` or `overlap_suggestions` key keeps the stored file's list
 /// ([`SentLists`], read under the write lock: [`save`]): the suggestions and their answers are the jobs' and the reviewer's, not the
@@ -1374,7 +1374,7 @@ mod tests {
         assert_eq!(
             r["clashes"],
             serde_json::json!([{
-                "file": file, "frame": rel, "revision": revision, "why": "changed_in_review"
+                "file": file, "frame": rel, "revision": revision, "why": "changed_since_export"
             }])
         );
 
@@ -1399,6 +1399,14 @@ mod tests {
         );
         let l = labels::read(&path).unwrap().unwrap();
         assert_eq!(l.boxes[0].label, "raccoon");
+
+        // More names than one import takes files is refused.
+        let anyway = (0..=labels::xany::MAX_IMPORT_FILES)
+            .map(|i| (i.to_string(), String::new()))
+            .collect();
+        let (s, v) = json(&d.state, import(Some(&anyway))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["message"].as_str().unwrap().contains("at most"), "{v}");
     }
 
     fn post_json(uri: &str, body: &str) -> Request<Body> {
@@ -2260,7 +2268,7 @@ mod tests {
         let frame = Frame::resolve(&d.dir, &rel).unwrap();
         let rec = frame.record().unwrap();
         let classes = d.state.config_read().collect.classes.clone();
-        // The client's copy: the boxes, no lists (X-AnyLabeling, a script).
+        // The client's copy: the boxes, no lists (a script).
         let body = LabelFile {
             refine: Vec::new(),
             ..f.clone()
@@ -2731,8 +2739,8 @@ mod tests {
             assert!(o.remove("refine").is_some() && o.remove("overlap_suggestions").is_some());
             body
         };
-        // (a) A client that rebuilds the file from the boxes, no revision (X-AnyLabeling and
-        // scripts): the suggestions, the dismissed one's answer and the overlap answer stay.
+        // (a) A client that rebuilds the file from the boxes, no revision (a script):
+        // the suggestions, the dismissed one's answer and the overlap answer stay.
         let (_, l) = json(&d.state, get(&format!("/v1/review/labels?frame={q}"))).await;
         let uri = format!("/v1/review/labels?frame={q}");
         let (st, v) = json(&d.state, post_json(&uri, &without_lists(&l).to_string())).await;

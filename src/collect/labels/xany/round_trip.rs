@@ -284,7 +284,7 @@ fn a_frame_changed_on_both_sides_is_listed_and_left_alone() {
     assert_eq!(c.file, Trip::json("a"));
     assert_eq!(c.frame, "ir/cam/2026-10-21/a.jpg");
     assert_eq!(c.revision, revision(&t.at("a").labels).unwrap());
-    assert_eq!(c.why, ClashWhy::ChangedInReview);
+    assert_eq!(c.why, ClashWhy::ChangedSinceExport);
     assert_eq!(std::fs::read(&t.at("a").labels).unwrap(), bytes);
     // Both sides then agree: nothing left to ask.
     t.review("a", |f| f.boxes = vec![human("raccoon", PERSON)]);
@@ -474,40 +474,83 @@ fn an_export_without_a_record_asks_first() {
 
 #[test]
 fn a_record_that_cannot_be_used_asks_and_stays_as_it_is() {
-    let newer = format!(r#"{{"version": {}, "frames": []}}"#, RECORD_VERSION + 1);
+    let version = |v: u32| format!(r#"{{"version": {v}, "frames": {{}}}}"#).into_bytes();
+    let too_large = vec![b' '; usize::try_from(MAX_IMPORT_FILE_BYTES).unwrap() + 1];
     for (bytes, says) in [
-        (&b"{\"version\": 1, \"fra"[..], "damaged"),
-        (b"{\"version\": 1, \"frames\": 3}", "damaged"),
-        (newer.as_bytes(), "newer"),
+        (b"{\"version\": 1, \"fra".to_vec(), "is damaged"),
+        (b"{\"version\": \"SECRET\"}".to_vec(), "is damaged"),
+        (
+            b"{\"version\": 1, \"frames\": \"SECRET\"}".to_vec(),
+            "is damaged",
+        ),
+        (version(RECORD_VERSION + 1), "newer"),
+        (version(RECORD_VERSION - 1), "version 0"),
+        (too_large, "larger than"),
     ] {
         let t = Trip::new();
         t.reviewed("a");
         t.export();
-        std::fs::write(t.record(), bytes).unwrap();
+        std::fs::write(t.record(), &bytes).unwrap();
         t.edit("a", relabel);
         let r = t.import();
         assert_eq!(clash(&r).why, ClashWhy::NoRecord);
-        assert!(r.warnings.iter().any(|w| w.contains(says)), "{r:?}");
+        let note = r.notes.join("\n");
+        assert!(note.contains(says) && note.contains("delete"), "{note}");
+        assert!(!note.contains("SECRET"), "{note}");
         let r = t.anyway(&r.clashes);
         assert_eq!(counts(&r), IMPORTED, "{r:?}");
-        assert_eq!(std::fs::read(t.record()).unwrap(), bytes);
+        assert!(std::fs::read(t.record()).unwrap() == bytes, "left as it is");
+        // The way out: without it, the next import that asks starts a new one.
+        std::fs::remove_file(t.record()).unwrap();
+        assert_eq!(counts(&t.import()), SAME);
+        t.edit("a", |v| v["shapes"][0]["label"] = "cat".into());
+        let r = t.import();
+        assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
     }
-    // A record that cannot be read at all (here a folder in its place).
-    let t = Trip::new();
-    t.reviewed("a");
-    t.export();
-    std::fs::remove_file(t.record()).unwrap();
-    std::fs::create_dir(t.record()).unwrap();
-    t.edit("a", relabel);
-    let r = t.import();
-    assert_eq!(clash(&r).why, ClashWhy::NoRecord);
-    assert!(
-        r.warnings.iter().any(|w| w.contains("could not be read")),
-        "{r:?}"
-    );
 }
 
-/// The labels are what counts: a record that cannot be saved is a warning.
+/// Only a regular file is a record: nothing is read through a link, and nothing waits on a pipe.
+#[test]
+fn a_record_that_is_no_regular_file_is_not_read() {
+    type Place = fn(&Path, &Path);
+    let places: &[Place] = &[
+        |at, _| std::fs::create_dir(at).unwrap(),
+        #[cfg(unix)]
+        |at, elsewhere| std::os::unix::fs::symlink(elsewhere, at).unwrap(),
+        #[cfg(unix)]
+        |at, _| {
+            let made = std::process::Command::new("mkfifo").arg(at).status();
+            assert!(made.unwrap().success());
+        },
+    ];
+    for place in places {
+        let t = Trip::new();
+        t.reviewed("a");
+        t.export();
+        let elsewhere = t.out.join("elsewhere.json");
+        std::fs::rename(t.record(), &elsewhere).unwrap();
+        place(&t.record(), &elsewhere);
+        t.edit("a", relabel);
+        let r = t.import();
+        assert_eq!(clash(&r).why, ClashWhy::NoRecord);
+        assert!(r.notes[0].contains("not a regular file"), "{r:?}");
+    }
+}
+
+/// The largest record an import takes files for is read back.
+#[test]
+fn a_record_of_the_most_files_is_under_the_cap() {
+    let name = format!("night.{}.2026-10-21.{}.jpg", "c".repeat(64), "s".repeat(64));
+    assert!(parse_flat_name(&name).is_some());
+    let mut one = ExportRecord::default();
+    let empty = one.to_bytes().unwrap().len();
+    one.set(name, Entry::of(None, &[], false).unwrap());
+    let entry = (one.to_bytes().unwrap().len() - empty + 1) as u64;
+    assert!(entry * (MAX_IMPORT_FILES as u64) < MAX_IMPORT_FILE_BYTES);
+}
+
+/// The labels are what counts: a record that cannot be saved is a note, and only when there was
+/// something to remember.
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_written_still_imports() {
@@ -520,17 +563,15 @@ fn a_folder_that_cannot_be_written_still_imports() {
     mode(0o555);
     let as_root = std::fs::write(t.x.join("probe"), b"").is_ok();
     let r = t.import();
+    // Now the frame is what the file says, and the record still says otherwise.
+    let again = t.import();
     mode(0o755);
     if as_root {
         return; // root writes anywhere
     }
     assert_eq!(counts(&r), IMPORTED, "{r:?}");
-    assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("the labels are saved")),
-        "{r:?}"
-    );
+    assert!(r.notes[0].contains("the labels are saved"), "{r:?}");
+    assert_eq!((counts(&again), again.notes.len()), (SAME, 0), "{again:?}");
     assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
 }
 
@@ -580,24 +621,176 @@ fn a_file_marked_failed_is_counted_and_never_imported() {
         });
         for r in [t.import(), t.import_unchecked_too()] {
             assert_eq!(counts(&r), UNCHECKED, "{r:?}");
-            assert!(r.warnings.iter().any(|w| w.contains(says)), "{r:?}");
+            let said = [r.notes, r.warnings].concat();
+            assert!(said.iter().any(|w| w.contains(says)), "{said:?}");
         }
         assert_eq!(labelled(&t.labels("a")), ["person"]);
     }
 }
 
+/// A file nobody edited holds nothing new: a frame decided in Review since is skipped, not asked
+/// about, and only one nobody touched is approved.
 #[test]
-fn importing_unchecked_files_too_keeps_review_work() {
+fn importing_unchecked_files_too_never_asks_about_an_unedited_file() {
     let t = Trip::new();
-    for stem in ["a", "b"] {
+    for stem in ["a", "b", "c"] {
         t.frame(stem, vec![auto_box("person", 0.9, Triage::Accept)]);
     }
     t.export();
     t.review("b", add_dog);
+    t.change("c", |f| f.status = Status::Skipped);
+    let before = t.labels("b");
     let r = t.import_unchecked_too();
-    assert_eq!(counts(&r), [1, 0, 0, 0, 1], "{r:?}");
-    assert_eq!(r.clashes[0].file, Trip::json("b"));
-    assert_eq!(labelled(&t.labels("b")), ["dog", "person"]);
+    assert_eq!(counts(&r), [1, 0, 2, 0, 0], "{r:?}");
+    assert_eq!(t.labels("a").status, Status::Reviewed);
+    assert_eq!(t.labels("b"), before);
+    assert_eq!(t.labels("c").status, Status::Skipped);
+    // Edited there too: now it is a question.
+    t.edit("b", relabel);
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), [0, 1, 1, 0, 1], "{r:?}");
+}
+
+/// The bulk rejects of an unreviewed frame are not in the labels fingerprint (an auto-label run
+/// rejects by score too), but a shape of the file must not bring such a box back.
+#[test]
+fn a_box_rejected_in_bulk_since_the_export_does_not_come_back() {
+    use super::super::{RejectReason, bulk, stacks};
+    type Reject = fn(&mut LabelFile);
+    let rejects: [Reject; 3] = [
+        |f| {
+            f.boxes[1].state = BoxState::Rejected;
+            f.boxes[1].reason = Some(bulk::LOW_SCORE_REASON.into());
+        },
+        |f| {
+            f.boxes[1].state = BoxState::Rejected;
+            f.boxes[1].reason = Some(bulk::OTHER_CLASS_REASON.into());
+        },
+        |f| {
+            f.boxes[1].state = BoxState::Rejected;
+            f.boxes[1].reason = Some(stacks::DUPLICATE_REASON.into());
+            f.boxes[1].reject_reason = Some(RejectReason::Duplicate);
+        },
+    ];
+    let frame = |t: &Trip| {
+        let mut second = auto_box("person", 0.9, Triage::Accept);
+        second.bbox[0] += 0.5; // stacked on the first
+        t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), second]);
+        t.export();
+    };
+    for (i, reject) in rejects.into_iter().enumerate() {
+        let t = Trip::new();
+        frame(&t);
+        t.change("a", reject);
+        let before = t.labels("a");
+        let r = t.import_unchecked_too();
+        assert_eq!(counts(&r), UNTOUCHED, "reject {i}: {r:?}");
+        t.edit("a", check);
+        let r = t.import();
+        assert_eq!(clash(&r).why, ClashWhy::ChangedSinceExport, "reject {i}");
+        assert_eq!(t.labels("a"), before);
+        // The file without that box: the reject and the edit agree, nothing to ask.
+        t.edit("a", |v| {
+            v["shapes"].as_array_mut().unwrap().pop();
+        });
+        assert_eq!(counts(&t.import()), IMPORTED, "reject {i}");
+        assert_eq!(t.labels("a").training().count(), 1);
+    }
+    // A dismissal is a labelers run's, nobody's decision.
+    let t = Trip::new();
+    frame(&t);
+    t.change("a", |f| {
+        f.boxes[1].state = BoxState::Rejected;
+        f.boxes[1].reason = Some(bulk::DISMISSED_REASON.into());
+    });
+    t.edit("a", check);
+    assert_eq!(counts(&t.import()), IMPORTED);
+}
+
+/// Both sides made the same change; the import then knows it, so later Review work stays.
+#[test]
+fn a_file_that_says_the_same_is_known_from_then_on() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.edit("a", relabel);
+    t.review("a", |f| f.boxes = vec![human("raccoon", PERSON)]);
+    assert_eq!(counts(&t.import()), SAME);
+    t.review("a", add_dog);
+    assert_eq!(counts(&t.import()), UNTOUCHED);
+    assert_eq!(labelled(&t.labels("a")), ["dog", "raccoon"]);
+}
+
+/// The export's pre-fill of a model's own class name is the same as no label file.
+#[test]
+fn a_respelled_class_without_a_label_file_is_no_clash() {
+    let t = Trip::new();
+    t.unsaved("a", Some("motorbike"));
+    t.export();
+    t.edit("a", check);
+    let r = t.import();
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["motorcycle"]);
+}
+
+#[test]
+fn a_second_file_for_a_frame_is_an_error_and_changes_nothing() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    let (file, backup) = (Trip::json("a"), Trip::json("a_old"));
+    std::fs::copy(t.x.join(&file), t.x.join(&backup)).unwrap();
+    t.edit("a", relabel);
+    let second = |r: &ImportReport, of: &str, used: &str| {
+        assert_eq!(r.errors.len(), 1, "{r:?}");
+        let e = &r.errors[0];
+        assert!(
+            e.starts_with(of) && e.contains("a second file") && e.contains(used),
+            "{e}"
+        );
+    };
+    // The frame's own file is the one named as exported, whatever comes first or is asked for.
+    for (imported, same) in [(1, 0), (0, 1)] {
+        let r = t.import();
+        assert_eq!((r.imported, r.same, r.clashes.len()), (imported, same, 0));
+        second(&r, &backup, &file);
+        assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    }
+    let rev = revision(&t.at("a").labels).unwrap();
+    let named = BTreeMap::from([(backup.clone(), rev)]);
+    let r = t.run(&t.request(Some(&named)));
+    assert_eq!(r.imported, 0);
+    second(&r, &backup, &file);
+    // Neither has that name: the first is used.
+    let first = Trip::json("a_new");
+    std::fs::rename(t.x.join(&file), t.x.join(&first)).unwrap();
+    t.edit("a_new", |v| v["shapes"][0]["label"] = "cat".into());
+    let r = t.import();
+    assert_eq!((r.imported, r.clashes.len()), (1, 0), "{r:?}");
+    second(&r, &backup, &first);
+    assert_eq!(labelled(&t.labels("a")), ["cat"]);
+}
+
+#[test]
+fn a_damaged_file_of_a_frame_is_an_error_and_other_json_is_not() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    for (name, text) in [
+        (Trip::json("a"), "{\"shapes\": \"SECRET\""),
+        ("export.json".into(), "{}"),
+        ("notes.json".into(), "not json"),
+    ] {
+        std::fs::write(t.x.join(name), text).unwrap();
+    }
+    let r = t.import();
+    assert_eq!((r.imported, r.errors.len()), (0, 1), "{r:?}");
+    let e = &r.errors[0];
+    assert!(
+        e.starts_with(&Trip::json("a")) && !e.contains("SECRET"),
+        "{e}"
+    );
+    assert_eq!(labelled(&t.labels("a")), ["person"]);
 }
 
 #[test]
@@ -612,7 +805,7 @@ fn an_unchecked_file_with_no_shapes_never_confirms_a_frame_empty() {
     assert_eq!(counts(&r), [0, 0, 0, 2, 0], "{r:?}");
     assert_eq!(t.labels("flagged"), before, "left alone");
     assert_eq!(t.at("unseen").labels().unwrap(), None, "no label file made");
-    assert!(r.warnings.iter().any(|w| w.contains("no boxes")), "{r:?}");
+    assert!(r.notes[0].contains("no boxes"), "{r:?}");
     // A file X-AnyLabeling marked checked says the frame is empty: a reviewer looked.
     for stem in ["flagged", "unseen"] {
         t.edit(stem, check);

@@ -471,13 +471,15 @@ Without it an import asks before it changes a frame.
 - **`frames`**: the exported image name of each frame, with two fingerprints (the first 16 hex digits of a
   SHA-256). Both compare boxes in any order, with coordinates rounded to 2 decimals.
 - **`labels`**: the frame's status, `empty_confirmed`, the label, box and `difficult` of its training boxes (of
-  a reviewed frame), and every box a person decided. Pending proposals, scores, suggestions and what an
-  auto-label run writes are not in it. A frame without a label file has the value of an unreviewed one nobody
-  worked on.
+  a reviewed frame), and every box a person decided. On an unreviewed frame, pending proposals, scores,
+  suggestions, boxes rejected in bulk and what an auto-label run writes are not in it. A run that sends a
+  reviewed frame back to review does change it. A frame without a label file has the value of an unreviewed one
+  nobody worked on.
 - **`shapes`**: the label, box and `difficult` of the shapes in the frame's file, and whether it is checked.
 - **`reviewed`**: the frame was reviewed then.
-- **Writes** go through a temporary file and a rename. A record that cannot be read, is damaged or has a newer
-  `version` is never written over; delete it to have the next import start a new one.
+- **Reads** take a regular file only (no link) of at most 32 MiB and of this `version`.
+- **Writes** go through a temporary file and a rename. A record that cannot be used (not such a file, or
+  damaged) is never written over; delete it to have the next import start a new one.
 
 ## Training ledger
 

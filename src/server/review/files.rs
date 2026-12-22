@@ -343,21 +343,30 @@ struct ImportBody {
     dir: String,
     #[serde(default)]
     treat_unchecked_as_reviewed: bool,
-    /// Import only these files, also where Review changed since the export: file name -> the
-    /// `revision` its clash was listed with.
+    /// Import only these files, also where they clash: file name -> the `revision` its clash was
+    /// listed with. At most [`xany::MAX_IMPORT_FILES`].
     anyway: Option<BTreeMap<String, String>>,
 }
 
 /// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?, anyway?}`: X-AnyLabeling files
-/// of exported frames back into their label files ([`xany::import`]). A frame changed in Review
-/// since the export is left alone and listed in the report's `clashes`; `anyway` names the ones to
-/// import all the same.
+/// of exported frames back into their label files ([`xany::import`]). A frame whose labels
+/// changed since the export is left alone and listed in the report's `clashes`; `anyway` names the
+/// ones to import all the same.
 pub(in crate::server) async fn import(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Answer {
     let b: ImportBody = json_body(&headers, body)?;
+    if b.anyway
+        .as_ref()
+        .is_some_and(|a| a.len() > xany::MAX_IMPORT_FILES)
+    {
+        return Ok(json_fail(
+            StatusCode::BAD_REQUEST,
+            format!("anyway: at most {} files", xany::MAX_IMPORT_FILES),
+        ));
+    }
     Ok(blocking(move || {
         let ctx = review_ctx(&state);
         if let Some(message) = ctx.folder_problem() {

@@ -29,11 +29,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way
   keeps its checkpoint: **Retry export** finishes it.
+- **An export can no longer empty an image of the dataset.** With *X-AnyLabeling: also the unreviewed
+  frames sent to review* ticked, a frame sent back to review while the export ran was exported twice, and the
+  second copy went through a hard link onto the dataset's own image, which was left with 0 bytes. Such a frame is
+  now exported once, and an export never writes over a file that is there.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file used
-  to replace its frame's labels, also one you never edited. Now Review's version stays: a reviewed
-  frame's file changes nothing if you did not edit it, and a frame changed on both sides is listed, with
-  **Import anyway** if you want the file's version. Folders exported by an older version hold no record of the export, so their files are listed too
-  wherever they differ from Review.
+  to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces work done
+  in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the file's version.
+  Folders exported by an older version hold no record of the export, so their files are listed too wherever they
+  differ from Review.
+- **An X-AnyLabeling import says which files it cannot use.** A second file for the same frame (a backup copy)
+  and a damaged file of an exported frame are now errors in the result. Before, the backup could overwrite the
+  other file's labels, and the damaged file was skipped without a word.
 - **A file X-AnyLabeling marked as failed is counted as unchecked in an import.** It used to be skipped without a
   word. *Import unchecked files too* never imports it.
 

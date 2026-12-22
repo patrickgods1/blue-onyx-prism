@@ -1414,17 +1414,29 @@ flowchart LR
 - What was exported is known from `export-record.json` in the exported folder (`xany::record`), written from
   the same labels as the shapes. It sits there because people move that folder, and in one file because
   refreshing each frame's JSON could write over one X-AnyLabeling is saving.
-- Without a usable record of a frame, a file that differs from it is a clash, never a silent import.
-- Its `labels` fingerprint holds a person's work only (`record::labels_print`), so an auto-label run on an
-  unreviewed frame is no clash. A change to what a fingerprint holds needs a new `RECORD_VERSION`.
+- A file whose shapes and checked state are as recorded holds nothing new, so it is never a clash. It is
+  imported only when the frame was exported unreviewed and its labels did not change since (**Import unchecked
+  files too**).
+- Without a usable record of a frame, a file that differs from the frame's labels is a clash, never a silent
+  import.
+- The record's `labels` fingerprint holds a person's work only (`record::labels_print`), so an auto-label run on
+  an unreviewed frame is no clash. A change to what a fingerprint holds needs a new `RECORD_VERSION`.
+- Rejects by score, class or stacked duplicate on an unreviewed frame are not in it, since a run makes them too.
+  The labels count as changed when a shape of the file would bring such a box back
+  (`xany::brings_back_a_reject`, with the match the import itself uses; a dismissal does not count).
+- One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that
+  file, or two files would overwrite each other's import.
 - *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
   again. File names are only looked up in the folder's listing, never joined to a path before that.
-- A record that cannot be read, is damaged or is newer is never written over. One that cannot be saved is a
-  warning: the labels are written.
+- A record that cannot be read, is damaged or is of another version is never written over. One that cannot be
+  saved is a note in the report: the labels are written.
 
 ### Exports and crash recovery
 
 - Exports are built hidden, then renamed.
+- Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
+  name writes the dataset's own image. `fsx::link_or_copy` and `fsx::copy_new` therefore refuse a name that
+  exists. Rewriting it in place is never safe.
 - A crashed auto-label's `proposals.jsonl` is written through the job's own path first
   (`autolabel::job::recover_crashed`):
   - refused while the review folder is unavailable (an unmounted drive would read as every frame gone);

@@ -10,15 +10,18 @@
 //!
 //! Import ([`import`]) reads such files back: a file counts as reviewed when `checked` is true (or
 //! the caller treats unchecked files as reviewed, except one with no shapes: nobody looked at that
-//! frame; and never one marked `failed`, [`Checked`]) and its shapes become the frame's complete set
+//! frame; and never one marked `failed`, [`CheckedMark`]) and its shapes become the frame's complete set
 //! of training boxes ([`apply_import`]). Work done in Review since the export stays: per frame, under
 //! the label write lock, the first of these that holds decides ([`Importer::decide`]):
 //!
 //! 1. the frame is already what the import would make it: nothing is written;
-//! 2. it was exported as reviewed and its file is as exported: nothing is written;
+//! 2. its file is as exported, and it was exported as reviewed or its labels changed since: nothing
+//!    is written (the file holds nothing new);
 //! 3. its labels are as exported: imported;
 //! 4. else (or without a record of the frame) a [`Clash`]: left alone and listed, until the caller
 //!    names it with the revision it was listed at ([`ImportRequest::anyway`]).
+//!
+//! A frame has one file: `<flat name>.json`, else the first that names it. Any other is an error.
 //!
 //! Each frame is its own label write, so the frames done before a stop
 //! ([`super::export::Stopped`]: the service is stopping) are saved and whole, and an import of the
@@ -28,6 +31,7 @@ pub mod record;
 
 use super::export::{flat_name, parse_flat_name};
 use super::{BoxState, Frame, LabelBox, LabelFile, Source, Status, iou, normalize};
+use crate::collect::layout::Rel;
 use crate::collect::record::Record;
 use anyhow::{Context, Result, bail};
 use record::{Entry, ExportRecord, RECORD_FILE, same_result};
@@ -76,18 +80,18 @@ fn polygon() -> String {
 /// and no option imports such a file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Checked {
+pub enum CheckedMark {
     Flag(bool),
     Mark(serde_json::Value),
 }
 
-impl Default for Checked {
+impl Default for CheckedMark {
     fn default() -> Self {
         Self::Flag(false)
     }
 }
 
-/// The [`Checked::Mark`] of an image marked as failed.
+/// The [`CheckedMark::Mark`] of an image marked as failed.
 const FAILED: &str = "failed";
 
 /// An X-AnyLabeling file (unknown keys are ignored on import).
@@ -110,7 +114,12 @@ pub struct XFile {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
-    pub checked: Checked,
+    pub checked: CheckedMark,
+}
+
+/// Where JSON does not parse. The message of `e` itself can quote a value of the file.
+fn place_of(e: &serde_json::Error) -> String {
+    format!("line {}, column {}", e.line(), e.column())
 }
 
 fn round2(x: f32) -> f64 {
@@ -155,7 +164,7 @@ pub fn to_xany<'a>(
         image_height: Some(i64::from(h)),
         image_width: Some(i64::from(w)),
         description: Some(String::new()),
-        checked: Checked::Flag(checked),
+        checked: CheckedMark::Flag(checked),
     }
 }
 
@@ -220,13 +229,47 @@ pub fn rects(x: &XFile) -> (Vec<Rect>, Vec<String>) {
     (out, warnings)
 }
 
+/// For each of `rects`, the box of `boxes` it is (its index): IoU >= [`IMPORT_MATCH_IOU`], one of the
+/// same label preferred, then the highest IoU; each box taken once.
+fn matches(boxes: &[LabelBox], rects: &[Rect]) -> Vec<Option<usize>> {
+    let mut taken = BTreeSet::new();
+    rects
+        .iter()
+        .map(|(label, bbox, ..)| {
+            let best = boxes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !taken.contains(i))
+                .map(|(i, b)| (i, b.label == *label, iou(&b.bbox, bbox)))
+                .filter(|(_, _, v)| *v >= IMPORT_MATCH_IOU)
+                .max_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+                .map(|(i, _, _)| i);
+            taken.extend(best);
+            best
+        })
+        .collect()
+}
+
+/// Whether one of `rects` would bring back a box rejected on the frame `saved`, which is not
+/// reviewed. Such a reject (by score, by class, of a stacked duplicate) is not in the labels'
+/// fingerprint ([`record`]), since an auto-label run rejects so too. A dismissal is no decision.
+fn brings_back_a_reject(saved: Option<&LabelFile>, rects: &[Rect]) -> bool {
+    let Some(f) = saved.filter(|f| f.status != Status::Reviewed) else {
+        return false;
+    };
+    let taken = matches(&f.boxes, rects);
+    rects.iter().zip(taken).any(|((label, ..), i)| {
+        i.and_then(|i| f.boxes.get(i)).is_some_and(|b| {
+            b.state == BoxState::Rejected && !b.is_dismissed() && b.label == *label
+        })
+    })
+}
+
 /// `base` (the frame's saved labels, else its pre-fill) with the imported rectangles as the
 /// complete set of training boxes, reviewed:
 ///
-/// - a rectangle matching a box of `base` (IoU >= [`IMPORT_MATCH_IOU`]; a box of the same label
-///   preferred, then the highest IoU; each box matched once) takes that box's place: its
-///   coordinates and label (the old label kept in `model_label`), accepted (added for a human
-///   box);
+/// - a rectangle matching a box of `base` ([`matches`]) takes that box's place: its coordinates and
+///   label (the old label kept in `model_label`), accepted (added for a human box);
 /// - any other rectangle is a new human box (`added`);
 /// - every box of `base` no rectangle matched is rejected (a model or auto box: hard-negative
 ///   evidence) or dropped (a human box);
@@ -237,15 +280,7 @@ pub fn apply_import(base: LabelFile, rects: &[Rect]) -> LabelFile {
     let mut boxes = base.boxes;
     let mut matched = vec![false; boxes.len()];
     let mut added = Vec::new();
-    for (label, bbox, score, difficult) in rects {
-        let best = boxes
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !matched.get(*i).copied().unwrap_or(true))
-            .map(|(i, b)| (i, b.label == *label, iou(&b.bbox, bbox)))
-            .filter(|(_, _, v)| *v >= IMPORT_MATCH_IOU)
-            .max_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
-            .map(|(i, _, _)| i);
+    for ((label, bbox, score, difficult), best) in rects.iter().zip(matches(&boxes, rects)) {
         match best.and_then(|i| Some((i, boxes.get_mut(i)?))) {
             Some((i, b)) => {
                 if let Some(m) = matched.get_mut(i) {
@@ -314,13 +349,14 @@ pub fn apply_import(base: LabelFile, rects: &[Rect]) -> LabelFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClashWhy {
-    /// Its labels changed in Review since the export.
-    ChangedInReview,
-    /// The folder has no record of the frame ([`record`]), so what changed is not known.
+    /// Its labels are not those of the export (or of the last import): changed in Review, or by a
+    /// run that sent the frame back to review.
+    ChangedSinceExport,
+    /// The folder has no usable record of the frame ([`record`]), so what changed is not known.
     NoRecord,
 }
 
-/// A checked file whose frame differs from it and may hold newer work of Review: left alone.
+/// A file whose frame differs from it and may hold newer work of Review: left alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Clash {
     /// The JSON file's name.
@@ -340,7 +376,7 @@ pub struct ImportReport {
     pub imported: usize,
     /// Files whose frame already is what they say.
     pub same: usize,
-    /// Files as they were exported, of frames that changed in Review since.
+    /// Files as they were exported, of frames whose labels may have changed since: nothing to import.
     pub untouched: usize,
     /// Files left alone because they are not checked.
     pub unchecked: usize,
@@ -348,6 +384,8 @@ pub struct ImportReport {
     pub unmatched: usize,
     /// Files left alone because Review may hold newer work.
     pub clashes: Vec<Clash>,
+    /// What concerns the folder as a whole; to be shown before the lists by file.
+    pub notes: Vec<String>,
     /// Per-file problems (file: message).
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
@@ -363,11 +401,14 @@ fn frame_of(x: &XFile, json_name: &str) -> Option<String> {
         .unwrap_or_default()
         .to_string();
     parse_flat_name(&base)
-        .or_else(|| {
-            let stem = json_name.strip_suffix(".json")?;
-            parse_flat_name(&format!("{stem}.jpg"))
-        })
+        .or_else(|| named_frame(json_name))
         .map(|r| r.jpg())
+}
+
+/// The frame the name of a JSON file says it is for (`<flat name>.json`).
+fn named_frame(json_name: &str) -> Option<Rel> {
+    let stem = json_name.strip_suffix(".json")?;
+    parse_flat_name(&format!("{stem}.jpg"))
 }
 
 /// What [`import`] works on.
@@ -383,7 +424,8 @@ pub struct ImportRequest<'a> {
     pub hidden: &'a [String],
     pub treat_unchecked_as_reviewed: bool,
     /// Import only these files (names in `src`), also where they clash, as long as the frame's
-    /// label file still has the revision given ([`Clash::revision`]). None = every file, no clash.
+    /// label file still has the revision given ([`Clash::revision`]). None = every file; one that
+    /// clashes is listed, not imported.
     pub anyway: Option<&'a BTreeMap<String, String>>,
     /// The time of the import (RFC 3339).
     pub now: &'a str,
@@ -402,9 +444,15 @@ pub fn import(
     progress: &dyn Fn(usize, usize),
     stop: &dyn Fn() -> bool,
 ) -> Result<ImportReport> {
-    let mut names = json_files(req.src)?;
+    let listing = json_files(req.src)?;
+    let names: Vec<&String> = listing
+        .iter()
+        .filter(|n| req.anyway.is_none_or(|a| a.contains_key(*n)))
+        .collect();
     let mut im = Importer {
         req,
+        listing: &listing,
+        used: BTreeMap::new(),
         record: ExportRecord::load(req.src),
         report: ImportReport::default(),
         failed: 0,
@@ -412,17 +460,17 @@ pub fn import(
     };
     if let Some(anyway) = req.anyway {
         // Names are only ever looked up in the listing, so none reaches another folder.
-        for gone in anyway.keys().filter(|n| !names.contains(*n)) {
+        for gone in anyway.keys().filter(|n| !listing.contains(*n)) {
             im.report
                 .errors
                 .push(format!("{gone}: no such file in the folder"));
         }
-        names.retain(|n| anyway.contains_key(n));
     }
     if let Some(why) = im.record.unusable() {
-        im.report.warnings.push(format!(
-            "{RECORD_FILE}, the record of the export, {why}. Files that differ from Review are \
-             listed instead of imported, and the record is left as it is."
+        im.report.notes.push(format!(
+            "{RECORD_FILE}, the record of the export in that folder, {why}. Without it, every import \
+             asks about each file that differs from Review. To be asked only once, delete that file: \
+             the next import then starts a new record."
         ));
     }
     let of = names.len();
@@ -441,10 +489,13 @@ pub fn import(
     // Also after a stop: the frames done are saved, and the record must know them.
     if let Err(e) = im.record.save(req.src) {
         tracing::warn!("X-AnyLabeling import: the export record was not saved: {e:#}");
-        im.report.warnings.push(format!(
-            "the labels are saved, but not the record of the export ({e:#}): a later import of this \
-             folder may ask about these frames"
-        ));
+        if im.report.imported > 0 {
+            im.report.notes.push(format!(
+                "the labels are saved, but the record of the export is not ({e:#}): a later import \
+                 of this folder may ask about the frames imported now, or not notice that Review \
+                 changed them back"
+            ));
+        }
     }
     let r = im.finish();
     match stopped_after {
@@ -487,6 +538,10 @@ enum Outcome {
 /// An [`import`] at work.
 struct Importer<'a> {
     req: &'a ImportRequest<'a>,
+    /// Every JSON file of the folder, also those the request does not name.
+    listing: &'a BTreeSet<String>,
+    /// The file taken for a frame (its flat name) that has none named after it.
+    used: BTreeMap<String, String>,
     record: ExportRecord,
     report: ImportReport,
     /// Unchecked files marked as failed.
@@ -499,21 +554,27 @@ impl Importer<'_> {
     /// Import the file `name` of the folder.
     fn file(&mut self, name: &str) -> Result<()> {
         let bytes = super::read_capped(&self.req.src.join(name), MAX_IMPORT_FILE_BYTES)?;
-        let Ok(x) = serde_json::from_slice::<XFile>(&bytes) else {
-            if self.req.anyway.is_some() {
-                bail!("no X-AnyLabeling file any more");
+        let x = match serde_json::from_slice::<XFile>(&bytes) {
+            Ok(x) => x,
+            Err(e) if self.req.anyway.is_some() || named_frame(name).is_some() => {
+                bail!("not a whole X-AnyLabeling file ({})", place_of(&e));
             }
             // Not an X-AnyLabeling file (export.json, a classes file, ...).
-            return Ok(());
+            Err(_) => return Ok(()),
         };
         let Some(frame) = frame_of(&x, name).and_then(|rel| Frame::resolve(self.req.dir, &rel))
         else {
             self.report.unmatched += 1;
             return Ok(());
         };
+        let flat = flat_name(&frame.rel);
+        let own = format!("{}.json", flat.trim_end_matches(".jpg"));
+        if name != own && self.listing.contains(&own) {
+            bail!("a second file for {}; {own} is used", frame.rel.jpg());
+        }
         let checked = match &x.checked {
-            Checked::Flag(c) => *c,
-            Checked::Mark(m) => {
+            CheckedMark::Flag(c) => *c,
+            CheckedMark::Mark(m) => {
                 self.report.unchecked += 1;
                 if m == FAILED {
                     self.failed += 1;
@@ -554,6 +615,10 @@ impl Importer<'_> {
             self.unchecked_empty += 1;
             return Ok(());
         }
+        if let Some(first) = self.used.get(&flat) {
+            bail!("a second file for {}; {first} is used", frame.rel.jpg());
+        }
+        self.used.insert(flat.clone(), name.to_string());
         let mut outcome = None;
         super::update(&frame.labels, |saved| {
             let (o, write) = self.decide(name, &frame, saved, &rec, (&rects, checked))?;
@@ -563,11 +628,11 @@ impl Importer<'_> {
         match outcome {
             Some(Outcome::Imported(e)) => {
                 self.report.imported += 1;
-                self.record.set(flat_name(&frame.rel), e);
+                self.record.set(flat, e);
             }
             Some(Outcome::Same(e)) => {
                 self.report.same += 1;
-                self.record.set(flat_name(&frame.rel), e);
+                self.record.set(flat, e);
             }
             Some(Outcome::Untouched) => self.report.untouched += 1,
             Some(Outcome::Clash(c)) => self.report.clashes.push(c),
@@ -611,7 +676,9 @@ impl Importer<'_> {
         {
             return Ok((Outcome::Same(current), None));
         }
-        if entry.is_some_and(|e| e.is_untouched(&current)) {
+        let same_labels = entry.is_some_and(|e| e.same_labels(&current))
+            && !brings_back_a_reject(saved.as_ref(), rects);
+        if entry.is_some_and(|e| e.same_shapes(&current) && (e.reviewed() || !same_labels)) {
             return Ok((Outcome::Untouched, None));
         }
         // Only now: a file nobody touched is no error when its class went since the export.
@@ -619,7 +686,7 @@ impl Importer<'_> {
         let revision = super::revision(&frame.labels)?;
         let go = match anyway.and_then(|a| a.get(name)) {
             Some(listed_at) => *listed_at == revision,
-            None => entry.is_some_and(|e| e.same_labels(&current)),
+            None => same_labels,
         };
         if !go {
             let clash = Clash {
@@ -627,7 +694,7 @@ impl Importer<'_> {
                 frame: frame.rel.jpg(),
                 revision,
                 why: match entry {
-                    Some(_) => ClashWhy::ChangedInReview,
+                    Some(_) => ClashWhy::ChangedSinceExport,
                     None => ClashWhy::NoRecord,
                 },
             };
@@ -637,17 +704,17 @@ impl Importer<'_> {
         Ok((Outcome::Imported(entry), Some(new)))
     }
 
-    /// The report, with the warnings that count files.
+    /// The report, with the notes that count files.
     fn finish(self) -> ImportReport {
         let mut r = self.report;
         if self.failed > 0 {
-            r.warnings.push(format!(
+            r.notes.push(format!(
                 "{} file(s) marked as failed in X-AnyLabeling left alone",
                 self.failed
             ));
         }
         if self.unchecked_empty > 0 {
-            r.warnings.push(format!(
+            r.notes.push(format!(
                 "{} unchecked file(s) with no boxes left alone: nobody confirmed those frames are \
                  empty. Review them on the Review tab, or mark the files checked in X-AnyLabeling.",
                 self.unchecked_empty
@@ -722,7 +789,7 @@ mod tests {
         assert_eq!(r[1], ("cat".into(), [1.0, 1.0, 9.0, 8.0], Some(0.4), true));
         assert_eq!(r.len(), 2);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert_eq!(x.checked, Checked::Flag(false));
+        assert_eq!(x.checked, CheckedMark::Flag(false));
     }
 
     /// QA-053: an import keeps the last auto-label run's marker, through the save's checks too,

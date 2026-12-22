@@ -2717,14 +2717,15 @@ pub fn jpeg_without_end(path: &Path) -> bool {
 }
 
 /// Hard-link `src` to `dst`, else copy it. A JPEG without its end marker is always copied
-/// ([`jpeg_without_end`]): the trainer writes it back.
+/// ([`jpeg_without_end`]): the trainer writes it back. `dst` must not exist
+/// ([`crate::fsx::link_or_copy`]).
 fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
-    if !jpeg_without_end(src) && std::fs::hard_link(src, dst).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(src, dst)
-        .map(|_| ())
-        .with_context(|| format!("copying {} to {}", src.display(), dst.display()))
+    let placed = if jpeg_without_end(src) {
+        crate::fsx::copy_new(src, dst)
+    } else {
+        crate::fsx::link_or_copy(src, dst)
+    };
+    placed.with_context(|| format!("copying {} to {}", src.display(), dst.display()))
 }
 
 /// JPEG quality of a downscaled image ([`prepare_image`]): high enough that the re-encode adds

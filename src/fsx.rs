@@ -14,6 +14,8 @@
 //!   protected DACL), and the read-only attribute cannot carry over because a rename onto a
 //!   read-only file fails (as it did before). [`Options::private`] instead makes the temporary
 //!   file 0600 from its creation (secrets). Any error removes the temporary file.
+//! - [`link_or_copy`] / [`copy_new`] give a file a second place that must not exist yet: a copy onto
+//!   an existing name would write through a hard link into the file it is a second name of.
 //! - [`rename_retrying`] (and [`Options::rename_attempts`]) retries a rename while Windows
 //!   reports a sharing violation (an antivirus or the indexer holding the file for a moment).
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
@@ -184,6 +186,30 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
     }
     sync_dir(parent_of(path));
     Ok(())
+}
+
+/// Hard-link `src` to `dst`, else copy it ([`copy_new`]: another volume, a file system without hard
+/// links). `dst` must not exist: that is an error, and what is there stays.
+pub fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => copy_new(src, dst),
+    }
+}
+
+/// Copy `src` to `dst`, which must not exist. `std::fs::copy` alone empties an existing `dst` before
+/// it reads `src`: with `dst` a hard link to `src`, that is the source itself. A copy that fails
+/// leaves no `dst`.
+pub fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    // Made here and only here, so what the copy then writes over is this empty file.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    std::fs::copy(src, dst).map(|_| ()).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })
 }
 
 /// Give the new file `f` the permission bits of the existing regular file `target` (Unix: the
@@ -385,6 +411,33 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// N24: a link or copy onto an existing name is refused and leaves both files as they were,
+    /// above all when that name is a hard link to the source.
+    #[test]
+    fn a_link_or_copy_never_writes_over_what_is_there() {
+        let dir = crate::test_dirs::TempDir::new("fsx-link");
+        let (src, link, other) = (dir.join("src"), dir.join("link"), dir.join("other"));
+        std::fs::write(&src, b"image").unwrap();
+        std::fs::write(&other, b"other").unwrap();
+        link_or_copy(&src, &link).unwrap();
+        for place in [link_or_copy, copy_new] {
+            for dst in [&link, &other, &src] {
+                let e = place(&src, dst).unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+            }
+        }
+        assert_eq!(std::fs::read(&src).unwrap(), b"image");
+        assert_eq!(std::fs::read(&link).unwrap(), b"image");
+        assert_eq!(std::fs::read(&other).unwrap(), b"other");
+        // A copy is a file of its own; one that fails leaves nothing.
+        let copy = dir.join("copy");
+        copy_new(&src, &copy).unwrap();
+        std::fs::write(&copy, b"changed").unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), b"image");
+        copy_new(&dir.join("gone"), &dir.join("new")).unwrap_err();
+        assert!(!dir.join("new").exists());
+    }
 
     struct Scratch(PathBuf);
 

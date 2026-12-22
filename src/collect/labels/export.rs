@@ -1138,13 +1138,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Hard-link `src` to `dst`, else copy it.
+/// [`crate::fsx::link_or_copy`]: `dst` is a new file of the export, never one already there.
 fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
-    if std::fs::hard_link(src, dst).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(src, dst)
-        .map(|_| ())
+    crate::fsx::link_or_copy(src, dst)
         .with_context(|| format!("copying {} to {}", src.display(), dst.display()))
 }
 
@@ -1639,8 +1635,11 @@ fn run_selected_with(
     let unreviewed: Vec<(Frame, LabelFile, u32, u32)> =
         if req.include_unreviewed && req.formats.contains(&Format::XAnyLabeling) {
             progress(ExportStep::Queue);
+            // A frame sent back to review since the selection read it is exported as selected.
+            let taken: BTreeSet<String> = selected.frames.iter().map(|f| f.name.clone()).collect();
             unreviewed_queue_frames(dir, classes, &req.hidden_classes, &mut selected.warnings)
                 .into_iter()
+                .filter(|(frame, _, _, _)| !taken.contains(&flat_name(&frame.rel)))
                 .filter(|(_, labels, _, _)| filter.keeps(&preview(labels)))
                 .collect()
         } else {
@@ -2363,6 +2362,46 @@ mod tests {
             &f,
         )
         .unwrap();
+    }
+
+    /// N24: a frame sent back to review between the selection and the walk of the queue is in both.
+    /// The second copy into the X-AnyLabeling folder went through the hard link the first one had
+    /// made, and emptied the dataset's own image.
+    #[test]
+    fn a_frame_sent_back_during_an_export_is_exported_once_and_keeps_its_image() {
+        let root = crate::test_dirs::TempDir::new("export-both");
+        let dir = root.join("dataset");
+        let person = lb("person", [1.0, 1.0, 30.0, 40.0], BoxState::Accepted);
+        put_reviewed(&dir, "drive", "2026-10-21", "a", vec![person], false);
+        layout::append_review(&dir, &["day/drive/2026-10-21/a.jpg".to_string()]).unwrap();
+        let day = dir.join("day/drive/2026-10-21");
+        let image = std::fs::read(day.join("a.jpg")).unwrap();
+        let split = SplitConfig::default();
+        let selected = reviewed_frames_filtered(&dir, &classes(), &split, &ClassFilter::default());
+        super::super::update(&day.join("a.labels.json"), |f| {
+            let mut f = f.unwrap();
+            f.status = Status::Unreviewed;
+            Ok(Some(f))
+        })
+        .unwrap();
+        let req = ExportRequest {
+            formats: vec![Format::XAnyLabeling],
+            include_unreviewed: true,
+            ..all_formats(root.join("out"))
+        };
+        let r = run_selected(&dir, &classes(), &req, &ClassFilter::default(), selected);
+        assert_eq!(
+            std::fs::read(day.join("a.jpg")).unwrap().len(),
+            image.len(),
+            "the dataset's image"
+        );
+        let r = r.unwrap();
+        assert_eq!((r.frames, r.unreviewed_frames), (1, 0));
+        let x: xany::XFile = serde_json::from_slice(
+            &std::fs::read(root.join("out/xanylabeling/day.drive.2026-10-21.a.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&x.checked).unwrap(), true);
     }
 
     #[test]
