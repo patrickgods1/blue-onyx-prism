@@ -219,6 +219,69 @@ fn the_report_counts_splits_scenes_and_the_bulk_share() {
     );
 }
 
+/// A camera day the exports disagree about: counted in the report and its text, and named in the
+/// warnings of the plan the page and `train prepare --dry-run` show.
+#[test]
+fn a_disputed_camera_day_is_counted_and_named() {
+    let mut a = export(60, 20, "day");
+    a.dir = "/exports/new".into();
+    let mut b = source(
+        (0..7)
+            .map(|i| {
+                let name = format!("day.held.2026-11-01.b{i}");
+                frame(&name, "day", vec![cat()], SplitHint::Train)
+            })
+            .collect(),
+    );
+    b.dir = "/exports/old".into();
+    let s = [a, b];
+    let p = planned(&s, &opts()).unwrap();
+    let r = report(&p, &s, &opts(), None);
+    assert_eq!((r.disputed_moved, r.heldout_frames), (7, 27));
+    assert_eq!(serde_json::to_value(&r).unwrap()["disputed_moved"], 7);
+    let line = "left out: 7 frames of 1 camera day the exports disagree about (used for testing \
+                only)\n";
+    assert!(text(&r).contains(line), "{}", text(&r));
+    assert_eq!(serde_json::to_value(&r).unwrap()["disputed_days"], 1);
+    // One frame, two days.
+    let mut one = r.clone();
+    one.disputed_moved = 1;
+    assert!(text(&one).contains("left out: 1 frame of 1 camera day the"));
+    let mut later = s.clone();
+    for (x, tag) in later.iter_mut().zip(["n", "o"]) {
+        let split = if tag == "n" {
+            SplitHint::Heldout
+        } else {
+            SplitHint::Train
+        };
+        let name = format!("day.held.2026-11-02.{tag}");
+        x.frames.push(frame(&name, "day", vec![cat()], split));
+    }
+    let p2 = planned(&later, &opts()).unwrap();
+    let t2 = text(&report(&p2, &later, &opts(), None));
+    assert!(
+        t2.contains("left out: 8 frames of 2 camera days the"),
+        "{t2}"
+    );
+    assert!(
+        says(
+            &r.warnings,
+            "held/2026-11-01 (for testing in /exports/new, for training in /exports/old)"
+        ),
+        "{:?}",
+        r.warnings
+    );
+    let dry = crate::training::cli::dry_run_text(&p, &opts().balance);
+    assert!(
+        dry.contains("disagree about them: held/2026-11-01"),
+        "{dry}"
+    );
+    // No dispute: no line.
+    let s = [s[0].clone()];
+    let p = planned(&s, &opts()).unwrap();
+    assert!(!text(&report(&p, &s, &opts(), None)).contains("disagree"));
+}
+
 /// The pre-flight says when the memory commit check would refuse a run started now (the dev box:
 /// 5 GB free, no growth on C:), with the checkbox's words, and is silent when it fits.
 #[test]

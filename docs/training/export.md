@@ -496,6 +496,33 @@ out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else 
   `train prepare`) until it reads; nothing moves or rewrites it.
 - The dataset check's fold runs ignore it (their split is the fold).
 
+**Camera days the exports disagree about.** When one export of a run holds out frames of a camera day and
+another has other frames of the same camera and day that it does not hold out (an export of another split, or
+a flat folder without one), the whole day is used for testing only (`dataset::disputed_days`). Frames of one
+day are near copies: a run that trained on some of them and was tested on the others would score too high.
+
+- The run warns, with the days, how many frames that moved out of training, and the exports on each side
+  (`disputed_moved` and `disputed_days` in `dataset.json`). A day that is also held out for good is reported
+  as that only.
+- How one export splits a day itself is left as it is, and so are frames of an `unknown` camera or day and
+  public frames. The same frame in both exports is no disagreement (one copy stays, [Assembly](#assembly)
+  step 2).
+- It applies with `training.heldout_share` 0 too, as the exports' own split does.
+- When the exports' split then leaves nothing to train on and no public frames are mixed in, the other days
+  are split again by `training.heldout_share`, also those an export held out; with a share of 0, or a single
+  other day, they are all used for training and validation. A day held out for good never is. The warning says
+  so.
+- When this leaves no training frame with a box of the run's classes (no day is left, or none with such a
+  box), the run is refused, and the message names the days and the exports. It names an export to leave out,
+  or the only one to use, when a run without it, or of it alone, has frames to train on and, unless
+  `training.heldout_share` is 0, frames to be tested on (each is tried); otherwise it says to review frames
+  from other camera days.
+- The held-out set of such a run differs from the one an older version made of the same exports, so
+  `heldout_fingerprint` does too, and the two runs do not compare.
+- To train on such a day, export again with one split that has it in training, and leave out the exports it
+  replaces. Name other days or cameras as held out for that export: the default split may hold this day out,
+  and then for good ([Camera days held out for good](#camera-days-held-out-for-good)).
+
 ### Assembly
 
 The run builds its dataset in these steps (`src/training/dataset.rs`):
@@ -521,7 +548,8 @@ The run builds its dataset in these steps (`src/training/dataset.rs`):
    warned.
 
    **Held out**: chosen from **all** review frames, *before* the scene filter:
-   - the export's split when it leaves frames on both sides;
+   - the export's split when it leaves frames on both sides, plus the whole of each camera day [the exports
+     disagree about](#input-review-exports);
    - else whole `camera/day` groups, in a seeded hash order, until `training.heldout_share` (0.2) of the
      frames, never all groups;
    - with a single camera and day, the frames are split one by one, with a warning that frames of one day are
@@ -733,7 +761,7 @@ Above **Queue training** the page shows what the ticked data would give, for eac
 - the splits;
 - frames confirmed empty or with a rejected box;
 - frames left out (ignore regions, parked-spot cap, static cap with its largest spots, frames repeated across
-  exports, the scene filter);
+  exports, camera days the exports disagree about, the scene filter);
 - the share accepted in bulk;
 - frames of the folder under review not reviewed yet;
 - disk needed against free per volume.
@@ -748,6 +776,7 @@ Above **Queue training** the page shows what the ticked data would give, for eac
 | Few training frames of a scene | under 50 (`MIN_SCENE_FRAMES`) | warning, e.g. "Only 12 night frames: review more, or train day only." |
 | Few validation boxes of person (runs that train it) | under 80 (`VALID_CLASS_FLOORS`) | more whole days for validation, else a warning; the report shows `validation: N person boxes (80 wanted ...)` (`valid_floors`) |
 | A camera day held out for good in an older export's train split | any | held out anyway, with a warning |
+| A camera day one ticked export holds out and another does not | any | used for testing only, with a warning; refused when nothing is left to train on |
 
 The checks run when a run is queued (page, `train run`) and again when it starts. Warnings stay with the run:
 on its row, in `dataset.json` and in `train.log`.

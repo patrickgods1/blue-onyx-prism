@@ -228,6 +228,11 @@ pub struct Report {
     /// Static spots of the train / valid pool ([`dataset::Stats::static_spots`]).
     pub static_spots: usize,
     pub duplicates_dropped: usize,
+    /// Frames held out only because the exports disagree about their camera day
+    /// ([`dataset::Stats::disputed_moved`]; the plan's warning names the days and the exports).
+    pub disputed_moved: usize,
+    /// The number of those camera days ([`dataset::Stats::disputed_days`]).
+    pub disputed_days: usize,
     pub scene_filtered: usize,
     /// Plain sentences beside the counts.
     pub notes: Vec<String>,
@@ -359,6 +364,8 @@ pub fn report(plan: &Plan, sources: &[Source], opts: &Options, unreviewed: Optio
         static_capped: s.static_capped,
         static_spots: s.static_spots,
         duplicates_dropped: s.duplicates_dropped,
+        disputed_moved: s.disputed_moved,
+        disputed_days: s.disputed_days.len(),
         scene_filtered: s.scene_filtered,
         notes,
         warnings: plan.warnings.clone(),
@@ -465,6 +472,17 @@ pub fn text(r: &Report) -> String {
     ];
     for (n, why) in dropped.iter().filter(|(n, _)| *n > 0) {
         out.push_str(&format!("left out: {n} frame(s) {why}\n"));
+    }
+    if r.disputed_moved > 0 {
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        out.push_str(&format!(
+            "left out: {} frame{} of {} camera day{} the exports disagree about (used for testing \
+             only)\n",
+            r.disputed_moved,
+            s(r.disputed_moved),
+            r.disputed_days,
+            s(r.disputed_days)
+        ));
     }
     for n in &r.notes {
         out.push_str(&format!("note: {n}\n"));

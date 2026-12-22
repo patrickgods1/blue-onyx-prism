@@ -23,7 +23,8 @@
 //!    drop the copies of a frame that several exports hold (a held-out copy wins); hold out review
 //!    frames by whole camera days (unless the exports already did; one camera day: frame by frame,
 //!    with a warning; a camera day of [`Options::frozen_heldout`] is held out whatever split an
-//!    older export gave it) from **every** review frame, before any filter, so runs with other scene
+//!    older export gave it, and so is one the exports disagree about, [`DisputedDay`]) from
+//!    **every** review frame, before any filter, so runs with other scene
 //!    filters are benchmarked on the same frames ([`Plan::heldout_fingerprint`]); judge the size
 //!    floor regions of the train / valid frames again at the run's input ([`restore_floor`]: one
 //!    not under the export's floor there is a box again) and compare the exports' floors
@@ -68,7 +69,7 @@ use crate::benchmark::images::{self, Manifest, ManifestObject};
 use crate::collect::labels::bulk;
 use crate::collect::labels::export::{
     FRAMES_FILE, FRAMES_VERSION, FrameNotes, HARD_NEGATIVES_FILE, IGNORE_FILE, IGNORE_VERSION,
-    IgnoreBox, IgnoreFile,
+    IgnoreBox, IgnoreFile, export_when,
 };
 use crate::collect::labels::{SizeFloor, statics};
 use anyhow::{Context, Result, anyhow, bail};
@@ -1085,7 +1086,7 @@ pub struct Options {
     pub prepared_short_side: Option<u32>,
 }
 
-/// Most camera days the plan's warning on frozen held-out days names.
+/// Most camera days the plan's warnings on frozen and on disputed held-out days name.
 const FROZEN_LISTED: usize = 10;
 
 /// Default `Options.min_valid`.
@@ -1206,6 +1207,14 @@ pub struct Stats {
     /// put in its train split (an export older than the day's listing).
     #[serde(skip_serializing_if = "is_zero")]
     pub frozen_moved: usize,
+    /// Review frames held out only because their camera day is one of `disputed_days`: their export
+    /// does not hold them out.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub disputed_moved: usize,
+    /// The camera days the exports disagree about, sorted by `day`: used for testing only. Without
+    /// those of [`Options::frozen_heldout`] (`frozen_moved` counts them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disputed_days: Vec<DisputedDay>,
     /// Training frames the balance cap left out ([`Balance::cap_dominant`]).
     #[serde(skip_serializing_if = "is_zero")]
     pub balance_dropped: usize,
@@ -1233,6 +1242,36 @@ pub struct Stats {
     /// Of `train_negatives`, frames a reviewer confirmed empty or rejected a box on.
     #[serde(skip_serializing_if = "is_zero")]
     pub hard_negatives: usize,
+}
+
+impl Stats {
+    /// Whether the camera day of `f` is one of `disputed_days`.
+    fn on_disputed_day(&self, f: &Frame) -> bool {
+        !self.disputed_days.is_empty()
+            && self
+                .disputed_days
+                .binary_search_by(|d| d.day.cmp(&group_key(f)))
+                .is_ok()
+    }
+
+    /// Whether `f` is held out only for its disputed day ([`Self::disputed_moved`]).
+    fn moved_by_dispute(&self, f: &Frame) -> bool {
+        f.split != SplitHint::Heldout && self.on_disputed_day(f)
+    }
+}
+
+/// A camera day two exports disagree about ([`disputed_days`]): one holds frames of it out, another
+/// has other frames of it for training. Frames of one day are near copies, so a run that trained on
+/// some and was tested on the others would score too high.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DisputedDay {
+    /// `camera/day`.
+    pub day: String,
+    /// The exports that hold frames of it out, as indices into the run's sources (`sources` in
+    /// `dataset.json`).
+    pub testing_in: Vec<usize>,
+    /// The exports with frames of it they have for training (an export can be on both sides).
+    pub training_in: Vec<usize>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1899,17 +1938,219 @@ impl<'a> Frames<'a> {
     }
 }
 
+/// The camera days the review exports disagree about: a frame held out in one export and a frame
+/// that is not held out in another, with no export that has both that way (how one export splits a
+/// day is that export's business). Asked of the frames left without duplicates (`review`), but a
+/// copy that went still counts for its export, so the answer does not depend on the exports' order.
+/// A folder ticked twice is one export. Frames of an [`UNKNOWN`] camera or day are never disputed.
+fn disputed_days(frames: Frames<'_>, review: &[FrameRef]) -> Vec<DisputedDay> {
+    let held = |f: &Frame| f.split == SplitHint::Heldout;
+    let known = |f: &Frame| f.camera != UNKNOWN && f.day != UNKNOWN;
+    // The usual run ends here: no day with frames on both sides and in several exports.
+    #[derive(Default)]
+    struct Sides {
+        sources: BTreeSet<usize>,
+        held: bool,
+        open: bool,
+    }
+    let mut sides: BTreeMap<String, Sides> = BTreeMap::new();
+    for &r in review {
+        if let Some(f) = frames.frame(r).filter(|f| known(f)) {
+            let s = sides.entry(group_key(f)).or_default();
+            s.sources.insert(r.0);
+            s.held |= held(f);
+            s.open |= !held(f);
+        }
+    }
+    sides.retain(|_, s| s.held && s.open && s.sources.len() > 1);
+    if sides.is_empty() {
+        return Vec::new();
+    }
+    // The exports with a copy of each frame of those days, by side.
+    let own = |si: usize| -> usize {
+        let dir = frames.sources.get(si).map(|s| &s.dir);
+        frames
+            .sources
+            .iter()
+            .position(|s| s.public.is_none() && Some(&s.dir) == dir)
+            .unwrap_or(si)
+    };
+    let mut copies: BTreeMap<(String, bool), BTreeSet<usize>> = BTreeMap::new();
+    for (si, s) in frames.sources.iter().enumerate() {
+        if s.public.is_some() {
+            continue;
+        }
+        for f in &s.frames {
+            if let Some(id) = frame_identity(f).filter(|_| sides.contains_key(&group_key(f))) {
+                copies.entry((id, held(f))).or_default().insert(own(si));
+            }
+        }
+    }
+    // Per day, the distinct sets of exports its held-out and its other frames are in.
+    type Homes = BTreeSet<BTreeSet<usize>>;
+    let mut homes: BTreeMap<String, (Homes, Homes)> = BTreeMap::new();
+    for &r in review {
+        let Some(f) = frames.frame(r).filter(|f| known(f)) else {
+            continue;
+        };
+        let day = group_key(f);
+        if !sides.contains_key(&day) {
+            continue;
+        }
+        let at = frame_identity(f)
+            .and_then(|id| copies.get(&(id, held(f))).cloned())
+            .unwrap_or_else(|| [own(r.0)].into());
+        let (testing, training) = homes.entry(day).or_default();
+        if held(f) {
+            testing.insert(at);
+        } else {
+            training.insert(at);
+        }
+    }
+    homes
+        .into_iter()
+        .filter_map(|(day, (testing, training))| {
+            let disputed = testing
+                .iter()
+                .any(|a| training.iter().any(|b| a.is_disjoint(b)));
+            // Every export on a side, so that the frames that move are all accounted for.
+            let exports = |side: Homes| -> Vec<usize> {
+                side.into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            disputed.then(|| DisputedDay {
+                day,
+                testing_in: exports(testing),
+                training_in: exports(training),
+            })
+        })
+        .collect()
+}
+
+/// An export as the pages name it ([`export_when`]: the time its folder is named by), with the
+/// folder's name beside it: `2026-12-21 10:15 UTC [20261221T101500000Z]`; the path of a folder with
+/// another name.
+fn export_name(dir: &Path) -> String {
+    let name = file_name(dir);
+    let when = export_when(&name);
+    if when == name {
+        dir.display().to_string()
+    } else {
+        format!("{when} [{name}]")
+    }
+}
+
+/// `days` in words, those with the same exports together: `gate/2026-10-05, gate/2026-10-06 (for
+/// testing in <export>, for training in <export>)`; at most [`FROZEN_LISTED`] days by name.
+fn disputed_words(sources: &[Source], days: &[DisputedDay]) -> String {
+    let names = |v: &[usize]| -> String {
+        v.iter()
+            .filter_map(|&i| sources.get(i))
+            .map(|s| export_name(&s.dir))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut groups: BTreeMap<(&[usize], &[usize]), Vec<&str>> = BTreeMap::new();
+    for d in days {
+        groups
+            .entry((&d.testing_in, &d.training_in))
+            .or_default()
+            .push(&d.day);
+    }
+    let mut room = FROZEN_LISTED;
+    let parts: Vec<String> = groups
+        .into_iter()
+        .map(|((testing, training), days)| {
+            let shown = days.len().min(room);
+            room -= shown;
+            let more = days.len() - shown;
+            let list = match (shown, more) {
+                (_, 0) => days.join(", "),
+                (0, _) => format!("{more} day(s)"),
+                _ => format!(
+                    "{} and {more} more",
+                    days.iter()
+                        .take(shown)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            format!(
+                "{list} (for testing in {}, for training in {})",
+                names(testing),
+                names(training)
+            )
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// What to do when the disputed days leave nothing to train on, in words. Each piece of advice was
+/// tried by planning a run of it: the export to leave out, else the only one to use, for a run that
+/// trains, and is measured unless no share is held out, on the most frames (the first on a tie);
+/// else no export is named.
+fn dispute_advice(sources: &[Source], opts: &Options, days: &[DisputedDay]) -> String {
+    let exports: BTreeSet<usize> = days
+        .iter()
+        .flat_map(|d| d.testing_in.iter().chain(&d.training_in))
+        .copied()
+        .collect();
+    // The involved export whose run trains most, of the runs that use the exports of
+    // `uses(export, dir of the involved one)`, public sets always.
+    let best = |uses: fn(&Path, &Path) -> bool| -> Option<&Path> {
+        let mut best: Option<(usize, &Path)> = None;
+        for dir in exports
+            .iter()
+            .filter_map(|&i| sources.get(i))
+            .map(|s| s.dir.as_path())
+        {
+            let used: Vec<Source> = sources
+                .iter()
+                .filter(|s| s.public.is_some() || uses(&s.dir, dir))
+                .cloned()
+                .collect();
+            let frames = plan_with(&used, opts, false)
+                .ok()
+                .filter(|p| !p.heldout.is_empty() || opts.heldout_share <= 0.0)
+                .map_or(0, |p| p.train.len());
+            if frames > best.map_or(0, |(n, _)| n) {
+                best = Some((frames, dir));
+            }
+        }
+        best.map(|(_, dir)| dir)
+    };
+    let again = "export again with one split that has these days in training, and leave out the \
+                 exports it replaces";
+    if let Some(dir) = best(|export, dir| export != dir) {
+        format!(
+            "Leave out {}: the run then trains on the other export(s). Or {again}",
+            export_name(dir)
+        )
+    } else if let Some(dir) = best(|export, dir| export == dir) {
+        format!(
+            "Use only {}: the run then trains on its frames. Or {again}",
+            export_name(dir)
+        )
+    } else {
+        format!("Review frames of these classes from other camera days, or {again}")
+    }
+}
+
 /// Step 3: the held-out frames, from every review frame before the scene filter, so that runs
 /// with other scene filters are benchmarked on the same frames (every scene). The sources' split
 /// when it leaves both sides; else the same held-out share as a folder without a split: an export
 /// of one camera day has nothing to split, and its one group goes all to train or (by its hash)
 /// all to val. All held out stays as it is when public frames train. A camera day held out for
 /// good (`heldout-days.json`) is held out whatever split its export gave it: an export older than
-/// the day's listing has it in train.
+/// the day's listing has it in train. So is a day the exports disagree about ([`disputed_days`]).
 ///
-/// Sets `p.heldout`, its fingerprint, `frozen_moved` and `heldout_groups`, and adds the step's
-/// warnings. Returns the review frames left for training and validation, and whether the sources'
-/// split was used.
+/// Sets `p.heldout`, its fingerprint, `frozen_moved`, `disputed_moved`, `disputed_days` and
+/// `heldout_groups`, and adds the step's warnings. Returns the review frames left for training and
+/// validation, and whether the sources' split was used.
 fn split_heldout(
     frames: Frames<'_>,
     review: &[FrameRef],
@@ -1922,46 +2163,31 @@ fn split_heldout(
         !opts.frozen_heldout.is_empty()
             && frame(r).is_some_and(|f| opts.frozen_heldout.contains(&group_key(f)))
     };
+    let mut disputed = disputed_days(frames, review);
+    let any_dispute = !disputed.is_empty();
+    // A day that is both is reported as frozen.
+    disputed.retain(|d| !opts.frozen_heldout.contains(&d.day));
+    let disputed_keys: BTreeSet<String> = disputed.iter().map(|d| d.day.clone()).collect();
+    p.stats.disputed_days = disputed;
+    p.stats.disputed_moved = review
+        .iter()
+        .filter(|&&r| frame(r).is_some_and(|f| p.stats.moved_by_dispute(f)))
+        .count();
+    let closed = |r: FrameRef| {
+        frozen(r)
+            || (!disputed_keys.is_empty()
+                && frame(r).is_some_and(|f| disputed_keys.contains(&group_key(f))))
+    };
     let is_held =
-        |r: FrameRef| frame(r).is_some_and(|f| f.split == SplitHint::Heldout) || frozen(r);
+        |r: FrameRef| frame(r).is_some_and(|f| f.split == SplitHint::Heldout) || closed(r);
     let hinted = review.iter().any(|&r| is_held(r))
         && (review.iter().any(|&r| !is_held(r)) || !public.is_empty());
-    // Frames of a frozen day are held out on every path: also when the export's split is not
-    // used (every review frame held out, or no held-out share), the share split below only sees
-    // the other frames.
-    let (frozen_frames, open): (Vec<FrameRef>, Vec<FrameRef>) =
-        review.iter().partition(|&&r| frozen(r));
+    // Frames of a frozen or disputed day are held out on every path: also when the export's split
+    // is not used (every review frame held out, or no held-out share), the share split below only
+    // sees the other frames.
+    let (closed_frames, open): (Vec<FrameRef>, Vec<FrameRef>) =
+        review.iter().partition(|&&r| closed(r));
     let (pool, mut heldout): (Vec<FrameRef>, Vec<FrameRef>) = if hinted {
-        let moved: Vec<FrameRef> = review
-            .iter()
-            .copied()
-            .filter(|&r| frozen(r) && frame(r).is_some_and(|f| f.split != SplitHint::Heldout))
-            .collect();
-        if !moved.is_empty() {
-            let days: BTreeSet<String> = moved
-                .iter()
-                .filter_map(|&r| frame(r).map(group_key))
-                .collect();
-            p.stats.frozen_moved = moved.len();
-            let more = days.len().saturating_sub(FROZEN_LISTED);
-            let more = if more > 0 {
-                format!(" and {more} more")
-            } else {
-                String::new()
-            };
-            p.warnings.push(format!(
-                "{} frame(s) of {} camera day(s) held out for good ({}{more}) are in the train \
-                 split of an older export: they are held out here, never trained on; export again \
-                 so the export agrees",
-                moved.len(),
-                days.len(),
-                days.iter()
-                    .take(FROZEN_LISTED)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         review.iter().partition(|&&r| !is_held(r))
     } else if opts.heldout_share <= 0.0 || open.is_empty() {
         (open.clone(), Vec::new())
@@ -1994,6 +2220,10 @@ fn split_heldout(
                 .filter(|r| !held_set.contains(r))
                 .collect();
             (rest, held)
+        } else if any_dispute {
+            // The disputed days are the held-out set: the one day left is used whole for training
+            // and validation, rather than on both sides.
+            (open.clone(), Vec::new())
         } else {
             p.warnings.push(
                 "every frame is from one camera on one day: the held-out frames are a share of \
@@ -2012,7 +2242,72 @@ fn split_heldout(
         }
     };
     if !hinted {
-        heldout.extend(frozen_frames.iter().copied());
+        heldout.extend(closed_frames.iter().copied());
+    }
+    // What a dispute did to the other days, also when every disputed day is held out for good. Runs
+    // with days held out for good and no dispute say nothing here.
+    let after = if !any_dispute {
+        ""
+    } else if !hinted && p.stats.heldout_groups.is_empty() {
+        ". With these days held out, the exports' own split leaves nothing to train on, so every \
+         other day is used for training and validation, also one an export held out (but none held \
+         out for good)"
+    } else if !hinted {
+        ". With these days held out, the exports' own split leaves nothing to train on, so the \
+         other days are split again, also those an export held out (but none held out for good)"
+    } else if pool.is_empty() {
+        ". With these days held out, no frame of your own is left to train on, only the public ones"
+    } else {
+        ""
+    };
+    if hinted || any_dispute {
+        let moved: Vec<FrameRef> = review
+            .iter()
+            .copied()
+            .filter(|&r| frozen(r) && frame(r).is_some_and(|f| f.split != SplitHint::Heldout))
+            .collect();
+        if !moved.is_empty() {
+            let days: BTreeSet<String> = moved
+                .iter()
+                .filter_map(|&r| frame(r).map(group_key))
+                .collect();
+            p.stats.frozen_moved = moved.len();
+            let more = days.len().saturating_sub(FROZEN_LISTED);
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            p.warnings.push(format!(
+                "{} frame(s) of {} camera day(s) held out for good ({}{more}) are in the train \
+                 split of an older export: they are held out here, never trained on; export again \
+                 so the export agrees{}",
+                moved.len(),
+                days.len(),
+                days.iter()
+                    .take(FROZEN_LISTED)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                // Said once: with the disputed days, where there are any.
+                if p.stats.disputed_moved > 0 {
+                    ""
+                } else {
+                    after
+                }
+            ));
+        }
+    }
+    if p.stats.disputed_moved > 0 {
+        p.warnings.push(format!(
+            "{} frame(s) of {} camera day(s) are used for testing only, because the exports \
+             disagree about them: {}. Frames of one day are near copies, so training on some of \
+             them would make the scores read too high. To train on these days, export again with \
+             one split that has them in training, and leave out the exports it replaces{after}",
+            p.stats.disputed_moved,
+            p.stats.disputed_days.len(),
+            disputed_words(frames.sources, &p.stats.disputed_days)
+        ));
     }
     p.heldout = heldout;
     p.heldout.sort_unstable();
@@ -2167,14 +2462,20 @@ fn pick_negatives(
 }
 
 /// The warning for each class of `p` without a training box: where its boxes are (only held
-/// out, by the sources' split when `hinted`, or nowhere), with the static cap's clause.
+/// out, by the sources' split when `hinted` or for a disputed day, or nowhere), with the static
+/// cap's clause.
 fn class_warnings(frames: Frames<'_>, p: &Plan, opts: &Options, hinted: bool) -> Vec<String> {
     let mut heldout_boxes: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut disputed_boxes: BTreeMap<&str, usize> = BTreeMap::new();
     for &r in &p.heldout {
         if let Some(f) = frames.frame(r) {
+            let disputed = p.stats.on_disputed_day(f);
             for (i, _) in mapped_boxes(f, opts, &p.classes) {
                 if let Some(c) = p.classes.get(i) {
                     *heldout_boxes.entry(c.as_str()).or_default() += 1;
+                    if disputed {
+                        *disputed_boxes.entry(c.as_str()).or_default() += 1;
+                    }
                 }
             }
         }
@@ -2189,7 +2490,26 @@ fn class_warnings(frames: Frames<'_>, p: &Plan, opts: &Options, hinted: bool) ->
         let capped = static_cap_clause(&p.stats, c)
             .map(|clause| format!("; {clause}"))
             .unwrap_or_default();
+        let disputed = disputed_boxes.get(c.as_str()).copied().unwrap_or(0);
         warnings.push(match heldout_boxes.get(c.as_str()) {
+            Some(n) if disputed > 0 => {
+                let place = if disputed == *n {
+                    "on camera days the exports disagree about, which are used for testing only"
+                        .to_string()
+                } else {
+                    format!(
+                        "in held-out frames: {disputed} on camera days the exports disagree about \
+                         (used for testing only), {} on others",
+                        n - disputed
+                    )
+                };
+                format!(
+                    "class '{c}' has no training box: its {n} box(es) are only {place}, so the \
+                     model cannot learn it; review frames with it from other camera days, or \
+                     export again with one split that has these boxes in training, and leave out \
+                     the exports it replaces{capped}"
+                )
+            }
             Some(n) if hinted => format!(
                 "class '{c}' has no training box: its {n} box(es) are only in the held-out split \
                  (the export's val split: camera days held out for the benchmark), so the model \
@@ -2220,6 +2540,12 @@ fn class_warnings(frames: Frames<'_>, p: &Plan, opts: &Options, hinted: bool) ->
 
 /// Decide the splits (see the module docs). Pure and deterministic for a given `seed`.
 pub fn plan(sources: &[Source], opts: &Options) -> Result<Plan> {
+    plan_with(sources, opts, true)
+}
+
+/// [`plan`]; `advise`: an error for disputed days says what to do, which plans with fewer exports
+/// ([`dispute_advice`], which passes false).
+fn plan_with(sources: &[Source], opts: &Options, advise: bool) -> Result<Plan> {
     // 1. Classes.
     let classes = match &opts.classes {
         Some(c) => c.clone(),
@@ -2399,6 +2725,30 @@ pub fn plan(sources: &[Source], opts: &Options) -> Result<Plan> {
         pos.retain(|r| !over.contains(r));
     }
     if pos.is_empty() {
+        // Said when a frame held out for its disputed day would have trained: in the run's scenes,
+        // with a box of its classes, and not left out by the rules of step 4.
+        let would_train = |f: &Frame| {
+            opts.scene.keeps(f.scene.as_deref())
+                && mapped_boxes(f, opts, &p.classes).next().is_some()
+                && (f.ignore.is_empty() || opts.ignore == IgnoreMode::Background)
+                && !(opts.excluded == Excluded::DropFrame && f.boxes.iter().any(untrained))
+        };
+        if advise
+            && p.heldout
+                .iter()
+                .filter_map(|&r| frame(r))
+                .any(|f| p.stats.moved_by_dispute(f) && would_train(f))
+        {
+            let days = &p.stats.disputed_days;
+            bail!(
+                "no training frame has a box of the classes {:?}, because the exports disagree \
+                 about {} camera day(s), which are then used for testing only: {}. {}",
+                p.classes,
+                days.len(),
+                disputed_words(sources, days),
+                dispute_advice(sources, opts, days)
+            );
+        }
         bail!(
             "no training frame has a box of the classes {:?} (after the held-out split, the \
              scene filter, the frames with unsure or too-small boxes and the excluded-class \

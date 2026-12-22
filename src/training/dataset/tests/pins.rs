@@ -171,6 +171,20 @@ fn hinted(n: usize) -> Source {
     s
 }
 
+/// `s` with the frames `keep` is true for, by number, in a source of its own at `pins/<name>`.
+fn part(mut s: Source, name: &str, keep: impl Fn(usize, &Frame) -> bool) -> Source {
+    s.dir = PathBuf::from("pins").join(name);
+    let mut k = 0;
+    s.frames.retain(|f| {
+        k += 1;
+        keep(k - 1, f)
+    });
+    for f in &mut s.frames {
+        f.image = s.dir.join(f.image.file_name().unwrap());
+    }
+    s
+}
+
 /// The plan of every case as (name, sha256 of its JSON, its JSON).
 fn cases() -> Vec<(&'static str, Result<String, String>)> {
     // The plan's text names a source by its folder (`pins/review` in a warning), which Windows
@@ -388,8 +402,63 @@ fn cases() -> Vec<(&'static str, Result<String, String>)> {
             &[world(10)],
             &Options {
                 classes: Some(vec!["car".into(), "car".into()]),
-                ..base
+                ..base.clone()
             },
+        ),
+    ));
+    // Several exports that agree about every camera day (recorded before a disputed day was held
+    // out, so they pin that such a run's plan did not change).
+    out.push((
+        "two exports, the same days held out",
+        plan_of(
+            &[
+                part(hinted(240), "even", |k, _| k / 18 % 2 == 0),
+                part(hinted(240), "odd", |k, _| k / 18 % 2 == 1),
+            ],
+            &base,
+        ),
+    ));
+    out.push((
+        "a day split inside one export, other days in another",
+        plan_of(
+            &[
+                part(
+                    {
+                        let mut s = hinted(240);
+                        for f in s.frames.iter_mut().filter(|f| f.day == "2026-10-01") {
+                            if f.camera == "patio" && f.boxes.is_empty() {
+                                f.split = SplitHint::Heldout;
+                            }
+                        }
+                        s
+                    },
+                    "early",
+                    |_, f| f.day.as_str() < "2026-10-04",
+                ),
+                part(hinted(240), "late", |_, f| f.day.as_str() >= "2026-10-04"),
+            ],
+            &base,
+        ),
+    ));
+    out.push((
+        "an export and a folder without a split, other days",
+        plan_of(
+            &[
+                part(hinted(240), "gate", |_, f| f.camera == "gate"),
+                part(world(240), "flat", |_, f| f.camera != "gate"),
+                public(30),
+            ],
+            &base,
+        ),
+    ));
+    out.push((
+        "two exports that disagree about days",
+        plan_of(
+            &[
+                part(hinted(240), "split", |k, _| k / 18 % 2 == 0),
+                part(world(240), "flat", |k, _| k / 18 % 2 == 1),
+            ],
+            &base,
         ),
     ));
     out
@@ -435,6 +504,10 @@ a class only in the held-out split: 6c6dbd23a953e6703fd6ac02e8fd063a418d33ae625f
 only cars, the rest dropped: e68d500445a63f1521f3e184f575f2fd7557ca138a51905d5468bc6a5140b0db
 no positives: error no training frame has a box of the classes [\"bird\"] (after the held-out split, the scene filter, the frames with unsure or too-small boxes and the excluded-class rule); review more frames with objects
 duplicate classes: error the class list has duplicate or empty names: [\"car\", \"car\"]
+two exports, the same days held out: 5b7194272005ea4ccf302256d0bc0edb8cf0405ff896017dcdddb86de5f50a62
+a day split inside one export, other days in another: ad05c17478d0d6eae427e758ff3678a3d041e28611cc445ee44aa3c7d6e826cb
+an export and a folder without a split, other days: bb8fde361029861dd6f8d50e641da00ffe972c4f6a5e2454a7582fdf0ab4e789
+two exports that disagree about days: cb1d13f5067f7d494e532cad3f0bc4d868e4495eafd5450957dcc54e7cfedebd
 ";
 
 /// The cases reach every step of the plan, so the pins cover them.
@@ -448,6 +521,7 @@ fn the_cases_reach_every_step() {
         for k in [
             "duplicates_dropped",
             "frozen_moved",
+            "disputed_moved",
             "scene_filtered",
             "excluded_frames",
             "ignore_frames",
@@ -471,7 +545,7 @@ fn the_cases_reach_every_step() {
         }
         warned.push_str(&v["warnings"].to_string());
     }
-    assert_eq!(seen.len(), 13, "{seen:?}");
+    assert_eq!(seen.len(), 14, "{seen:?}");
     for w in [
         "only in the held-out split",
         "only in the held-out frames (",
@@ -484,6 +558,7 @@ fn the_cases_reach_every_step() {
         "for boxes of classes this run does not train",
         "have no scene tag",
         "are in more than one of the ticked exports",
+        "because the exports disagree about them",
     ] {
         assert!(warned.contains(w), "no case warns {w:?}");
     }

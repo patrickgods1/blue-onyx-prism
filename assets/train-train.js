@@ -744,6 +744,10 @@
         [p.duplicates_dropped, "that repeat a frame of another export"],
         [p.scene_filtered, "outside this run's scenes"]
       ].filter(function (x) { return x[0] > 0; }).map(function (x) { return x[0] + " " + x[1]; });
+      if (p.disputed_moved > 0) {
+        left.push(PrismFmt.plural(p.disputed_moved, "frame") + " of " + PrismFmt.plural(p.disputed_days, "camera day") +
+          " the exports disagree about (used for testing only)");
+      }
       if (left.length) d.appendChild(mk("p", "muted small", "Left out of training: " + left.join("; ") + "."));
       if (p.ignore_kept > 0) {
         var per = Object.keys(p.ignore_boxes_background || {}).sort().map(function (k) { return k + " " + p.ignore_boxes_background[k]; });
