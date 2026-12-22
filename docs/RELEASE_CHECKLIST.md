@@ -161,8 +161,12 @@ workflow can cause it by killing or starving the runner, so it is not GitHub's u
 It leaves no step log, so look at what the step could do to the machine first (RR-T11 in
 `docs/history/PRODUCTION_REVIEW.md`).
 
-A run that a newer push replaced is a different case too: the run itself is `cancelled` (not `failure`),
-and the same pull request has a newer run. Look at that newer run; do not rerun the old one.
+A run that is itself `cancelled` (not `failure`) is told apart by the job's annotation:
+
+- `Canceling since a higher priority waiting request for ... exists`: a newer push to the pull request
+  replaced the run. Look at the newer run; do not rerun the old one.
+- `The job ... has exceeded the maximum execution time of ...`: the job hit its own `timeout-minutes`. That
+  is a failure like a step's time limit (below), even when a newer run happens to exist.
 
 A step that reports it timed out hit its `timeout-minutes` in `ci.yml`, at least twice that
 step's slowest green run. Treat it as a hang: the `has been running for over 60 seconds` lines of
