@@ -253,7 +253,12 @@
     var holder = document.getElementById("al-picker"), msg = document.getElementById("al-classes-msg");
     if (!form || !holder || !CP) return;
     var picker = null, catalog = null, confirmed = false;
-    var say = function (t, bad) { if (msg) PrismDom.say(msg, bad ? "error" : "", t); };
+    // The message stands by the class picker, a screen above the button: an error is brought into view.
+    var say = function (t, bad) {
+      if (!msg) return;
+      PrismDom.say(msg, bad ? "error" : "", t);
+      if (bad && msg.scrollIntoView) msg.scrollIntoView({ block: "center" });
+    };
     CP.fetchCatalog().then(function (cat) {
       catalog = cat;
       picker = CP.create(holder, {
@@ -332,8 +337,12 @@
       ev.preventDefault();
       var by = ev.submitter;
       hideUnticked(names).then(function () { return CP.ensureInList(names, catalog); }).then(function () {
-        confirmed = true;
-        if (form.requestSubmit) form.requestSubmit(by || undefined); else form.submit();
+        // Later: with nothing to save this still runs inside the submit event, where a browser ignores
+        // a second submit.
+        setTimeout(function () {
+          confirmed = true;
+          if (form.requestSubmit) form.requestSubmit(by || undefined); else form.submit();
+        }, 0);
       }).catch(function (e) { say(e.cancelled ? "Not queued: the class list was left as it is." : e.message, true); });
     });
   })();

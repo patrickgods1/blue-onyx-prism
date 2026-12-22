@@ -6,6 +6,7 @@
 
 use super::Bucket;
 use crate::image_stats::Scene;
+use crate::sync::LockExt as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -478,16 +479,20 @@ impl CollectConfig {
     /// rule the collector makes it by; a chosen `review_dir` must exist. The Review routes answer
     /// it as `folder_missing`; the dataset check refuses with it.
     pub fn review_folder_problem(&self, dir: &Path) -> Option<String> {
+        review_folder_problem(dir, self.review_absent())
+    }
+
+    /// Whether the folder under review ([`Self::resolved_review_dir`]) may be absent.
+    pub fn review_absent(&self) -> Absent {
         let chosen = self
             .review_dir
             .as_deref()
             .is_some_and(|d| !d.as_os_str().is_empty());
-        let absent = if chosen {
+        if chosen {
             Absent::Never
         } else {
             self.dir_absent()
-        };
-        folder_problem("The folder under review", dir, absent)
+        }
     }
 
     /// `hidden_classes` without the names `classes` no longer lists (after a class list
@@ -729,35 +734,121 @@ pub enum Absent {
     Never,
 }
 
+/// What this process knows of the chosen dataset folders it asked for ([`folder_problem`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// It was there, or was reported missing: when it is not there, its drive is gone, whatever
+    /// something else has made in the drive's place since. Only the folder itself ends that.
+    Known,
+    /// Not there, in a parent that is, and never known: it may be made, once
+    /// ([`make_dataset_folder`]).
+    New,
+}
+
+/// By folder, as configured. As many entries as folders were chosen while the process runs.
+static ASKED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Asked>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether nothing at all is at `path`; a link whose target is gone is something.
+fn nothing_at(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Why the dataset folder `dir` (`what` in the sentence) cannot be used now, None when it can: the
 /// one rule for a missing drive, used by the collector, imports and everything that reads the
 /// folder under review. Where it answers None for a folder that is not there, the folder may be
-/// made, one level only ([`super::layout::create_folder`]): never a folder in the place of a drive.
+/// made, one level only ([`make_dataset_folder`]): never a folder in the place of a drive.
+///
+/// A parent that is there does not prove the drive is: another writer of the service (saved images,
+/// say) can have made it again. So under [`Absent::MakeInParent`] a folder this process saw, or
+/// reported missing, is never new again ([`Asked`]). A link whose target is gone is missing for every
+/// `absent`: nothing can be made there.
 pub fn folder_problem(what: &str, dir: &Path, absent: Absent) -> Option<String> {
-    let e = std::fs::read_dir(dir).err()?;
-    let gone = e.kind() == std::io::ErrorKind::NotFound;
-    let may_make = match absent {
-        Absent::Make => true,
-        Absent::MakeInParent => dir.parent().is_some_and(Path::is_dir),
-        Absent::Never => false,
+    let there = std::fs::read_dir(dir);
+    let known = || {
+        if absent != Absent::Make {
+            ASKED.lock_recover().insert(dir.to_path_buf(), Asked::Known);
+        }
     };
-    if gone && may_make {
+    let Err(e) = there else {
+        known();
+        return None;
+    };
+    let gone = e.kind() == std::io::ErrorKind::NotFound;
+    let nothing = gone && nothing_at(dir);
+    let parent_there = dir.parent().is_some_and(Path::is_dir);
+    let may_make = nothing
+        && match absent {
+            // The default folder has no history: it is made whenever it is not there, also when it was
+            // a chosen one before.
+            Absent::Make => {
+                ASKED.lock_recover().remove(dir);
+                true
+            }
+            Absent::MakeInParent => {
+                parent_there
+                    && *ASKED
+                        .lock_recover()
+                        .entry(dir.to_path_buf())
+                        .or_insert(Asked::New)
+                        == Asked::New
+            }
+            Absent::Never => false,
+        };
+    // Or made by another thread since it was looked for.
+    if may_make || (nothing && dir.is_dir()) {
         return None;
     }
-    let why = if gone {
-        String::new()
+    known();
+    let why = match dir.parent() {
+        _ if !gone => format!(" ({e})"),
+        _ if !nothing => " (a link to a folder that is not there)".to_string(),
+        Some(p) if absent == Absent::MakeInParent && !parent_there => {
+            format!(" ({}, the folder above it, does not exist)", p.display())
+        }
+        _ => String::new(),
+    };
+    let new = if nothing && absent == Absent::MakeInParent {
+        ", create this folder if it is new,"
     } else {
-        format!(" ({e})")
+        ""
     };
     Some(format!(
-        "{what} is not available: {}{why}; connect the drive or choose another folder.",
+        "{what} is not available: {}{why}; connect the drive{new} or choose another folder.",
         dir.display()
     ))
+}
+
+/// Make the dataset folder `dir` in a parent that is there ([`super::layout::create_folder`]); one
+/// that exists is success. A folder [`folder_problem`] knows and that is not there is `NotFound`: its
+/// drive went since the last look, and its parent may be one another writer made.
+pub fn make_dataset_folder(dir: &Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    // Never held over a disk access: a dead network drive would stop every page.
+    let asked = ASKED.lock_recover().get(dir).copied();
+    if asked == Some(Asked::Known) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the dataset folder is gone",
+        ));
+    }
+    super::layout::create_folder(dir)?;
+    if asked == Some(Asked::New) {
+        ASKED.lock_recover().insert(dir.to_path_buf(), Asked::Known);
+    }
+    Ok(())
 }
 
 /// [`folder_problem`] of a folder frames are written to, in the words of the collector and imports.
 pub fn dataset_folder_problem(dir: &Path, absent: Absent) -> Option<String> {
     folder_problem("The dataset folder", dir, absent)
+}
+
+/// [`folder_problem`] of a folder whose labels are read, in the Review page's words.
+pub fn review_folder_problem(dir: &Path, absent: Absent) -> Option<String> {
+    folder_problem("The folder under review", dir, absent)
 }
 
 /// Point the Review tab at `dir` (`collect.review_dir` of `config`; None or the dataset folder
@@ -820,14 +911,85 @@ mod tests {
         assert_eq!(
             p,
             format!(
-                "The dataset folder is not available: {}; connect the drive or choose another \
+                "The dataset folder is not available: {} ({}, the folder above it, does not \
+                 exist); connect the drive, create this folder if it is new, or choose another \
                  folder.",
-                gone.display()
+                gone.display(),
+                root.join("drive").display()
             )
         );
         // A file in its place is no folder.
         std::fs::write(root.join("new"), b"x").unwrap();
         assert!(collect(&with(Some(root.join("new")), None)).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 1 of P1: something else that writes on the drive (saved images, say) makes the
+    /// drive's folder again. A dataset folder this process saw, or said is missing, is then still
+    /// missing; only the folder itself being there ends it. The default folder is made as ever.
+    #[test]
+    fn a_folder_that_was_there_is_never_taken_for_a_new_one() {
+        let root = std::env::temp_dir().join(format!("bop-known-{}", uuid::Uuid::new_v4()));
+        let drive = root.join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let ask = |dir: &Path| dataset_folder_problem(dir, Absent::MakeInParent);
+        // Seen, then its drive went and the drive's folder was made again.
+        let seen = drive.join("seen");
+        std::fs::create_dir(&seen).unwrap();
+        assert_eq!(ask(&seen), None);
+        std::fs::remove_dir(&seen).unwrap();
+        let p = ask(&seen).unwrap();
+        assert!(p.contains(&seen.display().to_string()), "{p}");
+        assert!(p.contains("create this folder if it is new"), "{p}");
+        // Reported missing with its parent gone, never seen; the parent is made.
+        let late = root.join("late/dataset");
+        let p = ask(&late).unwrap();
+        assert!(p.contains(&root.join("late").display().to_string()), "{p}");
+        std::fs::create_dir(root.join("late")).unwrap();
+        assert!(ask(&late).is_some());
+        std::fs::create_dir(&late).unwrap();
+        assert_eq!(ask(&late), None, "the folder itself ends it");
+        // A new folder in a parent that is there may be made, however often it is asked for.
+        let new = drive.join("new");
+        for _ in 0..2 {
+            assert_eq!(ask(&new), None);
+        }
+        // Once: made and gone again before anyone looked, it is not made a second time.
+        make_dataset_folder(&new).unwrap();
+        std::fs::remove_dir(&new).unwrap();
+        assert!(make_dataset_folder(&new).is_err());
+        assert!(!new.exists() && ask(&new).is_some());
+        // The default folder is made again.
+        let default = root.join("dataset");
+        for _ in 0..2 {
+            assert_eq!(dataset_folder_problem(&default, Absent::Make), None);
+            make_dataset_folder(&default).unwrap();
+            assert_eq!(dataset_folder_problem(&default, Absent::Make), None);
+            // Also when it was named in the config before.
+            assert_eq!(ask(&default), None);
+            std::fs::remove_dir(&default).unwrap();
+            assert!(make_dataset_folder(&default).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 1 of P1: a link whose target is gone (a dataset folder that links to a drive) is a
+    /// missing folder whatever may be made there: nothing can be.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_that_is_gone_is_a_missing_folder() {
+        let root = std::env::temp_dir().join(format!("bop-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("drive");
+        let link = root.join("dataset");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        for absent in [Absent::Make, Absent::MakeInParent, Absent::Never] {
+            let p = dataset_folder_problem(&link, absent).unwrap();
+            assert!(!p.contains("create this folder"), "{p}");
+            std::fs::create_dir(&target).unwrap();
+            assert_eq!(dataset_folder_problem(&link, absent), None, "{absent:?}");
+            std::fs::remove_dir(&target).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

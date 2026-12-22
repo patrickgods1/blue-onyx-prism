@@ -913,7 +913,7 @@ mod tests {
             home.contains("Dataset collection stopped. The dataset folder is not"),
             "{home}"
         );
-        assert!(home.contains(&path) && home.contains("connect the drive or choose"));
+        assert!(home.contains(&path) && home.contains("connect the drive, "));
         assert!(!home.contains("0 collected"), "{home}");
         assert!(
             !home.contains("once space is free"),
@@ -957,8 +957,11 @@ mod tests {
             "{body}"
         );
         assert!(!root.join("drive").exists());
-        // The drive is back: its folder is still to be made, an empty dataset.
+        // The drive's folder alone is not the drive; with the dataset folder it is an empty dataset.
         std::fs::create_dir(root.join("drive")).unwrap();
+        let (_, home) = get_text(&state, "/").await;
+        assert!(home.contains("folder not available"), "{home}");
+        std::fs::create_dir(&dir).unwrap();
         let (_, home) = get_text(&state, "/").await;
         assert!(home.contains(">collecting &middot; 0 collected"), "{home}");
         let (_, json) = get_text(&state, "/v1/dataset").await;

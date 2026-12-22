@@ -36,11 +36,11 @@ The page works on the dataset folder, or on another folder in the same layout (a
 2. Pick the folder. It is saved as `collect.review_dir`. An empty `dir` goes back to the dataset folder.
 
 The queue, the label saves, the exports, the X-AnyLabeling import and auto-label runs then use that folder.
+The collector and the Collect tab keep `collect.dir`.
 
 When its drive is not connected, the page and every action say that the folder is not available and name it (503
 `folder_missing`); nothing is counted, changed or created. A dataset folder nothing was collected into yet is
 empty, not missing ([Disk](collect.md#disk)).
-The collector and the Collect tab keep `collect.dir`.
 
 ### Rescan folder
 
@@ -679,15 +679,22 @@ With or without `revision`, a save never loses a label file it could not use (`l
 **Bulk accept.** `POST /v1/review/accept-auto` (JSON
 `{bucket?, scene?, camera?, label?, source?, dry_run, limit?}`, empty = any, `limit` 1..20000, default 500)
 takes the queue with those filters, `status=unreviewed` and `auto=accept` (the accept-ready frames,
-[Filters](#filters)).
+[Filters](#filters)), in queue order until `limit` frames are saved.
 
-- `dry_run` answers `{success, eligible, limit, accepted: 0, would_accept, boxes, boxes_rejected, frames}`:
-  `eligible` frames match; of the first `limit` of them `would_accept` would be saved, with `boxes` accepted and
-  `boxes_rejected` waiting boxes rejected (unconfirmed hints, unwanted classes); `frames` names the first 20. The
-  counts come from the code that accepts, so a frame that would fail is in neither. The page asks with them.
+- `dry_run` answers `{success, eligible, limit, accepted: 0, would_accept, cannot_accept, more, boxes,
+  boxes_rejected, frames}`: `eligible` frames match and `would_accept` of them would be saved, with `boxes`
+  accepted and `boxes_rejected` waiting boxes rejected (unconfirmed hints, unwanted classes); `frames` names the
+  first 20. The counts come from the code that accepts. The page asks with them.
+- `cannot_accept` counts the frames it looked at that it cannot accept. A frame whose boxes are all of unwanted
+  classes holds nothing to accept: it is not written, its boxes keep waiting, and it does not use up `limit`, so
+  such frames never hold up the ones behind them. *Reject boxes of unwanted classes*
+  ([Unwanted classes](#unwanted-classes)) clears such boxes. A frame whose save fails is counted too, does use up
+  `limit`, and is listed in `failed`.
+- `more` counts the matching frames left for another run, 0 when another run would accept none. The message says
+  *run it again* only when it is above 0.
 - Otherwise each frame, re-checked under the lock, is saved as `reviewed` by the save rule with
-  `bulk_accepted: true`: `{success, eligible, accepted, boxes, boxes_rejected, failed: ["<frame>: <why>", ...],
-  frames, message}` (at most 20 listed each).
+  `bulk_accepted: true`: `{success, eligible, accepted, cannot_accept, more, boxes, boxes_rejected,
+  failed: ["<frame>: <why>", ...], frames, message}` (at most 20 listed each).
 
 **Reject low-scoring auto boxes.** `POST /v1/review/reject-low` (JSON
 `{bucket?, scene?, camera?, label?, source?, min_score, dry_run, limit?}`, `min_score` required, 0.01..1; the

@@ -658,8 +658,9 @@ fn newly_unwanted(old: &bulk::Wanted<'_>, new: &bulk::Wanted<'_>) -> Vec<String>
 /// both. When the save makes classes unwanted (removed or newly hidden: `newly_unwanted`), the
 /// pending model and auto boxes of unwanted classes on the unreviewed frames of the folder under
 /// review are rejected right away (`auto_rejected: {frames, boxes, relabelled, failed}`,
-/// [`bulk::bulk_reject_unwanted`]) and `reviewed_with_unwanted: {frames, boxes, classes}` counts
-/// the reviewed frames still holding accepted boxes of unwanted classes (the page asks before
+/// [`bulk::bulk_reject_unwanted`]) and `reviewed_with_unwanted: {frames, boxes, drawn, classes}`
+/// counts the reviewed frames still holding accepted boxes of unwanted classes, `drawn` of those boxes
+/// drawn by hand and gone at the frame's next save (the page asks before
 /// `POST /v1/review/reject-unwanted-reviewed`); both zero otherwise. With the folder under review
 /// missing the save stands and nothing is rejected: `folder_missing: true` and a `note` for the
 /// person, with how to have it done later.

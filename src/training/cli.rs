@@ -344,7 +344,7 @@ pub struct ImportArgs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportChain {
     /// The auto-label run of the imported frames (its frames are set by
-    /// [`super::autolabel::follow_import`]).
+    /// [`super::autolabel::plan_after_import`]).
     pub autolabel: Option<super::autolabel::AutolabelRequest>,
     pub reject_below: Option<f32>,
     pub accept_auto: bool,
@@ -1423,8 +1423,13 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
                 r.description
             );
         }
-        let dir = crate::collect::CollectSettings::for_config(config).dir;
-        let imports = super::import::write::read_imports(&dir);
+        let settings = crate::collect::CollectSettings::for_config(config);
+        let dir = &settings.dir;
+        if let Some(p) = settings.folder_problem() {
+            println!("Imports: not known. {p}");
+            return Ok(true);
+        }
+        let imports = super::import::write::read_imports(dir);
         println!("Imports in {}: {}", dir.display(), imports.len());
         for i in imports.iter().rev().take(20) {
             println!(
@@ -1452,9 +1457,8 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     // Planned before anything runs: a bad auto-label setting imports nothing.
     let autolabel = match chain.autolabel {
         Some(r) => {
-            let mut al = super::autolabel::plan_autolabel(config, path, r, &cap)
+            let mut al = super::autolabel::plan_after_import(config, path, r, &cap, &job)
                 .context("auto-label of the import (nothing was imported)")?;
-            super::autolabel::follow_import(&mut al, &job);
             al.config_writer = Some(writer);
             al.finish = finish;
             Some(al)

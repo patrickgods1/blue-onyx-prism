@@ -1468,6 +1468,8 @@ struct DatasetTabTemplate {
     more_exports: usize,
     /// The folder the coverage counts describe.
     dir: String,
+    /// The folder under review is not available: nothing is known of its boxes.
+    folder_missing: bool,
     /// Still counted: the coverage table says so instead of waiting.
     counting: bool,
     reviewed: u64,
@@ -1500,7 +1502,10 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
     blocking(move || {
         let config = state.config_read().clone();
         let dir = config.collect.resolved_review_dir(&config.data_root());
-        let tally = tally_of(&dir, Duration::from_millis(1000));
+        let folder_missing = config.collect.review_folder_problem(&dir).is_some();
+        let tally = (!folder_missing)
+            .then(|| tally_of(&dir, Duration::from_millis(1000)))
+            .flatten();
         let exports: Vec<ExportRow> = crate::training::offered_exports(&config)
             .iter()
             .map(|o| {
@@ -1547,6 +1552,7 @@ pub(super) async fn dataset_page(State(state): State<Arc<AppState>>) -> Response
             exports_found: found,
             exports,
             dir: dir.display().to_string(),
+            folder_missing,
             counting: tally.is_none(),
             reviewed: tally.as_ref().map_or(0, |t| t.reviewed),
             coverage: rows,
@@ -2730,6 +2736,36 @@ mod tests {
              X-AnyLabeling format keeps them as boxes."
         ));
         assert!(html.contains("/static/train-dataset.js?v="));
+    }
+
+    /// Review round 1 of P1: with the folder under review missing, what the reviewed boxes cover is not
+    /// known, not "none yet".
+    #[tokio::test]
+    async fn the_coverage_of_a_missing_folder_is_not_known() {
+        for review in [true, false] {
+            let dir = scratch();
+            let gone = dir.join("drive").join("dataset");
+            let state = {
+                let (dir, gone) = (dir.clone(), gone.clone());
+                test_state_with(move |c| {
+                    c.download_dir = Some(dir.clone());
+                    c.training.dir = Some(dir.join("training"));
+                    if review {
+                        c.collect.review_dir = Some(gone);
+                    } else {
+                        c.collect.dir = Some(gone);
+                    }
+                })
+            };
+            let (s, html) = get_text(&state, "/train/dataset").await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(!html.contains("No reviewed boxes yet"), "{html}");
+            assert!(
+                html.contains("Not known while the folder under review is not available"),
+                "{html}"
+            );
+            assert!(!gone.exists());
+        }
     }
 
     #[tokio::test]

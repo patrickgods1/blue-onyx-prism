@@ -716,7 +716,8 @@ fn sam3_problem(parts_on_disk: bool, lookup: &Lookup, login: &LoginCommand) -> O
 /// of the folder (`status=any`, `source=all`: the job keeps [`triage::missing_scope`]; the default
 /// `unreviewed`, or the Review tab's `source=queue`, would miss the reviewed frames), and the
 /// default limit and threshold become [`MAX_LIMIT`] and [`MISSING_THRESHOLD`] (any other value is
-/// used as given). Fails on a bad filter or an unknown class or model.
+/// used as given). Fails on a bad filter or an unknown class or model; whether the folder is there is
+/// asked by its users.
 fn scoped_job(config: &Config, mut request: AutolabelRequest) -> Result<AutolabelJob> {
     request.validate()?;
     if request.missing_only {
@@ -746,6 +747,7 @@ fn scoped_job(config: &Config, mut request: AutolabelRequest) -> Result<Autolabe
         work: super::training_dir(config).join("autolabel").join(&id),
         id,
         dataset_dir: config.collect.resolved_review_dir(&config.data_root()),
+        dataset_absent: config.collect.review_absent(),
         synonyms: synonyms(&classes, &config.training.synonyms),
         classes,
         request,
@@ -868,15 +870,41 @@ pub fn gpu_notes(
 }
 
 /// Plan an auto-label run of `request` on `config`, the config file at `config_path` (fails fast
-/// on a bad filter, an unknown model, a missing GPU, SAM 3 with no way to get it, or a large
-/// download that was not allowed; [`scoped_job`] says what a `missing_only` run changes).
+/// on a bad filter, an unknown model, a missing folder under review, a missing GPU, SAM 3 with no way
+/// to get it, or a large download that was not allowed; [`scoped_job`] says what a `missing_only` run
+/// changes).
 pub fn plan_autolabel(
     config: &Config,
     config_path: &Path,
     request: AutolabelRequest,
     cap: &Capability,
 ) -> Result<AutolabelJob> {
-    let mut job = scoped_job(config, request)?;
+    let job = scoped_job(config, request)?;
+    job.check_folder()?;
+    plan_job(config, config_path, job, cap)
+}
+
+/// [`plan_autolabel`] of the run an import chains ([`follow_import`]): it works on the import's
+/// folder, which the import may still have to make, so the folder is asked for when the run starts.
+pub fn plan_after_import(
+    config: &Config,
+    config_path: &Path,
+    request: AutolabelRequest,
+    cap: &Capability,
+    import: &super::import::job::ImportJob,
+) -> Result<AutolabelJob> {
+    let mut job = plan_job(config, config_path, scoped_job(config, request)?, cap)?;
+    follow_import(&mut job, import);
+    Ok(job)
+}
+
+/// The gates of a real run on `job`: the model's install, the GPU, SAM 3's access, the downloads.
+fn plan_job(
+    config: &Config,
+    config_path: &Path,
+    mut job: AutolabelJob,
+    cap: &Capability,
+) -> Result<AutolabelJob> {
     let allow_large = job.request.allow_large || config.allow_large_downloads;
     job.accelerator.clone_from(&cap.accelerator);
     if let Some(plan) = &job.model {
@@ -1057,13 +1085,14 @@ pub(crate) fn no_training_record(name: &str) -> String {
 pub const NO_NEW_FRAMES: &str =
     "not run: the import wrote no new frames (all were imported before)";
 
-/// Make `job` (planned by [`plan_autolabel`]) label exactly the frames of `import`, after it:
+/// Make `job` label exactly the frames of `import`, after it ([`plan_after_import`]):
 /// that import's folder, its frames whatever their review status (`import=<id>, status=any,
 /// source=all`), at most as many as it imports (capped at [`MAX_LIMIT`]). The labelers' marker
 /// still skips frames they looked at already (`again` is not set).
-pub fn follow_import(job: &mut AutolabelJob, import: &super::import::job::ImportJob) {
+fn follow_import(job: &mut AutolabelJob, import: &super::import::job::ImportJob) {
     job.after = Some(import.id.clone());
     job.dataset_dir = import.dataset_dir.clone();
+    job.dataset_absent = import.dataset_absent;
     job.request.frames = FrameFilter {
         query: [
             ("import".to_string(), import.id.clone()),

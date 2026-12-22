@@ -25,7 +25,7 @@ On the command line the same import is `blue-onyx-prism train import`; every opt
 Review tab (they are queued for review), like collected frames.
 
 The import is refused before any work when that folder's drive is not connected, and never creates it in the
-drive's place ([Disk](collect.md#disk)).
+drive's place ([Disk](collect.md#disk)). A new folder is created only when the folder above it exists.
 
 To write them to another folder instead, use `--out-dir <dir>` (the page's *Save frames to*, with a native
 folder picker):

@@ -605,6 +605,33 @@ print("RESULT: " + json.dumps(out))
         }
     }
 
+    /// An export of the kept checkpoint plans no dataset: it needs neither the dataset's drive nor
+    /// its list of camera days held out for good, without which no new run starts.
+    #[test]
+    fn a_retry_needs_no_dataset_drive() {
+        let root = crate::test_dirs::TempDir::new("retry-drive-gone");
+        let run = root.join("training/r1");
+        put(&run.join("data/dataset.json"), 2);
+        put(&run.join("work/run/weights/best.pt"), 2);
+        let mut config = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        config.collect.dir = Some(root.join("drive/frames"));
+        let cap = crate::training::capability::capability(
+            &crate::backend::detect::HardwareInfo::new(
+                "macos",
+                "aarch64",
+                vec![crate::backend::detect::apple_gpu("Apple M1")],
+            ),
+            Some(16.0),
+        );
+        crate::training::frozen_heldout(&config).unwrap_err();
+        let job = plan_retry(&config, &record(&run, RunState::Failed), &cap).unwrap();
+        assert!(job.export_only.is_some() && job.options.frozen_heldout.is_empty());
+        assert!(!root.join("drive").exists());
+    }
+
     #[test]
     fn the_partial_note_says_when_training_did_not_end() {
         let d = tmp("note");

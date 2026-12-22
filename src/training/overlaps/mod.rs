@@ -77,14 +77,19 @@ pub fn rfdetr_weights(paths: &TrainPaths) -> Result<(&'static Resource, PathBuf)
     Ok((res, pyenv::weights_dir(paths, res)))
 }
 
-/// Plan a check of `request` on `config` (fails fast on a bad filter, a missing GPU or a large
-/// download that was not allowed). It reads the folder under review, like the Review tab.
+/// Plan a check of `request` on `config` (fails fast on a bad filter, a missing folder under review,
+/// a missing GPU or a large download that was not allowed). It reads the folder under review, like the
+/// Review tab.
 pub fn plan_overlaps(
     config: &Config,
     mut request: OverlapsRequest,
     cap: &Capability,
 ) -> Result<OverlapsJob> {
     request.frames.filters()?;
+    let dataset_dir = config.collect.resolved_review_dir(&config.data_root());
+    if let Some(p) = config.collect.review_folder_problem(&dataset_dir) {
+        bail!("{p}");
+    }
     let paths = TrainPaths::for_config(config);
     let platform = Platform::current();
     let allow_large = request.allow_large || config.allow_large_downloads;
@@ -111,7 +116,8 @@ pub fn plan_overlaps(
         work: super::training_dir(config).join("overlaps").join(&id),
         id,
         request,
-        dataset_dir: config.collect.resolved_review_dir(&config.data_root()),
+        dataset_dir,
+        dataset_absent: config.collect.review_absent(),
         classes: config.collect.classes.clone(),
         hidden: config.collect.hidden_classes.clone(),
         paths,

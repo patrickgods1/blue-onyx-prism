@@ -1328,7 +1328,7 @@ pub fn fold_model_name(k: usize) -> String {
     format!("refine-fold-{k}")
 }
 
-/// Plan a check of `request` on `config` and `cap`: fails fast on a bad request, no GPU to train
+/// Plan a check of `request` on `config` and `cap`: fails fast on a bad request, a missing folder, no GPU to train
 /// on, the training environment or base weights to download without `allow_large` (or
 /// `allow_large_downloads`). The frames are read when it runs. Work folder:
 /// `<training dir>/refine/<id>`.
@@ -1340,6 +1340,10 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
     request.validate()?;
     if let Some(name) = request.quick_model().map(str::to_string) {
         return quick::plan(config, request, cap, &name);
+    }
+    let dir = config.collect.resolved_review_dir(&config.data_root());
+    if let Some(why) = config.collect.review_folder_problem(&dir) {
+        bail!("{why}");
     }
     let paths = TrainPaths::for_config(config);
     let platform = Platform::current();
@@ -1402,7 +1406,7 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
     // The folds are not recorded in `runs.json`, but learn their worker count from the runs that are.
     train.past_runs = runs.into_iter().filter(|r| r.resources.is_some()).collect();
     Ok(RefineJob {
-        dataset_dir: config.collect.resolved_review_dir(&config.data_root()),
+        dataset_dir: dir,
         classes: config.collect.classes.clone(),
         hidden: config.collect.hidden_classes.clone(),
         work,

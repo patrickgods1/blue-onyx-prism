@@ -171,9 +171,9 @@ const B = globalThis.ReviewBulk;
   assert.deepStrictEqual(accBox.lines, ['Nothing here.']);
   // Frames match but none would be accepted: not asked as if they were, never "nothing matches".
   for (const [j, line] of [
-    [{ eligible: 1, limit: 500, would_accept: 0 }, '1 frame matches, but it cannot be accepted in bulk: review it by hand.'],
-    [{ eligible: 4, limit: 500, would_accept: 0 }, '4 frames match, but none can be accepted in bulk: review them by hand.'],
-    [{ eligible: 800, limit: 500, would_accept: 0 }, '800 frames match, but none of the first 500 can be accepted in bulk: review them by hand.']
+    [{ eligible: 1, limit: 500, would_accept: 0, cannot_accept: 1, more: 0 }, '1 frame matches, but it cannot be accepted in bulk: review it by hand.'],
+    [{ eligible: 4, limit: 500, would_accept: 0, cannot_accept: 4, more: 0 }, '4 frames match, but none can be accepted in bulk: review them by hand.'],
+    [{ eligible: 800, limit: 500, would_accept: 0, cannot_accept: 500, more: 0 }, '800 frames match, but none of the first 500 can be accepted in bulk: review them by hand.']
   ]) {
     postAnswers.push(j);
     acc.click();
@@ -184,18 +184,37 @@ const B = globalThis.ReviewBulk;
   // No to the confirm: one frame of one box; past the limit with frames that would fail.
   posts.length = 0;
   confirmAnswer = false;
-  postAnswers.push({ eligible: 800, limit: 500, would_accept: 498, boxes: 620, boxes_rejected: 0 });
+  postAnswers.push({ eligible: 800, limit: 500, would_accept: 500, cannot_accept: 2, more: 298, boxes: 620, boxes_rejected: 0 });
   acc.click();
   await flush();
-  assert.deepStrictEqual(confirms, ['Accept 498 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 620 boxes accepted. 800 frames match; one run takes the first 500. 2 frames that match cannot be accepted in bulk and are left for you to review. Frames with a box flagged for review are left alone.']);
+  assert.deepStrictEqual(confirms, ['Accept 500 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 620 boxes accepted. 800 frames match; one run accepts at most 500. 2 frames that match cannot be accepted in bulk and are left for you to review. Frames with a box flagged for review are left alone.']);
   confirms.length = 0; posts.length = 0;
-  postAnswers.push({ eligible: 2, limit: 500, would_accept: 1, boxes: 1, boxes_rejected: 2 });
+  postAnswers.push({ eligible: 2, limit: 500, would_accept: 1, cannot_accept: 1, more: 0, boxes: 1, boxes_rejected: 2 });
   acc.click();
   await flush();
   assert.strictEqual(posts.length, 1);
   assert.deepStrictEqual(accBox.lines, ['Nothing accepted.']);
   assert.deepStrictEqual(confirms, ['Accept 1 frame whose boxes the auto-labeler marked accept? It is saved as reviewed: 1 box accepted, 2 waiting boxes rejected (unconfirmed hints and unwanted classes). 1 frame that matches cannot be accepted in bulk and is left for you to review. Frames with a box flagged for review are left alone.']);
   confirmAnswer = true;
+  // Three frames nothing can be accepted on ahead of three that can, the limit 2: two runs accept
+  // all three, a third says why none is left (`frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit`).
+  const left3 = '3 frames that match cannot be accepted in bulk and are left for you to review. Frames with a box flagged for review are left alone.';
+  for (const [j, asked, line] of [
+    [{ eligible: 6, limit: 2, would_accept: 2, cannot_accept: 3, more: 1, boxes: 2 },
+      'Accept 2 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 2 boxes accepted. 6 frames match; one run accepts at most 2. ' + left3, 'Accepted 2.'],
+    [{ eligible: 4, limit: 2, would_accept: 1, cannot_accept: 3, more: 0, boxes: 1 },
+      'Accept 1 frame whose boxes the auto-labeler marked accept? It is saved as reviewed: 1 box accepted. ' + left3, 'Accepted 1.'],
+    [{ eligible: 3, limit: 2, would_accept: 0, cannot_accept: 3, more: 0 }, null,
+      '3 frames match, but none can be accepted in bulk: review them by hand.']
+  ]) {
+    confirms.length = 0;
+    postAnswers.push(j);
+    if (asked) postAnswers.push({ message: line });
+    acc.click();
+    await flush();
+    assert.deepStrictEqual(confirms, asked ? [asked] : []);
+    assert.deepStrictEqual(accBox.lines, [line]);
+  }
   // An error: red, the button back.
   postAnswers.push(new Error('HTTP 500'));
   acc.click();

@@ -1306,10 +1306,20 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
 - One rule says whether a folder that is not there is missing or still to be made
   (`collect::config::folder_problem`), used by the collector, imports and everything that reads the folder under
   review: the default folder may be made, a chosen `collect.dir` when its parent is there, a chosen
-  `collect.review_dir` never.
-- A dataset folder is made one level at a time, from the dataset folder down (`layout::create_folder`,
-  `create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second dataset
-  on the system disk. The frame writer and an import's `imports.jsonl` are all that make it. Inside a folder that
+  `collect.review_dir` never. A link whose target is gone is missing for all three.
+- A parent that is there does not prove that the drive is: another writer (saved images, logs) can have made the
+  drive's folder again. So the process remembers the chosen folders it asked for (`config::ASKED`). One it saw,
+  made or reported missing is never new again; only the folder itself being there ends that. The default folder
+  has no such history.
+- That memory ends with the process. After a restart with the drive gone, a parent made again before the first
+  look, or an empty mount point, reads as a place for a new dataset
+  ([Disk](training/collect.md#disk) says how to choose a folder where this cannot happen). A look before the logs
+  and caches are opened would close only the first case, not the mount point, and could hold up the start of the
+  service on a dead share.
+- A dataset folder is made one level at a time, from the dataset folder down (`config::make_dataset_folder`,
+  `layout::create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second
+  dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
+  makes one the process remembers; the frame writer's retry makes only levels below it. Inside a folder that
   is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
   queue and label files are only written into folders that exist.
 - While it is missing (`store::Store::look`) no frame is written and retention walks nothing. What was
@@ -1317,6 +1327,11 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   read again on return. The folder is looked for every 30 s on the collector thread, also with no frame arriving,
   and at once when a write fails.
 - The pages ask the rule themselves (`Collector::status_for`), so they are right before the collector notices.
+- Auto-label (preview, plan and start) and the overlap check ask it too. A run an import chains asks only when it
+  starts, because the import may still have to make the folder (`autolabel::plan_after_import`).
+- Training runs ask it for the list of camera days held out for good (`training::frozen_heldout`): with the
+  folder missing the list is unknown, not empty, so no run and no plan preview starts. An export retry plans no
+  dataset and needs neither.
 
 ### The frame writer
 
@@ -1325,9 +1340,10 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   sidecar and the index line all or nothing (a failed sidecar write removes the image, a failed index append
   removes both).
 - The folder's caps are applied by `retention::prune_dataset`. It deletes only what this writer wrote: an image
-  with its sidecar, or one its day's index lists (its sidecar was lost). Any other image was put there by a
-  person: it is kept, and counted on its own (`DatasetUsage::hand_placed_bytes`). A day whose index cannot be
-  read keeps such images too.
+  its day's index lists, or, without a line (a dataset copied without its index), one with a frame's name
+  (`layout::is_frame_stem`) and a sidecar that is a regular file. Any other image was put there by a person,
+  also one with a LabelMe `<stem>.json` beside it: it is kept with the files beside it, and counted on its own
+  (`DatasetUsage::hand_placed_bytes`). A day whose index cannot be read keeps such images too.
 
 ### Index repair
 
@@ -1568,6 +1584,8 @@ frame it was made on, never lands on the next one, and an error always belongs t
   (`ReviewedUnwanted::drawn`): `labels::normalize` drops those at the frame's next save, so they are not "kept".
 - What a bulk question says it will do is counted by the code that does it (`bulk::accept_edit` for the dry run
   and the run of accept-auto), never estimated from the filter.
+- A frame accept-auto cannot accept takes no place of its limit: it stays at the head of the queue, and enough
+  of them would hold up every frame behind them. "Run it again" is said only when another run would accept more.
 
 ### Duplicates
 

@@ -1247,6 +1247,8 @@ mod tests {
             assert_eq!(h.note, None, "the missing folder is said on its own");
         }
         std::fs::create_dir(tmp.0.join("drive")).unwrap();
+        assert!(c.brief_for(&s).folder_problem.is_some());
+        std::fs::create_dir(&s.dir).unwrap();
         let st = c.brief_for(&s);
         assert_eq!((st.folder_problem, st.summary.frames), (None, 7));
     }

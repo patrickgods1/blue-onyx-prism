@@ -311,7 +311,7 @@ pub(crate) fn autolabel_from_form(f: &[(String, String)]) -> anyhow::Result<Auto
 
 /// The auto-label form's fields an import posts with `al.` (prefix stripped), without its frame
 /// fields ([`FILTER_FIELDS`], `frames`, `again`): the run labels the import's frames
-/// ([`crate::training::autolabel::follow_import`]). `missing_only` is left out too: new frames
+/// ([`crate::training::autolabel::plan_after_import`]). `missing_only` is left out too: new frames
 /// are not reviewed, so it would select none.
 fn chained_autolabel_fields(f: &[(String, String)]) -> Vec<(String, String)> {
     f.iter()
@@ -431,14 +431,14 @@ pub(in crate::server) async fn import(
                     let mut req = autolabel_from_form(&chained_autolabel_fields(&f))?;
                     // The dates and times as the page picked them: the service's zone now.
                     req.frames.pin_zone(config.timezone);
-                    let mut al = crate::training::autolabel::plan_autolabel(
+                    let mut al = crate::training::autolabel::plan_after_import(
                         &config,
                         &state.config_path,
                         req,
                         &cap,
+                        &job,
                     )?;
                     attach_seams(&shared, &config, &mut al);
-                    crate::training::autolabel::follow_import(&mut al, &job);
                     al.finish = finish.take();
                     Ok(al)
                 };
@@ -555,7 +555,7 @@ pub(in crate::server) async fn import_preview(
 
 /// `POST /train/autolabel/start`: the Auto-label tab, or with `Accept: application/json` 200
 /// `{success: true, message, id}` (the task id, polled in `GET /v1/train` `tasks[]`) / 400
-/// `{success: false, message}`.
+/// `{success: false, message}` / 503 `folder_missing` ([`review_folder_missing`]).
 pub(in crate::server) async fn autolabel(
     State(shared): State<Shared>,
     headers: HeaderMap,
@@ -566,6 +566,9 @@ pub(in crate::server) async fn autolabel(
         let state = shared.current();
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
+        if json && let Some(missing) = review_folder_missing(&config) {
+            return missing;
+        }
         let result = (|| -> anyhow::Result<(String, String)> {
             let mut req = autolabel_from_form(&f)?;
             // The dates and times as the page picked them: the service's zone now, kept in the
@@ -607,9 +610,20 @@ pub(in crate::server) async fn autolabel(
     .await
 }
 
+/// The answer of a route that works on the folder under review while that is missing, as the Review
+/// routes give it (503, `folder_missing`); None when it is there or still to be made.
+fn review_folder_missing(config: &Config) -> Option<Response> {
+    let dir = config.collect.resolved_review_dir(&config.data_root());
+    config
+        .collect
+        .review_folder_problem(&dir)
+        .map(crate::server::review::folder_unavailable)
+}
+
 /// `POST /v1/autolabel/preview` with the fields of the auto-label form
 /// ([`autolabel_from_form`]): 200 `{success: true, ...}`
-/// ([`crate::training::autolabel::preview::AutolabelPreview`]) or 400 `{success: false, message}`.
+/// ([`crate::training::autolabel::preview::AutolabelPreview`]), 400 `{success: false, message}` or 503
+/// `folder_missing` ([`review_folder_missing`]).
 /// It reads every sidecar of the folder, so the pages call it on a click, never while typing.
 /// Nothing is queued or written, and no gate of a real run applies: an answer here does not mean
 /// this machine can run it.
@@ -621,6 +635,9 @@ pub(in crate::server) async fn autolabel_preview(
         let state = shared.current();
         let f = crate::server::form::parse(&body);
         let config = state.config_read().clone();
+        if let Some(missing) = review_folder_missing(&config) {
+            return missing;
+        }
         let preview = autolabel_from_form(&f)
             .and_then(|r| crate::training::autolabel::preview_autolabel(&config, r))
             .and_then(|p| serde_json::to_value(&p).map_err(anyhow::Error::from));

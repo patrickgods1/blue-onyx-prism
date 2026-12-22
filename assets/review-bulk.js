@@ -169,11 +169,6 @@
     var ALL_KEYS = ['bucket', 'scene', 'camera', 'label', 'source', 'date_from', 'date_to', 'time_from', 'time_to'];
     var NO_SOURCE_KEYS = ['bucket', 'scene', 'camera', 'label', 'date_from', 'date_to', 'time_from', 'time_to'];
 
-    // The dry run of accept-auto: frames that match but would not be accepted (`eligible` within
-    // `limit`, less `would_accept`).
-    function notAccepted(j) {
-      return Math.min(j.eligible || 0, j.limit || j.eligible || 0) - (j.would_accept || 0);
-    }
     function some(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
     var bulkBtn = $('rv-accept-auto');
@@ -186,18 +181,18 @@
           none: function (j) {
             if (j.eligible > 0) {
               return [some(j.eligible, 'frame matches', 'frames match') + ', but ' +
-                (j.eligible > j.limit ? 'none of the first ' + j.limit : j.eligible === 1 ? 'it' : 'none') +
+                (j.cannot_accept < j.eligible ? 'none of the first ' + j.cannot_accept : j.eligible === 1 ? 'it' : 'none') +
                 (j.eligible === 1 ? ' cannot' : ' can') + ' be accepted in bulk: review ' +
                 (j.eligible === 1 ? 'it' : 'them') + ' by hand.'];
             }
             return [j.message || 'No unreviewed frame with only auto: accept boxes matches the filters.'];
           },
           confirm: function (j, body, n) {
-            var rejected = j.boxes_rejected || 0, left = notAccepted(j);
+            var rejected = j.boxes_rejected || 0, left = j.cannot_accept || 0;
             return 'Accept ' + some(n, 'frame', 'frames') + ' whose boxes the auto-labeler marked accept? ' +
               (n === 1 ? 'It is' : 'They are') + ' saved as reviewed: ' + some(j.boxes || 0, 'box', 'boxes') + ' accepted' +
               (rejected ? ', ' + some(rejected, 'waiting box', 'waiting boxes') + ' rejected (unconfirmed hints and unwanted classes)' : '') + '.' +
-              (j.eligible > j.limit ? ' ' + j.eligible + ' frames match; one run takes the first ' + j.limit + '.' : '') +
+              (j.more > 0 ? ' ' + j.eligible + ' frames match; one run accepts at most ' + j.limit + '.' : '') +
               (left > 0 ? ' ' + some(left, 'frame that matches', 'frames that match') + ' cannot be accepted in bulk and ' +
                 (left === 1 ? 'is' : 'are') + ' left for you to review.' : '') +
               ' Frames with a box flagged for review are left alone.';

@@ -830,8 +830,9 @@ fn append_index_with(day: &Path, line: &IndexLine, process: bool) -> std::io::Re
 
 /// Make the folder `dir` in a parent that is there. One that exists is success.
 ///
-/// The only way a dataset folder is made: `create_dir_all` would make the whole path again when
-/// the drive it is on is not connected, and frames would then go to the system disk (P1).
+/// The only way a dataset folder and the folders in it are made: `create_dir_all` would make the
+/// whole path again when the drive it is on is not connected, and frames would then go to the system
+/// disk (P1). The dataset folder itself goes through [`super::config::make_dataset_folder`].
 pub fn create_folder(dir: &Path) -> std::io::Result<()> {
     match std::fs::create_dir(dir) {
         Err(_) if dir.is_dir() => Ok(()),
@@ -840,16 +841,20 @@ pub fn create_folder(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Make the day folder `day` (`<dataset>/<scene>/<camera>/<date>`) one level at a time, from the
-/// dataset folder down, each through [`create_folder`]: with the dataset's drive gone it fails with
-/// `NotFound` and makes nothing. Retention removes an emptied day, camera and scene folder, and can
-/// take one of them between two levels here, so a level that vanished is made once more.
+/// dataset folder down ([`super::config::make_dataset_folder`], then [`create_below`]): with the
+/// dataset's drive gone it fails with `NotFound` and makes nothing.
 pub fn create_day(day: &Path) -> std::io::Result<()> {
+    super::config::make_dataset_folder(index_root(day))?;
+    create_below(day)
+}
+
+/// The levels of the day folder `day` below its dataset folder, each through [`create_folder`].
+/// Retention removes an emptied day, camera and scene folder, and can take one of them between two
+/// levels here, so a level that vanished is made once more; the dataset folder never is.
+fn create_below(day: &Path) -> std::io::Result<()> {
     let root = index_root(day);
-    let make = || {
-        let mut levels: Vec<&Path> = day.ancestors().take_while(|p| *p != root).collect();
-        levels.push(root);
-        levels.into_iter().rev().try_for_each(create_folder)
-    };
+    let levels: Vec<&Path> = day.ancestors().take_while(|p| *p != root).collect();
+    let make = || levels.iter().rev().try_for_each(|p| create_folder(p));
     match make() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => make(),
         r => r,
@@ -857,7 +862,8 @@ pub fn create_day(day: &Path) -> std::io::Result<()> {
 }
 
 /// Write `bytes` to `path`, a file of the day folder `day` the caller has just created, through
-/// [`write_atomic`]; when the folder is gone, create it once more ([`create_day`]) and write again. Retention
+/// [`write_atomic`]; when the folder is gone, create it once more ([`create_below`]: a dataset folder
+/// that went too is its drive, and stays gone) and write again. Retention
 /// removes an empty day folder (left by an interrupted write, or emptied by the caps) under
 /// [`INDEX_LOCK_FILE`], and a writer's [`create_day`] can land just before that removal. A
 /// writer does not hold the lock from its [`create_day`] to its index append instead: an import
@@ -868,7 +874,7 @@ pub fn create_day(day: &Path) -> std::io::Result<()> {
 pub fn write_in_day(day: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     match write_atomic(path, bytes) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !day.is_dir() => {
-            create_day(day)?;
+            create_below(day)?;
             write_atomic(path, bytes)
         }
         r => r,
@@ -1999,6 +2005,11 @@ mod tests {
         std::fs::remove_dir_all(drive.join("dataset/ir")).unwrap();
         write_in_day(&day, &day.join("a.jpg"), b"img").unwrap();
         assert!(day.join("a.jpg").is_file());
+        // The dataset folder went between the day folder and the image: the retry makes the levels
+        // below it only.
+        std::fs::remove_dir_all(drive.join("dataset")).unwrap();
+        assert!(write_in_day(&day, &day.join("a.jpg"), b"img").is_err());
+        assert!(!drive.join("dataset").exists());
         // Gone again between two writes.
         std::fs::remove_dir_all(&drive).unwrap();
         assert!(write_frame(&day, "b", &jpeg, &mut rec).is_err());

@@ -1815,6 +1815,32 @@ async fn merged_classes_count_in_the_preview_and_the_class_list() {
     let merged = preview("&rename=truck%3Dcar").await;
     assert_eq!(total(&merged, "car"), Some(car0 + truck0), "{merged}");
     assert_eq!(total(&merged, "truck"), None, "{merged}");
+    // The dataset's drive is gone, and with it the list of days held out for good: the page is
+    // answered, with the reason in the plan's place.
+    let gone = root.join("drive/frames");
+    let (r2, e2, g2) = (root.clone(), export.clone(), gone.clone());
+    let unplugged = test_state_with(move |c| {
+        c.download_dir = Some(r2);
+        c.training.datasets = vec![e2];
+        c.collect.review_dir = Some(g2);
+    });
+    let body = format!("dataset={enc}&scene=all");
+    let (s, _, b) = call(
+        &unplugged,
+        post_form("/v1/train/balance-preview", &body, false),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let why = v["runs"][0]["error"].as_str().unwrap();
+    assert!(
+        why.contains(&gone.display().to_string()) && why.contains("none starts until"),
+        "{v}"
+    );
+    assert!(
+        v["runs"][0]["report"].is_null() && v["success"] == true,
+        "{v}"
+    );
 
     // The class picker's answer: car summed, truck out of the order, kept as a source.
     let (s, text) = get_text(

@@ -2817,8 +2817,18 @@ mod tests {
         );
         assert!(st.last_error.is_none());
 
-        // The drive is there (its folder is made: the first use of a chosen folder).
+        // The drive's folder alone, made again by another writer, is not the drive.
         std::fs::create_dir(&drive).unwrap();
+        st.folder_checked = None;
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r2b", t(90)), 2)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(!s.dir.exists(), "nothing was made");
+        st.folder_checked = Some((s.dir.clone(), Instant::now()));
+
+        // The dataset folder is there.
+        std::fs::create_dir(&s.dir).unwrap();
         st.poll_folder();
         assert!(st.is_disabled(), "asked at most every FREE_CHECK_INTERVAL");
         st.folder_checked = None;
@@ -2839,6 +2849,17 @@ mod tests {
             Handled::Dropped(Dropped::Disk)
         );
         assert!(!drive.exists());
+        // Another writer of the service makes the drive's folder again: no second dataset there.
+        std::fs::create_dir(&drive).unwrap();
+        for (id, at) in [("r4b", 190), ("r4c", 200)] {
+            st.folder_checked = None;
+            assert_eq!(
+                st.handle(frame(&s, positive("a", id, t(at)), 4)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            assert!(!s.dir.exists(), "{id}");
+        }
+        std::fs::remove_dir(&drive).unwrap();
         let now = shared.lock().unwrap().clone();
         assert_eq!(
             (now.dir, now.summary.frames),
@@ -2917,6 +2938,103 @@ mod tests {
         assert!(!st.prune_if_due(&off));
         assert!(!st.is_disabled());
         assert_eq!(st.last_error, None);
+    }
+
+    /// Review round 1 of P1: the drive goes and its folder is made again between two looks (at most
+    /// every [`FREE_CHECK_INTERVAL`]): the write itself does not start a second dataset there, also
+    /// not for a folder the collector made with the frame before.
+    #[test]
+    fn a_drive_folder_made_again_between_two_looks_gets_no_second_dataset() {
+        let tmp = Tmp::new();
+        let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+        std::fs::create_dir(&drive).unwrap();
+        let s = chosen(&drive.join("dataset"));
+        let mut st = store();
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r1", t(0)), 1)),
+            Handled::Saved { .. }
+        ));
+        std::fs::rename(&drive, &away).unwrap();
+        std::fs::create_dir(&drive).unwrap();
+        assert_eq!(
+            st.handle(frame(&s, positive("a", "r2", t(60)), 2)),
+            Handled::Dropped(Dropped::Disk)
+        );
+        assert!(!s.dir.exists());
+        assert!(st.is_disabled());
+        // The drive back: it goes on, with the count of what is there.
+        std::fs::remove_dir(&drive).unwrap();
+        std::fs::rename(&away, &drive).unwrap();
+        st.folder_checked = None;
+        assert!(matches!(
+            st.handle(frame(&s, positive("a", "r3", t(120)), 3)),
+            Handled::Saved { .. }
+        ));
+        assert_eq!(st.summary.frames, 2);
+    }
+
+    /// Review round 1 of P1: a dataset folder (chosen or the default) that is a link to a drive that
+    /// is gone: no frame, no zero counts; right again as soon as the drive is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_dataset_folder_that_links_to_a_gone_drive_is_missing() {
+        for default in [false, true] {
+            let tmp = Tmp::new();
+            let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+            std::fs::create_dir(&drive).unwrap();
+            let link = tmp.0.join("dataset");
+            std::os::unix::fs::symlink(&drive, &link).unwrap();
+            let s = if default {
+                let mut c = CollectConfig {
+                    enabled: true,
+                    ..CollectConfig::default()
+                };
+                c.buckets.positive.per_camera_min_interval_s = 0;
+                Arc::new(CollectSettings::from_config(&c, &tmp.0))
+            } else {
+                chosen(&link)
+            };
+            assert_eq!(s.dir, link);
+            let mut first = store();
+            assert!(matches!(
+                first.handle(frame(&s, positive("a", "r1", t(0)), 1)),
+                Handled::Saved { .. }
+            ));
+            // The service starts with the drive gone.
+            std::fs::rename(&drive, &away).unwrap();
+            let shared = Arc::new(Mutex::new(Status::default()));
+            let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+            assert!(!st.prune_if_due(&s));
+            assert_eq!(st.dir, None, "never adopted as empty (default: {default})");
+            assert_eq!(
+                st.handle(frame(&s, positive("a", "r2", t(60)), 2)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            let e = shared.lock().unwrap().last_error.clone().unwrap().message;
+            assert!(e.contains("is not available"), "{e}");
+            std::fs::rename(&away, &drive).unwrap();
+            st.folder_checked = None;
+            st.poll_folder();
+            let now = shared.lock().unwrap().clone();
+            assert_eq!((now.summary.frames, now.last_error), (1, None));
+        }
+    }
+
+    /// One missing folder replaced by another in the settings: the new one is named.
+    #[test]
+    fn a_second_missing_folder_is_said_too() {
+        let tmp = Tmp::new();
+        let [a, b] = ["one", "two"].map(|d| chosen(&tmp.0.join(d).join("dataset")));
+        let mut st = store();
+        for (s, id) in [(&a, "r1"), (&b, "r2"), (&a, "r3")] {
+            assert_eq!(
+                st.handle(frame(s, positive("a", id, t(0)), 1)),
+                Handled::Dropped(Dropped::Disk)
+            );
+            let e = st.last_error.clone().unwrap().message;
+            assert!(e.contains(&s.dir.display().to_string()), "{e}");
+            assert_eq!(st.missing.as_ref().unwrap().settings.dir, s.dir);
+        }
     }
 
     /// The default folder is made by its first frame; another folder chosen while one is missing is

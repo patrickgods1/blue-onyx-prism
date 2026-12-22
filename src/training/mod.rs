@@ -519,10 +519,20 @@ pub(crate) fn options_with(
 /// The `camera/day` keys of the folder under review's camera days held out for good
 /// (`collect.review_dir`, else the dataset folder;
 /// [`crate::collect::labels::heldout`]): [`dataset::Options::frozen_heldout`]. Empty without the
-/// file; an error when it is newer, damaged or does not read.
+/// file; an error when it is newer, damaged or does not read, or when the folder is missing (its drive
+/// is unplugged: [`crate::collect::CollectConfig::review_folder_problem`]), which is not an empty list.
 pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<String>> {
+    use crate::collect::labels::heldout;
     let dir = config.collect.resolved_review_dir(&config.data_root());
-    let file = crate::collect::labels::heldout::load(&dir).map_err(|e| {
+    let there = match config.collect.review_folder_problem(&dir) {
+        Some(why) => Err(anyhow::anyhow!(
+            "The list of camera days held out for good ({}) cannot be read. {}",
+            heldout::FILE,
+            why.trim_end_matches('.')
+        )),
+        None => heldout::load(&dir),
+    };
+    let file = there.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}. A training run reads it to keep those camera days out of training, so none \
              starts until it reads"
@@ -1551,6 +1561,47 @@ mod tests {
         assert!(e.contains("damaged") && e.contains("none starts"), "{e}");
         assert!(plan_job(&c, req.clone(), &mac(), None).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The list of a folder that is not there (its drive is unplugged) is not an empty list: no run
+    /// and no preview starts without it. A dataset folder still to be made has none.
+    #[test]
+    fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
+        let root = std::env::temp_dir().join(format!("bop-frozen-gone-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let req = request(TrainFamily::Yolo26, "n");
+        let with = |dir: Option<PathBuf>, review_dir: Option<PathBuf>| {
+            let mut c = Config {
+                download_dir: Some(root.clone()),
+                ..Config::default()
+            };
+            c.collect.dir = dir;
+            c.collect.review_dir = review_dir;
+            c
+        };
+        // The default folder, and a chosen one in a folder that is there: not made yet.
+        for fresh in [with(None, None), with(Some(root.join("frames")), None)] {
+            assert_eq!(frozen_heldout(&fresh).unwrap(), Default::default());
+            plan_job(&fresh, req.clone(), &mac(), None).unwrap();
+        }
+        let gone = root.join("drive").join("frames");
+        for c in [
+            with(Some(gone.clone()), None),
+            with(None, Some(gone.clone())),
+        ] {
+            for e in [
+                plan_job(&c, req.clone(), &mac(), None).unwrap_err(),
+                preview_plan(&c, &req).unwrap_err(),
+            ] {
+                let e = e.to_string();
+                assert!(
+                    e.contains(&gone.display().to_string()) && e.contains("none starts until"),
+                    "{e}"
+                );
+            }
+        }
+        assert!(!gone.exists() && !root.join("drive").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

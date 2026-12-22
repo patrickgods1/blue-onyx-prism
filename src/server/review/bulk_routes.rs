@@ -118,11 +118,11 @@ impl BulkBody {
 
 /// `POST /v1/review/accept-auto` with `{bucket?, scene?, camera?, label?, source?, date_from?,
 /// time_from?, date_to?, time_to?, dry_run, limit?}` (empty = any, [`BulkBody`]): the unreviewed frames of those filters whose auto-label triage alone
-/// settles them (`auto=accept`, [`labels::auto_accept_eligible`]) saved as reviewed, at most
-/// `limit` (default 500; [`bulk::bulk_accept`]). `dry_run` only counts them: `eligible`, `limit`, and
-/// for the frames within the limit, by the code that accepts, `would_accept` (a frame that would fail is not
-/// among them), `boxes` (accepted) and `boxes_rejected` (pending boxes rejected). The run answers the
-/// last two as it did them.
+/// settles them (`auto=accept`, [`labels::auto_accept_eligible`]) saved as reviewed, in
+/// queue order until `limit` are (default 500; [`bulk::bulk_accept`]). `dry_run` only counts them, by
+/// the code that accepts: `eligible`, `limit`, `would_accept`, `boxes` (accepted) and `boxes_rejected`
+/// (pending boxes rejected). Both answer `cannot_accept`, the frames looked at that hold nothing to
+/// accept or failed, and `more`, the eligible frames left for another run (0 when it would accept none).
 pub(in crate::server) async fn accept_auto(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -151,12 +151,15 @@ pub(in crate::server) async fn accept_auto(
             &|_| true,
         );
         let eligible = o.eligible;
+        let cannot_accept = o.left + o.failed_count;
         if dry_run {
             return success(serde_json::json!({
                 "eligible": eligible,
                 "limit": limit,
                 "accepted": 0,
                 "would_accept": o.would_accept,
+                "cannot_accept": cannot_accept,
+                "more": o.more,
                 "boxes": o.boxes,
                 "boxes_rejected": o.rejected,
                 "frames": o.done,
@@ -168,16 +171,22 @@ pub(in crate::server) async fn accept_auto(
             o.done_count
         );
         push_failed(&mut message, o.failed_count, "not accepted", "review");
-        push_past_limit(&mut message, eligible, limit, "more eligible");
+        if o.left > 0 {
+            message.push_str(&format!(" {}", o.left_line()));
+        }
+        push_past_limit(&mut message, limit + o.more, limit, "more eligible");
         tracing::info!(
             accepted = o.done_count,
             failed = o.failed_count,
+            left = o.left,
             eligible,
             "review: auto-labels bulk accepted"
         );
         success(serde_json::json!({
             "eligible": eligible,
             "accepted": o.done_count,
+            "cannot_accept": cannot_accept,
+            "more": o.more,
             "boxes": o.boxes,
             "boxes_rejected": o.rejected,
             "failed": o.failed,

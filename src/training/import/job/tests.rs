@@ -1861,8 +1861,18 @@ fn an_import_never_makes_the_folder_of_a_drive_that_is_gone() {
         .to_string();
     assert!(e.contains("is not available"), "{e}");
     assert!(!drive.exists());
-    // Planned while it was there, gone when the queue comes to it.
+    // A new folder in one that is not there either, no drive involved: what to do is said.
+    assert!(
+        e.contains(&format!("{}, the folder above it", drive.display())),
+        "{e}"
+    );
+    assert!(e.contains("create this folder if it is new"), "{e}");
+    // Something else makes the drive's folder again: still refused, for a folder said to be missing.
     std::fs::create_dir(&drive).unwrap();
+    assert!(plan_import(&cfg, req.clone(), &none).is_err());
+    assert!(!drive.join("dataset").exists());
+    // Planned while it was there, gone when the queue comes to it.
+    cfg.collect.dir = Some(drive.join("new"));
     let job = plan_import(&cfg, req, &none).unwrap();
     std::fs::remove_dir(&drive).unwrap();
     let (r, stages) = run(&job, &ImportFake::new(0, 0));
@@ -1870,9 +1880,38 @@ fn an_import_never_makes_the_folder_of_a_drive_that_is_gone() {
     assert!(e.contains("is not available"), "{e}");
     assert!(stages.is_empty(), "before any work: {stages:?}");
     assert!(!drive.exists());
-    // Back: the same job writes its frame.
-    std::fs::create_dir(&drive).unwrap();
+    // Its folder is there: the same job writes its frame.
+    std::fs::create_dir_all(drive.join("new")).unwrap();
     let (r, _) = run(&job, &ImportFake::new(0, 0));
     assert_eq!(r.unwrap().result["frames"], 1);
-    assert_eq!(records(&drive.join("dataset")).len(), 1);
+    assert_eq!(records(&drive.join("new")).len(), 1);
+}
+
+/// Review round 1 of P1: an import whose dataset folder goes while it writes (a volume that is the
+/// dataset folder, so its parent stays) names the folder and the frames it had written.
+#[test]
+fn an_import_whose_volume_goes_says_so_and_what_it_wrote() {
+    let t = tmp("detached");
+    let root = &t.0;
+    std::fs::create_dir_all(root.join("snaps")).unwrap();
+    std::fs::write(root.join("snaps/Gate.20240101_120000.jpg"), jpeg(1, false)).unwrap();
+    let mut req = ImportRequest::new(ImportSource::Path(root.join("snaps")));
+    req.license_confirmed = true;
+    req.selection = Selection::Dhash;
+    let volume = root.join("volume");
+    req.out_dir = Some(volume.clone());
+    let none = capability::capability(&HardwareInfo::new("linux", "x86_64", vec![]), None);
+    let job = plan_import(&config(root), req, &none).unwrap();
+    // The import makes the folder itself, and nothing has looked at it since.
+    let (r, _) = run(&job, &ImportFake::new(0, 0));
+    assert_eq!(r.unwrap().result["frames"], 1);
+    std::fs::remove_dir_all(&volume).unwrap();
+    let guard = disk::Guard::new(&job.work, &volume);
+    guard.note("1 frame was written before".into());
+    let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let e = job.explain(anyhow::Error::from(io).context("creating a folder"), &guard);
+    let e = e.to_string();
+    assert!(e.contains("is not available"), "{e}");
+    assert!(e.contains(&volume.display().to_string()), "{e}");
+    assert!(e.ends_with("1 frame was written before"), "{e}");
 }
