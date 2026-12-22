@@ -3,7 +3,7 @@
 # - git tag X.Y.Z && git push origin X.Y.Z
 # - Edit the draft release created by this workflow and publish it
 # Nothing is built unless CI passed on the tagged commit (job ci-green, packaging/release/): it waits
-# while CI still runs (up to 80 min) and refuses, naming them, when a workflow run or check did
+# while CI still runs (up to 100 min) and refuses, naming them, when a workflow run or check did
 # not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
 # checks and uninstalls them on the runner, and uploads them next to the archive.
@@ -35,7 +35,7 @@ jobs:
   ci-green:
     name: CI passed on the commit
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     permissions:
       contents: read
       checks: read

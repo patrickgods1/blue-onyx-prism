@@ -3,14 +3,14 @@
 # for the commit's check runs and workflow runs and lets ci_green.py decide; while CI still runs
 # (a tag pushed right after the merge), asks again every POLL_SECONDS.
 # Env: SHA (the commit), GITHUB_REPOSITORY (owner/repo), GH_TOKEN (checks: read, actions: read).
-# Optional: WAIT_RUNNING_MIN (80: a cold CI run takes about 40 min), WAIT_MISSING_MIN (10: how
+# Optional: WAIT_RUNNING_MIN (100: a cold CI run takes about an hour), WAIT_MISSING_MIN (10: how
 # long a CI run that has not appeared yet is waited for), POLL_SECONDS (60).
 set -euo pipefail
 
 : "${SHA:?SHA is the commit to check}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is owner/repo}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WAIT_RUNNING_MIN="${WAIT_RUNNING_MIN:-80}"
+WAIT_RUNNING_MIN="${WAIT_RUNNING_MIN:-100}"
 WAIT_MISSING_MIN="${WAIT_MISSING_MIN:-10}"
 POLL_SECONDS="${POLL_SECONDS:-60}"
 WORK="$(mktemp -d)"

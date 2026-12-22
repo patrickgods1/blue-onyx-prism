@@ -59,7 +59,7 @@ Bumping a pin:
    `packaging/release/wait-ci-green.sh`) refuses to build unless `ci.yml` ran on the tagged commit, the
    latest run of every workflow on that commit passed (a cancelled one does not count as passed; a
    workflow that did not run there is no problem, except `ci.yml`) and so did every check, waiting up to
-   80 minutes for running ones. Tag only a commit whose workflows already finished green, or the release
+   100 minutes for running ones. Tag only a commit whose workflows already finished green, or the release
    waits, then refuses.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
    version, or the release workflow fails.

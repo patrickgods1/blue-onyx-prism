@@ -2,8 +2,9 @@
 # then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
 # without releasing anything. release.yml runs the same build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
-# installer or the upgrade is caught before a release, not by it. About 15-25 min per runner, in
-# parallel with CI (the Windows build dominates); a newer push to the same PR cancels the run.
+# installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
+# (slowest green jobs: Linux 20, macOS 32, Windows 36), in parallel with CI; a newer push to the
+# same PR cancels the run.
 name: packaging
 
 on:
@@ -102,9 +103,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Limits: at least twice the slowest green run of the step (24, 3 and 6 min).
+      # Limits: at least twice the slowest green run of the step (28, 3 and 10 min).
       - name: Build release
-        timeout-minutes: 50
+        timeout-minutes: 60
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
       - name: Lint shell scripts
         if: runner.os == 'Linux'

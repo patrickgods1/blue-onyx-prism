@@ -31,11 +31,11 @@ jobs:
     name: build-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A hung test (e.g. a provider deadlock) must not hold a runner for the default 6 h. A cold
-    # Windows build plus the release build and every test takes about 40 min (slowest green job
-    # of the last 60 runs: Windows 35, macOS 25, Ubuntu 18). The long steps have their own
+    # build plus the release build and every test takes up to about an hour (slowest green job
+    # of the last 80 runs: macOS 60, Windows 55, Ubuntu 39). The long steps have their own
     # limits below, at least twice the slowest green run of that step, so a hang costs one step's
     # limit; this one catches the sum.
-    timeout-minutes: 70
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +88,7 @@ jobs:
       # Fixture-dependent tests are #[ignore]d here; they run in "Integration tests (real models)".
       # --no-fail-fast: the first failing test binary must not hide the others.
       - name: Unit tests (no OpenVINO needed)
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: cargo test --locked --no-fail-fast
       # Also after a failure above: the two builds fail for different reasons.
       - name: Unit tests (OpenVINO only)
@@ -99,7 +99,7 @@ jobs:
         if: runner.os == 'Linux'
         run: df -h .
       - name: Build release (all binaries)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: cargo build --locked --release --bins
       # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
       - name: Fetch OpenVINO runtime
