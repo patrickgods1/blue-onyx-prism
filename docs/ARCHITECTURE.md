@@ -1508,9 +1508,10 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - After a save that did not land, `whenFree` in `assets/review.js` refreshes the counts only: the frame and
   the error stay. A result is added after that error (`sayToo`), which goes when its frame goes (`sayHere`).
 - `save` in `assets/review.js` calls off a frame change still on its way (`callOffNext`) and stops a drag
-  (`abortGesture`) before it reads the boxes. Any other edit during a drag ends it first (`snapshot` calls
-  `endDrag`), so the undo step `abortGesture` takes back is always the drag's own. A frame that was coming
-  goes back where it came from (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
+  (`abortGesture`) before it reads the boxes. Every other key ends a drag first, where the box is (`endDrag`
+  in the keydown handler; not Space and `h`), and so does an edit that comes without a key (`snapshot`). The
+  undo step `abortGesture` takes back is then always the drag's own. A frame that was coming goes back where it
+  came from (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
   answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
   the save may still land: `cur.sent` keeps what it sent and words the next refusal.

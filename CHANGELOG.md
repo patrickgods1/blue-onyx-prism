@@ -53,7 +53,7 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   while the other frames are counted.
 - **A decision made in Review while you drag a box is kept.** With the mouse button still down, a key such as
   Reject could be lost when a second finger or a save stopped the drag, and Delete could move another box to
-  the deleted one's place. Now any other edit ends the drag where it is.
+  the deleted one's place. Now any other key ends the drag where the box is.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
   used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the

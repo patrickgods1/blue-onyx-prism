@@ -429,13 +429,16 @@
     dirty = true;
   }
 
-  // Any other edit during a move / resize ends it where it is, a finished undo step under the
-  // edit's own: while one runs, its step is the last one (abortGesture takes that off again).
-  function endDrag() {
+  // Any other edit, and any key but save and the held ones, ends a running move / resize where it
+  // is, a finished undo step under the edit's own: while one runs, its step is the last one
+  // (abortGesture takes that off again). `show`: nothing after it surely draws the box as it is now.
+  function endDrag(show) {
     var g = gesture;
     if (!g || (g.mode !== 'move' && g.mode !== 'resize')) return;
     gesture = null;
-    if (g.snapped) boxes()[g.idx].bbox = boxes()[g.idx].bbox.map(round1);
+    if (!g.snapped) return;
+    boxes()[g.idx].bbox = boxes()[g.idx].bbox.map(round1);
+    if (show) refresh();
   }
 
   // A pending model box saving rejects unless accepted (suppressed, below threshold, ...).
@@ -838,6 +841,7 @@
   // selected.
   function finishAdjust() {
     if (!cur) return;
+    endDrag();
     var at = adjusting();
     R.endAdjust(boxes());
     lastNudge = null;
@@ -2915,7 +2919,7 @@
   function setState(i, state, why) {
     var b = boxes()[i];
     if (!b) return;
-    endDrag();
+    endDrag();   // its button, reached with Tab and Enter
     // Confirming a box already checked in that state only moves on (no undo step).
     if (!(b.state === state && b._checked)) {
       snapshot();
@@ -3175,7 +3179,7 @@
         sayToo('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
         return null;
       }
-      endDrag();   // the button may be let go over the question, unseen
+      endDrag(true);   // the button may be let go over the question, unseen
       if (!window.confirm(verb + ' ' + j.boxes + ' pending ' + b.label + ' box(es) at this spot on ' + j.eligible +
         ' unreviewed ' + cam + ' frame(s)?' + (accept ? '' : (b.reject_reason ? ' Reason: ' + reasonText(b.reject_reason) + '.' : '')) +
         ' The frames stay unreviewed; this frame changes here (save it as usual).')) {
@@ -3364,7 +3368,7 @@
 
   function doUndo() {
     if (!cur || !undo.length) return;
-    endDrag();
+    endDrag();   // as in setState
     // The selection goes back with the boxes: to the box the undone step changed.
     var u = JSON.parse(undo.pop());
     var wasBox = boxes()[selected];
@@ -3422,7 +3426,6 @@
   function nudge(dx, dy) {
     var b = boxes()[selected];
     if (!b) return false;
-    endDrag();
     var now = Date.now();
     if (!(lastNudge && lastNudge.i === selected && now - lastNudge.t < 1000)) snapshot();
     else dirty = true;
@@ -3442,7 +3445,7 @@
   //   inside the selected box: `move`; left elsewhere: `draw`.
   // A gesture whose pointer moves less than CLICK_CSS is a click on pointerup (select the
   // smallest box under the point; a click on an edge or handle keeps the selection). A move /
-  // resize takes one undo snapshot when it starts moving; another edit ends it (endDrag).
+  // resize takes one undo snapshot when it starts moving; another edit or a key ends it (endDrag).
 
   // The pointer's canvas point: frame pixels at zoom 1 (the buffer's own size does not matter).
   function canvasPoint(ev) {
@@ -5174,6 +5177,9 @@
     if (act === 'held') return;
     // A keyboard on a touch device: the notice first, and this key does nothing.
     if (keyTable.notice.due(true)) { keyTable.notice.show(); return; }
+    // As if the button were let go first: most keys decide a box or bring another one into view. A
+    // save takes the drag back (abortGesture), a held key only changes how the frame looks or drags.
+    if (!/^(save|pan|hide)$/.test(act)) endDrag(true);
     KEY_ACTIONS[act](ev);
   });
 
