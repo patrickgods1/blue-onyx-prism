@@ -58,7 +58,8 @@ Bumping a pin:
    `release.yml` checks this itself. Its first job (`ci-green`, `packaging/release/wait-ci-green.sh`)
    refuses to build unless `ci.yml` ran on the tagged commit and every check, and the latest run of every
    other workflow that ran on it, passed; a cancelled run did not pass. It waits up to 100 minutes for
-   running ones. Tag only a commit whose workflows already finished green, or the release waits, then refuses.
+   running ones. Tag only a commit whose workflows already finished green, or the release waits for them and
+   refuses if one does not pass in time.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
    version, or the release workflow fails.
 3. Manual NVIDIA check (CUDA/TensorRT cannot run on hosted runners). The pinned CUDA build of ONNX

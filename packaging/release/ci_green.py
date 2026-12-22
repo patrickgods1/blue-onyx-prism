@@ -15,8 +15,8 @@ Rules:
 - Every `--require`d workflow (path as in `.github/workflows/ci.yml`) has a run on the commit.
 - The latest run of every workflow of this repository (path under `.github/workflows/`) on the
   commit is completed with success, neutral or skipped. A run cancelled while pending, one that
-  failed to start and one still queued have no check runs, so only the run shows them. A workflow
-  that is not required and has no run (its path filters) is no problem.
+  failed to start and one whose jobs GitHub has not created yet have no check runs, so only the
+  run shows them. A workflow that is not required and has no run (its path filters) is no problem.
 - No check run on the commit failed: every one is completed with success, neutral or
   skipped. Of check runs with one name in one workflow, the latest counts (a re-run replaces).
 
