@@ -41,7 +41,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A camera day is never trained on and tested on because two exports split it differently.** With several
   exports ticked, one could hold a day out while another had other frames of the same camera and day to train
   on. Frames of one day are near copies, so the scores read too high. Such a day is now used for testing only,
-  and the run names the days and the exports; when nothing is left to train on, it says which export to untick.
+  and the run names the days and the exports. When nothing is left to train on, the run is refused, and says
+  which export to leave out, or to use alone, where that helps.
   A new run of such mixed exports has another held-out set, so its scores no longer compare with those of
   older runs. Runs of exports that agree are unchanged.
 - **Review no longer loses or misplaces an edit made while a save is on its way.** The frame could still be

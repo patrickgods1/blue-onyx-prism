@@ -255,6 +255,19 @@ pub fn assign_splits(groups: &BTreeSet<Group>, cfg: &SplitConfig) -> BTreeMap<Gr
     out
 }
 
+/// An export folder's name as a time in the process-wide zone ([`export_when_in`]): how the pages
+/// name an export.
+pub fn export_when(name: &str) -> String {
+    export_when_in(crate::clock::zone(), name)
+}
+
+/// The export folder `name` (a frame stamp such as `20261106T064704883Z` from before the time
+/// zone setting, or `20261106T064704883-0800` since; [`crate::clock::parse_frame_stamp`]) as a
+/// time in `zone`; the folder's name for any other.
+pub fn export_when_in(zone: crate::clock::Zone, name: &str) -> String {
+    crate::clock::parse_frame_stamp(name).map_or_else(|| name.to_string(), |t| zone.display(t))
+}
+
 /// The flat file name of a frame in an export: `<scene>.<camera>.<date>.<stem>.jpg` (no
 /// component may contain a `.`, so it parses back with [`parse_flat_name`]).
 pub fn flat_name(r: &Rel) -> String {

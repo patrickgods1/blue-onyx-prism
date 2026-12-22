@@ -496,7 +496,7 @@ out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else 
   `train prepare`) until it reads; nothing moves or rewrites it.
 - The dataset check's fold runs ignore it (their split is the fold).
 
-**Camera days the exports disagree about.** When one ticked export holds out frames of a camera day and
+**Camera days the exports disagree about.** When one export of a run holds out frames of a camera day and
 another has other frames of the same camera and day that it does not hold out (an export of another split, or
 a flat folder without one), the whole day is used for testing only (`dataset::disputed_days`). Frames of one
 day are near copies: a run that trained on some of them and was tested on the others would score too high.
@@ -510,11 +510,13 @@ day are near copies: a run that trained on some of them and was tested on the ot
 - It applies with `training.heldout_share` 0 too, as the exports' own split does.
 - When the exports' split then leaves nothing to train on and no public frames are mixed in, the other days
   are split again by `training.heldout_share`, also those an export held out; with a share of 0, or a single
-  other day, they all train. When no day is left at all, the run is refused, and the message names the days,
-  the exports and the one to untick.
+  other day, they all train. A day held out for good never does. The warning says so.
+- When no day is left at all, the run is refused, and the message names the days and the exports. It names an
+  export to leave out, or the only one to use, when a run without it, or of it alone, has frames to train on
+  and to be tested on (each is tried); otherwise it says to review frames from other camera days.
 - The held-out set of such a run differs from the one an older version made of the same exports, so
   `heldout_fingerprint` does too, and the two runs do not compare.
-- To get the day back into training, untick one of the exports, or export again so that they agree.
+- A day trains only when the exports agree about it: to change this, export again with one split.
 
 ### Assembly
 

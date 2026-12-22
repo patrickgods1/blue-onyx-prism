@@ -1904,7 +1904,7 @@ flowchart TD
   `MIN_VALID_GROUPS` (3) camera days it falls back to a frame-by-frame split, with a warning.
 - Validation adds whole days up to `VALID_CLASS_FLOORS`.
 - Listed held-out days (`Options.frozen_heldout`) are held out even from an older export's train split.
-- A camera day the ticked exports disagree about (held out in one, not in another) is used for testing only,
+- A camera day the exports of a run disagree about (held out in one, not in another) is used for testing only,
   with a warning (`disputed_days`, `Stats.disputed_days`): frames of one day are near copies, so the scores
   would read too high. It is found after the duplicates are removed and then treated like a listed day, so no
   fallback split trains on it; but where one other day is left, that day trains whole instead of being split
