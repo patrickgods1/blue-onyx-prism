@@ -55,6 +55,10 @@ STOPS.concat(ENDS).forEach((t) => assert.strictEqual(rule(false, false, at(t)), 
   assert.strictEqual(r(key('ArrowDown', { place: 'field', alt: true })), 'block');
   assert.strictEqual(r(key('F4', { alt: true })), 'browser', 'closes the window');
   STOPS.forEach((t) => assert.strictEqual(r(at(t, 'field')), t === 'pointerdown' ? 'browser' : 'block', t));
+  // Keys that only set a held state reach the page (Space may still be down on the next frame, where
+  // a drag then pans); the browser does nothing with them. An open dialog's stay its own.
+  assert.strictEqual(r(key(' ', { hold: true })), 'page');
+  assert.strictEqual(r(key(' ', { hold: true, place: 'dialog' })), 'pass');
   // Leaving through a link, and the shell's own controls.
   STOPS.forEach((t) => assert.strictEqual(r(at(t, 'link')), 'pass', t));
   ['link', 'shell'].forEach((place) => {
@@ -89,19 +93,21 @@ const L = globalThis.ReviewLock;
 const target = () => { const on = []; return { on: on, addEventListener: (t, f, capture) => { assert.strictEqual(capture, true, t); on.push([t, f]); } }; };
 const page = () => {
   const root = target(), doc = target(), shown = [];
-  doc.dialog = false; doc.body = {}; doc.documentElement = {};
+  const none = () => null;
+  doc.dialog = false; doc.body = { closest: none, out: true }; doc.documentElement = { closest: none, out: true };
   doc.querySelector = (q) => { assert.strictEqual(q, 'dialog[open]'); return doc.dialog ? {} : null; };
-  const lock = L.init({ root: root, doc: doc, show: (t) => shown.push(t) });
+  const lock = L.init({ root: root, doc: doc, holds: (ev) => ev.key === 'h', show: (t) => shown.push(t) });
   // An element of kind `sel` (what `closest` finds), in the Review root or not.
   const el = (sel, out) => ({ closest: (q) => (q === sel ? {} : null), out: out });
   root.contains = (t) => !t.out;
-  // Fires one event: whether the page's own handlers get it, and whether its default stays.
+  // Fires one event, at the document's listeners and, inside the root, at the root's: whether the
+  // page's own handlers get it, and whether its default stays.
   const fire = (type, o) => {
-    const ev = Object.assign({ type: type, target: { closest: () => null }, detail: /click|mousedown/.test(type) ? 1 : 0 }, o);
+    const ev = Object.assign({ type: type, target: { closest: none }, detail: /click|mousedown/.test(type) ? 1 : 0 }, o);
     let page = true, dflt = true;
     ev.stopImmediatePropagation = () => { page = false; };
     ev.preventDefault = () => { dflt = false; };
-    doc.on.concat(root.on).forEach(([t, f]) => { if (t === type && page) f(ev); });
+    doc.on.concat(ev.target.out ? [] : root.on).forEach(([t, f]) => { if (t === type && page) f(ev); });
     return page ? (dflt ? 'pass' : 'no default') : (dflt ? 'browser' : 'block');
   };
   const down = (k, o) => fire('keydown', Object.assign({ key: k, code: 'Key' + k }, o));
@@ -127,8 +133,24 @@ const page = () => {
   assert.strictEqual(q.down('Enter', { target: q.el('a[href]', true) }), 'browser');
   assert.strictEqual(q.down('Enter', { target: q.el('button', true) }), 'browser', 'the shell');
   assert.strictEqual(q.down('Enter', { target: q.el('button') }), 'block');
-  assert.strictEqual(q.down('Enter', { target: q.doc.body }), 'block');
+  // No focus: keys land on the body, or on html, outside the root.
+  [q.doc.body, q.doc.documentElement].forEach((t) => {
+    assert.strictEqual(q.down('Enter', { target: t }), 'block');
+    assert.strictEqual(q.down('s', { target: t }), 'block');
+  });
+  // Outside Review the pointer does what it does.
+  ['pointerdown', 'mousedown', 'click'].forEach((t) => assert.strictEqual(q.fire(t, { target: q.el('button', true) }), 'pass', t));
+  // Cmd counts as Ctrl, Alt is seen; a key that sets a held state reaches the page.
+  assert.strictEqual(q.down('s', { metaKey: true }), 'block');
+  assert.strictEqual(q.down('r', { metaKey: true }), 'browser');
+  assert.strictEqual(q.down('r', { ctrlKey: true }), 'browser');
+  assert.strictEqual(q.down('ArrowLeft', { altKey: true }), 'browser');
+  assert.strictEqual(q.down('h'), 'no default');
+  // One the browser had under the lock: its repeats after it are not the page's either.
+  assert.strictEqual(q.down('Escape'), 'browser');
   q.lock.end(mine);
+  assert.strictEqual(q.down('Escape', { repeat: true }), 'browser');
+  assert.strictEqual(q.down('Escape'), 'pass');
 
   // A key held into the lock, and one pressed in it: stopped after it too, until pressed again.
   let p = page();
@@ -169,8 +191,13 @@ const page = () => {
   me = p.lock.start('Saving', () => {}); p.lock.end(me);
   p.fire('pointerup');
   assert.strictEqual(p.fire('click'), 'block', 'down since before the save');
+  assert.strictEqual(p.fire('dblclick', { detail: 2 }), 'block');
+  // ... let go during it, the click only after it (a finger's mouse events come later).
+  p.fire('pointerdown'); me = p.lock.start('Saving', () => {}); p.fire('pointerup'); p.lock.end(me);
+  assert.strictEqual(p.fire('click'), 'block');
   p.fire('pointerdown'); p.fire('pointerup');
   assert.strictEqual(p.fire('click'), 'pass');
+  assert.strictEqual(p.fire('dblclick', { detail: 2 }), 'pass');
   // The click that saves: its pointer is up by then, so the next click is free.
   me = p.lock.start('Saving', () => {}); p.lock.end(me);
   assert.strictEqual(p.fire('click'), 'pass');
@@ -223,6 +250,10 @@ const page = () => {
   p.lock.end(me);
   tick(10 * L.MAX_MS);
   assert.strictEqual(late, 1, 'an ended lock has no limit left');
+  // Whatever `late` does, the page is free after it.
+  me = p.lock.start('Saving', () => { throw new Error('late failed'); });
+  assert.throws(() => tick(L.MAX_MS), /late failed/);
+  assert.strictEqual(p.lock.on(), false);
 
   // The sign-in dialog holds the request: no limit meanwhile, its keys are its own; the time
   // counts from when it closes.

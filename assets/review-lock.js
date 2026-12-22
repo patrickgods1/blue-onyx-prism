@@ -21,8 +21,9 @@
   // a save given up on may still land.
   var MAX_MS = 20000;
 
-  // `c`: `root` (the Review root), `doc` (the document) and `show(text)` (the lock's line and look;
-  // '' takes them away). Returns:
+  // `c`: `root` (the Review root), `doc` (the document), `holds(ev)` (whether the key only sets a
+  // held state: lockRule's `hold`) and `show(text)` (the lock's line and look; '' takes them away).
+  // Returns:
   //   start(text, late)  the lock from now: {signal, live, landed: set by the caller once the save
   //                      went through}; `late()` runs when MAX_MS is over, just before the lock ends
   //   say(me, text)      what it waits for now
@@ -108,13 +109,13 @@
         old = stale && ev.detail > 0;
       }
       var what = rule(!!held, old, {
-        type: ev.type, place: placeOf(ev), key: ev.key, ctrl: !!(ev.ctrlKey || ev.metaKey), alt: !!ev.altKey
+        type: ev.type, place: placeOf(ev), key: ev.key, ctrl: !!(ev.ctrlKey || ev.metaKey), alt: !!ev.altKey,
+        hold: ev.type === 'keydown' && c.holds(ev)
       });
       // By the presses, not the keyups: macOS sends none for a key let go while Cmd is down.
       if (ev.type === 'keydown' && !ev.repeat && what !== 'block') keys[code] = true;
-      if (what === 'pass') return;
-      ev.stopImmediatePropagation();
-      if (what === 'block') ev.preventDefault();
+      if (what === 'block' || what === 'page') ev.preventDefault();
+      if (what === 'block' || what === 'browser') ev.stopImmediatePropagation();
     }
 
     stops.forEach(function (t) { (t === 'keydown' ? doc : root).addEventListener(t, guard, true); });

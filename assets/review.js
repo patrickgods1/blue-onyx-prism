@@ -197,6 +197,7 @@
   var lockLine = $('rv-lock');
   var lock = window.ReviewLock.init({
     root: root, doc: document,
+    holds: function (ev) { return /^(pan|hide)$/.test(K.resolve(ev)); },
     show: function (text) {
       lockLine.setAttribute('aria-live', text && lockLine.textContent ? 'off' : 'polite');
       lockLine.textContent = text;
@@ -305,8 +306,8 @@
     if (!line) { line = el('span', 'rv-msg-in'); msg.appendChild(line); }
     return line;
   }
-  var msgHere = null;   // set while the message is an error about the frame on screen: {text, btn} (sayHere)
-  // `text` may name keys as `{action}` (K.fill). `btn`: a button after it.
+  var msgHere = null;   // set while the message is an error about the frame on screen: {text, btns} (sayHere)
+  // `text` may name keys as `{action}` (K.fill). `btn`: a button after it, or a list of them.
   function say(text, isError, ok, btn) {
     msgHere = null;
     if (text) text = K.fill(text);
@@ -315,7 +316,7 @@
     msgSeq++;
     msg.textContent = '';
     if (text) msgLine().appendChild(el('span', 'rv-msg-text', text));
-    if (btn) msgLine().appendChild(btn);
+    [].concat(btn || []).forEach(function (b) { msgLine().appendChild(b); });
     msg.title = text || '';
     msg.className = 'form-msg' + (isError ? ' error-text' : (ok ? ' ok-text' : ''));
     if (msgTimer) clearTimeout(msgTimer);
@@ -330,12 +331,12 @@
   // An error about the frame on screen (its save): it goes when the frame goes (loadFrame, runNext).
   function sayHere(text, btn) {
     say(text, true, false, btn);
-    msgHere = { text: text, btn: btn };
+    msgHere = { text: text, btns: [].concat(btn || []) };
   }
   // The result of something else: after such an error and its button, not instead of them.
-  function sayToo(text, isError) {
-    if (!msgHere) say(text, isError);
-    else if (msgHere.text.indexOf(text) < 0) sayHere(msgHere.text + ' ' + text, msgHere.btn);
+  function sayToo(text, isError, btn) {
+    if (!msgHere) say(text, isError, false, btn);
+    else if (msgHere.text.indexOf(text) < 0) sayHere(msgHere.text + ' ' + text, msgHere.btns.concat(btn || []));
   }
   // Opens the message when its line cuts it: in place over its line; or while the line is out of
   // sight (msgUnseen), then just above the bars at the screen's foot (`rv-msg-float`, style.css). A
@@ -3056,7 +3057,7 @@
   // ---- repeats and spots: what this camera's earlier decisions and runs remember -------------
   // review-spots.js: the repeats history and the spots of each camera.
   var spotMemory = window.ReviewSpots.init({
-    api: api, postJson: postJson, say: say, refresh: refresh, current: current
+    api: api, postJson: postJson, say: sayToo, refresh: refresh, current: current
   });
   var REPEAT_IOU = spotMemory.REPEAT_IOU, REPEAT_MIN = spotMemory.REPEAT_MIN;
   var ACCEPT_SPOT_IOU = spotMemory.ACCEPT_SPOT_IOU;
@@ -3078,10 +3079,13 @@
       reloadSpots(cam);
       // Right here: {park} moved on to the next box, and {undo} undoes the accept but not the spot.
       if (j.new) {
-        say('Parked spot saved: auto-label runs accept ' + label + ' here from now on. ', false, false,
-          button('Forget this spot', function () { forgetSpot(j.spot); }, 'small secondary'));
-      } else say('This spot was already marked parked, since ' + j.spot.from + '.');
-    }).catch(function (e) { say('Accepted, but the spot was not saved: ' + e.message, true); });
+        var forget = button('Forget this spot', function () {
+          if (msgHere) msgHere.btns = msgHere.btns.filter(function (b) { return b !== forget; });
+          forgetSpot(j.spot);
+        }, 'small secondary');
+        sayToo('Parked spot saved: auto-label runs accept ' + label + ' here from now on. ', false, forget);
+      } else sayToo('This spot was already marked parked, since ' + j.spot.from + '.');
+    }).catch(function (e) { sayToo('Accepted, but the spot was not saved: ' + e.message, true); });
     setState(i, 'accepted');
   }
 
@@ -3125,7 +3129,9 @@
   }
 
   // "Reject / accept this spot on every unreviewed frame of the camera": counts first, asks, then
-  // the server edits the other frames and this frame's matching boxes change here (unsaved).
+  // this frame's matching boxes change here (unsaved) and the server edits the other frames. This
+  // frame first: a save before the answer holds the decision. The question and the outcome wait for
+  // a save on its way; the question is about the frame it was asked on, never over another one.
   function spotEverywhere(i, accept) {
     var b = boxes()[i];
     if (!cur || !b || b.source === 'human') return;
@@ -3138,26 +3144,40 @@
     var url = accept ? '/v1/review/accept-spot' : '/v1/review/reject-spot';
     var verb = accept ? 'Accept' : 'Reject';
     say('Counting the frames...');
-    postJson(url, body).then(function (j) {
+    var asked = postJson(url, body).then(function (j) { return lock.whenFree(function () { return j; }); });
+    asked.then(function (j) {
+      // Undone meanwhile, the box is another object: not the one that was judged. A Next on its way
+      // would take the decision with it.
+      i = boxes().indexOf(b);
+      if (cur !== on || i < 0 || coming || nextComing()) {
+        sayToo(verb + ' this spot on all frames: stopped, the frame changed while the others were counted.');
+        return null;
+      }
       if (!j.boxes) {
-        say('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
+        sayToo('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
         return null;
       }
       if (!window.confirm(verb + ' ' + j.boxes + ' pending ' + b.label + ' box(es) at this spot on ' + j.eligible +
         ' unreviewed ' + cam + ' frame(s)?' + (accept ? '' : (b.reject_reason ? ' Reason: ' + reasonText(b.reject_reason) + '.' : '')) +
         ' The frames stay unreviewed; this frame changes here (save it as usual).')) {
-        say('Nothing changed.');
+        sayToo('Nothing changed.');
         return null;
       }
       body.dry_run = false;
+      var n = spotHere(i, b, accept);
+      if (!msgHere) say(verb + 'ing on the other frames...');
       return postJson(url, body).then(function (r) {
-        // This frame: the same rule, here, a refused save's too; not on another one that came meanwhile.
         return lock.whenFree(function () {
-          var n = cur === on ? spotHere(i, b, accept) : 0;
           // Short: the panel's message line sits above the box list.
           sayToo(verb + 'ed ' + (r.boxes || 0) + ' ' + b.label + ' box(es) here on ' + (r.changed || 0) + ' ' + cam + ' frame(s)' +
-            (n ? ', ' + n + ' more on this one' : '') + ((r.failed || []).length ? '; ' + r.failed.length + ' not changed' : '') + '.');
-          return loadNext(null, null, true, cur && cur.frame);
+            (n ? ', ' + n + ' more on ' + (cur === on ? 'this one' : 'the frame you judged') : '') +
+            ((r.failed || []).length ? '; ' + r.failed.length + ' not changed' : '') + '.');
+          return refreshCounts();
+        });
+      }, function (e) {
+        return lock.whenFree(function () {
+          sayToo('The other frames ' + (notStored(e) ? 'were not' : 'may not have been') + ' changed (' + e.message + '). ' +
+            (cur === on ? 'This one was ({undo} undoes).' : 'The one you judged was.'), true);
         });
       });
     }).catch(function (e) { sayToo(e.message, true); });
@@ -4628,10 +4648,10 @@
     PrismDraft.drop(DRAFT);
     if (choice === 'other') return null;
     if (choice === 'sent') {
-      return ['The page was closed while your save was on its way. This frame was saved since, most likely by that save: check its boxes.', false];
+      return ['Your save was not confirmed. This frame was saved since you opened it, most likely by that save: check its boxes.', false];
     }
     if (choice === 'edited') {
-      return ['This frame was saved since you opened it, most likely by your save that got no answer. The edits you made after that save were dropped: check its boxes.', true];
+      return ['This frame was saved since you opened it, most likely by your save that was not confirmed. The edits you made after that save were dropped: check its boxes.', true];
     }
     if (choice === 'stale') {
       return ['Your unsaved edits on this frame were dropped: someone saved it since.', true];
@@ -4644,7 +4664,7 @@
     refineCur = currentRefine();
     if (d.sent) {
       cur.sent = d.sent;
-      return ['Restored your edits: the page was closed while their save was on its way, and it had not arrived. Save again.', false];
+      return ['Restored your edits. Your last save was not confirmed and had not arrived when the page opened: save again.', false];
     }
     return ['Restored your unsaved edits from before the page was closed.', false];
   }
@@ -4768,9 +4788,14 @@
     return camOf(cur.frame) + (at ? ', ' + (globalThis.PrismTime ? PrismTime.when(at) : at) : '');
   }
 
-  // A save that was not made (`e`): its frame and its edits are still on screen.
-  function saveRefused(e) {
-    if (e.status == null) { saveUnsure('No answer from the server (' + e.message + ')'); return; }
+  // Whether answer `e` says that nothing was stored: a 4xx, or a refusal in the body. A 5xx may come
+  // after the write, a 2xx that could not be read is no refusal.
+  function notStored(e) { return e.status >= 400 ? e.status < 500 : !!e.body; }
+
+  // A save as `status` that failed (`e`): its frame and its edits are still on screen.
+  function saveRefused(e, status) {
+    if (e.status == null) { saveUnsure('No answer from the server (' + e.message + ')', status); return; }
+    if (e.status < 400 && !e.body) { saveUnsure('The server\'s answer could not be read', status); return; }
     if (!e.conflict) { sayHere(e.message); return; }
     var frame = cur.frame;
     var reload = button('Reload frame', function () {
@@ -4779,13 +4804,16 @@
     });
     reload.title = 'Reload ' + frame;
     sayHere('Not saved: ' + frameName() + '. ' + (cur.sent
-      ? 'It was saved since you opened it, maybe by your own earlier save that got no answer. Reload it to see what is stored; your changes on screen are not saved.'
+      ? 'It was saved since you opened it, maybe by your own earlier save that was not confirmed. Reload it to see what is stored' +
+        (dirty ? '; your changes on screen are not saved.' : '.')
       : e.message), reload);
   }
 
   // No answer to a save: it may have landed (`cur.sent` stays and words the next refusal).
-  function saveUnsure(why) {
-    sayHere(why + ': the save may or may not have arrived. Your changes are still here; save again.');
+  function saveUnsure(why, status) {
+    var skip = status === 'skipped';
+    sayHere(why + ': the ' + (skip ? 'frame may or may not be saved as skipped' : 'save may or may not have arrived') + '. ' +
+      (dirty ? 'Your changes are still here. ' : '') + 'Press ' + (skip ? 'Skip' : 'Save & next') + ' again.');
   }
 
   function save(status) {
@@ -4884,7 +4912,7 @@
     var me = lock.start('Saving…', function () {
       callOffNext();
       if (said) sayHere(said + ' The next frame did not come in time: Next tries again.');
-      else saveUnsure('No answer from the server in ' + limit);
+      else saveUnsure('No answer from the server in ' + limit, status);
       if (document.hidden) keepDraft();
     });
     filterSettled();
@@ -4917,8 +4945,8 @@
       if (!me.live) return;
       if (said) sayHere(said + ' The next frame did not load: ' + e.message);
       else {
-        if (e.status != null) on.sent = before;   // an answer: this one did not land
-        saveRefused(e);
+        if (notStored(e)) on.sent = before;
+        saveRefused(e, status);
       }
       // A draft kept meanwhile says a save is on its way.
       if (document.hidden) keepDraft();

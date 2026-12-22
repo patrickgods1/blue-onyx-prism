@@ -1027,8 +1027,11 @@
   // the frame that comes next.
   //   'pass'     everyone gets it;
   //   'browser'  the page does not, the browser does what it does with it (scroll, focus, shortcuts);
+  //   'page'     the page does, the browser does not;
   //   'block'    nobody does.
-  // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt}. `place`: 'dialog' (a dialog is open: the keys
+  // `ev`: {type, place, key, ctrl (Ctrl or Cmd), alt, hold (a key that only sets what the page does
+  // while it is down: Space to pan, `h` to hide the boxes; it may still be down on the next frame,
+  // where a drag must pan and not draw)}. `place`: 'dialog' (a dialog is open: the keys
   // are its own, the sign-in one opens during a save), 'link' (in or on a link: leaving stays
   // possible), 'slider' (every slider here changes the view only), 'field' (any other select or
   // input), 'shell' (a control outside Review), else 'page'. What ends a gesture (keyup, pointerup,
@@ -1045,6 +1048,7 @@
       // A finger may still scroll. The mousedown after it is blocked: the focus stays, no select opens.
       return ev.type === 'pointerdown' ? 'browser' : 'block';
     }
+    if (ev.hold) return 'page';
     var k = ev.key || '';
     // A select opens with these, and on Windows changes with those (elsewhere they scroll).
     if (ev.place === 'field' && (k === 'F4' || (ev.alt && /^Arrow/.test(k)) || /^(Home|End|Page(Up|Down))$/.test(k))) return 'block';

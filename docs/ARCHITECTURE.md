@@ -1493,10 +1493,14 @@ frame it was made on, never lands on the next one, and an error always belongs t
   do the sliders: each changes the view only. A new slider that edits needs a rule of its own.
 - A key held or a button pressed across the lock's start or end stays stopped until it is pressed again. That
   goes by new presses, not keyups, because macOS sends no keyup for a key let go while Cmd is down.
+- Keys that only set a held state (Space to pan, `h` to hide the boxes; `holds` in `assets/review.js`) reach
+  the page all the same: Space may still be down on the next frame, where a drag must pan and not draw.
 - Page work that is no event (a filter's delayed reload, a job's or a bulk action's end, Rescan, the index
   refresh, the answer to *this spot on all frames*) goes through `whenFree` and runs after the lock. New code
   that changes the frame or its boxes after a request does the same. The other spot answers (forget, park,
   camera moved) touch neither and do not wait.
+- *This spot on all frames* changes the frame on screen right after the question, before the request
+  (`spotEverywhere`), so a save before the answer holds the decision.
 - After a save that did not land, `whenFree` in `assets/review.js` refreshes the counts only: the frame and
   the error stay. A result is added after that error (`sayToo`), which goes when its frame goes (`sayHere`).
 - `save` in `assets/review.js` calls off a frame change still on its way (`callOffNext`) and stops a drag
@@ -1505,6 +1509,8 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
   answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
   the save may still land: `cur.sent` keeps what it sent and words the next refusal.
+- Only a 4xx, or a refusal in the body, says that a save was not stored (`notStored`). After a 5xx, which can
+  come after the write, or an answer that could not be read, `cur.sent` stays.
 - The sign-in dialog opens during a save and holds its request. The time limit does not run out while it is
   open and starts again when it closes.
 - `cur.revision` takes the save answer's revision as soon as it lands, so a second save of the same frame is
