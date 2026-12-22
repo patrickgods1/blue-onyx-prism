@@ -1,7 +1,8 @@
 # Dataset file formats
 
 What the dataset collector, the footage import and the Review tab write on disk: the folder layout,
-the sidecar JSON beside each frame, the index files and the label file; and the
+the sidecar JSON beside each frame, the index files and the label file; the
+[record of an X-AnyLabeling export](#x-anylabeling-export-record); and the
 [training ledger](#training-ledger). For how collection and review work, see
 [Collecting frames](../training/collect.md).
 
@@ -453,6 +454,30 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
   the box list. They change what saving does in one case only: see the save rule.
 - **Writes** go through a temporary file and a rename. A newer `version` is refused. Unknown fields are
   ignored.
+
+## X-AnyLabeling export record
+
+`export-record.json` in an exported `xanylabeling/` folder says what each frame and its file held when they
+last agreed: at the export, then at each import. An import tells from it which side changed since
+([X-AnyLabeling](../training/export.md#x-anylabeling)). The export and the import write it; do not edit it.
+Without it an import asks before it changes a frame.
+
+```json
+{"version": 1, "frames": {
+  "ir.back.2026-10-21.20261021T203010123Z_a1b2.jpg": {
+    "labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true}}}
+```
+
+- **`frames`**: the exported image name of each frame, with two fingerprints (the first 16 hex digits of a
+  SHA-256). Both compare boxes in any order, with coordinates rounded to 2 decimals.
+- **`labels`**: the frame's status, `empty_confirmed`, the label, box and `difficult` of its training boxes (of
+  a reviewed frame), and every box a person decided. Pending proposals, scores, suggestions and what an
+  auto-label run writes are not in it. A frame without a label file has the value of an unreviewed one nobody
+  worked on.
+- **`shapes`**: the label, box and `difficult` of the shapes in the frame's file, and whether it is checked.
+- **`reviewed`**: the frame was reviewed then.
+- **Writes** go through a temporary file and a rename. A record that cannot be read, is damaged or has a newer
+  `version` is never written over; delete it to have the next import start a new one.
 
 ## Training ledger
 

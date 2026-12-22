@@ -2,7 +2,8 @@
 // of the folder's label files that route keeps 60 s, so a load within the minute walks nothing
 // and a save shows within it; the route also reads both reports and the trained models' list,
 // kept a few seconds): pure, node-tested (tests/it/js_rules.rs), `globalThis.DatasetOpen`; and
-// the export report's lines on the camera days held out for good, `globalThis.DatasetHeldout`.
+// the export report's lines on the camera days held out for good, `globalThis.DatasetHeldout`; and
+// what the X-AnyLabeling import says, `globalThis.DatasetImport`.
 (function () {
   'use strict';
   var plural = PrismFmt.plural; // dom.js (loaded first on the page; the node tests load it first too)
@@ -50,6 +51,48 @@
       (h.short || []).forEach(function (s) {
         out.push(s.camera + ': ' + s.held + ' of ' + s.wanted + ' held-out days; ' + s.why);
       });
+      return out;
+    }
+  };
+
+  // The X-AnyLabeling import's report ({imported, same, untouched, unchecked, unmatched, clashes:
+  // [{file, frame, revision, why}]}).
+  var SHOWN = 50;
+  var WHY = {
+    changed_in_review: 'changed in Review since the export',
+    no_record: 'no export record in the folder, so it is not known what changed in Review'
+  };
+  var files = function (n) { return plural(n, 'file'); };
+  globalThis.DatasetImport = {
+    // The status lines.
+    lines: function (r) {
+      var left = [
+        r.same && files(r.same) + ' already the same as in Review',
+        r.untouched && files(r.untouched) + ' not edited since the export',
+        r.unchecked && files(r.unchecked) + ' not checked in X-AnyLabeling',
+        r.unmatched && files(r.unmatched) + ' without a frame in the dataset'
+      ].filter(Boolean);
+      var out = ['Imported ' + plural(r.imported, 'frame') + '.'];
+      if (left.length) out.push('Left alone: ' + left.join(', ') + '.');
+      var n = (r.clashes || []).length;
+      if (n) out.push(files(n) + ' not imported because Review may hold newer work: listed below.');
+      return out;
+    },
+    // The entries of the list of clashes, at most SHOWN of them and how many more there are.
+    listed: function (clashes) {
+      var out = clashes.slice(0, SHOWN).map(function (c) { return c.frame + ': ' + (WHY[c.why] || c.why); });
+      if (clashes.length > SHOWN) out.push('and ' + (clashes.length - SHOWN) + ' more');
+      return out;
+    },
+    // The question before "Import anyway", which sends all of them, listed or not.
+    question: function (clashes) {
+      return 'Replace the work done in Review on ' + plural(clashes.length, 'frame') +
+        ' with what the X-AnyLabeling files say? This cannot be undone.';
+    },
+    // The request's `anyway`: file -> the revision it was listed at.
+    anyway: function (clashes) {
+      var out = {};
+      clashes.forEach(function (c) { out[c.file] = c.revision; });
       return out;
     }
   };
@@ -178,24 +221,62 @@
     }).catch(function (e) { report(box, [e.message]); });
   });
 
+  // The files the last import left alone because Review may hold newer work, and the request that
+  // found them ("Import anyway" goes to the same folder, whatever the form says by then).
+  var clashes = [], clashedIn = null;
+  function showClashes(list, body) {
+    clashes = list;
+    clashedIn = body;
+    var ul = $('rv-import-clash-list');
+    PrismDom.clear(ul);
+    globalThis.DatasetImport.listed(list).forEach(function (t) { ul.appendChild(el('li', null, t)); });
+    $('rv-import-clashes').hidden = !list.length;
+  }
+
+  // One import at a time from this page; `again`: the clashes to show again when it fails.
+  function runImport(body, again) {
+    var box = $('rv-import-msg');
+    var submit = $('rv-import').querySelector('button[type=submit]');
+    showClashes([], null);
+    submit.disabled = true;
+    report(box, ['Importing...']);
+    var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
+    var sent = postJson('/v1/review/import', body);
+    sent.then(unfollow, unfollow);
+    sent.then(function (j) {
+      submit.disabled = false;
+      var r = j.report;
+      report(box, globalThis.DatasetImport.lines(r), (r.errors || []).concat(r.warnings || []));
+      showClashes(r.clashes || [], body);
+      counted();
+      return refreshCards();
+    }).catch(function (e) {
+      submit.disabled = false;
+      report(box, [e.message]);
+      showClashes(again, body);
+    });
+  }
+
   $('rv-import').addEventListener('submit', function (ev) {
     ev.preventDefault();
     var f = ev.target;
-    var box = $('rv-import-msg');
-    report(box, ['Importing...']);
-    var unfollow = follow('X-AnyLabeling import', box, 'Importing:');
-    var sent = postJson('/v1/review/import', {
+    runImport({
       dir: f.elements.dir.value.trim(),
       treat_unchecked_as_reviewed: f.elements.treat_unchecked_as_reviewed.checked
-    });
-    sent.then(unfollow, unfollow);
-    sent.then(function (j) {
-      var r = j.report;
-      report(box, ['Imported ' + r.imported + ' frame(s); ' + r.unchecked + ' unchecked file(s) left alone; ' +
-        r.unmatched + ' file(s) name no frame of the dataset.'], (r.errors || []).concat(r.warnings || []));
-      counted();
-      return refreshCards();
-    }).catch(function (e) { report(box, [e.message]); });
+    }, []);
+  });
+
+  $('rv-import-anyway').addEventListener('click', function () {
+    if (!clashes.length || !window.confirm(globalThis.DatasetImport.question(clashes))) return;
+    var list = clashes;
+    var body = {
+      dir: clashedIn.dir,
+      treat_unchecked_as_reviewed: clashedIn.treat_unchecked_as_reviewed,
+      anyway: globalThis.DatasetImport.anyway(list)
+    };
+    // The button goes with its list: the keyboard and a screen reader continue at the result.
+    $('rv-import-msg').focus();
+    runImport(body, list);
   });
 
   // What a class save rejected on its own (`auto_rejected` of POST /v1/review/classes), or ''.

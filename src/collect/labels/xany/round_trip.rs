@@ -1,0 +1,743 @@
+//! Tests of the round trip Review -> export -> X-AnyLabeling -> import, on real exports.
+
+use super::super::bulk::test_support::{auto_box, put_frame};
+use super::super::export::{self, BenchSplit, ExportRequest, Format, SplitConfig};
+use super::super::{AutoRun, Triage, revision};
+use super::record::{RECORD_FILE, RECORD_VERSION};
+use super::*;
+use crate::collect::record::Det;
+use crate::test_dirs::TempDir;
+use std::cell::Cell;
+use std::path::PathBuf;
+
+/// A dataset folder and its X-AnyLabeling export.
+struct Trip {
+    _root: TempDir,
+    dir: PathBuf,
+    out: PathBuf,
+    x: PathBuf,
+    classes: Vec<String>,
+}
+
+const PERSON: [f32; 4] = [2.0, 2.0, 30.0, 40.0];
+const DOG: [f32; 4] = [40.0, 10.0, 60.0, 30.0];
+
+fn human(label: &str, bbox: [f32; 4]) -> LabelBox {
+    LabelBox {
+        label: label.into(),
+        bbox,
+        source: Source::Human,
+        score: None,
+        state: BoxState::Added,
+        origin: None,
+        reason: None,
+        model_label: None,
+        orig_bbox: None,
+        difficult: false,
+        reject_reason: None,
+        auto: Default::default(),
+    }
+}
+
+impl Trip {
+    fn new() -> Self {
+        let root = TempDir::new("xany-trip");
+        let out = root.join("out");
+        Self {
+            dir: root.join("dataset"),
+            x: out.join("xanylabeling"),
+            out,
+            _root: root,
+            classes: crate::collect::config::default_classes(),
+        }
+    }
+
+    /// An unreviewed frame with `boxes`.
+    fn frame(&self, stem: &str, boxes: Vec<LabelBox>) {
+        put_frame(&self.dir, stem, None, boxes);
+    }
+
+    /// An unreviewed frame without a label file, `found` in its sidecar.
+    fn unsaved(&self, stem: &str, found: Option<&str>) {
+        self.frame(stem, vec![]);
+        let f = self.at(stem);
+        std::fs::remove_file(&f.labels).unwrap();
+        let mut rec = f.record().unwrap();
+        rec.predictions.extend(found.map(|label| Det {
+            label: label.into(),
+            score: 0.8,
+            bbox: PERSON,
+        }));
+        std::fs::write(&f.sidecar, serde_json::to_vec(&rec).unwrap()).unwrap();
+    }
+
+    /// A frame reviewed with one person.
+    fn reviewed(&self, stem: &str) {
+        self.frame(stem, vec![]);
+        self.review(stem, |f| f.boxes = vec![human("person", PERSON)]);
+    }
+
+    fn at(&self, stem: &str) -> Frame {
+        Frame::resolve(&self.dir, &format!("ir/cam/2026-10-21/{stem}.jpg")).unwrap()
+    }
+
+    fn labels(&self, stem: &str) -> LabelFile {
+        self.at(stem).labels().unwrap().unwrap()
+    }
+
+    /// Change the label file of `stem` as another writer than a review save.
+    fn change(&self, stem: &str, edit: impl FnOnce(&mut LabelFile)) {
+        super::super::update(&self.at(stem).labels, |f| {
+            let mut f = f.unwrap_or_default();
+            edit(&mut f);
+            Ok(Some(f))
+        })
+        .unwrap();
+    }
+
+    /// Save frame `stem` as reviewed after `edit`, as the Review tab does.
+    fn review(&self, stem: &str, edit: impl FnOnce(&mut LabelFile)) {
+        self.change(stem, |f| {
+            f.status = Status::Reviewed;
+            edit(f);
+            *f = normalize(f.clone(), &self.classes, 64, 48, "t").unwrap();
+        });
+    }
+
+    /// Export the reviewed frames and the queue's.
+    fn export(&self) {
+        let req = ExportRequest {
+            formats: vec![Format::XAnyLabeling],
+            out_dir: self.out.clone(),
+            split: SplitConfig::default(),
+            benchmark_split: BenchSplit::Val,
+            include_unreviewed: true,
+            hidden_classes: Vec::new(),
+            size_floor: None,
+            heldout: None,
+        };
+        export::run(&self.dir, &self.classes, &req).unwrap();
+        assert!(self.record().is_file());
+    }
+
+    fn record(&self) -> PathBuf {
+        self.x.join(RECORD_FILE)
+    }
+
+    fn json(stem: &str) -> String {
+        format!("ir.cam.2026-10-21.{stem}.json")
+    }
+
+    /// Edit the file of `stem` as X-AnyLabeling would.
+    fn edit(&self, stem: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+        let p = self.x.join(Self::json(stem));
+        let mut v = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        edit(&mut v);
+        std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+
+    fn request<'a>(&'a self, anyway: Option<&'a BTreeMap<String, String>>) -> ImportRequest<'a> {
+        ImportRequest {
+            dir: &self.dir,
+            src: &self.x,
+            classes: &self.classes,
+            hidden: &[],
+            treat_unchecked_as_reviewed: false,
+            anyway,
+            now: "t",
+        }
+    }
+
+    fn run(&self, req: &ImportRequest<'_>) -> ImportReport {
+        import(req, &|_, _| {}, &|| false).unwrap()
+    }
+
+    fn import(&self) -> ImportReport {
+        self.run(&self.request(None))
+    }
+
+    fn import_unchecked_too(&self) -> ImportReport {
+        self.run(&ImportRequest {
+            treat_unchecked_as_reviewed: true,
+            ..self.request(None)
+        })
+    }
+
+    /// Import `clashes` anyway.
+    fn anyway(&self, clashes: &[Clash]) -> ImportReport {
+        let named = clashes
+            .iter()
+            .map(|c| (c.file.clone(), c.revision.clone()))
+            .collect();
+        self.run(&self.request(Some(&named)))
+    }
+}
+
+/// The training labels of `f`, sorted.
+fn labelled(f: &LabelFile) -> Vec<&str> {
+    let mut v: Vec<&str> = f.training().map(|b| b.label.as_str()).collect();
+    v.sort_unstable();
+    v
+}
+
+/// What an import did: imported, same, untouched, unchecked, clashes; and no error.
+fn counts(r: &ImportReport) -> [usize; 5] {
+    assert_eq!((r.unmatched, r.errors.len()), (0, 0), "{r:?}");
+    let clashes = r.clashes.len();
+    [r.imported, r.same, r.untouched, r.unchecked, clashes]
+}
+
+const IMPORTED: [usize; 5] = [1, 0, 0, 0, 0];
+const SAME: [usize; 5] = [0, 1, 0, 0, 0];
+const UNTOUCHED: [usize; 5] = [0, 0, 1, 0, 0];
+const UNCHECKED: [usize; 5] = [0, 0, 0, 1, 0];
+const CLASH: [usize; 5] = [0, 0, 0, 0, 1];
+
+fn add_dog(f: &mut LabelFile) {
+    f.boxes.push(human("dog", DOG));
+}
+
+fn relabel(v: &mut serde_json::Value) {
+    v["shapes"][0]["label"] = "raccoon".into();
+}
+
+fn check(v: &mut serde_json::Value) {
+    v["checked"] = true.into();
+}
+
+/// The one clash of `r`.
+fn clash(r: &ImportReport) -> &Clash {
+    assert_eq!(counts(r), CLASH, "{r:?}");
+    &r.clashes[0]
+}
+
+#[test]
+fn an_untouched_file_leaves_later_review_work_alone() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    let r = t.import();
+    assert_eq!(counts(&r), SAME, "nothing changed on either side: {r:?}");
+    t.review("a", add_dog);
+    let (before, record) = (t.labels("a"), std::fs::read(t.record()).unwrap());
+    let r = t.import();
+    assert_eq!(counts(&r), UNTOUCHED, "{r:?}");
+    assert_eq!(t.labels("a"), before);
+    assert_eq!(std::fs::read(t.record()).unwrap(), record);
+    // Sent back to review, the same.
+    t.change("a", |f| f.status = Status::Unreviewed);
+    assert_eq!(counts(&t.import()), UNTOUCHED);
+    assert_eq!(t.labels("a").status, Status::Unreviewed);
+}
+
+#[test]
+fn only_the_file_edited_is_imported() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.reviewed("b");
+    t.export();
+    t.edit("a", relabel);
+    let r = t.import();
+    assert_eq!(counts(&r), [1, 1, 0, 0, 0], "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    // Again: already imported. Then edited in Review: the file has nothing new to say.
+    assert_eq!(counts(&t.import()), [0, 2, 0, 0, 0]);
+    t.review("a", add_dog);
+    let r = t.import();
+    assert_eq!(counts(&r), [0, 1, 1, 0, 0], "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["dog", "raccoon"]);
+}
+
+#[test]
+fn a_file_edited_again_after_an_import_is_imported_again() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.edit("a", relabel);
+    assert_eq!(counts(&t.import()), IMPORTED);
+    t.edit("a", |v| v["shapes"][0]["label"] = "cat".into());
+    let r = t.import();
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["cat"]);
+    // Moved, marked unsure, a box gone: edits like any other.
+    for edit in [
+        |v: &mut serde_json::Value| v["shapes"][0]["points"][0][0] = 1.5.into(),
+        |v: &mut serde_json::Value| v["shapes"][0]["difficult"] = true.into(),
+        |v: &mut serde_json::Value| v["shapes"] = serde_json::json!([]),
+    ] {
+        t.edit("a", edit);
+        assert_eq!(counts(&t.import()), IMPORTED);
+    }
+    assert!(t.labels("a").empty_confirmed);
+}
+
+#[test]
+fn a_frame_changed_on_both_sides_is_listed_and_left_alone() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.review("a", add_dog);
+    t.edit("a", relabel);
+    let bytes = std::fs::read(&t.at("a").labels).unwrap();
+    let r = t.import();
+    let c = clash(&r);
+    assert_eq!(c.file, Trip::json("a"));
+    assert_eq!(c.frame, "ir/cam/2026-10-21/a.jpg");
+    assert_eq!(c.revision, revision(&t.at("a").labels).unwrap());
+    assert_eq!(c.why, ClashWhy::ChangedInReview);
+    assert_eq!(std::fs::read(&t.at("a").labels).unwrap(), bytes);
+    // Both sides then agree: nothing left to ask.
+    t.review("a", |f| f.boxes = vec![human("raccoon", PERSON)]);
+    assert_eq!(counts(&t.import()), SAME);
+}
+
+#[test]
+fn a_frame_approved_by_checking_it_is_imported() {
+    let t = Trip::new();
+    t.frame("saved", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.unsaved("unsaved", Some("person"));
+    t.export();
+    assert_eq!(counts(&t.import()), [0, 0, 0, 2, 0]);
+    for stem in ["saved", "unsaved"] {
+        t.edit(stem, check);
+    }
+    let r = t.import();
+    assert_eq!(counts(&r), [2, 0, 0, 0, 0], "{r:?}");
+    for stem in ["saved", "unsaved"] {
+        let l = t.labels(stem);
+        assert_eq!((l.status, labelled(&l)), (Status::Reviewed, vec!["person"]));
+    }
+    // Edited in Review since: the files say nothing new.
+    t.review("saved", add_dog);
+    assert_eq!(counts(&t.import()), [0, 1, 1, 0, 0]);
+}
+
+/// What a machine writes on an unreviewed frame after the export is no review work, also where the
+/// pre-fill brought a model's own class name to the list's.
+#[test]
+fn an_auto_label_run_after_the_export_is_no_clash() {
+    let t = Trip::new();
+    t.frame("saved", vec![]);
+    t.unsaved("unsaved", None);
+    t.unsaved("respelled", Some("motorbike"));
+    t.export();
+    for stem in ["saved", "unsaved", "respelled"] {
+        t.edit(stem, check);
+        let f = t.at(stem);
+        let (rec, classes) = (f.record().unwrap(), &t.classes);
+        super::super::update(&f.labels, |saved| {
+            let mut l = saved.unwrap_or_else(|| super::super::prefill(&rec, classes, &[]));
+            let mut parked = auto_box("car", 0.9, Triage::Accept);
+            parked.state = BoxState::Accepted;
+            parked.reason = Some(super::super::spots::PARKED_REASON.into());
+            parked.bbox = DOG;
+            l.boxes.push(auto_box("dog", 0.4, Triage::Review));
+            l.boxes.push(parked);
+            l.auto_run = Some(AutoRun {
+                at: "t".into(),
+                labeler: "l".into(),
+                classes: vec![],
+            });
+            Ok(Some(l))
+        })
+        .unwrap();
+    }
+    let respelled = &t.labels("respelled").boxes[0];
+    assert_eq!(respelled.model_label.as_deref(), Some("motorbike"));
+    let r = t.import();
+    assert_eq!(counts(&r), [3, 0, 0, 0, 0], "{r:?}");
+    assert_eq!(labelled(&t.labels("respelled")), ["motorcycle"]);
+}
+
+#[test]
+fn a_decision_made_on_an_unreviewed_frame_is_review_work_too() {
+    let decisions: [fn(&mut LabelFile); 5] = [
+        add_dog,
+        |f| f.boxes[0].state = BoxState::Rejected,
+        |f| {
+            f.boxes[0].model_label = Some("person".into());
+            f.boxes[0].label = "raccoon".into();
+        },
+        |f| f.empty_confirmed = true,
+        |f| f.status = Status::Skipped,
+    ];
+    for (i, decide) in decisions.into_iter().enumerate() {
+        let t = Trip::new();
+        let model = LabelBox {
+            source: Source::Model,
+            state: BoxState::Pending,
+            ..human("person", PERSON)
+        };
+        t.frame("a", vec![model]);
+        t.export();
+        t.change("a", decide);
+        t.edit("a", check);
+        let before = t.labels("a");
+        let r = t.import();
+        assert_eq!(counts(&r), CLASH, "decision {i}: {r:?}");
+        assert_eq!(t.labels("a"), before);
+    }
+}
+
+#[test]
+fn import_anyway_takes_the_listed_files_at_their_revision() {
+    let t = Trip::new();
+    for stem in ["a", "b"] {
+        t.reviewed(stem);
+    }
+    t.export();
+    for stem in ["a", "b"] {
+        t.review(stem, add_dog);
+        t.edit(stem, relabel);
+    }
+    let r = t.import();
+    assert_eq!(r.clashes.len(), 2, "{r:?}");
+    // Saved again since the list was made: listed again, with the new revision.
+    t.review("a", |f| f.boxes[0].difficult = true);
+    let again = t.anyway(&r.clashes[..1]);
+    let c = clash(&again);
+    assert_ne!(c.revision, r.clashes[0].revision);
+    assert_eq!(labelled(&t.labels("a")), ["dog", "person"]);
+    // Also when the new save says what was exported: what was agreed to is that revision.
+    t.review("a", |f| f.boxes = vec![human("person", PERSON)]);
+    assert_eq!(counts(&t.anyway(&again.clashes)), CLASH);
+    t.review("a", add_dog);
+    let again = t.anyway(&again.clashes);
+    // With that one it is imported, and the file not named stays a clash.
+    let done = t.anyway(&again.clashes);
+    assert_eq!(counts(&done), IMPORTED, "{done:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    assert_eq!(labelled(&t.labels("b")), ["dog", "person"]);
+    assert_eq!(
+        counts(&t.anyway(&again.clashes)),
+        SAME,
+        "sent twice: it is already imported"
+    );
+    // The record knows the import: the next edit asks nothing.
+    t.edit("a", |v| v["shapes"][0]["label"] = "cat".into());
+    let r = t.import();
+    assert_eq!((r.imported, r.clashes.len()), (1, 1), "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["cat"]);
+    // An empty list is no file, never all of them.
+    assert_eq!(counts(&t.anyway(&[])), [0; 5]);
+}
+
+#[test]
+fn import_anyway_takes_only_names_in_the_folder() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.review("a", add_dog);
+    t.edit("a", relabel);
+    // The same file one folder up and one down.
+    let name = Trip::json("a");
+    std::fs::create_dir_all(t.x.join("sub")).unwrap();
+    for other in [t.out.join(&name), t.x.join("sub").join(&name)] {
+        std::fs::copy(t.x.join(&name), other).unwrap();
+    }
+    let rev = revision(&t.at("a").labels).unwrap();
+    let absolute = t.x.join(&name).display().to_string();
+    let bad = [
+        format!("../{name}"),
+        format!("sub/{name}"),
+        format!("..\\{name}"),
+        absolute,
+        "..".into(),
+        String::new(),
+        RECORD_FILE.into(),
+    ];
+    let named: BTreeMap<String, String> = bad.iter().map(|n| (n.clone(), rev.clone())).collect();
+    let r = t.run(&t.request(Some(&named)));
+    assert_eq!((r.imported, r.errors.len()), (0, bad.len()), "{r:?}");
+    assert!(r.errors.iter().all(|e| e.contains("no such file")), "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["dog", "person"]);
+}
+
+/// An export of an older version has no record: what already agrees is fine, the rest asks. Import
+/// anyway then starts the record.
+#[test]
+fn an_export_without_a_record_asks_first() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.reviewed("b");
+    t.export();
+    std::fs::remove_file(t.record()).unwrap();
+    t.edit("a", relabel);
+    let r = t.import();
+    assert_eq!(counts(&r), [0, 1, 0, 0, 1], "{r:?}");
+    assert_eq!(r.clashes[0].why, ClashWhy::NoRecord);
+    assert_eq!(labelled(&t.labels("a")), ["person"]);
+    assert_eq!(counts(&t.anyway(&r.clashes)), IMPORTED);
+    t.edit("a", |v| v["shapes"][0]["label"] = "cat".into());
+    assert_eq!(counts(&t.import()), [1, 1, 0, 0, 0]);
+}
+
+#[test]
+fn a_record_that_cannot_be_used_asks_and_stays_as_it_is() {
+    let newer = format!(r#"{{"version": {}, "frames": []}}"#, RECORD_VERSION + 1);
+    for (bytes, says) in [
+        (&b"{\"version\": 1, \"fra"[..], "damaged"),
+        (b"{\"version\": 1, \"frames\": 3}", "damaged"),
+        (newer.as_bytes(), "newer"),
+    ] {
+        let t = Trip::new();
+        t.reviewed("a");
+        t.export();
+        std::fs::write(t.record(), bytes).unwrap();
+        t.edit("a", relabel);
+        let r = t.import();
+        assert_eq!(clash(&r).why, ClashWhy::NoRecord);
+        assert!(r.warnings.iter().any(|w| w.contains(says)), "{r:?}");
+        let r = t.anyway(&r.clashes);
+        assert_eq!(counts(&r), IMPORTED, "{r:?}");
+        assert_eq!(std::fs::read(t.record()).unwrap(), bytes);
+    }
+    // A record that cannot be read at all (here a folder in its place).
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    std::fs::remove_file(t.record()).unwrap();
+    std::fs::create_dir(t.record()).unwrap();
+    t.edit("a", relabel);
+    let r = t.import();
+    assert_eq!(clash(&r).why, ClashWhy::NoRecord);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("could not be read")),
+        "{r:?}"
+    );
+}
+
+/// The labels are what counts: a record that cannot be saved is a warning.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_written_still_imports() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.edit("a", relabel);
+    let mode = |m| std::fs::set_permissions(&t.x, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let as_root = std::fs::write(t.x.join("probe"), b"").is_ok();
+    let r = t.import();
+    mode(0o755);
+    if as_root {
+        return; // root writes anywhere
+    }
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("the labels are saved")),
+        "{r:?}"
+    );
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+}
+
+#[test]
+fn a_class_gone_since_the_export_is_an_error_only_for_an_edited_file() {
+    let mut t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.classes.retain(|c| c != "person");
+    assert_eq!(counts(&t.import()), UNTOUCHED);
+    t.edit("a", |v| v["shapes"][0]["difficult"] = true.into());
+    let r = t.import();
+    assert_eq!((r.imported, r.clashes.len()), (0, 0));
+    assert!(r.errors[0].contains("not in the class list"), "{r:?}");
+}
+
+/// A damaged label file is an error for that file, also for an import anyway, and stays.
+#[test]
+fn a_damaged_label_file_is_an_error_and_stays() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.edit("a", relabel);
+    let path = t.at("a").labels;
+    std::fs::write(&path, b"{ damaged").unwrap();
+    let named = BTreeMap::from([(Trip::json("a"), revision(&path).unwrap())]);
+    for r in [t.import(), t.run(&t.request(Some(&named)))] {
+        assert_eq!((r.imported, r.errors.len()), (0, 1), "{r:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ damaged");
+    }
+}
+
+/// N22: X-AnyLabeling marks an image as failed with `"checked": "failed"`.
+#[test]
+fn a_file_marked_failed_is_counted_and_never_imported() {
+    for (mark, says) in [
+        (serde_json::json!("failed"), "1 file(s) marked as failed"),
+        (serde_json::json!("later"), "`checked` is \"later\""),
+        (serde_json::json!(1), "`checked` is 1"),
+    ] {
+        let t = Trip::new();
+        t.reviewed("a");
+        t.export();
+        t.edit("a", |v| {
+            relabel(v);
+            v["checked"] = mark.clone();
+        });
+        for r in [t.import(), t.import_unchecked_too()] {
+            assert_eq!(counts(&r), UNCHECKED, "{r:?}");
+            assert!(r.warnings.iter().any(|w| w.contains(says)), "{r:?}");
+        }
+        assert_eq!(labelled(&t.labels("a")), ["person"]);
+    }
+}
+
+#[test]
+fn importing_unchecked_files_too_keeps_review_work() {
+    let t = Trip::new();
+    for stem in ["a", "b"] {
+        t.frame(stem, vec![auto_box("person", 0.9, Triage::Accept)]);
+    }
+    t.export();
+    t.review("b", add_dog);
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), [1, 0, 0, 0, 1], "{r:?}");
+    assert_eq!(r.clashes[0].file, Trip::json("b"));
+    assert_eq!(labelled(&t.labels("b")), ["dog", "person"]);
+}
+
+#[test]
+fn an_unchecked_file_with_no_shapes_never_confirms_a_frame_empty() {
+    let t = Trip::new();
+    // Every box of this unreviewed frame is flagged, so the export writes no shape.
+    t.frame("flagged", vec![auto_box("person", 0.4, Triage::Review)]);
+    t.unsaved("unseen", None);
+    t.export();
+    let before = t.labels("flagged");
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), [0, 0, 0, 2, 0], "{r:?}");
+    assert_eq!(t.labels("flagged"), before, "left alone");
+    assert_eq!(t.at("unseen").labels().unwrap(), None, "no label file made");
+    assert!(r.warnings.iter().any(|w| w.contains("no boxes")), "{r:?}");
+    // A file X-AnyLabeling marked checked says the frame is empty: a reviewer looked.
+    for stem in ["flagged", "unseen"] {
+        t.edit(stem, check);
+    }
+    assert_eq!(counts(&t.import()), [2, 0, 0, 0, 0]);
+    let l = t.labels("unseen");
+    assert!(l.empty_confirmed && l.status == Status::Reviewed);
+}
+
+/// Audit 2026-11 phase 1: a stop between two files ends the import there; the files done are
+/// saved and the error says how far it got. The record is saved too, so the next import asks
+/// nothing about them.
+#[test]
+fn a_stopped_import_keeps_the_frames_it_did_and_says_so() {
+    let t = Trip::new();
+    for stem in ["a", "b", "c"] {
+        t.reviewed(stem);
+    }
+    t.export();
+    for stem in ["a", "b", "c"] {
+        t.edit(stem, relabel);
+    }
+    let looked = Cell::new(0usize);
+    // Stop once the first file is done.
+    let e = import(&t.request(None), &|done, _| looked.set(done), &|| {
+        looked.get() >= 1
+    })
+    .unwrap_err();
+    assert!(export::is_stopped(&e), "{e:#}");
+    let text = format!("{e:#}");
+    assert!(text.contains("after 1 of 3 files"), "{text}");
+    assert!(text.contains("1 frame(s) imported"), "{text}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"], "the first is saved");
+    for stem in ["b", "c"] {
+        assert_eq!(labelled(&t.labels(stem)), ["person"]);
+    }
+    // Changed in Review before the import is run again: that work stays.
+    t.review("a", add_dog);
+    let r = t.import();
+    assert_eq!(counts(&r), [2, 0, 1, 0, 0], "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["dog", "raccoon"]);
+}
+
+#[test]
+fn an_import_cannot_lose_a_box_written_while_it_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const IMPORTS: usize = 120;
+    let t = Trip::new();
+    t.reviewed("race");
+    t.export();
+    let (stop, path) = (AtomicBool::new(false), t.at("race").labels);
+    // The model boxes a concurrent writer adds, one at a time. An import rejects a box or keeps
+    // it; it may never drop one. Their number stays well under `MAX_BOXES`.
+    // Counted under the lock, so that no read is open while an import renames (Windows).
+    let boxes = || {
+        let mut n = 0;
+        super::super::update(&path, |f| {
+            let boxes = f.unwrap().boxes;
+            n = boxes.iter().filter(|b| b.source == Source::Model).count();
+            Ok(None)
+        })
+        .unwrap();
+        n
+    };
+    let mut added = 0usize;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            // Every import has an edit to write, away from the writer's boxes.
+            for i in 0..IMPORTS {
+                let label = if i % 2 == 0 { "dog" } else { "cat" };
+                t.edit("race", |v| v["shapes"][0]["label"] = label.into());
+                let r = t.import();
+                assert_eq!(counts(&r), IMPORTED, "import {i}: {r:?}");
+            }
+            stop.store(true, Ordering::SeqCst);
+        });
+        while !stop.load(Ordering::SeqCst) && added < 300 {
+            t.change("race", |f| {
+                f.boxes.push(LabelBox {
+                    source: Source::Model,
+                    state: BoxState::Pending,
+                    ..human("person", [50.0, 1.0, 60.0, 5.0 + (added % 40) as f32])
+                });
+            });
+            added += 1;
+            assert_eq!(boxes(), added, "a box written during an import was lost");
+        }
+    });
+    assert!(added > 1, "both sides wrote");
+    assert_eq!(boxes(), added);
+}
+
+/// The fingerprints are stored in people's folders: another formula needs a new
+/// [`RECORD_VERSION`], or every export made before would clash or, worse, match.
+#[test]
+fn the_fingerprints_of_this_version_do_not_change() {
+    let rects = [("dog".to_string(), DOG, Some(0.5), false)];
+    let mut f = LabelFile {
+        status: Status::Reviewed,
+        boxes: vec![human("dog", DOG), human("person", PERSON)],
+        ..LabelFile::default()
+    };
+    let of = |f: Option<&LabelFile>, rects: &[Rect], checked| {
+        serde_json::to_value(Entry::of(f, rects, checked).unwrap()).unwrap()
+    };
+    let want = of(Some(&f), &rects, true);
+    assert_eq!(
+        want,
+        serde_json::json!({"labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true})
+    );
+    // Order, a move under a hundredth of a pixel and what is no decision change nothing.
+    f.boxes.reverse();
+    f.boxes[0].bbox[0] += 0.001;
+    f.auto_run = Some(AutoRun {
+        at: "t".into(),
+        labeler: "l".into(),
+        classes: vec![],
+    });
+    f.overlaps_checked = true;
+    f.reviewed_at = Some("later".into());
+    let scored = [("dog".to_string(), DOG, None, false)];
+    assert_eq!(of(Some(&f), &scored, true), want);
+    // No file is an unreviewed one nobody worked on.
+    assert_eq!(
+        of(None, &rects, false),
+        of(Some(&LabelFile::default()), &rects, false)
+    );
+}

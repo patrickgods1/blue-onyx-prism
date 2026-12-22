@@ -2372,6 +2372,64 @@ process.stdout.write(JSON.stringify({
     assert!(got["none"].is_null() && got["nothing"].is_null());
 }
 
+/// What the X-AnyLabeling import says (`DatasetImport` in `assets/train-dataset.js`, from
+/// `xany::ImportReport`): every outcome in the status lines, a bounded list of the clashes, and
+/// "Import anyway" asking about and sending all of them.
+#[test]
+fn the_import_report_names_what_was_left_alone() {
+    if !have_node() {
+        return;
+    }
+    let driver = r#"
+const fs = require('fs');
+require(process.argv[2]);
+const req = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+require(require('path').join(require('path').dirname(req.dataset), 'dom.js'));   // PrismFmt, as the page loads it first
+require(req.dataset);
+const I = globalThis.DatasetImport;
+const clash = (i, why) => ({ file: 'f' + i + '.json', frame: 'ir/cam/2026-10-21/f' + i + '.jpg', revision: 'r' + i, why });
+const many = [];
+for (let i = 0; i < 53; i++) many.push(clash(i, i ? 'no_record' : 'changed_in_review'));
+const none = { imported: 0, same: 0, untouched: 0, unchecked: 0, unmatched: 0, clashes: [] };
+process.stdout.write(JSON.stringify({
+  all: I.lines({ imported: 1, same: 2, untouched: 1, unchecked: 4, unmatched: 5, clashes: many }),
+  none: I.lines(none),
+  listed: I.listed(many),
+  few: I.listed(many.slice(0, 2)),
+  one: I.question(many.slice(0, 1)),
+  question: I.question(many),
+  anyway: I.anyway(many),
+}));
+"#;
+    let got = node_with(driver, &json!({"dataset": asset("train-dataset.js")}));
+    assert_eq!(
+        got["all"],
+        json!([
+            "Imported 1 frame.",
+            "Left alone: 2 files already the same as in Review, 1 file not edited since the export, \
+             4 files not checked in X-AnyLabeling, 5 files without a frame in the dataset.",
+            "53 files not imported because Review may hold newer work: listed below."
+        ])
+    );
+    assert_eq!(got["none"], json!(["Imported 0 frames."]));
+    let listed = got["listed"].as_array().unwrap();
+    assert_eq!((listed.len(), &listed[50]), (51, &json!("and 3 more")));
+    assert_eq!(
+        got["few"],
+        json!([
+            "ir/cam/2026-10-21/f0.jpg: changed in Review since the export",
+            "ir/cam/2026-10-21/f1.jpg: no export record in the folder, so it is not known what changed in Review"
+        ])
+    );
+    assert!(got["one"].as_str().unwrap().contains("on 1 frame with"));
+    assert_eq!(
+        got["question"],
+        "Replace the work done in Review on 53 frames with what the X-AnyLabeling files say? This cannot be undone."
+    );
+    let anyway = got["anyway"].as_object().unwrap();
+    assert_eq!((anyway.len(), &anyway["f52.json"]), (53, &json!("r52")));
+}
+
 /// The export report's lines on the camera days held out for good (`DatasetHeldout.lines` in
 /// `assets/train-dataset.js`, from `ExportReport.heldout`).
 #[test]

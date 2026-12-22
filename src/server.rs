@@ -1430,7 +1430,6 @@ mod tests {
             "/v1/review/restore-reopened",
             "/v1/review/suggest-overlaps",
             "/v1/review/export",
-            "/v1/review/import",
             "/v1/review/classes",
             "/v1/review/reject-spot",
             "/v1/review/accept-spot",
@@ -1441,10 +1440,11 @@ mod tests {
             "/v1/review/folder",
             "/v1/review/rescan",
         ];
-        // GET only, or (labels) a larger limit of its own, pinned in review.rs's tests.
+        // GET only, or (labels, import) a larger limit of its own, pinned in review.rs's tests.
         const OTHER: &[&str] = &[
             "/v1/review/next",
             "/v1/review/labels",
+            "/v1/review/import",
             "/v1/review/class-catalog",
             "/v1/review/history",
             "/v1/review/spots",

@@ -36,6 +36,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -342,10 +343,15 @@ struct ImportBody {
     dir: String,
     #[serde(default)]
     treat_unchecked_as_reviewed: bool,
+    /// Import only these files, also where Review changed since the export: file name -> the
+    /// `revision` its clash was listed with.
+    anyway: Option<BTreeMap<String, String>>,
 }
 
-/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?}`: X-AnyLabeling files of
-/// exported frames back into their label files.
+/// `POST /v1/review/import` with `{dir, treat_unchecked_as_reviewed?, anyway?}`: X-AnyLabeling files
+/// of exported frames back into their label files ([`xany::import`]). A frame changed in Review
+/// since the export is left alone and listed in the report's `clashes`; `anyway` names the ones to
+/// import all the same.
 pub(in crate::server) async fn import(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -382,13 +388,16 @@ pub(in crate::server) async fn import(
             ..
         } = ctx;
         let job = side.start(SideKind::XanyImport, format!("From {}", src.display()));
-        let result = xany::import_dir_until(
-            &dir,
-            &src,
-            &classes,
-            &hidden,
-            b.treat_unchecked_as_reviewed,
-            &now(),
+        let result = xany::import(
+            &xany::ImportRequest {
+                dir: &dir,
+                src: &src,
+                classes: &classes,
+                hidden: &hidden,
+                treat_unchecked_as_reviewed: b.treat_unchecked_as_reviewed,
+                anyway: b.anyway.as_ref(),
+                now: &now(),
+            },
             &|done, of| job.report(side_jobs::import_report(done, of)),
             &|| shutdown.is_cancelled(),
         );
@@ -403,7 +412,7 @@ pub(in crate::server) async fn import(
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
                         "Not finished: {e:#}. Import the folder again once the service is back; \
-                         the frames already imported come out the same."
+                         the frames already imported stay as they are."
                     ),
                 )
             }

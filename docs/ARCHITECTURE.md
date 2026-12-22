@@ -1330,7 +1330,8 @@ lock, and a file that cannot be read is never treated as empty. The user view of
 [Safety](training/export.md#safety).
 
 Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout.rs`,
-`src/collect/labels/heldout.rs`, `src/training/task.rs`, `src/training/service.rs`.
+`src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
+`src/training/service.rs`.
 
 Each dataset writer takes its process mutex first, then its zero-byte lock file (fs4, never deleted):
 
@@ -1404,6 +1405,22 @@ flowchart LR
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
 - A newer or damaged file refuses the export and is never moved aside.
+
+### X-AnyLabeling imports
+
+- An import never replaces work done in Review since the export unless the user says so for that file
+  ([X-AnyLabeling](training/export.md#x-anylabeling)). `xany::Importer::decide` decides per frame inside the
+  `labels::update` closure, so no save lands between the check and the write.
+- What was exported is known from `export-record.json` in the exported folder (`xany::record`), written from
+  the same labels as the shapes. It sits there because people move that folder, and in one file because
+  refreshing each frame's JSON could write over one X-AnyLabeling is saving.
+- Without a usable record of a frame, a file that differs from it is a clash, never a silent import.
+- Its `labels` fingerprint holds a person's work only (`record::labels_print`), so an auto-label run on an
+  unreviewed frame is no clash. A change to what a fingerprint holds needs a new `RECORD_VERSION`.
+- *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
+  again. File names are only looked up in the folder's listing, never joined to a path before that.
+- A record that cannot be read, is damaged or is newer is never written over. One that cannot be saved is a
+  warning: the labels are written.
 
 ### Exports and crash recovery
 

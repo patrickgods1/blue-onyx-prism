@@ -6,19 +6,33 @@
 //! `[xmax, ymax]`, `[xmin, ymax]`) and loads two-point (diagonal) rectangles too.
 //!
 //! Export ([`to_xany`]) writes the training boxes of a frame as rectangles, `checked: true` for
-//! a reviewed frame. Import ([`import_dir`], [`apply_import`]) reads such files back: a file
-//! counts as reviewed when `checked` is true (or the caller treats unchecked files as reviewed,
-//! except one with no shapes: nobody looked at that frame) and its shapes become the frame's
-//! complete set of training boxes (see [`apply_import`]). [`import_dir_with`] reports the files
-//! looked at, for a caller that shows a running import; [`import_dir_until`] also stops between
-//! two files when its caller asks ([`super::export::Stopped`]: the service is stopping). Each
-//! frame is its own label write, so the frames done before a stop are saved and whole, and an
-//! import of the same folder again gives them the same labels.
+//! a reviewed frame, and a record of what was exported beside the files ([`record`]).
+//!
+//! Import ([`import`]) reads such files back: a file counts as reviewed when `checked` is true (or
+//! the caller treats unchecked files as reviewed, except one with no shapes: nobody looked at that
+//! frame; and never one marked `failed`, [`Checked`]) and its shapes become the frame's complete set
+//! of training boxes ([`apply_import`]). Work done in Review since the export stays: per frame, under
+//! the label write lock, the first of these that holds decides ([`Importer::decide`]):
+//!
+//! 1. the frame is already what the import would make it: nothing is written;
+//! 2. it was exported as reviewed and its file is as exported: nothing is written;
+//! 3. its labels are as exported: imported;
+//! 4. else (or without a record of the frame) a [`Clash`]: left alone and listed, until the caller
+//!    names it with the revision it was listed at ([`ImportRequest::anyway`]).
+//!
+//! Each frame is its own label write, so the frames done before a stop
+//! ([`super::export::Stopped`]: the service is stopping) are saved and whole, and an import of the
+//! same folder again leaves them as they are.
 
-use super::export::parse_flat_name;
+pub mod record;
+
+use super::export::{flat_name, parse_flat_name};
 use super::{BoxState, Frame, LabelBox, LabelFile, Source, Status, iou, normalize};
+use crate::collect::record::Record;
 use anyhow::{Context, Result, bail};
+use record::{Entry, ExportRecord, RECORD_FILE, same_result};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// `version` written in exported files (X-AnyLabeling only checks it is present).
@@ -57,6 +71,25 @@ fn polygon() -> String {
     "polygon".into()
 }
 
+/// The `checked` of a file: a flag, or a mark that is neither yes nor no. X-AnyLabeling writes
+/// `"failed"` for an image marked so; any other value is unknown here. A mark counts as unchecked,
+/// and no option imports such a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Checked {
+    Flag(bool),
+    Mark(serde_json::Value),
+}
+
+impl Default for Checked {
+    fn default() -> Self {
+        Self::Flag(false)
+    }
+}
+
+/// The [`Checked::Mark`] of an image marked as failed.
+const FAILED: &str = "failed";
+
 /// An X-AnyLabeling file (unknown keys are ignored on import).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +110,7 @@ pub struct XFile {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
-    pub checked: bool,
+    pub checked: Checked,
 }
 
 fn round2(x: f32) -> f64 {
@@ -122,7 +155,7 @@ pub fn to_xany<'a>(
         image_height: Some(i64::from(h)),
         image_width: Some(i64::from(w)),
         description: Some(String::new()),
-        checked,
+        checked: Checked::Flag(checked),
     }
 }
 
@@ -277,15 +310,44 @@ pub fn apply_import(base: LabelFile, rects: &[Rect]) -> LabelFile {
     }
 }
 
-/// What [`import_dir`] did.
+/// Why a frame was not imported ([`Clash`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClashWhy {
+    /// Its labels changed in Review since the export.
+    ChangedInReview,
+    /// The folder has no record of the frame ([`record`]), so what changed is not known.
+    NoRecord,
+}
+
+/// A checked file whose frame differs from it and may hold newer work of Review: left alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Clash {
+    /// The JSON file's name.
+    pub file: String,
+    /// `<scene>/<camera>/<date>/<stem>.jpg`.
+    pub frame: String,
+    /// The [`super::revision`] of the frame's label file: with [`Self::file`], what
+    /// [`ImportRequest::anyway`] takes.
+    pub revision: String,
+    pub why: ClashWhy,
+}
+
+/// What [`import`] did.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ImportReport {
     /// Frames whose labels were written.
     pub imported: usize,
-    /// Files left alone because `checked` is false.
+    /// Files whose frame already is what they say.
+    pub same: usize,
+    /// Files as they were exported, of frames that changed in Review since.
+    pub untouched: usize,
+    /// Files left alone because they are not checked.
     pub unchecked: usize,
     /// Files naming no frame of the dataset.
     pub unmatched: usize,
+    /// Files left alone because Review may hold newer work.
+    pub clashes: Vec<Clash>,
     /// Per-file problems (file: message).
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
@@ -308,79 +370,102 @@ fn frame_of(x: &XFile, json_name: &str) -> Option<String> {
         .map(|r| r.jpg())
 }
 
-/// Import every `*.json` directly in `src` into the dataset `dir` (see the module doc), each frame
-/// under the label write lock ([`super::update`]). A file
-/// whose image size differs from the frame's (a resized copy) or whose labels are not in
-/// `classes` is an error for that file only. A frame without a label file starts from its
-/// pre-fill without the `hidden` classes ([`super::prefill`]). Returns the report; fails only
-/// when `src` cannot be listed.
-pub fn import_dir(
-    dir: &Path,
-    src: &Path,
-    classes: &[String],
-    hidden: &[String],
-    treat_unchecked_as_reviewed: bool,
-    now: &str,
-) -> Result<ImportReport> {
-    import_dir_with(
-        dir,
-        src,
-        classes,
-        hidden,
-        treat_unchecked_as_reviewed,
-        now,
-        &|_, _| {},
-    )
+/// What [`import`] works on.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportRequest<'a> {
+    /// The dataset.
+    pub dir: &'a Path,
+    /// The folder with the X-AnyLabeling files.
+    pub src: &'a Path,
+    /// The class list; a label outside it is an error for that file.
+    pub classes: &'a [String],
+    /// Classes left out of the pre-fill of a frame without a label file ([`super::prefill`]).
+    pub hidden: &'a [String],
+    pub treat_unchecked_as_reviewed: bool,
+    /// Import only these files (names in `src`), also where they clash, as long as the frame's
+    /// label file still has the revision given ([`Clash::revision`]). None = every file, no clash.
+    pub anyway: Option<&'a BTreeMap<String, String>>,
+    /// The time of the import (RFC 3339).
+    pub now: &'a str,
 }
 
-/// [`import_dir`], calling `progress(done, of)` with the JSON files looked at so far of the
-/// folder's `of`: once before the first and after each one.
-pub fn import_dir_with(
-    dir: &Path,
-    src: &Path,
-    classes: &[String],
-    hidden: &[String],
-    treat_unchecked_as_reviewed: bool,
-    now: &str,
-    progress: &dyn Fn(usize, usize),
-) -> Result<ImportReport> {
-    import_dir_until(
-        dir,
-        src,
-        classes,
-        hidden,
-        treat_unchecked_as_reviewed,
-        now,
-        progress,
-        &|| false,
-    )
-}
-
-/// [`import_dir_with`], asking `stop` before each file: once it says yes the import ends with an
-/// error whose cause is [`super::export::Stopped`] and that says how many files were done (their
-/// frames are saved).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "import_dir_with's inputs and the caller's stop"
-)]
-pub fn import_dir_until(
-    dir: &Path,
-    src: &Path,
-    classes: &[String],
-    hidden: &[String],
-    treat_unchecked_as_reviewed: bool,
-    now: &str,
+/// Import the `*.json` files directly in `req.src` into the dataset (see the module doc), each frame
+/// under the label write lock ([`super::update`]). A file whose image size differs from the frame's
+/// (a resized copy) or whose labels are not in the class list is an error for that file only.
+///
+/// `progress(done, of)` gets the files looked at so far: once before the first and after each one.
+/// `stop` is asked before each file; once it says yes the import ends with an error whose cause is
+/// [`super::export::Stopped`] and that says how many files were done. Fails otherwise only when
+/// `src` cannot be listed or holds too many files.
+pub fn import(
+    req: &ImportRequest<'_>,
     progress: &dyn Fn(usize, usize),
     stop: &dyn Fn() -> bool,
 ) -> Result<ImportReport> {
-    let mut names: Vec<String> = std::fs::read_dir(src)
+    let mut names = json_files(req.src)?;
+    let mut im = Importer {
+        req,
+        record: ExportRecord::load(req.src),
+        report: ImportReport::default(),
+        failed: 0,
+        unchecked_empty: 0,
+    };
+    if let Some(anyway) = req.anyway {
+        // Names are only ever looked up in the listing, so none reaches another folder.
+        for gone in anyway.keys().filter(|n| !names.contains(*n)) {
+            im.report
+                .errors
+                .push(format!("{gone}: no such file in the folder"));
+        }
+        names.retain(|n| anyway.contains_key(n));
+    }
+    if let Some(why) = im.record.unusable() {
+        im.report.warnings.push(format!(
+            "{RECORD_FILE}, the record of the export, {why}. Files that differ from Review are \
+             listed instead of imported, and the record is left as it is."
+        ));
+    }
+    let of = names.len();
+    progress(0, of);
+    let mut stopped_after = None;
+    for (i, name) in names.iter().enumerate() {
+        if stop() {
+            stopped_after = Some(i);
+            break;
+        }
+        if let Err(e) = im.file(name) {
+            im.report.errors.push(format!("{name}: {e:#}"));
+        }
+        progress(i + 1, of);
+    }
+    // Also after a stop: the frames done are saved, and the record must know them.
+    if let Err(e) = im.record.save(req.src) {
+        tracing::warn!("X-AnyLabeling import: the export record was not saved: {e:#}");
+        im.report.warnings.push(format!(
+            "the labels are saved, but not the record of the export ({e:#}): a later import of this \
+             folder may ask about these frames"
+        ));
+    }
+    let r = im.finish();
+    match stopped_after {
+        None => Ok(r),
+        Some(i) => Err(anyhow::Error::new(super::export::Stopped).context(format!(
+            "the import stopped after {i} of {of} files ({} frame(s) imported and saved)",
+            r.imported
+        ))),
+    }
+}
+
+/// The names of the `*.json` files directly in `src`, without the export's record; at most
+/// [`MAX_IMPORT_FILES`].
+fn json_files(src: &Path) -> Result<BTreeSet<String>> {
+    let names: BTreeSet<String> = std::fs::read_dir(src)
         .with_context(|| format!("reading {}", src.display()))?
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|n| n.ends_with(".json") && !n.starts_with('.'))
+        .filter(|n| n.ends_with(".json") && !n.starts_with('.') && n != RECORD_FILE)
         .collect();
-    names.sort();
     if names.len() > MAX_IMPORT_FILES {
         bail!(
             "{} holds {} JSON files; at most {MAX_IMPORT_FILES} per import",
@@ -388,83 +473,193 @@ pub fn import_dir_until(
             names.len()
         );
     }
-    let mut r = ImportReport::default();
-    let mut unchecked_empty = 0usize;
-    let of = names.len();
-    progress(0, of);
-    for (i, name) in names.into_iter().enumerate() {
-        if stop() {
-            return Err(anyhow::Error::new(super::export::Stopped).context(format!(
-                "the import stopped after {i} of {of} files ({} frame(s) imported and saved)",
-                r.imported
-            )));
-        }
-        let path = src.join(&name);
-        let one = (|| -> Result<Option<()>> {
-            let bytes = super::read_capped(&path, MAX_IMPORT_FILE_BYTES)?;
-            let Ok(x) = serde_json::from_slice::<XFile>(&bytes) else {
-                // Not an X-AnyLabeling file (export.json, a classes file, ...).
-                return Ok(None);
-            };
-            let Some(rel) = frame_of(&x, &name) else {
-                r.unmatched += 1;
-                return Ok(Some(()));
-            };
-            let Some(frame) = Frame::resolve(dir, &rel) else {
-                r.unmatched += 1;
-                return Ok(Some(()));
-            };
-            if !(x.checked || treat_unchecked_as_reviewed) {
-                r.unchecked += 1;
-                return Ok(Some(()));
-            }
-            let rec = frame.record()?;
-            if let (Some(iw), Some(ih)) = (x.image_width, x.image_height)
-                && iw > 0
-                && ih > 0
-                && (iw != i64::from(rec.width) || ih != i64::from(rec.height))
-            {
-                bail!(
-                    "the image is {iw}x{ih} but the frame is {}x{}; label the original frame",
-                    rec.width,
-                    rec.height
-                );
-            }
-            let (rects, warnings) = rects(&x);
-            r.warnings
-                .extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
-            // No rectangle means "confirmed empty" only from a reviewer: an unchecked file with
-            // none is a frame nobody looked at (its boxes may all have been flagged, and those
-            // stay out of the export).
-            if rects.is_empty() && !x.checked {
-                r.unchecked += 1;
-                unchecked_empty += 1;
-                return Ok(Some(()));
-            }
-            super::update(&frame.labels, |saved| {
-                let base = saved.unwrap_or_else(|| super::prefill(&rec, classes, hidden));
-                let classes_version = base.classes_version.clone();
-                let mut merged = apply_import(base, &rects);
-                merged.classes_version = classes_version;
-                normalize(merged, classes, rec.width, rec.height, now).map(Some)
-            })?;
-            r.imported += 1;
-            Ok(Some(()))
-        })();
-        if let Err(e) = one {
-            r.errors.push(format!("{name}: {e:#}"));
-        }
-        progress(i + 1, of);
-    }
-    if unchecked_empty > 0 {
-        r.warnings.push(format!(
-            "{unchecked_empty} unchecked file(s) with no boxes left alone: nobody confirmed those \
-             frames are empty. Review them on the Review tab, or mark the files checked in \
-             X-AnyLabeling."
-        ));
-    }
-    Ok(r)
+    Ok(names)
 }
+
+/// What [`Importer::decide`] made of a file; an [`Entry`] is the frame's new one in the record.
+enum Outcome {
+    Imported(Entry),
+    Same(Entry),
+    Untouched,
+    Clash(Clash),
+}
+
+/// An [`import`] at work.
+struct Importer<'a> {
+    req: &'a ImportRequest<'a>,
+    record: ExportRecord,
+    report: ImportReport,
+    /// Unchecked files marked as failed.
+    failed: usize,
+    /// Unchecked files without a shape that the caller wanted imported.
+    unchecked_empty: usize,
+}
+
+impl Importer<'_> {
+    /// Import the file `name` of the folder.
+    fn file(&mut self, name: &str) -> Result<()> {
+        let bytes = super::read_capped(&self.req.src.join(name), MAX_IMPORT_FILE_BYTES)?;
+        let Ok(x) = serde_json::from_slice::<XFile>(&bytes) else {
+            if self.req.anyway.is_some() {
+                bail!("no X-AnyLabeling file any more");
+            }
+            // Not an X-AnyLabeling file (export.json, a classes file, ...).
+            return Ok(());
+        };
+        let Some(frame) = frame_of(&x, name).and_then(|rel| Frame::resolve(self.req.dir, &rel))
+        else {
+            self.report.unmatched += 1;
+            return Ok(());
+        };
+        let checked = match &x.checked {
+            Checked::Flag(c) => *c,
+            Checked::Mark(m) => {
+                self.report.unchecked += 1;
+                if m == FAILED {
+                    self.failed += 1;
+                } else {
+                    let m: String = m.to_string().chars().take(40).collect();
+                    self.report.warnings.push(format!(
+                        "{name}: `checked` is {m}, neither true nor false; left alone as unchecked"
+                    ));
+                }
+                return Ok(());
+            }
+        };
+        if !(checked || self.req.treat_unchecked_as_reviewed) {
+            self.report.unchecked += 1;
+            return Ok(());
+        }
+        let rec = frame.record()?;
+        if let (Some(iw), Some(ih)) = (x.image_width, x.image_height)
+            && iw > 0
+            && ih > 0
+            && (iw != i64::from(rec.width) || ih != i64::from(rec.height))
+        {
+            bail!(
+                "the image is {iw}x{ih} but the frame is {}x{}; label the original frame",
+                rec.width,
+                rec.height
+            );
+        }
+        let (rects, warnings) = rects(&x);
+        self.report
+            .warnings
+            .extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
+        // No rectangle means "confirmed empty" only from a reviewer: an unchecked file with
+        // none is a frame nobody looked at (its boxes may all have been flagged, and those
+        // stay out of the export).
+        if rects.is_empty() && !checked {
+            self.report.unchecked += 1;
+            self.unchecked_empty += 1;
+            return Ok(());
+        }
+        let mut outcome = None;
+        super::update(&frame.labels, |saved| {
+            let (o, write) = self.decide(name, &frame, saved, &rec, (&rects, checked))?;
+            outcome = Some(o);
+            Ok(write)
+        })?;
+        match outcome {
+            Some(Outcome::Imported(e)) => {
+                self.report.imported += 1;
+                self.record.set(flat_name(&frame.rel), e);
+            }
+            Some(Outcome::Same(e)) => {
+                self.report.same += 1;
+                self.record.set(flat_name(&frame.rel), e);
+            }
+            Some(Outcome::Untouched) => self.report.untouched += 1,
+            Some(Outcome::Clash(c)) => self.report.clashes.push(c),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The module doc's rules for the file `name` (its `rects`, `checked` or not) of `frame`, whose
+    /// label file is `saved`: the outcome and the label file to write. Called under the label write
+    /// lock, so nothing changes between the check and the write.
+    fn decide(
+        &self,
+        name: &str,
+        frame: &Frame,
+        saved: Option<LabelFile>,
+        rec: &Record,
+        (rects, checked): (&[Rect], bool),
+    ) -> Result<(Outcome, Option<LabelFile>)> {
+        let ImportRequest {
+            classes,
+            hidden,
+            anyway,
+            now,
+            ..
+        } = *self.req;
+        let entry = self.record.get(&flat_name(&frame.rel));
+        let current = Entry::of(saved.as_ref(), rects, checked)?;
+        let base = saved
+            .clone()
+            .unwrap_or_else(|| super::prefill(rec, classes, hidden));
+        let new = normalize(
+            apply_import(base, rects),
+            classes,
+            rec.width,
+            rec.height,
+            now,
+        );
+        if let (Some(saved), Ok(new)) = (&saved, &new)
+            && same_result(saved, new)
+        {
+            return Ok((Outcome::Same(current), None));
+        }
+        if entry.is_some_and(|e| e.is_untouched(&current)) {
+            return Ok((Outcome::Untouched, None));
+        }
+        // Only now: a file nobody touched is no error when its class went since the export.
+        let new = new?;
+        let revision = super::revision(&frame.labels)?;
+        let go = match anyway.and_then(|a| a.get(name)) {
+            Some(listed_at) => *listed_at == revision,
+            None => entry.is_some_and(|e| e.same_labels(&current)),
+        };
+        if !go {
+            let clash = Clash {
+                file: name.to_string(),
+                frame: frame.rel.jpg(),
+                revision,
+                why: match entry {
+                    Some(_) => ClashWhy::ChangedInReview,
+                    None => ClashWhy::NoRecord,
+                },
+            };
+            return Ok((Outcome::Clash(clash), None));
+        }
+        let entry = Entry::of(Some(&new), rects, checked)?;
+        Ok((Outcome::Imported(entry), Some(new)))
+    }
+
+    /// The report, with the warnings that count files.
+    fn finish(self) -> ImportReport {
+        let mut r = self.report;
+        if self.failed > 0 {
+            r.warnings.push(format!(
+                "{} file(s) marked as failed in X-AnyLabeling left alone",
+                self.failed
+            ));
+        }
+        if self.unchecked_empty > 0 {
+            r.warnings.push(format!(
+                "{} unchecked file(s) with no boxes left alone: nobody confirmed those frames are \
+                 empty. Review them on the Review tab, or mark the files checked in X-AnyLabeling.",
+                self.unchecked_empty
+            ));
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod round_trip;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -527,7 +722,7 @@ mod tests {
         assert_eq!(r[1], ("cat".into(), [1.0, 1.0, 9.0, 8.0], Some(0.4), true));
         assert_eq!(r.len(), 2);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert!(!x.checked);
+        assert_eq!(x.checked, Checked::Flag(false));
     }
 
     /// QA-053: an import keeps the last auto-label run's marker, through the save's checks too,
@@ -707,151 +902,5 @@ mod tests {
             (f.boxes[0].state, f.boxes[0].reason.as_deref()),
             (BoxState::Accepted, None)
         );
-    }
-
-    /// A frame of `dir` with no label file, one person in its sidecar.
-    fn put_frame(dir: &Path, stem: &str) -> String {
-        let day = dir.join("ir/cam/2026-10-22");
-        std::fs::create_dir_all(&day).unwrap();
-        image::RgbImage::from_pixel(64, 48, image::Rgb([90, 90, 90]))
-            .save(day.join(format!("{stem}.jpg")))
-            .unwrap();
-        let mut r = crate::collect::record::empty_record();
-        r.id = stem.into();
-        r.width = 64;
-        r.height = 48;
-        std::fs::write(
-            day.join(format!("{stem}.json")),
-            serde_json::to_vec(&r).unwrap(),
-        )
-        .unwrap();
-        format!("ir/cam/2026-10-22/{stem}.jpg")
-    }
-
-    /// What X-AnyLabeling keeps of frame `stem`: a file with no shapes, `checked` as given.
-    fn put_shapeless(src: &Path, stem: &str, checked: bool) {
-        std::fs::create_dir_all(src).unwrap();
-        let name = format!("ir.cam.2026-10-22.{stem}.jpg");
-        let x = to_xany(&name, 64, 48, std::iter::empty::<&LabelBox>(), checked);
-        std::fs::write(
-            src.join(format!("ir.cam.2026-10-22.{stem}.json")),
-            serde_json::to_vec(&x).unwrap(),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn an_unchecked_file_with_no_shapes_never_confirms_a_frame_empty() {
-        let root = std::env::temp_dir().join(format!("bop-xany-{}", uuid::Uuid::new_v4()));
-        let (dir, src) = (root.join("dataset"), root.join("src"));
-        let classes = crate::collect::config::default_classes();
-        // Every box of this unreviewed frame was flagged, so the export wrote no shape.
-        let rel = put_frame(&dir, "flagged");
-        let frame = Frame::resolve(&dir, &rel).unwrap();
-        let mut flagged = model_box("person", [4.0, 4.0, 30.0, 40.0], BoxState::Pending);
-        flagged.auto.triage = Some(crate::collect::labels::Triage::Review);
-        let before = LabelFile {
-            boxes: vec![flagged],
-            ..LabelFile::default()
-        };
-        super::super::write(&frame.labels, &before).unwrap();
-        put_shapeless(&src, "flagged", false);
-        // A frame nobody saved, the same.
-        let unseen = put_frame(&dir, "unseen");
-        put_shapeless(&src, "unseen", false);
-        let r = import_dir(&dir, &src, &classes, &[], true, "t").unwrap();
-        assert_eq!((r.imported, r.unchecked), (0, 2), "{r:?}");
-        assert_eq!(frame.labels().unwrap().unwrap(), before, "left alone");
-        let unseen = Frame::resolve(&dir, &unseen).unwrap();
-        assert_eq!(unseen.labels().unwrap(), None, "no label file made");
-        assert!(r.warnings.iter().any(|w| w.contains("no boxes")), "{r:?}");
-        // A file X-AnyLabeling marked checked says the frame is empty: a reviewer looked.
-        put_shapeless(&src, "unseen", true);
-        put_shapeless(&src, "flagged", true);
-        let r = import_dir(&dir, &src, &classes, &[], false, "t").unwrap();
-        assert_eq!(r.imported, 2, "{r:?}");
-        let l = unseen.labels().unwrap().unwrap();
-        assert!(l.empty_confirmed && l.status == Status::Reviewed);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Audit 2026-11 phase 1: a stop between two files ends the import there; the files done are
-    /// saved and the error says how far it got.
-    #[test]
-    fn a_stopped_import_keeps_the_frames_it_did_and_says_so() {
-        let root = std::env::temp_dir().join(format!("bop-xany-{}", uuid::Uuid::new_v4()));
-        let (dir, src) = (root.join("dataset"), root.join("src"));
-        let classes = crate::collect::config::default_classes();
-        let frames: Vec<Frame> = ["a", "b", "c"]
-            .iter()
-            .map(|stem| {
-                let rel = put_frame(&dir, stem);
-                put_shapeless(&src, stem, true);
-                Frame::resolve(&dir, &rel).unwrap()
-            })
-            .collect();
-        let looked = std::cell::Cell::new(0usize);
-        let progress = |done: usize, _of: usize| looked.set(done);
-        // Stop once the first file is done.
-        let stop = || looked.get() >= 1;
-        let e =
-            import_dir_until(&dir, &src, &classes, &[], false, "t", &progress, &stop).unwrap_err();
-        assert!(super::super::export::is_stopped(&e), "{e:#}");
-        let text = format!("{e:#}");
-        assert!(text.contains("after 1 of 3 files"), "{text}");
-        assert!(text.contains("1 frame(s) imported"), "{text}");
-        assert!(frames[0].labels().unwrap().is_some(), "the first is saved");
-        assert!(frames[1].labels().unwrap().is_none() && frames[2].labels().unwrap().is_none());
-        // Again, to the end: the first frame comes out the same.
-        let first = frames[0].labels().unwrap();
-        let r = import_dir(&dir, &src, &classes, &[], false, "t").unwrap();
-        assert_eq!(r.imported, 3);
-        assert_eq!(
-            frames[0].labels().unwrap().map(|l| l.boxes),
-            first.map(|l| l.boxes)
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn an_import_cannot_lose_a_box_written_while_it_runs() {
-        let root = std::env::temp_dir().join(format!("bop-xany-{}", uuid::Uuid::new_v4()));
-        let (dir, src) = (root.join("dataset"), root.join("src"));
-        let classes = crate::collect::config::default_classes();
-        let rel = put_frame(&dir, "race");
-        let frame = Frame::resolve(&dir, &rel).unwrap();
-        super::super::write(&frame.labels, &LabelFile::default()).unwrap();
-        put_shapeless(&src, "race", true);
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|s| {
-            let importer = s.spawn(|| {
-                for _ in 0..400 {
-                    import_dir(&dir, &src, &classes, &[], false, "t").unwrap();
-                }
-                stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            });
-            // A concurrent writer adds one model box at a time. An import rejects a box or
-            // keeps it; it may never drop one.
-            let mut added = 0usize;
-            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                super::super::update(&frame.labels, |cur| {
-                    let mut f = cur.unwrap();
-                    let x = 1.0 + (added % 40) as f32;
-                    f.boxes.push(model_box(
-                        "person",
-                        [x, 1.0, x + 8.0, 40.0],
-                        BoxState::Pending,
-                    ));
-                    f.empty_confirmed = false;
-                    Ok(Some(f))
-                })
-                .unwrap();
-                added += 1;
-                let now = frame.labels().unwrap().unwrap().boxes.len();
-                assert_eq!(now, added, "a box written during an import was lost");
-            }
-            importer.join().unwrap();
-        });
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
