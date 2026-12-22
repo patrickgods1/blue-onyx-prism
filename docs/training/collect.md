@@ -268,6 +268,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - A chosen folder that the service has seen, or has reported missing, is not created again until the service
     restarts, even when something else has made the folder above it again. If you deleted it yourself, or it is
     new and its upper folder was missing at first, create it by hand.
+  - `blue-onyx-prism train import` never creates a folder you chose as `collect.dir`: it cannot know that the
+    service saw one there. Create a new one by hand, or let the service do it.
   - A dataset folder that is a link to a folder that is gone is missing too, also the default one.
 - **After a restart with the drive gone, a folder left in its place looks like a new one.** The service then
   remembers nothing, so frames can go to the system disk in these cases:

@@ -519,20 +519,29 @@ pub(crate) fn options_with(
 /// The `camera/day` keys of the folder under review's camera days held out for good
 /// (`collect.review_dir`, else the dataset folder;
 /// [`crate::collect::labels::heldout`]): [`dataset::Options::frozen_heldout`]. Empty without the
-/// file; an error when it is newer, damaged or does not read, or when the folder is missing (its drive
-/// is unplugged: [`crate::collect::CollectConfig::review_folder_problem`]), which is not an empty list.
+/// file; an error when it is newer, damaged or does not read, and when the folder is not there, which
+/// is not an empty list. Only the default folder may be missing (nothing was collected yet). A chosen
+/// one may be on a drive this process never saw, whatever is in the drive's place, so it is refused
+/// also where the collector may still make it; then the advice names that, and never otherwise.
 pub fn frozen_heldout(config: &Config) -> Result<std::collections::BTreeSet<String>> {
-    use crate::collect::labels::heldout;
-    let dir = config.collect.resolved_review_dir(&config.data_root());
-    let there = match config.collect.review_folder_problem(&dir) {
-        Some(why) => Err(anyhow::anyhow!(
-            "The list of camera days held out for good ({}) cannot be read. {}",
+    use crate::collect::{config::Absent, labels::heldout};
+    let c = &config.collect;
+    let dir = c.resolved_review_dir(&config.data_root());
+    let file = heldout::load(&dir).and_then(|file| {
+        // Asked after the read, so that a drive that goes in between is seen.
+        let new = match (c.review_folder_problem(&dir), c.review_absent()) {
+            (None, absent) if absent == Absent::Make || dir.is_dir() => return Ok(file),
+            (None, _) => ", or create the folder if nothing was ever collected there",
+            (Some(_), _) => "",
+        };
+        bail!(
+            "The list of camera days held out for good ({}) cannot be read: the folder under review \
+             is not there: {}. Connect its drive{new}",
             heldout::FILE,
-            why.trim_end_matches('.')
-        )),
-        None => heldout::load(&dir),
-    };
-    let file = there.map_err(|e| {
+            dir.display()
+        )
+    });
+    let file = file.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}. A training run reads it to keep those camera days out of training, so none \
              starts until it reads"
@@ -744,9 +753,21 @@ pub fn check_jobs(config: &Config, jobs: &[TrainJob]) -> Result<()> {
 /// `<scene label>-<model>-<stamp>` (`custom-`, `day-`, `night-`, ...).
 pub fn plan_job(
     config: &Config,
+    request: TrainRequest,
+    cap: &Capability,
+    name: Option<String>,
+) -> Result<TrainJob> {
+    plan_job_with(config, request, cap, name, &frozen_heldout)
+}
+
+/// [`plan_job`] with the camera days held out for good from `held`: a fold of the dataset check
+/// splits its own way and needs no list.
+pub(crate) fn plan_job_with(
+    config: &Config,
     mut request: TrainRequest,
     cap: &Capability,
     name: Option<String>,
+    held: &dyn Fn(&Config) -> Result<std::collections::BTreeSet<String>>,
 ) -> Result<TrainJob> {
     // A chosen GPU: its accelerator, lane and fits.
     let cap = &cap.for_gpu(request.gpu.as_deref())?;
@@ -828,7 +849,7 @@ pub fn plan_job(
     request.balance.validate()?;
     let id = service::new_run_id();
     let t = &config.training;
-    let options = options_for(config, &request)?;
+    let options = options_with(config, &request, held(config)?);
     Ok(TrainJob {
         run_dir: training_dir(config).join(&id),
         id,
@@ -1565,7 +1586,8 @@ mod tests {
     }
 
     /// The list of a folder that is not there (its drive is unplugged) is not an empty list: no run
-    /// and no preview starts without it. A dataset folder still to be made has none.
+    /// and no preview starts without it. Only the default folder still to be made has none: a chosen
+    /// one that is not there may be on a drive this process never saw, its parent an empty mount point.
     #[test]
     fn no_run_starts_while_the_folder_of_the_held_out_days_is_missing() {
         let root = std::env::temp_dir().join(format!("bop-frozen-gone-{}", uuid::Uuid::new_v4()));
@@ -1580,11 +1602,38 @@ mod tests {
             c.collect.review_dir = review_dir;
             c
         };
-        // The default folder, and a chosen one in a folder that is there: not made yet.
-        for fresh in [with(None, None), with(Some(root.join("frames")), None)] {
-            assert_eq!(frozen_heldout(&fresh).unwrap(), Default::default());
-            plan_job(&fresh, req.clone(), &mac(), None).unwrap();
+        let fresh = with(None, None);
+        assert_eq!(frozen_heldout(&fresh).unwrap(), Default::default());
+        plan_job(&fresh, req.clone(), &mac(), None).unwrap();
+        // Chosen, in a folder that is there: the collector may make it, a run does not take it for
+        // empty; asking changes nothing about that.
+        let new = root.join("frames");
+        let chosen = with(Some(new.clone()), None);
+        for _ in 0..2 {
+            let e = plan_job(&chosen, req.clone(), &mac(), None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&new.display().to_string())
+                    && e.contains(
+                        "onnect its drive, or create the folder if nothing was ever collected there"
+                    )
+                    && e.contains("none starts until"),
+                "{e}"
+            );
+            assert_eq!(chosen.collect.review_folder_problem(&new), None);
         }
+        std::fs::create_dir(&new).unwrap();
+        plan_job(&chosen, req.clone(), &mac(), None).unwrap();
+        // Known to this process and gone: only its drive helps.
+        std::fs::remove_dir(&new).unwrap();
+        let e = plan_job(&chosen, req.clone(), &mac(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("onnect its drive.") && !e.contains("create"),
+            "{e}"
+        );
         let gone = root.join("drive").join("frames");
         for c in [
             with(Some(gone.clone()), None),
@@ -1597,6 +1646,11 @@ mod tests {
                 let e = e.to_string();
                 assert!(
                     e.contains(&gone.display().to_string()) && e.contains("none starts until"),
+                    "{e}"
+                );
+                // Advice that would start it on the held-out days.
+                assert!(
+                    !e.contains("create") && !e.contains("another folder"),
                     "{e}"
                 );
             }

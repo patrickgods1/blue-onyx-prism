@@ -197,19 +197,26 @@ fn lines_for(
 
 /// The line of the frame `stem` of `day`, from its sidecar.
 fn line_of(day: &Path, stem: &str, scene: &str, camera: &str) -> Result<IndexLine, String> {
-    let side = day.join(format!("{stem}.json"));
     let image = std::fs::metadata(day.join(format!("{stem}.jpg")))
         .map_err(|e| format!("the image cannot be read ({e})"))?;
-    let bytes = std::fs::read(&side).map_err(|e| format!("the sidecar cannot be read ({e})"))?;
+    let (record, bytes) = sidecar_of(day, stem)?;
+    let mut line = IndexLine::of(&record, image.len() + bytes);
+    line.scene = scene.to_string();
+    line.camera = camera.to_string();
+    Ok(line)
+}
+
+/// The sidecar of the frame `stem` of `day` and its size: `<stem>.json` is one when it parses as a
+/// [`Record`] of that frame (LabelMe writes a file of that name beside any image). Err: why not.
+pub(crate) fn sidecar_of(day: &Path, stem: &str) -> Result<(Record, u64), String> {
+    let bytes = std::fs::read(day.join(format!("{stem}.json")))
+        .map_err(|e| format!("the sidecar cannot be read ({e})"))?;
     let record: Record =
         serde_json::from_slice(&bytes).map_err(|e| format!("the sidecar does not parse ({e})"))?;
     if record.id != stem {
         return Err(format!("its sidecar names the frame {}", record.id));
     }
-    let mut line = IndexLine::of(&record, image.len() + bytes.len() as u64);
-    line.scene = scene.to_string();
-    line.camera = camera.to_string();
-    Ok(line)
+    Ok((record, bytes.len() as u64))
 }
 
 #[cfg(test)]

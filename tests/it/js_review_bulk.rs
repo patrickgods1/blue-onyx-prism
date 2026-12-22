@@ -155,7 +155,7 @@ const B = globalThis.ReviewBulk;
     { url: '/v1/review/accept-auto', body: { bucket: 'b1', camera: 'gate', label: 'cat,dog', source: 'queue', dry_run: true } },
     { url: '/v1/review/accept-auto', body: { bucket: 'b1', camera: 'gate', label: 'cat,dog', source: 'queue', dry_run: false } }
   ]);
-  assert.deepStrictEqual(confirms, ['Accept 3 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 5 boxes accepted, 1 waiting box rejected (unconfirmed hints and unwanted classes). Frames with a box flagged for review are left alone.']);
+  assert.deepStrictEqual(confirms, ['Accept 3 frames whose boxes the auto-labeler marked accept? They are saved as reviewed: 5 boxes accepted, 1 waiting box rejected (unconfirmed hints, duplicates and unwanted classes). Frames with a box flagged for review are left alone.']);
   assert.deepStrictEqual(accBox.lines, ['Accepted 3 frame(s).']);
   assert.deepStrictEqual(accBox.warnings, []);
   assert.strictEqual(accBox.className, 'review-report ok-text');
@@ -194,7 +194,7 @@ const B = globalThis.ReviewBulk;
   await flush();
   assert.strictEqual(posts.length, 1);
   assert.deepStrictEqual(accBox.lines, ['Nothing accepted.']);
-  assert.deepStrictEqual(confirms, ['Accept 1 frame whose boxes the auto-labeler marked accept? It is saved as reviewed: 1 box accepted, 2 waiting boxes rejected (unconfirmed hints and unwanted classes). 1 frame that matches cannot be accepted in bulk and is left for you to review. Frames with a box flagged for review are left alone.']);
+  assert.deepStrictEqual(confirms, ['Accept 1 frame whose boxes the auto-labeler marked accept? It is saved as reviewed: 1 box accepted, 2 waiting boxes rejected (unconfirmed hints, duplicates and unwanted classes). 1 frame that matches cannot be accepted in bulk and is left for you to review. Frames with a box flagged for review are left alone.']);
   confirmAnswer = true;
   // Three frames nothing can be accepted on ahead of three that can, the limit 2: two runs accept
   // all three, a third says why none is left (`frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit`).

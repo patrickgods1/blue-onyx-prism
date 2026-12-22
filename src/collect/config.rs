@@ -796,7 +796,7 @@ pub fn folder_problem(what: &str, dir: &Path, absent: Absent) -> Option<String> 
             Absent::Never => false,
         };
     // Or made by another thread since it was looked for.
-    if may_make || (nothing && dir.is_dir()) {
+    if may_make || (gone && dir.is_dir()) {
         return None;
     }
     known();
@@ -828,7 +828,8 @@ pub fn make_dataset_folder(dir: &Path) -> std::io::Result<()> {
     }
     // Never held over a disk access: a dead network drive would stop every page.
     let asked = ASKED.lock_recover().get(dir).copied();
-    if asked == Some(Asked::Known) {
+    // Known and there: another thread made it since the look above.
+    if asked == Some(Asked::Known) && !dir.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "the dataset folder is gone",
@@ -969,6 +970,30 @@ mod tests {
             assert_eq!(ask(&default), None);
             std::fs::remove_dir(&default).unwrap();
             assert!(make_dataset_folder(&default).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 2: a folder another thread makes between two looks is there, not gone and no link
+    /// that leads nowhere, for the one that makes it too and for the one that only asks.
+    #[test]
+    fn a_folder_made_between_two_looks_is_there() {
+        let root = std::env::temp_dir().join(format!("bop-twice-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        for i in 0..1000 {
+            let dir = root.join(i.to_string());
+            assert_eq!(dataset_folder_problem(&dir, Absent::MakeInParent), None);
+            let start = std::sync::Barrier::new(9);
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        start.wait();
+                        make_dataset_folder(&dir).unwrap();
+                    });
+                }
+                start.wait();
+                assert_eq!(dataset_folder_problem(&dir, Absent::MakeInParent), None);
+            });
         }
         let _ = std::fs::remove_dir_all(&root);
     }

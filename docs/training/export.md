@@ -162,7 +162,8 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it
   from a backup or fix it by hand. Until it reads, the same list also stops every run (`train run`, the Train
   tab, `train prepare`); nothing moves or rewrites it. So does a review folder that is missing (its drive is
-  unplugged): the list is then unknown, not empty.
+  unplugged): the list is then unknown, not empty. If you chose a folder and nothing was ever collected there,
+  create it yourself before you train.
 - **Lock.** Its writer holds `<review folder>/.heldout-days.lock` (cross-process, waited for up to 30 s, held
   from the read to the rename only; never with the label lock). A folder where that lock cannot work (a
   read-only share) refuses only an export that would add days.
@@ -495,8 +496,8 @@ out for good](#camera-days-held-out-for-good)), from `collect.review_dir`, else 
 - Adding days changes `heldout_fingerprint`, so the run comparison says the held-out sets differ.
 - A list that is newer or does not parse, or whose folder is missing, stops the export and every run and plan
   preview (`train run`, the Train tab, `train prepare`) until it reads; nothing moves or rewrites it. *Retry
-  export* of a failed run plans no dataset and works without it. A dataset folder that was not made yet lists
-  no days.
+  export* of a failed run plans no dataset and works without it. Only the default dataset folder may be missing
+  (nothing was collected yet): it lists no days.
 - The dataset check's fold runs ignore it (their split is the fold).
 
 **Camera days the exports disagree about.** When one export of a run holds out frames of a camera day and

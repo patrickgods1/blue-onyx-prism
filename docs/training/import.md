@@ -25,13 +25,15 @@ On the command line the same import is `blue-onyx-prism train import`; every opt
 Review tab (they are queued for review), like collected frames.
 
 The import is refused before any work when that folder's drive is not connected, and never creates it in the
-drive's place ([Disk](collect.md#disk)). A new folder is created only when the folder above it exists.
+drive's place ([Disk](collect.md#disk)). The page creates a new folder only when the folder above it exists. The
+command line creates only the default folder: create one you chose yourself.
 
 To write them to another folder instead, use `--out-dir <dir>` (the page's *Save frames to*, with a native
 folder picker):
 
 - The folder gets the same layout, with its own `imports.jsonl` and review queue.
-- A new folder is created only when the folder it is in exists (create the upper folders yourself first).
+- On the command line a new folder is created when the folder it is in exists (create the upper folders yourself
+  first). The page never creates one: choose a folder that exists.
 - The page refuses a folder inside the data root's `auth`, `tools`, `openvino` or `onnxruntime`.
 - The Collect tab shows only `collect.dir`. To review the frames, choose the folder on the Review tab
   (*Folder under review*, `collect.review_dir`).

@@ -4975,7 +4975,8 @@
       if (!me.live) return;
       if (said) sayHere(said + ' The next frame did not load: ' + e.message);
       else {
-        if (notStored(e)) on.sent = before;
+        // The folder was gone before the write: no save that may have landed.
+        if (notStored(e) || (e.body && e.body.folder_missing)) on.sent = before;
         saveRefused(e, status);
       }
       // A draft kept meanwhile says a save is on its way.

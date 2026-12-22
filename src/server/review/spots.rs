@@ -218,14 +218,17 @@ async fn spot_route(
                 "review: spot edited on every unreviewed frame"
             );
         }
-        success(serde_json::json!({
-            "eligible": o.eligible,
-            "boxes": o.boxes,
-            "changed": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": (!dry_run).then_some(message),
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": o.eligible,
+                "boxes": o.boxes,
+                "changed": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": (!dry_run).then_some(message),
+            }),
+        )
     })
     .await)
 }

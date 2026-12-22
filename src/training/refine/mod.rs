@@ -1144,6 +1144,9 @@ pub fn start_warnings(p: &RefinePreview, family: Option<TrainFamily>) -> Vec<Str
 
 /// The `--dry-run` text of `p`.
 pub fn preview_text(p: &RefinePreview) -> String {
+    if let Some(why) = p.refused.as_ref().filter(|_| p.folder_missing) {
+        return format!("refused: {why}\n");
+    }
     let quick = p.mode == Mode::Model;
     let mut t = match (&p.model, quick) {
         (Some(m), true) => {
@@ -1400,7 +1403,15 @@ pub fn plan_refine(config: &Config, request: RefineRequest, cap: &Capability) ->
         train_seed: None,
         ignore_memory_check: false,
     };
-    let mut train = super::plan_job(config, train_request, cap, Some(fold_model_name(1)))?;
+    let name = Some(fold_model_name(1));
+    let mut train =
+        super::plan_job_with(
+            config,
+            train_request,
+            cap,
+            name,
+            &|_| Ok(Default::default()),
+        )?;
     train.run_dir = first;
     train.id = format!("{id}-fold1");
     // The folds are not recorded in `runs.json`, but learn their worker count from the runs that are.

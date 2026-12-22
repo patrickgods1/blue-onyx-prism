@@ -2217,7 +2217,8 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
             rec.version
         );
     }
-    if let Some(why) = config.collect.review_folder_problem(&rec.dataset_dir) {
+    // The run labelled frames in it: not there is missing, whatever the config says of it now.
+    if let Some(why) = review_folder_problem(&rec.dataset_dir, Absent::Never) {
         bail!("{why}");
     }
     let frames_file = work.join(FRAMES_FILE);

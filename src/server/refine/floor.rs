@@ -519,18 +519,19 @@ pub(in crate::server) async fn resolve_small(
                 if restore { "restored" } else { "hidden" }
             );
         }
-        Json(serde_json::json!({
-            "success": true,
-            "dry_run": dry_run,
-            "restore": restore,
-            "boxes": o.boxes,
-            "frames": frames,
-            "eligible": o.eligible,
-            "failed": o.failed,
-            "failed_count": o.failed_count,
-            "message": message,
-        }))
-        .into_response()
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "dry_run": dry_run,
+                "restore": restore,
+                "boxes": o.boxes,
+                "frames": frames,
+                "eligible": o.eligible,
+                "failed": o.failed,
+                "failed_count": o.failed_count,
+                "message": message,
+            }),
+        )
     })
     .await
 }

@@ -1409,6 +1409,29 @@ fn cmd_classes(config: &Config, a: &ClassesArgs) -> Result<bool> {
     Ok(true)
 }
 
+/// The import `train import` runs ([`super::import::plan_import`]). It never makes a chosen dataset
+/// folder: only the service remembers that it saw one there, and would go on collecting in a folder
+/// made in the place of its drive.
+fn plan_import(
+    config: &Config,
+    req: super::import::ImportRequest,
+    cap: &Capability,
+) -> Result<super::import::ImportJob> {
+    let job = super::import::plan_import(config, req, cap)?;
+    let settings = crate::collect::CollectSettings::for_config(config);
+    if job.dataset_dir == settings.dir
+        && settings.absent != crate::collect::config::Absent::Make
+        && !job.dataset_dir.is_dir()
+    {
+        bail!(
+            "the dataset folder is not there: {} (collect.dir); connect its drive, or create the \
+             folder if it is new (this command does not)",
+            job.dataset_dir.display()
+        );
+    }
+    Ok(job)
+}
+
 /// `train import` (and the auto-label it chains).
 fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     let Some(req) = import_request(a)? else {
@@ -1441,7 +1464,7 @@ fn cmd_import(config: &Config, path: &Path, a: &ImportArgs) -> Result<bool> {
     };
     let chain = import_chain(a)?;
     let cap = super::capability_now();
-    let mut job = super::import::plan_import(config, req, &cap)?;
+    let mut job = plan_import(config, req, &cap)?;
     // The folder switch and a model the auto-label adds go to the config file.
     let writer: Arc<dyn super::autolabel::models::ConfigWriter> =
         Arc::new(super::autolabel::models::FileConfigWriter {
@@ -2575,6 +2598,53 @@ mod tests {
             };
             assert!(refine_request(&b).is_err(), "{bad:?}");
         }
+    }
+
+    /// Review round 2 of P1: this process does not know that the service saw a chosen dataset folder,
+    /// so it never makes one: in the place of a drive that is gone the service would go on collecting.
+    #[test]
+    fn the_import_command_does_not_make_a_chosen_dataset_folder() {
+        let root = std::env::temp_dir().join(format!("bop-cli-import-{}", uuid::Uuid::new_v4()));
+        let footage = root.join("footage");
+        std::fs::create_dir_all(&footage).unwrap();
+        image::RgbImage::new(64, 48)
+            .save(footage.join("Yard.20260101_120000.jpg"))
+            .unwrap();
+        let mut config = Config {
+            download_dir: Some(root.clone()),
+            ..Config::default()
+        };
+        let cap = capability::capability(
+            &HardwareInfo::new("macos", "aarch64", vec![apple_gpu("Apple M1")]),
+            Some(8.0),
+        );
+        let plan = |config: &Config, out_dir: Option<PathBuf>| {
+            let mut req = super::super::import::ImportRequest::new(
+                super::super::import::ImportSource::Path(footage.clone()),
+            );
+            req.license_confirmed = true;
+            req.allow_large = true;
+            req.out_dir = out_dir;
+            plan_import(config, req, &cap).map(|j| j.dataset_dir)
+        };
+        // The default folder, and one of the command's own.
+        assert_eq!(plan(&config, None).unwrap(), root.join("dataset"));
+        assert_eq!(
+            plan(&config, Some(root.join("own"))).unwrap(),
+            root.join("own")
+        );
+        let chosen = root.join("frames");
+        config.collect.dir = Some(chosen.clone());
+        for out_dir in [None, Some(chosen.clone())] {
+            let e = plan(&config, out_dir).unwrap_err().to_string();
+            assert!(
+                e.contains(&chosen.display().to_string()) && e.contains("create the folder"),
+                "{e}"
+            );
+        }
+        std::fs::create_dir(&chosen).unwrap();
+        assert_eq!(plan(&config, None).unwrap(), chosen);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

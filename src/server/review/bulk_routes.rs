@@ -153,17 +153,20 @@ pub(in crate::server) async fn accept_auto(
         let eligible = o.eligible;
         let cannot_accept = o.left + o.failed_count;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "limit": limit,
-                "accepted": 0,
-                "would_accept": o.would_accept,
-                "cannot_accept": cannot_accept,
-                "more": o.more,
-                "boxes": o.boxes,
-                "boxes_rejected": o.rejected,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "limit": limit,
+                    "accepted": 0,
+                    "would_accept": o.would_accept,
+                    "cannot_accept": cannot_accept,
+                    "more": o.more,
+                    "boxes": o.boxes,
+                    "boxes_rejected": o.rejected,
+                    "frames": o.done,
+                }),
+            );
         }
         wrote(&ctx.dir, o.done_count);
         let mut message = format!(
@@ -182,17 +185,20 @@ pub(in crate::server) async fn accept_auto(
             eligible,
             "review: auto-labels bulk accepted"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "accepted": o.done_count,
-            "cannot_accept": cannot_accept,
-            "more": o.more,
-            "boxes": o.boxes,
-            "boxes_rejected": o.rejected,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "accepted": o.done_count,
+                "cannot_accept": cannot_accept,
+                "more": o.more,
+                "boxes": o.boxes,
+                "boxes_rejected": o.rejected,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -264,18 +270,21 @@ pub(in crate::server) async fn reject_low(
         if let Some(missing) = ctx.require_folder() {
             return missing;
         }
-        let dir = ctx.dir;
-        let o = bulk::bulk_reject_below(&dir, &filters, min, limit, dry_run, &|_| true);
+        let dir = &ctx.dir;
+        let o = bulk::bulk_reject_below(dir, &filters, min, limit, dry_run, &|_| true);
         let eligible = o.eligible;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "boxes": o.boxes,
-                "rejected": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "boxes": o.boxes,
+                    "rejected": 0,
+                    "frames": o.done,
+                }),
+            );
         }
-        wrote(&dir, o.done_count);
+        wrote(dir, o.done_count);
         let mut message = format!(
             "Rejected {} auto box(es) scoring below {min} on {} frame(s) (kept as hard \
              negatives; the frames stay unreviewed).",
@@ -296,14 +305,17 @@ pub(in crate::server) async fn reject_low(
             min_score = min,
             "review: low-scoring auto boxes rejected"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -336,11 +348,14 @@ pub(in crate::server) async fn accept_repeats(
             &|_| true,
         );
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": o.eligible,
-                "accepted": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": o.eligible,
+                    "accepted": 0,
+                    "frames": o.done,
+                }),
+            );
         }
         wrote(&ctx.dir, o.done_count);
         let mut message = format!("Saved {} repeat-only frame(s) as reviewed.", o.done_count);
@@ -351,13 +366,16 @@ pub(in crate::server) async fn accept_repeats(
             failed = o.failed_count,
             "review: repeat-only frames saved"
         );
-        success(serde_json::json!({
-            "eligible": o.eligible,
-            "accepted": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": o.eligible,
+                "accepted": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -438,16 +456,19 @@ pub(in crate::server) async fn reject_stacked(
                 "review: stacked duplicates rejected"
             );
         }
-        success(serde_json::json!({
-            "eligible": o.eligible,
-            "boxes": o.boxes,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-            "overlaps_left": left,
-            "overlaps_left_reviewed": left_reviewed,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": o.eligible,
+                "boxes": o.boxes,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+                "overlaps_left": left,
+                "overlaps_left_reviewed": left_reviewed,
+            }),
+        )
     })
     .await)
 }
@@ -472,17 +493,20 @@ pub(in crate::server) async fn restore_reopened(
         if let Some(missing) = ctx.require_folder() {
             return missing;
         }
-        let dir = ctx.dir;
-        let o = bulk::bulk_restore_reopened(&dir, &filters, limit, dry_run, &|_| true);
+        let dir = &ctx.dir;
+        let o = bulk::bulk_restore_reopened(dir, &filters, limit, dry_run, &|_| true);
         let eligible = o.eligible;
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "restored": 0,
-                "frames": o.done,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "restored": 0,
+                    "frames": o.done,
+                }),
+            );
         }
-        wrote(&dir, o.done_count);
+        wrote(dir, o.done_count);
         let mut message = format!(
             "Restored {} reopened frame(s) to reviewed (their boxes are unchanged; they are back \
              in exports).",
@@ -501,13 +525,16 @@ pub(in crate::server) async fn restore_reopened(
             eligible,
             "review: reopened frames restored"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "restored": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "restored": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }
@@ -690,14 +717,17 @@ pub(in crate::server) async fn reject_other_class(
         let eligible = o.eligible;
         let reviewed = bulk::reviewed_with_unwanted(dir, &wanted);
         if dry_run {
-            return success(serde_json::json!({
-                "eligible": eligible,
-                "boxes": o.boxes,
-                "relabelled": o.relabelled,
-                "rejected": 0,
-                "frames": o.done,
-                "reviewed_with_unwanted": reviewed,
-            }));
+            return ctx.bulk_answer(
+                &o,
+                serde_json::json!({
+                    "eligible": eligible,
+                    "boxes": o.boxes,
+                    "relabelled": o.relabelled,
+                    "rejected": 0,
+                    "frames": o.done,
+                    "reviewed_with_unwanted": reviewed,
+                }),
+            );
         }
         wrote(dir, o.done_count);
         let mut message = format!(
@@ -727,16 +757,19 @@ pub(in crate::server) async fn reject_other_class(
             eligible,
             "review: pending boxes of unwanted classes rejected"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "relabelled": o.relabelled,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-            "reviewed_with_unwanted": reviewed,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "relabelled": o.relabelled,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+                "reviewed_with_unwanted": reviewed,
+            }),
+        )
     })
     .await)
 }
@@ -830,15 +863,18 @@ pub(in crate::server) async fn reject_unwanted_reviewed(
             eligible,
             "review: accepted boxes of unwanted classes rejected on reviewed frames"
         );
-        success(serde_json::json!({
-            "eligible": eligible,
-            "boxes": o.boxes,
-            "drawn": o.drawn,
-            "rejected": o.done_count,
-            "failed": o.failed,
-            "frames": o.done,
-            "message": message,
-        }))
+        ctx.bulk_answer(
+            &o,
+            serde_json::json!({
+                "eligible": eligible,
+                "boxes": o.boxes,
+                "drawn": o.drawn,
+                "rejected": o.done_count,
+                "failed": o.failed,
+                "frames": o.done,
+                "message": message,
+            }),
+        )
     })
     .await)
 }

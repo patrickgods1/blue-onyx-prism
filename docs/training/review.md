@@ -670,7 +670,8 @@ its bytes, `""` when it is not saved yet. `POST /v1/review/labels?frame=...&revi
 file is still at that revision (checked and written under one lock, which auto-label runs take too); otherwise
 it answers 409 `{"success": false, "conflict": true, "message": ...}` and writes nothing. Without `revision` a
 save (a script's) overwrites whatever was saved meanwhile. An X-AnyLabeling import has its own check and keeps
-newer work ([X-AnyLabeling](export.md#x-anylabeling)).
+newer work ([X-AnyLabeling](export.md#x-anylabeling)). When the folder's drive goes during a save or a bulk tool,
+the answer is 503 `folder_missing`: the page keeps your edits, so save again once the drive is back.
 
 With or without `revision`, a save never loses a label file it could not use (`labels::write_checked`):
 
@@ -688,13 +689,13 @@ takes the queue with those filters, `status=unreviewed` and `auto=accept` (the a
 
 - `dry_run` answers `{success, eligible, limit, accepted: 0, would_accept, cannot_accept, more, boxes,
   boxes_rejected, frames}`: `eligible` frames match and `would_accept` of them would be saved, with `boxes`
-  accepted and `boxes_rejected` waiting boxes rejected (unconfirmed hints, unwanted classes); `frames` names the
-  first 20. The counts come from the code that accepts. The page asks with them.
+  accepted and `boxes_rejected` waiting boxes rejected (unconfirmed hints, duplicates, unwanted classes); `frames`
+  names the first 20. The counts come from the code that accepts. The page asks with them.
 - `cannot_accept` counts the frames it looked at that it cannot accept. A frame whose boxes are all of unwanted
   classes holds nothing to accept: it is not written, its boxes keep waiting, and it does not use up `limit`, so
   such frames never hold up the ones behind them. *Reject boxes of unwanted classes*
   ([Unwanted classes](#unwanted-classes)) clears such boxes. A frame whose save fails is counted too, does use up
-  `limit`, and is listed in `failed`.
+  `limit`, and is listed in `failed`; one the run only met past `limit` is counted, not listed.
 - `more` counts the matching frames left for another run, 0 when another run would accept none. The message says
   *run it again* only when it is above 0.
 - Otherwise each frame, re-checked under the lock, is saved as `reviewed` by the save rule with

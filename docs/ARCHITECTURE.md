@@ -1319,7 +1319,9 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
 - A dataset folder is made one level at a time, from the dataset folder down (`config::make_dataset_folder`,
   `layout::create_day`), never with `create_dir_all`: on the path of an unplugged drive that would make a second
   dataset on the system disk. The frame writer and an import's `imports.jsonl` are all that make it, and neither
-  makes one the process remembers; the frame writer's retry makes only levels below it. Inside a folder that
+  makes one the process remembers; the frame writer's retry makes only levels below it. The `train import`
+  command remembers nothing, so it never makes a chosen `collect.dir` (`training::cli::plan_import`): in a
+  drive's place the running service would go on collecting there. Inside a folder that
   is there, a camera's `spots/` and the dataset check's `refine/` are made, one level each. Locks, indexes, the
   queue and label files are only written into folders that exist.
 - While it is missing (`store::Store::look`) no frame is written and retention walks nothing. What was
@@ -1327,11 +1329,17 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   read again on return. The folder is looked for every 30 s on the collector thread, also with no frame arriving,
   and at once when a write fails.
 - The pages ask the rule themselves (`Collector::status_for`), so they are right before the collector notices.
+- A folder that goes while a save or a bulk tool runs is named too: the save asks again before it answers
+  "changed" or "failed", a bulk tool when not every frame went through (`ReviewCtx::bulk_answer`).
+- The proposals of a crashed auto-label wait for the folder the run labelled, whatever the config says of it
+  now: it was there, so it is missing, not new (`autolabel::job::recover_crashed`).
 - Auto-label (preview, plan and start) and the overlap check ask it too. A run an import chains asks only when it
   starts, because the import may still have to make the folder (`autolabel::plan_after_import`).
-- Training runs ask it for the list of camera days held out for good (`training::frozen_heldout`): with the
-  folder missing the list is unknown, not empty, so no run and no plan preview starts. An export retry plans no
-  dataset and needs neither.
+- Training runs need the list of camera days held out for good in it (`training::frozen_heldout`): with the
+  folder missing the list is unknown, not empty, so no run and no plan preview starts. This is stricter than the
+  rule: a chosen folder that the collector may still make stops a run too, because a new process cannot tell it
+  from a drive that is gone. Only the default folder may be missing. An export retry plans no dataset and needs
+  neither.
 
 ### The frame writer
 
@@ -1341,7 +1349,8 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   removes both).
 - The folder's caps are applied by `retention::prune_dataset`. It deletes only what this writer wrote: an image
   its day's index lists, or, without a line (a dataset copied without its index), one with a frame's name
-  (`layout::is_frame_stem`) and a sidecar that is a regular file. Any other image was put there by a person,
+  (`layout::is_frame_stem`) and a sidecar that reads as that frame's record (`reindex::sidecar_of`, the rule of
+  the index repair and of the orphan sidecars too). Any other image was put there by a person,
   also one with a LabelMe `<stem>.json` beside it: it is kept with the files beside it, and counted on its own
   (`DatasetUsage::hand_placed_bytes`). A day whose index cannot be read keeps such images too.
 

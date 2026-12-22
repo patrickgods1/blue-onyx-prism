@@ -191,7 +191,7 @@
             var rejected = j.boxes_rejected || 0, left = j.cannot_accept || 0;
             return 'Accept ' + some(n, 'frame', 'frames') + ' whose boxes the auto-labeler marked accept? ' +
               (n === 1 ? 'It is' : 'They are') + ' saved as reviewed: ' + some(j.boxes || 0, 'box', 'boxes') + ' accepted' +
-              (rejected ? ', ' + some(rejected, 'waiting box', 'waiting boxes') + ' rejected (unconfirmed hints and unwanted classes)' : '') + '.' +
+              (rejected ? ', ' + some(rejected, 'waiting box', 'waiting boxes') + ' rejected (unconfirmed hints, duplicates and unwanted classes)' : '') + '.' +
               (j.more > 0 ? ' ' + j.eligible + ' frames match; one run accepts at most ' + j.limit + '.' : '') +
               (left > 0 ? ' ' + some(left, 'frame that matches', 'frames that match') + ' cannot be accepted in bulk and ' +
                 (left === 1 ? 'is' : 'are') + ' left for you to review.' : '') +

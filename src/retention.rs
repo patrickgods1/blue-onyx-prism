@@ -460,8 +460,8 @@ impl DayCache {
 ///   [`LEFTOVER_AGE`] are removed;
 /// - a label file whose image is gone, unless it holds human work;
 /// - an orphan sidecar: a regular file `<stem>.json` (never `*.labels.json`) whose stem is a frame
-///   stem ([`layout::is_frame_stem`]), older than [`LEFTOVER_AGE`], with no `<stem>.jpg` on disk and
-///   no protected label file. Images go in before their sidecar, so only a deletion that stopped
+///   stem ([`layout::is_frame_stem`]) and that is that frame's record ([`is_sidecar`]), older than
+///   [`LEFTOVER_AGE`], with no `<stem>.jpg` on disk and no protected label file. Images go in before their sidecar, so only a deletion that stopped
 ///   part way leaves one;
 /// - the day folders to repair ([`Walked::repair`]) are listed, by reading their index.
 ///
@@ -531,11 +531,11 @@ fn walk_dataset(
 /// sidecar and an index line. An image without a line is collected only when it has the other two
 /// (a dataset copied without its index); any other was put there by someone, and is not retention's to
 /// delete: it is counted on its own ([`DatasetUsage::hand_placed_frames`]), and the files beside it
-/// stay. `<stem>.json` alone says nothing (LabelMe writes that name beside any image), and one that is
-/// no regular file is no sidecar. A line without a sidecar is a collected frame that lost its sidecar,
+/// stay. A `<stem>.json` is a sidecar only when it reads as this frame's record ([`is_sidecar`]: LabelMe
+/// writes that name beside any image, and one can carry a frame's name); it is read only for an image
+/// without a line. A line without a sidecar is a collected frame that lost its sidecar,
 /// deleted like the others. An index that is missing, cannot be read or has that line damaged says
-/// nothing. The index is read at most once, and only for an image it decides about or in a cleaning
-/// walk.
+/// nothing. The index is read at most once.
 ///
 /// [`layout::is_frame_stem`]: crate::collect::layout::is_frame_stem
 fn walk_day(day: &Path, now: SystemTime, clean: bool, orphan_sidecars: &mut usize) -> DayWalk {
@@ -590,6 +590,7 @@ fn walk_day(day: &Path, now: SystemTime, clean: bool, orphan_sidecars: &mut usiz
                 && layout::is_frame_stem(stem)
                 && is_stale(now, modified)
                 && orphan_sidecar(day, stem)
+                && is_sidecar(day, stem)
                 && std::fs::remove_file(&path).is_ok()
             {
                 tracing::debug!("retention: removed the orphan sidecar {}", path.display());
@@ -606,16 +607,17 @@ fn walk_day(day: &Path, now: SystemTime, clean: bool, orphan_sidecars: &mut usiz
         let sidecar = std::fs::symlink_metadata(path.with_extension("json"))
             .ok()
             .filter(|m| m.file_type().is_file());
-        let named_as_a_frame = sidecar.is_some() && layout::is_frame_stem(stem);
-        let size = meta.len().saturating_add(sidecar.map_or(0, |m| m.len()));
+        let size = meta
+            .len()
+            .saturating_add(sidecar.as_ref().map_or(0, |m| m.len()));
         if labels::is_protected(&labels::path_of_frame(&path)) {
             out.usage.protected_bytes = out.usage.protected_bytes.saturating_add(size);
             out.usage.protected_frames += 1;
-        } else if !named_as_a_frame
-            && !index
-                .get_or_insert_with(|| DayIndex::read(day))
-                .ids
-                .contains(stem)
+        } else if !index
+            .get_or_insert_with(|| DayIndex::read(day))
+            .ids
+            .contains(stem)
+            && !(sidecar.is_some() && layout::is_frame_stem(stem) && is_sidecar(day, stem))
         {
             out.usage.hand_placed_bytes = out.usage.hand_placed_bytes.saturating_add(size);
             out.usage.hand_placed_frames += 1;
@@ -655,6 +657,12 @@ impl DayIndex {
     fn names_a_missing_image(&self, images: &std::collections::HashSet<String>) -> bool {
         self.ids.iter().any(|id| !images.contains(id))
     }
+}
+
+/// Whether `<day>/<stem>.json` is the sidecar of the frame `stem`
+/// ([`crate::collect::reindex::sidecar_of`]).
+fn is_sidecar(day: &Path, stem: &str) -> bool {
+    crate::collect::reindex::sidecar_of(day, stem).is_ok()
 }
 
 /// Whether the sidecar `<day>/<stem>.json` has lost its frame: no `<stem>.jpg` (not even a
@@ -1454,6 +1462,16 @@ mod tests {
         assert_eq!(prune_dataset(p, 0, 400).unwrap().deleted, 0);
     }
 
+    /// The sidecar the collector writes beside the frame `stem` of `day`, two days old; its size.
+    fn real_sidecar(day: &Path, stem: &str) -> u64 {
+        let mut r = crate::collect::record::empty_record();
+        r.id = stem.into();
+        let p = day.join(format!("{stem}.json"));
+        std::fs::write(&p, serde_json::to_vec(&r).unwrap()).unwrap();
+        age(&p, 24 * TWO_HOURS);
+        p.metadata().unwrap().len()
+    }
+
     /// An image someone put into the day folder `rel_day`: no sidecar, no index line.
     fn hand_placed(dir: &Path, rel_day: &str, name: &str, size: usize, age_days: u64) -> PathBuf {
         let day = dir.join(rel_day);
@@ -1521,6 +1539,30 @@ mod tests {
         // A frame's name, and in the place of its sidecar no file: a folder.
         let named = hand_placed(p, rel, &format!("{S1}.jpg"), 300, 400);
         std::fs::create_dir(named.with_extension("json")).unwrap();
+        // Review round 2: a frame's name, and beside it what LabelMe writes, another frame's sidecar,
+        // a sidecar cut short, and a PNG's LabelMe file (no `.jpg` at all).
+        let texts = [
+            br#"{"version": "5.4.1", "flags": {}, "shapes": [], "imagePath": "x.jpg"}"#.to_vec(),
+            serde_json::to_vec(&crate::collect::record::empty_record()).unwrap(),
+            br#"{"version": 1, "id": "2026"#.to_vec(),
+        ];
+        let mut more = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let stem = format!("2026010{}T000000000Z_mine", i + 2);
+            let jpg = hand_placed(p, "day/yard/2026-01-01", &format!("{stem}.jpg"), 50, 400);
+            std::fs::write(jpg.with_extension("json"), text).unwrap();
+            age(&jpg.with_extension("json"), 24 * TWO_HOURS);
+            more.extend([jpg.with_extension("json"), jpg]);
+        }
+        let png = hand_placed(p, "day/yard/2026-01-01", &format!("{S3}.png"), 50, 400);
+        std::fs::write(png.with_extension("json"), &texts[0]).unwrap();
+        age(&png.with_extension("json"), 24 * TWO_HOURS);
+        more.extend([png.with_extension("json"), png]);
+        assert_eq!(prune_dataset(p, 90, 1).unwrap().orphan_sidecars, 0);
+        for f in &more {
+            assert!(f.exists(), "{}", f.display());
+        }
+        std::fs::remove_dir_all(p.join("day")).unwrap();
         let beside = labelme.metadata().unwrap().len();
         let mut kept = vec![mine, labelme, named.clone(), named.with_extension("json")];
         // ... or a link that leads nowhere.
@@ -1559,8 +1601,12 @@ mod tests {
         }
         let day = p.join(rel);
         std::fs::remove_file(day.join(crate::collect::layout::INDEX_FILE)).unwrap();
+        let sidecars: u64 = [S1, S2].iter().map(|s| real_sidecar(&day, s)).sum();
         let u = dataset_usage(p);
-        assert_eq!((u.prunable_bytes, u.hand_placed_frames), (400, 0));
+        assert_eq!(
+            (u.prunable_bytes, u.hand_placed_frames),
+            (200 + sidecars, 0)
+        );
         assert_eq!(prune_dataset(p, 90, 0).unwrap().deleted, 2);
         assert!(!day.exists());
     }
@@ -1624,9 +1670,12 @@ mod tests {
         assert_eq!((first.hand_placed_frames, first.prunable_bytes), (2, 200));
         assert_eq!(walk(&mut cache), first);
         assert_eq!(cache.days_walked(), 1, "the second walk was the cache's");
-        std::fs::write(day.join(format!("{S1}.json")), vec![0u8; 100]).unwrap();
+        let sidecar = real_sidecar(&day, S1);
         let now = walk(&mut cache);
-        assert_eq!((now.hand_placed_frames, now.prunable_bytes), (1, 400));
+        assert_eq!(
+            (now.hand_placed_frames, now.prunable_bytes),
+            (1, 300 + sidecar)
+        );
         assert_eq!(now, dataset_usage(p));
         // The protected frames are counted as before, an image of one's own with them.
         crate::collect::labels::write(
@@ -1820,18 +1869,20 @@ mod tests {
         dataset_frame(p, "ir/cam/2026-01-01", S1, 100, 1);
         dataset_frame(p, "ir/cam/2026-01-01", S2, 100, 1);
         for stem in [S1, S2] {
+            real_sidecar(&gone_day, stem);
             std::fs::remove_file(gone_day.join(format!("{stem}.jpg"))).unwrap();
         }
         // A day that keeps a frame, with a dangling line and an orphan sidecar beside it.
         let kept_day = p.join("day/yard/2026-01-02");
         dataset_frame(p, "day/yard/2026-01-02", "kept", 100, 1);
         dataset_frame(p, "day/yard/2026-01-02", S1, 100, 1);
+        real_sidecar(&kept_day, S1);
         std::fs::remove_file(kept_day.join(format!("{S1}.jpg"))).unwrap();
         // Left alone: a fresh orphan sidecar (its writer may be mid-way), one whose frame holds a
         // reviewed label file, a .json that is no frame's, and a reviewed label file.
-        std::fs::write(kept_day.join(format!("{S2}.json")), b"{}").unwrap();
-        std::fs::write(kept_day.join(format!("{S3}.json")), b"{}").unwrap();
-        age(&kept_day.join(format!("{S3}.json")), TWO_HOURS);
+        real_sidecar(&kept_day, S2);
+        age(&kept_day.join(format!("{S2}.json")), Duration::ZERO);
+        real_sidecar(&kept_day, S3);
         let reviewed = LabelFile {
             status: Status::Reviewed,
             ..LabelFile::default()

@@ -240,6 +240,21 @@ impl ReviewCtx {
         self.folder_problem().map(folder_unavailable)
     }
 
+    /// The answer `fields` of a bulk tool that did (or, dry, counted) `o`. Unless every matching frame
+    /// was done, the folder is asked for once more: a drive that went meanwhile reads as frames that
+    /// are gone, or that have nothing to change.
+    pub(super) fn bulk_answer(&self, o: &bulk::BulkOutcome, fields: serde_json::Value) -> Response {
+        let all_done = o.done_count > 0 && o.done_count >= o.eligible;
+        match (!all_done).then(|| self.folder_problem()).flatten() {
+            None => success(fields),
+            Some(why) if o.done_count > 0 => folder_unavailable(format!(
+                "{why} {} frame(s) were changed before it went.",
+                o.done_count
+            )),
+            Some(why) => folder_unavailable(why),
+        }
+    }
+
     /// [`not_found`], or [`folder_unavailable`] when that is why the folder has no such frame.
     fn no_frame(&self) -> Response {
         self.require_folder().unwrap_or_else(not_found)
@@ -734,7 +749,15 @@ pub(super) async fn labels_post(
         );
         let saved = match saved {
             Ok(saved) => saved,
-            Err(why) => return not_saved(&rel, why),
+            Err(why) => {
+                // The folder went meanwhile: no other tab saved the frame.
+                let gone = matches!(
+                    why,
+                    labels::NotWritten::Conflict(_) | labels::NotWritten::Failed(_)
+                );
+                let missing = gone.then(|| ctx.require_folder()).flatten();
+                return missing.unwrap_or_else(|| not_saved(&rel, why));
+            }
         };
         // The dataset check's open count may have changed (an answer, a box moved under a
         // suggestion): the Train strip shows none until the next walk.
@@ -4883,6 +4906,99 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A frame whose label file is gone when its turn comes is neither done nor failed, so a bulk
+    /// answer asks for the folder whenever not every matching frame was done.
+    #[tokio::test]
+    async fn a_bulk_answer_names_the_folder_unless_every_frame_was_done() {
+        let d = ds();
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        std::fs::create_dir_all(&d.dir).unwrap();
+        let ctx = review_ctx(&d.state);
+        assert!(ctx.folder_problem().is_none());
+        std::fs::rename(&d.dir, d.root.join("unplugged")).unwrap();
+        for (eligible, done_count, answer) in [
+            (2, 2, StatusCode::OK),
+            (2, 1, StatusCode::SERVICE_UNAVAILABLE),
+            (0, 0, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let o = bulk::BulkOutcome {
+                eligible,
+                done_count,
+                ..Default::default()
+            };
+            let r = ctx.bulk_answer(&o, serde_json::json!({}));
+            assert_eq!(r.status(), answer, "{done_count} of {eligible}");
+            if done_count == 1 {
+                let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+                let said = String::from_utf8_lossy(&b).into_owned();
+                assert!(
+                    said.contains("1 frame(s) were changed before it went"),
+                    "{said}"
+                );
+            }
+        }
+    }
+
+    /// Review round 2: the drive goes while a save or a bulk run waits for the folder's lock. That is
+    /// what the answer says, not that someone else saved the frame, nor "the frame is gone". (Windows
+    /// does not rename a folder with an open file in it, so the test cannot take the drive away there.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_goes_during_a_write_is_named_too() {
+        let d = ds();
+        let rel = put_frame(&d.dir, "cam", "2026-10-22", "20261022T010203004Z_abcd", 0.9);
+        put_auto_labels(&d.dir, &rel, true);
+        let file = Frame::resolve(&d.dir, &rel).unwrap().labels;
+        let mut auto = labels::read(&file).unwrap().unwrap();
+        auto.boxes[0].source = labels::Source::Auto;
+        labels::write(&file, &auto).unwrap();
+        d.state
+            .config
+            .update("test", |c| {
+                c.collect.review_dir = Some(d.dir.clone());
+                Ok(())
+            })
+            .unwrap();
+        let save = format!("/v1/review/labels?frame={}", encode_uri_component(&rel));
+        let (_, l) = json(&d.state, get(&save)).await;
+        let with_revision = format!("{save}&revision={}", l["revision"].as_str().unwrap());
+        let labels = l["labels"].to_string();
+        let before = std::fs::read(&file).unwrap();
+        let away = d.root.join("unplugged");
+        for (uri, body) in [
+            (with_revision.as_str(), labels.as_str()),
+            (&save, &labels),
+            ("/v1/review/accept-auto", "{}"),
+            ("/v1/review/reject-low", r#"{"min_score": 0.95}"#),
+        ] {
+            let held = std::fs::File::create(d.dir.join(".labels.lock")).unwrap();
+            fs4::FileExt::lock(&held).unwrap();
+            let (state, req) = (d.state.clone(), post_json(uri, body));
+            let answer = tokio::spawn(async move { json(&state, req).await });
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            assert!(!answer.is_finished(), "{uri} waits for the lock");
+            std::fs::rename(&d.dir, &away).unwrap();
+            drop(held);
+            let (s, v) = answer.await.unwrap();
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {v}");
+            assert_eq!(v["folder_missing"], true, "{uri}: {v}");
+            let said = v["message"].as_str().unwrap();
+            assert!(said.contains(&d.dir.display().to_string()), "{said}");
+            assert!(!d.dir.exists(), "{uri} made the folder");
+            std::fs::rename(&away, &d.dir).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{uri}");
+        }
+        // Back again: the same save goes through at the revision the page holds.
+        let (s, v) = json(&d.state, post_json(&with_revision, &labels)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
     }
 
     /// Review round 1 of P1: with the dataset folder itself under review and its drive's folder made

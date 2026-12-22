@@ -4572,15 +4572,23 @@ fn a_run_and_its_preview_refuse_a_missing_folder_under_review() {
 /// A sweep that runs while the folder under review is not available (a drive or share not mounted
 /// yet at startup) keeps the crashed run's folder and marker, saying why: every frame would
 /// otherwise read as gone and the finished proposals be deleted with the folder. Once the folder is
-/// back, the next sweep writes them.
+/// back, the next sweep writes them. Whatever the config calls the folder now: it was there when the
+/// run labelled it, so it is never one still to be made.
 #[test]
 fn a_crashed_run_waits_for_its_folder_under_review() {
+    for (review_dir, dir) in [(true, false), (false, true), (false, false)] {
+        a_crashed_run_waits_for_its_folder(review_dir, dir);
+    }
+}
+
+fn a_crashed_run_waits_for_its_folder(as_review_dir: bool, as_dir: bool) {
     use crate::storage::busy::marker_of;
     use crate::storage::sweep;
     let t = tmp("crash-unmounted");
     let (job, rels, dir) = crashed_run(&t.0);
     let mut cfg = config(&t.0);
-    cfg.collect.review_dir = Some(dir.clone());
+    cfg.collect.review_dir = as_review_dir.then(|| dir.clone());
+    cfg.collect.dir = as_dir.then(|| dir.clone());
     let s = crate::storage::Settings::for_config(&cfg);
     let away = t.0.join("unplugged");
     std::fs::rename(&dir, &away).unwrap();

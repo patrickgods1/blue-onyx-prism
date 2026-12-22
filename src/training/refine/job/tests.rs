@@ -1351,7 +1351,11 @@ fn an_unavailable_review_folder_is_not_an_empty_dataset() {
         "{why}"
     );
     assert!(!why.contains("review more frames"), "{why}");
-    assert!(super::super::preview_text(&p).contains("is not available"));
+    let text = super::super::preview_text(&p);
+    assert!(
+        text.contains("is not available") && !text.contains("0 frames"),
+        "{text}"
+    );
     // Refused in the check's own words, not a training run's.
     let e = plan_refine(&cfg, RefineRequest::default(), &host())
         .err()
