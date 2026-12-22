@@ -39,15 +39,26 @@ assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: {} }, 'a.jpg
 assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: { boxes: 'x' } }, 'a.jpg', '1'), 'stale', 'boxes not a list');
 assert.strictEqual(D.restoreChoice({ id: 'a.jpg', rev: '1', labels: { boxes: [] } }, 'a.jpg', '1'), 'restore', 'an empty frame is a frame');
 
-// draftOf: marked while its save has no answer. Changed meanwhile, it was most likely that save; at
-// the same revision the save had not landed and the edits come back.
+// draftOf: with what the save sent while it has no answer. Changed meanwhile, it was most likely that
+// save, and what was edited after it is lost; at the same revision the save had not landed and the
+// edits come back.
 const cur = { frame: 'a.jpg', revision: '1', labels, other: 'x' };
-assert.deepStrictEqual(D.draftOf(cur, 1, false), { id: 'a.jpg', rev: '1', labels, selected: 1 });
-assert.deepStrictEqual(D.draftOf(cur, 1, true), { id: 'a.jpg', rev: '1', labels, selected: 1, saving: true });
-assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'a.jpg', '2'), 'sent', 'its own save, not someone else');
-assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, false), 'a.jpg', '2'), 'stale');
-assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'a.jpg', '1'), 'restore');
-assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1, true), 'b.jpg', '2'), 'other');
+assert.deepStrictEqual(D.draftOf(cur, 1), { id: 'a.jpg', rev: '1', labels, selected: 1 });
+assert.strictEqual(D.restoreChoice(D.draftOf(cur, 1), 'a.jpg', '2'), 'stale');
+const kept = (now) => JSON.parse(JSON.stringify(D.draftOf(Object.assign({}, cur, { sent: D.textOf(labels), labels: now }), 1)));
+const edited = JSON.parse(JSON.stringify(labels));
+edited.boxes[0].label = 'other';
+assert.strictEqual(kept(labels).sent, D.textOf(labels));
+assert.strictEqual(D.restoreChoice(kept(labels), 'a.jpg', '2'), 'sent', 'its own save, not someone else');
+assert.strictEqual(D.restoreChoice(kept(edited), 'a.jpg', '2'), 'edited');
+[labels, edited].forEach((l) => {
+  assert.strictEqual(D.restoreChoice(kept(l), 'a.jpg', '1'), 'restore');
+  assert.strictEqual(D.restoreChoice(kept(l), 'b.jpg', '2'), 'other');
+});
+// The page's own `_` fields are no edit.
+const seen = JSON.parse(JSON.stringify(labels));
+seen.boxes[0]._checked = true;
+assert.strictEqual(D.restoreChoice(kept(seen), 'a.jpg', '2'), 'sent');
 
 // selectedOf: the draft's selection while it is one of the boxes.
 assert.strictEqual(D.selectedOf({ selected: 1 }, 2), 1);

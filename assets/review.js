@@ -2,7 +2,7 @@
 // GET /v1/review/labels, drawn on a canvas; decisions saved with POST /v1/review/labels
 // (with the loaded `revision`; a 409 means someone else saved the frame meanwhile). From a save
 // until the next frame is on screen the page is locked (review-lock.js): a refused save keeps its
-// frame and its edits, a save without an answer is given up on after a time (`cur.unsure`).
+// frame and its edits, a save without an answer is given up on after a time (`cur.sent`).
 // Filters (bucket, scene, camera, class, auto, status, source) go to /v1/review/next as query
 // params; they start from the page's own URL (a deep link such as ?auto=overlaps), stay in it, and
 // fold to the one-line summary above the frame, whose "Auto-label these frames" link passes them
@@ -192,11 +192,14 @@
   var drawMode = false; // the Draw toggle (touch UI): a finger's drag draws, taps set corners
   var taps = null;      // two-tap box in progress {kind: 'draw' | 'redraw', first: frame point, idx}
   // The lock of a save (review-lock.js). Its line lies over the frame, which dims (style.css
-  // `rv-locked`); Save & next looks busy, at the same size.
+  // `rv-locked`; one column: over the bars, in sight wherever the page is scrolled); Save & next
+  // looks busy, at the same size. Read out once: the save's message says the rest.
   var lockLine = $('rv-lock');
   var lock = window.ReviewLock.init({
     root: root, doc: document,
+    holds: function (ev) { return /^(pan|hide)$/.test(K.resolve(ev)); },
     show: function (text) {
+      lockLine.setAttribute('aria-live', text && lockLine.textContent ? 'off' : 'polite');
       lockLine.textContent = text;
       root.classList.toggle('rv-locked', !!text);
       [saveBtn, root.querySelector('.rv-nav-save')].forEach(function (b) {
@@ -303,15 +306,17 @@
     if (!line) { line = el('span', 'rv-msg-in'); msg.appendChild(line); }
     return line;
   }
-  // `text` may name keys as `{action}` (K.fill). `btn`: a button after it.
+  var msgHere = null;   // set while the message is an error about the frame on screen: {text, btns} (sayHere)
+  // `text` may name keys as `{action}` (K.fill). `btn`: a button after it, or a list of them.
   function say(text, isError, ok, btn) {
+    msgHere = null;
     if (text) text = K.fill(text);
     if (text && noHover.matches) TOUCH_WORDS.forEach(function (w) { text = text.replace(w[0], w[1]); });
     closeMsg(true);
     msgSeq++;
     msg.textContent = '';
     if (text) msgLine().appendChild(el('span', 'rv-msg-text', text));
-    if (btn) msgLine().appendChild(btn);
+    [].concat(btn || []).forEach(function (b) { msgLine().appendChild(b); });
     msg.title = text || '';
     msg.className = 'form-msg' + (isError ? ' error-text' : (ok ? ' ok-text' : ''));
     if (msgTimer) clearTimeout(msgTimer);
@@ -322,6 +327,17 @@
       if (!msg.classList.contains('rv-msg-open')) msg.classList.add('rv-msg-old');
     }, MSG_DIM_MS) : null;
     if (text) fitMsg();
+  }
+  // An error about the frame on screen (its save): it goes when the frame goes (loadFrame, runNext).
+  function sayHere(text, btn) {
+    say(text, true, false, btn);
+    msgHere = { text: text, btns: [].concat(btn || []) };
+  }
+  // The result of something else: after such an error and its button, not instead of them (a text
+  // that is there already once; its button all the same).
+  function sayToo(text, isError, btn) {
+    if (!msgHere) say(text, isError, false, btn);
+    else sayHere(msgHere.text + (msgHere.text.indexOf(text) < 0 ? ' ' + text : ''), msgHere.btns.concat(btn || []));
   }
   // Opens the message when its line cuts it: in place over its line; or while the line is out of
   // sight (msgUnseen), then just above the bars at the screen's foot (`rv-msg-float`, style.css). A
@@ -400,11 +416,29 @@
 
   function boxes() { return cur ? cur.labels.boxes : []; }
 
+  // The undo step of an edit, taken before it.
   function snapshot() {
+    endDrag();
+    pushUndo();
+  }
+
+  function pushUndo() {
     if (!cur) return;
     undo.push(JSON.stringify({ labels: cur.labels, selected: selected }));
     if (undo.length > 200) undo.shift();
     dirty = true;
+  }
+
+  // Any other edit, and any key but save and the held ones, ends a running move / resize where it
+  // is, a finished undo step under the edit's own: while one runs, its step is the last one
+  // (abortGesture takes that off again). `show`: nothing after it surely draws the box as it is now.
+  function endDrag(show) {
+    var g = gesture;
+    if (!g || (g.mode !== 'move' && g.mode !== 'resize')) return;
+    gesture = null;
+    if (!g.snapped) return;
+    boxes()[g.idx].bbox = boxes()[g.idx].bbox.map(round1);
+    if (show) refresh();
   }
 
   // A pending model box saving rejects unless accepted (suppressed, below threshold, ...).
@@ -807,6 +841,7 @@
   // selected.
   function finishAdjust() {
     if (!cur) return;
+    endDrag();
     var at = adjusting();
     R.endAdjust(boxes());
     lastNudge = null;
@@ -2884,6 +2919,7 @@
   function setState(i, state, why) {
     var b = boxes()[i];
     if (!b) return;
+    endDrag();   // its button, reached with Tab and Enter
     // Confirming a box already checked in that state only moves on (no undo step).
     if (!(b.state === state && b._checked)) {
       snapshot();
@@ -3042,7 +3078,7 @@
   // ---- repeats and spots: what this camera's earlier decisions and runs remember -------------
   // review-spots.js: the repeats history and the spots of each camera.
   var spotMemory = window.ReviewSpots.init({
-    api: api, postJson: postJson, say: say, refresh: refresh, current: current
+    api: api, postJson: postJson, say: sayToo, refresh: refresh, current: current
   });
   var REPEAT_IOU = spotMemory.REPEAT_IOU, REPEAT_MIN = spotMemory.REPEAT_MIN;
   var ACCEPT_SPOT_IOU = spotMemory.ACCEPT_SPOT_IOU;
@@ -3064,10 +3100,13 @@
       reloadSpots(cam);
       // Right here: {park} moved on to the next box, and {undo} undoes the accept but not the spot.
       if (j.new) {
-        say('Parked spot saved: auto-label runs accept ' + label + ' here from now on. ', false, false,
-          button('Forget this spot', function () { forgetSpot(j.spot); }, 'small secondary'));
-      } else say('This spot was already marked parked, since ' + j.spot.from + '.');
-    }).catch(function (e) { say('Accepted, but the spot was not saved: ' + e.message, true); });
+        var forget = button('Forget the spot of box ' + (i + 1), function () {
+          if (msgHere) msgHere.btns = msgHere.btns.filter(function (b) { return b !== forget; });
+          forgetSpot(j.spot);
+        }, 'small secondary');
+        sayToo('Parked spot of box ' + (i + 1) + ' saved: auto-label runs accept ' + label + ' here from now on. ', false, forget);
+      } else sayToo('This spot was already marked parked, since ' + j.spot.from + '.');
+    }).catch(function (e) { sayToo('Accepted, but the spot was not saved: ' + e.message, true); });
     setState(i, 'accepted');
   }
 
@@ -3111,7 +3150,9 @@
   }
 
   // "Reject / accept this spot on every unreviewed frame of the camera": counts first, asks, then
-  // the server edits the other frames and this frame's matching boxes change here (unsaved).
+  // this frame's matching boxes change here (unsaved) and the server edits the other frames. This
+  // frame first: a save before the answer holds the decision. The question and the outcome wait for
+  // a save on its way; the question is about the frame it was asked on, never over another one.
   function spotEverywhere(i, accept) {
     var b = boxes()[i];
     if (!cur || !b || b.source === 'human') return;
@@ -3124,29 +3165,45 @@
     var url = accept ? '/v1/review/accept-spot' : '/v1/review/reject-spot';
     var verb = accept ? 'Accept' : 'Reject';
     say('Counting the frames...');
-    postJson(url, body).then(function (j) {
-      if (!j.boxes) {
-        say('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
+    var asked = postJson(url, body).then(function (j) { return lock.whenFree(function () { return j; }); });
+    asked.then(function (j) {
+      // Undone meanwhile, the box is another object: not the one that was judged; edited, it is not
+      // what was counted. A Next on its way would take the decision with it.
+      i = boxes().indexOf(b);
+      if (cur !== on || i < 0 || coming || nextComing() || b.label !== body.label ||
+          String(b.bbox) !== String(body.bbox) || (!accept && (b.reject_reason || '') !== (body.reject_reason || ''))) {
+        sayToo(verb + ' this spot on all frames: stopped, the frame changed while the others were counted.');
         return null;
       }
+      if (!j.boxes) {
+        sayToo('No other unreviewed ' + cam + ' frame has a pending ' + b.label + ' box at this spot.');
+        return null;
+      }
+      endDrag(true);   // the button may be let go over the question, unseen
       if (!window.confirm(verb + ' ' + j.boxes + ' pending ' + b.label + ' box(es) at this spot on ' + j.eligible +
         ' unreviewed ' + cam + ' frame(s)?' + (accept ? '' : (b.reject_reason ? ' Reason: ' + reasonText(b.reject_reason) + '.' : '')) +
         ' The frames stay unreviewed; this frame changes here (save it as usual).')) {
-        say('Nothing changed.');
+        sayToo('Nothing changed.');
         return null;
       }
       body.dry_run = false;
-      return postJson(url, body).then(function (r) {
-        // This frame: the same rule, here; not on another one that came meanwhile.
+      var n = spotHere(i, b, accept);
+      if (!msgHere) say(verb + 'ing on the other frames...' + (n ? ' ' + n + ' more changed here.' : ''));
+      // The labels fetched ahead are from before the server wrote (a failure may have written too).
+      var answered = postJson(url, body).finally(function () { prefetched = null; });
+      return answered.then(function (r) {
         return lock.whenFree(function () {
-          var n = cur === on ? spotHere(i, b, accept) : 0;
           // Short: the panel's message line sits above the box list.
-          say(verb + 'ed ' + (r.boxes || 0) + ' ' + b.label + ' box(es) here on ' + (r.changed || 0) + ' ' + cam + ' frame(s)' +
-            (n ? ', ' + n + ' more on this one' : '') + ((r.failed || []).length ? '; ' + r.failed.length + ' not changed' : '') + '.');
-          return loadNext(null, null, true, cur && cur.frame);
+          sayToo(verb + 'ed ' + (r.boxes || 0) + ' ' + b.label + ' box(es) here on ' + (r.changed || 0) + ' ' + cam + ' frame(s)' +
+            ((r.failed || []).length ? '; ' + r.failed.length + ' not changed' : '') + '.');
+          return refreshCounts();
+        });
+      }, function (e) {
+        return lock.whenFree(function () {
+          sayToo('The other frames ' + (notStored(e) ? 'were not' : 'may not have been') + ' changed (' + e.message + ').', true);
         });
       });
-    }).catch(function (e) { say(e.message, true); });
+    }).catch(function (e) { sayToo(e.message, true); });
   }
 
   // {accept}: accept the selected box (a drawn one is kept), then the next one.
@@ -3311,6 +3368,7 @@
 
   function doUndo() {
     if (!cur || !undo.length) return;
+    endDrag();   // as in setState
     // The selection goes back with the boxes: to the box the undone step changed.
     var u = JSON.parse(undo.pop());
     var wasBox = boxes()[selected];
@@ -3387,7 +3445,7 @@
   //   inside the selected box: `move`; left elsewhere: `draw`.
   // A gesture whose pointer moves less than CLICK_CSS is a click on pointerup (select the
   // smallest box under the point; a click on an edge or handle keeps the selection). A move /
-  // resize takes one undo snapshot when it starts moving.
+  // resize takes one undo snapshot when it starts moving; another edit or a key ends it (endDrag).
 
   // The pointer's canvas point: frame pixels at zoom 1 (the buffer's own size does not matter).
   function canvasPoint(ev) {
@@ -3686,7 +3744,8 @@
         if ((g.mode === 'move' || g.mode === 'resize') && boxes()[g.idx]) {
           g.wasDirty = dirty;
           g.snapped = true;
-          snapshot();
+          pushUndo();
+          lastNudge = null;
           markEdited(boxes()[g.idx]);
         }
       }
@@ -4441,7 +4500,23 @@
 
   // Frames on their way to the screen (`loadFrame`): a counts refresh does not land over one.
   var framesLoading = 0;
-  var frameCtl = null;   // the newest one's AbortController while it is on its way
+  var coming = null;     // the newest one, while it is on its way: {frame, nav, ctl}
+  // Back and {next-frame} after it take their frame off its stack at the press, so a quick second
+  // press takes the one after. `stacks`: both as they were before, until a frame lands.
+  var stacks = null;
+  function take(nav) {
+    if (coming && coming.nav !== nav) putBack();
+    if (!stacks) stacks = { back: backStack.slice(), fwd: fwdStack.slice() };
+    return (nav === 'back' ? backStack : fwdStack).pop();
+  }
+  // The frame on its way does not come (its load failed, or something else goes first): it is where
+  // it was, for the next press or save.
+  function putBack() {
+    if (stacks) { backStack = stacks.back; fwdStack = stacks.fwd; stacks = null; }
+    if (!coming) return;
+    if (!coming.nav && cur && coming.frame !== cur.frame && upcoming[0] !== coming.frame) upcoming.unshift(coming.frame);
+    coming = null;
+  }
 
   // `p`, or a rejection once `signal` aborts (an image that never decodes cannot be aborted).
   function orAbort(p, signal) {
@@ -4453,20 +4528,22 @@
   }
 
   // The frame change on its way (Next, Back, a filter, a save's next frame) does not come: a save
-  // starts on the frame on screen, or gave up on the next one. A counts refresh goes on.
+  // starts on the frame on screen, or gave up on the next one. A counts refresh goes on; one that
+  // waited for the Next starts now (a save's own Next goes past it: R.nextPlan).
   function callOffNext() {
-    if (nextRun && !nextRun.countsOnly) {
-      nextRun.stale = true;
-      nextRun.ctl.abort();
-      nextRun = null;
-      if (indexing) pollIndexing();
-    }
-    if (nextWaiting && !nextWaiting.countsOnly) nextWaiting = null;
-    if (frameCtl) {
-      frameCtl.abort();
-      frameCtl = null;
+    if (coming) {
+      coming.ctl.abort();
       prefetchImg = null;   // it may be the image that hangs
       frameSeq++;
+      putBack();
+    }
+    if (nextRun && !nextRun.countsOnly) {
+      var counts = nextWaiting && nextWaiting.countsOnly;
+      nextRun.stale = true;
+      nextRun.ctl.abort();
+      nextRun = nextWaiting = null;
+      if (indexing) pollIndexing();
+      if (counts) refreshCounts();
     }
   }
 
@@ -4478,31 +4555,32 @@
   var frameSeq = 0;
   function loadFrame(frame, nav) {
     clearReason(true);
+    if (coming && coming.nav !== nav) putBack();
     framesLoading++;
     var seq = ++frameSeq;
     var url = '/v1/review/labels?frame=' + encodeURIComponent(frame);
     var pre = prefetched && prefetched.frame === frame && Date.now() - prefetched.at < PREFETCH_MAX_MS ? prefetched : null;
     if (pre) prefetched = null;
-    var ctl = frameCtl = pre ? pre.ctl : new AbortController();
+    var ctl = pre ? pre.ctl : new AbortController();
+    coming = { frame: frame, nav: nav, ctl: ctl };
     var ask = function () { return api(url, { signal: ctl.signal }); };
-    var settled = function () { framesLoading--; if (frameCtl === ctl) frameCtl = null; };
     var labels = pre ? pre.labels.then(function (j) { return j || ask(); }) : ask();
     return orAbort(labels.then(function (j) {
       return decodedImage(j.image_url).then(function (im) { return [j, im]; });
     }), ctl.signal).then(function (got) {
       if (seq !== frameSeq) return false;
+      coming = null;
       // A reopen (Rescan) never replaces edits begun while it fetched.
       if (nav === 'reopen' && dirty) return false;
+      stacks = null;
       var j = got[0];
       if (cur && cur.frame !== j.frame) {
         if (nav === 'back') fwdStack.push(cur.frame);
         else { backStack.push(cur.frame); if (nav !== 'forward') fwdStack = []; }
         if (backStack.length > 200) backStack.shift();
       }
-      // The frame Back left is reached: only now, so a load that failed can be asked for again.
-      if (nav === 'forward') fwdStack.pop();
       cur = j;
-      closeMsg();
+      if (msgHere) say(''); else closeMsg();
       if (j.labels && R.servedAsPick(randomPicks, j.frame)) j.labels.review_pick = 'random';
       // Suggestions keep to the boxes the server named (`overlap_live_boxes`).
       R.markServed(j.labels);
@@ -4554,11 +4632,14 @@
       prefetch();
       if (draftNote) say(draftNote[0], draftNote[1]);
       return true;
-    }).then(function (landed) { settled(); return landed; }, function (e) {
-      settled();
-      if (ctl.signal.aborted) return false;
+    }).then(function (landed) { framesLoading--; return landed; }, function (e) {
+      framesLoading--;
+      if (seq !== frameSeq) return false;   // called off, or a newer one is on its way
+      putBack();
       // Gone from the dataset: never asked for again.
-      if (nav === 'forward' && seq === frameSeq && e.status === 404) fwdStack.pop();
+      if (e.status === 404) {
+        [backStack, fwdStack, upcoming].forEach(function (s) { while (s.indexOf(frame) >= 0) s.splice(s.indexOf(frame), 1); });
+      }
       throw e;
     });
   }
@@ -4571,14 +4652,14 @@
   // unseen: they are dropped and the page says so). The labels come back as the undo stack holds
   // them (the `_` page fields such as `_n` and `_checked` too), so they save exactly as if edited
   // live; one undo step returns to the frame as served. A save or another frame drops the draft.
-  // One kept while its save has no answer says so (`saving`).
+  // One kept while its save has no answer holds what that save sent (`sent`).
   // The decisions are review-draft.js's (`Drafts`).
   var Drafts = window.ReviewDraft;
   var DRAFT = 'review';
   var draftWaiting = false;   // the draft's frame is loading: nothing is written or dropped meanwhile
   function keepDraft() {
     var keep = Drafts.keepChoice(draftWaiting, cur, dirty);
-    if (keep === 'save') PrismDraft.save(DRAFT, Drafts.draftOf(cur, selected, cur.saving || cur.unsure));
+    if (keep === 'save') PrismDraft.save(DRAFT, Drafts.draftOf(cur, selected));
     else if (keep === 'drop') PrismDraft.drop(DRAFT);
   }
   // In loadFrame, once `cur` is the served frame: [message, isError] when a draft was restored or
@@ -4592,7 +4673,10 @@
     PrismDraft.drop(DRAFT);
     if (choice === 'other') return null;
     if (choice === 'sent') {
-      return ['The page was closed while your save was on its way. This frame was saved since, most likely by that save: check its boxes.', false];
+      return ['Your save was not confirmed. This frame was saved since you opened it, most likely by that save: check its boxes.', false];
+    }
+    if (choice === 'edited') {
+      return ['This frame was saved since you opened it, most likely by your save that was not confirmed. The edits you made after that save were dropped: check its boxes.', true];
     }
     if (choice === 'stale') {
       return ['Your unsaved edits on this frame were dropped: someone saved it since.', true];
@@ -4603,9 +4687,9 @@
     dups = dupGroups();
     suggestions = liveSuggestions();
     refineCur = currentRefine();
-    if (d.saving) {
-      cur.unsure = true;
-      return ['Restored your edits: the page was closed while their save was on its way, and it had not arrived. Save again.', false];
+    if (d.sent) {
+      cur.sent = d.sent;
+      return ['Restored your edits. Your last save was not confirmed and had not arrived when the page opened: save again.', false];
     }
     return ['Restored your unsaved edits from before the page was closed.', false];
   }
@@ -4680,6 +4764,7 @@
       if (text || note === '') say(text, false, !!note);
       if (!j.item) {
         if (cur) backStack.push(cur.frame);
+        if (msgHere) say('');
         cur = null; img = null; undo = []; dirty = false; selected = -1;
         showNone(true); setMeta(); refresh();
         return;
@@ -4690,7 +4775,9 @@
     }).catch(function (e) {
       if (run.stale) return;
       ready();
-      say((note ? note + ' The next frame did not load: ' : '') + e.message, true);
+      if (note) sayHere(note + ' The next frame did not load: ' + e.message);
+      // Counts that did not come are no reason to take a save's error off the line.
+      else if (!countsOnly || !msgHere) say(e.message, true);
       // A failed refresh does not end the indexing message: the next one may answer.
       if (indexing) pollIndexing();
     }).then(function () {
@@ -4703,11 +4790,22 @@
     return run.done;
   }
 
-  // After a job or a bulk accept: a frame with unsaved edits stays, else the queue reloads.
-  function reloadQueue() {
-    if (cur && dirty) return loadNext(null, null, true, cur.frame);
-    return loadNext();
+  // The counts and the lists again; the frame on screen stays.
+  function refreshCounts() { return loadNext(null, null, true, cur && cur.frame); }
+
+  // Page work that is no event, `fn`: now, or once the save on its way is over (review-lock.js). A
+  // save that did not land keeps its frame and its message: then only the counts follow, and `note`
+  // says what becomes of the rest.
+  function whenFree(fn, note) {
+    return lock.whenFree(function (landed) {
+      if (landed) return fn();
+      if (note) sayToo(note);
+      return refreshCounts();
+    });
   }
+
+  // After a job or a bulk accept: a frame with unsaved edits stays, else the queue reloads.
+  function reloadQueue() { return cur && dirty ? refreshCounts() : loadNext(); }
 
   // The frame on screen in words, for a message about it.
   function frameName() {
@@ -4715,27 +4813,32 @@
     return camOf(cur.frame) + (at ? ', ' + (globalThis.PrismTime ? PrismTime.when(at) : at) : '');
   }
 
-  // A save that was not made (`e`): its frame and its edits are still on screen.
-  function saveRefused(e) {
-    if (e.status == null) { saveUnsure('No answer from the server (' + e.message + ')'); return; }
-    if (!e.conflict) { say(e.message, true); return; }
+  // Whether answer `e` says that nothing was stored: a 4xx, or a refusal in the body. A 5xx may come
+  // after the write, a 2xx that could not be read is no refusal.
+  function notStored(e) { return e.status >= 400 ? e.status < 500 : !!e.body; }
+
+  // A save as `status` that failed (`e`): its frame and its edits are still on screen.
+  function saveRefused(e, status) {
+    if (e.status == null) { saveUnsure('No answer from the server (' + e.message + ')', status); return; }
+    if (e.status < 400 && !e.body) { saveUnsure('The server\'s answer could not be read', status); return; }
+    if (!e.conflict) { sayHere(e.message); return; }
     var frame = cur.frame;
     var reload = button('Reload frame', function () {
-      // Pressed on another frame (the message stayed): that one's edits are asked about.
-      if ((!cur || cur.frame !== frame) && !leaveOk()) return;
       loadFrame(frame).then(function (landed) { if (landed) say('Reloaded the frame; your edits were dropped.'); })
         .catch(function (e2) { say(e2.message, true); });
     });
     reload.title = 'Reload ' + frame;
-    say('Not saved: ' + frameName() + '. ' + (cur.unsure
-      ? 'It was saved since you opened it, maybe by your own earlier save that got no answer. Reload it to see what is stored; your changes since are not saved.'
-      : e.message), true, false, reload);
+    sayHere('Not saved: ' + frameName() + '. ' + (cur.sent
+      ? 'It was saved since you opened it, maybe by your own earlier save that was not confirmed. Reload it to see what is stored' +
+        (dirty ? '; your changes on screen are not saved.' : '.')
+      : e.message), reload);
   }
 
-  // No answer to a save: it may have landed (`cur.unsure` words the next refusal).
-  function saveUnsure(why) {
-    cur.unsure = true;
-    say(why + ': the save may or may not have arrived. Your changes are still here; save again.', true);
+  // No answer to a save: it may have landed (`cur.sent` stays and words the next refusal).
+  function saveUnsure(why, status) {
+    var skip = status === 'skipped';
+    sayHere(why + ': the ' + (skip ? 'frame may or may not be saved as skipped' : 'save may or may not have arrived') + '. ' +
+      (dirty ? 'Your changes are still here. ' : '') + 'Press ' + (skip ? 'Skip' : 'Save & next') + ' again.');
   }
 
   function save(status) {
@@ -4823,54 +4926,66 @@
     var frame = cur.frame, w = cur.width, h = cur.height;
     var url = '/v1/review/labels?frame=' + encodeURIComponent(frame);
     if (cur.revision != null) url += '&revision=' + encodeURIComponent(cur.revision);
-    // The frame that was next when this one was served: the save goes on there (`then`).
-    // Kept on a saved frame that stays (`cur.then`: the next one did not load), for Next and a second save.
-    var then = cur.then || (upcoming[0] !== frame ? upcoming[0] : null);
     if (prefetched && prefetched.frame === frame) prefetched = null;
     var on = cur, said = null;   // `said`: the save landed, and what says so
-    on.saving = true;
+    // What was sent, until an answer says what became of it. The first save without one counts: it
+    // may still land, and a later one is then refused.
+    var before = on.sent;
+    on.sent = before || Drafts.textOf(on.labels);
+    say('');
     var limit = Math.round(window.ReviewLock.MAX_MS / 1000) + ' s';
     var me = lock.start('Saving…', function () {
-      on.saving = false;
       callOffNext();
-      if (said) say(said + ' The next frame did not come in ' + limit + ': Next tries again.', true);
-      else saveUnsure('No answer from the server in ' + limit);
+      if (said) sayHere(said + ' The next frame did not come in time: Next tries again.');
+      else saveUnsure('No answer from the server in ' + limit, status);
       if (document.hidden) keepDraft();
     });
+    filterSettled();
     api(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: me.signal
     }).then(function (j) {
       if (!me.live) return;
       said = (j.message || 'Saved.') + note;
+      me.landed = true;
       // The frame may stay on screen (the next one fails): it is saved, at this revision.
       on.revision = j.revision;
       on.saved = true;
       on.labels.status = status;
-      on.then = then;
-      on.saving = on.unsure = false;
+      on.sent = null;
       dirty = false;
       PrismDraft.drop(DRAFT);
       setMeta();
       lock.say(me, 'Saved. Loading the next frame…');
-      if (status === 'reviewed') { pace.noteSaved(decisions, frameStart); noteHistory(frame, body, w, h); }
+      if (status === 'reviewed') {
+        // Once a visit: saved again (the next frame did not load), its boxes were counted before.
+        if (!on.counted) pace.noteSaved(decisions, frameStart);
+        on.counted = true;
+        noteHistory(frame, body, w, h);
+      }
       // After Back: on to the frame Back left (the counts refresh with its place), else the queue's
       // next.
       if (fwdStack.length) {
-        var to = fwdStack[fwdStack.length - 1];
+        var to = take('forward');
         say(said, false, true);
         loadNext(null, null, true, to);
         return loadFrame(to, 'forward');
       }
-      return loadNext(frame, said, false, then);
+      return loadNext(frame, said, false, nextUp());
     }).catch(function (e) {
       if (!me.live) return;
-      on.saving = false;
-      if (said) say(said + ' The next frame did not load: ' + e.message, true);
-      else saveRefused(e);
+      if (said) sayHere(said + ' The next frame did not load: ' + e.message);
+      else {
+        if (notStored(e)) on.sent = before;
+        saveRefused(e, status);
+      }
       // A draft kept meanwhile says a save is on its way.
       if (document.hidden) keepDraft();
     }).then(function () { lock.end(me); });
   }
+
+  // The frame the queue listed after the one on screen: a walk goes on there when a save took this
+  // one out of the view (loadNext's `then`), also one that may have landed (`cur.sent`).
+  function nextUp() { return upcoming[0] !== cur.frame ? upcoming[0] : null; }
 
   // {next-frame}: the next frame without saving; after Back, the frame Back left.
   function skipToNext() {
@@ -4878,17 +4993,19 @@
     if (!cur) return loadNext();
     if (!leaveOk()) return;
     if (fwdStack.length) {
-      loadFrame(fwdStack[fwdStack.length - 1], 'forward').then(function (landed) { if (landed) say(''); }).catch(function (e) { say(e.message, true); });
+      loadFrame(take('forward'), 'forward').then(function (landed) { if (landed) say(''); }).catch(function (e) { say(e.message, true); });
       return;
     }
-    loadNext(cur.frame, '', false, cur.then);
+    // Pressed again while the last frame Back left is still loading: on from that one.
+    if (coming && coming.nav === 'forward') return loadNext(coming.frame, '', false, nextUp());
+    loadNext(cur.frame, '', false, cur.saved || cur.sent ? nextUp() : null);
   }
 
   // {prev-frame}: the previous frame of this session, as saved (or not yet).
   function goBack() {
     if (!backStack.length) { say('No earlier frame in this session.'); return; }
     if (!leaveOk()) return;
-    loadFrame(backStack.pop(), 'back').then(function (landed) {
+    loadFrame(take('back'), 'back').then(function (landed) {
       if (landed) say('Back to an earlier frame (' + (cur.saved ? 'saved as ' + cur.labels.status : 'not saved yet') + '): {next-frame} returns, {save} saves it and returns.');
     }).catch(function (e) { say(e.message, true); });
   }
@@ -4935,11 +5052,11 @@
   // The filters: the query, the page's URL, the summary line and the Date presets (review-filters.js).
   var filters = window.ReviewFilters.init({
     $: $, el: el, filtersForm: filtersForm, leaveOk: leaveOk, loadNext: loadNext, current: current, say: say,
-    whenFree: lock.whenFree
+    sayToo: sayToo, whenFree: whenFree
   });
   var filterParams = filters.filterParams, balanceBy = filters.balanceBy, filtersShown = filters.filtersShown;
   var filtersFromUrl = filters.filtersFromUrl, limitDates = filters.limitDates, filterReload = filters.filterReload;
-  var filterChanged = filters.filterChanged, showOverlaps = filters.showOverlaps;
+  var filterChanged = filters.filterChanged, filterSettled = filters.filterSettled, showOverlaps = filters.showOverlaps;
   // Closing or reloading the tab with unsaved edits asks (the browser's own prompt).
   window.addEventListener('beforeunload', function (ev) {
     if (cur && dirty) { ev.preventDefault(); ev.returnValue = ''; }
@@ -5060,6 +5177,9 @@
     if (act === 'held') return;
     // A keyboard on a touch device: the notice first, and this key does nothing.
     if (keyTable.notice.due(true)) { keyTable.notice.show(); return; }
+    // As if the button were let go first: most keys decide a box or bring another one into view. A
+    // save takes the drag back (abortGesture), a held key only changes how the frame looks or drags.
+    if (!/^(save|pan|hide)$/.test(act)) endDrag(true);
     KEY_ACTIONS[act](ev);
   });
 
@@ -5077,7 +5197,7 @@
   // review-bulk.js: the job followed above the frame, the Bulk tools and the overlap check.
   window.ReviewBulk.init({
     $: $, el: el, report: report, postJson: postJson, button: button, msg: msg, filtersForm: filtersForm,
-    reloadQueue: function () { return lock.whenFree(reloadQueue); }, showOverlaps: showOverlaps, filterReload: filterReload,
+    reloadQueue: function () { return whenFree(reloadQueue); }, showOverlaps: showOverlaps, filterReload: filterReload,
     forgetHistories: forgetHistories
   });
 
@@ -5105,7 +5225,7 @@
   // Rescan folder (review-rescan.js).
   window.ReviewRescan.init({
     $: $, postJson: postJson, loadNext: loadNext, loadFrame: loadFrame, current: current,
-    edited: function () { return dirty; }, whenFree: lock.whenFree
+    edited: function () { return dirty; }, whenFree: whenFree
   });
 
   // ---- class pickers ------------------------------------------------------------------------

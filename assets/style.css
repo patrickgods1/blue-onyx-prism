@@ -1786,12 +1786,15 @@ td.tr-bal-bars { vertical-align: middle; }
   #review:not(.rv-touch) .rv-actions #rv-back, #review:not(.rv-touch) .rv-actions #rv-skip, #review:not(.rv-touch) .rv-actions #rv-next, #review:not(.rv-touch) .rv-actions #rv-save { min-height: 2.1rem; }
 }
 /* A save on its way (review-lock.js): Save & next looks busy, at the same size; the frame dims and a
-   line over it, out of the flow, says why. They fade in, so a short wait does not flash. */
+   line over it (one column: over the bars at the screen's foot), out of the flow, says why. Its
+   place: from the left, where every frame starts (a portrait camera's, or any in a low window, does
+   not fill the column); down to about the middle by the stage's width (`cqw`), which sets the
+   frame's height; a low window, where the frame is lower than that, by the stage's height. */
 #rv-save.rv-busy, .rv-nav-save.rv-busy { opacity: 0.6; }
 .rv-canvas-fit { transition: opacity 0.15s; }
 #review.rv-locked .rv-canvas-fit { opacity: 0.5; }
 #review.rv-locked :is(canvas, button, select, input, summary, label, li) { cursor: progress; }
-.rv-lock { position: absolute; z-index: 6; top: 40%; left: 50%; transform: translateX(-50%); max-width: 90%; margin: 0; padding: 0.4rem 0.8rem; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: var(--r-pill); font-size: var(--fs-md); pointer-events: none; opacity: 1; transition: opacity 0.15s; }
+.rv-lock { position: absolute; z-index: 6; top: min(40%, calc(3rem + 22cqw)); left: 1rem; width: max-content; max-width: 90%; margin: 0; padding: 0.4rem 0.8rem; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: var(--r-pill); font-size: var(--fs-md); pointer-events: none; opacity: 1; transition: opacity 0.15s; }
 .rv-lock:empty { padding: 0; border: 0; opacity: 0; }
 /* The small viewport height in px for review.js sizeStage (it cannot read `svh` otherwise). */
 .rv-svh-probe { position: fixed; top: 0; left: 0; width: 0; height: 100vh; height: 100svh; visibility: hidden; pointer-events: none; }
@@ -2063,6 +2066,9 @@ table.tr-models tr > td[colspan] { grid-column: 1 / -1; }
      just above the bars at the screen's foot, never over them or their buttons; one whose line is
      on screen opens over its line, as on a wide screen. */
   #review #rv-msg.rv-msg-float > .rv-msg-full { position: fixed; left: max(0.5rem, env(safe-area-inset-left)); right: max(0.5rem, env(safe-area-inset-right)); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); max-height: 40vh; max-height: 40svh; }
+  /* The line of a save on its way: there always, in sight wherever the page is scrolled. */
+  .rv-lock { position: fixed; z-index: 30; top: auto; left: 50%; transform: translateX(-50%); bottom: calc(var(--rv-dock-h) + var(--rv-more-h) + 0.3rem); }
+  html.kb-open .rv-lock { bottom: 0.5rem; }
   html.kb-open #review #rv-msg.rv-msg-float > .rv-msg-full { position: absolute; left: -0.45rem; right: -0.45rem; bottom: 0; }
   .review-side #rv-decide { order: 4; }
   /* The parts whose height changes from box to box come last, so what is above them stays put: the

@@ -50,10 +50,17 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   box of the next frame, and a save during a drag kept the half-way position. Now the page pauses from the
   save until the next frame is there, and shows it when that takes a moment. After 20 s without an answer it
   is free again, with your edits, and says that the save may or may not have arrived.
-- **A refused save in Review stays with its frame.** The message names the frame, **Reload frame** can be
-  pressed at once (it was covered for about 8 s), and Back or Next can no longer leave the frame meanwhile.
+- **A refused save in Review stays with its frame.** When the frame changed since you opened it, the message
+  names it and **Reload frame** can be pressed at once (it was covered for about 8 s). Back or Next can no
+  longer leave the frame meanwhile.
   Saving again after the next frame failed to load, and reloading the page during a save, no longer say that
   someone else changed the frame.
+- **Accept or Reject this spot on all frames now changes the frame on screen at once.** It used to wait for
+  the other frames, so a save in between stored the box as it was before. It stops when you change that box
+  while the other frames are counted.
+- **A decision made in Review while you drag a box is kept.** With the mouse button still down, a key such as
+  Reject could be lost when a second finger or a save stopped the drag, and Delete could move another box to
+  the deleted one's place. Now any other key ends the drag where the box is.
 - **An X-AnyLabeling import no longer overwrites work done in Review after the export.** Every checked file
   used to replace its frame's labels, also one you never edited. Now a file you did not edit never replaces
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the
