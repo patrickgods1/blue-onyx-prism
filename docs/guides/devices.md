@@ -54,12 +54,22 @@ Exceptions to the ranking:
   starts at DirectML on Windows.
 - **TensorRT only after CUDA.** TensorRT (`ort:tensorrt`, the first engine build takes minutes) follows CUDA
   in `auto` only when its libraries load, so it is tried only if CUDA fails.
-- **NPU.** The NPU (`openvino:npu`) can be selected but is never chosen by `auto`.
+- **NPU.** The NPU (`openvino:npu`) can be selected. `auto` does not rank it: it takes it only for a model
+  whose benchmark results put it there ([Benchmark order](#benchmark-order)).
 - **ONNX Runtime needs `.onnx` models.** An IR `.xml` model uses a sibling `<stem>.onnx` if present;
   otherwise its ONNX Runtime options are skipped.
-- **A GPU that stopped answering.** A GPU whose driver stopped answering (a stuck inference or warm-up) is
-  not tried again until the stuck work on it has been freed. The model keeps serving on the next device, and
-  a service or machine restart recovers the GPU.
+- **A GPU that stopped answering.** When a GPU's driver stops answering (a stuck inference or warm-up), its
+  models are loaded again on the next device, the CPU last, and stay there until the driver answers or the
+  service is restarted. The model's row on Home says so meanwhile, and a banner does for the default model.
+  The service does not try the GPU again before that, for a model or a benchmark, under any name
+  (`ort:cuda:0`, `ort:tensorrt:0` and `ort:directml:N` on one card are one GPU). Once it answers, the service
+  moves them back by itself at its next try, usually within minutes. To try it at once, restart the service or
+  program itself (*Restart server* on the web UI is not enough), or the machine if that does not help.
+  - A model set to `openvino:npu` has no other device to go to and stays failed. If it had served before, it
+    is loaded again by itself once the NPU answers; if its first load hung, restart the service.
+  - Where OpenVINO lists a card that is not Intel's as `GPU.0`, a hang on `openvino:gpu` does not keep
+    `openvino:gpu.1` from being tried, although it can be the same GPU. Write the number in every `device`
+    there.
 
 ### Benchmark order
 
@@ -99,7 +109,7 @@ A device spec names one runtime and device:
 | `auto` | Ranked as above (the default) |
 | `openvino:gpu[.N]` | OpenVINO, Intel GPU (index `N`) |
 | `openvino:cpu` | OpenVINO, CPU |
-| `openvino:npu` | OpenVINO, NPU (never chosen by `auto`) |
+| `openvino:npu` | OpenVINO, NPU (chosen by `auto` only from benchmark results) |
 | `ort:cuda[:N]` | ONNX Runtime, NVIDIA CUDA |
 | `ort:tensorrt[:N]` | ONNX Runtime, NVIDIA TensorRT |
 | `ort:directml[:N]` | ONNX Runtime, DirectML (Windows) |

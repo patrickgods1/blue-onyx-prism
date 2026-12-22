@@ -43,15 +43,17 @@
 //!   one inference in flight per session (`Session::run` takes `&mut self`): `submit` copies the
 //!   CHW image into the slot's buffer and hands it over, the thread converts extra inputs to the
 //!   port's element type (i64/i32/f32), runs, copies every output into the slot's reused
-//!   [`NamedOutput`] buffers and signals a [`Completion`]. The model's [`vram::Hold`] is shared
-//!   by the backend and every session thread, so a thread detached while hung keeps the model
-//!   listed as a holder of the GPU memory its session still has.
+//!   [`NamedOutput`] buffers and signals a [`Completion`]. A [`SessionLife`] is shared by the
+//!   backend and every session thread, so a thread detached while hung keeps the model listed as a
+//!   holder of the GPU memory its session still has, and its device marked as hung
+//!   ([`super::hang`]) until the call returns.
 
 use super::detect::{GpuVendor, HardwareInfo};
 use super::device::{
     DEFAULT_TARGET_SIZES_SHAPE, dynamic_image_shape, extra_input_index, find_image_input,
     image_input_size,
 };
+use super::hang::{self, BLOCKED_AFTER, Hangs, WARM_UP_LIMIT};
 use super::ort_plan::{
     ConvSearch, ENV_COREML_REWRITE, ENV_ORT_CPU_ARENA, ENV_ORT_SPINNING, conv_search_from_env,
     coreml_rewrite_enabled, cpu_arena_enabled, cuda_download_hint, dep_names, dimension_overrides,
@@ -1040,13 +1042,15 @@ impl OrtCompiled {
             image_shape,
         });
         let (done_tx, done_rx) = crossbeam_channel::unbounded();
-        let hold = self.vram_hold.map(Arc::new);
+        let life = Arc::new(SessionLife {
+            _vram: self.vram_hold,
+        });
         let mut slots = Vec::with_capacity(self.sessions.len());
         for (slot, session) in self.sessions.into_iter().enumerate() {
             let (job_tx, job_rx) = crossbeam_channel::bounded::<OrtJob>(1);
             let (res_tx, res_rx) = crossbeam_channel::bounded::<OrtResult>(1);
             let (ctx, done) = (run.clone(), done_tx.clone());
-            let thread = spawn_session(slot, hold.clone(), move || {
+            let thread = spawn_session(slot, life.clone(), move || {
                 session_thread(session, &ctx, slot, &job_rx, &res_tx, &done);
             })
             .context("spawning an ONNX Runtime session thread")?;
@@ -1057,6 +1061,8 @@ impl OrtCompiled {
                 chw: Vec::new(),
                 outs: Vec::new(),
                 busy: false,
+                submitted: None,
+                answered: false,
                 seq: 0,
                 dead: None,
             });
@@ -1064,11 +1070,22 @@ impl OrtCompiled {
         Ok(OrtBackend {
             info: self.info,
             slots,
-            _vram_hold: hold,
+            first_submit: None,
+            life,
+            hangs: &hang::HANGS,
             done_rx,
             abort_timeout: ABORT_TIMEOUT,
         })
     }
+}
+
+/// Shared by an [`OrtBackend`] and its session threads: it lives until the last of them is gone,
+/// so a thread left behind hung in `Session::run` keeps it for as long as its session's GPU memory
+/// stays in use (RA-084). The device's hang mark ([`super::hang`]) lasts as long.
+struct SessionLife {
+    /// [`OrtCompiled`]'s registration: while it lives, the model is one of [`vram::holders`]. None
+    /// for a device that is no detected GPU.
+    _vram: Option<vram::Hold>,
 }
 
 /// What a session thread needs to feed its session.
@@ -1118,6 +1135,11 @@ struct OrtSlot {
     chw: Vec<f32>,
     outs: Vec<NamedOutput>,
     busy: bool,
+    /// When the inference started that has not answered yet. A timeout leaves it set (the call
+    /// still runs), so `Drop` knows since when the device hangs.
+    submitted: Option<Instant>,
+    /// It has answered once: the next inference is no first one, which may take much longer.
+    answered: bool,
     seq: u64,
     /// Why the slot's session thread is gone (panicked, exited, or hung past
     /// [`ABORT_TIMEOUT`]); every later `submit` fails with [`SessionDead`] (BE-10).
@@ -1145,11 +1167,11 @@ pub(crate) const ABORT_TIMEOUT: std::time::Duration = std::time::Duration::from_
 pub struct OrtBackend {
     info: ModelInfo,
     slots: Vec<OrtSlot>,
-    /// [`OrtCompiled`]'s registration, shared with every session thread ([`spawn_session`]):
-    /// it ends when the backend and every session thread are gone, so a thread detached while
-    /// hung in `Session::run` (whose session keeps its GPU memory) still names the model in
-    /// [`vram::holders`].
-    _vram_hold: Option<Arc<vram::Hold>>,
+    /// When the first inference of all started: the warm-up's start.
+    first_submit: Option<Instant>,
+    life: Arc<SessionLife>,
+    /// Where `Drop` marks the device when it leaves a thread behind (a test's own).
+    hangs: &'static Hangs,
     done_rx: crossbeam_channel::Receiver<Completion>,
     /// [`ABORT_TIMEOUT`]; shorter in tests.
     abort_timeout: std::time::Duration,
@@ -1164,20 +1186,18 @@ impl std::fmt::Debug for OrtBackend {
     }
 }
 
-/// Spawns session thread `slot` running `body`. `hold` (the model's [`vram::Hold`]) is dropped
-/// only after `body` returned, that is after the session it owns was dropped: a thread that
-/// `Drop` detaches while hung in the driver keeps the registration for exactly as long as the
-/// session's GPU memory stays in use (RA-084).
+/// Spawns session thread `slot` running `body`. `life` is dropped only after `body` returned
+/// (or panicked), that is after the session it owns was dropped.
 fn spawn_session(
     slot: usize,
-    hold: Option<Arc<vram::Hold>>,
+    life: Arc<SessionLife>,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name(format!("ort-session-{slot}"))
         .spawn(move || {
             body();
-            drop(hold);
+            drop(life);
         })
 }
 
@@ -1500,6 +1520,9 @@ impl OrtBackend {
             return Err(s.kill(slot, format!("session thread {slot} exited"))).context(where_);
         }
         s.busy = true;
+        let now = Instant::now();
+        s.submitted = Some(now);
+        self.first_submit.get_or_insert(now);
         Ok(s.seq)
     }
 
@@ -1538,6 +1561,7 @@ impl OrtBackend {
         let r = match received {
             Ok(r) => r,
             Err(None) => {
+                s.submitted = None;
                 return Err(s.kill(slot, format!("session thread {slot} exited"))).context(where_);
             }
             Err(Some(t)) => {
@@ -1550,6 +1574,8 @@ impl OrtBackend {
             }
         };
         s.busy = false;
+        s.submitted = None;
+        s.answered = true;
         // The slot's buffer is kept for the next copy; a pooled tensor goes back to its pool.
         if let OrtChw::Slot(buf) = r.chw {
             s.chw = buf;
@@ -1622,13 +1648,20 @@ impl OrtBackend {
 impl Drop for OrtBackend {
     /// Bounded: [`Self::abort`] waits at most `ABORT_TIMEOUT`, then the threads get a short
     /// grace period to exit; a thread still running (hung in `Session::run`) is detached with
-    /// a warning instead of blocking the worker's shutdown or a config reload (BE-10).
+    /// a warning instead of blocking the worker's shutdown or a config reload (BE-10), and its
+    /// device is marked as hung until the thread returns: whoever dropped this (a reaper too) goes
+    /// on, so nobody else would know. A thread with nothing in flight may only be slow to free
+    /// its session: its [`BLOCKED_AFTER`] starts now. One that never answered may only be slow to
+    /// warm up: it counts once the warm-up has had its [`WARM_UP_LIMIT`].
     fn drop(&mut self) {
         self.abort();
         for s in &mut self.slots {
             s.jobs = None;
         }
         let deadline = Instant::now() + JOIN_GRACE;
+        // The threads left behind: since when the oldest has not answered, and when the first of
+        // them counts as a hang.
+        let mut left: Option<(Instant, Instant)> = None;
         for (slot, s) in self.slots.iter_mut().enumerate() {
             let Some(t) = s.thread.take() else { continue };
             while !t.is_finished() && Instant::now() < deadline {
@@ -1644,9 +1677,25 @@ impl Drop for OrtBackend {
                     JOIN_GRACE.as_millis()
                 );
                 drop(t);
+                // An answer after the timeout: the call returned, the thread frees its session.
+                if s.results.try_recv().is_ok() {
+                    s.submitted = None;
+                }
+                let since = s.submitted.unwrap_or_else(Instant::now);
+                let counts_from = match self.first_submit {
+                    Some(first) if s.submitted.is_some() && !s.answered => first + WARM_UP_LIMIT,
+                    _ => since + BLOCKED_AFTER,
+                };
+                let (oldest, earliest) = left.unwrap_or((since, counts_from));
+                left = Some((oldest.min(since), earliest.min(counts_from)));
             } else if t.join().is_err() {
                 tracing::warn!("ONNX Runtime session thread {slot} panicked");
             }
+        }
+        if let Some((since, counts_from)) = left {
+            let life: std::sync::Weak<SessionLife> = Arc::downgrade(&self.life);
+            self.hangs
+                .mark(&self.info.device.spec, since, counts_from, life);
         }
     }
 }
@@ -1838,13 +1887,13 @@ mod tests {
         run: impl Fn(&mut OrtJob) -> Result<()> + Send + Sync + Clone + 'static,
     ) -> OrtBackend {
         let (done_tx, done_rx) = crossbeam_channel::unbounded();
-        let hold = hold.map(Arc::new);
+        let life = Arc::new(SessionLife { _vram: hold });
         let slots = (0..slots)
             .map(|slot| {
                 let (job_tx, job_rx) = crossbeam_channel::bounded::<OrtJob>(1);
                 let (res_tx, res_rx) = crossbeam_channel::bounded::<OrtResult>(1);
                 let (done, run) = (done_tx.clone(), run.clone());
-                let thread = spawn_session(slot, hold.clone(), move || {
+                let thread = spawn_session(slot, life.clone(), move || {
                     serve_jobs(slot, &job_rx, &res_tx, &done, run);
                 })
                 .unwrap();
@@ -1855,6 +1904,8 @@ mod tests {
                     chw: Vec::new(),
                     outs: Vec::new(),
                     busy: false,
+                    submitted: None,
+                    answered: false,
                     seq: 0,
                     dead: None,
                 }
@@ -1871,14 +1922,16 @@ mod tests {
                     full_name: String::new(),
                     fell_back: false,
                     runtime: Runtime::Ort,
-                    spec: "ort:cpu".into(),
+                    spec: "ort:cuda:0".into(),
                 },
                 image_input: "images".into(),
                 input_size: (1, 1),
                 compile_ms: 0,
             },
             slots,
-            _vram_hold: hold,
+            first_submit: None,
+            life,
+            hangs: Box::leak(Box::new(Hangs::new())),
             done_rx,
             abort_timeout: std::time::Duration::from_millis(100),
         }
@@ -2033,6 +2086,174 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(!held(&hung), "released with the thread");
+    }
+
+    const CUDA0: super::super::spec::Device = super::super::spec::Device {
+        runtime: Runtime::Ort,
+        target: Target::Cuda,
+        index: Some(0),
+    };
+
+    /// The calls that hang on the fake's device at `now`.
+    fn hanging(h: &Hangs, now: Instant) -> usize {
+        h.hung(&CUDA0, now).map_or(0, |c| c.blocked)
+    }
+
+    fn wait_until(what: &str, cond: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !cond() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A backend of `slots` sessions whose inferences hang from each session's `nth` (1-based) on,
+    /// until the sender is dropped.
+    fn hangs_from(nth: u64, slots: usize) -> (OrtBackend, crossbeam_channel::Sender<()>) {
+        let (release, wait) = crossbeam_channel::bounded::<()>(0);
+        let b = fake_backend(slots, move |job: &mut OrtJob| {
+            if job.seq >= nth {
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+            }
+            Ok(())
+        });
+        (b, release)
+    }
+
+    /// `Drop` gives a hung call up and returns; the device stays marked, as hanging since the
+    /// inference started, until the call returns. One mark for the backend, however many of its
+    /// sessions hang.
+    #[test]
+    fn a_session_left_behind_marks_its_device_until_the_call_returns() {
+        let (mut b, release_tx) = hangs_from(2, 2);
+        let hangs = b.hangs;
+        for slot in 0..2 {
+            b.submit(slot, &[1.0], &[]).unwrap();
+            b.collect(slot).unwrap();
+        }
+        b.submit(0, &[1.0], &[]).unwrap();
+        let started = Instant::now();
+        b.submit(1, &[1.0], &[]).unwrap();
+        // As a reaper drops it: abort, then the drop (which has nothing left to abort).
+        b.abort();
+        assert_eq!(hanging(hangs, started + BLOCKED_AFTER), 0, "not dropped");
+        drop(b);
+        assert_eq!(hanging(hangs, started), 0, "it may still answer");
+        // Not from the drop, which came later: from the oldest submit.
+        assert_eq!(hanging(hangs, started + BLOCKED_AFTER), 1);
+        drop(release_tx);
+        let later = started + BLOCKED_AFTER * 2;
+        wait_until("the mark ends", || hanging(hangs, later) == 0);
+    }
+
+    /// A model stopped or dropped during its first inference may only be slow to warm up: the
+    /// device counts as hung only once a warm-up would have given up.
+    #[test]
+    fn a_first_inference_may_take_as_long_as_a_warm_up() {
+        let (mut b, release_tx) = hangs_from(1, 1);
+        let hangs = b.hangs;
+        let before = Instant::now();
+        b.submit(0, &[1.0], &[]).unwrap();
+        let started = Instant::now();
+        drop(b);
+        for secs in [40, 179] {
+            let then = before + std::time::Duration::from_secs(secs);
+            assert_eq!(hanging(hangs, then), 0, "after {secs} s");
+        }
+        assert_eq!(hanging(hangs, started + WARM_UP_LIMIT), 1);
+        drop(release_tx);
+        let later = started + WARM_UP_LIMIT;
+        wait_until("the mark ends", || hanging(hangs, later) == 0);
+    }
+
+    /// The sessions of one warm-up share its limit, so a warm-up that gave up counts at once,
+    /// also when its last session started late. And the earliest of the sessions left behind
+    /// decides.
+    #[test]
+    fn the_sessions_of_a_warm_up_share_its_limit() {
+        let (mut b, _release) = hangs_from(1, 1);
+        let hangs = b.hangs;
+        b.submit(0, &[1.0], &[]).unwrap();
+        let first = Instant::now();
+        // As if another session had gone first and answered after 100 s.
+        b.slots[0].submitted = Some(first + std::time::Duration::from_secs(100));
+        drop(b);
+        assert_eq!(hanging(hangs, first + WARM_UP_LIMIT), 1);
+
+        // One session answered before and hangs now, the other never answered.
+        let (mut b, _release) = hangs_from(1, 2);
+        let hangs = b.hangs;
+        for slot in 0..2 {
+            b.submit(slot, &[1.0], &[]).unwrap();
+        }
+        b.slots[0].answered = true;
+        let started = Instant::now();
+        drop(b);
+        assert_eq!(hanging(hangs, started + BLOCKED_AFTER), 1);
+    }
+
+    #[test]
+    fn a_healthy_backend_leaves_no_mark() {
+        let mut b = fake_backend(2, |_job: &mut OrtJob| Ok(()));
+        let hangs = b.hangs;
+        for slot in 0..2 {
+            b.submit(slot, &[1.0], &[]).unwrap();
+        }
+        // One answer collected, one left to the drop.
+        b.collect(0).unwrap();
+        assert!(b.slots[0].submitted.is_none());
+        assert!(b.slots[1].submitted.is_some());
+        drop(b);
+        assert_eq!(hanging(hangs, Instant::now() + BLOCKED_AFTER * 100), 0);
+    }
+
+    /// Blocks when its session thread drops it, as a session whose memory frees slowly.
+    #[derive(Clone)]
+    struct SlowFree(crossbeam_channel::Receiver<()>);
+
+    impl Drop for SlowFree {
+        fn drop(&mut self) {
+            // Not the copy `fake_backend` makes its threads' from.
+            let on = std::thread::current();
+            if on.name().is_some_and(|n| n.starts_with("ort-session")) {
+                let _ = self.0.recv_timeout(std::time::Duration::from_secs(60));
+            }
+        }
+    }
+
+    /// A session that only frees slowly must not send models to the CPU: with no call running
+    /// (none was submitted, or its answer came after the abort gave it up) it counts from the drop.
+    #[test]
+    fn a_slow_free_counts_only_after_the_grace() {
+        for late_answer in [false, true] {
+            let (free_tx, free_rx) = crossbeam_channel::bounded::<()>(0);
+            let (answer_tx, answer_rx) = crossbeam_channel::bounded::<()>(0);
+            let slow = SlowFree(free_rx);
+            let mut b = fake_backend(1, move |_job: &mut OrtJob| {
+                let _slow = &slow;
+                let _ = answer_rx.recv_timeout(std::time::Duration::from_secs(60));
+                Ok(())
+            });
+            let hangs = b.hangs;
+            if late_answer {
+                b.submit(0, &[1.0], &[]).unwrap();
+                b.abort();
+                assert!(b.slots[0].submitted.is_some(), "it still runs");
+                drop(answer_tx);
+                wait_until("the late answer", || !b.slots[0].results.is_empty());
+            }
+            let dropping = Instant::now();
+            drop(b);
+            assert_eq!(hanging(hangs, dropping + BLOCKED_AFTER), 0, "{late_answer}");
+            let later = Instant::now() + BLOCKED_AFTER;
+            assert_eq!(
+                hanging(hangs, later),
+                1,
+                "{late_answer}: it hangs after all"
+            );
+            drop(free_tx);
+            wait_until("the mark ends", || hanging(hangs, later) == 0);
+        }
     }
 
     // QA-046 / extra [2]: an output type `read_output_into` cannot read fails the load, naming

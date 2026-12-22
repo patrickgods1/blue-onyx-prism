@@ -36,6 +36,7 @@ pub mod detect;
 pub mod device;
 #[cfg(test)]
 pub mod fake;
+pub(crate) mod hang;
 #[cfg(windows)]
 pub mod job;
 pub mod libs;

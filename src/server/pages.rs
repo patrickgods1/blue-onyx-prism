@@ -285,9 +285,9 @@ fn devices_in_use(reg: &ModelRegistry) -> Vec<String> {
     out
 }
 
-/// What Home's first lines need of a served model: its [`super::status::Kind`] and, failed,
-/// why ([`super::home::Why`]: from what this generation's provision lists it waiting for, never
-/// from its message).
+/// What Home's first lines need of a served model: its [`super::status::Kind`]; if it failed, why
+/// ([`super::home::Why`]: from what this generation's provision lists it waiting for, never from
+/// its message); if it is Ready, whether it left a device that hangs.
 fn home_facts(
     w: &WorkerHandle,
     provision: Option<&crate::resources::provision::Provision>,
@@ -312,6 +312,7 @@ fn home_facts(
         key: crate::registry::normalize_name(&w.name),
         kind,
         why,
+        gpu_hung: super::home::gpu_hung(w, crate::worker::hung_device),
     }
 }
 
@@ -512,7 +513,7 @@ struct StatsRow {
     /// Short state ("Ready", "Failed", "Loading"): one word, the detail behind a `?` tip.
     state_word: String,
     state_class: &'static str,
-    /// The failure, download or compile detail under the short state.
+    /// The failure, download, compile or hung-device detail under the short state.
     state_detail: Option<String>,
     /// The device's spec and the line under it ([`crate::worker::WorkerHandle::device_lines`]).
     device: String,
@@ -651,7 +652,7 @@ pub(super) async fn stats_json(State(state): State<Arc<AppState>>) -> Json<serde
                 "default": default.as_deref() == Some(w.name.as_str()),
                 "state": w.state.describe(),
                 // Short state + detail as the pages show them (Home, Stats): the failure,
-                // download or compile detail goes on its own line.
+                // download, compile or hung-device detail goes on its own line.
                 "stateShort": short,
                 "stateDetail": detail,
                 "stateText": state_label(w),
@@ -1425,8 +1426,8 @@ mod tests {
             stats.contains(
                 "<td class=\"state\">Failed <button type=\"button\" class=\"term term-q\" \
                  data-tip=\"model file not found: x.onnx\" data-tip-id=\"state-ipcam-general\" \
-                 aria-label=\"Why ipcam-general is \
-                 Failed\">?</button> <a href=\"/\">fix on Home</a></td>"
+                 aria-label=\"About ipcam-general's \
+                 state\">?</button> <a href=\"/\">fix on Home</a></td>"
             ),
             "{stats}"
         );

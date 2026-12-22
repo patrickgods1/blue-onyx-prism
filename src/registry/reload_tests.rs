@@ -153,6 +153,8 @@ struct Fixture {
     loads: Loads,
     config: Config,
     shutdown: CancellationToken,
+    /// Its own: a hang one fixture plays never sends another's models to the CPU.
+    reapers: &'static crate::worker::Reapers,
     dir: PathBuf,
 }
 
@@ -201,6 +203,7 @@ impl Fixture {
         let plans = plan_models(&config, &rt, None, DeviceSpec::Device(cpu())).unwrap();
         let shutdown = CancellationToken::new();
         let probe = loads.clone();
+        let reapers = crate::worker::Reapers::leaked();
         let faults = TestFaults {
             candidates: Some(vec![
                 Candidate {
@@ -215,6 +218,7 @@ impl Fixture {
                 },
             ]),
             load: Some(Arc::new(move |c: &Candidate| probe.at(c))),
+            reapers: Some(reapers),
             ..TestFaults::default()
         };
         let spawner = Spawner {
@@ -246,6 +250,7 @@ impl Fixture {
             loads,
             config,
             shutdown,
+            reapers,
             dir,
         }
     }
@@ -693,6 +698,31 @@ fn a_failed_try_of_the_better_device_leaves_the_worker_alone() {
     wait_until("the try to end", || !f.reg.is_replacing("a"));
     assert!(Arc::ptr_eq(&f.handle("a"), &w));
     assert!(w.better().is_none());
+    f.stop();
+}
+
+/// No try of a better device starts while a call into it hangs, whoever asks.
+#[test]
+fn a_better_device_that_hangs_is_not_tried_again() {
+    let f = Fixture::start(&["a"], |l| l.fail(gpu(), &[LOST]));
+    let w = f.ready("a");
+    let b = w.better().unwrap();
+    let tried = f.loads.tried().len();
+    let hangs = f.reapers.hangs();
+    let (call, now) = (Arc::new(()), Instant::now());
+    let alive = Arc::downgrade(&call);
+    hangs.mark("openvino:gpu", now, now, alive);
+    assert!(!f.reg.retry_better("a", &f.config, &b).unwrap());
+    assert!(!f.reg.is_replacing("a"));
+    assert_eq!(f.loads.tried().len(), tried);
+    // The call returned: the same try starts.
+    drop(call);
+    assert!(f.reg.retry_better("a", &f.config, &b).unwrap());
+    wait_until("the try to take over", || !Arc::ptr_eq(&f.handle("a"), &w));
+    assert_eq!(
+        f.ready("a").loaded_device().as_deref(),
+        Some("openvino:gpu")
+    );
     f.stop();
 }
 

@@ -24,8 +24,8 @@
 //! Layout: this module holds the public surface (work items, [`WorkerConfig`], [`LiveSettings`],
 //! [`WorkerHandle`], spawning); `run` is the thread's load + run loop, `pipeline` the request
 //! bookkeeping it drives, `watch` the stuck-inference and slow-compile watchdogs, `reap` the
-//! threads that free a backend a worker has given up on, and `save` the annotated-image writer
-//! (`save_image_path`, after the reply).
+//! threads that free a backend a worker has given up on (and which devices hang), and `save` the
+//! annotated-image writer (`save_image_path`, after the reply).
 
 use crate::api::{VisionDetectionRequest, VisionDetectionResponse};
 use crate::backend::plan::Better;
@@ -59,7 +59,7 @@ pub(crate) mod save;
 mod verify;
 mod watch;
 
-pub(crate) use reap::{Hung, hung_device, wait_for_reapers};
+pub(crate) use reap::{Hung, Reapers, hung_device, reapers, wait_for_reapers};
 use run::WorkerCtx;
 
 /// A message for a worker thread.
@@ -338,7 +338,7 @@ pub(crate) struct TestFaults {
     pub(crate) submit: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
     /// The candidates to walk instead of the fake's single one.
     pub(crate) candidates: Option<Vec<Candidate>>,
-    /// Instead of [`run::WARMUP_TIMEOUT`].
+    /// Instead of [`crate::backend::hang::WARM_UP_LIMIT`].
     pub(crate) warmup_timeout: Option<Duration>,
     /// See [`LoadFault`].
     pub(crate) load: Option<LoadFault>,
@@ -348,11 +348,23 @@ pub(crate) struct TestFaults {
     /// The image saver to use instead of the process-wide one (e.g. one without a thread, so
     /// a test sees what is queued).
     pub(crate) saver: Option<Arc<save::Saver>>,
-    /// The reapers whose blocked devices the candidate walk skips, instead of the process's
-    /// (a test's own, so its hangs never reach other tests).
+    /// The reapers this worker hands backends to and, with their hang marks, whose devices its
+    /// candidate walk skips, instead of the process's (a test's own, so its hangs never reach
+    /// other tests).
     pub(crate) reapers: Option<&'static reap::Reapers>,
     /// The budget kept frames are charged to instead of [`frames::FRAMES`] (a test's own).
     pub(crate) frames: Option<&'static crate::server::body_budget::UploadBudget>,
+}
+
+#[cfg(test)]
+impl TestFaults {
+    /// [`hung_device`] on this test's reapers and marks, else the process's.
+    pub(crate) fn hung(&self, device: &crate::backend::spec::Device) -> Option<Hung> {
+        match self.reapers {
+            Some(r) => r.hung(device, Instant::now()),
+            None => hung_device(device),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -815,6 +827,12 @@ impl WorkerHandle {
     /// See [`Better`]: a candidate worth another try.
     pub fn better(&self) -> Option<Better> {
         self.better.lock_recover().clone()
+    }
+
+    /// [`Self::better`] as a load records it.
+    #[cfg(test)]
+    pub(crate) fn set_better(&self, better: Better) {
+        *self.better.lock_recover() = Some(better);
     }
 
     /// Stop trying the better device (a later try failed for a reason that will not pass).

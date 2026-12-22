@@ -14,7 +14,7 @@
 //! load gate opens, so the models after it still load.
 
 use super::pipeline::{Done, InFlight, Job, Meta, Pipeline, Stage};
-use super::reap::reap;
+use super::reap::Reapers;
 use super::save::{self, After, SaveJob};
 use super::verify::{Lane, LaneCtx, Pending};
 use super::watch::{SlowCompile, StuckWatch, collect_watched, watch_slow_compile};
@@ -24,6 +24,7 @@ use super::{
     loaded_provider, millis_u64, ms, new_request_id,
 };
 use crate::api::VisionDetectionResponse;
+use crate::backend::hang::{BLOCKED_AFTER, WARM_UP_LIMIT};
 use crate::backend::plan::{Better, LoadFailure, lesser_device};
 use crate::backend::{Backend, Candidate, Completion, DeviceInfo, Runtimes};
 use crate::image_stats::Scene;
@@ -59,7 +60,7 @@ struct Engine {
 }
 
 /// A backend given up on: stops what still runs on it, then frees it. Both wait for the device,
-/// so this goes to a reaper thread ([`reap`]), never dropped on a worker thread.
+/// so this goes to a reaper thread ([`Reapers::hand_off`]), never dropped on a worker thread.
 struct Abandoned(Backend);
 
 impl Drop for Abandoned {
@@ -264,7 +265,7 @@ impl WorkerCtx {
                     // It goes now, not when this thread exits: a dead device must not be held
                     // while the replacement loads (D3D12 shares one device per adapter, CUDA
                     // keeps its context), and freeing it waits for what is still in flight.
-                    self.abandon(engine.take());
+                    self.abandon(engine.take(), &p);
                     self.fail_pipeline(&mut p);
                     progressed = true;
                 }
@@ -339,12 +340,21 @@ impl WorkerCtx {
         }
         if self.stuck.load(Ordering::Acquire) {
             // Stopping these inferences waits for the device that hung.
-            self.abandon(engine.take());
+            self.abandon(engine.take(), &p);
         } else if let Some(eng) = engine.as_mut()
             && p.busy()
         {
-            // Never leave an inference running past the worker (shutdown).
+            // Never leave an inference running past the worker (shutdown). On a device that
+            // does not answer this can block for good, before the watchdog of a collect ever
+            // looked: marked, so the device is not tried again meanwhile. No reaper: whoever
+            // stopped the worker waits for a device that does answer.
+            let since = p.oldest_running().unwrap_or_else(Instant::now);
+            let call = Arc::new(());
+            let alive = Arc::downgrade(&call);
+            let hangs = self.reapers().hangs();
+            hangs.mark(&eng.device, since, since + BLOCKED_AFTER, alive);
             eng.backend.abort();
+            drop(call);
         }
         self.answer_remaining(p, &rx);
         // Answers the verifications still waiting (unverified) and joins the lane thread.
@@ -352,11 +362,28 @@ impl WorkerCtx {
         info!(model = %name, "worker exiting");
     }
 
-    /// Hand `engine` to a reaper thread (see [`Abandoned`]).
-    fn abandon(&self, engine: Option<Engine>) {
+    /// Hand `engine` to a reaper thread (see [`Abandoned`]). `p` holds what may still run on it:
+    /// the device has not answered since the oldest of those started.
+    fn abandon(&self, engine: Option<Engine>, p: &Pipeline) {
         if let Some(e) = engine {
-            reap(&self.cfg.name, &e.device, Abandoned(e.backend));
+            let since = p.oldest_running().unwrap_or_else(Instant::now);
+            self.reapers().hand_off(
+                &self.cfg.name,
+                &e.device,
+                since,
+                since + BLOCKED_AFTER,
+                Abandoned(e.backend),
+            );
         }
+    }
+
+    /// The process's reapers and hang marks (a test's own, [`super::TestFaults::reapers`]).
+    fn reapers(&self) -> &'static Reapers {
+        #[cfg(test)]
+        if let Some(r) = self.cfg.faults.reapers {
+            return r;
+        }
+        super::reap::reapers()
     }
 
     /// Shutdown: answer every request still in the pipeline or queued in the channel at once
@@ -1033,6 +1060,7 @@ impl WorkerCtx {
             device: eng.device.clone(),
             state: self.state.clone(),
             stuck: self.stuck.clone(),
+            hangs: self.reapers().hangs(),
         }
     }
 
@@ -1133,11 +1161,10 @@ impl WorkerCtx {
             // A stopped worker tries no further candidate, and never makes the previous
             // generation give up its serving copy for a load that is not wanted any more.
             self.check_stopped()?;
-            // A device a reaper still waits on is hung: another compile there only adds a
-            // backend that cannot be freed (RA-082). Skipped as a lost device, so it stays the
-            // better one to try again once the reaper is done.
-            if let Some(hung) = self.hung(cand) {
-                let e = anyhow::Error::new(hung);
+            // Another compile on a device that hangs only adds a backend that cannot be freed
+            // (RA-082). Skipped as a lost device, so it stays the better one to try again once
+            // it answers.
+            if let Err(e) = self.check_hung(cand) {
                 if better.is_none() {
                     better = Better::of(cand, &e);
                 }
@@ -1209,14 +1236,12 @@ impl WorkerCtx {
         Ok(engine)
     }
 
-    /// Why `cand` must not be tried now: a reaper still waits on its device
-    /// ([`super::reap::hung_device`]).
-    fn hung(&self, cand: &Candidate) -> Option<super::reap::Hung> {
-        #[cfg(test)]
-        if let Some(r) = self.cfg.faults.reapers {
-            return r.hung(&cand.device, Instant::now());
+    /// Err with why `cand` must not be tried now: its device hangs ([`super::reap::Hung`]).
+    fn check_hung(&self, cand: &Candidate) -> Result<()> {
+        match self.reapers().hung(&cand.device, Instant::now()) {
+            Some(hung) => Err(hung.into()),
+            None => Ok(()),
         }
-        super::reap::reapers().hung(&cand.device, Instant::now())
     }
 
     /// The candidates to walk: the one [`WorkerConfig::only`] names, else the plan
@@ -1269,6 +1294,9 @@ impl WorkerCtx {
         }
         let compiled = {
             let mut rt = self.lock_runtimes()?;
+            // Again: the wait for the lock can last another model's whole compile, and the device
+            // may have hung meanwhile.
+            self.check_hung(cand)?;
             let tuning = self.tuning_for(&rt, cand);
             let device = cand.device.to_string();
             let compiled = watch_slow_compile(
@@ -1309,23 +1337,30 @@ impl WorkerCtx {
         let (chw, ctx) = pre.run(&gray, in_w, in_h)?;
         let extra = family.extra_inputs(&ctx);
         #[cfg(not(test))]
-        let warmup_timeout = WARMUP_TIMEOUT;
+        let warmup_timeout = WARM_UP_LIMIT;
         #[cfg(test)]
-        let warmup_timeout = self.cfg.faults.warmup_timeout.unwrap_or(WARMUP_TIMEOUT);
+        let warmup_timeout = self.cfg.faults.warmup_timeout.unwrap_or(WARM_UP_LIMIT);
+        let warm_up_started = Instant::now();
         let outs = match warm_up(&mut backend, chw, &extra, warmup_timeout, &self.shutdown) {
             Ok(outs) => outs,
             Err(e) => {
-                if e.is::<WarmupTimeout>() {
-                    // The inference is still running on a device that does not answer.
+                if e.is::<WarmupTimeout>() || e.is::<LoadStopped>() {
+                    // An inference is still running, perhaps on a device that does not answer.
                     // Dropping the backend here would wait for it (OpenVINO cancels and waits,
                     // ONNX Runtime waits `ABORT_TIMEOUT`): a reaper does, so this thread goes
-                    // on to the next candidate (CPU last) and the model still serves.
-                    error!(model = %self.cfg.name, "{e:#}; abandoning the device");
-                    reap(&self.cfg.name, &device, Abandoned(backend));
-                } else if e.is::<LoadStopped>() {
-                    // Stopped with the warm-up in flight: a reaper stops and frees it, so the
-                    // worker thread never waits for the device.
-                    reap(&self.cfg.name, &device, Abandoned(backend));
+                    // on, after a timeout to the next candidate (CPU last), and the model still
+                    // serves. The device counts as hung once the warm-up has had its whole time
+                    // to answer: at once after a timeout, later when it was only stopped.
+                    if e.is::<WarmupTimeout>() {
+                        error!(model = %self.cfg.name, "{e:#}; abandoning the device");
+                    }
+                    self.reapers().hand_off(
+                        &self.cfg.name,
+                        &device,
+                        warm_up_started,
+                        warm_up_started + warmup_timeout,
+                        Abandoned(backend),
+                    );
                 }
                 return Err(e);
             }
@@ -2162,13 +2197,7 @@ fn fallback_text(reason: RouteFallback) -> &'static str {
     }
 }
 
-/// Longest the warm-up inferences of one device candidate may take. A device that does not
-/// answer by then (a hung driver, a GPU that is not up yet after boot) is abandoned and the
-/// next candidate tried, instead of the worker thread waiting forever with the model
-/// "initializing". Generous: the first inference on a cold GPU can take many seconds.
-pub(crate) const WARMUP_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// A warm-up inference that did not finish within [`WARMUP_TIMEOUT`]; the backend it ran on
+/// A warm-up inference that did not finish within [`WARM_UP_LIMIT`]; the backend it ran on
 /// must not be dropped on the worker thread (see `load_on`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WarmupTimeout {

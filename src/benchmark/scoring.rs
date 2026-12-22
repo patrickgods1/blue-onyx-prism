@@ -618,6 +618,7 @@ pub(crate) fn pseudo_ground_truth(
         slow_eval: None,
         #[cfg(test)]
         slow_read: None,
+        reapers: bench.reapers,
     };
     let run = pb
         .run_exact(runtimes, &job, device)

@@ -976,10 +976,15 @@ pub(super) fn html(page: askama::Result<String>) -> Response {
 }
 
 /// Short state, badge class and detail of a worker for the pages. Ready stays exactly
-/// "Ready" and a failure starts with "Failed:" (the HTTP integration tests poll for both).
+/// "Ready" and a failure starts with "Failed:" (the HTTP integration tests poll for both). A model
+/// that serves away from a hung GPU is Ready and says so in its detail.
 pub(super) fn state_view(w: &WorkerHandle) -> (String, &'static str, Option<String>) {
     match w.state.get() {
-        ModelState::Ready => ("Ready".into(), "ok", None),
+        ModelState::Ready => (
+            "Ready".into(),
+            "ok",
+            home::gpu_hung(w, crate::worker::hung_device),
+        ),
         ModelState::Failed(m) => ("Failed:".into(), "fail", Some(m)),
         ModelState::Initializing if w.accepts_while_initializing() => {
             ("Lazy".into(), "lazy", Some("loads on first request".into()))

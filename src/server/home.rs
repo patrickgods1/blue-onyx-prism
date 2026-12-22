@@ -12,11 +12,18 @@
 //!   auto download off ([`Why::Download`], [`why_failed`]); a
 //!   worker whose inference never returned is [`Why::Stuck`]; anything else did not load
 //!   ([`Why::Load`]).
+//! - **A GPU that stopped answering is said although the model is Ready** ([`gpu_hung`]): it
+//!   serves on another device, slower, until the driver answers or the service is restarted. Only
+//!   while the GPU hangs: a model on a fallback for another reason says nothing.
 //!
-//! The handler (`pages::welcome`) reads the workers and the provision; everything here is a
-//! function of those facts and is unit-tested below.
+//! The handler (`pages::welcome`) reads the workers and the provision; [`gpu_hung`] reads one
+//! worker, everything else here is a function of those facts. Both are unit-tested below.
 
 use super::status::Kind;
+use crate::backend::plan::LoadFailure;
+use crate::backend::spec::{Device, Target};
+use crate::sync::RwLockExt;
+use crate::worker::{Hung, WorkerHandle};
 
 /// Why a failed model failed, as far as a fix is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +79,35 @@ pub(super) struct Facts {
     pub(super) kind: Kind,
     /// Set when `kind` is [`Kind::Failed`].
     pub(super) why: Option<Why>,
+    /// Set when it is Ready away from a GPU that hangs ([`gpu_hung`]).
+    pub(super) gpu_hung: Option<String>,
+}
+
+/// What a model says that is Ready on another device because its GPU (or NPU) stopped answering and
+/// still does not (`hung`: [`crate::worker::hung_device`]); None for every other model. A GPU
+/// refused only because every reaper is busy is not known to hang.
+pub(super) fn gpu_hung(w: &WorkerHandle, hung: impl Fn(&Device) -> Option<Hung>) -> Option<String> {
+    let better = w.better().filter(|_| w.state.is_ready())?;
+    let left = better.candidate.device;
+    if better.failure != LoadFailure::DeviceLost || !hung(&left).is_some_and(|h| h.hangs()) {
+        return None;
+    }
+    let kind = match left.target {
+        Target::Npu => "NPU",
+        _ => "GPU",
+    };
+    let device = w.device.read_recover();
+    let on = device.as_ref()?;
+    let cpu = crate::backend::spec::parse(&on.spec).is_ok_and(|s| s.is_cpu());
+    let on = if cpu {
+        "the CPU".to_string()
+    } else {
+        on.shown_spec()
+    };
+    Some(format!(
+        "The {kind} {left} stopped answering; running on {on} until that {kind} answers or the \
+         service is restarted"
+    ))
 }
 
 /// A link of the banner or of a failed row.
@@ -92,7 +128,7 @@ fn link(href: impl Into<String>, label: impl Into<String>) -> Link {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Banner {
     /// `error` (Blue Iris gets nothing and something must be done) or `note-info` (it is
-    /// loading), the page's tone classes.
+    /// loading, or serves away from a hung GPU), the page's tone classes.
     pub(super) tone: &'static str,
     pub(super) text: String,
     pub(super) links: Vec<Link>,
@@ -235,7 +271,14 @@ pub(super) fn view(models: &[Facts], default: Option<usize>, devices: &[String])
         return View {
             ready: true,
             line,
-            banner: None,
+            banner: d.gpu_hung.as_ref().map(|text| Banner {
+                tone: "note-info",
+                text: format!(
+                    "Blue Iris still gets detections. {text}. Restart server on the Config page \
+                     is not enough."
+                ),
+                links: vec![link("/logs", "See the log")],
+            }),
             running,
         };
     }
@@ -342,7 +385,108 @@ mod tests {
             key: name.into(),
             kind,
             why: (kind == Kind::Failed).then_some(Why::Load),
+            gpu_hung: None,
         }
+    }
+
+    /// A Ready model on `on` whose better device `left` failed as `failure`.
+    fn fell_back(left: &str, on: &str, failure: LoadFailure) -> WorkerHandle {
+        use crate::backend::spec::parse;
+        let metrics = std::sync::Arc::new(crate::metrics::ModelMetrics::new("m", "auto", ""));
+        let w = WorkerHandle::placeholder("m", "", metrics);
+        w.state.set(crate::startup::ModelState::Ready);
+        let on = parse(on).unwrap();
+        *w.device.write_recover() = Some(crate::backend::DeviceInfo {
+            requested: "auto".into(),
+            actual: String::new(),
+            full_name: String::new(),
+            fell_back: true,
+            runtime: on.runtime().unwrap(),
+            spec: on.to_string(),
+        });
+        w.set_better(crate::backend::plan::Better {
+            candidate: crate::backend::Candidate {
+                device: *parse(left).unwrap().device().unwrap(),
+                fell_back: false,
+                note: None,
+            },
+            failure,
+            reason: "x".into(),
+        });
+        w
+    }
+
+    /// `left` as [`crate::worker::hung_device`] describes it, with `blocked` calls.
+    fn hangs(left: &'static str, blocked: usize) -> impl Fn(&Device) -> Option<Hung> {
+        move |d| {
+            assert_eq!(d.to_string(), left, "the better device is asked for");
+            Some(Hung {
+                device: d.to_string(),
+                blocked,
+                longest: std::time::Duration::from_secs(40),
+                saturated: true,
+            })
+        }
+    }
+
+    const CUDA: &str = "ort:cuda:0";
+    const ON_THE_CPU: &str = "The GPU ort:cuda:0 stopped answering; running on the CPU until that \
+                              GPU answers or the service is restarted";
+
+    #[test]
+    fn a_model_off_a_hung_gpu_says_so_while_it_hangs() {
+        let w = fell_back(CUDA, "openvino:cpu", LoadFailure::DeviceLost);
+        assert_eq!(gpu_hung(&w, hangs(CUDA, 1)).as_deref(), Some(ON_THE_CPU));
+        // It answers again, or it is refused only because every reaper is busy.
+        assert_eq!(gpu_hung(&w, |_| None), None);
+        assert_eq!(gpu_hung(&w, hangs(CUDA, 0)), None, "saturated only");
+        // Another GPU serves: named. An NPU hangs: not called a GPU.
+        let other = fell_back(CUDA, "openvino:gpu", LoadFailure::DeviceLost);
+        assert_eq!(
+            gpu_hung(&other, hangs(CUDA, 1)).as_deref(),
+            Some(
+                "The GPU ort:cuda:0 stopped answering; running on openvino:gpu.0 until that GPU \
+                 answers or the service is restarted"
+            )
+        );
+        let npu = fell_back("openvino:npu", "openvino:cpu", LoadFailure::DeviceLost);
+        assert_eq!(
+            gpu_hung(&npu, hangs("openvino:npu", 1)).as_deref(),
+            Some(
+                "The NPU openvino:npu stopped answering; running on the CPU until that NPU \
+                 answers or the service is restarted"
+            )
+        );
+        // It left the GPU for another reason, or does not serve.
+        let memory = fell_back(CUDA, "openvino:cpu", LoadFailure::Memory);
+        assert_eq!(gpu_hung(&memory, hangs(CUDA, 1)), None);
+        w.state.set(crate::startup::ModelState::Initializing);
+        assert_eq!(gpu_hung(&w, hangs(CUDA, 1)), None);
+        w.state.set(crate::startup::ModelState::Ready);
+        w.clear_better();
+        assert_eq!(gpu_hung(&w, hangs(CUDA, 1)), None, "on its best device");
+    }
+
+    #[test]
+    fn a_ready_default_off_a_hung_gpu_shows_an_info_banner() {
+        let mut d = facts("a", Kind::Ready);
+        d.gpu_hung = Some(ON_THE_CPU.into());
+        let v = view(&[d.clone()], Some(0), &["openvino:cpu".into()]);
+        assert!(v.ready);
+        assert_eq!(v.line, "Ready");
+        let b = v.banner.expect("a banner although ready");
+        assert_eq!(b.tone, "note-info");
+        assert_eq!(
+            b.text,
+            format!(
+                "Blue Iris still gets detections. {ON_THE_CPU}. Restart server on the Config \
+                 page is not enough."
+            )
+        );
+        assert_eq!(b.links, [link("/logs", "See the log")]);
+        // Another model's hung GPU is said in its row only.
+        let v = view(&[d, facts("b", Kind::Ready)], Some(1), &[]);
+        assert!(v.ready && v.banner.is_none());
     }
 
     #[test]
@@ -485,6 +629,10 @@ mod tests {
         assert_eq!(v.line, "Not ready: the default model a stopped answering.");
         assert_eq!(v.running, "openvino:cpu (1 of 2 models loaded)");
         let b = v.banner.unwrap();
+        assert!(
+            b.text
+                .contains("it stopped answering; it is reloaded by itself")
+        );
         assert_eq!(b.links.last().unwrap().href, "/config#tab-models");
     }
 
