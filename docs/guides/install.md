@@ -453,7 +453,8 @@ Refusals about the data root:
 
 #### Upgrading an archive install
 
-Only for an install made by the script of version 0.2.0 or earlier, which the new script refuses. For every
+For an install made by the script of version 0.2.0 or earlier, and for a program folder in which you ran the
+program by hand (then there is no old service, and step 1 falls away): the new script refuses both. For every
 other archive: [Upgrade an archive](#upgrade-an-archive).
 
 An earlier version of the script kept the config and the data beside the exe, in a folder the old service
@@ -693,8 +694,10 @@ WARN line per log statement per 10 s, every ERROR, never a model export's child-
 
 ### Linux service (systemd)
 
-If you started the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. Then, in
-the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
+If you ran the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. If a
+training run failed there and you want its model, do *Retry export* before you stop it: it does not work once
+the data has moved. Then, in the folder with the downloaded archive and its `.sha256` file, with their version
+in place of `0.3.2`:
 
 ```sh
 V=0.3.2
@@ -722,8 +725,9 @@ ls -a /opt/blue-onyx-prism.old-<date and time>
 
 - A `dataset`, `training` or `auth` folder, or a config whose settings you miss: someone ran the program by hand
   there. First move that data (next paragraph).
-- Something that the service's config names, such as a model's `path` or a certificate (search the config for
-  `/opt/blue-onyx-prism/`): copy it to `/var/lib/blue-onyx-prism`, correct the path and restart the service.
+- A file of your own that the service's config names, such as a model's `path` or a certificate (search the
+  config for `/opt/blue-onyx-prism/`): copy it to `/var/lib/blue-onyx-prism`, correct the path and restart the
+  service. Leave `openvino_dir` and `onnxruntime_dir` as they are: the new program folder has those.
 
 Then delete the folder by its full name:
 `sudo rm -rf /opt/blue-onyx-prism.old-<date and time>`.
@@ -731,8 +735,7 @@ Then delete the folder by its full name:
 **Data from running the program by hand** lies in the folder that program ran in, and the service does not see
 it: its own data is in `/var/lib/blue-onyx-prism`. These steps are only for a service that you have not used
 yet: the copy replaces files of the same name, so a service in use would lose accounts, labels or training runs
-of its own. If yours is in use, copy nothing and keep the old folder. A failed training run cannot be exported
-again after the move: if you want its model, do *Retry export* before, in the program you ran by hand.
+of its own. If yours is in use, copy nothing and keep the old folder.
 
 1. Stop the service and copy the data, with that folder as `OLD`, and in the same way any other folder in it
    that its config names, such as `save_image_path`. An error about a file or folder that is not there does no
@@ -815,8 +818,10 @@ Then restart the service.
 
 ### macOS service (launchd)
 
-If you started the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. Then, in
-the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
+If you ran the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. If a
+training run failed there and you want its model, do *Retry export* before you stop it: it does not work once
+the data has moved. Then, in the folder with the downloaded archive and its `.sha256` file, with their version
+in place of `0.3.2`:
 
 ```sh
 V=0.3.2
@@ -1065,7 +1070,8 @@ first install with the new version in it: [Linux](#linux-service-systemd), [macO
 you edited the Linux unit file, first move your lines to a drop-in ("Sandbox" there): the script writes that
 file anew. The old program folder is kept; "The old program folder" there says when to delete it.
 
-**To go back**, put your copy of the config back and do the same with the old version's archive.
+**To go back**, but not to 0.2.0 or earlier, which has no sign-in, put your copy of the config back and do the
+same with the old version's archive.
 
 **A Windows service.** Each version has its own program folder, so the old one stays until you delete it. If
 you gave the script options the first time (`-DataRoot`, `-Account`, `-Port`, `-HttpsPort`), give them every
