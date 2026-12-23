@@ -1454,3 +1454,109 @@ fn a_log_level_edited_by_hand_applies_with_a_restart() {
         },
     );
 }
+
+/// The names of the models in `config`.
+fn names(config: &Config) -> Vec<String> {
+    config
+        .models
+        .iter()
+        .map(ModelConfig::effective_name)
+        .collect()
+}
+
+/// Empty `models` in the config file by hand, change it by `edit` too, and return its text once the
+/// server has read and applied it.
+fn empty_the_models(user: &User, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    user.save(|c| c.request_timeout_secs = 7);
+    let mut file = user.file();
+    file["models"] = serde_json::json!([]);
+    edit(&mut file);
+    let text = serde_json::to_vec(&file).unwrap();
+    std::fs::write(user.dir.join("config.json"), &text).unwrap();
+    wait_until("read", || {
+        user.ask(reqwest::Method::GET, "/v1/config");
+        user.store.snapshot().1.models.is_empty()
+    });
+    // Applied as well when this one returns.
+    user.ask(reqwest::Method::GET, "/v1/config");
+    text
+}
+
+/// *Restart server* with no model in the file, or with no file and no model in use: the default model
+/// runs, nothing is written, and the look at the file after it changes nothing. The next save writes
+/// it.
+#[test]
+fn a_restart_without_a_model_runs_the_default_one() {
+    if !alone("a_restart_without_a_model_runs_the_default_one") {
+        return;
+    }
+    for missing in [false, true] {
+        let dir = TempDir::new("runner-no-models");
+        let mut config = waiting_for_openvino(&dir);
+        config.device = "openvino:cpu".into();
+        install(&dir, openvino());
+        let on_start = |n, _: &Process, c: &Config, _| {
+            let expected = if n == 1 { "m" } else { "IPcam-general" };
+            assert_eq!(names(c), [expected], "start {n}");
+            WORKING
+        };
+        run_loop(config, &dir, on_start, move |user| {
+            let text = empty_the_models(user, |_| ());
+            let file = user.dir.join("config.json");
+            if missing {
+                std::fs::remove_file(&file).unwrap();
+            }
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.starts(), 2);
+            user.ask(reqwest::Method::GET, "/v1/config");
+            assert_eq!(names(&user.store.snapshot().1), ["IPcam-general"]);
+            assert_eq!(std::fs::read(&file).ok(), (!missing).then_some(text));
+
+            user.save(|c| c.request_timeout_secs = 8);
+            assert_eq!(user.file()["models"][0]["name"], "IPcam-general");
+            assert_eq!(user.file()["request_timeout_secs"], 8);
+        });
+    }
+}
+
+/// A restart that fails where no model ran: what it goes back to gets the default model, since a
+/// config without one does not start and the process would end.
+#[test]
+fn a_failed_restart_goes_back_also_where_no_model_ran() {
+    if !alone_without_openvino("a_failed_restart_goes_back_also_where_no_model_ran") {
+        return;
+    }
+    let dir = TempDir::new("runner-no-models-fails");
+    let mut config = waiting_for_openvino(&dir);
+    config.device = "openvino:cpu".into();
+    install(&dir, openvino());
+    // The default model is there: with something missing, a restart goes on without a runtime.
+    let models = dir.join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(models.join("IPcam-general.onnx"), b"fake").unwrap();
+    std::fs::write(models.join("IPcam-general.yaml"), "names: [person]\n").unwrap();
+    let broken = dir.join("broken");
+    crate::test_dirs::put_openvino(&broken);
+    let on_start = |n, _: &Process, c: &Config, _| {
+        let expected = if n == 1 { "m" } else { "IPcam-general" };
+        assert_eq!(names(c), [expected], "start {n}");
+        if n == 2 { Start::Real } else { WORKING }
+    };
+    run_loop(config, &dir, on_start, move |user| {
+        let text = empty_the_models(user, |file| {
+            file["openvino_dir"] = broken.to_str().unwrap().into();
+        });
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(
+            user.starts(),
+            3,
+            "the first, one that failed, the one before"
+        );
+        user.ask(reqwest::Method::GET, "/v1/config");
+        let now = user.store.snapshot().1;
+        assert_eq!(names(&now), ["IPcam-general"]);
+        assert_eq!(now.openvino_dir, None);
+        let file = std::fs::read(user.dir.join("config.json")).unwrap();
+        assert_eq!(file, text);
+    });
+}

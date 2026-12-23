@@ -230,7 +230,7 @@ impl NotSaved {
     pub(super) fn being_written() -> Self {
         Self(
             "The config file is being written right now. Nothing was saved; save again in a few \
-             seconds."
+             seconds"
                 .into(),
         )
     }

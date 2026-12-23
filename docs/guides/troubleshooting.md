@@ -94,8 +94,8 @@ than yours.
 2. Correct the file in a text editor, as administrator or with `sudo`. Or put a working copy over it, for
    example one from your backup: on Linux and macOS `sudo cp <copy> <config file>` (it keeps the file's owner),
    on Windows `Copy-Item <copy> <config file>` in an administrator PowerShell. A file named
-   `<config file>.bad-<date>-<time>` is no working copy: it is an edit the service could not use, kept when a
-   page saved over it.
+   `<config file>.bad-<date>-<time>` is an edit that was not in use when a page saved over it, mostly because
+   the service could not use it: step 3 shows whether it is good.
 3. Check the file. This command only reads it: it prints the reason and ends with exit code 1, or lists the
    models and downloads when the file is good.
 

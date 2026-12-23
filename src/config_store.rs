@@ -205,13 +205,14 @@ enum Look {
         why: String,
         lasting: bool,
     },
-    /// `taken`: the bytes of [`Writer::taken`] or [`Writer::failed`], which are not adopted.
+    /// `taken`: the bytes of [`Writer::taken`] or the config of [`Writer::failed`], which are not
+    /// adopted.
     Usable {
         config: Box<Config>,
         text: String,
         taken: bool,
     },
-    /// The same bytes, which would be refused now: something on the disk changed (a
+    /// The bytes of [`Writer::taken`], which would be refused now: something on the disk changed (a
     /// folder they name is gone), not the file.
     TakenBefore,
     /// `same`: the last read found these bytes too.
@@ -253,7 +254,7 @@ fn look(path: &Path, w: &mut Writer) -> Look {
     let judged = judge(&bytes);
     let settling = being_written(now.as_ref(), &bytes);
     let hash = hash_bytes(&bytes);
-    let taken = [w.taken, w.failed].contains(&Some(hash));
+    let taken = w.taken == Some(hash);
     // Refused bytes may be good at the next check: `validate` looks at the folders they name.
     w.look_again = settling || (!taken && matches!(judged, Err(Problem::Refused(_))));
     if settling {
@@ -264,8 +265,11 @@ fn look(path: &Path, w: &mut Writer) -> Look {
     match judged {
         Ok((config, text)) => Look::Usable {
             text: text.to_string(),
+            taken: taken
+                || w.failed
+                    .as_deref()
+                    .is_some_and(|f| *f == as_restarted(&config)),
             config: Box::new(config),
-            taken,
         },
         Err(_) if taken => Look::TakenBefore,
         Err(problem) => Look::Unusable { problem, same },
@@ -296,9 +300,10 @@ struct Writer {
     /// The hash of the last bytes this store took over or wrote, which it never adopts again. Bytes
     /// it refused are not in here: they are adopted as soon as they are good.
     taken: Option<u64>,
-    /// The hash of the file a restart failed with, until other bytes are taken: not adopted, or the
-    /// config that failed would be back, but not this store's own.
-    failed: Option<u64>,
+    /// What a restart failed with, until other bytes are taken: a file that holds it is not adopted,
+    /// or it would be back, but is not this store's own. The config, not the file's hash: the file may
+    /// be half written or unreadable when the restart ends.
+    failed: Option<Box<Config>>,
     /// The one-off flags ([`Config::one_off_flags`]) in the bytes last taken; None: there were none.
     file_flags: Option<[bool; 2]>,
     /// Read the file at the next check although its `stat` is the stamp's: it was missing,
@@ -507,17 +512,16 @@ impl ConfigStore {
 
     /// What an edit from `before` to `new` writes: `new`, but a one-off flag of this run
     /// ([`Config::one_off_flags`]) stays in memory, or any save from a page would make it
-    /// permanent. An edit that changes such a flag is a real change and is written. The file's own
-    /// flags are those of the bytes last taken: a file that is refused, or gone, says nothing true
-    /// about them. With none taken so far there is nothing to keep.
+    /// permanent. An edit that changes such a flag is a real change and is written, and one that is
+    /// off in memory is off in the file. The file's own flags are those of the bytes last taken: a
+    /// file that is refused, or gone, says nothing true about them. With none taken so far there is
+    /// nothing to keep.
     fn for_the_file(w: &Writer, before: &Config, new: &Config) -> Config {
         let mut out = new.clone();
         if let Some(mut flags) = w.file_flags {
             let edits = before.one_off_flags().into_iter().zip(new.one_off_flags());
             for (flag, (was, now)) in flags.iter_mut().zip(edits) {
-                if was != now {
-                    *flag = now;
-                }
+                *flag = now && (*flag || was != now);
             }
             out.set_one_off_flags(flags);
         }
@@ -851,18 +855,19 @@ impl ConfigStore {
             // What was taken before no longer runs: put back, it is an edit too.
             w.taken = None;
         }
+        if let Restarted::Restored(failed) = how {
+            w.failed = Some(failed);
+        }
         match look(&self.path, &mut w) {
             // An editor or a failing read: the next check says more.
             Look::Unclear | Look::Unreadable { lasting: false, .. } => {}
             Look::Missing | Look::TakenBefore => self.show_file_error(&w, None, true),
             Look::Usable { config: file, .. } => {
                 self.show_file_error(&w, None, true);
-                // A file edited while the restart ran is an edit like any other: the next check
-                // adopts it.
-                if runs_the_file(&config, &file, w.file_flags) {
+                // Else the next check looks: a file edited while the restart ran is an edit like any
+                // other.
+                if runs_the_file(&config, &as_restarted(&file), w.file_flags) {
                     w.take(file.one_off_flags());
-                } else if matches!(&how, Restarted::Restored(failed) if **failed == *file) {
-                    w.failed = w.disk.as_ref().map(|d| d.hash);
                 } else {
                     w.look_again = true;
                 }
@@ -881,6 +886,13 @@ impl ConfigStore {
             Self::record(p, source, &before)
         })
     }
+}
+
+/// What a restart makes of `file`: without any model the default one runs, in memory only.
+fn as_restarted(file: &Config) -> Config {
+    let mut config = file.clone();
+    config.seed_default_model();
+    config
 }
 
 /// `config`, which runs, is what `file` holds. A one-off flag that only this run has is no
@@ -1630,7 +1642,7 @@ mod tests {
             assert_eq!(
                 e.to_string(),
                 "The config file is being written right now. Nothing was saved; save again in a few \
-                 seconds."
+                 seconds"
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), partial);
             assert_eq!((s.file_error(), s.read().port), (None, cfg().port));
@@ -2136,10 +2148,11 @@ mod tests {
     }
 
     /// The file a restart failed with is not adopted again, whether a poll had seen it before the
-    /// restart or not, and there is no error to show for it. A save keeps a copy of it first.
+    /// restart or not, also when an editor is just writing it again as the restart ends. There is no
+    /// error to show for it. A save keeps a copy of it first.
     #[test]
     fn a_file_a_restart_failed_with_is_kept_by_a_save() {
-        for seen in [true, false] {
+        for (seen, half_written) in [(true, false), (false, false), (true, true)] {
             let path = tmp();
             let s = ConfigStore::new(cfg(), path.clone());
             s.update("test", |_| Ok(())).unwrap();
@@ -2150,7 +2163,11 @@ mod tests {
             let text = std::fs::read(&path).unwrap();
             assert!(!seen || s.check_disk().is_some());
             let how = Restarted::Restored(Box::new(failed));
+            if half_written {
+                std::fs::write(&path, &text[..text.len() / 2]).unwrap();
+            }
             s.adopt(Some((running, how)), s.revision());
+            std::fs::write(&path, &text).unwrap();
             assert!(s.check_disk().is_none() && s.check_disk().is_none());
             assert_eq!((s.read().nms_iou, s.file_error()), (0.5, None));
             let kept = s.update("config page", set_port(4002)).unwrap().kept;
@@ -2204,6 +2221,73 @@ mod tests {
         assert!(s.check_disk().is_none());
         assert!(s.read().force_cpu);
         assert_eq!(s.file_error(), None);
+    }
+
+    /// A restart gives a config without models the default one, in memory only: the file, which lacks
+    /// it, is no edit then, neither after that restart nor after one that failed with it.
+    #[test]
+    fn a_file_without_models_is_no_edit_after_a_restart() {
+        let mut running = cfg();
+        running.models[0].name = Some("m".into());
+        for seen in [true, false] {
+            for fails in [false, true] {
+                let path = tmp();
+                let s = ConfigStore::new(running.clone(), path.clone());
+                s.update("test", |_| Ok(())).unwrap();
+                let mut file = s.read().clone();
+                file.models.clear();
+                file.save(&path).unwrap();
+                let text = std::fs::read(&path).unwrap();
+                assert!(!seen || s.check_disk().is_some());
+                let seeded = as_restarted(&file);
+                assert_eq!(seeded.models.len(), 1);
+                let (runs, how) = if fails {
+                    (running.clone(), Restarted::Restored(Box::new(seeded)))
+                } else {
+                    (seeded, Restarted::Reloaded)
+                };
+                s.adopt(Some((runs.clone(), how)), s.revision());
+                assert!(s.check_disk().is_none() && s.check_disk().is_none());
+                assert_eq!(s.read().models, runs.models);
+                assert_eq!(std::fs::read(&path).unwrap(), text);
+                // The next save writes what runs. Only the file that failed was not in use.
+                let kept = s.update("config page", set_port(4002)).unwrap().kept;
+                assert_eq!(kept.is_some(), fails);
+                assert_eq!(Config::load(&path).unwrap().models, runs.models);
+            }
+        }
+    }
+
+    /// Every case of a one-off flag at a save: in the file, in memory before and after the edit, and
+    /// what is written.
+    #[test]
+    fn a_one_off_flag_is_written_only_when_it_is_on_and_not_of_this_run() {
+        for (file, was, now, written) in [
+            (false, false, false, false),
+            (false, false, true, true),
+            (false, true, false, false),
+            (false, true, true, false),
+            (true, false, false, false),
+            (true, false, true, true),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            let config = |on: bool| {
+                let mut c = cfg();
+                c.set_one_off_flags([on, false]);
+                c
+            };
+            let w = Writer {
+                file_flags: Some([file, false]),
+                ..Writer::default()
+            };
+            let out = ConfigStore::for_the_file(&w, &config(was), &config(now));
+            assert_eq!(
+                out.one_off_flags(),
+                [written, false],
+                "file {file}, memory {was} -> {now}"
+            );
+        }
     }
 
     /// R1-3: a save over a refused file writes the one-off flags of the last usable file: not this
