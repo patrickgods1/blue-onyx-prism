@@ -1002,7 +1002,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
             ""
         };
         view.notes.push(format!(
-            "No combo has a {} on these frames{why}.",
+            "No combo has a figure for {} on these frames{why}.",
             goal.optimize_for.short()
         ));
     }

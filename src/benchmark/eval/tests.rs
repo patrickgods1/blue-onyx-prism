@@ -1761,7 +1761,6 @@ fn the_headline_in_all_its_forms() {
         ),
     ] {
         let h = compare::headline(&rows, goal, too_few, false);
-        println!("{h}");
         if h != want {
             wrong.push(format!("{h}\n  not {want}"));
         }
@@ -1789,7 +1788,8 @@ fn nothing_meets_the_goal_says_what_keeps_each_row_out() {
     );
     // The note under the table states the same reason; it does not guess.
     let note =
-        "No combo has a F1 on these frames: no labelled object of the counted classes.".to_string();
+        "No combo has a figure for F1 on these frames: no labelled object of the counted classes."
+            .to_string();
     assert!(v.notes.contains(&note), "{:?}", v.notes);
     // No class of the goal is scored here: not for want of labelled objects.
     let mut other = goal.clone();

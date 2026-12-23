@@ -699,7 +699,7 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     let (Some((xl, xh)), Some((yl, yh))) = (x.interval(), y.interval()) else {
         c.verdict = Verdict::NotComparable;
         c.why = format!(
-            "{} without an interval in one of the runs (too few camera days or images with \
+            "{} without an interval in at least one of the runs (too few camera days or images with \
              labelled objects): not judged",
             name(x)
         );
