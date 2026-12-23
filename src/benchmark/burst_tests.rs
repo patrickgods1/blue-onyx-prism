@@ -31,8 +31,6 @@ impl Drop for Dir {
 
 /// Model input of the fake.
 const INPUT: (u32, u32) = (64, 64);
-/// Generous bound for what should take well under a second (CI runners stall for seconds).
-const SLACK_MS: f64 = 600.0;
 
 fn jpeg(dir: &Path, name: &str, seed: u8) -> SetImage {
     let img = crate::image::RgbImage {
@@ -184,7 +182,9 @@ fn open_loop_latency_includes_the_queue_wait_from_the_intended_time() {
     let b = burst(load(2, 3, 100), &rt, &cfg, 1);
     let mut bench = bench(&s);
     bench.burst = Some(&b);
+    let started = Instant::now();
     let r = bench.run_exact(&rt, &job(&dir.0), cpu()).unwrap();
+    let whole_run = started.elapsed().as_secs_f64() * 1000.0;
     let br = r.burst.expect("a burst result");
     assert_eq!(br.error, None, "{:?}", br.notes);
     assert_eq!((br.requests, br.answered, br.triggers), (6, 6, 2));
@@ -193,32 +193,28 @@ fn open_loop_latency_includes_the_queue_wait_from_the_intended_time() {
     assert_eq!(hand, vec![150.0, 300.0, 350.0, 500.0, 550.0, 700.0]);
     // Nearest rank over the six: p50 = the 3rd, p95 = p99 = max = the 6th.
     let l = &br.latency_ms;
-    // What a request costs beyond the fake's 150 ms (sleep overshoot, thread wake-ups): the first
-    // answer never queues, so its latency is one service. On one slot that cost adds up in FIFO
-    // order, once per request served before an answer: the hand's k-th latency becomes
-    // `hand + k * extra` (a loaded 3-core macOS CI VM measured min 275, p50 669, max 1318 ms:
-    // 103-125 ms per request, past a flat slack at the 6th). The lower bounds stay the hand's.
-    let extra = (l.min - 150.0).max(0.0);
-    for (got, want, served) in [
-        (l.min, 150.0, 1.0),
-        (l.p50, 350.0, 3.0),
-        (l.p95, 700.0, 6.0),
-        (l.max, 700.0, 6.0),
+    // The hand's times are lower bounds. Above them the machine decides: a CI VM stalled one of the
+    // later requests for 700 ms, which no figure taken from the others foretells. So the only upper
+    // bound is what holds anywhere, the time the whole run took
+    // (`the_summary_counts_from_the_intended_time` checks the exact arithmetic without a clock).
+    for (got, want) in [
+        (l.min, 150.0),
+        (l.p50, 350.0),
+        (l.p95, 700.0),
+        (l.max, 700.0),
     ] {
         assert!(
-            got >= want - 5.0 && got <= want + served * extra + SLACK_MS,
-            "latency {got} ms, hand {want} ms, {extra} ms per request ({l:?})"
+            got >= want - 5.0 && got <= whole_run,
+            "latency {got} ms, hand {want} ms, the run took {whole_run} ms ({l:?})"
         );
     }
     let t = &br.trigger_ms;
-    assert!(
-        t.min >= 745.0 && t.min <= 750.0 + 5.0 * extra + SLACK_MS,
-        "first trigger {t:?}"
-    );
-    assert!(
-        t.max >= 895.0 && t.max <= 900.0 + 6.0 * extra + SLACK_MS,
-        "last trigger {t:?}"
-    );
+    for (got, want) in [(t.min, 750.0), (t.max, 900.0)] {
+        assert!(
+            got >= want - 5.0 && got <= whole_run,
+            "trigger {got} ms, hand {want} ms, the run took {whole_run} ms ({t:?})"
+        );
+    }
     assert!(
         br.max_queue_depth >= 2,
         "two requests were waiting at once: {}",
