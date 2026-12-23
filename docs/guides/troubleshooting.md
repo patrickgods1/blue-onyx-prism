@@ -334,8 +334,9 @@ macOS:
 sudo chown -hR _blueonyx:_blueonyx /usr/local/var/blue-onyx-prism/
 ```
 
-If a backup program keeps its copies as hard links on the same disk, install the same version again instead: the
-installer gives the files back too, and leaves hard-linked ones alone.
+If a backup program keeps its copies as hard links on the same disk, install the same version again instead (deb
+and rpm: with the [reinstall command](install.md#linux-packages-deb-rpm)): the installer gives the files back
+too, and leaves hard-linked ones alone.
 
 Windows, in PowerShell started as administrator:
 
@@ -346,9 +347,15 @@ Windows, in PowerShell started as administrator:
   icacls "FILE" /reset /L
   ```
 
-- **A whole folder in the data folder, such as `dataset`.** Rename it and copy it back under its old name with
-  `Copy-Item -Recurse`. A copy gets the right rights, a moved folder keeps its old ones. Delete the renamed one
-  once everything works.
+- **A whole folder, such as `dataset`, `training` or `models`.** Put its path in place of `FOLDER`. Use this only
+  for these three, never for the data folder itself, `auth` or `tools`, which have rights of their own:
+
+  ```powershell
+  Stop-Service BlueOnyxPrismService
+  icacls "FOLDER" /reset /T /C /L
+  Start-Service BlueOnyxPrismService
+  ```
+
 - **The log names the data folder itself or `auth`.** Run the installer (`.msi`) of your version again and choose
   *Repair*. Installed from the archive: `Stop-Service BlueOnyxPrismService`, then `scripts\install_service.ps1`
   with the same options as the first time. Both set the rights of these two folders again. If they stop with an
