@@ -42,7 +42,7 @@
 //   configState(models, name): a model's config entry (enabled, key) for a notice;
 //   defaultNotRun(models, rows): the default model's name when no Compare row is that model
 //   (null: no default, no rows, or it was run);
-//   headlineText(parts): Compare's headline sentence and its list of ties.
+//   headlineText(parts): Compare's headline with ties, and their list.
 // - History: historyModel(models, byModel, asked, default) (the model it opens on),
 //   blankColumn(values), trendEmpty(kind, entries, device, model) (why the trend is empty and
 //   what to do), runLabel(entry, when) (an A / B option: devices, when, images).
@@ -550,7 +550,7 @@
     // Three decimals: differences between close rows are often under 0.01.
     var sg = function (x) { return fmt.signed(x, 3); }, n3 = function (x) { return Number(x).toFixed(3); };
     var iv = has(d.low) && has(d.high) ? " (95% interval of the difference " + sg(d.low) + " to " + sg(d.high) + ")" : "";
-    if (!iv) return sg(d.value) + " against the best (no interval: too few groups to tell)";
+    if (!iv) return sg(d.value) + " against the best (no interval: too few camera days or images with labelled objects)";
     if (d.high < 0) return "clearly below the best by " + n3(-d.value) + iv;
     if (d.low > 0) return "clearly above the best by " + n3(d.value) + iv;
     return "not clearly different from the best: " + sg(d.value) + iv;
@@ -561,7 +561,7 @@
   function cvKind(folds, partly) { return !(folds > 0) ? "in-sample" : partly ? "partly" : "validated"; }
   // The Tune view's first line, in plain words: t {folds, groups, frames, set, partlyInSample,
   // objectiveName, suggested}. A group is a camera day on Your cameras, one image where every
-  // group is one (public sets).
+  // group is one (the other sets).
   function cvText(t) {
     var k = cvKind(t.folds, t.partlyInSample), sug = t.suggested || {};
     if (k === "in-sample") return "In-sample pick: counted on the frames it was picked on.";
@@ -593,29 +593,24 @@
     var where = !on ? "" : sameDevice(on, t.device) ? "; " + t.model + " runs on " + on : "; " + t.model + " runs on " + on + ", so it applies only once it runs on " + t.device;
     return was + where + ".";
   }
-  // Compare's headline from the server's parts (headlineParts: the best ok combo, exactly the
-  // combos not clearly different from it, the goal metric's range over them, the device they
-  // share): {text, list}, `list` naming the ties when there are two or more (shown under "Which
-  // ones"); null without parts (the server's `headline` then says why nothing meets the goal).
-  // `among`: whom the best is the best of, when rows are left out of the ranking (`leftOut`).
-  // `tooFew` ("camera days", "images"): too few of them hold labelled objects to tell the best
-  // from the others, none of which is listed. `notBurstTested`: the server's second sentence when
-  // only some rows had a burst test. Without ties the text is the server's `headline`
-  // (`eval::compare::headline`).
+  // Compare's headline when combos tie with the best, from the server's parts (headlineParts: the
+  // best ok combo, exactly the combos not clearly different from it, the goal metric's range over
+  // them, the device they share): {text, list}, `list` naming the ties when there are two or more
+  // (shown under "Which ones"). null without ties: the server's `headline` says all there is.
+  // `among`: whom the best is the best of, when rows are left out of the ranking.
+  // `notBurstTested`: the server's second sentence when only some rows had a burst test.
   function headlineText(p) {
-    if (!p || !p.best) return null;
-    var within = p.withinBudget ? " within budget" : "", ties = p.ties || [], k = ties.length, dev = p.sameDevice, among = p.among || "";
+    var ties = (p && p.ties) || [], k = ties.length;
+    if (!k) return null;
+    var whom = p.among || (p.withinBudget ? " within budget" : ""), dev = p.sameDevice;
+    // The shared device is named once, at the end of the first half, where nothing else stands.
+    var once = dev && !p.among, on = once ? "" : " on " + ties[0].device;
     var range = p.range ? " (" + fmt.n2(p.range[0]) + (p.range[0] === p.range[1] ? "" : " to " + fmt.n2(p.range[1])) + ")" : "";
-    var text = dev && k && !among ? p.best.model + " has the best " + p.metric + within + " on " + dev : p.best.model + " on " + p.best.device + " has the best " + p.metric + within + among;
-    var list = [];
-    if (k === 1) text += "; " + ties[0].model + (dev ? "" : " on " + ties[0].device) + " is not clearly different" + range;
-    else if (k > 1) {
-      text += "; " + k + (dev ? " other models there" : " other combos") + " are not clearly different" + range;
-      list = ties.map(function (c) { return c.model + (dev ? "" : " on " + c.device) + (has(c.value) ? " " + fmt.n2(c.value) : ""); });
-    } else if (p.tooFew) text += " so far; too few " + p.tooFew + " with labelled objects to tell it from the others";
-    else if (p.othersWorse) text += p.leftOut ? "; every other one that meets the goal is clearly worse" : "; every other combo is clearly worse";
-    if (p.lowConfidence) text += k ? "; low confidence" : " (low confidence)";
-    return {text: text + "." + (p.notBurstTested || ""), list: list};
+    var text = p.best.model + (once ? "" : " on " + p.best.device) + " has the best " + p.metric + whom + (once ? " on " + dev : "");
+    text += k === 1 ? "; " + ties[0].model + on + " is" : "; " + k + (once ? " other models there" : dev ? " other models on " + dev : " other combos") + " are";
+    text += " not clearly different" + range + (p.lowConfidence ? "; low confidence" : "") + "." + (p.notBurstTested || "");
+    var list = k === 1 ? [] : ties.map(function (c) { return c.model + (dev ? "" : " on " + c.device) + (has(c.value) ? " " + fmt.n2(c.value) : ""); });
+    return {text: text, list: list};
   }
   // History: the model the page opens on. `?model=` when it has runs, then the default model
   // (the server's `defaultModel`, null without runs), then the model with the newest run.

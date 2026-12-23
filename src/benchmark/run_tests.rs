@@ -595,8 +595,9 @@ fn the_row_of_a_hung_device_says_what_saving_does() {
     assert!(why.contains("openvino:gpu still does not answer"), "{why}");
     assert!(
         why.ends_with(
-            ". Once saved, this run replaces all of this model's earlier results. When the device \
-             answers again, benchmark the model on all its devices, not on this one alone."
+            ". Saving this run replaces this model's earlier results on every device (History keeps \
+             them). When the device answers again, benchmark the model on all its devices, not on \
+             this one alone."
         ),
         "{why}"
     );

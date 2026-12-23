@@ -85,7 +85,7 @@ pub struct Suggestion {
     /// The objective's value at the suggestion on every frame (in-sample).
     pub in_sample: Option<f64>,
     /// The goal's tuning objective as the procedure scores on frames it did not see
-    /// (out-of-fold; in-sample when low confidence), with its 95% interval.
+    /// (out-of-fold; in-sample when `folds` is 0), with its 95% interval.
     pub metric: Option<Estimate>,
 }
 
@@ -535,7 +535,7 @@ pub struct Suggested {
     /// Why it must not be saved (pseudo labels, a target not met on its bound, a flat curve, no
     /// pick); None = savable.
     pub refusal: Option<String>,
-    /// Too little data to cross-validate: saved only when asked for (the page confirms first).
+    /// Too little data to rely on: saved only when asked for (the page confirms first).
     pub low_confidence: Option<String>,
     /// The model's recommended device of the saved results.
     pub recommended: bool,
@@ -902,16 +902,17 @@ impl GoalSnap {
     }
 }
 
-/// One frame of [`run_snapshot`]: real labels, its evaluation input, its frame classes, its
-/// cross-validation group, its (set id, file) and its camera day.
-type SnapFrame<'a> = (
-    bool,
-    EvalImage,
-    Vec<String>,
-    String,
-    (&'a str, &'a str),
-    Option<String>,
-);
+/// One frame of [`run_snapshot`].
+struct SnapFrame<'a> {
+    /// Its set has real labels.
+    real: bool,
+    eval: EvalImage,
+    frame_classes: Vec<String>,
+    group: String,
+    day: Option<String>,
+    /// Its set's id and its file.
+    key: (&'a str, &'a str),
+}
 
 /// The [`GoalSnap`] of `run` (the stored form of a device run) over every frame it scored with
 /// real labels (else every scored frame, relative); None when nothing is scored. A grade's
@@ -964,25 +965,25 @@ pub fn run_snapshot(
             .group
             .clone()
             .unwrap_or_else(|| format!("{}/{}", set.id, info.file));
-        frames.push((
-            set.ground_truth.is_real(),
+        frames.push(SnapFrame {
+            real: set.ground_truth.is_real(),
             eval,
-            fc,
+            frame_classes: fc,
             group,
-            (img.set.as_str(), img.file.as_str()),
-            info.camera_day(),
-        ));
+            day: info.camera_day(),
+            key: (img.set.as_str(), img.file.as_str()),
+        });
     }
-    let real = frames.iter().any(|f| f.0);
-    frames.retain(|f| f.0 == real);
+    let real = frames.iter().any(|f| f.real);
+    frames.retain(|f| f.real == real);
     if frames.is_empty() {
         return None;
     }
-    let images: Vec<EvalImage> = frames.iter().map(|f| f.1.clone()).collect();
-    let fcs: Vec<Vec<String>> = frames.iter().map(|f| f.2.clone()).collect();
-    let groups: Vec<String> = frames.iter().map(|f| f.3.clone()).collect();
-    let days: Vec<Option<String>> = frames.iter().map(|f| f.5.clone()).collect();
-    let p50_ms = super::compare::p50_on(per_image, frames.iter().map(|f| f.4));
+    let images: Vec<EvalImage> = frames.iter().map(|f| f.eval.clone()).collect();
+    let fcs: Vec<Vec<String>> = frames.iter().map(|f| f.frame_classes.clone()).collect();
+    let groups: Vec<String> = frames.iter().map(|f| f.group.clone()).collect();
+    let days: Vec<Option<String>> = frames.iter().map(|f| f.day.clone()).collect();
+    let p50_ms = super::compare::p50_on(per_image, frames.iter().map(|f| f.key));
     let a = assess(Input {
         images: &images,
         frame_classes: &fcs,

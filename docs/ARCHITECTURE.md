@@ -2406,7 +2406,8 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - `compare.rs` / `tune.rs` build `GET /v1/benchmark/compare` and `/tune`.
 - No interval, and so no "clearly" anything, with labelled objects on fewer than 2 camera days
   (`assess::MIN_INTERVAL_DAYS`; the labels alone decide it). Days count by `ImageInfo::camera_day`, also
-  on held-out and exported sets, which are folded image by image.
+  on held-out and exported sets, which are folded image by image; a frame of an unknown date counts for
+  itself.
 - Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
   over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
   twin `BenchCore.speedOf`).
@@ -2430,8 +2431,8 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
 - Pages: `/benchmark/{run,compare,tune,history,images}` (`server/benchmark/pages.rs`,
   `templates/benchmark/`, `assets/bench-*.js`); pure logic is in `bench-core.js`, node-tested in
   `tests/it/js_bench.rs`.
-- Compare's headline is `eval::compare::headline_parts`, worded by `BenchCore.headlineText`;
-  `headline` is the CLI's; both name the same ties.
+- Compare's headline is `eval::compare::headline` on the page and in the CLI. With ties the page words
+  its own from `headline_parts` (`BenchCore.headlineText`); both name the same ties.
 - Tune grid points carry `missFrames` / `fpFrames` / `emptyAlerts` from the tallies behind tp/fp/fn,
   so the counts line and the strips agree.
 - Run and Tune have sticky bars (`pickMissing`, `saveLine`).

@@ -502,6 +502,8 @@ fn the_result_text_names_the_load_and_the_refusals() {
         interval_ms: 500,
         requests: 96,
         answered: 94,
+        triggers: 24,
+        triggers_incomplete: 2,
         ..BurstResult::default()
     };
     r.latency_ms.p95 = 480.0;
@@ -511,6 +513,15 @@ fn the_result_text_names_the_load_and_the_refusals() {
     assert!(t.starts_with("burst 8 x 4 x 500 ms"), "{t}");
     assert!(t.contains("p95 480 ms") && t.contains("p95 1.6 s"), "{t}");
     assert!(t.contains("2 refused (queue_full 2)"), "{t}");
+    // Some answers, but to no trigger all of them: no last answer, never "0 ms".
+    r.triggers_incomplete = 24;
+    r.trigger_ms.p95 = 0.0;
+    let t = r.describe();
+    assert!(
+        t.contains("p99 0 ms; no trigger answered completely; 96 requests"),
+        "{t}"
+    );
+    assert!(!t.contains("last answer"), "{t}");
 }
 
 /// A burst nobody answered has no latency: it says so instead of "p95 0 ms". More than 5% refused

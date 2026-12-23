@@ -139,7 +139,7 @@
   // `run`, `device`: whose value it is (a burst nobody answered has no p95, but was sent).
   function valueText(metric, v, run, device) {
     if (!BC.has(v)) {
-      var d = metric === "burst_p95_ms" && (run.devices || []).filter(function (x) { return x.device === device; })[0];
+      var d = metric === "burst_p95_ms" && (run.devices || []).filter(function (x) { return BC.sameDevice(x.device, device); })[0];
       return d && d.burst_requests > 0 ? "no answer" : "-";
     }
     if (/_ms$/.test(metric)) return fmt.ms(v);

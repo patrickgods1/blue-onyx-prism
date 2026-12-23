@@ -733,11 +733,11 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
 }
 
 /// The burst test of two runs of one device (one of them had one). Not comparable when the other
-/// had none, or under another load (more cameras wait longer by construction). Under the same
-/// load the refused requests decide first ([`refused_too_many`]; the p95 covers the answered ones
-/// only): a run that refuses too many is worse than one that does not, two of them do not compare,
-/// and neither does an entry of an older version, which did not record them. Else the p95 is a
-/// speed change.
+/// has no burst result, or under another load (more cameras wait longer by construction). Under the
+/// same load the refused requests decide first ([`refused_too_many`]; the p95 covers the answered
+/// ones only): a run that refuses too many is worse than one that does not, two of them do not
+/// compare, and neither does an entry of an older version, which did not record them. Else the p95
+/// is a speed change.
 fn burst_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> MetricChange {
     let mut c = speed_change("burst_p95_ms", dev, a.burst_p95_ms, b.burst_p95_ms, false);
     let not_comparable = |mut c: MetricChange, why: String| {
@@ -751,7 +751,7 @@ fn burst_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> MetricChange {
         (Some(x), Some(y)) => (x, y),
         (x, _) => {
             let which = if x.is_none() { "earlier" } else { "later" };
-            return not_comparable(c, format!("no burst test in the {which} run"));
+            return not_comparable(c, format!("no burst result in the {which} run"));
         }
     };
     if x != y {

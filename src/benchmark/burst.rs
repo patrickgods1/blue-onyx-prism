@@ -203,6 +203,12 @@ impl BurstResult {
         self.requests.saturating_sub(self.answered)
     }
 
+    /// The times to a trigger's last answer; None when no trigger was answered completely.
+    pub fn last_answers(&self) -> Option<&crate::benchmark::Stats> {
+        (self.error.is_none() && self.triggers > self.triggers_incomplete)
+            .then_some(&self.trigger_ms)
+    }
+
     /// Refused requests in total ([`Self::errors`] included).
     pub fn refused_total(&self) -> u64 {
         self.refused.values().sum()
@@ -231,7 +237,8 @@ impl BurstResult {
     }
 
     /// One line: "burst 8 x 4 x 500 ms: p50 120 ms, p95 480 ms, p99 610 ms; last answer p50 0.9 s,
-    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error).
+    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error, or that
+    /// nobody, or no trigger completely, was answered).
     pub fn describe(&self) -> String {
         if let Some(e) = &self.error {
             return format!("burst {}: not measured ({e})", self.load_text());
@@ -250,15 +257,22 @@ impl BurstResult {
                 }
             );
         }
+        let last = self.last_answers().map_or_else(
+            || "no trigger answered completely".to_string(),
+            |t| {
+                format!(
+                    "last answer per trigger p50 {}, p95 {}",
+                    ms_text(t.p50),
+                    ms_text(t.p95)
+                )
+            },
+        );
         let mut s = format!(
-            "burst {}: request p50 {}, p95 {}, p99 {}; last answer per trigger p50 {}, p95 {}; \
-             {} requests",
+            "burst {}: request p50 {}, p95 {}, p99 {}; {last}; {} requests",
             self.load_text(),
             ms_text(self.latency_ms.p50),
             ms_text(self.latency_ms.p95),
             ms_text(self.latency_ms.p99),
-            ms_text(self.trigger_ms.p50),
-            ms_text(self.trigger_ms.p95),
             self.requests
         );
         let refused = self.refused_total();

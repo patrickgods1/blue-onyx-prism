@@ -1184,7 +1184,7 @@ pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
         "  # = rank group (rows sharing it are not clearly different, paired bootstrap, or cannot \
          be told apart without an interval); conf = \
          the suggested confidence (picked on every frame); figures cross-validated over camera \
-         days (single images on public sets), \u{b1} = 95% interval."
+         days (single images on other sets), \u{b1} = 95% interval."
     );
 }
 

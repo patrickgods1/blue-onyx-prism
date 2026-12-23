@@ -79,8 +79,9 @@ pub(super) fn failure_text(e: &anyhow::Error) -> String {
         .is_some_and(crate::worker::Hung::hangs)
     {
         return format!(
-            "{why}. Once saved, this run replaces all of this model's earlier results. When the \
-             device answers again, benchmark the model on all its devices, not on this one alone."
+            "{why}. Saving this run replaces this model's earlier results on every device (History \
+             keeps them). When the device answers again, benchmark the model on all its devices, \
+             not on this one alone."
         );
     }
     why

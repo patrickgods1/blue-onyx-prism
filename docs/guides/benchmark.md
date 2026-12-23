@@ -223,7 +223,8 @@ every device on one image set for the goal.
   when there are two or more; a best model that is not enabled gets a note linking its Config row).
   With labelled objects on a single camera day it says that they are too few to tell the best from the
   others ([Intervals](#intervals)). When some combos do not meet the goal, it says whom the best is the
-  best of ("of the combos that are not too slow"). When only some had a burst test, it counts the others.
+  best of ("of the combos that are not too slow"). When only some had a burst test, it counts the others
+  and says whether the best is one of them.
 - Columns: the cross-validated goal metric with its 95% interval, recall, precision, false alerts
   per 100 empty frames (*FA/100*), the suggested threshold and p95 (short column heads, each with a
   `?`; a shade marks columns past the box's edge).
@@ -609,10 +610,11 @@ same frames are compared pair by pair (the same resamples): "clearly better" whe
 the difference excludes 0.
 
 With labelled objects of the counted classes on fewer than 2 camera days there is no interval: every
-resample would draw from the same day, and any difference would look certain. The figures then show
-without a ±, no combo is called clearly better or worse, and the headline says so. Camera days count
-wherever the frames name their camera and date: on Your cameras, and on the held-out and exported sets,
-which are folded image by image. On other sets each image counts for itself.
+resample would know the objects of one day only, so the interval would be far too narrow or have no
+width. The figures then show without a ±, no combo is called clearly better or worse, and the headline
+says so. Camera days count wherever the frames name their camera and date: on Your cameras, and on the
+held-out and exported sets, which are folded image by image. A frame without a known date counts for
+itself, as each image does on the other sets.
 
 #### Ranks
 
@@ -666,10 +668,10 @@ day. Where that interval has no width (both ends equal, with low confidence) it 
 with a width cannot be told from a real one. Newer runs record on how many days their labelled objects
 are (`goal.object_days`), so an interval without width counts there.
 
-Burst tests compare only when both runs had one, under the same load. A run that refused more than 5%
-of the requests is worse than one that did not; when both did, there is no verdict. Neither is there one
-against a run saved before 0.3.1, which did not record the refused requests: both values show, with the
-reason. A burst without an answer shows "no answer".
+Burst tests compare only when both runs have a burst result, under the same load. A run that refused
+more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
+is there one against a run saved before 0.3.1, which did not record the refused requests: both values
+show, with the reason. A burst without an answer shows "no answer".
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
 combo's cross-validated pick and interval.

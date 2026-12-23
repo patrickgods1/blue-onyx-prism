@@ -819,21 +819,16 @@ fn burst_table(m: &ModelResult) -> Option<Table> {
                     "no answer".into()
                 }
             };
+            let last = |f: fn(&crate::benchmark::Stats) -> f64| {
+                b.last_answers().map_or_else(|| "-".into(), |t| msf(f(t)))
+            };
             let refused = b.refused_total();
             row.extend([
                 time(b.latency_ms.p50),
                 time(b.latency_ms.p95),
                 time(b.latency_ms.p99),
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p50)
-                } else {
-                    "-".into()
-                },
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p95)
-                } else {
-                    "-".into()
-                },
+                last(|t| t.p50),
+                last(|t| t.p95),
                 if refused == 0 {
                     "0".into()
                 } else {

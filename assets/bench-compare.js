@@ -6,10 +6,10 @@
 // combos not run on these images (with Run on these images), the scatter (goal metric against
 // p95, log scale) and the breakdown tabs (Day / Night / IR, Classes, Cameras, Speed).
 // The address keeps `set` and `scene` (history.replaceState); `?model=` opens that model's rows.
-// The headline is worded from the server's `headlineParts` (BenchCore.headlineText; two or more
-// ties listed under "Which ones"); a best combo whose model is not enabled gets a note linking its
-// Config row; the default model with no row gets a note with Run it; a long "Not run on these
-// images" list folds away.
+// The headline is the server's, but with ties it is worded from `headlineParts`
+// (BenchCore.headlineText; two or more listed under "Which ones"); a best combo whose model is
+// not enabled gets a note linking its Config row; the default model with no row gets a note with
+// Run it; a long "Not run on these images" list folds away.
 (function () {
   "use strict";
   var BC = window.BenchCore, PB = window.PrismBench, S = window.BenchShell, C = PB.charts, el = PB.el, fmt = BC.fmt;
@@ -377,8 +377,8 @@
         PB.term("Why", "Scores on a model's own training frames say little about new frames, so every model here is compared on the frames none of them trained on."));
       left.hidden = false;
     } else left.hidden = true;
-    // The headline from the server's parts (BenchCore.headlineText), its ties under "Which ones"
-    // when there are two or more; the server's sentence when nothing meets the goal.
+    // With ties the headline from the server's parts (BenchCore.headlineText), two or more of them
+    // under "Which ones"; else the server's own.
     var hl = BC.headlineText(v.headlineParts);
     $("c-headline").textContent = hl ? hl.text : v.headline || "";
     $("c-ties").hidden = !(hl && hl.list.length);

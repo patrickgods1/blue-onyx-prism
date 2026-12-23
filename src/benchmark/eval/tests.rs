@@ -924,7 +924,7 @@ fn the_headline_names_the_rows_not_clearly_below_the_best() {
     // Grouped under the second row by an older rule, but not clearly below the best.
     rows[2].rank = 2;
     rows[2].vs_best = Some(unclear);
-    let h = compare::headline(&rows, &Goal::default(), Default::default());
+    let h = compare::headline(&rows, &Goal::default(), None, false);
     let third = format!("{} on {}", rows[2].model, rows[2].device);
     let second = format!("{} on {}", rows[1].model, rows[1].device);
     assert!(
@@ -933,7 +933,7 @@ fn the_headline_names_the_rows_not_clearly_below_the_best() {
     );
     assert!(!h.contains(&second), "{h}");
     // The page's parts name the same rows: the best and exactly the third.
-    let p = compare::headline_parts(&rows, &Goal::default(), Default::default()).unwrap();
+    let p = compare::headline_parts(&rows, &Goal::default(), None).unwrap();
     assert_eq!(
         (p.best.model.as_str(), p.best.device.as_str()),
         (rows[0].model.as_str(), rows[0].device.as_str())
@@ -957,11 +957,11 @@ fn the_headline_names_the_rows_not_clearly_below_the_best() {
     );
     // Every other row clearly below: no ties, the others are worse; no ok best: no parts.
     rows[2].vs_best = Some(below);
-    let p = compare::headline_parts(&rows, &Goal::default(), Default::default()).unwrap();
+    let p = compare::headline_parts(&rows, &Goal::default(), None).unwrap();
     assert!(p.ties.is_empty() && p.others_worse, "{p:?}");
     assert_eq!(p.same_device.as_deref(), Some(rows[0].device.as_str()));
     rows[0].block = Block::TooSlow;
-    assert!(compare::headline_parts(&rows, &Goal::default(), Default::default()).is_none());
+    assert!(compare::headline_parts(&rows, &Goal::default(), None).is_none());
 }
 
 /// S3: a fold whose other folds hold no counted object borrows the pick on every frame: its
@@ -1092,6 +1092,17 @@ impl World {
         self
     }
 
+    /// The frames of a held-out set with these `camera:` and `date:` tags.
+    fn tagged(self, tags: &[&str; 2]) -> Self {
+        let mut w = self.held_out();
+        for i in &mut w.results.image_sets[0].images {
+            i.tags
+                .retain(|t| !t.starts_with("camera:") && !t.starts_with("date:"));
+            i.tags.extend(tags.iter().map(|t| (*t).to_string()));
+        }
+        w
+    }
+
     /// The burst test of combo `device` of model `model`.
     fn burst(&mut self, model: usize, device: usize, b: Option<BurstResult>) {
         self.results.models[model].devices[device]
@@ -1166,7 +1177,6 @@ fn objects_on_one_camera_day_tell_no_combo_from_another() {
             );
             let j = serde_json::to_value(&v).unwrap();
             let parts = &j["headlineParts"];
-            assert_eq!(parts["tooFew"], "camera days", "{what}");
             assert_eq!(parts["othersWorse"], false, "{what}");
             assert_eq!(parts["ties"], serde_json::json!([]), "{what}");
         }
@@ -1184,8 +1194,7 @@ fn objects_on_two_camera_days_can_tell_combos_apart() {
         assert_eq!(poor.rank, 3, "{goal}");
         let low = poor.flags.low_confidence.as_deref().unwrap();
         assert!(!low.contains("no interval"), "{goal}: {low}");
-        let j = serde_json::to_value(&v).unwrap();
-        assert!(j["headlineParts"]["tooFew"].is_null(), "{goal}");
+        assert!(!v.headline.contains("too few"), "{goal}: {}", v.headline);
     }
 }
 
@@ -1196,7 +1205,6 @@ fn one_public_image_and_a_best_combo_alone() {
     let v = World::new(1, 1)
         .without_days()
         .compare(&Goal::default(), None);
-    let j = serde_json::to_value(&v).unwrap();
     assert_eq!(v.set.as_ref().unwrap().frames, 1);
     assert!(v.rows.iter().all(|r| r.metric.unwrap().low.is_none()));
     assert!(
@@ -1204,8 +1212,16 @@ fn one_public_image_and_a_best_combo_alone() {
         "{}",
         v.headline
     );
-    assert_eq!(j["headlineParts"]["tooFew"], "images");
-    // The others are over the budget: nothing to tell the best from.
+    let low = v.rows[0].flags.low_confidence.as_deref().unwrap();
+    assert!(
+        low.ends_with(
+            " Fewer than 2 images hold a labelled object of the counted classes, so there is no \
+             interval: the figures may not hold on other images, and no model can be called \
+             clearly better or worse."
+        ),
+        "{low}"
+    );
+    // The others are over the budget: nothing to tell the best from, but the days are too few.
     let mut w = World::new(1, 10);
     w.results.models[1].devices[0]
         .run
@@ -1221,15 +1237,24 @@ fn one_public_image_and_a_best_combo_alone() {
     let v = w.compare(&goal, None);
     assert_eq!(
         v.headline,
-        "ipcam-general on ort:coreml has the best F1 within budget (low confidence)."
+        "ipcam-general on ort:coreml has the best F1 of the combos that are within budget (low \
+         confidence: too few camera days with labelled objects)."
     );
-    let j = serde_json::to_value(&v).unwrap();
-    assert!(j["headlineParts"]["tooFew"].is_null());
+    let low = v.rows[0].flags.low_confidence.as_deref().unwrap();
+    assert!(
+        low.ends_with(
+            " Fewer than 2 camera days hold a labelled object of the counted classes, so there is \
+             no interval: the figures may not hold on other days, and no model can be called \
+             clearly better or worse."
+        ),
+        "{low}"
+    );
 }
 
 /// Held-out and exported sets are folded image by image, but their frames name their camera and
 /// date: the "at least 2 camera days with labelled objects" rule counts those, in Compare, Tune
-/// and the history alike. Without a date an image counts for itself.
+/// and the history alike. Without a date, or with the trainer's `unknown` for one, an image counts
+/// for itself; an unknown camera's days count.
 #[test]
 fn a_held_out_set_counts_camera_days() {
     for (what, w, one_day) in [
@@ -1241,6 +1266,21 @@ fn a_held_out_set_counts_camera_days() {
         ),
         ("two days", World::new(2, 40).held_out(), false),
         ("no date", World::new(1, 80).without_days(), false),
+        (
+            "unknown camera and date",
+            World::new(1, 80).tagged(&["camera:unknown", "date:unknown"]),
+            false,
+        ),
+        (
+            "unknown date",
+            World::new(1, 80).tagged(&["camera:a", "date:unknown"]),
+            false,
+        ),
+        (
+            "unknown camera, one day",
+            World::new(1, 80).tagged(&["camera:unknown", "date:2026-11-01"]),
+            true,
+        ),
     ] {
         let v = w.compare(&Goal::default(), None);
         let good = row(&v, "ipcam-general", "ort:coreml");
@@ -1251,8 +1291,10 @@ fn a_held_out_set_counts_camera_days() {
         assert_eq!(low.is_some(), one_day, "{what}: {low:?}");
         assert_eq!(poor.rank == good.rank, one_day, "{what}");
         let j = serde_json::to_value(&v).unwrap();
-        let unit = one_day.then_some("camera days");
-        assert_eq!(j["headlineParts"]["tooFew"].as_str(), unit, "{what}");
+        let too_few = v
+            .headline
+            .contains("; too few camera days with labelled objects");
+        assert_eq!(too_few, one_day, "{what}: {}", v.headline);
         // No fold saw its own frames: one camera day does not make the figures in-sample.
         assert_eq!(j["rows"][0]["partlyInSample"], false, "{what}");
         let t = tune::build(
@@ -1292,7 +1334,7 @@ fn snapshot(w: &World) -> serde_json::Value {
 }
 
 /// The history's snapshot stores on how many camera days (else images) its labelled objects are:
-/// with it an interval without width is a real one.
+/// with it an interval without width is a real one. On fewer than 2 of them there is no interval.
 #[test]
 fn the_run_snapshot_says_how_many_days_hold_objects() {
     for (w, days) in [
@@ -1302,24 +1344,12 @@ fn the_run_snapshot_says_how_many_days_hold_objects() {
         (World::new(6, 10).objects_on(2), 2),
         (World::new(1, 10).without_days(), 8),
     ] {
-        assert_eq!(snapshot(&w)["object_days"], days);
+        let s = snapshot(&w);
+        assert_eq!(s["object_days"], days);
+        assert_eq!(s["low"].is_null(), days < 2, "{days} days");
+        assert_eq!(s["high"].is_null(), days < 2, "{days} days");
+        assert!(days >= 2 || s["low_confidence"] == true, "{days} days");
     }
-}
-
-/// B1: the history's snapshot of a run on one camera day has no interval either.
-#[test]
-fn the_run_snapshot_of_one_camera_day_has_no_interval() {
-    let w = World::new(1, 10);
-    let run = w.results.models[0].devices[0].run.as_ref().unwrap();
-    let s = tune::run_snapshot(
-        &w.results.image_sets,
-        &w.preds.runs[0],
-        &run.per_image,
-        &Goal::default(),
-        Weights::default(),
-    )
-    .unwrap();
-    assert_eq!((s.low, s.high, s.low_confidence), (None, None, true));
 }
 
 /// B2: more than 5% refused burst requests are too slow with or without a budget; once burst
@@ -1375,6 +1405,15 @@ fn refused_burst_requests_count_against_speed() {
             burst(96, 96, 1400.0),
             Some(1000.0),
             Some("burst p95 1.4 s is over the 1 s budget"),
+        ),
+        (
+            "over 5% and the answered ones over the budget",
+            burst(144, 18, 1400.0),
+            Some(1000.0),
+            Some(
+                "refused 126 of 144 burst requests (over 5%); burst p95 1.4 s is over the 1 s \
+                 budget",
+            ),
         ),
         (
             "just over the budget",
@@ -1468,14 +1507,13 @@ fn the_headline_names_whom_it_speaks_of() {
     assert_eq!(
         v.headline,
         "ipcam-general on openvino:cpu has the best F1 of the combos that are not too slow; every \
-         other one that meets the goal is clearly worse."
+         other one of them is clearly worse."
     );
     let j = serde_json::to_value(&v).unwrap();
     assert_eq!(
         j["headlineParts"]["among"],
         " of the combos that are not too slow"
     );
-    assert_eq!(j["headlineParts"]["leftOut"], true);
     let budget = Goal {
         speed_budget_ms: Some(200.0),
         ..Goal::default()
@@ -1485,67 +1523,250 @@ fn the_headline_names_whom_it_speaks_of() {
     assert_eq!(
         v.headline,
         "ipcam-general on openvino:cpu has the best F1 of the combos that are not too slow; every \
-         other one that meets the goal is clearly worse."
+         other one of them is clearly worse."
     );
     // Slow by its time alone: the budget says it.
     w.burst(0, 0, Some(burst(96, 96, 900.0)));
     let v = w.compare(&budget, None);
     assert_eq!(
         v.headline,
-        "ipcam-general on openvino:cpu has the best F1 within budget; every other one that meets \
-         the goal is clearly worse."
+        "ipcam-general on openvino:cpu has the best F1 of the combos that are within budget; \
+         every other one of them is clearly worse."
     );
-    // Every row meets the goal: as before.
-    let v = World::new(10, 10).compare(&Goal::default(), None);
-    let mut rows = v.rows.clone();
-    let below = super::stats::Difference {
+}
+
+/// Every form of the headline, on rows a (cpu), b (gpu), c (cpu) and d (gpu), best first.
+#[test]
+fn the_headline_in_all_its_forms() {
+    use Block::*;
+    let base = World::new(10, 10).compare(&Goal::default(), None).rows;
+    let worse = super::stats::Difference {
         value: -0.1,
         low: Some(-0.11),
         high: Some(-0.09),
     };
-    for r in &mut rows[1..] {
-        r.vs_best = Some(below);
-    }
-    let best = format!("{} on {}", rows[0].model, rows[0].device);
-    let h = |rows: &[compare::Row], g: &Goal| compare::headline(rows, g, Default::default());
-    assert_eq!(
-        h(&rows, &Goal::default()),
-        format!("{best} has the best F1; every other combo is clearly worse.")
-    );
-    // The other ways out of the ranking.
-    for (block, goal, want) in [
+    let unclear = super::stats::Difference {
+        high: Some(0.02),
+        ..worse
+    };
+    let rows = |blocks: &[Block]| -> Vec<compare::Row> {
+        blocks
+            .iter()
+            .zip([("a", "cpu"), ("b", "gpu"), ("c", "cpu"), ("d", "gpu")])
+            .enumerate()
+            .map(|(i, (&block, (model, device)))| compare::Row {
+                model: model.into(),
+                device: device.into(),
+                block,
+                vs_best: (i > 0 && block == Ok).then_some(worse),
+                ..base[0].clone()
+            })
+            .collect()
+    };
+    let speed_of = |b: BurstResult| Some(compare::BurstSpeed::of(&b));
+    let refuses = |mut v: Vec<compare::Row>, i: usize| {
+        for r in &mut v {
+            r.speed.burst = speed_of(burst(96, 96, 80.0));
+        }
+        v[i].speed.burst = speed_of(burst(96, 48, 80.0));
+        v
+    };
+    let burst_on = |mut v: Vec<compare::Row>, on: &[usize]| {
+        for &i in on {
+            v[i].speed.burst = speed_of(burst(96, 96, 80.0));
+        }
+        v
+    };
+    let ties = |mut v: Vec<compare::Row>, on: &[usize]| {
+        for &i in on {
+            v[i].vs_best = Some(unclear);
+        }
+        v
+    };
+    let low = |mut v: Vec<compare::Row>| {
+        v[0].flags.low_confidence = Some("low confidence: why".into());
+        v
+    };
+    let no = Goal::default();
+    let budget = Goal {
+        speed_budget_ms: Some(1000.0),
+        ..Goal::default()
+    };
+    let (days, images) = (Some("camera days"), Some("images"));
+    let mut wrong = Vec::new();
+    for (rows, goal, too_few, want) in [
+        // Every row meets the goal.
+        (rows(&[Ok]), &no, None, "a on cpu has the best F1."),
         (
-            Block::Unmet,
-            Goal::default(),
-            " of the combos that meet the target",
+            rows(&[Ok; 3]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse.",
         ),
         (
-            Block::Unfair,
-            Goal::default(),
-            " of the combos that can be judged fairly",
+            rows(&[Ok; 3]),
+            &budget,
+            None,
+            "a on cpu has the best F1 within budget; every other combo is clearly worse.",
         ),
         (
-            Block::Unfair,
-            budget.clone(),
-            " within budget of the combos that can be judged fairly",
+            ties(rows(&[Ok; 3]), &[2]),
+            &no,
+            None,
+            "a on cpu has the best F1; c on cpu is not clearly different.",
+        ),
+        (
+            low(ties(rows(&[Ok; 3]), &[1, 2])),
+            &budget,
+            None,
+            "a on cpu has the best F1 within budget; b on gpu, c on cpu are not clearly different \
+             (low confidence).",
+        ),
+        // Too few camera days.
+        (
+            low(rows(&[Ok; 3])),
+            &no,
+            days,
+            "a on cpu has the best F1 so far; too few camera days with labelled objects to tell \
+             it from the others (low confidence).",
+        ),
+        (
+            low(rows(&[Ok; 3])),
+            &budget,
+            images,
+            "a on cpu has the best F1 so far within budget; too few images with labelled objects \
+             to tell it from the others (low confidence).",
+        ),
+        (
+            low(rows(&[Ok])),
+            &no,
+            days,
+            "a on cpu has the best F1 (low confidence: too few camera days with labelled \
+             objects).",
+        ),
+        (
+            low(rows(&[Ok])),
+            &budget,
+            None,
+            "a on cpu has the best F1 within budget (low confidence).",
+        ),
+        // Rows left out: whom the best is the best of.
+        (
+            rows(&[Ok, Ok, TooSlow]),
+            &budget,
+            None,
+            "a on cpu has the best F1 of the combos that are within budget; every other one of \
+             them is clearly worse.",
+        ),
+        (
+            refuses(rows(&[Ok, Ok, TooSlow, TooSlow]), 3),
+            &budget,
+            None,
+            "a on cpu has the best F1 of the combos that are not too slow; every other one of \
+             them is clearly worse.",
+        ),
+        (
+            refuses(rows(&[Ok, TooSlow]), 1),
+            &no,
+            None,
+            "a on cpu has the best F1 of the combos that are not too slow.",
+        ),
+        (
+            ties(rows(&[Ok, Ok, Unmet]), &[1]),
+            &budget,
+            None,
+            "a on cpu has the best F1 of the combos that meet the target; b on gpu is not clearly \
+             different.",
+        ),
+        (
+            rows(&[Ok, Ok, Unfair]),
+            &no,
+            None,
+            "a on cpu has the best F1 of the combos that can be judged fairly; every other one of \
+             them is clearly worse.",
+        ),
+        (
+            low(rows(&[Ok, Ok, TooSlow, Unfair])),
+            &budget,
+            days,
+            "a on cpu has the best F1 so far of the combos that are within budget and can be \
+             judged fairly; too few camera days with labelled objects to tell it from the others \
+             (low confidence).",
+        ),
+        (
+            low(rows(&[Ok, TooSlow, Unmet, Unfair])),
+            &budget,
+            images,
+            "a on cpu has the best F1 of the combos that are within budget, meet the target and \
+             can be judged fairly (low confidence: too few images with labelled objects).",
+        ),
+        // Not every combo had a burst test.
+        (
+            burst_on(rows(&[Ok; 3]), &[0, 1]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse. 1 of 3 combos was not \
+             burst-tested (timed one image at a time only).",
+        ),
+        (
+            burst_on(rows(&[Ok; 3]), &[0]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse. 2 of 3 combos were not \
+             burst-tested (timed one image at a time only).",
+        ),
+        (
+            burst_on(rows(&[Ok; 3]), &[1, 2]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse. 1 of 3 combos was not \
+             burst-tested (timed one image at a time only): the best one.",
+        ),
+        (
+            burst_on(rows(&[Ok; 3]), &[1]),
+            &no,
+            None,
+            "a on cpu has the best F1; every other combo is clearly worse. 2 of 3 combos were not \
+             burst-tested (timed one image at a time only), the best one among them.",
+        ),
+        // Nothing meets the goal: every row counts once.
+        (rows(&[]), &no, None, "No combo is scored on these frames."),
+        (
+            rows(&[Unfair; 2]),
+            &no,
+            None,
+            "Nothing meets the goal (F1): none can be judged fairly on these frames.",
+        ),
+        (
+            rows(&[Unmet, Unfair]),
+            &no,
+            None,
+            "Nothing meets the goal (F1): 1 misses the target on its 95% bound, 1 cannot be judged \
+             fairly on these frames.",
+        ),
+        (
+            refuses(rows(&[TooSlow, TooSlow, Unmet, Unfair]), 0),
+            &budget,
+            None,
+            "Nothing meets the goal (F1 \u{b7} budget 1 s): 1 misses the target on its 95% bound, \
+             1 refused over 5% of the burst requests, 1 is over the speed budget, 1 cannot be \
+             judged fairly on these frames.",
+        ),
+        (
+            burst_on(rows(&[TooSlow, TooSlow]), &[1]),
+            &budget,
+            None,
+            "Nothing meets the goal (F1 \u{b7} budget 1 s): 2 are over the speed budget. 1 of 2 \
+             combos was not burst-tested (timed one image at a time only).",
         ),
     ] {
-        rows[2].block = block;
-        assert_eq!(
-            h(&rows, &goal),
-            format!(
-                "{best} has the best F1{want}; every other one that meets the goal is clearly \
-                 worse."
-            )
-        );
+        let h = compare::headline(&rows, goal, too_few, false);
+        println!("{h}");
+        if h != want {
+            wrong.push(format!("{h}\n  not {want}"));
+        }
     }
-    rows[1].block = Block::TooSlow;
-    assert_eq!(
-        h(&rows, &Goal::default()),
-        format!(
-            "{best} has the best F1 of the combos that are not too slow and can be judged fairly."
-        )
-    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// "Nothing meets the goal" counts a row once, under what keeps it out: without a labelled object
@@ -1559,6 +1780,21 @@ fn nothing_meets_the_goal_says_what_keeps_each_row_out() {
         ..Goal::default()
     };
     let v = w.compare(&goal, None);
+    assert!(
+        v.headline.contains(
+            ": no labelled object of the counted classes on these frames. 2 of 3 combos were not"
+        ),
+        "{}",
+        v.headline
+    );
+    // The note under the table states the same reason; it does not guess.
+    let note =
+        "No combo has a F1 on these frames: no labelled object of the counted classes.".to_string();
+    assert!(v.notes.contains(&note), "{:?}", v.notes);
+    // No class of the goal is scored here: not for want of labelled objects.
+    let mut other = goal.clone();
+    other.classes = vec!["dog".into()];
+    let v = w.compare(&other, None);
     assert!(
         v.headline
             .contains(": none can be judged fairly on these frames."),

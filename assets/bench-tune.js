@@ -225,8 +225,8 @@
     slider.setAttribute("aria-valuetext", fmt.n2(st.t) + (sug && Math.abs(st.t - sug.threshold) < 0.004 ? ", suggested" : ""));
     if (sug) {
       kids.push(el("h3", {text: "Suggested " + fmt.n2(sug.threshold)}));
-      // How it was validated; the server's low-confidence reason (too little data, or a fold that
-      // borrowed the pick on every frame) follows as its own line.
+      // How it was validated; the server's low-confidence reason (too little data to rely on, or a
+      // fold that borrowed the pick on every frame) follows as its own line.
       var cv = BC.cvText(t);
       var range = BC.rangeText(sug.plateau);
       kids.push(el("p", {class: "small muted", text: cv + " " + (range ? "Equally good: " + range + "." : "No other value scores as well.")}));

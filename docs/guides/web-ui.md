@@ -123,7 +123,7 @@ with it, and summary rows stay at the end.
 What **Best first** means, table by table (the server decides it; the page only sorts by it):
 
 - **Home** and **Stats** models: the goal's rank on the default Compare set (`benchmark.goal`:
-  within the speed budget and the target met first, by the cross-validated goal metric; see
+  not too slow and the target met first, by the cross-validated goal metric; see
   *Goal, cross-validation and ranks* on [Benchmark](benchmark.md)), each model at the place of its
   recommended device's combo (else its best combo); models the Compare set does not hold follow by
   the grades (overall grade, then accuracy, then speed, on the recommended device), models without

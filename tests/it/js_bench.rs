@@ -1069,7 +1069,7 @@ fn compare_latest_set_wins_and_a_failed_load_says_so() {
     run_page(
         r##"
 (async () => {
-  const view = (set, extra) => Object.assign({goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'view ' + set, notes: [], missing: [],
+  const view = (set, extra) => Object.assign({goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'view ' + set, headlineParts: {best: {model: 'm', device: 'd'}, ties: [], metric: 'F1', among: ''}, notes: [], missing: [],
     sets: ['a', 'b', 'c'].map(id => ({id, title: id.toUpperCase(), frames: 10})), set: {id: set, scenes: []},
     rows: [{model: 'm1', device: 'ort:cpu', block: 'ok', rank: 1, position: 1, metric: {value: 0.8, low: 0.7, high: 0.9}, speed: {p95Ms: 100}, flags: {}}]}, extra || {});
   const W = benchPage({path: '/benchmark/compare', step: 'compare', route: () => ({hold: true})}, []);
@@ -1144,7 +1144,8 @@ fn history_shows_no_answer_for_a_burst_nobody_answered() {
     run_page(
         r##"
 (async () => {
-  const run = (id, ts, burst) => ({run_id: id, timestamp: ts, devices: [Object.assign({device: 'ort:cpu', total_p95_ms: 100}, burst)], settings: {datasets: ['coco'], images: 10}});
+  // The change names the device without the index 0 the run has it with: one device all the same.
+  const run = (id, ts, burst) => ({run_id: id, timestamp: ts, devices: [Object.assign({device: 'openvino:gpu.0', total_p95_ms: 100}, burst)], settings: {datasets: ['coco'], images: 10}});
   const hist = {success: true, comparability: {}, models: {A: [
     run('r3', '2026-11-03T10:00:00Z', {burst_load: '8 x 4 x 500 ms', burst_requests: 96, burst_refused: 96}),
     run('r2', '2026-11-02T10:00:00Z', {burst_load: '8 x 4 x 500 ms', burst_requests: 96, burst_refused: 0, burst_p95_ms: 400}),
@@ -1152,7 +1153,7 @@ fn history_shows_no_answer_for_a_burst_nobody_answered() {
   const W = benchPage({path: '/benchmark/history', search: '?model=A', step: 'history', route: req => {
     if (!/history\/compare/.test(req.url)) return {json: hist};
     const p95 = id => ({r3: null, r2: 400, r1: null})[id];
-    return {json: {success: true, changes: {summary: 's', comparable: true, metrics: [{metric: 'burst_p95_ms', device: 'ort:cpu', before: p95(q(req, 'a')), after: p95(q(req, 'b')), verdict: 'worse', why: 'w'}]}}};
+    return {json: {success: true, changes: {summary: 's', comparable: true, metrics: [{metric: 'burst_p95_ms', device: 'openvino:gpu', before: p95(q(req, 'a')), after: p95(q(req, 'b')), verdict: 'worse', why: 'w'}]}}};
   }}, ['bench-history.js']);
   await flush();
   const shown = async (a, b) => {
@@ -1604,9 +1605,10 @@ fn the_use_form_confirms_a_low_confidence_threshold() {
     );
 }
 
-/// Compare's headline from the server's parts: no tie (the others clearly worse), one tie named,
-/// several ties on one device (models listed) or on several (combos listed), the range of the
-/// goal metric over them, low confidence; no parts = null (the server's sentence is shown).
+/// Compare's headline with ties, from the server's parts: one tie named, several on one device
+/// (models listed) or on several (combos listed), the range of the goal metric over them, whom the
+/// best is the best of, low confidence. Without ties or parts it is null: the page shows the
+/// server's sentence (`eval::tests::the_headline_in_all_its_forms`).
 #[test]
 fn compare_headline_from_its_parts() {
     if !have_node() {
@@ -1617,18 +1619,13 @@ fn compare_headline_from_its_parts() {
           var b = {model: "m", device: "openvino:gpu.0", value: 0.87};
           var t = function (model, device, value) { return {model: model, device: device, value: value}; };
           return [
-            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
-            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85)], metric: "F2", withinBudget: true, range: [0.85, 0.87], sameDevice: null}),
-            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", range: [0.83, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
-            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85), t("o", "openvino:gpu.0", null)], metric: "F2", range: [0.85, 0.87], sameDevice: null}),
-            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: false, range: null, sameDevice: "openvino:gpu.0"}),
-            BC.headlineText({best: b, ties: [], metric: "F2", tooFew: "camera days", othersWorse: false, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
-            BC.headlineText({best: b, ties: [], metric: "F2", withinBudget: true, tooFew: "images", othersWorse: false, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true, notBurstTested: " 2 of 5 combos were not burst-tested (timed one image at a time only)."}),
-            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", notBurstTested: " 1 of 3 combos was not burst-tested (timed one image at a time only)."}),
-            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, leftOut: true, among: " of the combos that are not too slow", range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
-            BC.headlineText({best: b, ties: [], metric: "F2", withinBudget: true, othersWorse: true, leftOut: true, among: "", range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
-            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", leftOut: true, among: " of the combos that meet the target", range: [0.83, 0.87], sameDevice: "openvino:gpu.0"}),
-            BC.headlineText({best: b, ties: [], metric: "F2", tooFew: "camera days", leftOut: true, among: " of the combos that are not too slow", range: [0.87, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85)], metric: "F2", withinBudget: true, among: "", range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", among: "", range: [0.83, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
+            BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85), t("o", "openvino:gpu.0", null)], metric: "F2", among: "", range: [0.85, 0.87], sameDevice: null}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85)], metric: "F2", withinBudget: true, among: "", range: [0.85, 0.87], sameDevice: "openvino:gpu.0", notBurstTested: " 1 of 3 combos was not burst-tested (timed one image at a time only): the best one."}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", withinBudget: true, among: " of the combos that are within budget and meet the target", range: [0.83, 0.87], sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85)], metric: "F2", among: " of the combos that are not too slow", range: [0.85, 0.87], sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [], metric: "F2", withinBudget: true, among: "", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0"}),
             BC.headlineText(null)
           ];
         })()"#,
@@ -1636,18 +1633,13 @@ fn compare_headline_from_its_parts() {
     assert_eq!(
         v,
         json!([
-            {"text": "m on openvino:gpu.0 has the best F2; every other combo is clearly worse.", "list": []},
             {"text": "m on openvino:gpu.0 has the best F2 within budget; n on ort:cpu is not clearly different (0.85 to 0.87).", "list": []},
             {"text": "m has the best F2 on openvino:gpu.0; 2 other models there are not clearly different (0.83 to 0.87); low confidence.", "list": ["n 0.85", "o 0.83"]},
             {"text": "m on openvino:gpu.0 has the best F2; 2 other combos are not clearly different (0.85 to 0.87).", "list": ["n on ort:cpu 0.85", "o on openvino:gpu.0"]},
-            {"text": "m on openvino:gpu.0 has the best F2.", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2 so far; too few camera days with labelled objects to tell it from the others (low confidence).", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2 within budget so far; too few images with labelled objects to tell it from the others (low confidence). 2 of 5 combos were not burst-tested (timed one image at a time only).", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2; every other combo is clearly worse. 1 of 3 combos was not burst-tested (timed one image at a time only).", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2 of the combos that are not too slow; every other one that meets the goal is clearly worse.", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2 within budget; every other one that meets the goal is clearly worse.", "list": []},
-            {"text": "m on openvino:gpu.0 has the best F2 of the combos that meet the target; 2 other models there are not clearly different (0.83 to 0.87).", "list": ["n 0.85", "o 0.83"]},
-            {"text": "m on openvino:gpu.0 has the best F2 of the combos that are not too slow so far; too few camera days with labelled objects to tell it from the others (low confidence).", "list": []},
+            {"text": "m has the best F2 within budget on openvino:gpu.0; n is not clearly different (0.85 to 0.87). 1 of 3 combos was not burst-tested (timed one image at a time only): the best one.", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2 of the combos that are within budget and meet the target; 2 other models on openvino:gpu.0 are not clearly different (0.83 to 0.87).", "list": ["n 0.85", "o 0.83"]},
+            {"text": "m on openvino:gpu.0 has the best F2 of the combos that are not too slow; n on openvino:gpu.0 is not clearly different (0.85 to 0.87).", "list": []},
+            null,
             null
         ])
     );
@@ -1827,7 +1819,7 @@ fn texts_of_labels_rescore_best_and_validation() {
             null,
             "clearly below the best by 0.050 (95% interval of the difference −0.080 to −0.020)",
             "not clearly different from the best: −0.010 (95% interval of the difference −0.040 to +0.020)",
-            "−0.030 against the best (no interval: too few groups to tell)"
+            "−0.030 against the best (no interval: too few camera days or images with labelled objects)"
         ])
     );
     assert_eq!(

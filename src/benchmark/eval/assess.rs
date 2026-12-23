@@ -51,10 +51,6 @@ pub const RANK_RESAMPLES: usize = 200;
 pub const MIN_GROUPS: usize = MIN_CAMERA_DAYS;
 /// Fewer camera days (else images) with a labelled object of the counted classes: no interval.
 pub const MIN_INTERVAL_DAYS: usize = 2;
-/// Said with the low confidence then.
-const NO_INTERVAL_NOTE: &str = "Fewer than 2 camera days (or images, where the camera day is \
-     not known) hold a labelled object of the counted classes, so there is no interval and no \
-     model can be called clearly better or worse.";
 
 /// Why a pick on a flat curve says nothing.
 pub const FLAT_NOTE: &str = "Every threshold from 0.05 to 1.00 scores within 0.002 of the best \
@@ -219,11 +215,9 @@ pub fn assess(input: Input<'_>) -> Assessment {
             "images"
         }
     });
-    if too_few.is_some() {
-        low_confidence = Some(match low_confidence {
-            Some(why) => format!("{why} {NO_INTERVAL_NOTE}"),
-            None => format!("low confidence: {NO_INTERVAL_NOTE}"),
-        });
+    if let Some(unit) = too_few {
+        let why = low_confidence.unwrap_or_else(|| "low confidence:".to_string());
+        low_confidence = Some(format!("{why} {}", no_interval_note(unit)));
     }
     let mut reported = vec![At::default(); groups.len()];
     let mut small = vec![(0usize, 0usize); groups.len()];
@@ -340,6 +334,17 @@ pub fn assess(input: Input<'_>) -> Assessment {
         grade,
         objects,
     }
+}
+
+/// What fewer than [`MIN_INTERVAL_DAYS`] of `unit` ([`Assessment::too_few`]) mean, for a Compare row
+/// and for the question before a threshold is saved.
+fn no_interval_note(unit: &str) -> String {
+    let other = unit.strip_prefix("camera ").unwrap_or(unit);
+    format!(
+        "Fewer than {MIN_INTERVAL_DAYS} {unit} hold a labelled object of the counted classes, so \
+         there is no interval: the figures may not hold on other {other}, and no model can be \
+         called clearly better or worse."
+    )
 }
 
 /// Why figures where `borrowed` of `k` folds were counted at the pick on every frame (their

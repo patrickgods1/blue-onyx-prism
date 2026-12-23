@@ -1,6 +1,6 @@
 //! The Compare view (`GET /v1/benchmark/compare`): every combo (model x device) on one image
 //! set, judged for the goal ([`super::assess`]), ranked with rank groups ([`super::rank`]), with
-//! one headline sentence and the breakdowns (scenes, classes, cameras, speed).
+//! a headline of one or two sentences and the breakdowns (scenes, classes, cameras, speed).
 //!
 //! - **Frames**: a set's frames that every listed combo ran and no listed model trained or
 //!   validated on ([`crate::benchmark::combos`]'s rules; the left-out count is shown), optionally
@@ -231,7 +231,7 @@ impl BurstSpeed {
     pub fn of(b: &crate::benchmark::burst::BurstResult) -> Self {
         let measured = b.error.is_none() && b.answered > 0;
         let some = |v: f64| measured.then_some(v);
-        let last = b.error.is_none() && b.triggers > b.triggers_incomplete;
+        let last = b.last_answers();
         Self {
             load: b.load_text(),
             cameras: b.cameras,
@@ -244,8 +244,8 @@ impl BurstSpeed {
             p95_ms: some(b.latency_ms.p95),
             p99_ms: some(b.latency_ms.p99),
             max_ms: some(b.latency_ms.max),
-            last_answer_p50_ms: last.then_some(b.trigger_ms.p50),
-            last_answer_p95_ms: last.then_some(b.trigger_ms.p95),
+            last_answer_p50_ms: last.map(|t| t.p50),
+            last_answer_p95_ms: last.map(|t| t.p95),
             triggers: b.triggers,
             triggers_incomplete: b.triggers_incomplete,
             refused: b.refused_total(),
@@ -269,9 +269,20 @@ impl BurstSpeed {
 
 /// Why a combo of speed `s` is too slow for `budget_ms` (None: it is not): see the module docs.
 fn too_slow(s: &Speed, budget_ms: Option<f64>) -> Option<String> {
-    if let Some((refused, sent)) = s.burst.as_ref().and_then(BurstSpeed::refused_too_many) {
-        return Some(format!("{} (over 5%)", refused_text(refused, sent)));
-    }
+    let refused = s
+        .burst
+        .as_ref()
+        .and_then(BurstSpeed::refused_too_many)
+        .map(|(refused, sent)| format!("{} (over 5%)", refused_text(refused, sent)));
+    let why: Vec<String> = [refused, over_budget(s, budget_ms)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// The p95 of `s` over `budget_ms`, in words (None: it is not, or nobody was answered).
+fn over_budget(s: &Speed, budget_ms: Option<f64>) -> Option<String> {
     let budget = budget_ms?;
     let what = if s.burst_tested() { "burst p95" } else { "p95" };
     let p95 = s.judged_p95_ms()?;
@@ -289,7 +300,7 @@ fn too_slow(s: &Speed, budget_ms: Option<f64>) -> Option<String> {
 pub struct Flags {
     pub too_slow: bool,
     /// Why ("refused 12 of 96 burst requests (over 5%)", "burst p95 1.4 s is over the 1 s
-    /// budget"); the page and the CLI show it as it is.
+    /// budget", or both); the page and the CLI show it as it is.
     pub too_slow_why: Option<String>,
     /// The target is not met on its bound.
     pub unmet: bool,
@@ -462,7 +473,7 @@ pub struct CompareView {
     pub goal: GoalView,
     pub sets: Vec<SetOption>,
     pub set: Option<SetInfo>,
-    /// One sentence (the CLI prints it; the page words [`Self::headline_parts`]).
+    /// One or two sentences ([`headline`]).
     pub headline: String,
     /// The headline's facts (None when no row meets the goal: `headline` says why).
     pub headline_parts: Option<HeadlineParts>,
@@ -980,12 +991,18 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         .iter()
         .filter_map(|&i| by_index.get_mut(i).and_then(Option::take))
         .collect();
-    view.headline = headline(&view.rows, goal, too_few);
-    view.headline_parts = headline_parts(&view.rows, goal, too_few);
     let (objects, empty, groups) = first_frames.unwrap_or_default();
+    let no_objects = objects == 0 && !classes.is_empty();
+    view.headline = headline(&view.rows, goal, too_few, no_objects);
+    view.headline_parts = headline_parts(&view.rows, goal, too_few);
     if !classes.is_empty() && view.rows.iter().all(|r| r.metric.is_none()) {
+        let why = if no_objects && !view.rows.is_empty() {
+            ": no labelled object of the counted classes"
+        } else {
+            ""
+        };
         view.notes.push(format!(
-            "No combo has a {} on these frames (no labelled object of the counted classes?).",
+            "No combo has a {} on these frames{why}.",
             goal.optimize_for.short()
         ));
     }
@@ -997,7 +1014,7 @@ pub fn build(inputs: &Inputs<'_>, req: Request<'_>) -> CompareView {
         ));
     }
     view.notes.push(
-        "Figures are cross-validated over camera days (single images on public sets): the \
+        "Figures are cross-validated over camera days (single images on other sets): the \
          threshold is picked on the other folds and counted on each fold; \u{b1} is the 95% \
          interval of a cluster bootstrap. Rows sharing a rank are not clearly different, or \
          cannot be told apart (no \u{b1})."
@@ -1068,31 +1085,25 @@ impl HeadlineCombo {
     }
 }
 
-/// The facts of [`headline`] for the page to word: the best ok row, exactly the ok rows the
-/// sentence calls not clearly different ([`ties_of`]), the goal metric's range over them, and the
-/// device they all run on when they share one.
+/// The facts of [`headline`], for the page to word its ties its own way: the best ok row, exactly
+/// the ok rows the sentence calls not clearly different ([`ties_of`]), the goal metric's range over
+/// them, and the device they all run on when they share one.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadlineParts {
     pub best: HeadlineCombo,
+    /// Empty also when too few camera days tell the best from the other ok rows.
     pub ties: Vec<HeadlineCombo>,
     /// The goal metric's short name ("F2").
     pub metric: String,
-    /// The speed budget is what the best and its ties keep; false also with a budget when a row is
-    /// too slow for its refusals (its time may be within it): `among` says it then.
+    /// The goal has a speed budget, which the best and its ties keep. The sentence says so only
+    /// without `among`, which names the budget itself where it leaves rows out.
     pub within_budget: bool,
     /// Whom the best is the best of, for the sentence (" of the combos that are not too slow"):
-    /// what keeps rows out of the ranking besides `within_budget`, which says it for the slow
-    /// ones. Empty when nothing does.
+    /// what keeps the other rows out of the `ok` block. Empty when every row is in it.
     pub among: String,
-    /// Some rows do not meet the goal, so "every other combo" would speak of them too.
-    pub left_out: bool,
     /// Other ok rows exist and every one is clearly below the best.
     pub others_worse: bool,
-    /// Other ok rows exist, but labelled objects are on too few camera days (or images) to tell
-    /// the best from them: which of the two ([`super::assess::Assessment::too_few`]). `ties` is
-    /// empty and `others_worse` false then.
-    pub too_few: Option<&'static str>,
     /// The sentence after the headline when some rows had a burst test and others not (they are
     /// judged by different rules), with its leading space.
     pub not_burst_tested: Option<String>,
@@ -1111,34 +1122,63 @@ fn ties_of(rows: &[Row]) -> impl Iterator<Item = &Row> {
         .filter(|r| r.block == Block::Ok && !r.vs_best.is_some_and(|d| d.clearly_below()))
 }
 
-/// [`HeadlineParts::not_burst_tested`] of `rows`.
+/// The ok rows (best first: the first rows).
+fn ok_rows(rows: &[Row]) -> usize {
+    rows.iter().filter(|r| r.block == Block::Ok).count()
+}
+
+/// The rows that are too slow because they refused too many burst requests.
+fn refused_rows(rows: &[Row]) -> usize {
+    rows.iter()
+        .filter(|r| r.block == Block::TooSlow)
+        .filter_map(|r| r.speed.burst.as_ref()?.refused_too_many())
+        .count()
+}
+
+/// [`HeadlineParts::not_burst_tested`] of `rows`. It names the best one: its idle time was
+/// compared with the others' time under load.
 fn not_burst_tested(rows: &[Row]) -> Option<String> {
-    let (n, of) = (
-        rows.iter().filter(|r| !r.speed.burst_tested()).count(),
-        rows.len(),
-    );
-    let were = if n == 1 { "was" } else { "were" };
+    let tested = |r: &Row| r.speed.burst_tested();
+    let (n, of) = (rows.iter().filter(|r| !tested(r)).count(), rows.len());
+    let best = rows
+        .first()
+        .is_some_and(|r| r.block == Block::Ok && !tested(r));
+    let (were, which) = match (n, best) {
+        (1, true) => ("was", ": the best one"),
+        (1, false) => ("was", ""),
+        (_, true) => ("were", ", the best one among them"),
+        (_, false) => ("were", ""),
+    };
     (n > 0 && n < of).then(|| {
-        format!(" {n} of {of} combos {were} not burst-tested (timed one image at a time only).")
+        format!(
+            " {n} of {of} combos {were} not burst-tested (timed one image at a time only){which}."
+        )
     })
 }
 
-/// [`HeadlineParts::among`] of `rows`.
-fn among(rows: &[Row], within_budget: bool) -> String {
+/// [`HeadlineParts::among`] of `rows`. "Within budget" only when time alone keeps rows out: the
+/// answered requests of one that refused too many may well be within it.
+fn among(rows: &[Row], goal: &Goal) -> String {
+    let speed = if goal.speed_budget_ms.is_some() && refused_rows(rows) == 0 {
+        "are within budget"
+    } else {
+        "are not too slow"
+    };
     let what: Vec<&str> = [
-        (Block::TooSlow, "are not too slow"),
+        (Block::TooSlow, speed),
         (Block::Unmet, "meet the target"),
         (Block::Unfair, "can be judged fairly"),
     ]
     .into_iter()
-    .filter(|(b, _)| !(within_budget && *b == Block::TooSlow))
     .filter(|(b, _)| rows.iter().any(|r| r.block == *b))
     .map(|(_, text)| text)
     .collect();
-    if what.is_empty() {
-        String::new()
-    } else {
-        format!(" of the combos that {}", what.join(" and "))
+    match what.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!(" of the combos that {last}"),
+        Some((last, before)) => {
+            format!(" of the combos that {} and {last}", before.join(", "))
+        }
     }
 }
 
@@ -1150,16 +1190,6 @@ pub fn headline_parts(
     too_few: Option<&'static str>,
 ) -> Option<HeadlineParts> {
     let best = rows.first().filter(|r| r.block == Block::Ok)?;
-    let refused = |r: &Row| {
-        r.block == Block::TooSlow
-            && r.speed
-                .burst
-                .as_ref()
-                .is_some_and(|b| b.refused_too_many().is_some())
-    };
-    let within_budget = goal.speed_budget_ms.is_some() && !rows.iter().any(refused);
-    let others = rows.iter().filter(|r| r.block == Block::Ok).count() > 1;
-    let too_few = too_few.filter(|_| others);
     let ties: Vec<&Row> = if too_few.is_some() {
         Vec::new()
     } else {
@@ -1183,11 +1213,9 @@ pub fn headline_parts(
         best: HeadlineCombo::of(best),
         ties: ties.iter().map(|r| HeadlineCombo::of(r)).collect(),
         metric: goal.optimize_for.short(),
-        within_budget,
-        among: among(rows, within_budget),
-        left_out: rows.iter().any(|r| r.block != Block::Ok),
-        others_worse: ties.is_empty() && others && too_few.is_none(),
-        too_few,
+        within_budget: goal.speed_budget_ms.is_some(),
+        among: among(rows, goal),
+        others_worse: ties.is_empty() && ok_rows(rows) > 1 && too_few.is_none(),
         not_burst_tested: not_burst_tested(rows),
         low_confidence: best.flags.low_confidence.is_some(),
         range,
@@ -1195,82 +1223,95 @@ pub fn headline_parts(
     })
 }
 
-/// One sentence: the best combo, the ok rows not clearly different from it ([`Row::vs_best`]) or
-/// that too few camera days tell them apart, or why nothing meets the goal; then, when only some
-/// rows had a burst test, a second one saying so. Twin: `BenchCore.headlineText` over
-/// [`HeadlineParts`] (the page).
-pub fn headline(rows: &[Row], goal: &Goal, too_few: Option<&'static str>) -> String {
-    let burst = not_burst_tested(rows).unwrap_or_default();
-    goal_sentence(rows, goal, too_few) + &burst
+/// The best combo and the ok rows not clearly different from it ([`Row::vs_best`]), or that too
+/// few camera days tell them apart, or why nothing meets the goal; then, when only some rows had a
+/// burst test, a second sentence saying so. The CLI prints it and the page shows it, but for one
+/// with ties, which the page words from [`HeadlineParts`] (`BenchCore.headlineText`: twin).
+/// `too_few`: see [`headline_parts`]; `no_objects`: the counted classes have no labelled object on
+/// these frames.
+pub fn headline(
+    rows: &[Row],
+    goal: &Goal,
+    too_few: Option<&'static str>,
+    no_objects: bool,
+) -> String {
+    let first = match headline_parts(rows, goal, too_few) {
+        Some(p) => best_sentence(&p, too_few, ok_rows(rows) > 1),
+        None => nothing_sentence(rows, goal, no_objects),
+    };
+    first + &not_burst_tested(rows).unwrap_or_default()
 }
 
-/// The first sentence of [`headline`].
-fn goal_sentence(rows: &[Row], goal: &Goal, too_few: Option<&'static str>) -> String {
-    let Some(p) = headline_parts(rows, goal, too_few) else {
-        if rows.is_empty() {
-            return "No combo is scored on these frames.".to_string();
-        }
-        // By block: a row counts once, under what keeps it out.
-        let of = |b: Block| rows.iter().filter(move |r| r.block == b);
-        let unmet = of(Block::Unmet).count();
-        let refused = of(Block::TooSlow)
-            .filter_map(|r| r.speed.burst.as_ref()?.refused_too_many())
-            .count();
-        let slow = of(Block::TooSlow).count() - refused;
-        let mut why = Vec::new();
-        if unmet > 0 {
-            let miss = if unmet == 1 { "misses" } else { "miss" };
-            why.push(format!("{unmet} {miss} the target on its 95% bound"));
-        }
-        if refused > 0 {
-            why.push(format!("{refused} refused over 5% of the burst requests"));
-        }
-        if slow > 0 {
-            let are = if slow == 1 { "is" } else { "are" };
-            why.push(format!("{slow} {are} over the speed budget"));
-        }
-        if why.is_empty() {
-            why.push("none can be judged fairly on these frames".to_string());
-        }
-        return format!(
-            "Nothing meets the goal ({}): {}.",
-            goal.describe(),
-            why.join(", ")
-        );
+/// The first sentence of [`headline`] with a best row; `others`: it is not the only ok one.
+fn best_sentence(p: &HeadlineParts, too_few: Option<&'static str>, others: bool) -> String {
+    let so_far = if too_few.is_some() && others {
+        " so far"
+    } else {
+        ""
+    };
+    let whom = if p.among.is_empty() && p.within_budget {
+        " within budget"
+    } else {
+        &p.among
     };
     let ties: Vec<String> = p
         .ties
         .iter()
         .map(|c| format!("{} on {}", c.model, c.device))
         .collect();
-    let mut s = format!(
-        "{} on {} has the best {}{}{}",
-        p.best.model,
-        p.best.device,
-        p.metric,
-        if p.within_budget {
-            " within budget"
-        } else {
-            ""
-        },
-        p.among
-    );
-    match (ties.len(), p.too_few) {
-        (_, Some(unit)) => s.push_str(&format!(
-            " so far; too few {unit} with labelled objects to tell it from the others"
-        )),
-        (0, _) if p.others_worse => s.push_str(if p.left_out {
-            "; every other one that meets the goal is clearly worse"
-        } else {
-            "; every other combo is clearly worse"
-        }),
-        (0, _) => {}
-        (1, _) => s.push_str(&format!("; {} is not clearly different", ties.join(""))),
-        (_, _) => s.push_str(&format!("; {} are not clearly different", ties.join(", "))),
+    let rest = match (too_few, ties.as_slice()) {
+        (Some(unit), _) if others => {
+            format!("; too few {unit} with labelled objects to tell it from the others")
+        }
+        (_, [tie]) => format!("; {tie} is not clearly different"),
+        (_, [_, ..]) => format!("; {} are not clearly different", ties.join(", ")),
+        _ if !p.others_worse => String::new(),
+        _ if p.among.is_empty() => "; every other combo is clearly worse".to_string(),
+        _ => "; every other one of them is clearly worse".to_string(),
+    };
+    let low = match too_few {
+        _ if !p.low_confidence => String::new(),
+        Some(unit) if !others => {
+            format!(" (low confidence: too few {unit} with labelled objects)")
+        }
+        _ => " (low confidence)".to_string(),
+    };
+    format!(
+        "{} on {} has the best {}{so_far}{whom}{rest}{low}.",
+        p.best.model, p.best.device, p.metric
+    )
+}
+
+/// The first sentence of [`headline`] when no row meets the goal: how many rows each reason keeps
+/// out. By block, so a row counts once.
+fn nothing_sentence(rows: &[Row], goal: &Goal, no_objects: bool) -> String {
+    if rows.is_empty() {
+        return "No combo is scored on these frames.".to_string();
     }
-    if p.low_confidence {
-        s.push_str(" (low confidence)");
-    }
-    s.push('.');
-    s
+    let of = |b: Block| rows.iter().filter(|r| r.block == b).count();
+    let (unmet, unfair, refused) = (of(Block::Unmet), of(Block::Unfair), refused_rows(rows));
+    let slow = of(Block::TooSlow) - refused;
+    let why = if unfair == rows.len() && no_objects {
+        "no labelled object of the counted classes on these frames".to_string()
+    } else if unfair == rows.len() {
+        "none can be judged fairly on these frames".to_string()
+    } else {
+        let misses = if unmet == 1 { "misses" } else { "miss" };
+        let is = if slow == 1 { "is" } else { "are" };
+        [
+            (unmet, format!("{misses} the target on its 95% bound")),
+            (refused, "refused over 5% of the burst requests".to_string()),
+            (slow, format!("{is} over the speed budget")),
+            (
+                unfair,
+                "cannot be judged fairly on these frames".to_string(),
+            ),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, text)| format!("{n} {text}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+    };
+    format!("Nothing meets the goal ({}): {why}.", goal.describe())
 }
