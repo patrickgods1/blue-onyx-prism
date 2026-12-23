@@ -844,10 +844,13 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - **A named folder without the library counts as not named**, for `openvino_dir` and `onnxruntime_dir` alike,
   so a deleted, empty or mistyped folder never keeps the service from starting. The downloaded runtime is planned,
   used and updated instead. A folder with the library is the user's, never updated or replaced.
-  - Until ours is installed, the system's OpenVINO is loaded where there is one (`libs::openvino_source`, which
-    the plan, the load and the warning ask). With `auto_download` ours is planned all the same, as without the
-    key: the system's may be too old or not load, and then every process start would end. With `auto_download`
-    off and `openvino_dir` set it counts as the user's, so no model waits for a download that nobody starts.
+  - Until ours is installed, the system's OpenVINO is loaded where there is one (`libs::openvino_source` is what
+    the load and the warning ask). It never counts as installed, with a useless key as without one: it may be too
+    old or not load, and ours stays planned, so the server starts all the same and says what to download.
+  - With `auto_download` off nobody fetches what is planned, so a model that lacks only our OpenVINO runs on the
+    one that is loaded, the system's or one from a folder the config no longer names
+    (`registry::plan::runs_on_loaded_openvino`). Not on another runtime, and not on the CPU instead of the
+    device it is set to: there it fails and says what is missing.
   - The rule is asked in one place per runtime: `Config::usable_openvino_dir` (`libs::holds_openvino`, the
     loader's own search) and `OrtLookup::source`. `Config::openvino_dir_effective` builds on the first, so the
     load, the plan and the elevated run's preflight see the same folder.
@@ -1259,7 +1262,8 @@ platform in the download root, also one no model uses and one that has lost its 
 the catalog's version (`in_use::waits_for_next_start`, `apply_pending`). The in-use lock refuses one that a
 process has loaded. So a restart of the service or the program puts all of them in place, except in an elevated
 server, which [never swaps one in](#what-an-elevated-run-pins-and-skips): there the texts say to start it once
-without administrator rights (`in_use::next_start`, the one place for that advice), and the *Resources* row
+without administrator rights (`in_use::next_start`, the one place for that advice; `in_use::to_use` for a
+download that may not replace a copy in use), and the *Resources* row
 keeps *Delete files*. When
 the whole folder is gone, with its manifest, the staged copy is left alone and the runtime is downloaded again.
 

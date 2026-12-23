@@ -151,12 +151,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   and over, for example after the folder of a release archive was deleted. Now it uses the runtime it downloads
   (until that is there, an OpenVINO that is installed on the system), and Home and the log say which setting to
   correct. Your config is not changed.
+- **With `auto_download` off, models run on the OpenVINO of the system.** They failed with "missing: OpenVINO
+  runtime" although that one was loaded and worked.
 - **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
   loaded yet: *Restart server* is enough.
 - **A repaired or updated runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of
   the CUDA libraries that had lost a file while in use was never used, also not after a restart of the service, and
   an update of a runtime no model uses stayed beside the old one. The model, the Download button and the
-  *Resources* row now say that a restart of the service or the program is needed.
+  *Resources* row now say that a restart of the service or the program is needed, and in a server that runs as
+  administrator or root, that only a start without those rights does it.
 - **Linux packages: the service runs the package's program after a change from the release archive.** The unit
   file of the archive's install script stayed in `/etc/systemd/system` and hid the package's. The deb and rpm
   packages now rename it, or print a warning with the commands when it was edited.

@@ -2559,6 +2559,12 @@ mod tests {
 
     #[test]
     fn server_tab_badges_follow_the_merge_rules() {
+        // Whether a runtime folder needs a process restart depends on what this process has loaded.
+        if !crate::test_dirs::in_own_process(
+            "server::config_page::tests::server_tab_badges_follow_the_merge_rules",
+        ) {
+            return;
+        }
         use crate::config_merge::{
             PROCESS_GLOBALS, flatten_all, needs_process_when, pending, pending_when,
         };

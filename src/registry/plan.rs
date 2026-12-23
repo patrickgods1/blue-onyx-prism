@@ -4,13 +4,15 @@
 //! turns a [`ModelPlan`] into a worker).
 
 use super::{
-    RELOAD_LOCK_WAIT, load_request, lock_runtimes_within, try_lock_runtimes, validate_names,
+    LoadedRuntimes, RELOAD_LOCK_WAIT, load_request, lock_runtimes_within, try_lock_runtimes,
+    validate_names,
 };
-use crate::backend::spec::Device;
+use crate::backend::spec::{Device, Runtime};
 use crate::backend::{DeviceSpec, LoadRequest, Runtimes};
 use crate::config::{Config, ModelConfig};
 use crate::model::classes::resolve_class_names;
-use crate::resources::provision::{Provision, Wait};
+use crate::resources::catalog::ResourceKind;
+use crate::resources::provision::{Block, Provision, Wait};
 use crate::worker::LiveSettings;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
@@ -30,11 +32,18 @@ pub trait PlanRuntimes {
     fn first_runnable_wait(&self, spec: &DeviceSpec, model: &Path) -> Option<(Device, String)> {
         self.first_runnable(spec, model)
     }
+
+    /// OpenVINO is loaded. Never waits.
+    fn openvino_loaded(&self) -> bool;
 }
 
 impl PlanRuntimes for Runtimes {
     fn first_runnable(&self, spec: &DeviceSpec, model: &Path) -> Option<(Device, String)> {
         Runtimes::first_runnable(self, spec, model)
+    }
+
+    fn openvino_loaded(&self) -> bool {
+        self.openvino().is_some()
     }
 }
 
@@ -43,7 +52,7 @@ impl PlanRuntimes for Runtimes {
 /// [`RELOAD_LOCK_WAIT`] (PL-11: a reload runs on the config-save path and must not wait for a
 /// whole compile; when the lock stays busy the model waits for its downloads instead of
 /// loading on an interim device).
-pub(super) struct LockedRuntimes<'a>(pub &'a Mutex<Runtimes>);
+pub(super) struct LockedRuntimes<'a>(pub &'a Mutex<Runtimes>, pub LoadedRuntimes);
 
 impl PlanRuntimes for LockedRuntimes<'_> {
     fn first_runnable(&self, spec: &DeviceSpec, model: &Path) -> Option<(Device, String)> {
@@ -52,6 +61,10 @@ impl PlanRuntimes for LockedRuntimes<'_> {
 
     fn first_runnable_wait(&self, spec: &DeviceSpec, model: &Path) -> Option<(Device, String)> {
         lock_runtimes_within(self.0, RELOAD_LOCK_WAIT)?.first_runnable(spec, model)
+    }
+
+    fn openvino_loaded(&self) -> bool {
+        self.1.openvino
     }
 }
 
@@ -143,6 +156,7 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
     // Downloads this model waits for (phase 7.3).
     if let Some(p) = provision
         && let Some(msg) = p.manual_failure(&name)
+        && !runs_on_loaded_openvino(config, m, p.blocks(&name), runtimes, best_cpu)
     {
         plan.outcome = PlanOutcome::Failed(msg);
         return plan;
@@ -213,10 +227,45 @@ pub fn plan_model<R: PlanRuntimes + ?Sized>(
     plan
 }
 
+/// Whether `m`, which waits for `blocks` that nobody downloads, runs all the same: all it lacks is the
+/// OpenVINO this server downloads, and another one is loaded (the system's, or one from a folder that
+/// the config no longer names). Not on another runtime, and not on the CPU instead of the device it is
+/// set to: that is what the download is for. (An ONNX Runtime that is loaded never counts as missing.)
+fn runs_on_loaded_openvino<R: PlanRuntimes + ?Sized>(
+    config: &Config,
+    m: &ModelConfig,
+    blocks: &[Block],
+    runtimes: &R,
+    best_cpu: DeviceSpec,
+) -> bool {
+    let path = config.data_path(&m.path);
+    let only_openvino = |b: &Block| b.resource.kind == ResourceKind::OpenVinoRuntime;
+    if !runtimes.openvino_loaded() || !blocks.iter().all(only_openvino) || !path.is_file() {
+        return false;
+    }
+    let spec = if config.force_cpu {
+        Ok(best_cpu)
+    } else {
+        config.device_spec_for(m)
+    };
+    spec.is_ok_and(|spec| match runtimes.first_runnable_wait(&spec, &path) {
+        Some((now, _)) => {
+            now.runtime == Runtime::OpenVino
+                && spec.device().is_none_or(|set| set.target == now.target)
+        }
+        // Busy compiling another model: a model that serves must not fail for that. The load finds
+        // out what it runs on.
+        None => true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::select::{OpenVinoProbe, OrtProbe, OvDevice, RuntimeProbe, select};
+    use crate::backend::select::{
+        EpStatus, OpenVinoProbe, OrtProbe, OvDevice, RuntimeProbe, select,
+    };
+    use crate::backend::spec::Target;
     use crate::backend::{HardwareInfo, Selection, plan_for};
 
     /// A machine with OpenVINO CPU only, planned the way [`Runtimes`] does it.
@@ -244,6 +293,19 @@ mod tests {
                 ov_devices: vec!["CPU".into()],
             }
         }
+
+        /// The same machine with ONNX Runtime CPU only.
+        fn ort_only() -> Self {
+            let probe = RuntimeProbe {
+                openvino: OpenVinoProbe::unavailable("not installed"),
+                ort: OrtProbe::installed("cpu", vec![EpStatus::usable(Target::Cpu)]),
+            };
+            let hw = HardwareInfo::new("linux", "x86_64", vec![]);
+            Self {
+                sel: select(&hw, &probe, true),
+                ov_devices: Vec::new(),
+            }
+        }
     }
 
     impl PlanRuntimes for Fake {
@@ -256,6 +318,10 @@ mod tests {
                         .filter(|o| o.runnable)
                         .map(|o| (c.device, o.label.clone()))
                 })
+        }
+
+        fn openvino_loaded(&self) -> bool {
+            !self.ov_devices.is_empty()
         }
     }
 
@@ -442,6 +508,10 @@ mod tests {
         fn first_runnable_wait(&self, _: &DeviceSpec, _: &Path) -> Option<(Device, String)> {
             None
         }
+
+        fn openvino_loaded(&self) -> bool {
+            self.0.openvino_loaded()
+        }
     }
 
     /// QA-151: the plan of model `m` (file `file`, written when `present`) waiting for
@@ -505,6 +575,79 @@ mod tests {
         assert!(plan.classes.is_empty());
         // The label still comes from the plain query.
         assert!(plan.planned.is_some());
+    }
+
+    /// The plan of `m` on `device` with `auto_download` off, where the OpenVINO this server downloads
+    /// is not installed (`openvino_dir`: `named`), but all else is. Its file is there when `present`.
+    fn plan_by_hand<R: PlanRuntimes>(
+        runtimes: &R,
+        device: &str,
+        present: bool,
+        named: Option<&str>,
+    ) -> ModelPlan {
+        use crate::resources::catalog;
+        let dir = temp_dir();
+        let file = dir.join("m.onnx");
+        std::fs::write(&file, b"x").unwrap();
+        let mut m = entry(file.clone());
+        m.device = Some("openvino:cpu".into());
+        let mut config = config_with(vec![m]);
+        config.auto_download = false;
+        config.download_dir = Some(dir.to_path_buf());
+        config.openvino_dir = named.map(|n| dir.join(n));
+        let provision = crate::resources::provision::Provisioner::new().prepare(&config, None);
+        let waits_for: Vec<&str> = provision
+            .blocks("m")
+            .iter()
+            .map(|b| b.resource.id)
+            .collect();
+        assert_eq!(waits_for, [catalog::OPENVINO_RUNTIME_ID]);
+        assert!(provision.manual_failure("m").is_some());
+        // What waits for OpenVINO on another device depends on the machine the test runs on.
+        config.models[0].device = Some(device.into());
+        if !present {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let best = DeviceSpec::OPENVINO_CPU;
+        plan_models(&config, runtimes, Some(&provision), best)
+            .unwrap()
+            .remove(0)
+    }
+
+    /// An OpenVINO that is not ours is loaded, the system's or one from a folder the config no longer
+    /// names: the model runs on it, whatever `openvino_dir` says and though nobody downloads ours.
+    #[test]
+    fn a_model_runs_on_the_openvino_that_is_loaded() {
+        for named in [None, Some("gone")] {
+            for device in ["openvino:cpu", "auto"] {
+                let plan = plan_by_hand(&Fake::cpu_only(), device, true, named);
+                assert_eq!(plan.outcome, PlanOutcome::Spawn, "{device}, {named:?}");
+                assert!(plan.wait.is_none());
+                assert!(!plan.classes.is_empty());
+                // Another model compiles for long: nobody can say where this one runs, but it does.
+                let plan = plan_by_hand(&Busy(Fake::cpu_only()), device, true, named);
+                assert_eq!(plan.outcome, PlanOutcome::Spawn, "{device}, busy");
+            }
+        }
+    }
+
+    /// Not without OpenVINO, not on another runtime or on the CPU instead of the device it is set to,
+    /// and not without its file: it says what is missing.
+    #[test]
+    fn a_model_that_openvino_cannot_run_as_set_says_what_is_missing() {
+        let ov = Fake::cpu_only();
+        for (runtimes, device, present) in [
+            (&Fake::ort_only(), "openvino:cpu", true),
+            (&Fake::ort_only(), "auto", true),
+            (&ov, "openvino:gpu", true),
+            (&ov, "openvino:cpu", false),
+        ] {
+            let plan = plan_by_hand(runtimes, device, present, None);
+            let PlanOutcome::Failed(msg) = &plan.outcome else {
+                panic!("{device} runs, file: {present}");
+            };
+            assert!(msg.contains("auto_download is off; missing: "), "{msg}");
+        }
     }
 
     #[test]

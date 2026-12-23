@@ -535,8 +535,9 @@ their own code as the service.
 - To change one, edit the config file (`--onnxruntime-dir` and `--openvino-dir` work too; `download_dir`
   has no flag), then [restart the service](install.md#controlling-the-service) or the program:
   **Restart server** cannot replace a library that is already loaded, which stays in use until then.
-- A folder named by `onnxruntime_dir` or `openvino_dir` that is missing or holds no library counts as not
-  set: the service uses the runtime it downloads, and warns on Home and in the log.
+- A folder named by `onnxruntime_dir` that is missing or lacks the library, or one named by `openvino_dir` that
+  is no OpenVINO install folder, counts as not set: the service uses the runtime it downloads, and warns on Home
+  and in the log.
 - `onnxruntime_dir` must be a folder: a file there is refused and the search goes on, while
   `ORT_DYLIB_PATH`, which only whoever controls the service can set, may name a file.
 

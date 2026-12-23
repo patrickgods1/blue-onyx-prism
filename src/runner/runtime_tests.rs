@@ -1227,6 +1227,35 @@ fn a_restart_where_nothing_runs_applies_the_new_config() {
     });
 }
 
+/// An OpenVINO of the system is loaded, ours is not installed and nothing is downloaded by itself: the
+/// model runs with a useless `openvino_dir`, and once the key was removed as the warning says.
+#[test]
+fn a_model_runs_on_a_loaded_openvino_that_is_not_ours() {
+    let dir = TempDir::new("runner-loaded-elsewhere");
+    let mut config = waiting_for_openvino(&dir);
+    config.auto_download = false;
+    config.openvino_dir = Some(dir.join("gone"));
+    config.save(&dir.join("config.json")).unwrap();
+    let on_start = |_, _: &Process, _: &Config, _| WORKING;
+    run_loop(config, &dir, on_start, |user| {
+        let runs = |when: &str| {
+            let state = || user.status()["models"][0]["state"].to_string();
+            wait_until(when, || !state().contains("initializing"));
+            assert!(state().contains("ready"), "{when}: {}", user.status());
+            let home = user.ask(reqwest::Method::GET, "/");
+            assert!(!home.contains("missing"), "{when}: {home}");
+        };
+        runs("a useless folder");
+        let mut file = user.file();
+        file.as_object_mut().unwrap().remove("openvino_dir");
+        let text = serde_json::to_vec(&file).unwrap();
+        std::fs::write(user.dir.join("config.json"), text).unwrap();
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(user.store.snapshot().1.openvino_dir, None);
+        runs("no key");
+    });
+}
+
 /// A library that is there but does not load ends the first start, so that the process is started
 /// again: what keeps it from loading may pass. A useless folder in the config changes nothing.
 #[test]

@@ -1357,20 +1357,11 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         ..Installed::default()
     };
 
-    // OpenVINO: our install, or a user-managed one: `openvino_dir`, or where that holds none and
-    // nothing is downloaded by itself, the one that is loaded instead when it is not ours (the
-    // system's). With `auto_download`, or without the key, the system's does not count: ours is
-    // planned, since the system's may be too old or not load, and then no start would succeed.
+    // OpenVINO: our install, or a user-managed one in `openvino_dir`. The system's never counts: it
+    // may be too old or not load. Where it does load, models run on it while ours is missing
+    // (`registry::plan`).
     let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
-    let instead = || {
-        if config.auto_download || config.openvino_dir.is_none() {
-            return None;
-        }
-        crate::backend::libs::openvino_source(config.openvino_dir_effective().as_deref())
-    };
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let user_ov = config.usable_openvino_dir().is_some()
-        || instead().is_some_and(|p| !real(&p).starts_with(real(&ov_dir)));
+    let user_ov = config.usable_openvino_dir().is_some();
     if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
         out.resources
             .insert(catalog::OPENVINO_RUNTIME_ID.to_string());

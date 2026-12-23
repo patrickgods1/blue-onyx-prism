@@ -96,11 +96,13 @@ own needs the Visual C++ redistributable.
 **Cause.** The config names a runtime folder that was deleted, is empty or is mistyped, for example the
 `openvino` folder of a release archive you removed. The service starts all the same: it uses the runtime it
 downloads, or until that is there an OpenVINO that is installed on the system, and the warning says which one.
-With `auto_download` off and no other runtime there, no model runs until you download one (*Config*,
-*Resources*).
+With `auto_download` off, models set to OpenVINO run on the system's too, before and after you correct the key.
+Where there is no other runtime, or it lacks the device a model is set to, that model does not run until you
+download one (*Config*, *Resources*).
 
 **Fix.** Correct the key in the config file, or remove it. `openvino_dir` must name the install folder, the one
-that contains `runtime`; `onnxruntime_dir` the folder that directly holds the library. Then
+that contains `runtime`, not the folder with the library itself (such as `/usr/lib/x86_64-linux-gnu`);
+`onnxruntime_dir` the folder that directly holds the library. Then
 [restart the service](install.md#controlling-the-service) or the program. The service never changes the key
 itself. When the warning names the environment variable `OPENVINO_INSTALL_DIR`, that variable decides: correct
 or unset it too.

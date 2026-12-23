@@ -1316,12 +1316,13 @@ impl ModelRegistry {
         loaded: LoadedRuntimes,
     ) -> Self {
         let runtimes = Runtimes::fake(crate::backend::fake::FakeScript::new(1, (64, 64)));
-        let plans = plan_models(config, &runtimes, provision, DeviceSpec::OPENVINO_CPU).unwrap();
         let startup = StartupDevices::of(&runtimes);
         let spawner = Spawner {
             loaded,
             ..Self::spawner_for_test(config, runtimes, startup, shutdown)
         };
+        let runtimes = plan::LockedRuntimes(&spawner.runtimes, loaded);
+        let plans = plan_models(config, &runtimes, provision, DeviceSpec::OPENVINO_CPU).unwrap();
         Self::with_spawner(config, spawner, plans, RuntimeInfo::default())
     }
 
@@ -1548,7 +1549,7 @@ impl ModelRegistry {
         let plan = plan_model(
             config,
             m,
-            &plan::LockedRuntimes(&sp.runtimes),
+            &plan::LockedRuntimes(&sp.runtimes, sp.loaded),
             provision,
             sp.best_cpu,
         );
@@ -1759,7 +1760,7 @@ impl ModelRegistry {
         let mut plan = plan_model(
             config,
             m,
-            &plan::LockedRuntimes(&sp.runtimes),
+            &plan::LockedRuntimes(&sp.runtimes, sp.loaded),
             None,
             sp.best_cpu,
         );

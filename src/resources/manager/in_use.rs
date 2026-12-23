@@ -97,6 +97,17 @@ pub(crate) fn next_start() -> &'static str {
     }
 }
 
+/// What makes a copy downloaded to `target` the one that is used. When this process has loaded what is
+/// in `target`, the copy is staged beside it ([`next_start`]); else any start of the service does (also
+/// for an elevated command beside a service that is not).
+pub(crate) fn to_use(target: &Path) -> &'static str {
+    if loaded_here(target) {
+        next_start()
+    } else {
+        "restart the service or the program"
+    }
+}
+
 fn open_lock(target: &Path) -> std::io::Result<File> {
     let path = lock_path(target).ok_or_else(|| {
         std::io::Error::new(
@@ -200,10 +211,11 @@ fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed>
         .with_context(|| format!("moving {} to {}", staging.display(), pending.display()))?;
     tracing::info!(
         "{} {} downloaded; {} is in use by a running process, so the new version replaces it the \
-         next time Blue Onyx Prism starts (restart the service to use it now)",
+         next time Blue Onyx Prism starts ({} to use it now)",
         res.title,
         res.version,
-        target.display()
+        target.display(),
+        to_use(target)
     );
     Ok(Placed::Staged(pending))
 }

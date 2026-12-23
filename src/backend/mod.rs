@@ -232,10 +232,12 @@ impl fmt::Debug for OvCore {
 
 impl OvCore {
     pub fn new(opts: &CoreOptions) -> Result<Self> {
-        libs::prepare_environment(opts.openvino_dir.as_deref()).map_err(anyhow::Error::msg)?;
+        let dir = opts.openvino_dir.as_deref();
+        let held = libs::openvino_folder_fixed();
+        libs::prepare_environment(dir).map_err(anyhow::Error::msg)?;
         // Asked before the load: a virus scanner may take the library away because of it.
-        let there = libs::openvino_source(opts.openvino_dir.as_deref()).is_some();
-        let found = openvino_sys::library::find();
+        let there = libs::openvino_source(dir).is_some();
+        let found = libs::found_outside(held, dir);
         let core = openvino::Core::new();
         libs::note_loaded(found);
         let core = core.map_err(|e| {
