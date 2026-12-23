@@ -63,7 +63,7 @@ impl ProvisionOptions {
     /// For the service at the config file `config`.
     pub fn for_config(config: &Path) -> Self {
         Self {
-            fetch: Some(shown::shown_for(config, resolve::FETCH)),
+            fetch: Some(shown::fetch_for(config)),
             ..Self::default()
         }
     }

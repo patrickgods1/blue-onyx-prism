@@ -593,7 +593,8 @@ pub fn sam3_parts_present(paths: &TrainPaths) -> bool {
 fn login_command(place: &CommandPlace<'_>) -> ShownCommand {
     let mut c = shown::shown(place, "hf-login");
     c.note.push_str(
-        " It asks for the token and does not show what you paste; a read-only token is enough.",
+        " The command then asks for your Hugging Face token and does not show what you paste; a \
+         read-only token is enough.",
     );
     c
 }

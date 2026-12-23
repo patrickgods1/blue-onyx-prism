@@ -290,9 +290,9 @@
     <label>Night / IR person threshold (empty = off) <input type="number" name="night_person_threshold" min="0" max="1" step="0.01" value="{{ c.night_person_threshold }}" placeholder="off"></label>
     <label>Person width/height min, day and night <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
     <label>Person width/height max, day and night <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
-    <label class="check"><input type="checkbox" name="drop_person_on_plant"{% if c.drop_person_on_plant %} checked{% endif %}> Drop a person box that overlaps a potted plant box, day and night</label>
+    <label class="check"><input type="checkbox" name="drop_person_on_plant"{% if c.drop_person_on_plant %} checked{% endif %}> Drop a person box that overlaps a potted plant box, {% if c.plant_night_only %}at night only{% else %}day and night{% endif %}</label>
     <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression, day and night</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
-    <p class="muted">Only the two thresholds are for night: they act on dark or black-and-white (IR) images. The other rules act by day too. A person lying, sitting or crouching is wider than a standing one, so a small width/height max can lose them in daylight. All of these only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
+    <p class="muted">Only the two thresholds are for night: they act on dark or black-and-white (IR) images. The other rules act by day too, unless their label says at night only. A person lying, sitting or crouching is wider than a standing one, so a small width/height max can lose them in daylight. All of these only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
   </fieldset>
 
   <fieldset class="group" id="logging">
@@ -337,7 +337,7 @@
   </div>
   {% endif %}
   {% if accounts.token %}
-  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use <code>blue-onyx-prism user add|remove|unlock|reset-password</code> on the server.</p>
+  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use the command at the end of this card on the server: it can end with <code>user add NAME</code>, <code>user remove NAME</code> or <code>user unlock NAME</code> too.</p>
   {% else if accounts.closed.is_none() %}
   <div class="acct-forms">
   <form method="post" action="/v1/accounts/password#accounts" class="acct-form" id="acct-password">
@@ -396,7 +396,7 @@
   {% call notices("admin-token") %}{% endcall %}
   <p>Scripts and Prometheus use the admin API with this token instead of an account: send <code>Authorization: Bearer &lt;token&gt;</code> to the HTTPS port (never the plain port, which refuses it). It is stored in <code>{{ t.path }}</code>; this page does not show it. This command prints it. {{ t.command.note }}</p>
   {% call ui::command("token-command", t.command.command) %}{% endcall %}
-  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file <code>blue-onyx-prism tls-fingerprint</code> names) rather than turning verification off.</p>
+  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file that the command above names when it ends with <code>tls-fingerprint</code> instead of <code>admin-token</code>) rather than turning verification off.</p>
   {% if t.can_rotate %}
   <form method="post" action="/v1/admin-token/rotate#admin-token" class="inline"><button type="submit" class="danger small" data-confirm="Replace the API token? The old one stops working at once, so scripts and Prometheus need the new one.">Rotate token</button></form>
   {% else %}

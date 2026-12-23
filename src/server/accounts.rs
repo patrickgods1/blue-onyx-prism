@@ -41,6 +41,7 @@ use axum::extract::{ConnectInfo, Extension, Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -60,11 +61,16 @@ static BUSY_WARNS: Throttle = Throttle::new(WARN_EVERY);
 /// What a wrong current password reads.
 const WRONG_CURRENT: &str = "Wrong password: type the password you sign in with as your current \
                              password. Nothing was changed.";
-/// What the API token reads on these routes.
-const TOKEN_REFUSED: &str = "The API token cannot change accounts: every change is confirmed \
-                             with the signed-in account's current password, and the token has \
-                             none. Sign in with an account, or use `blue-onyx-prism user ...` \
-                             on the server.";
+/// What the API token reads on these routes, for the service with the config file at `config`.
+fn token_refused(config: &Path) -> String {
+    let c = shown::shown_for(config, "user add NAME");
+    format!(
+        "The API token cannot change accounts: every change is confirmed with the signed-in \
+         account's current password, and the token has none. Sign in with an account, or make the \
+         change on the server, for example: `{}`. {}",
+        c.command, c.note
+    )
+}
 
 // ---------------------------------------------------------------------------------------------
 // The card
@@ -220,7 +226,7 @@ impl Ctx {
             }
             return Err(Box::new(super::guard::forbidden(
                 &ctx.headers,
-                TOKEN_REFUSED.to_string(),
+                token_refused(&ctx.state.config_path),
             )));
         }
         Ok(ctx)
@@ -479,7 +485,7 @@ async fn reauth<T: Send + 'static>(
         match store.record_failure(&user.name, now) {
             Ok(s) => {
                 let failures = s.map_or(0, |s| s.failures);
-                warn!(peer = %who, user = %user.name, failures, "wrong current password for an account change{}", after_wrong(s.as_ref()))
+                warn!(peer = %who, user = %user.name, failures, "wrong current password for an account change{}", after_wrong(s.as_ref(), &st.config_path))
             }
             Err(e) => {
                 warn!(peer = %who, user = %user.name, "wrong current password for an account change; the failure could not be saved: {e:#}")
@@ -495,13 +501,15 @@ async fn reauth<T: Send + 'static>(
 /// What the log line of a wrong current password adds about the account once that failure is
 /// counted (`state`, None when the account is gone): now waiting before each attempt (extra
 /// [14]: an operator who sees it knows `user unlock` is the way out), else nothing.
-fn after_wrong(state: Option<&lockout::State>) -> &'static str {
+fn after_wrong(state: Option<&lockout::State>, config: &Path) -> String {
     match state {
         Some(s) if s.failures >= lockout::DELAY_AFTER => {
-            "; the account now waits before each attempt (`blue-onyx-prism user unlock NAME` on \
-             the server clears it)"
+            let unlock = shown::shown_for(config, "user unlock NAME").command;
+            format!(
+                "; the account now waits before each attempt (`{unlock}` on the server clears it)"
+            )
         }
-        _ => "",
+        _ => String::new(),
     }
 }
 

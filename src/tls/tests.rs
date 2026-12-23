@@ -599,13 +599,19 @@ fn the_cli_reports_and_refuses_to_regenerate_own_files() {
     let loaded = load(&source, &identity, SystemTime::now(), Mode::Report).unwrap();
     assert!(text.contains(&loaded.fingerprint), "{text}");
     assert!(text.contains("https://localhost:8443/"), "{text}");
-    let report = report_text(
-        &loaded,
-        &source,
-        8443,
-        &["192.168.1.50".parse().unwrap(), "fd00::50".parse().unwrap()],
-        SystemTime::now(),
+    let report = |container| {
+        let ips = ["192.168.1.50".parse().unwrap(), "fd00::50".parse().unwrap()];
+        report_text(&loaded, &source, 8443, &ips, container, SystemTime::now())
+    };
+    // A container's own address is reached by nobody outside it.
+    let docker = report(true);
+    assert!(docker.contains("https://localhost:8443/"), "{docker}");
+    assert!(docker.contains("machine that runs Docker"), "{docker}");
+    assert!(
+        !docker.contains("192.168.1.50") && !docker.contains("fd00"),
+        "{docker}"
     );
+    let report = report(false);
     assert!(report.contains("https://192.168.1.50:8443/"), "{report}");
     assert!(report.contains("https://[fd00::50]:8443/"), "{report}");
     assert!(report.contains("Valid for 72"), "{report}");

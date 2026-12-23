@@ -127,7 +127,8 @@ the `verify` row of [the config reference](../reference/config.md#the-config-fil
 ## Night model candidates
 
 Five exportable models can serve as a `night_model`. Nothing is exported automatically: get one from
-the Config page's *Resources* card, or with `fetch --resource model:<name>`.
+the Config page's *Resources* card, or with `fetch --resource model:<name>` and
+a [restart of the service](install.md#controlling-the-service).
 
 | Model | Source | License | Classes | Input |
 |---|---|---|---|---|

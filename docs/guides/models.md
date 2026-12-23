@@ -127,7 +127,8 @@ Later exports reuse the toolchain: only the weights are downloaded (the first ex
 later ones 3-30 s).
 
 Headless: `blue-onyx-prism fetch --resource model:yolo11s --allow-large` (`--allow-large`, or
-`allow_large_downloads`, is only needed while the toolchain is not installed).
+`allow_large_downloads`, is only needed while the toolchain is not installed). A running service uses the model after a
+[restart](install.md#controlling-the-service).
 
 ### Exportable models
 

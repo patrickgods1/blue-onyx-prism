@@ -211,7 +211,7 @@ fn auto_download_off_fails_with_the_command() {
     let plan = prov.prepare(&cfg, None);
     assert!(plan.has_needs());
     assert!(prov.manager().is_none(), "nothing is downloaded");
-    let fetch = blue_onyx_prism::cli::shown::shown_for(&file, "fetch --for-config");
+    let fetch = blue_onyx_prism::cli::shown::fetch_for(&file);
     let metrics = std::sync::Arc::new(Metrics::new("test"));
     let token = CancellationToken::new();
     // Starts even when no runtime is installed here: the models are reported, not fatal.

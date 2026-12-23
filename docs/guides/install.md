@@ -269,6 +269,10 @@ The commands use the same code the service uses:
 - `blue-onyx-prism fetch --for-config`: download everything the config needs now (also without a flag).
 - `blue-onyx-prism fetch --resource model:ipcam-bird --resource onnxruntime-cpu`: only these.
 - `blue-onyx-prism fetch --all-for-platform`: everything for this OS (large ones need `--allow-large`).
+- **A running service does not notice what a command downloads.** After `fetch`,
+  [restart the service](#controlling-the-service) (Docker: `docker restart blue-onyx-prism`). When a missing
+  runtime or model is downloaded on the web UI's Config page instead, the service loads it by itself; an update
+  of a runtime in use waits for a restart, and the page says so.
 - **Offline / air-gapped:** set `"auto_download": false`, run `fetch --for-config` on a machine with
   network (same OS/arch, and a copy of this config file passed with `--config`; without it nothing is
   downloaded), then copy the whole directory. `list-resources` on the target
@@ -812,7 +816,8 @@ only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), 
   time. If the config still names runtime folders of the archive that you delete later, the service downloads
   its own; Home then warns until you remove `openvino_dir` / `onnxruntime_dir`.
 - Run other commands against that config as the service user, e.g.
-  `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json fetch --for-config`.
+  `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json fetch --for-config`,
+  then restart the service.
 
 **Memory.** On Linux the program limits glibc to two malloc arenas and fixes its mmap threshold at 8 MiB (so
 large buffers go back to the system when freed) unless `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_` or

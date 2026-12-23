@@ -713,10 +713,11 @@ pub fn seed_default_model(config: &mut Config, path: &Path) -> bool {
     let fetch = if config.auto_download {
         "it is downloaded in the background now".to_string()
     } else {
-        let c = shown::shown_for(path, crate::resources::resolve::FETCH);
+        let c = shown::fetch_for(path);
         format!(
             "auto_download is off, so fetch it with `{}`. {}",
-            c.command, c.note
+            c.command,
+            c.note.trim_end_matches('.')
         )
     };
     crate::logbuf::early(
@@ -724,8 +725,9 @@ pub fn seed_default_model(config: &mut Config, path: &Path) -> bool {
         format!(
             "no models were configured in {} (first start?); added the default model '{name}': \
              {fetch}. Add or replace models on the Config page (Add a model by path) or with \
-             `blue-onyx-prism add-model --path <file>`",
-            path.display()
+             `{}`",
+            path.display(),
+            shown::shown_for(path, "add-model --path FILE").command
         ),
     );
     crate::logbuf::early(
@@ -1208,7 +1210,8 @@ pub fn service_default_config(config_dir: &Path, exe_dir: &Path) -> Config {
 
 /// [`for_service_at`] with the exe dir given (tests).
 fn for_service_at_in(path: &Path, exe_dir: &Path) -> Result<Config> {
-    let mut config = if path.exists() {
+    // One that may not be looked for is there: the load says so.
+    let mut config = if path.try_exists().unwrap_or(true) {
         upgrade_service_config(path)?
     } else {
         create_service_config(path, exe_dir)?

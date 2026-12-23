@@ -23,9 +23,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
   touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
 
-- **Every command the pages show says how to run it on your system, with a Copy button.** "Run this as the
-  service's account" said little to someone who is no administrator by trade. The setup page, Config's
-  *Accounts* tab, the SAM 3 panel and the log now say which window to open and what it asks for. In Docker they show
+- **The commands for the first account, a forgotten password, the API token and the SAM 3 login say how to run
+  them on your system, with a Copy button.** "Run this as the service's account" said little to someone who is no
+  administrator by trade. The pages now say which window to open and what it asks for. In Docker they show
   the `docker exec` line instead of a `sudo` line that cannot work there. The sign-in page says how to reset a
   forgotten password on each system, with a link to the guide.
 - **A machine that cannot train a model says so before you collect.** Home, the Collect tab and *Suggested next*
@@ -43,7 +43,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
   They now say that the file could not be read, and what to put in front of the command.
 - **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
-  and the service's config file. The short one looked at another config file.
+  and the service's config file, and that the service has to be restarted afterwards. The short one looked at
+  another config file.
+- **`setup-code` and `tls-fingerprint` in Docker no longer list the container's own address**, which nobody
+  outside it reaches.
 - **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
   you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
   the log said so. The next save on any page then replaced the file, with every other edit in it, and without

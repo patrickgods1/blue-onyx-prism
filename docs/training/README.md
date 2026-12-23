@@ -87,12 +87,75 @@ Sizes whose estimated memory does not fit the GPU even at batch 1 are shown but 
 A machine that cannot train still collects, reviews and exports; Home, the Collect tab and *Suggested next* say
 so before you turn collecting on. Blue Onyx Prism on another machine that can train takes over from the export:
 
-1. Export the reviewed frames here ([Export](export.md#export)) and copy the export's folder to the other
-   machine.
-2. There, install Blue Onyx Prism, open the Train tab, choose the copied folder as **Another folder** and train
-   ([Dataset](export.md#dataset)).
-3. Copy the trained `.onnx` and its `.yaml` back and add them on this machine's Config page (*Add a model by
-   path*; see [Adding a model by path](../guides/models.md#adding-a-model-by-path)).
+1. Here, export the reviewed frames on the **Dataset** tab ([Export](export.md#export)). The export is one
+   folder, named by its date and time, in the data folder's `training/exports`. Copy that folder (`EXPORT`
+   below) to a USB stick or a shared folder.
+2. On the other machine, install Blue Onyx Prism and copy the folder into *its* `training/exports`. The Train
+   tab lists it by itself the next time you open the page: tick it and train ([Dataset](export.md#dataset)).
+3. Copy the trained model back, both files (`NAME.onnx` and `NAME.yaml`, in the data folder's `models` there),
+   into the `models` folder here (the commands are below). Then add it on the Config page, *Models* tab, under
+   *Local models (not in config)*, or with *Add a model by path*
+   ([Adding a model by path](../guides/models.md#adding-a-model-by-path)).
+
+The data folder belongs to the service, so the commands need administrator rights. Put your own names in place
+of `EXPORT` and the USB stick's path. Started by hand, the program has `training` and `models` in its own folder:
+there you copy as usual, without administrator rights. If you set `training.dir`, `exports` is in that folder.
+
+**Windows**, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*). Copy, do not move: a copy gets the rights of the data folder, a moved folder keeps its old
+ones, and the service may not be able to read it.
+
+```powershell
+# this machine: out
+Copy-Item -Recurse "C:\ProgramData\BlueOnyxPrism\training\exports\EXPORT" E:\
+# the machine that trains: in
+New-Item -ItemType Directory -Force "C:\ProgramData\BlueOnyxPrism\training\exports"
+Copy-Item -Recurse E:\EXPORT "C:\ProgramData\BlueOnyxPrism\training\exports\"
+# the machine that trains: the model, out
+Copy-Item "C:\ProgramData\BlueOnyxPrism\models\NAME.onnx", "C:\ProgramData\BlueOnyxPrism\models\NAME.yaml" E:\
+# this machine: the model, in
+Copy-Item E:\NAME.onnx, E:\NAME.yaml "C:\ProgramData\BlueOnyxPrism\models\"
+```
+
+**Linux.** `chown` and `install -o` give the copies to the service's account:
+
+```sh
+# this machine: out
+sudo cp -r /var/lib/blue-onyx-prism/training/exports/EXPORT /media/usb/
+# the machine that trains: in
+sudo -u blueonyx mkdir -p /var/lib/blue-onyx-prism/training/exports
+sudo cp -r /media/usb/EXPORT /var/lib/blue-onyx-prism/training/exports/
+sudo chown -R blueonyx: /var/lib/blue-onyx-prism/training/exports/EXPORT
+# the machine that trains: the model, out
+sudo cp /var/lib/blue-onyx-prism/models/NAME.onnx /var/lib/blue-onyx-prism/models/NAME.yaml /media/usb/
+# this machine: the model, in
+sudo install -o blueonyx -g blueonyx -m 640 /media/usb/NAME.onnx /media/usb/NAME.yaml /var/lib/blue-onyx-prism/models/
+```
+
+**macOS**, the same with its own folder and account:
+
+```sh
+# this machine: out
+sudo cp -R /usr/local/var/blue-onyx-prism/training/exports/EXPORT /Volumes/USB/
+# the machine that trains: in
+sudo -u _blueonyx mkdir -p /usr/local/var/blue-onyx-prism/training/exports
+sudo cp -R /Volumes/USB/EXPORT /usr/local/var/blue-onyx-prism/training/exports/
+sudo chown -R _blueonyx: /usr/local/var/blue-onyx-prism/training/exports/EXPORT
+# the machine that trains: the model, out
+sudo cp /usr/local/var/blue-onyx-prism/models/NAME.onnx /usr/local/var/blue-onyx-prism/models/NAME.yaml /Volumes/USB/
+# this machine: the model, in
+sudo install -o _blueonyx -g _blueonyx -m 640 /Volumes/USB/NAME.onnx /Volumes/USB/NAME.yaml /usr/local/var/blue-onyx-prism/models/
+```
+
+**Docker** can only be the machine that collects: the image has no NVIDIA support. On the machine that runs
+Docker:
+
+```sh
+docker cp blue-onyx-prism:/app/data/training/exports/EXPORT .   # out
+chmod a+r NAME.onnx NAME.yaml                                   # so that the container may read them
+docker cp NAME.onnx blue-onyx-prism:/app/models/                # the trained model, back in
+docker cp NAME.yaml blue-onyx-prism:/app/models/
+```
 
 ### Training by hand
 

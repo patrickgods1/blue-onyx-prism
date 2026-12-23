@@ -256,18 +256,26 @@ fn read_config(cli: &Cli) -> Result<Config> {
 /// The config as the service runs it, for the commands that tell or fetch what it needs: a file
 /// without any model means the default one, in memory only. No file at all is more likely another
 /// path than the service's, so nothing is added (`fetch` would put the model beside the program) and
-/// the path is named.
+/// the path is named ([`say_no_config`]).
 fn config_with_model(cli: &Cli) -> Result<Config> {
     let file = config_path(cli);
     let Some(mut config) = Config::load_if_there(&file)? else {
-        eprintln!(
-            "No config file at {}. For a service, name its config file: --config <file>",
-            file.display()
-        );
         return Ok(Config::default());
     };
     config.seed_default_model();
     Ok(config)
+}
+
+/// Says, as the last line, that the answer of a command with [`config_with_model`] is for no config
+/// file: under "everything is installed" it is not overlooked.
+fn say_no_config(cli: &Cli) {
+    let file = config_path(cli);
+    if matches!(file.try_exists(), Ok(false)) {
+        eprintln!(
+            "No config file at {}. For a service, name its config file: --config <file>",
+            file.display()
+        );
+    }
 }
 
 /// `--dir` if given, else the configured `models_dir` (from the config file when it exists),
@@ -495,7 +503,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 all_for_platform,
                 allow_large,
             };
-            resources::commands::fetch(&config_with_model(&cli)?, &req)?;
+            let done = resources::commands::fetch(&config_with_model(&cli)?, &req);
+            say_no_config(&cli);
+            done?;
         }
         Some(Command::ListResources { check_urls: true }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
@@ -514,6 +524,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     &installed
                 )
             );
+            say_no_config(&cli);
         }
         Some(Command::Benchmark(args)) => {
             // Sets up its own stderr logging (warn, or info with --verbose).

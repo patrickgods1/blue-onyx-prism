@@ -71,6 +71,8 @@ pub(super) struct ConfigView {
     person_aspect_min: String,
     person_aspect_max: String,
     drop_person_on_plant: bool,
+    /// That rule acts at night only (the form makes one for day and night).
+    plant_night_only: bool,
     static_suppression: bool,
 }
 
@@ -132,6 +134,7 @@ impl ConfigView {
             person_aspect_min: opt(c.person_aspect.map(|[lo, _]| lo)),
             person_aspect_max: opt(c.person_aspect.map(|[_, hi]| hi)),
             drop_person_on_plant: crate::config_form::has_plant_rule(c),
+            plant_night_only: crate::config_form::plant_rule_at_night_only(c),
             static_suppression: c.static_suppression.enabled,
         }
     }
@@ -1867,6 +1870,22 @@ mod tests {
         for want in ["lying", "sitting", "wider than"] {
             assert!(group.contains(want), "{want}: {group}");
         }
+        // The plant rule of a config file can be for the night only.
+        let plant = |night_only| {
+            let state = test_state_with(|c| {
+                c.suppress_overlaps = vec![crate::model::filters::OverlapRule {
+                    drop: "person".into(),
+                    if_overlaps: "potted plant".into(),
+                    iou: 0.5,
+                    night_only,
+                }];
+            });
+            let html = page_with_accounts(&state, |_| {});
+            let at = html.find("overlaps a potted plant box, ").unwrap();
+            html[at..].split("</label>").next().unwrap().to_string()
+        };
+        assert!(plant(false).ends_with(", day and night"));
+        assert!(plant(true).ends_with(", at night only"));
     }
 
     #[tokio::test]

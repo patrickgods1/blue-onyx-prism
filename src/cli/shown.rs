@@ -39,9 +39,18 @@ pub struct ShownCommand {
     pub note: String,
 }
 
-/// Quoted for PowerShell, the default Windows terminal: `'` keeps `$` and backticks literal.
+/// Quoted for PowerShell, the default Windows terminal: `'` keeps `$` and backticks literal. It takes
+/// the typographic quotes U+2018 to U+201B for `'` too.
 fn powershell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut quoted = String::from("'");
+    for c in s.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Quoted for a POSIX shell.
@@ -71,6 +80,31 @@ fn windows_system_install(place: &CommandPlace<'_>) -> bool {
     exe_dir.contains("\\program files")
         || config.contains("\\programdata\\")
         || config.ends_with(crate::config::SERVICE_CONFIG_FILE)
+}
+
+/// Whether the program is the installed service: a person then needs its rights. Unix: its account is
+/// the one the installers make or root, or the config lies in their data folder. Else a person
+/// started it by hand; [`rights_hint`] catches a wrong guess.
+fn installed(place: &CommandPlace<'_>) -> bool {
+    if place.os == "windows" {
+        return windows_system_install(place);
+    }
+    let data = if place.os == "macos" {
+        "/usr/local/var/blue-onyx-prism/"
+    } else {
+        "/var/lib/blue-onyx-prism/"
+    };
+    let account = account_of(place);
+    account == "root" || account == installed_account(place.os) || place.config.starts_with(data)
+}
+
+/// The account of the service at `place` (Unix); one nobody names is the installers'.
+fn account_of<'a>(place: &CommandPlace<'a>) -> &'a str {
+    place
+        .account
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| installed_account(place.os))
 }
 
 /// Whether `subcommand` asks for something on the terminal.
@@ -105,25 +139,24 @@ fn command_line(place: &CommandPlace<'_>, subcommand: &str) -> String {
             quote_if_needed(place.config)
         );
     }
-    let account = place
-        .account
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| installed_account(place.os));
+    let rights = if installed(place) {
+        format!("{} ", sudo_as(account_of(place)))
+    } else {
+        String::new()
+    };
     format!(
-        "{} {} --config {} {subcommand}",
-        sudo_as(account, &sh_quote(account)),
+        "{rights}{} --config {} {subcommand}",
         sh_quote(&exe),
         sh_quote(place.config)
     )
 }
 
-/// `sudo` for a command that has to run as `account`, written `name` in it.
-fn sudo_as(account: &str, name: &str) -> String {
+/// `sudo` for a command that has to run as `account`.
+fn sudo_as(account: &str) -> String {
     if account == "root" {
         "sudo".to_string()
     } else {
-        format!("sudo -u {name}")
+        format!("sudo -u {}", quote_if_needed(account))
     }
 }
 
@@ -145,16 +178,22 @@ fn how_to_run(place: &CommandPlace<'_>) -> String {
     if place.container {
         return format!(
             "Open a terminal on the machine that runs Docker, paste the command and press Enter. If \
-             your container has another name than {CONTAINER_NAME}, put that name in."
+             your container has another name than {CONTAINER_NAME}, put that name in. If Docker \
+             answers \"permission denied\", put sudo in front."
         );
     }
     if place.os == "windows" {
-        let window = if windows_system_install(place) {
+        let window = if installed(place) {
             OPEN_AS_ADMIN
         } else {
             "PowerShell"
         };
         return format!("On the server, open {window}, paste the command and press Enter.");
+    }
+    if !installed(place) {
+        return "Open a terminal on the server as the user who started the program, paste the command \
+                and press Enter."
+            .to_string();
     }
     "Open a terminal on the server, paste the command and press Enter. If sudo asks for a password, \
      it wants your own, the one you sign in to that computer with; nothing shows while you type it."
@@ -174,11 +213,31 @@ pub fn shown_for(config: &Path, subcommand: &str) -> ShownCommand {
     with_place(config, |place| shown(place, subcommand))
 }
 
+/// The command that downloads what the config at `config` needs, for `auto_download: false`. The
+/// running service hears only of its own downloads, so its note ends with the restart.
+pub fn fetch_for(config: &Path) -> ShownCommand {
+    with_place(config, fetch_at)
+}
+
+fn fetch_at(place: &CommandPlace<'_>) -> ShownCommand {
+    let mut c = shown(place, crate::resources::resolve::FETCH);
+    c.note.push_str(&if place.container {
+        format!(" Then restart the container: `docker restart {CONTAINER_NAME}`.")
+    } else if installed(place) {
+        " Then restart the service.".to_string()
+    } else {
+        " Then stop the program and start it again.".to_string()
+    });
+    c
+}
+
 /// `f` on where this process's CLI runs for the config at `config`.
 pub fn with_place<T>(config: &Path, f: impl FnOnce(&CommandPlace<'_>) -> T) -> T {
     let config = std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf());
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let account = env("USER").or_else(|| env("LOGNAME"));
+    let account = account_here()
+        .or_else(|| env("USER"))
+        .or_else(|| env("LOGNAME"));
     f(&CommandPlace {
         os: std::env::consts::OS,
         exe_dir: &crate::exe_dir().to_string_lossy(),
@@ -186,6 +245,18 @@ pub fn with_place<T>(config: &Path, f: impl FnOnce(&CommandPlace<'_>) -> T) -> T
         account: account.as_deref(),
         container: crate::system_info::in_container(),
     })
+}
+
+/// The name of the account this process runs as (Unix), which `USER` need not be.
+#[cfg(unix)]
+fn account_here() -> Option<String> {
+    use crate::backend::load_guard;
+    load_guard::account_name_of(load_guard::euid())
+}
+
+#[cfg(not(unix))]
+fn account_here() -> Option<String> {
+    None
 }
 
 /// The end of the sentence of an error about `path`, which belongs to the service: `; ` and
@@ -198,59 +269,95 @@ pub fn if_refused(path: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// How to run a command that was refused `path`, which belongs to the service. The service can meet
-/// the same error itself, so it says "if you ran a command".
+/// How to run a command that was refused `path`, which belongs to the service, or how to give a file
+/// that somebody put there back to it. The service can meet the same error itself, so it says "if
+/// you ran a command".
 pub fn rights_hint(path: &Path) -> String {
-    let owner = owner_of(path);
+    let os = std::env::consts::OS;
     hint_for(
-        std::env::consts::OS,
+        os,
         crate::system_info::in_container(),
-        owner.as_ref().map(|(name, own)| (name.as_str(), *own)),
+        &path.to_string_lossy(),
+        &whose(path),
     )
 }
 
-/// The account that `path` belongs to, or the nearest folder above it that this account may look at,
-/// and whether that is this account. `None` where nothing says so (Windows).
+/// Who a refused path belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Whose {
+    /// Nothing says so (Windows).
+    Unknown,
+    /// The account this runs as.
+    Own(String),
+    /// Another account's: the path, or the nearest folder above it that can be looked at.
+    Other(String),
+    /// The path is `owner`'s in a folder of `service`: put there by somebody (a restored backup), so
+    /// the service cannot read it, whoever runs the command.
+    Foreign { owner: String, service: String },
+}
+
 #[cfg(unix)]
-fn owner_of(path: &Path) -> Option<(String, bool)> {
+fn whose(path: &Path) -> Whose {
     use crate::backend::load_guard;
     use std::os::unix::fs::MetadataExt;
-    let meta = path.ancestors().find_map(|p| std::fs::metadata(p).ok())?;
-    let name =
-        load_guard::account_name_of(meta.uid()).unwrap_or_else(|| format!("#{}", meta.uid()));
-    Some((name, meta.uid() == load_guard::euid()))
+    let uid = |p: &Path| std::fs::metadata(p).ok().map(|m| m.uid());
+    let name = |uid| load_guard::account_name_of(uid).unwrap_or_else(|| format!("#{uid}"));
+    let Some((at, owner)) = path.ancestors().find_map(|p| Some((p, uid(p)?))) else {
+        return Whose::Unknown;
+    };
+    let folder = path.parent().filter(|_| at == path).and_then(uid);
+    match folder {
+        _ if owner == load_guard::euid() => Whose::Own(name(owner)),
+        // A folder of root's says nothing about the service.
+        Some(service) if service != owner && service != 0 => Whose::Foreign {
+            owner: name(owner),
+            service: name(service),
+        },
+        _ => Whose::Other(name(owner)),
+    }
 }
 
 #[cfg(not(unix))]
-fn owner_of(_path: &Path) -> Option<(String, bool)> {
-    None
+fn whose(_path: &Path) -> Whose {
+    Whose::Unknown
 }
 
-/// The words of [`rights_hint`]: `owner` is the account the path belongs to and whether the program
-/// runs as it.
-fn hint_for(os: &str, container: bool, owner: Option<(&str, bool)>) -> String {
-    match owner {
-        _ if container => {
-            "if you ran a command, use `docker exec` without `--user`; otherwise the \
-             folder has to belong to the user that the container runs as"
-                .to_string()
-        }
-        _ if os == "windows" => {
-            format!("if you ran a command, run it again in {OPEN_AS_ADMIN}")
-        }
-        Some((account, true)) => {
-            format!(
-                "it belongs to {account}, the account this runs as: give it back the right to read it"
-            )
-        }
-        other => {
-            let account = other.map_or_else(|| installed_account(os), |(account, _)| account);
-            format!(
-                "if you ran a command, run it again with `{}` in front",
-                sudo_as(account, account)
-            )
-        }
+/// The words of [`rights_hint`].
+fn hint_for(os: &str, container: bool, path: &str, whose: &Whose) -> String {
+    if container {
+        return "if you ran a command, use `docker exec` without `--user`; otherwise the folder has to \
+                belong to the user that the container runs as"
+            .to_string();
     }
+    if os == "windows" {
+        return format!(
+            "if you ran a command, run it again in {OPEN_AS_ADMIN}. If the service's own log says \
+             this, run `icacls {} /reset` there: it gives the file the rights of its folder",
+            powershell_quote(path)
+        );
+    }
+    let account = match whose {
+        Whose::Own(account) => {
+            return format!(
+                "it belongs to {account}, the account this runs as: give it back the right to read it"
+            );
+        }
+        Whose::Foreign { owner, service } => {
+            // chown takes a bare number for an account without a name.
+            let to = quote_if_needed(service.trim_start_matches('#'));
+            return format!(
+                "it belongs to {owner}, but the service runs as {service}. Give it to the service: \
+                 `sudo chown {to}: {}`",
+                sh_quote(path)
+            );
+        }
+        Whose::Other(account) => account.as_str(),
+        Whose::Unknown => installed_account(os),
+    };
+    format!(
+        "if you ran a command, run it again with `{}` in front",
+        sudo_as(account)
+    )
 }
 
 #[cfg(test)]
@@ -328,9 +435,36 @@ mod tests {
             Case {
                 place: LINUX,
                 subcommand: "user reset-password NAME",
-                line: "sudo -u 'blueonyx' '/opt/blue-onyx-prism/blue-onyx-prism' --config '/var/lib/blue-onyx-prism/blue_onyx_prism_config.json' user reset-password NAME",
+                line: "sudo -u blueonyx '/opt/blue-onyx-prism/blue-onyx-prism' --config '/var/lib/blue-onyx-prism/blue_onyx_prism_config.json' user reset-password NAME",
                 says: &["terminal on the server", "sudo", "password"],
                 never: &["PowerShell", "docker", "service's account"],
+            },
+            // A service of an administrator's own, its data where the packages keep theirs.
+            Case {
+                place: CommandPlace {
+                    account: Some("DOM\\cams"),
+                    ..LINUX
+                },
+                subcommand: "setup-code",
+                line: "sudo -u 'DOM\\cams' '/opt/blue-onyx-prism/blue-onyx-prism' --config '/var/lib/blue-onyx-prism/blue_onyx_prism_config.json' setup-code",
+                says: &["terminal on the server", "sudo"],
+                never: &["PowerShell"],
+            },
+            // Unpacked and started by hand: the plain command, for that user.
+            Case {
+                place: CommandPlace {
+                    exe_dir: "/home/pat/prism",
+                    config: "/home/pat/prism/blue_onyx_prism_config.json",
+                    account: Some("pat"),
+                    ..LINUX
+                },
+                subcommand: "setup-code",
+                line: "'/home/pat/prism/blue-onyx-prism' --config '/home/pat/prism/blue_onyx_prism_config.json' setup-code",
+                says: &[
+                    "terminal on the server",
+                    "as the user who started the program",
+                ],
+                never: &["sudo", "PowerShell"],
             },
             // A service that runs as root: no `-u`.
             Case {
@@ -353,7 +487,7 @@ mod tests {
                     container: false,
                 },
                 subcommand: "setup-code",
-                line: r"sudo -u '_blueonyx' '/usr/local/blue-onyx-prism/blue-onyx-prism' --config '/Library/Application Support/it'\''s.json' setup-code",
+                line: r"sudo -u _blueonyx '/usr/local/blue-onyx-prism/blue-onyx-prism' --config '/Library/Application Support/it'\''s.json' setup-code",
                 says: &["terminal on the server", "sudo"],
                 never: &["PowerShell"],
             },
@@ -362,8 +496,12 @@ mod tests {
                 place: DOCKER,
                 subcommand: "setup-code",
                 line: "docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code",
-                says: &["runs Docker", "another name"],
-                never: &["PowerShell", "sudo", "service's account"],
+                says: &[
+                    "runs Docker",
+                    "another name",
+                    "\"permission denied\", put sudo in front",
+                ],
+                never: &["PowerShell", "service's account"],
             },
             Case {
                 place: DOCKER,
@@ -418,57 +556,134 @@ mod tests {
         );
     }
 
-    /// The hint names the account that owns the folder; for its own folder it asks for no other one.
+    /// PowerShell ends a string at a typographic quote too.
+    #[test]
+    fn every_quote_of_powershell_is_doubled() {
+        for q in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            assert_eq!(powershell_quote(&format!("a{q}b")), format!("'a{q}{q}b'"));
+        }
+    }
+
+    /// The fetch command is not done until the service is started again.
+    #[test]
+    fn the_fetch_command_ends_with_the_restart() {
+        let hand = CommandPlace {
+            exe_dir: "/home/pat/prism",
+            config: "/home/pat/prism/c.json",
+            account: Some("pat"),
+            ..LINUX
+        };
+        for (place, end) in [
+            (LINUX, "Then restart the service."),
+            (DOCKER, "`docker restart blue-onyx-prism`."),
+            (hand, "Then stop the program and start it again."),
+        ] {
+            let c = fetch_at(&place);
+            assert!(c.command.ends_with(" fetch --for-config"), "{}", c.command);
+            assert!(c.note.ends_with(end), "{}", c.note);
+        }
+    }
+
+    /// The hint names the account that owns the folder; for its own folder it asks for no other one,
+    /// and a file that somebody put into the service's folder is given to the service.
     #[test]
     fn the_hint_says_how_for_this_system() {
-        for (os, container, owner, says, never) in [
+        const FILE: &str = "/data/auth/it's.json";
+        let other = |a: &str| Whose::Other(a.into());
+        let foreign = |o: &str, s: &str| Whose::Foreign {
+            owner: o.into(),
+            service: s.into(),
+        };
+        for (os, container, whose, says, never) in [
             (
                 "windows",
                 false,
-                None,
+                Whose::Unknown,
                 "PowerShell as administrator",
+                "sudo",
+            ),
+            (
+                "windows",
+                false,
+                Whose::Unknown,
+                "`icacls '/data/auth/it''s.json' /reset`",
                 "sudo",
             ),
             (
                 "linux",
                 false,
-                Some(("blueonyx", false)),
+                other("blueonyx"),
                 "`sudo -u blueonyx` in front",
+                "docker",
+            ),
+            ("linux", false, other("root"), "`sudo` in front", "-u"),
+            (
+                "linux",
+                false,
+                other("#1001"),
+                "`sudo -u '#1001'` in front",
                 "docker",
             ),
             (
                 "linux",
                 false,
-                Some(("root", false)),
-                "`sudo` in front",
-                "-u",
+                other(r"DOM\pat"),
+                r"`sudo -u 'DOM\pat'` in front",
+                "docker",
             ),
             (
                 "macos",
                 false,
-                None,
+                Whose::Unknown,
                 "`sudo -u _blueonyx` in front",
                 "docker",
             ),
             (
                 "macos",
                 false,
-                Some(("pat", true)),
+                Whose::Own("pat".into()),
                 "belongs to pat",
                 "sudo",
             ),
-            ("linux", true, Some(("root", false)), "docker exec", "sudo"),
+            (
+                "linux",
+                false,
+                foreign("root", "blueonyx"),
+                r"belongs to root, but the service runs as blueonyx. Give it to the service: `sudo chown blueonyx: '/data/auth/it'\''s.json'`",
+                "run it again",
+            ),
+            (
+                "macos",
+                false,
+                foreign("pat", "_blueonyx"),
+                "`sudo chown _blueonyx: '",
+                "run it again",
+            ),
+            (
+                "linux",
+                false,
+                foreign("root", "#1001"),
+                "`sudo chown 1001: '",
+                "run it again",
+            ),
+            ("linux", true, foreign("root", "x"), "docker exec", "sudo"),
         ] {
-            let hint = hint_for(os, container, owner);
+            let hint = hint_for(os, container, FILE, &whose);
             assert!(hint.contains(says) && !hint.contains(never), "{hint}");
         }
         // The folder above a file that is not there tells whose it is.
         #[cfg(unix)]
         {
-            let owner = |p: &Path| owner_of(p).unwrap();
-            assert_eq!(owner(Path::new("/usr/no-such-file")).0, "root");
             let dir = crate::test_dirs::TempDir::new("shown-owner");
-            assert!(owner(&dir.join("no-such-folder").join("f")).1);
+            assert!(matches!(
+                whose(&dir.join("no-such-folder").join("f")),
+                Whose::Own(_)
+            ));
+            // Tests rarely run as root, to which everything is its own.
+            if crate::backend::load_guard::euid() != 0 {
+                let usr = whose(Path::new("/usr/no-such-file"));
+                assert_eq!(usr, Whose::Other("root".into()));
+            }
         }
         let other = std::io::Error::other("the disk is broken");
         assert_eq!(if_refused(Path::new("x"), &other), "");

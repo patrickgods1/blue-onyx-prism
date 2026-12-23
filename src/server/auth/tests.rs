@@ -1897,7 +1897,7 @@ fn the_setup_page_says_how_to_run_its_commands_here() {
     let html = page(&docker);
     assert!(html.contains("docker exec blue-onyx-prism /app/"), "{html}");
     assert!(html.contains("runs Docker"), "{html}");
-    assert!(!html.contains("sudo"), "{html}");
+    assert!(!html.contains("sudo -u"), "{html}");
     let html = page(&linux);
     assert!(html.contains("sudo -u"), "{html}");
     let note = html.find("terminal on the server").expect(&html);
@@ -1948,7 +1948,7 @@ async fn the_login_page_says_nothing_about_this_server() {
             crate::exe_dir().display().to_string(),
             state.config_path.display().to_string(),
             root(&state).display().to_string(),
-            format!("sudo -u '{account}'"),
+            format!("sudo -u {account}"),
             "docker exec".to_string(),
             "BOP_IN_CONTAINER".to_string(),
         ] {

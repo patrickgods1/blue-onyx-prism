@@ -1101,7 +1101,8 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
 /// Extra [14]: the line of a wrong current password says when the account now waits.
 #[test]
 fn a_wrong_current_password_says_when_the_account_starts_waiting() {
-    use super::after_wrong;
+    let config = std::path::Path::new("/data/c.json");
+    let after_wrong = |s: Option<&State>| super::after_wrong(s, config);
     use crate::accounts::lockout::{DELAY_AFTER, State};
     let at = |failures| State {
         failures,
@@ -1110,6 +1111,11 @@ fn a_wrong_current_password_says_when_the_account_starts_waiting() {
     assert_eq!(after_wrong(None), "");
     assert_eq!(after_wrong(Some(&at(DELAY_AFTER - 1))), "");
     assert!(after_wrong(Some(&at(DELAY_AFTER))).contains("now waits"));
+    let line = after_wrong(Some(&at(DELAY_AFTER)));
+    assert!(
+        line.contains("c.json") && line.contains(" user unlock NAME`"),
+        "{line}"
+    );
     for n in [99, 100, 1_000] {
         let line = after_wrong(Some(&at(n)));
         assert!(

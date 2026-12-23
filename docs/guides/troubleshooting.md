@@ -208,15 +208,40 @@ How the certificate works, when it is renewed, and how to use one of your own:
 
 ## The password is forgotten, or the sign-in page says to wait
 
-**A forgotten password.** Set a new one on the server, with your account's name for `NAME`
-([the full command](#config-file-log-and-commands-on-each-system)):
+**A forgotten password.** Set a new one on the server: take the line for your system, with your account's name
+for `NAME`.
 
-```text
-user reset-password NAME
+Windows, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*):
+
+```powershell
+& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME
 ```
 
-In Docker the line begins with `docker exec -it`. On Windows, for example, the whole line is `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config
-C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME`, in one line.
+Windows, unpacked and started by hand: right-click an empty place in the program's folder, then *Open in
+Terminal* (Windows 10: Shift and right-click, then *Open PowerShell window here*):
+
+```powershell
+.\blue-onyx-prism.exe user reset-password NAME
+```
+
+Linux, in a terminal; `sudo` asks for your own password first:
+
+```sh
+sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME
+```
+
+macOS, in the Terminal app; `sudo` asks for your own password first:
+
+```sh
+sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME
+```
+
+Docker, on the machine that runs it:
+
+```sh
+docker exec -it blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json user reset-password NAME
+```
 
 It asks for the new password twice (at least 15 characters; nothing shows while you type), signs the account
 out everywhere and clears its wait. If you forgot the name too, `user list` shows the accounts.

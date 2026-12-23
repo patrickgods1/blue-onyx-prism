@@ -786,13 +786,17 @@ User view:
 
 ### Commands shown to a person
 
-- **`cli/shown.rs` words every command that a page, the log or an error tells a person to run**: the whole line
-  for this install (`shown_for`: exe folder, config file, account) and one note on how to run it there
-  (`ShownCommand`). Windows installed as a service: PowerShell as administrator; by hand: without. Linux and
-  macOS: `sudo -u <account>`. In a container (`system_info::in_container`, the one reader of
+- **`cli/shown.rs` words the commands a person copies** (first account, forgotten password, API token, SAM 3
+  login, the fetch of `auto_download: false`): the whole line for this install (`shown_for`: exe folder, config
+  file, account) and one note on how to run it there (`ShownCommand`). Commands named in passing, in the CLI's own
+  output and in most log lines, stay short. An installed service (`installed`): PowerShell as administrator, or
+  `sudo -u <account>`; started by hand: the plain command. In a container (`system_info::in_container`, the one reader of
   `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a command that asks something.
 - An error that knows no command (`users.json` refused) ends with `if_refused`: the account that owns the folder,
-  never the one that ran the command.
+  never the one that ran the command. A file of another account in the service's folder (a restored backup) is
+  to be given to the service (`chown`; Windows `icacls /reset`), since no account to run as helps there.
+- A running service hears only of its own downloads (`runner::spawn_watcher`), so the fetch command's note ends
+  with the restart (`fetch_for`).
 - A command to copy has `NAME` where a name goes, never `<name>`, which a shell takes for a file.
 - **`/setup` shows the line, `/login` never does**: whoever reaches the port reads `/login`, so its text is fixed
   and names no folder, config file, account or container. `/setup` is open only while no account exists.

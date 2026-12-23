@@ -374,7 +374,16 @@ Every option is in [the command reference](../reference/cli.md#blue-onyx-prism-u
 - **Recovery:** a forgotten password is reset on the server with
   `blue-onyx-prism user reset-password NAME` (it also clears the account's wait and ends its sessions).
   If `users.json` cannot be read or is damaged, nobody can sign in and setup does not reopen: restore the
-  file from a backup, or delete it to start over with a new setup code.
+  file from a backup, or delete it to start over with a new setup code. Restore it so that the service may
+  read it; it does so at once, without a restart:
+  - Windows, in PowerShell started as administrator:
+    `Copy-Item users.json C:\ProgramData\BlueOnyxPrism\auth\users.json` (copy, do not move: a moved file keeps
+    its old rights).
+  - Linux: `sudo install -o blueonyx -g blueonyx -m 600 users.json /var/lib/blue-onyx-prism/auth/users.json`
+  - macOS:
+    `sudo install -o _blueonyx -g _blueonyx -m 600 users.json /usr/local/var/blue-onyx-prism/auth/users.json`
+  - Docker, in `sh` or Bash:
+    `docker exec -i blue-onyx-prism sh -c 'cat > /app/data/auth/users.json' < users.json`
 
 ## Local network only
 

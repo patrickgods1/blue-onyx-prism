@@ -74,7 +74,8 @@ ProtectSystem=strict
 #   [Service]
 #   ReadWritePaths=/srv/frames
 ReadWritePaths=/var/lib/blue-onyx-prism
-# /home, /root and /run/user are invisible: a config path there fails as "not found".
+# /home, /root and /run/user are closed to the service: a config path there fails with
+# "Permission denied", whoever owns the file.
 ProtectHome=yes
 # A private /tmp and /var/tmp, emptied when the service stops.
 PrivateTmp=yes
