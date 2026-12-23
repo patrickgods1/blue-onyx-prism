@@ -332,7 +332,7 @@ struct WelcomeTemplate {
     status: super::home::View,
     force_cpu_note: Option<String>,
     /// A runtime folder of the config that is not used: it lacks the library
-    /// ([`crate::resources::provision::FolderWarnings`], as at the generation's start), or
+    /// ([`crate::resources::provision::folder_warnings`], as at the generation's start), or
     /// `OPENVINO_INSTALL_DIR` overrides it (BE-08).
     runtime_notes: Vec<String>,
     uptime: String,
@@ -425,13 +425,10 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
             },
             onnxruntime: snap.onnxruntime_label(),
             runtime_notes: {
-                let w = provision.as_ref().map(|p| p.folder_warnings.clone());
-                let w = w.unwrap_or_default();
-                // A useless `openvino_dir` says itself what is used instead.
-                let openvino = w
-                    .openvino
-                    .or_else(crate::backend::libs::openvino_dir_override_warning);
-                openvino.into_iter().chain(w.onnxruntime).collect()
+                let notes = provision.as_ref().map(|p| p.folder_warnings.clone());
+                let mut notes = notes.unwrap_or_default();
+                notes.extend(crate::backend::libs::openvino_dir_override_warning());
+                notes
             },
             devices: if reg.runtime_info.available_devices.is_empty() {
                 "none".to_string()

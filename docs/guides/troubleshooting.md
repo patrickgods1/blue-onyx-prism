@@ -79,9 +79,11 @@ recovery actions restart it:
 
 ## `Unable to find the openvino_c library`
 
-**Cause.** The OpenVINO runtime is not where the service looks for it.
+**Cause.** The OpenVINO runtime is not where the service looks for it. The service starts all the same, so
+Home and the log say this, and no model runs on OpenVINO until it is found.
 
-**Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`.
+**Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`. Then
+[restart the service](install.md#controlling-the-service) or the program.
 On Windows the release zip and the MSI ship the Visual C++ runtime next to the exe; a build of your
 own needs the Visual C++ redistributable.
 
@@ -92,7 +94,8 @@ own needs the Visual C++ redistributable.
 downloads, as if the key were not set, and the warning says which one. With `auto_download` off and no other
 runtime there, no model runs until you download one (*Config*, *Resources*).
 
-**Fix.** Correct the key in the config file, or remove it to go on with the downloaded runtime. Then
+**Fix.** Correct the key in the config file, or remove it. `openvino_dir` must name the install folder, the one
+that contains `runtime`; `onnxruntime_dir` the folder that directly holds the library. Then
 [restart the service](install.md#controlling-the-service) or the program. The service never changes the key
 itself.
 

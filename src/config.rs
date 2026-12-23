@@ -1589,7 +1589,7 @@ impl Config {
 
     /// The folder `openvino_dir` names (resolved against the exe dir), if OpenVINO is in it. One
     /// that is gone, empty or mistyped counts as not named, so that it never keeps the service
-    /// from starting ([`crate::resources::provision::FolderWarnings`] tells of it). The ONNX
+    /// from starting ([`crate::resources::provision::folder_warnings`] tells of it). The ONNX
     /// Runtime lookup has the same rule for `onnxruntime_dir`
     /// ([`crate::backend::libs::OrtLookup::source`]).
     pub(crate) fn usable_openvino_dir(&self) -> Option<PathBuf> {

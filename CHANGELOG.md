@@ -138,11 +138,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   deleted (by antivirus software, for example), the repaired copy waited beside it for the next start of the
   service, but the server restarted itself again and again to load it. Now it does not, and the log says to
   restart the service or the program.
-- **A restart no longer ends the server when no runtime loads.** If an installed runtime turns out not to work
-  and there is no other, the server keeps serving its pages and the models show why they failed. Before, the
-  program ended.
-- **Restart server no longer loses saved settings.** When the new settings could not start (a wrong
-  `openvino_dir`) or the config file was damaged, the server went back to the settings of its last start, and
+- **The server no longer ends when no runtime loads.** If an installed runtime turns out not to work and there is
+  no other, the server keeps serving its pages and the models show why they failed, at its start and after a
+  restart. Before, the program ended, and a service was started again and again.
+- **Restart server no longer loses saved settings.** When the new settings could not start (an `openvino_dir`
+  whose library does not load) or the config file was damaged, the server went back to the settings of its last start, and
   the next save wrote those over the file. Now it goes back to what ran, with everything saved and applied
   since.
 - **A deleted or mistyped `openvino_dir` or `onnxruntime_dir` no longer keeps the service from starting.** When
@@ -151,9 +151,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   and Home and the log say which setting to correct. Your config is not changed.
 - **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
   loaded yet: *Restart server* is enough.
-- **A repaired runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of the CUDA
-  libraries that had lost a file while in use was never used, also not after a restart of the service. The model,
-  the Download button and the *Resources* row now say that a restart of the service or the program is needed.
+- **A repaired or updated runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of
+  the CUDA libraries that had lost a file while in use was never used, also not after a restart of the service, and
+  an update of a runtime no model uses stayed beside the old one. The model, the Download button and the
+  *Resources* row now say that a restart of the service or the program is needed.
 - **Linux packages: the service runs the package's program after a change from the release archive.** The unit
   file of the archive's install script stayed in `/etc/systemd/system` and hid the package's. The deb and rpm
   packages now rename it, or print a warning with the commands when it was edited.

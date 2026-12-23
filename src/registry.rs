@@ -1026,8 +1026,8 @@ impl ModelRegistry {
     /// serving while this one loads: a model's first candidate that has no memory beside the
     /// old copy asks `previous` to give it up ([`Self::yield_model`]).
     ///
-    /// `without_runtime`: start also when no runtime loads (every model then fails with the reason),
-    /// for a server that would end otherwise.
+    /// `without_runtime`: start also when no runtime loads (every model then fails with the reason,
+    /// and the pages say what to correct), for a server that would end otherwise.
     pub fn start_replacing(
         config: &Config,
         metrics: &Arc<Metrics>,
@@ -1078,11 +1078,7 @@ impl ModelRegistry {
                 // Fresh install: the runtimes are being downloaded (or must be fetched); serve
                 // HTTP with the models waiting / failed instead of exiting.
                 warn!("{e:#} (the missing runtime is being provisioned)");
-            } else if without_runtime
-                || provision.is_some_and(|p| p.folder_warnings.iter().next().is_some())
-            {
-                // A folder that is gone or mistyped in the config must not end the service: the web
-                // UI says what to correct.
+            } else if without_runtime {
                 warn!("{e:#}; going on without a runtime: no model runs until one loads");
             } else {
                 return Err(e);

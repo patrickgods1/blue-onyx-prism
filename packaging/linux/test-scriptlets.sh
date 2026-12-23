@@ -334,6 +334,14 @@ for how in "deb install:debian/postinst configure" "deb upgrade:debian/postinst 
   expect_out "Warning: $HIDES hides"
   [ -L "$HIDES" ] || fail "the link is gone"
 
+  setup "the unit is masked (${how%%:*})"
+  ln -s /dev/null "$HIDES"
+  run "$script" "$@"
+  expect_no_out 'hides'
+  expect_no_call 'systemctl reenable'
+  [ "$(readlink "$HIDES")" = /dev/null ] || fail "the unit is not masked any more"
+  expect_no_file "$ASIDE"
+
   # Its enable link could not be corrected.
   setup "the archive's unit file where systemd does not run (${how%%:*})"
   rm -rf "$ROOT/run/systemd/system"

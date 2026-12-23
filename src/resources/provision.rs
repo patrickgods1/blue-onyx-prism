@@ -17,9 +17,8 @@
 //! - **Updates** (an installed runtime or model file from an older pin, [`Need::update_from`]):
 //!   queued like any need but blocking no model, which keeps running on the installed version; a
 //!   loaded runtime's update is used after the process restarts (`manager::in_use`). Before
-//!   planning, a staged update of a runtime this generation loads is swapped in and a runtime
-//!   that a crash left missing mid-swap is put back; a staged update of a runtime nothing loads
-//!   stays as it is (the Resources card shows it with its size; Remove deletes it).
+//!   planning, what waits beside any runtime that is not in use is swapped in, when it is the
+//!   catalog's version, and a runtime that a crash left missing mid-swap is put back.
 //! - **`auto_download: false`**: nothing is downloaded; blocked models are `Failed` with
 //!   [`Resolution::manual_message`] (the missing resources and the command to run).
 //! - Downloads are queued model files first, then CPU-fallback runtimes (small, so something can
@@ -224,34 +223,25 @@ impl Provisioner {
         let root = config.data_root();
         let hw = crate::backend::detect::hardware();
         // Before anything looks at what is installed: a runtime a crash left missing in the
-        // middle of an update's swap is put back (RA resources-10), and the staged update of a
-        // runtime this generation loads is swapped in, as loading it would (RA resources-11).
+        // middle of an update's swap is put back (RA resources-10), and what was downloaded for a
+        // runtime in use is put in place (RA resources-11), also beside what is left of a damaged
+        // one, which would be planned again. Not for one that is still in use.
         for target in manager::runtime_targets(&root) {
             manager::recover_missing(&root, &target);
         }
-        for dir in runtime_dirs(config, &root, loaded_ort, hw) {
-            manager::apply_pending(&dir);
-        }
-        let plan = || {
-            let mut installed = resolve::detect_installed(config, &root, None);
-            installed.extra_models = self.opts.extra_models.clone();
-            if loaded_ort.is_some() {
-                installed.active_ort = loaded_ort;
+        let here = catalog::Platform::current();
+        for r in catalog::for_platform(here.os, here.arch).filter(|r| r.kind.is_runtime()) {
+            let dir = root.join(r.dest);
+            if manager::waits_for_next_start(r, &dir) {
+                manager::apply_pending(&dir);
             }
-            let resolution = resolve::needed(config, hw, &installed);
-            (installed, resolution)
-        };
-        let (mut installed, mut resolution) = plan();
-        // An ONNX Runtime or CUDA install that lost a file is found by nothing above, but its
-        // repair may wait beside it: downloaded while it was in use, and never downloaded again.
-        let wanted = resolution.needs.iter().chain(&resolution.optional);
-        let repaired = wanted
-            .filter(|n| n.resource.kind.is_runtime())
-            .filter(|n| manager::apply_pending(&root.join(n.resource.dest)))
-            .count();
-        if repaired > 0 {
-            (installed, resolution) = plan();
         }
+        let mut installed = resolve::detect_installed(config, &root, None);
+        installed.extra_models = self.opts.extra_models.clone();
+        if loaded_ort.is_some() {
+            installed.active_ort = loaded_ort;
+        }
+        let resolution = resolve::needed(config, hw, &installed);
         if resolution.ort_activation().is_some() {
             match manager::apply_ort_activation(&resolution, &root) {
                 Ok(Some(f)) if loaded_ort.is_none() => {
@@ -365,80 +355,70 @@ impl Provisioner {
             auto_download: config.auto_download,
             in_flight,
             installed: installed.resources,
-            folder_warnings: FolderWarnings::of(config),
+            folder_warnings: folder_warnings(config),
         }
     }
 }
 
-/// Warnings of config keys that name a runtime folder without the runtime's library.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FolderWarnings {
-    /// Of `openvino_dir`.
-    pub openvino: Option<String>,
-    /// Of `onnxruntime_dir`.
-    pub onnxruntime: Option<String>,
-}
-
-impl FolderWarnings {
-    /// The warnings of `config` now: what is named, what is used instead and what to do. None of a
-    /// key that is not set or names a folder that is used.
-    pub fn of(config: &Config) -> Self {
-        use crate::backend::libs::{self, OrtSource};
-        let root = config.data_root();
-        let openvino = config.openvino_dir.as_deref().and_then(|named| {
-            if config.usable_openvino_dir().is_some() {
-                return None;
-            }
-            let held = libs::openvino_folder_fixed()
-                .then(libs::loaded_openvino_c)
-                .flatten();
-            let dir = libs::openvino_install_dir(config.openvino_dir_effective().as_deref());
-            Some(folder_warning(&UselessFolder {
-                key: "openvino_dir",
-                title: "OpenVINO",
-                file: &libs::openvino_c_file_name(),
-                named: crate::resolve_path(named),
-                held,
-                other: dir
-                    .filter(|d| libs::holds_openvino(d))
-                    .or_else(libs::loaded_openvino_c),
-                target: root.join(libs::BUNDLED_DIR_NAME),
-                auto_download: config.auto_download,
-            }))
-        });
-        let onnxruntime = config.onnxruntime_dir.as_deref().and_then(|named| {
-            let named = crate::resolve_path(named);
-            let found = config.ort_options().find();
-            // The folder of the downloads itself: each is in a folder of its own in it.
-            let inside = |lib: &std::path::PathBuf| lib.starts_with(&named);
-            if !cfg!(feature = "onnxruntime")
-                || found.source == OrtSource::Config
-                || found.library.as_ref().is_some_and(inside)
-            {
-                return None;
-            }
-            Some(folder_warning(&UselessFolder {
+/// What to tell of the keys of `config` that name a runtime folder without the runtime's library:
+/// what is named, what is used instead now and what to do. Nothing of a key that is not set or names
+/// a folder that is used.
+pub fn folder_warnings(config: &Config) -> Vec<String> {
+    use crate::backend::libs::{self, OrtSource};
+    let root = config.data_root();
+    let mut out = Vec::new();
+    if let Some(named) = &config.openvino_dir
+        && config.usable_openvino_dir().is_none()
+    {
+        let held = libs::openvino_folder_fixed()
+            .then(libs::loaded_openvino_c)
+            .flatten();
+        let dir = libs::openvino_install_dir(config.openvino_dir_effective().as_deref());
+        out.push(folder_warning(&UselessFolder {
+            key: "openvino_dir",
+            title: "OpenVINO",
+            file: &libs::openvino_c_file_name(),
+            expected: "the OpenVINO install folder, which contains the folder runtime",
+            named: crate::resolve_path(named),
+            held,
+            // Where the load looks: the folder chosen, else what the finder finds (the system's).
+            other: dir
+                .filter(|d| libs::holds_openvino(d))
+                .or_else(openvino_sys::library::find),
+            by_env: false,
+            target: root.join(libs::BUNDLED_DIR_NAME),
+            auto_download: config.auto_download,
+        }));
+    }
+    if let Some(named) = &config.onnxruntime_dir
+        && cfg!(feature = "onnxruntime")
+    {
+        let named = crate::resolve_path(named);
+        let found = config.ort_options().find();
+        // The folder of the downloads itself counts too: each is in a folder of its own in it.
+        let used = found.source == OrtSource::Config
+            || found
+                .library
+                .as_ref()
+                .is_some_and(|lib| lib.starts_with(&named));
+        if !used {
+            out.push(folder_warning(&UselessFolder {
                 key: "onnxruntime_dir",
                 title: "ONNX Runtime",
                 file: libs::ort_library_file_name(),
+                expected: "the folder that directly holds this file",
                 named,
                 held: crate::backend::held_onnxruntime(),
                 other: found
                     .library
                     .and_then(|lib| lib.parent().map(std::path::Path::to_path_buf)),
+                by_env: found.source == OrtSource::Env,
                 target: root.join(libs::ORT_DIR_NAME),
                 auto_download: config.auto_download,
-            }))
-        });
-        Self {
-            openvino,
-            onnxruntime,
+            }));
         }
     }
-
-    pub fn iter(&self) -> impl Iterator<Item = &String> {
-        self.openvino.iter().chain(&self.onnxruntime)
-    }
+    out
 }
 
 /// A runtime folder the config names although the runtime's library is not in it.
@@ -447,11 +427,15 @@ struct UselessFolder<'a> {
     title: &'a str,
     /// The library's file name.
     file: &'a str,
+    /// The folder the key is for.
+    expected: &'a str,
     named: std::path::PathBuf,
     /// The library this process loaded, which it keeps.
     held: Option<std::path::PathBuf>,
     /// The folder (OpenVINO of the system: the library) that is used instead.
     other: Option<std::path::PathBuf>,
+    /// `ORT_DYLIB_PATH` names [`Self::other`].
+    by_env: bool,
     /// Where a download goes.
     target: std::path::PathBuf,
     auto_download: bool,
@@ -460,67 +444,39 @@ struct UselessFolder<'a> {
 fn folder_warning(f: &UselessFolder<'_>) -> String {
     let (key, title) = (f.key, f.title);
     let what = format!(
-        "{key} names {}, where {title} is missing ({}).",
+        "{key} names {}, but {title} ({}) is not there.",
         f.named.display(),
         f.file
     );
     if f.other.is_none() && f.held.is_none() && f.auto_download && f.named == f.target {
-        return format!("{what} It is downloaded into that folder when a model needs it.");
+        return format!("{what} The server downloads it into that folder when a model needs it.");
     }
     let instead = match (&f.held, &f.other) {
         (Some(held), other) if !other.as_ref().is_some_and(|o| held.starts_with(o)) => format!(
             "{} stays in use until the service or the program is restarted.",
             held.display()
         ),
+        (_, Some(other)) if f.by_env => format!(
+            "{} is used instead, because {} names it.",
+            other.display(),
+            crate::backend::libs::ENV_ORT_DYLIB_PATH
+        ),
         (_, Some(other)) => format!("{} is used instead.", other.display()),
         _ if f.auto_download => format!(
-            "It is downloaded into {} instead when a model needs it.",
+            "The server downloads it into {} when a model needs it.",
             f.target.display()
         ),
-        _ => format!("No other {title} was found: download it (Config > Resources)."),
+        _ => format!(
+            "No other {title} was found when the server started: download it (Config > Resources), \
+             then press Restart server."
+        ),
     };
     format!(
-        "{what} {instead} Correct {key} in the config file, or remove it to use the downloaded \
-         {title}, then restart the service or the program."
+        "{what} It must name {}. {instead} Correct or remove {key} in the config file (or the option \
+         --{}), then restart the service or the program.",
+        f.expected,
+        key.replace('_', "-")
     )
-}
-
-/// The install folders of the runtimes a generation of `config` loads (see `backend::Runtimes`):
-/// OpenVINO from the download root unless `openvino_dir` names one of the user's; the ONNX Runtime
-/// the loader finds, unless an earlier generation of this process loaded one already; the CUDA
-/// libraries with the CUDA flavor on an NVIDIA machine. A staged update of a runtime outside this
-/// list is left for the start that loads it ([`manager::apply_pending`] only swaps our installs).
-fn runtime_dirs(
-    config: &Config,
-    root: &std::path::Path,
-    loaded_ort: Option<Flavor>,
-    hw: &crate::backend::detect::HardwareInfo,
-) -> Vec<std::path::PathBuf> {
-    use crate::backend::libs;
-    let mut dirs = Vec::new();
-    if config.usable_openvino_dir().is_none() {
-        dirs.push(root.join(libs::BUNDLED_DIR_NAME));
-    }
-    if cfg!(feature = "onnxruntime") && loaded_ort.is_none() {
-        let env = std::env::var_os(libs::ENV_ORT_DYLIB_PATH)
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from);
-        let lookup = libs::find_onnxruntime_from(
-            config.onnxruntime_dir.as_deref(),
-            env.as_deref(),
-            &root.join(libs::ORT_DIR_NAME),
-        );
-        if let Some(dir) = lookup.library.as_deref().and_then(std::path::Path::parent) {
-            let cuda = libs::read_ort_flavor(dir).and_then(|f| Flavor::parse(&f))
-                == Some(Flavor::Cuda)
-                && hw.has_vendor(crate::backend::detect::GpuVendor::Nvidia);
-            dirs.push(dir.to_path_buf());
-            if cuda {
-                dirs.push(root.join(catalog::CUDA_LIBS_DEST));
-            }
-        }
-    }
-    dirs
 }
 
 /// Download order: model files, then CPU fallbacks (they block nothing and are small, so a
@@ -559,8 +515,8 @@ pub struct Provision {
     in_flight: std::collections::HashSet<String>,
     /// Ids of the runtimes and libraries that were installed when this plan was made.
     installed: BTreeSet<String>,
-    /// What is wrong with the runtime folders the config names.
-    pub folder_warnings: FolderWarnings,
+    /// What is wrong with the runtime folders the config names ([`folder_warnings`]).
+    pub folder_warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for Provision {
@@ -785,7 +741,7 @@ impl Provision {
             auto_download: config.auto_download,
             in_flight: Default::default(),
             installed: BTreeSet::new(),
-            folder_warnings: FolderWarnings::default(),
+            folder_warnings: Vec::new(),
         }
     }
 
@@ -1170,14 +1126,9 @@ pub(crate) mod tests {
                 };
                 let warned = || {
                     let w = Provisioner::new().prepare(&config, None).folder_warnings;
-                    assert_eq!(w, FolderWarnings::of(&config));
-                    let (one, none) = if openvino {
-                        (w.openvino, w.onnxruntime)
-                    } else {
-                        (w.onnxruntime, w.openvino)
-                    };
-                    assert_eq!(none, None);
-                    one.expect("a warning")
+                    assert_eq!(w, folder_warnings(&config));
+                    assert_eq!(w.len(), 1, "{w:?}");
+                    w.into_iter().next().unwrap()
                 };
                 let named = crate::resolve_path(&folder).display().to_string();
                 let res = planned(&config);
@@ -1185,15 +1136,18 @@ pub(crate) mod tests {
                 let w = warned();
                 assert!(w.contains(key) && w.contains(&named), "{w}");
                 assert!(w.contains("in the config file"), "{w}");
-                assert!(w.contains("No other"), "nothing is downloaded: {w}");
-                let auto = Config {
-                    auto_download: true,
-                    ..config.clone()
-                };
-                let w = FolderWarnings::of(&auto);
-                let w = w.iter().next().unwrap();
-                let into = format!("downloaded into {}", root.display());
-                assert!(w.contains(&into), "{w}");
+                assert!(w.contains("It must name the"), "{w}");
+                // Where the system has an OpenVINO, that one is used.
+                if !openvino || openvino_sys::library::find().is_none() {
+                    assert!(w.contains("No other"), "nothing is downloaded: {w}");
+                    let auto = Config {
+                        auto_download: true,
+                        ..config.clone()
+                    };
+                    let w = folder_warnings(&auto).remove(0);
+                    let into = format!("downloads it into {}", root.display());
+                    assert!(w.contains(&into), "{w}");
+                }
 
                 install(&dir, res, res.version);
                 assert!(!needs(&config, res), "{}", folder.display());
@@ -1230,22 +1184,52 @@ pub(crate) mod tests {
         config.auto_download = true;
         config.openvino_dir = Some(dir.join("openvino"));
         config.onnxruntime_dir = Some(dir.join("onnxruntime"));
-        let w = FolderWarnings::of(&config);
-        for w in w.iter() {
-            assert!(w.contains("downloaded into that folder"), "{w}");
+        let w = folder_warnings(&config);
+        assert_eq!(w.len(), if cfg!(feature = "onnxruntime") { 2 } else { 1 });
+        for w in &w {
+            // Where the system has an OpenVINO, that one is used.
+            if w.starts_with("openvino_dir") && openvino_sys::library::find().is_some() {
+                continue;
+            }
+            assert!(w.contains("downloads it into that folder"), "{w}");
             assert!(!w.contains("remove"), "{w}");
         }
-        assert_eq!(
-            w.iter().count(),
-            if cfg!(feature = "onnxruntime") { 2 } else { 1 }
-        );
         crate::test_dirs::put_openvino(&dir.join("openvino"));
         crate::test_dirs::put_onnxruntime(&dir.join("onnxruntime/cpu"));
-        assert_eq!(FolderWarnings::of(&config), FolderWarnings::default());
+        assert_eq!(folder_warnings(&config), Vec::<String>::new());
     }
 
-    /// A user's own runtime is used as it is, whatever was downloaded: nothing is planned, no
-    /// update is put in place for it and nothing is warned about.
+    /// What this process holds goes on, whatever is found now; and who chose the other one is named.
+    #[test]
+    fn the_folder_warning_names_what_is_used() {
+        let text = |held: Option<&str>, other: Option<&str>, by_env| {
+            folder_warning(&UselessFolder {
+                key: "onnxruntime_dir",
+                title: "ONNX Runtime",
+                file: "libonnxruntime.so",
+                expected: "the folder",
+                named: "/named".into(),
+                held: held.map(Into::into),
+                other: other.map(Into::into),
+                by_env,
+                target: "/data/onnxruntime".into(),
+                auto_download: true,
+            })
+        };
+        let restart = "/old/lib.so stays in use until the service or the program is restarted.";
+        for other in [None, Some("/new")] {
+            let w = text(Some("/old/lib.so"), other, false);
+            assert!(w.contains(restart) && !w.contains("/new"), "{w}");
+        }
+        let w = text(Some("/new/lib.so"), Some("/new"), false);
+        assert!(w.contains(". /new is used instead. "), "{w}");
+        let w = text(None, Some("/new"), true);
+        assert!(w.contains("because ORT_DYLIB_PATH names it"), "{w}");
+        assert!(w.contains("(or the option --onnxruntime-dir)"), "{w}");
+    }
+
+    /// A user's own runtime is used as it is, whatever was downloaded: nothing is planned, nothing is
+    /// put into its folder and nothing is warned about.
     #[test]
     fn a_users_own_runtime_is_never_replaced() {
         if !crate::test_dirs::in_own_process(
@@ -1269,14 +1253,15 @@ pub(crate) mod tests {
             if openvino {
                 crate::test_dirs::put_openvino(&own);
                 config.openvino_dir = Some(own.clone());
-                assert_eq!(config.openvino_dir_effective(), Some(own));
+                assert_eq!(config.openvino_dir_effective(), Some(own.clone()));
             } else {
                 crate::test_dirs::put_onnxruntime(&own);
-                config.onnxruntime_dir = Some(own);
+                config.onnxruntime_dir = Some(own.clone());
             }
             assert!(!needs(&config, res), "{device}");
-            assert_eq!(FolderWarnings::of(&config), FolderWarnings::default());
-            assert!(staged.is_dir());
+            assert_eq!(folder_warnings(&config), Vec::<String>::new());
+            assert!(!own.join(manager::MANIFEST_FILE).exists());
+            assert!(!staged.exists(), "it goes to the downloaded copy");
         }
     }
 
@@ -1363,6 +1348,36 @@ pub(crate) mod tests {
             assert_eq!(needs(&config, res), in_use, "{device}");
             assert_eq!(target.join("lib").is_file(), !in_use);
             assert_eq!(staged.exists(), in_use);
+        }
+    }
+
+    /// The same for every runtime there is here, the CUDA libraries too, also when no model needs it
+    /// and when what it replaces is whole but older.
+    #[test]
+    fn what_waits_beside_any_runtime_goes_in_at_the_next_start() {
+        for damaged in [true, false] {
+            let dir = crate::test_dirs::TempDir::new("provision-waits");
+            let config = config_on("openvino:cpu", &dir);
+            let here = catalog::Platform::current();
+            let all: Vec<&Resource> = catalog::for_platform(here.os, here.arch)
+                .filter(|r| r.kind.is_runtime())
+                .collect();
+            for res in &all {
+                let target = dir.join(res.dest);
+                if damaged {
+                    put_manifest(&target, res, res.version, &["lib"]);
+                } else {
+                    put_manifest(&target, res, "0.1", &[]);
+                }
+                let staged = manager::pending_dir(&target).unwrap();
+                put_manifest(&staged, res, res.version, &["lib"]);
+                std::fs::write(staged.join("lib"), b"new").unwrap();
+            }
+            Provisioner::new().prepare(&config, None);
+            for res in all {
+                let there = dir.join(res.dest).join("lib").is_file();
+                assert!(there, "{} (damaged: {damaged})", res.id);
+            }
         }
     }
 

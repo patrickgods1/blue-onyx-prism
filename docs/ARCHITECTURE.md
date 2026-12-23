@@ -390,10 +390,13 @@ flowchart TD
   config fails to start, the previous one is restored.
 - **A restart never ends a server that was serving.** The first attempt is strict: it fails when no runtime
   loads and nothing is missing, so an `openvino_dir` whose library does not load brings the previous config
-  back. (One without a library is not strict: [it counts as not named](#openvino-runtime).) The attempt that
-  restores the previous config starts without any runtime if it must (`without_runtime` of
-  `ModelRegistry::start_replacing`): its models fail with the reason, HTTP and the pages stay up. The very
-  first start of a process is strict too.
+  back. The attempt that restores the previous config starts without any runtime if it must
+  (`without_runtime` of `ModelRegistry::start_replacing`): its models fail with the reason, HTTP and the pages
+  stay up.
+- **The first start of a process needs no runtime either.** There is no config to go back to, and a process
+  that ends would only be started again by its service manager, over and over, with no page to say why. It does
+  not try again by itself: once the cause is gone, *Restart server* or a restart of the service loads the
+  runtime (one that is downloaded is loaded without either, when no copy of it is in use).
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
   (`AppState::running`), never what it started with, plus the saved settings only the next process applies
   (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
@@ -842,10 +845,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
     load, the plan and the elevated run's preflight see the same folder.
   - The choke point admits the folder it is handed at the load: a library that appears in a named folder after
     the preflight is judged there ([Elevated runs](#elevated-runs)).
-  - `provision::FolderWarnings` says which key, which folder, what is used and what to do: in the log at every
-    server start, and on Home (made with the generation's plan, so a page reads no disk for it). The config is
-    never rewritten.
-  - Such a config also starts when no runtime loads at all (`ModelRegistry::start_replacing`).
+  - `provision::folder_warnings` says which key, which folder, what belongs there, what is used and what to do:
+    in the log at every server start, and on Home (made with the generation's plan, so a page reads no disk for
+    it). Home shows it beside the warning that `OPENVINO_INSTALL_DIR` decides. The config is never rewritten.
 - OpenVINO is found through `openvino-finder`. On Windows `OPENVINO_INSTALL_DIR` points it at
   `<download root>/openvino` when that folder is present; on Unix `backend/libs.rs` loads `openvino_c` by path
   from there. Without that folder the OS library path is used.
@@ -1241,14 +1243,19 @@ flowchart TD
   inplace -->|"a model waits for this runtime"| gen["New registry generation loads it"]
 ```
 
-The service applies the staged update in its own process too when a new generation loads that runtime and this
-process has not loaded it yet (`manager::in_use`'s `apply_pending`, from `Provisioner::prepare`). On Windows a
-rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also catches a
-process that takes no in-use lock.
-
-A repair can wait beside an install that has lost its library. The lookup does not find that folder, so
-`prepare` also applies what waits beside each runtime the plan needs or offers, and then plans once more. When
+Before every plan the service applies what waits itself (`Provisioner::prepare`): for every runtime of this
+platform in the download root, also one no model uses and one that has lost its library, when the staged copy is
+the catalog's version (`in_use::waits_for_next_start`, `apply_pending`). The in-use lock refuses one that a
+process has loaded. So "restart the service to use it" holds for all of them, except in an elevated server, which
+[never swaps one in](#what-an-elevated-run-pins-and-skips): there the *Resources* row keeps *Delete files*. When
 the whole folder is gone, with its manifest, the staged copy is left alone and the runtime is downloaded again.
+
+On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
+catches a process that takes no in-use lock.
+
+An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
+(`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
+loads it.
 
 ### Loading an installed runtime
 
@@ -3012,7 +3019,8 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   `/etc/systemd/system/blue-onyx-prism.service`, which systemd prefers to the package's in `/usr/lib`. The deb
   and rpm scripts, on an install and on an upgrade, move it aside when it is what `bop_install_unit` writes for
   its program folder, and enable the service again only if it was (`bop_unhide_unit`). Any other file, a link,
-  and every one where systemd does not run stay, with a warning. Drop-ins stay.
+  and every one where systemd does not run stay, with a warning. A link to `/dev/null` stays without one: the
+  admin masked the unit. Drop-ins stay.
 - Removing a package or purging ends what else runs as the account before its data and the account go.
 - **macOS `stdout.log`** is in `/var/log/blue-onyx-prism-launchd`, root's own folder, because newsyslog rotates it
   as root; the daemon only writes the file, so the installer makes it. A test compares the paths in the plist,

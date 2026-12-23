@@ -157,7 +157,8 @@ bop_prepare_data() {
 # point at the data root.
 # WITH_RUNTIMES=1 (archive flow) also names the bundled, root-owned openvino/ and onnxruntime/
 # dirs (a runtime named by openvino_dir / onnxruntime_dir is user-managed: never downloaded or
-# replaced); 0 (packages) leaves them out so the service downloads runtimes into download_dir.
+# replaced while its library is there); 0 (packages) leaves them out so the service downloads
+# runtimes into download_dir.
 bop_seed_config() {
   _inst="$1"; _data="$2"; _cfg="$3"; _rt="$4"
   keys="  \"download_dir\": \"$_data\",
@@ -196,11 +197,13 @@ bop_remove_legacy_unit() {
 # archive's program. One that is as that script wrote it goes out of the way, under a name systemd
 # does not read; any other (edited, a link, of a release with another template) is the user's: a
 # warning says what to do. The link that enables the service names the file, so it is made again,
-# only when it was there. Where systemd does not run that cannot be done, so nothing is moved. Never
-# fails.
+# only when it was there. Where systemd does not run that cannot be done, so nothing is moved. A
+# masked unit stays as it is, without a warning. Never fails.
 bop_unhide_unit() {
   _bop_etc=/etc/systemd/system/blue-onyx-prism.service
   [ -e "$_bop_etc" ] || [ -L "$_bop_etc" ] || return 0
+  # Masked by the admin (systemctl mask), so that nothing starts it.
+  [ "$(readlink "$_bop_etc" 2>/dev/null)" != /dev/null ] || return 0
   if bop_have_systemd && bop_is_archive_unit "$1" "$_bop_etc"; then
     _bop_aside="$_bop_etc.from-archive"
     _bop_n=0

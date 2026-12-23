@@ -7,11 +7,11 @@
 //! while it can take that lock exclusively ([`place`]); otherwise the new version is kept, complete
 //! and with its manifest, as `<parent>/.<name>.pending`, and the next process that loads the
 //! runtime swaps it in before loading ([`before_load`]): an update of a loaded runtime is used
-//! after a restart. The service also applies it when it plans a generation that loads the runtime
-//! ([`apply_pending`]); a staged update of a runtime the config no longer loads is left as it is
-//! (shown with its size on the Resources card, where Remove deletes it, also when the install it
-//! was meant for is gone). A swap that a crash cut between its two renames is put back before a
-//! load ([`before_load`], `super::leftovers`).
+//! after a restart. The service also applies the catalog's version when it plans a generation, for
+//! every runtime, also one the config does not load ([`waits_for_next_start`], [`apply_pending`]).
+//! What waits for an install that is gone, or is of an older pin, is left as it is (shown with its
+//! size on the Resources card, where Remove deletes it). A swap that a crash cut between its two
+//! renames is put back before a load ([`before_load`], `super::leftovers`).
 //!
 //! Why not swap in place: on Windows the directory of a loaded DLL cannot be renamed, so the swap
 //! failed and was retried for the whole backoff series; on Unix the rename works, but libraries a
@@ -78,11 +78,11 @@ pub fn staged_version(id: &str, target: &Path) -> Option<String> {
         .map(|m| m.version)
 }
 
-/// `res` is downloaded for `target`, but only a later process start puts it in place: the copy
-/// there, an older version or what is left of a damaged one, is in use. Not when the copy there is
-/// whole: what lies beside it then is left from an earlier update.
+/// `res`, in this version, is downloaded for `target`, but only a later start puts it in place: the
+/// copy there, an older version or what is left of a damaged one, is in use. Not when the copy there
+/// is whole: what lies beside it then is left from an earlier update.
 pub(crate) fn waits_for_next_start(res: &Resource, target: &Path) -> bool {
-    staged_version(res.id, target).is_some()
+    staged_version(res.id, target).is_some_and(|v| v == res.version)
         && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id)
         && !is_installed(res, target)
 }
@@ -237,9 +237,9 @@ pub fn before_load(dir: &Path) {
     }
 }
 
-/// Before a generation loads the runtime in `dir` (`Provisioner::prepare`, RA resources-11): swap
-/// in a staged update now, as [`before_load`] would right after, while no process has it loaded.
-/// Nothing when this process loaded it already or it is no install of ours. True when applied.
+/// Before a generation is planned (`Provisioner::prepare`, RA resources-11), or before the load when
+/// what is in `dir` lacks its library: swap in a staged update now, as [`before_load`] would, while no
+/// process has it loaded. Nothing when this process loaded it already or it is no install of ours. True when applied.
 pub(crate) fn apply_pending(dir: &Path) -> bool {
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return false;
@@ -607,6 +607,26 @@ mod tests {
         assert_eq!(content(&target), b"v2");
         assert!(!pending.exists());
         assert!(!apply_pending(&target), "nothing staged any more");
+    }
+
+    /// A copy of another version than the catalog's, left by an older release, says nothing.
+    #[test]
+    fn only_the_catalogs_version_waits_for_the_next_start() {
+        let root = tmp("waits");
+        let res = openvino();
+        let target = root.join("openvino");
+        let pending = pending_dir(&target).unwrap();
+        install(&pending, res.id, res.version, b"v2");
+        assert!(!waits_for_next_start(res, &target), "nothing to replace");
+        install(&target, res.id, "old", b"v1");
+        assert!(waits_for_next_start(res, &target));
+        std::fs::remove_file(target.join("lib.bin")).unwrap();
+        assert!(waits_for_next_start(res, &target), "a damaged one");
+        install(&pending, res.id, "older", b"v0");
+        assert!(!waits_for_next_start(res, &target));
+        install(&pending, res.id, res.version, b"v2");
+        install(&target, res.id, res.version, b"v2");
+        assert!(!waits_for_next_start(res, &target), "whole");
     }
 
     /// RA resources-10: a runtime missing after a swap that a crash cut between its renames is

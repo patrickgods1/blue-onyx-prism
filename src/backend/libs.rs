@@ -240,9 +240,14 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
     };
 
     // Our install: apply an update downloaded while it was in use, and mark it in use so the
-    // downloader never swaps it under this process (`resources::manager::in_use`).
+    // downloader never swaps it under this process (`resources::manager::in_use`). One without the
+    // library is not in use, so that its repair is put in place as soon as it is downloaded; unless
+    // the repair waits beside it already. (One that is gone may be put back by `before_load`.)
     if let Some(dir) = &install_dir {
-        crate::resources::manager::before_load(dir);
+        use crate::resources::manager::{apply_pending, before_load};
+        if holds_openvino(dir) || !dir.is_dir() || apply_pending(dir) {
+            before_load(dir);
+        }
     }
     // After the swap: the folder as it will be loaded (S1d).
     if let Some(dir) = &install_dir {

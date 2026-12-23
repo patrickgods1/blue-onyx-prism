@@ -339,7 +339,7 @@ footer a { color: var(--muted); }
 }
 h3 { font-size: var(--fs-lg); margin: var(--sp-5) 0 var(--sp-2); }
 h4 { font-size: var(--fs-md); margin: var(--sp-4) 0 var(--sp-1); }
-.warn { background: var(--warn-bg); color: var(--warn-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
+.warn { background: var(--warn-bg); color: var(--warn-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); overflow-wrap: anywhere; }
 /* A note that informs (Collect's privacy line): the info tone, boxed like `.warn`. */
 .note-info { background: var(--info-bg); color: var(--info-fg); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); }
 .error-text { color: var(--err-fg); }

@@ -556,7 +556,8 @@ pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
 /// What a restart that fails goes back to: `running`, what the leaving generation runs (every
 /// change it applied is in it), with the settings of `saved` that wait for the next process
 /// ([`PROCESS_GLOBALS`]). No restart of the server applies those, so none of them made it fail, and
-/// taking them back would lose them. Not so the runtime folders: a wrong one makes it fail.
+/// taking them back would lose them. Not so the runtime folders: one whose library does not load
+/// makes it fail.
 pub fn restart_fallback(running: &Config, saved: &Config) -> Config {
     overlay(running, saved, |k| {
         PROCESS_GLOBALS.contains(&k) && !RUNTIME_FOLDERS.contains(&k)

@@ -935,8 +935,11 @@ fn download_row(
         ),
         (_, s) => s.as_str().to_string(),
     };
-    let repair =
-        !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
+    // Not in an elevated server: it never puts one in place, so there it can still be deleted.
+    let repair = !on_disk
+        && pending.is_some()
+        && !crate::backend::load_guard::checks_folders()
+        && manager::waits_for_next_start(r, &target_dir(config, r));
     let state_text = if repair {
         "downloaded, but the damaged copy it replaces is in use; restart the service or the \
          program to use it"
@@ -946,7 +949,7 @@ fn download_row(
     };
     // A pending update alone can be removed too (RA resources-11).
     let present = on_disk || pending.is_some();
-    let blocked = if repair && (need.is_some() || optional) {
+    let blocked = if repair {
         Some("the repaired copy is put in place at the next start".into())
     } else if present {
         remove_blocked(ctx, r, config, status)
@@ -1370,6 +1373,54 @@ mod tests {
         assert_eq!(
             with_pending("available".into(), None, false, false),
             "available"
+        );
+    }
+
+    /// A repair that waits beside a damaged runtime is put in place by the next start, so its row
+    /// does not offer to delete it. An elevated server never does that: there it can be deleted.
+    #[test]
+    fn a_waiting_repair_is_not_offered_for_deletion() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let root = crate::test_dirs::TempDir::new("status-repair");
+        let c = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        let here = Platform::current();
+        let res = catalog::openvino_runtime(here.os, here.arch).unwrap();
+        let target = target_dir(&c, res);
+        // The damaged copy lacks the file it lists.
+        for (dir, whole) in [
+            (target.clone(), false),
+            (manager::pending_dir(&target).unwrap(), true),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            let m = manager::Manifest {
+                id: res.id.into(),
+                version: res.version.into(),
+                sha256: Vec::new(),
+                files: vec!["lib".into()],
+            };
+            let text = serde_json::to_vec(&m).unwrap();
+            std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
+            if whole {
+                std::fs::write(dir.join("lib"), b"new").unwrap();
+            }
+        }
+        let row = || rows(None, &c).into_iter().find(|r| r.id == res.id).unwrap();
+        let r = row();
+        assert!(r.state_text.contains("restart the service"), "{r:?}");
+        assert!(!r.removable && r.remove_blocked.is_some(), "{r:?}");
+        let command = "blue-onyx-prism";
+        with_test_policy(
+            command,
+            Class::LoadsRuntime,
+            Elevation::Administrator,
+            || {
+                let r = row();
+                assert!(!r.state_text.contains("restart the service"), "{r:?}");
+                assert!(r.removable, "{r:?}");
+            },
         );
     }
 
