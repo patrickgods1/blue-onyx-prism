@@ -277,9 +277,9 @@ The commands use the same code the service uses:
   network, the same OS and architecture, and the same version of the program. In the copy, set `download_dir` to a
   new, empty folder there (in the config of an installed service it names the service's data folder), and make a
   `models_dir` or a model's `path` that is a full path relative. Run `fetch --for-config` with
-  `--config <the copy>`; without it nothing is downloaded. With `auto` as the device it goes by the graphics card of the machine
-  it runs on, so name the device if the two differ. Then copy everything from that folder into the data
-  folder of the offline machine (a program started by hand: into its own folder) and
+  `--config <the copy>`; without it nothing is downloaded. With `auto` as the device it goes by the graphics card
+  of the machine it runs on, so name the device if the two differ. Then copy everything from that folder into the
+  data folder of the offline machine (a program started by hand: into its own folder) and
   [restart the service](#controlling-the-service). If the service may not read the files:
   [give them to it](troubleshooting.md#the-service-may-not-read-its-own-files). `list-resources` there shows
   anything still missing.
