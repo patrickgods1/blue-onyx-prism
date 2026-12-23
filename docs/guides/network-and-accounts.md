@@ -374,16 +374,19 @@ Every option is in [the command reference](../reference/cli.md#blue-onyx-prism-u
 - **Recovery:** a forgotten password is reset on the server with
   `blue-onyx-prism user reset-password NAME` (it also clears the account's wait and ends its sessions).
   If `users.json` cannot be read or is damaged, nobody can sign in and setup does not reopen: restore the
-  file from a backup, or delete it to start over with a new setup code. Restore it so that the service may
-  read it; it does so at once, without a restart:
+  file from a backup, or delete it to start over with a new setup code. To restore it, put the path of your
+  backup in place of `PATH/TO/BACKUP`; the service reads the file at once, without a restart. If the log then says
+  that the service may not read it:
+  [Give the file back to the service](troubleshooting.md#the-service-may-not-read-its-own-files).
   - Windows, in PowerShell started as administrator:
-    `Copy-Item users.json C:\ProgramData\BlueOnyxPrism\auth\users.json` (copy, do not move: a moved file keeps
-    its old rights).
-  - Linux: `sudo install -o blueonyx -g blueonyx -m 600 users.json /var/lib/blue-onyx-prism/auth/users.json`
+    `Copy-Item "PATH\TO\BACKUP\users.json" C:\ProgramData\BlueOnyxPrism\auth\users.json` (copy, do not move: a
+    moved file keeps its old rights).
+  - Linux:
+    `sudo install -o blueonyx -g blueonyx -m 600 "PATH/TO/BACKUP/users.json" /var/lib/blue-onyx-prism/auth/users.json`
   - macOS:
-    `sudo install -o _blueonyx -g _blueonyx -m 600 users.json /usr/local/var/blue-onyx-prism/auth/users.json`
+    `sudo install -o _blueonyx -g _blueonyx -m 600 "PATH/TO/BACKUP/users.json" /usr/local/var/blue-onyx-prism/auth/users.json`
   - Docker, in `sh` or Bash:
-    `docker exec -i blue-onyx-prism sh -c 'cat > /app/data/auth/users.json' < users.json`
+    `docker exec -i blue-onyx-prism sh -c 'cat > /app/data/auth/users.json' < "PATH/TO/BACKUP/users.json"`
 
 ## Local network only
 

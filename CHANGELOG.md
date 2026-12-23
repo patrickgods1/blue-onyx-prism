@@ -41,7 +41,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 
 - **A command run without the right to read the service's config file no longer answers for an empty one.**
   `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
-  They now say that the file could not be read, and what to put in front of the command.
+  They now say that the file could not be read, how to run the command on your system, and where the guide says
+  [how to give files back to the service](docs/guides/troubleshooting.md#the-service-may-not-read-its-own-files).
 - **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
   and the service's config file, and that the service has to be restarted afterwards. The short one looked at
   another config file.

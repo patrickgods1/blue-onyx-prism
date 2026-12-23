@@ -23,6 +23,7 @@ Symptoms, the ones a new install meets first:
   wait](#the-password-is-forgotten-or-the-sign-in-page-says-to-wait)
 - [The GPU is not used, or `executionProvider` says CPU](#the-gpu-is-not-used-or-executionprovider-says-cpu)
 - [A page says the config file cannot be used](#a-page-says-the-config-file-cannot-be-used)
+- [The service may not read its own files](#the-service-may-not-read-its-own-files)
 - [The service does not start after a change to the config
   file](#the-service-does-not-start-after-a-change-to-the-config-file)
 - [The first start is slow](#the-first-start-is-slow)
@@ -237,6 +238,12 @@ macOS, in the Terminal app; `sudo` asks for your own password first:
 sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME
 ```
 
+Linux or macOS, unpacked and started by hand: in a terminal in the program's folder, as the user who starts it:
+
+```sh
+./blue-onyx-prism user reset-password NAME
+```
+
 Docker, on the machine that runs it:
 
 ```sh
@@ -301,10 +308,57 @@ no restart.
 - **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
   saved. Install the later version again, or put back a copy of the file from before the upgrade.
 - **"cannot read its config file"**: the account the service runs as has no right to read the file, or
-  another program holds it. No setting can be saved. On Linux, `sudo chown blueonyx:
-  /var/lib/blue-onyx-prism/blue_onyx_prism_config.json` gives it back to the service, on macOS
-  `sudo chown _blueonyx: /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json`; on Windows,
-  `icacls <file> /reset` in an administrator terminal gives it the folder's permissions again.
+  another program holds it. No setting can be saved.
+  [Give the file back to the service](#the-service-may-not-read-its-own-files).
+
+## The service may not read its own files
+
+**Cause.** The log or a page says "Permission denied" or "Access is denied" for a file in the data folder. The
+file belongs to another account, mostly because it was put there by hand: a restored backup, a file edited as
+another user, a moved folder. A command you ran says the same when it lacked the service's rights: then only run
+it as the message says.
+
+**Fix.** Give everything in the data folder back to the service, then
+[restart it](install.md#controlling-the-service). If you chose another account or data folder at the
+installation, put yours in.
+
+Linux:
+
+```sh
+sudo chown -hR blueonyx: /var/lib/blue-onyx-prism/
+```
+
+macOS:
+
+```sh
+sudo chown -hR _blueonyx: /usr/local/var/blue-onyx-prism/
+```
+
+Windows:
+
+1. Run the installer (`.msi`) of the version you have again and choose *Repair*. It sets the rights of the data
+   folder and of `auth` again. Installed from the archive: run `scripts\install_service.ps1` again, with the same
+   options as the first time.
+2. If the log still names a file, open PowerShell as administrator and put the file's path from the log in place
+   of `FILE`. The file then gets the rights of its folder; one in `auth` stays closed to everybody but the service
+   and administrators:
+
+   ```powershell
+   icacls "FILE" /reset /L
+   ```
+
+Docker, on the machine that runs it (with `sudo` in front if Docker answers "permission denied"):
+
+```sh
+docker run --rm --user 0 --volumes-from blue-onyx-prism --entrypoint chown blue-onyx-prism:latest -hR openvino: /app/config /app/cache /app/data /app/models
+```
+
+Unpacked and started by hand: the files belong to the user who starts the program. On Linux and macOS, files of
+another user are there mostly after one start with `sudo`; in the program's folder:
+
+```sh
+sudo chown -hR "$(id -un):" .
+```
 
 ## The service does not start after a change to the config file
 
@@ -330,15 +384,21 @@ than yours.
 3. Check the file. This command only reads it: it prints the reason and ends with exit code 1, or lists the
    models and downloads when the file is good.
 
+   Windows, in PowerShell started as administrator:
+
    ```powershell
-   # Windows
    & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json list-resources
    ```
 
+   Linux:
+
    ```sh
-   # Linux
    sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json list-resources
-   # macOS
+   ```
+
+   macOS:
+
+   ```sh
    sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json list-resources
    ```
 4. The service starts by itself at its next try, on Windows within about 2 minutes. To start it at once:

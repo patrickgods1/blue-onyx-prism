@@ -289,7 +289,7 @@ fn read_file(path: &Path) -> Result<Option<Users>> {
             "could not read {} ({e}), so nobody can sign in to the web UI and setup stays \
              closed{}",
             path.display(),
-            crate::cli::shown::if_refused(path, &e)
+            crate::cli::shown::if_refused(&e)
         ),
     };
     let mut bytes = Vec::new();
@@ -579,7 +579,7 @@ impl Cached {
                 return Arc::new(Snapshot::Broken(format!(
                     "could not read {} ({e}), so nobody can sign in to the web UI{}",
                     self.path.display(),
-                    crate::cli::shown::if_refused(&self.path, &e)
+                    crate::cli::shown::if_refused(&e)
                 )));
             }
         };

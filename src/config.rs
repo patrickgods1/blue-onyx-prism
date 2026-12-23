@@ -109,7 +109,7 @@ pub fn later_format(text: &str) -> Option<u64> {
 
 /// The error of a config file that the system does not let us read.
 fn unreadable_config(path: &Path, e: &std::io::Error) -> anyhow::Error {
-    let how = match crate::cli::shown::if_refused(path, e) {
+    let how = match crate::cli::shown::if_refused(e) {
         how if how.is_empty() => "; check the file, or pass --config <another file>".to_string(),
         how => how,
     };
@@ -5043,10 +5043,7 @@ mod tests {
         let err = format!("{:#}", got.expect_err("not the default config"));
         assert!(err.contains(&path.display().to_string()), "{err}");
         assert!(err.contains("ermission denied"), "{err}");
-        assert!(
-            err.contains(&crate::cli::shown::rights_hint(&path)),
-            "{err}"
-        );
+        assert!(err.contains(&crate::cli::shown::rights_hint()), "{err}");
     }
 
     #[test]

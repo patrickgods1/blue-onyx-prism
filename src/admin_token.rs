@@ -246,7 +246,7 @@ fn unreadable(path: &Path, e: &std::io::Error) -> anyhow::Error {
         "could not read {what} in {} ({e}), so no request passes with it{}. `{command} --rotate` \
          replaces the file",
         path.display(),
-        shown::if_refused(path, e)
+        shown::if_refused(e)
     )
 }
 

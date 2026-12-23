@@ -384,9 +384,10 @@ pub struct MeasuredPeak {
 /// [`crate::resources::export::train`]). The command ran as written, on the CPU, down to a checked
 /// ONNX (`--epochs 1 --workers 0` added); `--allow-cpu` is a no-op when PyTorch sees a GPU.
 pub const BY_HAND: &str = "the easy way: install Blue Onyx Prism on a machine with an NVIDIA GPU or \
-    Apple silicon and train your export there (docs/training/README.md, \"Collect here, train \
-    elsewhere\"). By hand, on a machine with a GPU or slowly on this one's CPU, with the scripts folder of the release: `blue-onyx-prism train prepare --out \
-    prepared`, `uv venv --python 3.13 .venv`, `uv pip install -r \
+    Apple silicon and train your export there \
+    (https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/training/README.md#collect-here-train-elsewhere). \
+    By hand, on a machine with a GPU or slowly on this one's CPU, with the scripts folder of the \
+    release: `blue-onyx-prism train prepare --out prepared`, `uv venv --python 3.13 .venv`, `uv pip install -r \
     scripts/requirements-model-train.txt`, put yolo26n.pt from \
     https://github.com/ultralytics/assets/releases here (AGPL-3.0, so is the result), then \
     `.venv/bin/python scripts/train_model.py --trainer ultralytics --family yolo26 --size n \

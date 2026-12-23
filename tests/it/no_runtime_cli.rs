@@ -205,7 +205,7 @@ fn a_config_file_in_a_closed_folder_is_an_error() {
     mode(0o000);
     // Root reads everything.
     let refused = file.try_exists().is_err();
-    let hint = blue_onyx_prism::cli::shown::rights_hint(&file);
+    let hint = blue_onyx_prism::cli::shown::rights_hint();
     let outs: Vec<_> = [
         &["list-resources"][..],
         &["fetch", "--for-config"],

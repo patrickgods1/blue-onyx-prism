@@ -57,9 +57,9 @@ pub fn lock(auth: &Path) -> Result<AuthLock> {
 pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
     acquire(auth, wait).map_err(|e| match &e {
         NoLock::Held { .. } => anyhow::anyhow!("{e}, so nothing was changed. {HELD_ADVICE}"),
-        NoLock::Unusable { path, source } => anyhow::anyhow!(
+        NoLock::Unusable { source, .. } => anyhow::anyhow!(
             "{e}, so nothing was changed{}. Keep the data folder on a local disk",
-            crate::cli::shown::if_refused(path, source)
+            crate::cli::shown::if_refused(source)
         ),
     })
 }

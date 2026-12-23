@@ -431,7 +431,7 @@ fn a_refused_file_says_how_to_run_the_command() {
     std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o700)).unwrap();
     // Root reads everything.
     for e in errors.into_iter().flatten() {
-        assert!(e.contains(&crate::cli::shown::rights_hint(&auth)), "{e}");
+        assert!(e.contains(&crate::cli::shown::rights_hint()), "{e}");
         assert!(!e.contains("as the service's account"), "{e}");
     }
 }

@@ -394,8 +394,8 @@ impl Resolution {
         };
         Some(format!(
             "auto_download is off; {what}. This command fetches it: {how} You can also turn on \
-             auto_download. No internet on the server: docs/guides/install.md, \"Downloading ahead and \
-             offline installs\""
+             auto_download. No internet on the server: \
+             https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/guides/install.md#downloading-ahead-and-offline-installs"
         ))
     }
 }

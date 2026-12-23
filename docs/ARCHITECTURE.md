@@ -792,9 +792,11 @@ User view:
   output and in most log lines, stay short. An installed service (`installed`): PowerShell as administrator, or
   `sudo -u <account>`; started by hand: the plain command. In a container (`system_info::in_container`, the one reader of
   `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a command that asks something.
-- An error that knows no command (`users.json` refused) ends with `if_refused`: the account that owns the folder,
-  never the one that ran the command. A file of another account in the service's folder (a restored backup) is
-  to be given to the service (`chown`; Windows `icacls /reset`), since no account to run as helps there.
+- An error that knows no command (`users.json` refused) ends with `if_refused`: one fixed sentence per system and
+  the address of the guide's repair,
+  [The service may not read its own files](guides/troubleshooting.md#the-service-may-not-read-its-own-files). It does
+  not look at who owns the file: that does not say which account the service has, and a `chown` of a shown path
+  would follow a link.
 - A running service hears only of its own downloads (`runner::spawn_watcher`), so the fetch command's note ends
   with the restart (`fetch_for`).
 - A command to copy has `NAME` where a name goes, never `<name>`, which a shell takes for a file.

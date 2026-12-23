@@ -101,7 +101,7 @@ fn read_in(auth: &Path) -> Result<Option<SetupCode>> {
         Err(e) => bail!(
             "could not read the setup code in {} ({e}){}",
             path.display(),
-            crate::cli::shown::if_refused(&path, &e)
+            crate::cli::shown::if_refused(&e)
         ),
     };
     let mut bytes = Vec::new();

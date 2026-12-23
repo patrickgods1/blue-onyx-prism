@@ -93,14 +93,6 @@ pub fn has_plant_rule(c: &Config) -> bool {
     c.suppress_overlaps.iter().any(is_plant_rule)
 }
 
-/// Every [`PLANT_RULE`] rule of the config acts on night frames only (the config file can say so).
-pub fn plant_rule_at_night_only(c: &Config) -> bool {
-    has_plant_rule(c)
-        && c.suppress_overlaps
-            .iter()
-            .all(|r| r.night_only || !is_plant_rule(r))
-}
-
 fn is_plant_rule(r: &crate::model::filters::OverlapRule) -> bool {
     r.drop.trim().eq_ignore_ascii_case(PLANT_RULE.0)
         && r.if_overlaps.trim().eq_ignore_ascii_case(PLANT_RULE.1)

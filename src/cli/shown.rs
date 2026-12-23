@@ -259,104 +259,39 @@ fn account_here() -> Option<String> {
     None
 }
 
-/// The end of the sentence of an error about `path`, which belongs to the service: `; ` and
-/// [`rights_hint`] when the system refused it, nothing for any other error.
-pub fn if_refused(path: &Path, e: &std::io::Error) -> String {
+/// The end of the sentence of an error about a file of the service: `; ` and [`rights_hint`] when the
+/// system refused it, nothing for any other error.
+pub fn if_refused(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        format!("; {}", rights_hint(path))
+        format!("; {}", rights_hint())
     } else {
         String::new()
     }
 }
 
-/// How to run a command that was refused `path`, which belongs to the service, or how to give a file
-/// that somebody put there back to it. The service can meet the same error itself, so it says "if
-/// you ran a command".
-pub fn rights_hint(path: &Path) -> String {
-    let os = std::env::consts::OS;
-    hint_for(
-        os,
-        crate::system_info::in_container(),
-        &path.to_string_lossy(),
-        &whose(path),
-    )
+/// What to do when the system refuses a file of the service. The service can meet the error itself,
+/// so it says "if you ran a command", and the guide has the repair.
+pub fn rights_hint() -> String {
+    hint_for(std::env::consts::OS, crate::system_info::in_container())
 }
 
-/// Who a refused path belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Whose {
-    /// Nothing says so (Windows).
-    Unknown,
-    /// The account this runs as.
-    Own(String),
-    /// Another account's: the path, or the nearest folder above it that can be looked at.
-    Other(String),
-    /// The path is `owner`'s in a folder of `service`: put there by somebody (a restored backup), so
-    /// the service cannot read it, whoever runs the command.
-    Foreign { owner: String, service: String },
-}
-
-#[cfg(unix)]
-fn whose(path: &Path) -> Whose {
-    use crate::backend::load_guard;
-    use std::os::unix::fs::MetadataExt;
-    let uid = |p: &Path| std::fs::metadata(p).ok().map(|m| m.uid());
-    let name = |uid| load_guard::account_name_of(uid).unwrap_or_else(|| format!("#{uid}"));
-    let Some((at, owner)) = path.ancestors().find_map(|p| Some((p, uid(p)?))) else {
-        return Whose::Unknown;
-    };
-    let folder = path.parent().filter(|_| at == path).and_then(uid);
-    match folder {
-        _ if owner == load_guard::euid() => Whose::Own(name(owner)),
-        // A folder of root's says nothing about the service.
-        Some(service) if service != owner && service != 0 => Whose::Foreign {
-            owner: name(owner),
-            service: name(service),
-        },
-        _ => Whose::Other(name(owner)),
-    }
-}
-
-#[cfg(not(unix))]
-fn whose(_path: &Path) -> Whose {
-    Whose::Unknown
-}
-
-/// The words of [`rights_hint`].
-fn hint_for(os: &str, container: bool, path: &str, whose: &Whose) -> String {
-    if container {
-        return "if you ran a command, use `docker exec` without `--user`; otherwise the folder has to \
-                belong to the user that the container runs as"
-            .to_string();
-    }
-    if os == "windows" {
-        return format!(
-            "if you ran a command, run it again in {OPEN_AS_ADMIN}. If the service's own log says \
-             this, run `icacls {} /reset` there: it gives the file the rights of its folder",
-            powershell_quote(path)
-        );
-    }
-    let account = match whose {
-        Whose::Own(account) => {
-            return format!(
-                "it belongs to {account}, the account this runs as: give it back the right to read it"
-            );
-        }
-        Whose::Foreign { owner, service } => {
-            // chown takes a bare number for an account without a name.
-            let to = quote_if_needed(service.trim_start_matches('#'));
-            return format!(
-                "it belongs to {owner}, but the service runs as {service}. Give it to the service: \
-                 `sudo chown {to}: {}`",
-                sh_quote(path)
-            );
-        }
-        Whose::Other(account) => account.as_str(),
-        Whose::Unknown => installed_account(os),
+/// The words of [`rights_hint`]: fixed per system, since who owns the file does not say which
+/// account the service has.
+fn hint_for(os: &str, container: bool) -> String {
+    let again = if container {
+        "use `docker exec` without `--user`".to_string()
+    } else if os == "windows" {
+        format!("run it again in {OPEN_AS_ADMIN}")
+    } else {
+        format!(
+            "run it again with `{}` in front (or the account you chose for the service)",
+            sudo_as(installed_account(os))
+        )
     };
     format!(
-        "if you ran a command, run it again with `{}` in front",
-        sudo_as(account)
+        "if you ran a command, {again}. If the service's own log says this, or the command still \
+         fails, see \"The service may not read its own files\" \
+         (https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/guides/troubleshooting.md#the-service-may-not-read-its-own-files)"
     )
 }
 
@@ -584,108 +519,25 @@ mod tests {
         }
     }
 
-    /// The hint names the account that owns the folder; for its own folder it asks for no other one,
-    /// and a file that somebody put into the service's folder is given to the service.
+    /// The hint is fixed per system and always names the guide's repair, whose heading is there.
     #[test]
     fn the_hint_says_how_for_this_system() {
-        const FILE: &str = "/data/auth/it's.json";
-        let other = |a: &str| Whose::Other(a.into());
-        let foreign = |o: &str, s: &str| Whose::Foreign {
-            owner: o.into(),
-            service: s.into(),
-        };
-        for (os, container, whose, says, never) in [
-            (
-                "windows",
-                false,
-                Whose::Unknown,
-                "PowerShell as administrator",
-                "sudo",
-            ),
-            (
-                "windows",
-                false,
-                Whose::Unknown,
-                "`icacls '/data/auth/it''s.json' /reset`",
-                "sudo",
-            ),
-            (
-                "linux",
-                false,
-                other("blueonyx"),
-                "`sudo -u blueonyx` in front",
-                "docker",
-            ),
-            ("linux", false, other("root"), "`sudo` in front", "-u"),
-            (
-                "linux",
-                false,
-                other("#1001"),
-                "`sudo -u '#1001'` in front",
-                "docker",
-            ),
-            (
-                "linux",
-                false,
-                other(r"DOM\pat"),
-                r"`sudo -u 'DOM\pat'` in front",
-                "docker",
-            ),
-            (
-                "macos",
-                false,
-                Whose::Unknown,
-                "`sudo -u _blueonyx` in front",
-                "docker",
-            ),
-            (
-                "macos",
-                false,
-                Whose::Own("pat".into()),
-                "belongs to pat",
-                "sudo",
-            ),
-            (
-                "linux",
-                false,
-                foreign("root", "blueonyx"),
-                r"belongs to root, but the service runs as blueonyx. Give it to the service: `sudo chown blueonyx: '/data/auth/it'\''s.json'`",
-                "run it again",
-            ),
-            (
-                "macos",
-                false,
-                foreign("pat", "_blueonyx"),
-                "`sudo chown _blueonyx: '",
-                "run it again",
-            ),
-            (
-                "linux",
-                false,
-                foreign("root", "#1001"),
-                "`sudo chown 1001: '",
-                "run it again",
-            ),
-            ("linux", true, foreign("root", "x"), "docker exec", "sudo"),
+        for (os, container, says, never) in [
+            ("windows", false, "PowerShell as administrator", "sudo"),
+            ("linux", false, "`sudo -u blueonyx` in front", "docker"),
+            ("macos", false, "`sudo -u _blueonyx` in front", "docker"),
+            ("linux", true, "`docker exec` without `--user`", "sudo"),
         ] {
-            let hint = hint_for(os, container, FILE, &whose);
+            let hint = hint_for(os, container);
             assert!(hint.contains(says) && !hint.contains(never), "{hint}");
+            assert!(
+                hint.contains("troubleshooting.md#the-service-may-not-read-its-own-files"),
+                "{hint}"
+            );
         }
-        // The folder above a file that is not there tells whose it is.
-        #[cfg(unix)]
-        {
-            let dir = crate::test_dirs::TempDir::new("shown-owner");
-            assert!(matches!(
-                whose(&dir.join("no-such-folder").join("f")),
-                Whose::Own(_)
-            ));
-            // Tests rarely run as root, to which everything is its own.
-            if crate::backend::load_guard::euid() != 0 {
-                let usr = whose(Path::new("/usr/no-such-file"));
-                assert_eq!(usr, Whose::Other("root".into()));
-            }
-        }
+        let guide = include_str!("../../docs/guides/troubleshooting.md");
+        assert!(guide.contains("\n## The service may not read its own files\n"));
         let other = std::io::Error::other("the disk is broken");
-        assert_eq!(if_refused(Path::new("x"), &other), "");
+        assert_eq!(if_refused(&other), "");
     }
 }
