@@ -1,5 +1,10 @@
 target
 .git
+deploy/.env
+deploy/docker-compose.override.yml
+deploy/cache
+deploy/config
+deploy/models
 models
 cache
 openvino
