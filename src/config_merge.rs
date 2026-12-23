@@ -645,10 +645,25 @@ pub fn keep_model_from(target: &mut Config, source: &Config, name: &str) {
 /// folder waits for a process restart only when this process keeps the one it has: *Restart server*
 /// looks in the new one otherwise (`runner::Process::in_force`).
 pub fn pending(running: &Config, current: &Config) -> Pending {
-    pending_when(running, current, |key| match key {
+    pending_when(running, current, keeps_folder)
+}
+
+/// Whether this process keeps the runtime folder it has for `key`, one of [`RUNTIME_FOLDERS`].
+fn keeps_folder(key: &str) -> bool {
+    match key {
         "openvino_dir" => crate::backend::libs::openvino_folder_fixed(),
         _ => crate::backend::held_onnxruntime().is_some(),
-    })
+    }
+}
+
+/// Whether a change of the global `key` waits for a process restart in this process.
+pub(crate) fn needs_process(key: &str) -> bool {
+    needs_process_when(key, keeps_folder)
+}
+
+/// [`needs_process`], with `tied` as for [`pending_when`].
+pub(crate) fn needs_process_when(key: &str, tied: impl Fn(&str) -> bool) -> bool {
+    PROCESS_GLOBALS.contains(&key) && (!RUNTIME_FOLDERS.contains(&key) || tied(key))
 }
 
 /// [`pending`], with `tied` asked only for a runtime folder that changed: whether the process keeps
@@ -676,7 +691,7 @@ pub(crate) fn pending_when(
             value_text(k, x),
             value_text(k, y)
         );
-        if PROCESS_GLOBALS.contains(&g) && (!RUNTIME_FOLDERS.contains(&g) || tied(g)) {
+        if needs_process_when(g, &tied) {
             out.process
                 .push(format!("{text} (needs a process restart)"));
         } else {

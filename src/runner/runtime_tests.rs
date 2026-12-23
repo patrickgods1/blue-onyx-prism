@@ -975,15 +975,16 @@ fn a_runtime_that_does_not_load_ends_no_server() {
     let dir = TempDir::new("runner-broken-runtime");
     let config = waiting_for_openvino(&dir);
     let on_start = |n, _: &Process, _: &Config, no_runtime| {
+        // None that is replaced here runs on a runtime.
         let expected = match n {
-            1 => NoRuntime::GoesOnIfNoneIsThere,
             3 | 5 => NoRuntime::GoesOn,
-            _ => NoRuntime::Fails,
+            _ => NoRuntime::GoesOnIfNoneIsThere,
         };
         assert_eq!(no_runtime, expected, "start {n}");
         if n == 1 { FAKE_START } else { Start::Real }
     };
     run_loop(config, &dir, on_start, |user| {
+        crate::test_dirs::put_openvino(&user.dir.join(openvino().dest));
         user.restarts_after(|| user.fetch_openvino());
         assert_eq!(user.starts(), 3, "the first, one that failed, one without");
         let answer = user.status();
@@ -1059,8 +1060,24 @@ fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
             openvino_loaded: true,
             ort_loaded: None,
         };
-        let pressed = actions::download(&ctx, &user.config, openvino().id, false).unwrap();
-        says("the Download button", &pressed);
+        let press = || actions::download(&ctx, &user.config, openvino().id, false).unwrap();
+        says("the Download button", &press());
+
+        // An elevated server never puts it in place, however often it is restarted.
+        wait_until("told again", ended);
+        let waits = user.provisioner.prepare(&user.config, None).wait_for("m");
+        let waits = waits.unwrap();
+        wait_until("downloaded", ended);
+        let elevated = |f: &dyn Fn() -> String| {
+            use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+            let server = "blue-onyx-prism";
+            let text = with_test_policy(server, Class::LoadsRuntime, Elevation::Administrator, f);
+            assert!(text.contains("once without administrator rights"), "{text}");
+            assert!(!text.contains(restart), "{text}");
+        };
+        elevated(&press);
+        wait_until("downloaded", ended);
+        elevated(&|| format!("{:?}", waits.poll()));
     });
 }
 
@@ -1174,6 +1191,39 @@ fn a_process_starts_where_there_is_no_runtime() {
     start_real(&config, &dir, |user| {
         let home = user.ask(reqwest::Method::GET, "/");
         assert!(!home.contains("openvino_dir names"), "{home}");
+    });
+}
+
+/// A server without any runtime has nothing to go back to: *Restart server* applies what was corrected
+/// in the file, the removed key as its warning says and a setting of the runtimes.
+#[test]
+fn a_restart_where_nothing_runs_applies_the_new_config() {
+    if !alone_without_openvino("a_restart_where_nothing_runs_applies_the_new_config") {
+        return;
+    }
+    let dir = TempDir::new("runner-nothing-runs");
+    let mut config = config_in(&dir);
+    config.auto_download = false;
+    config.openvino_dir = Some(dir.join("gone"));
+    config.save(&dir.join("config.json")).unwrap();
+    let on_start = |_, _: &Process, _: &Config, _| Start::Real;
+    run_loop(config, &dir, on_start, |user| {
+        let warns = || {
+            let home = user.ask(reqwest::Method::GET, "/");
+            home.contains("openvino_dir names")
+        };
+        assert!(warns());
+        let mut file = user.file();
+        file.as_object_mut().unwrap().remove("openvino_dir");
+        file["intra_threads"] = 3.into();
+        let text = serde_json::to_vec(&file).unwrap();
+        std::fs::write(user.dir.join("config.json"), text).unwrap();
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(user.starts(), 2);
+        let runs = user.store.snapshot().1;
+        assert_eq!((runs.openvino_dir.as_ref(), runs.intra_threads), (None, 3));
+        assert!(!warns());
+        assert_eq!(user.file()["intra_threads"], 3);
     });
 }
 

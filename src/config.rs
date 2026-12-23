@@ -675,8 +675,9 @@ pub struct Config {
     pub force_cpu: bool,
     /// Compiled-model cache directory (relative to exe dir). Empty disables caching.
     pub cache_dir: String,
-    /// Directory holding the OpenVINO runtime (archive layout). None = `<exe_dir>/openvino` or
-    /// system. File and command line only, see `onnxruntime_dir`. Process restart.
+    /// Directory holding the OpenVINO runtime (archive layout). None = `openvino` in the data root,
+    /// else the system's. File and command line only, see `onnxruntime_dir`. Process restart once
+    /// this process has loaded one.
     pub openvino_dir: Option<PathBuf>,
     /// Directory holding the ONNX Runtime library; a file is refused (`ORT_DYLIB_PATH` may name
     /// one). None = `ORT_DYLIB_PATH`, then `<exe_dir>/onnxruntime`. It decides what the process

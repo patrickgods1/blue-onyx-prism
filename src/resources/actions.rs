@@ -168,9 +168,10 @@ pub fn download(
     manager.enqueue(job);
     if waits {
         return Ok(format!(
-            "{} is downloaded already; restart the service or the program to use it, Restart \
+            "{} is downloaded already, but the old copy is still in place; {} to use it, Restart \
              server is not enough",
-            res.title
+            res.title,
+            manager::next_start()
         ));
     }
     let old = update.then(|| installed.installed_version(res.id).unwrap_or("version"));
@@ -189,6 +190,9 @@ fn after_download(kind: ResourceKind, old: Option<&str>, loaded: Loaded) -> Stri
         }
         _ => "",
     };
+    // A copy in use is replaced at a later start. Another build of ONNX Runtime has a folder of its
+    // own, so any restart loads it.
+    let next = manager::next_start();
     match (kind, old) {
         (ResourceKind::Model, Some(old)) => format!(
             "replaces the installed {old}; a model using it loads the new file the next time it \
@@ -196,14 +200,14 @@ fn after_download(kind: ResourceKind, old: Option<&str>, loaded: Loaded) -> Stri
         ),
         (ResourceKind::Model, None) => "add it to the config when it is installed".to_string(),
         (_, Some(old)) => format!(
-            "replaces the installed {old}; if that one is in use now, restart the service or the \
-             program to use the new one"
+            "replaces the installed {old}; if that one is in use now, {next} to use the new one"
         ),
         // OpenVINO is loaded and works, so what is missing here is a repair of the copy in use.
-        (kind, None)
-            if loaded.rules_out(kind)
-                || (loaded.openvino && kind == ResourceKind::OpenVinoRuntime) =>
-        {
+        (ResourceKind::OpenVinoRuntime, None) if loaded.openvino => format!(
+            "this process keeps the runtime libraries it loaded first; {next} to use what was \
+             downloaded, Restart server is not enough"
+        ),
+        (kind, None) if loaded.rules_out(kind) => {
             format!(
                 "this process keeps the runtime libraries it loaded first; restart the service or \
              the program to use what was downloaded, Restart server is not enough{cuda}"
@@ -1752,6 +1756,21 @@ mod download_tests {
         };
         let text = after_download(kind, None, openvino);
         assert!(text.contains("Restart server is not enough"), "{text}");
+        // An elevated server never puts it in place, however often it is restarted.
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let server = "blue-onyx-prism";
+        with_test_policy(
+            server,
+            Class::LoadsRuntime,
+            Elevation::Administrator,
+            || {
+                for old in [None, Some("1")] {
+                    let text = after_download(kind, old, openvino);
+                    assert!(text.contains("once without administrator rights"), "{text}");
+                    assert!(!text.contains("restart the service"), "{text}");
+                }
+            },
+        );
         let text = after_download(kind, None, held);
         assert!(text.contains("the server restarts by itself"), "{text}");
         for kind in [ResourceKind::BenchImages, ResourceKind::Tool] {

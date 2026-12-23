@@ -125,7 +125,7 @@ Blue Iris compatible object detection service on native OpenVINO
 | `--worker-queue-size <WORKER_QUEUE_SIZE>` | Per-model queue length; 0 = automatic from the timeout and the measured inference time (config `worker_queue_size`). |
 | `--intra-threads <INTRA_THREADS>` | CPU inference threads; 0 = all physical cores but one on machines with 4 or more (config `intra_threads`). |
 | `--cache-dir <CACHE_DIR>` | Compiled-model cache folder; "" turns the cache off (config `cache_dir`). |
-| `--openvino-dir <OPENVINO_DIR>` | Directory with the OpenVINO runtime libraries (default: \<exe_dir>/openvino, else the system install; config `openvino_dir`). |
+| `--openvino-dir <OPENVINO_DIR>` | Directory with the OpenVINO runtime libraries (default: openvino in the data root, else the system install; config `openvino_dir`). |
 | `--onnxruntime-dir <ONNXRUNTIME_DIR>` | Directory with the ONNX Runtime libraries (default: \<exe_dir>/onnxruntime, see `setup-onnxruntime`). |
 
 ### `blue-onyx-prism setup-openvino`

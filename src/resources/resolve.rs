@@ -1357,14 +1357,22 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         ..Installed::default()
     };
 
-    // OpenVINO: our install, or a user-managed `openvino_dir`.
-    let user_ov = config.usable_openvino_dir().is_some();
+    // OpenVINO: our install, or a user-managed one: `openvino_dir`, or where that holds none, the
+    // one that is loaded instead when it is not ours (the system's). Without the key the system's
+    // does not count: ours is planned.
     let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
+    let instead = || {
+        config.openvino_dir.as_ref()?;
+        crate::backend::libs::openvino_source(config.openvino_dir_effective().as_deref())
+    };
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let user_ov = config.usable_openvino_dir().is_some()
+        || instead().is_some_and(|p| !real(&p).starts_with(real(&ov_dir)));
     if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
         out.resources
             .insert(catalog::OPENVINO_RUNTIME_ID.to_string());
     }
-    // Its version only for our install: a user-managed `openvino_dir` is never updated. Without
+    // Its version only for our install: a user-managed one is never updated. Without
     // a manifest the `VERSION` file speaks for it; unreadable = unknown, never outdated.
     if !user_ov && out.has(catalog::OPENVINO_RUNTIME_ID) {
         record_versions(&mut out, &ov_dir, catalog::OPENVINO_RUNTIME_ID);

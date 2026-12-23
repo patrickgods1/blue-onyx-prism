@@ -87,6 +87,16 @@ pub(crate) fn waits_for_next_start(res: &Resource, target: &Path) -> bool {
         && !is_installed(res, target)
 }
 
+/// What a person has to do so that a downloaded copy that waits ([`waits_for_next_start`]) is put in
+/// place, for every text that says so. An elevated server never does that itself ([`before_load`]).
+pub(crate) fn next_start() -> &'static str {
+    if crate::backend::load_guard::checks_folders() {
+        "start the service or the program once without administrator rights"
+    } else {
+        "restart the service or the program"
+    }
+}
+
 fn open_lock(target: &Path) -> std::io::Result<File> {
     let path = lock_path(target).ok_or_else(|| {
         std::io::Error::new(
@@ -139,6 +149,14 @@ pub(crate) enum Placed {
 /// replaced as a whole or merged into is [`put_in_place`]'s rule, here and when the staged update
 /// is applied.
 pub(crate) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
+    let placed = put_or_stage(res, staging, target);
+    // S1d: what was found for that folder no longer speaks for it, also when a merge failed halfway.
+    crate::backend::load_guard::forget(target);
+    placed
+}
+
+/// The work of [`place`].
+fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
     let ours = res.kind.is_runtime()
         && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id);
     let Some(pending) = pending_dir(target).filter(|_| ours) else {
@@ -693,6 +711,44 @@ mod tests {
         assert_eq!(content(&target), b"v2");
         before_load(&missing);
         assert_eq!(content(&missing), b"v1");
+    }
+
+    /// An elevated run asks once per folder. What it found does not speak for the install that was put
+    /// there since: over an older one, or where there was none.
+    #[test]
+    fn an_install_put_in_place_is_judged_again() {
+        use crate::backend::load_guard::{
+            Class, Depth, Elevation, Use, admit, tests as guard, with_test_policy,
+        };
+        let root = tmp("judged");
+        let res = openvino();
+        for fresh in [false, true] {
+            let target = root.join(if fresh { "fresh" } else { "ours" });
+            install(&target, res.id, "old", b"v1");
+            if fresh {
+                std::fs::remove_file(target.join(MANIFEST_FILE)).unwrap();
+            }
+            let staging = root.join("staging");
+            install(&staging, res.id, res.version, b"v2");
+            if !guard::private_here(&target, Depth::Tree) || !guard::open_up(&staging) {
+                return;
+            }
+            let command = "blue-onyx-prism";
+            with_test_policy(
+                command,
+                Class::LoadsRuntime,
+                Elevation::Administrator,
+                || {
+                    let ask = || admit(Use::Runtime, "OpenVINO", Some((&target, Depth::Tree)));
+                    ask().unwrap();
+                    if fresh {
+                        std::fs::remove_dir_all(&target).unwrap();
+                    }
+                    assert_eq!(place(res, &staging, &target).unwrap(), Placed::InPlace);
+                    assert!(ask().unwrap_err().contains("refused"));
+                },
+            );
+        }
     }
 
     /// Plain files (models) and a fresh install are placed directly.

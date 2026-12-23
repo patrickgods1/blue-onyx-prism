@@ -180,7 +180,7 @@ pub(crate) fn open_up(dir: &Path) -> bool {
 /// administrators, SYSTEM and this account may change; a machine whose temp folder is elsewhere
 /// (a shared volume) skips them with a note rather than failing on a folder above it. Under `CI`
 /// it fails instead: there a skip could hide a rule that refuses every private folder.
-fn private_here(path: &Path, depth: Depth) -> bool {
+pub(crate) fn private_here(path: &Path, depth: Depth) -> bool {
     let want = if path.exists() {
         Verdict::AdminOnly
     } else {

@@ -1180,10 +1180,12 @@ fn run_server_inner(
         // without one restores, and the server that serves must not end. The first one ends the
         // process when a runtime is there but does not load, and who started it tries again: the
         // cause may pass (a file that is locked, memory that is short while the machine starts).
+        // Where the server runs without a runtime, a new config without one is no step back.
+        let runs_one = |g: &Generation| g.registry.loaded_runtimes() != LoadedRuntimes::default();
         let no_runtime = match &previous {
-            Some(_) => NoRuntime::Fails,
-            None if first => NoRuntime::GoesOnIfNoneIsThere,
-            None => NoRuntime::GoesOn,
+            Some(_) if run.old.as_ref().is_some_and(runs_one) => NoRuntime::Fails,
+            None if !first => NoRuntime::GoesOn,
+            _ => NoRuntime::GoesOnIfNoneIsThere,
         };
         let built = match process
             .build_generation(&config, &shutdown, serving, loaded_ort, no_runtime)
@@ -1432,8 +1434,8 @@ fn spawn_watcher(
                 if known.is_some_and(|r| waits_for_next_start(r, &target)) {
                     info!(
                         resource = id,
-                        "the installed copy is in use; restart the service or the program to use \
-                         the new one"
+                        "the old copy is still in place; {} to use the new one",
+                        crate::resources::manager::next_start()
                     );
                     continue;
                 }
@@ -1672,18 +1674,7 @@ mod tests {
         };
         let waits = || crate::config_merge::pending(&start, &edited);
         assert!(waits().process.is_empty() && waits().server_restart_helps());
-        // Any library does: what counts is that openvino-sys holds one.
-        openvino_sys::load_from(
-            if cfg!(windows) {
-                "kernel32.dll"
-            } else if cfg!(target_os = "macos") {
-                "/usr/lib/libSystem.B.dylib"
-            } else {
-                "libc.so.6"
-            }
-            .into(),
-        )
-        .unwrap();
+        crate::test_dirs::hold_a_library();
         assert_eq!(runs(&start), start.openvino_dir);
         assert_eq!(runs(&edited), start.openvino_dir);
         assert_eq!(waits().process.len(), 1);

@@ -927,23 +927,23 @@ fn download_row(
             update_note(r, need, loaded)
         ),
         (_, RowState::Installed) if staged => format!(
-            "installed {}; {} is downloaded ({}) and replaces it at the next start that \
-             loads it (restart the service to use it; Delete files… deletes both)",
+            "installed {}; {} is downloaded ({}); {} to use it (Delete files… deletes both)",
             installed.installed_version(r.id).unwrap_or("?"),
             r.version,
-            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b))
+            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b)),
+            manager::next_start()
         ),
         (_, s) => s.as_str().to_string(),
     };
+    let waits =
+        !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
     // Not in an elevated server: it never puts one in place, so there it can still be deleted.
-    let repair = !on_disk
-        && pending.is_some()
-        && !crate::backend::load_guard::checks_folders()
-        && manager::waits_for_next_start(r, &target_dir(config, r));
-    let state_text = if repair {
-        "downloaded, but the damaged copy it replaces is in use; restart the service or the \
-         program to use it"
-            .to_string()
+    let repair = waits && !crate::backend::load_guard::checks_folders();
+    let state_text = if waits {
+        format!(
+            "downloaded, but the old, damaged copy is still in place; {} to use it",
+            manager::next_start()
+        )
     } else {
         with_pending(state_text, pending.as_ref(), on_disk, staged)
     };
@@ -1419,6 +1419,9 @@ mod tests {
             || {
                 let r = row();
                 assert!(!r.state_text.contains("restart the service"), "{r:?}");
+                assert!(r.state_text.contains("damaged copy"), "{r:?}");
+                let once = "once without administrator rights to use it";
+                assert!(r.state_text.contains(once), "{r:?}");
                 assert!(r.removable, "{r:?}");
             },
         );

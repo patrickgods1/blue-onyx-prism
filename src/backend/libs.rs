@@ -45,7 +45,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub(crate) const BUNDLED_DIR_NAME: &str = "openvino";
 
-const ENV_INSTALL_DIR: &str = "OPENVINO_INSTALL_DIR";
+pub(crate) const ENV_INSTALL_DIR: &str = "OPENVINO_INSTALL_DIR";
 const ENV_INTEL_DIR: &str = "INTEL_OPENVINO_DIR";
 
 #[cfg(target_os = "windows")]
@@ -77,12 +77,12 @@ const KNOWN_SUBDIRS: &[&str] = &[
 #[cfg(windows)]
 const WINDOWS_DLL_SUBDIRS: &[&str] = &["runtime/bin/intel64/Release", "runtime/3rdparty/tbb/bin"];
 
-/// The `openvino_c` library loaded by explicit path (Unix; an elevated run's pinned library on
-/// every platform, [`pin_openvino_c`]), for helpers that need its path.
+/// The `openvino_c` library this process loaded: by explicit path (Unix; an elevated run's pinned
+/// library on every platform, [`pin_openvino_c`]), or the finder's ([`note_loaded`]).
 static LOADED_OPENVINO_C: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The `openvino_c` library this process loaded: the explicit path from
-/// [`prepare_environment`], else what the finder's environment search sees.
+/// The `openvino_c` library this process loaded; before that, what the finder's environment search
+/// sees.
 pub fn loaded_openvino_c() -> Option<PathBuf> {
     let loaded = LOADED_OPENVINO_C.lock_recover().clone();
     loaded.or_else(|| find_openvino_c(&mut Vec::new()))
@@ -100,10 +100,25 @@ pub fn openvino_folder_fixed() -> bool {
     if INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
-    // openvino-sys has no question for this, but once it holds a library, a load from anywhere
-    // succeeds and does nothing. There is never a file below the program's own file, so without
-    // one this load fails and changes nothing.
+    holds_a_library()
+}
+
+/// openvino-sys has a library. It has no question for this, but once it holds one, a load from
+/// anywhere succeeds and does nothing. There is never a file below the program's own file, so
+/// without one this load fails and changes nothing.
+fn holds_a_library() -> bool {
     std::env::current_exe().is_ok_and(|exe| openvino_sys::load_from(exe.join("none")).is_ok())
+}
+
+/// After `openvino::Core::new`: when this process has its library from there, and not from the
+/// folder [`prepare_environment`] chose, it is `found`, what the finder found just before.
+pub(crate) fn note_loaded(found: Option<PathBuf>) {
+    if holds_a_library() {
+        let mut loaded = LOADED_OPENVINO_C.lock_recover();
+        if loaded.is_none() {
+            *loaded = found;
+        }
+    }
 }
 
 /// What `prepare_environment` decided, for `diagnostics()`.
@@ -173,11 +188,21 @@ pub fn openvino_install_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Whether there is an OpenVINO library to load for `explicit`, after [`prepare_environment`]: in
-/// the folder it chose, or where `openvino::Core::new` looks.
-pub(crate) fn finds_openvino(explicit: Option<&Path>) -> bool {
-    openvino_install_dir(explicit).is_some_and(|d| holds_openvino(&d))
-        || openvino_sys::library::find().is_some()
+/// What OpenVINO would be loaded from for `explicit`: the install folder [`prepare_environment`]
+/// chooses, else the library that `openvino::Core::new` finds (the system's). None: there is none.
+pub(crate) fn openvino_source(explicit: Option<&Path>) -> Option<PathBuf> {
+    openvino_install_dir(explicit)
+        .filter(|d| holds_openvino(d))
+        .or_else(openvino_sys::library::find)
+}
+
+/// The folder `OPENVINO_INSTALL_DIR` names when it was set outside this process: OpenVINO is then
+/// loaded from there, whatever the config says.
+pub(crate) fn openvino_dir_from_outside() -> Option<PathBuf> {
+    let set_here = INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed);
+    std::env::var_os(ENV_INSTALL_DIR)
+        .filter(|v| !v.is_empty() && !set_here)
+        .map(PathBuf::from)
 }
 
 /// Set up environment variables so the finder can locate the runtime (and, on affected Windows
@@ -250,27 +275,41 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
     // downloader never swaps it under this process (`resources::manager::in_use`). One without the
     // library is not in use, so that its repair is put in place as soon as it is downloaded; unless
     // the repair waits beside it already. (One that is gone may be put back by `before_load`.)
+    use crate::resources::manager::{apply_pending, before_load};
+    let marked = install_dir
+        .as_deref()
+        .is_some_and(|dir| holds_openvino(dir) || !dir.is_dir() || apply_pending(dir));
+    // After the swap: the folder as it will be loaded (S1d).
+    let judge = |dir: &Path| {
+        let tree = Some((dir, Depth::Tree));
+        admit(Use::Runtime, "the OpenVINO runtime", tree)
+    };
     if let Some(dir) = &install_dir {
-        use crate::resources::manager::{apply_pending, before_load};
-        if holds_openvino(dir) || !dir.is_dir() || apply_pending(dir) {
+        if marked {
             before_load(dir);
         }
+        judge(dir)?;
     }
-    // After the swap: the folder as it will be loaded (S1d).
-    if let Some(dir) = &install_dir {
-        admit(
-            Use::Runtime,
-            "the OpenVINO runtime",
-            Some((dir, Depth::Tree)),
-        )?;
+    // From here on only a folder that has the library now; one whose library came after the question
+    // above is marked too. One that gets it later is loaded by the generation its download starts.
+    let install_dir = install_dir.filter(|dir| {
+        let there = holds_openvino(dir);
+        if !there {
+            let file = openvino_c_file_name();
+            note(format!("no {file} under {}", dir.display()));
+        }
+        there
+    });
+    if let Some(dir) = install_dir.as_deref().filter(|_| !marked) {
+        before_load(dir);
+        super::load_guard::forget(dir);
+        judge(dir)?;
     }
     // Windows: the finder reads OPENVINO_INSTALL_DIR. Never set to a folder without the library:
     // the finder would go on to the next place, and later calls, which leave the variable alone,
     // could name no other folder. Unix: the library is loaded by explicit path below instead,
     // because this also runs in later registry generations (after a runtime download) while other
     // threads exist, where `setenv` is not sound.
-    #[cfg(windows)]
-    let install_dir = install_dir.filter(|d| holds_openvino(d));
     #[cfg(windows)]
     if set_env && let Some(dir) = &install_dir {
         // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
@@ -293,25 +332,18 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
     #[cfg(unix)]
     if let Some(dir) = &install_dir {
         preload_dependencies(dir);
-        match lib_dir_of(dir) {
-            Some(lib_dir) => {
-                let lib = lib_dir.join(openvino_c_file_name());
-                match openvino_sys::library::load_from(&lib) {
-                    Ok(()) => {
-                        note(format!("loaded {}", lib.display()));
-                        let mut g = LOADED_OPENVINO_C.lock_recover();
-                        if g.is_none() {
-                            *g = Some(lib.clone());
-                        }
+        if let Some(lib_dir) = lib_dir_of(dir) {
+            let lib = lib_dir.join(openvino_c_file_name());
+            match openvino_sys::library::load_from(&lib) {
+                Ok(()) => {
+                    note(format!("loaded {}", lib.display()));
+                    let mut g = LOADED_OPENVINO_C.lock_recover();
+                    if g.is_none() {
+                        *g = Some(lib.clone());
                     }
-                    Err(e) => note(format!("loading {} failed: {e}", lib.display())),
                 }
+                Err(e) => note(format!("loading {} failed: {e}", lib.display())),
             }
-            None => note(format!(
-                "no {} under {}",
-                openvino_c_file_name(),
-                dir.display()
-            )),
         }
     }
     #[cfg(not(any(windows, unix)))]

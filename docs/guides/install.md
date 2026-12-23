@@ -704,9 +704,10 @@ only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), 
 - To change from the archive to the deb or rpm package, install the package over it. The archive's unit file in
   `/etc/systemd/system` would hide the package's, so the package renames it to
   `blue-onyx-prism.service.from-archive`. One that you edited, that is a link or that is from another release
-  stays: the package prints a warning with the commands that put it aside. A masked unit stays masked. If the config still names runtime
-  folders of the archive that you delete later, the service downloads its own; Home then warns until you
-  remove `openvino_dir` / `onnxruntime_dir`.
+  stays: the package prints a warning with the commands that put it aside. A masked unit stays masked. Removing
+  or purging the package leaves the `.from-archive` file; systemd does not read it, so you can delete it at any
+  time. If the config still names runtime folders of the archive that you delete later, the service downloads
+  its own; Home then warns until you remove `openvino_dir` / `onnxruntime_dir`.
 - Run other commands against that config as the service user, e.g.
   `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json fetch --for-config`.
 

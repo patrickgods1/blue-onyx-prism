@@ -801,14 +801,10 @@ pub(super) enum ApplyWhen {
 }
 
 impl ApplyWhen {
-    /// The global config fields only a process restart applies: the set
-    /// [`crate::config_merge::pending`] reports as "needs a process restart".
-    const PROCESS: &[&str] = crate::config_merge::PROCESS_GLOBALS;
-
     pub(super) fn of(key: &str) -> Self {
         if crate::config_merge::live_global(key) {
             Self::Now
-        } else if Self::PROCESS.contains(&key) {
+        } else if crate::config_merge::needs_process(key) {
             Self::Process
         } else {
             Self::Restart
@@ -2563,7 +2559,9 @@ mod tests {
 
     #[test]
     fn server_tab_badges_follow_the_merge_rules() {
-        use crate::config_merge::{flatten_all, pending, pending_when};
+        use crate::config_merge::{
+            PROCESS_GLOBALS, flatten_all, needs_process_when, pending, pending_when,
+        };
         // Process restart: exactly what `pending` reports as needing a process restart.
         let base = Config::default();
         let mut c = base.clone();
@@ -2580,10 +2578,13 @@ mod tests {
         c.openvino_dir = Some("openvino-elsewhere".into());
         c.onnxruntime_dir = Some("ort-elsewhere".into());
         let p = pending_when(&base, &c, |_| true);
-        assert_eq!(p.process.len(), ApplyWhen::PROCESS.len(), "{:?}", p.process);
+        assert_eq!(p.process.len(), PROCESS_GLOBALS.len(), "{:?}", p.process);
         assert!(p.global.is_empty(), "{:?}", p.global);
-        for k in ApplyWhen::PROCESS {
-            assert_eq!(ApplyWhen::of(k), ApplyWhen::Process, "{k}");
+        // The badge asks what `pending` asks: this process has loaded no runtime.
+        for k in PROCESS_GLOBALS {
+            assert!(needs_process_when(k, |_| true), "{k}");
+            let folder = ["openvino_dir", "onnxruntime_dir"].contains(k);
+            assert_eq!(ApplyWhen::of(k) == ApplyWhen::Restart, folder, "{k}");
         }
         // A runtime-level field: a server restart; a live one: now.
         let mut c = base.clone();

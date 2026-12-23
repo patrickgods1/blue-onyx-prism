@@ -234,10 +234,11 @@ impl Slots {
 /// ([`Provision::has_needs`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoRuntime {
-    /// It fails: the caller has a config to go back to, or nothing to do without a runtime.
+    /// It fails: the caller has a config to go back to that runs on one, or nothing to do without.
     Fails,
-    /// It fails when a library is there that does not load or was refused, since the next try may
-    /// work. With no library at all it goes on: nothing would be different the next time.
+    /// It fails when a library is there that does not load or was refused. With no library at all it
+    /// goes on: another try would find nothing either. For the first start of a process, and for a
+    /// restart of a server that runs without a runtime, which has nothing to lose.
     GoesOnIfNoneIsThere,
     /// It goes on: the server would end otherwise.
     GoesOn,
