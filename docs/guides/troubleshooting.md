@@ -216,7 +216,8 @@ out everywhere and clears its wait. If you forgot the name too, `user list` show
 
 **"Too many attempts. Wait ... s, then try again."** Wrong passwords, someone else's too, make the next try
 wait, up to 15 minutes. Nothing is locked for good: wait and use the right password, or end the account's wait
-on the server with `user unlock NAME`. Every limit:
+on the server with `user unlock NAME`. (A wait of up to a minute can be for your address instead; `unlock` does
+not end that one.) Every limit:
 [Wrong passwords](network-and-accounts.md#wrong-passwords).
 
 ## The GPU is not used, or `executionProvider` says CPU

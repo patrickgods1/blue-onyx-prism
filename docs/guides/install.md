@@ -1174,11 +1174,16 @@ In the `deploy` folder of your copy of the repository, where the install left yo
 
    The old container runs until the new image is built.
 
-**If git says `not a git repository`**, you downloaded the source as an archive. Then clone the new version into
-another place (step 2 of [Docker](#docker)), stop the old container with `docker compose down` in the old
-`deploy` folder, and move the folders `config` and `cache` from there into the new `deploy`, and `models` if you
-made one. Do steps 3 to 5 of [Docker](#docker) in the new folder. The volumes with your data are found again,
-because their names come from the folder's name, `deploy`.
+**If git says `not a git repository`**, you downloaded the source as an archive. Then:
+
+1. Clone the new version into another place (step 2 of [Docker](#docker)).
+2. In the old `deploy` folder, stop the old container with `docker compose down`. With `sudo mv`, move the
+   folders `config` and `cache` from there into the new `deploy`, and `models` if you made one.
+3. In the new `deploy`, do steps 3 and 4 of [Docker](#docker). What you had changed in the old
+   `docker-compose.yml` goes into the new `docker-compose.override.yml`, as step 1 above says; for a `models`
+   folder that is step 3 of "Models" in [Docker](#docker).
+4. Do step 5 of [Docker](#docker). Your volumes are found again, because their names come from the name of the
+   folder, `deploy`.
 
 **To go back**, but not to 0.2.0 or earlier, which has no sign-in: put your copy of the config back, empty the
 cache, which is made again, and do step 2 with the old version's number. The build of 0.3.0 reads that
