@@ -754,8 +754,8 @@ of its own. If yours is in use, copy nothing and keep the old folder.
    ```sh
    OLD=/opt/blue-onyx-prism.old-<date and time>
    sudo systemctl stop blue-onyx-prism
-   sudo cp -r $OLD/dataset $OLD/training $OLD/auth $OLD/models $OLD/.training-runs.json /var/lib/blue-onyx-prism/
-   sudo cp $OLD/benchmark*.json /var/lib/blue-onyx-prism/
+   sudo cp -a $OLD/dataset $OLD/training $OLD/auth $OLD/models $OLD/.training-runs.json /var/lib/blue-onyx-prism/
+   sudo cp -a $OLD/benchmark*.json /var/lib/blue-onyx-prism/
    ```
 2. Put the old config where the script looks for one, and the service's new config aside, since the script
    never replaces one:
@@ -1159,6 +1159,10 @@ In the `deploy` folder of your copy of the repository, where the install left yo
      port on every network: write the host's address in front, and add the line for 32169, as shown there.
      Leave out a `user:` line, with which the web UI would not start; run the `chown` command of
      [Docker](#docker) instead, so that the container's own user can write to `cache` and `config`.
+     The override only adds to `docker-compose.yml`. So if you had changed the host's port, the first of two in
+     a line such as `"127.0.0.1:42168:32168"`, write `ports: !override` instead of `ports:` and list all your
+     ports (Docker Compose 2.24.4 or newer). If you had removed the `devices:` lines, add
+     `devices: !reset []`, as [Docker](#docker) says for a host without `/dev/dri`.
 2. Get the new version, build it and start it:
 
    ```sh
