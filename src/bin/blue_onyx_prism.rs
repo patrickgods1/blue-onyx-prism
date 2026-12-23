@@ -254,11 +254,21 @@ fn read_config(cli: &Cli) -> Result<Config> {
     Config::load_or_default(&config_path(cli))
 }
 
-/// The config as the service runs it, for the commands that tell or fetch what it needs: without any
-/// model it means the default one, in memory only.
+/// The config as the service runs it, for the commands that tell or fetch what it needs: a file
+/// without any model means the default one, in memory only. No file at all is more likely another
+/// path than the service's, so nothing is added (`fetch` would put the model beside the program) and
+/// the path is named.
 fn config_with_model(cli: &Cli) -> Result<Config> {
+    let file = config_path(cli);
     let mut config = read_config(cli)?;
-    config.seed_default_model();
+    if file.exists() {
+        config.seed_default_model();
+    } else {
+        eprintln!(
+            "No config file at {}. For a service, name its config file: --config <file>",
+            file.display()
+        );
+    }
     Ok(config)
 }
 
