@@ -896,6 +896,19 @@ pub struct ImageInfo {
     pub group: Option<String>,
 }
 
+impl ImageInfo {
+    /// The camera day (`<camera>/<date>`) the image is from: its [`Self::group`], else its
+    /// `camera:` and `date:` tags (held-out and exported sets, which are folded image by image);
+    /// None without both, or with the date the trainer writes for one it does not know.
+    pub fn camera_day(&self) -> Option<String> {
+        let undated =
+            |t: &String| t.strip_prefix("date:") == Some(crate::training::dataset::UNKNOWN);
+        self.group.clone().or_else(|| {
+            super::cameras::group_of(&self.tags).filter(|_| !self.tags.iter().any(undated))
+        })
+    }
+}
+
 /// A dataset as recorded in the results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageSetInfo {

@@ -803,45 +803,36 @@ fn burst_table(m: &ModelResult) -> Option<Table> {
     if ran.is_empty() {
         return None;
     }
-    let ok = |b: &super::burst::BurstResult| b.error.is_none() && b.answered > 0;
     let rows: Vec<Vec<String>> = ran
         .iter()
         .map(|(dev, b)| {
             let mut row = vec![dev.to_string(), b.load_text(), b.requests.to_string()];
-            if !ok(b) {
-                row.push(format!(
-                    "not measured: {}",
-                    b.error.as_deref().unwrap_or("no request was answered")
-                ));
+            if let Some(e) = &b.error {
+                row.push(format!("not measured: {e}"));
                 row.resize(10, String::new());
                 return row;
             }
+            let time = |ms: f64| {
+                if b.answered > 0 {
+                    msf(ms)
+                } else {
+                    "no answer".into()
+                }
+            };
+            let last = |f: fn(&crate::benchmark::Stats) -> f64| {
+                b.last_answers().map_or_else(|| "-".into(), |t| msf(f(t)))
+            };
             let refused = b.refused_total();
             row.extend([
-                msf(b.latency_ms.p50),
-                msf(b.latency_ms.p95),
-                msf(b.latency_ms.p99),
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p50)
-                } else {
-                    "-".into()
-                },
-                if b.triggers > b.triggers_incomplete {
-                    msf(b.trigger_ms.p95)
-                } else {
-                    "-".into()
-                },
+                time(b.latency_ms.p50),
+                time(b.latency_ms.p95),
+                time(b.latency_ms.p99),
+                last(|t| t.p50),
+                last(|t| t.p95),
                 if refused == 0 {
                     "0".into()
                 } else {
-                    format!(
-                        "{refused} ({})",
-                        b.refused
-                            .iter()
-                            .map(|(k, v)| format!("{k} {v}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
+                    format!("{refused} ({})", b.refused_by())
                 },
                 b.max_queue_depth.to_string(),
             ]);
@@ -1215,10 +1206,27 @@ mod tests {
             error: Some("its worker did not load on ort:coreml".into()),
             ..b
         });
-        let m = model(vec![d, failed], None);
+        let mut silent = dev("ort:cpu", 10.0, scene());
+        silent.run.as_mut().unwrap().burst = Some(BurstResult {
+            answered: 0,
+            triggers_incomplete: 24,
+            refused: [("queue_full".to_string(), 90), ("timeout".to_string(), 6)].into(),
+            max_queue_depth: 15,
+            ..failed.run.as_ref().unwrap().burst.clone().unwrap()
+        });
+        silent.run.as_mut().unwrap().burst.as_mut().unwrap().error = None;
+        let m = model(vec![d, failed, silent], None);
         let r = BenchmarkResults::new(Default::default(), Default::default(), vec![m]);
         let md = markdown(&r);
         assert!(md.contains("Burst test (ms)"), "{md}");
+        // Requests sent and none answered: measured, with no time to show.
+        assert!(
+            md.contains(
+                "| 96 | no answer | no answer | no answer | \\- | \\- | 96 (queue_full 90, timeout 6) \
+                 | 15 |"
+            ),
+            "{md}"
+        );
         assert!(md.contains("8 x 4 x 500 ms"), "{md}");
         assert!(
             md.contains("| 480.0 |") && md.contains("| 1600.0 |"),

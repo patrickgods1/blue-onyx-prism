@@ -99,6 +99,19 @@ pub fn stop_wait(config: &Config) -> Duration {
 /// The refusal reason of a failed answer no drop counter took.
 pub const ERROR_REASON: &str = "error";
 
+/// Whether `refused` of `requests` burst requests are too many: more than 5% (exactly 5% passes;
+/// no request sent proves nothing). A combo that refuses more is too slow whatever the p95 of the
+/// requests it answered, which says nothing about the refused ones.
+pub fn refused_too_many(refused: usize, requests: usize) -> bool {
+    // 20 x refused > requests, without the overflow a hand-edited file could cause.
+    refused > requests / 20
+}
+
+/// "refused 12 of 96 burst requests".
+pub fn refused_text(refused: usize, requests: usize) -> String {
+    format!("refused {refused} of {requests} burst requests")
+}
+
 /// What a burst test measured on one combo ([`RunResult::burst`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct BurstResult {
@@ -185,9 +198,29 @@ impl BurstResult {
         }
     }
 
+    /// The sent requests that were not answered.
+    pub fn unanswered(&self) -> usize {
+        self.requests.saturating_sub(self.answered)
+    }
+
+    /// The times to a trigger's last answer; None when no trigger was answered completely.
+    pub fn last_answers(&self) -> Option<&crate::benchmark::Stats> {
+        (self.error.is_none() && self.triggers > self.triggers_incomplete)
+            .then_some(&self.trigger_ms)
+    }
+
     /// Refused requests in total ([`Self::errors`] included).
     pub fn refused_total(&self) -> u64 {
         self.refused.values().sum()
+    }
+
+    /// "queue_full 3, timeout 1".
+    pub fn refused_by(&self) -> String {
+        self.refused
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Failed answers that carried no refusal reason ([`ERROR_REASON`]).
@@ -204,30 +237,47 @@ impl BurstResult {
     }
 
     /// One line: "burst 8 x 4 x 500 ms: p50 120 ms, p95 480 ms, p99 610 ms; last answer p50 0.9 s,
-    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error).
+    /// p95 1.6 s; 96 requests, 2 refused (queue_full 2); queue up to 12" (or the error, or that
+    /// nobody, or no trigger completely, was answered).
     pub fn describe(&self) -> String {
         if let Some(e) = &self.error {
             return format!("burst {}: not measured ({e})", self.load_text());
         }
+        if self.answered == 0 {
+            // No latency at all: "p95 0 ms" would read as the fastest.
+            let by = self.refused_by();
+            return format!(
+                "burst {}: no answer ({} requests, all refused{})",
+                self.load_text(),
+                self.requests,
+                if by.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {by}")
+                }
+            );
+        }
+        let last = self.last_answers().map_or_else(
+            || "no trigger answered completely".to_string(),
+            |t| {
+                format!(
+                    "last answer per trigger p50 {}, p95 {}",
+                    ms_text(t.p50),
+                    ms_text(t.p95)
+                )
+            },
+        );
         let mut s = format!(
-            "burst {}: request p50 {}, p95 {}, p99 {}; last answer per trigger p50 {}, p95 {}; \
-             {} requests",
+            "burst {}: request p50 {}, p95 {}, p99 {}; {last}; {} requests",
             self.load_text(),
             ms_text(self.latency_ms.p50),
             ms_text(self.latency_ms.p95),
             ms_text(self.latency_ms.p99),
-            ms_text(self.trigger_ms.p50),
-            ms_text(self.trigger_ms.p95),
             self.requests
         );
         let refused = self.refused_total();
         if refused > 0 {
-            let by: Vec<String> = self
-                .refused
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect();
-            s.push_str(&format!(", {refused} refused ({})", by.join(", ")));
+            s.push_str(&format!(", {refused} refused ({})", self.refused_by()));
         }
         s.push_str(&format!(
             "; queue up to {} (capacity {}, {} in flight)",

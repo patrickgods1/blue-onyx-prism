@@ -184,13 +184,19 @@ pub struct DeviceSnap {
     /// entries of older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_requests_per_min: Option<f64>,
-    /// The burst test's request p95 (ms; [`crate::benchmark::burst`]) and its load
-    /// ("8 x 4 x 500 ms"); None when no burst ran (or it measured nothing) and in entries of
-    /// older versions.
+    /// The burst test's request p95 over the answered requests (ms; [`crate::benchmark::burst`]);
+    /// None when no burst ran or none was answered, and in entries of older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_p95_ms: Option<f64>,
+    /// Its load ("8 x 4 x 500 ms"); None when no burst request was sent. Set without the two
+    /// counts below: an entry of a version before 0.3.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_load: Option<String>,
+    /// The burst requests sent, and those of them refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_requests: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_refused: Option<usize>,
 }
 
 /// One class of a [`DeviceSnap`]'s AP average.
@@ -321,13 +327,11 @@ fn device_snap(m: &ModelResult, d: &DeviceResult) -> DeviceSnap {
         ));
     }
     s.live_requests_per_min = run.live_requests_per_min;
-    if let Some(b) = run
-        .burst
-        .as_ref()
-        .filter(|b| b.error.is_none() && b.answered > 0)
-    {
-        s.burst_p95_ms = Some(b.latency_ms.p95);
+    if let Some(b) = run.burst.as_ref().filter(|b| b.requests > 0) {
+        s.burst_p95_ms = (b.error.is_none() && b.answered > 0).then_some(b.latency_ms.p95);
         s.burst_load = Some(b.load_text());
+        s.burst_requests = Some(b.requests);
+        s.burst_refused = Some(b.unanswered());
     }
     s.total_p50_ms = Some(run.stages_ms.total.p50);
     s.total_p95_ms = Some(run.stages_ms.total.p95);

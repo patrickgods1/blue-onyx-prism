@@ -1409,6 +1409,7 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
         high: Some(high),
         confidence: Some(0.4),
         low_confidence: false,
+        object_days: None,
         frames: 500,
         objects: 400,
         classes: Vec::new(),
@@ -1495,6 +1496,8 @@ fn the_burst_p95_is_recorded_and_compares_under_the_same_load() {
     let with = |p95: Option<f64>, load: &str| DeviceSnap {
         burst_p95_ms: p95,
         burst_load: p95.map(|_| load.to_string()),
+        burst_requests: p95.map(|_| 96),
+        burst_refused: p95.map(|_| 0),
         ..snap("ort:cpu", 20.0, Some(0.8), 400)
     };
     let m = |a: &DeviceSnap, b: &DeviceSnap| {
@@ -1517,4 +1520,249 @@ fn the_burst_p95_is_recorded_and_compares_under_the_same_load() {
     // An entry of an older version has none.
     let old: DeviceSnap = serde_json::from_str(r#"{"device":"ort:cpu"}"#).unwrap();
     assert!(old.burst_p95_ms.is_none() && old.burst_load.is_none());
+}
+
+/// A snapshot of the rule before 0.3.1 (one camera day: every resample the same draw, so `low ==
+/// high`) counts as no interval; without low confidence the two equal bounds are a real result.
+#[test]
+fn an_old_one_day_interval_is_no_interval() {
+    use crate::benchmark::eval::tune::GoalSnap;
+    let with = |value: f64, low_confidence: bool| DeviceSnap {
+        goal: Some(GoalSnap {
+            optimize_for: "f1".into(),
+            tuning: "f1".into(),
+            value,
+            low: Some(value),
+            high: Some(value),
+            confidence: Some(0.4),
+            low_confidence,
+            object_days: None,
+            frames: 50,
+            objects: 40,
+            classes: Vec::new(),
+        }),
+        ..snap("ort:cpu", 20.0, Some(0.8), 400)
+    };
+    for (a, b) in [(true, true), (true, false), (false, true)] {
+        let c = goal_change("d", &with(0.9, a), &with(0.5, b)).unwrap();
+        assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+        assert!(c.why.contains("not judged"), "{}", c.why);
+        assert_eq!((c.before, c.after), (Some(0.9), Some(0.5)));
+    }
+    let c = goal_change("d", &with(0.9, false), &with(0.5, false)).unwrap();
+    assert_eq!(c.verdict, Verdict::Worse, "{}", c.why);
+    // The sentence above the table never calls such a pair about as accurate: an interval of an
+    // older version, and none as a new run saves it.
+    let entry = |goal_value: f64, interval: bool| {
+        let mut e = HistoryEntry::from(&model(vec![dev("ort:cpu", 10.0, scene())], None));
+        let mut g = with(goal_value, true).goal;
+        if let Some(g) = g.as_mut().filter(|_| !interval) {
+            (g.low, g.high) = (None, None);
+        }
+        e.devices[0].goal = g;
+        e
+    };
+    for (a, b) in [(true, true), (true, false), (false, false)] {
+        let c = compare(&entry(0.9, a), &entry(0.5, b));
+        assert!(c.comparable, "{:?}", c.reasons);
+        assert!(!c.summary.contains("accura"), "{}", c.summary);
+        assert!(
+            c.summary.contains("the goal metric is not judged"),
+            "{}",
+            c.summary
+        );
+    }
+}
+
+/// Three camera days at the same score have an interval without width that is a real one: an entry
+/// that says how many days hold objects keeps it, and a later 0.61 is worse.
+#[test]
+fn an_interval_without_width_counts_when_the_days_are_known() {
+    let entry = |value: f64, low: f64, high: f64, days: Option<usize>| {
+        let mut v = serde_json::json!({
+            "optimize_for": "f1", "tuning": "f1", "value": value, "low": low, "high": high,
+            "low_confidence": true, "frames": 30, "objects": 40
+        });
+        if let Some(d) = days {
+            v["object_days"] = d.into();
+        }
+        let mut e = HistoryEntry::from(&model(vec![dev("ort:cpu", 10.0, scene())], None));
+        e.devices[0].goal = Some(serde_json::from_value(v).unwrap());
+        // As the file gives it back.
+        serde_json::from_str::<HistoryEntry>(&serde_json::to_string(&e).unwrap()).unwrap()
+    };
+    let later = entry(0.61, 0.55, 0.70, Some(3));
+    let goal = |a: &HistoryEntry| {
+        let c = compare(a, &later);
+        c.metrics.into_iter().find(|m| m.metric == "goal").unwrap()
+    };
+    let c = goal(&entry(1.0, 1.0, 1.0, Some(3)));
+    assert_eq!(c.verdict, Verdict::Worse, "{}", c.why);
+    let c = goal(&entry(1.0, 1.0, 1.0, None));
+    assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+}
+
+/// B2 in the history: refused burst requests decide before the p95 of the answered ones, under
+/// the same load only; an entry of an older version did not record them.
+#[test]
+fn refused_burst_requests_are_compared() {
+    use crate::benchmark::burst::BurstResult;
+    let run = |cameras: usize, requests: usize, answered: usize, p95: f64| -> DeviceSnap {
+        let mut d = dev("ort:cpu", 10.0, scene());
+        let mut b = BurstResult {
+            cameras,
+            images: 4,
+            interval_ms: 500,
+            bursts: 3,
+            requests,
+            answered,
+            ..BurstResult::default()
+        };
+        b.latency_ms.p95 = p95;
+        d.run.as_mut().unwrap().burst = Some(b);
+        HistoryEntry::from(&model(vec![d], None)).devices[0].clone()
+    };
+    // As 0.3.0 wrote it: the load and the p95 of the answered requests, no counts.
+    let old = |cameras: usize, p95: f64| -> DeviceSnap {
+        let mut v = serde_json::to_value(run(cameras, 96, 96, p95)).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("burst_requests");
+        o.remove("burst_refused");
+        serde_json::from_value(v).unwrap()
+    };
+    let nothing = || snap("ort:cpu", 10.0, None, 0);
+    use Verdict::*;
+    for (what, a, b, want) in [
+        (
+            "only the later refuses",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 48, 200.0),
+            Some((
+                Worse,
+                "the later run refused 48 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
+        ),
+        (
+            "only the earlier refuses",
+            run(8, 96, 48, 200.0),
+            run(8, 96, 96, 400.0),
+            Some((
+                Better,
+                "the earlier run refused 48 of 96 burst requests (over 5%), the later 0 of 96",
+            )),
+        ),
+        (
+            "the later answers nothing",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 0, 0.0),
+            Some((
+                Worse,
+                "the later run refused 96 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
+        ),
+        (
+            "both refuse",
+            run(8, 96, 48, 400.0),
+            run(8, 96, 40, 200.0),
+            Some((
+                NotComparable,
+                "both runs refused over 5% of the burst requests (the earlier 48 of 96, the later \
+                 56 of 96)",
+            )),
+        ),
+        (
+            "both answer nothing",
+            run(8, 96, 0, 0.0),
+            run(8, 96, 0, 0.0),
+            Some((NotComparable, "both runs")),
+        ),
+        (
+            "neither refuses, slower",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 96, 800.0),
+            Some((Worse, "100% slower (more than the 5% / 0.5 ms noise floor)")),
+        ),
+        (
+            "within 5%, but some refused",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 93, 800.0),
+            Some((
+                Worse,
+                "noise floor); refused burst requests: the earlier run 0 of 96, the later 3 of 96",
+            )),
+        ),
+        (
+            "another load",
+            run(8, 96, 96, 400.0),
+            run(10, 120, 0, 0.0),
+            Some((NotComparable, "another load")),
+        ),
+        (
+            "an older earlier run",
+            old(8, 400.0),
+            run(8, 96, 96, 800.0),
+            Some((
+                NotComparable,
+                "the earlier run did not record refused requests",
+            )),
+        ),
+        (
+            "an older later run",
+            run(8, 96, 96, 400.0),
+            old(8, 800.0),
+            Some((
+                NotComparable,
+                "the later run did not record refused requests",
+            )),
+        ),
+        (
+            "two older runs",
+            old(8, 400.0),
+            old(8, 800.0),
+            Some((
+                NotComparable,
+                "the two runs did not record refused requests",
+            )),
+        ),
+        (
+            "no burst in the earlier run",
+            nothing(),
+            run(8, 96, 0, 0.0),
+            Some((NotComparable, "no burst result in the earlier run")),
+        ),
+        (
+            "no burst in the later run",
+            run(8, 96, 0, 0.0),
+            nothing(),
+            Some((NotComparable, "no burst result in the later run")),
+        ),
+        (
+            "a burst that sent nothing in the later run",
+            run(8, 96, 96, 400.0),
+            run(8, 0, 0, 0.0),
+            Some((NotComparable, "no burst result in the later run")),
+        ),
+        ("nothing was sent", run(8, 0, 0, 0.0), nothing(), None),
+        ("no burst at all", nothing(), nothing(), None),
+    ] {
+        let got = compare(&entry("r1", vec![a.clone()]), &entry("r2", vec![b.clone()]))
+            .metrics
+            .into_iter()
+            .find(|c| c.metric == "burst_p95_ms");
+        let Some((verdict, why)) = want else {
+            assert!(got.is_none(), "{what}: {got:?}");
+            continue;
+        };
+        let c = got.unwrap_or_else(|| panic!("{what}: no burst change"));
+        assert_eq!(c.verdict, verdict, "{what}: {}", c.why);
+        assert!(c.why.contains(why), "{what}: {}", c.why);
+        assert_eq!(
+            (c.before, c.after),
+            (a.burst_p95_ms, b.burst_p95_ms),
+            "{what}: the values stay shown"
+        );
+    }
+    let none = run(8, 96, 0, 0.0);
+    assert_eq!(none.burst_load.as_deref(), Some("8 x 4 x 500 ms"));
+    assert_eq!(none.burst_p95_ms, None, "nothing was answered: no p95");
 }

@@ -553,12 +553,54 @@ fn a_device_that_hangs_is_not_benchmarked() {
     );
     assert!(format!("{e:#}").contains("ort:cuda:0 still does not answer"));
     assert!(script.compiles().is_empty(), "nothing compiled on it");
+    // Refused only because every reaper is busy: the device itself may be fine.
+    let busy = anyhow::Error::from(crate::worker::Hung {
+        device: "ort:cuda:0".into(),
+        blocked: 0,
+        longest: Duration::ZERO,
+        saturated: true,
+    })
+    .context("loading m.onnx");
+    let row = super::sweep::failure_text(&busy);
+    assert_eq!(row, format!("{busy:#}"));
 
     bench.run_exact(&rt, &job, Device::OPENVINO_CPU).unwrap();
     drop(call);
     bench.run_exact(&rt, &job, gpu).unwrap();
     let on: Vec<String> = script.compiles().into_iter().map(|(d, _)| d).collect();
     assert_eq!(on, ["openvino:cpu", "ort:cuda:0"]);
+}
+
+/// The row of a hung GPU in a sweep says that saving replaces the model's earlier results on every
+/// device, and so what to run again; the CPU's row is measured as ever.
+#[test]
+fn the_row_of_a_hung_device_says_what_saving_does() {
+    let dir = Dir::new();
+    let sets = sets(&dir.0);
+    let reapers = crate::worker::Reapers::leaked();
+    let (call, now) = (Arc::new(()), Instant::now());
+    let alive = Arc::downgrade(&call);
+    reapers.hangs().mark("openvino:gpu", now, now, alive);
+    let mut script = FakeScript::new(1, INPUT);
+    script.infer_fn = Some(infer_fn());
+    let rt = Mutex::new(Runtimes::fake(script).with_openvino_cpu_and_gpu());
+    let mut bench = Bench::new(&sets, 0, 1, PARAMS);
+    bench.warmup_rule = WarmupRule::COUNT_ONLY;
+    bench.reapers = reapers;
+    let opts = SweepOptions::default();
+    let r = sweep(&bench, &rt, &job(&dir.0), &opts, &mut |_| {}).unwrap();
+    let row = |device: &str| r.devices.iter().find(|d| d.device == device).unwrap();
+    assert!(row("openvino:cpu").ok());
+    let why = row("openvino:gpu").error.as_deref().unwrap();
+    assert!(why.contains("openvino:gpu still does not answer"), "{why}");
+    assert!(
+        why.ends_with(
+            ". Saving this run replaces this model's earlier results on every device (History keeps \
+             them). When the device answers again, benchmark the model on all its devices, not on \
+             this one alone."
+        ),
+        "{why}"
+    );
 }
 
 /// B6: the throughput timer covers the wait for the frame and the served stages only: a slow

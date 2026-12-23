@@ -686,7 +686,7 @@ pub struct Suggestion {
     pub words: String,
     /// What to keep in mind (other sets mixed in, its own training frames, another device).
     pub notes: Vec<String>,
-    /// Too little data to cross-validate the pick (the Tune view's low-confidence reason): it
+    /// Too little data to rely on the pick (the Tune view's low-confidence reason): it
     /// is saved only when the owner confirms (`confirm=1`), as on the Tune step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub low_confidence: Option<String>,

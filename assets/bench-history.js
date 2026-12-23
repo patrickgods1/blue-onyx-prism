@@ -135,9 +135,13 @@
 
   // ---- A / B -------------------------------------------------------------------------------------
   var VERDICT = {better: ["ok", "clearly better"], worse: ["bad", "worse"], same: ["same", "within noise"], not_comparable: ["warn", "not comparable"]};
-  var NAMES = {goal: "Goal metric", p50_ms: "p50", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Saved threshold"};
-  function valueText(metric, v) {
-    if (!BC.has(v)) return "-";
+  var NAMES = {goal: "Goal metric", p50_ms: "p50", burst_p95_ms: "Burst p95", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Saved threshold"};
+  // `run`, `device`: whose value it is (a burst nobody answered has no p95, but was sent).
+  function valueText(metric, v, run, device) {
+    if (!BC.has(v)) {
+      var d = metric === "burst_p95_ms" && (run.devices || []).filter(function (x) { return BC.sameDevice(x.device, device); })[0];
+      return d && d.burst_requests > 0 ? "no answer" : "-";
+    }
     if (/_ms$/.test(metric)) return fmt.ms(v);
     if (metric === "fps") return fmt.n1(v) + " /s";
     if (metric === "person_false_alerts") return fmt.pct(v);
@@ -167,7 +171,7 @@
         if (flip && m.verdict === "better") v = VERDICT.worse; else if (flip && m.verdict === "worse") v = VERDICT.better;
         var dtext = d === null ? "-" : /_ms$/.test(m.metric) ? (d > 0 ? "+" : d < 0 ? "−" : "±") + fmt.ms(Math.abs(d)) : fmt.signed(d);
         return el("tr", {}, [el("td", {class: "bn-lead rc-title", "data-label": "What", text: NAMES[m.metric] || m.metric}), el("td", {"data-label": "Device"}, [m.device ? el("code", {text: m.device}) : "model"]),
-          el("td", {class: "num", "data-label": "A", text: valueText(m.metric, av)}), el("td", {class: "num", "data-label": "B", text: valueText(m.metric, bv)}),
+          el("td", {class: "num", "data-label": "A", text: valueText(m.metric, av, ea, m.device)}), el("td", {class: "num", "data-label": "B", text: valueText(m.metric, bv, eb, m.device)}),
           el("td", {class: "num", "data-label": "Change"}, [dtext + " ", el("span", {class: "chip " + v[0], text: v[1]})]), el("td", {class: "small", "data-label": "Why", text: m.why || "-"})]);
       });
       // Nothing measured in both runs: the sentence above says why, and no empty table (or its

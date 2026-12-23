@@ -1087,6 +1087,18 @@ pub(super) fn estimate_text(e: Option<&crate::benchmark::eval::stats::Estimate>)
     }
 }
 
+/// The "p95 ms" cell of a Compare row: the p95 the speed budget is judged on
+/// ([`Speed::judged_p95_ms`](crate::benchmark::eval::compare::Speed::judged_p95_ms)), a burst's
+/// marked "b", "no answer" for a burst nobody answered.
+fn p95_cell(s: &crate::benchmark::eval::compare::Speed) -> String {
+    match (s.judged_p95_ms(), s.burst_tested()) {
+        (Some(b), true) => format!("{b:.1}b"),
+        (Some(p), false) => format!("{p:.1}"),
+        (None, true) => "no answer".to_string(),
+        (None, false) => "-".to_string(),
+    }
+}
+
 /// The Compare view of the default set: per combo the goal metric (out-of-fold) with its 95%
 /// interval, the rank group, the cross-validated pick and the flags.
 pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
@@ -1113,8 +1125,8 @@ pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
     );
     for r in &v.rows {
         let mut flags: Vec<String> = Vec::new();
-        if r.flags.too_slow {
-            flags.push("too slow".into());
+        if let Some(why) = &r.flags.too_slow_why {
+            flags.push(format!("too slow: {why}"));
         }
         if let Some(t) = &r.target
             && !t.met
@@ -1153,18 +1165,15 @@ pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
             f(r.precision),
             r.fa100.map_or("-".to_string(), |v| format!("{v:.1}")),
             r.confidence.map_or("-".to_string(), |c| format!("{c:.2}")),
-            match (r.speed.burst_p95_ms, r.speed.p95_ms) {
-                (Some(b), _) => format!("{b:.1}b"),
-                (None, Some(p)) => format!("{p:.1}"),
-                (None, None) => "-".to_string(),
-            },
+            p95_cell(&r.speed),
             flags.join(", ")
         );
     }
-    if v.rows.iter().any(|r| r.speed.burst_p95_ms.is_some()) {
+    if v.rows.iter().any(|r| r.speed.burst_tested()) {
         println!(
-            "  p95 ms with b = the burst test's request p95 (queue wait included; the speed \
-             budget applies to it), else one image at a time."
+            "  p95 ms with b = the burst test's request p95 over the answered requests (queue \
+             wait included; the speed budget applies to it), else one image at a time. Over 5% \
+             refused burst requests is too slow, with or without a budget."
         );
     }
     println!("  {}", v.headline);
@@ -1172,9 +1181,10 @@ pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
         println!("  not on these images: {} ({})", m.model, m.why);
     }
     println!(
-        "  # = rank group (rows sharing it are not clearly different, paired bootstrap); conf = \
+        "  # = rank group (rows sharing it are not clearly different, paired bootstrap, or cannot \
+         be told apart without an interval); conf = \
          the suggested confidence (picked on every frame); figures cross-validated over camera \
-         days (single images on public sets), \u{b1} = 95% interval."
+         days (single images on other sets), \u{b1} = 95% interval."
     );
 }
 
@@ -1222,6 +1232,48 @@ pub(super) fn print_cv_pick(t: &crate::benchmark::eval::tune::TuneView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The p95 a Compare row shows is the one the speed budget is judged on: once burst requests
+    /// were sent never the idle time, also when nothing was answered.
+    #[test]
+    fn the_p95_cell_never_shows_the_idle_time_of_a_burst_nobody_answered() {
+        use crate::benchmark::burst::BurstResult;
+        use crate::benchmark::eval::compare::{BurstSpeed, FirstLoad, Speed};
+        let speed = |burst: Option<BurstResult>| {
+            let burst = burst.as_ref().map(BurstSpeed::of);
+            Speed {
+                p50_ms: Some(30.0),
+                p95_ms: Some(40.0),
+                p99_ms: None,
+                frames: 10,
+                decode_ms: 0.0,
+                preprocess_ms: 0.0,
+                infer_ms: 0.0,
+                postprocess_ms: 0.0,
+                burst_p95_ms: burst.as_ref().and_then(|b| b.p95_ms),
+                burst,
+                first_load: FirstLoad {
+                    compile_ms: 0.0,
+                    warmup_ms: 0.0,
+                    cache: String::new(),
+                },
+            }
+        };
+        let burst = |requests, answered| {
+            let mut b = BurstResult {
+                requests,
+                answered,
+                ..BurstResult::default()
+            };
+            b.latency_ms.p95 = 480.0;
+            Some(b)
+        };
+        assert_eq!(p95_cell(&speed(None)), "40.0");
+        assert_eq!(p95_cell(&speed(burst(96, 96))), "480.0b");
+        // It did not load: nothing was sent.
+        assert_eq!(p95_cell(&speed(burst(0, 0))), "40.0");
+        assert_eq!(p95_cell(&speed(burst(96, 0))), "no answer");
+    }
 
     #[test]
     fn agreement_texts() {

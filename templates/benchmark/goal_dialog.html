@@ -16,7 +16,7 @@
       <p class="muted small">None ticked: every class the images label.</p>
       <h3>Speed budget</h3>
       <div class="bn-row"><label class="check"><input type="checkbox" id="goal-budget-on"> Mark models slower than</label><label class="bn-field"><input type="number" id="goal-budget" min="1" step="50" value="1000" inputmode="numeric" aria-label="Speed budget in ms"> ms at p95</label></div>
-      <p class="muted small">Burst p95 when the burst test ran, else one image at a time.</p>
+      <p class="muted small">Burst p95 when the burst test ran, else one image at a time. A model that refused over 5% of the burst requests is too slow with or without a budget.</p>
       <p class="bn-error" id="goal-err" role="alert" hidden></p>
       <div class="actions bn-dlg-actions">
         <button type="button" class="secondary" id="goal-cancel">Cancel</button>

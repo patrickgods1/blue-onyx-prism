@@ -10,7 +10,8 @@
 //!   rank-only (default `f1`); ignored otherwise ([`Goal::tuning`]).
 //! - `classes`: the counted classes; empty = every scored class the set labels.
 //! - `speed_budget_ms`: none (default) or the p95 latency a combo may take (burst p95 when a
-//!   burst ran, else one-at-a-time p95); slower combos rank after the others as "too slow".
+//!   burst ran, else one-at-a-time p95); slower combos rank after the others as "too slow", and
+//!   so do those that refused more than 5% of the burst requests, with or without a budget.
 //!
 //! Older config files have `threshold_objective` / `accuracy_metric` only: [`Goal::from_legacy`]
 //! turns them into a goal (`accuracy_metric: roc_auc` -> `optimize_for: roc_auc` tuned for the

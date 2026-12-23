@@ -221,16 +221,22 @@ every device on one image set for the goal.
 
 - A headline names the best combo and the ones not clearly different from it (listed under *Which ones*
   when there are two or more; a best model that is not enabled gets a note linking its Config row).
+  With labelled objects on a single camera day it says that they are too few to tell the best from the
+  others ([Intervals](#intervals)). When some combos do not meet the goal, it says whom the best is the
+  best of ("of the combos that are not too slow"). When only some had a burst test, it counts the others
+  and says whether the best is one of them.
 - Columns: the cross-validated goal metric with its 95% interval, recall, precision, false alerts
   per 100 empty frames (*FA/100*), the suggested threshold and p95 (short column heads, each with a
   `?`; a shade marks columns past the box's edge).
-- Chips: default, trained here, too slow, target not met, served, stale rules, low confidence.
+- Chips: default, trained here, too slow (its tip says why), target not met, served, stale rules, low
+  confidence.
 - Optional columns (remembered in the browser), and details per row with links to Tune and Images,
   the frames left out and why.
 - Models not run on these images (folded away past three, with a button to run them).
 - A scatter of the goal metric against p95 and the Day / Night / IR, Classes, Cameras and Speed
   breakdowns.
-- Save report and Download CSV.
+- Save report and Download CSV. In the CSV `p95_ms` is one image at a time; the burst test is in
+  `burst_p95_ms`, `burst_requests` and `burst_refused` at the end of each row.
 
 `benchmark` prints the Compare view after a sweep (`--json`: `compare`). The page and the report also
 rank the models ("best model for this machine"). How the ranks, grades and the device
@@ -399,7 +405,12 @@ last answer takes.
 - **Where it shows.** The speed budget then applies to the burst p95 (Compare's *p95 (burst)*,
   *Burst p95* and *Last answer* columns, its row details and the Speed tab), the CLI prints a burst
   line per device, the HTML / Markdown report has a *Burst test* table and the history records the
-  burst p95 (compared only under the same load).
+  burst p95 with the requests sent and refused ([History](#history)).
+- **Refused requests count against speed.** The p95 covers the answered requests only, so a combo that
+  refused more than 5% of the burst requests is "too slow", with or without a speed budget. When none
+  was answered, its p95 reads "no answer"; the time of one image at a time never stands in for it. A
+  burst that sent nothing (its worker did not load) reads "not measured", and the p95 of one image at a
+  time is judged.
 
 It is off by default because it adds 10 s to a minute per combo, more when the queue backs up (the
 Run page's estimate includes it), and loads the device like a busy Blue Iris. On an iGPU that also
@@ -553,7 +564,8 @@ One goal decides how combos (a model on a device) are compared and which confide
   rank-only metric (`ap50`, `ap50_95`, `roc_auc`, `grade`; their confidence is picked for
   `tune_for`);
 - `classes` limits what counts;
-- `speed_budget_ms` marks slower combos "too slow".
+- `speed_budget_ms` marks slower combos "too slow". One that refused more than 5% of its
+  [burst test](#burst-test)'s requests is too slow without a budget too.
 
 #### Counts
 
@@ -597,26 +609,40 @@ the grade (recomputed from the resampled frames' matches); 95% percentile interv
 same frames are compared pair by pair (the same resamples): "clearly better" when the interval of
 the difference excludes 0.
 
+With labelled objects of the counted classes on fewer than 2 camera days there is no interval: every
+resample would know the objects of one day only, so the interval would be far too narrow or have no
+width. The figures then show without a ±, no combo is called clearly better or worse, and the headline
+says so. Camera days count wherever the frames name their camera and date: on Your cameras, and on the
+held-out and exported sets, which are folded image by image. A frame without a known date counts for
+itself, as each image does on the other sets.
+
 #### Ranks
 
 Combos are ordered in four bands:
 
 1. combos within the budget with the target met, by the goal metric;
-2. the ones over the budget ("too slow");
+2. the ones over the budget, and those that refused more than 5% of the burst requests ("too slow");
 3. those whose target is not met;
 4. models that trained on these frames.
 
 The first combo is rank 1; each next one is compared with the group leaders so far, best first, and
 shares the rank of the first one it is not clearly worse than; clearly worse than all of them, it
 starts a new group at its position (so a combo with a wide interval that is not clearly worse than
-the best shares rank 1). The headline names the best combo and exactly the combos not clearly worse
-than it (`vsBest`), or why nothing meets the goal.
+the best shares rank 1). Without an interval no combo is clearly worse than another, so a band shares
+one rank: they cannot be told apart.
+
+The headline names the best combo and exactly the combos not clearly worse than it (`vsBest`). Without
+an interval it names only the best and why it cannot be told from the others. When nothing meets the
+goal it says why.
 
 #### Low confidence
 
 - Under 4 groups or 50 labelled objects of the counted classes the figures are in-sample (at the
-  pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed and
-  Save asks to confirm.
+  pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed
+  (from 2 camera days with labelled objects on) and Save asks to confirm.
+- Labelled objects on fewer than 2 camera days ([Intervals](#intervals)) are low confidence too, however
+  many frames there are. A held-out set of one camera day therefore asks before its threshold is saved,
+  also when a trained model becomes the default.
 - A fold whose other folds hold no counted object is counted at the pick on every frame: the figures
   are partly in-sample and flagged the same way.
 - A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
@@ -634,10 +660,21 @@ At each combo's cross-validated picks:
 
 #### History
 
-History records per run and device the goal metric with its interval (`goal`) and the live load
-(`live_requests_per_min`); the A/B comparison calls a goal change only when the two runs' intervals
-do not overlap. `benchmark` prints the Compare view after a sweep (`--json`: `compare`);
-`--threshold-search` adds each combo's cross-validated pick and interval.
+History records per run and device the goal metric with its interval (`goal`), the live load
+(`live_requests_per_min`) and the burst test (`burst_p95_ms`, `burst_load`, `burst_requests`,
+`burst_refused`). The A/B comparison calls a goal change only when the two runs' intervals do not
+overlap, and none when a run has no interval. Runs saved before 0.3.1 hold one also from a single camera
+day. Where that interval has no width (both ends equal, with low confidence) it is read as none; one
+with a width cannot be told from a real one. Newer runs record on how many days their labelled objects
+are (`goal.object_days`), so an interval without width counts there.
+
+Burst tests compare only when both runs have a burst result, under the same load. A run that refused
+more than 5% of the requests is worse than one that did not; when both did, there is no verdict. Neither
+is there one against a run saved before 0.3.1, which did not record the refused requests: both values
+show, with the reason. A burst without an answer shows "no answer".
+
+`benchmark` prints the Compare view after a sweep (`--json`: `compare`); `--threshold-search` adds each
+combo's cross-validated pick and interval.
 
 #### One rule for saving
 

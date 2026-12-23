@@ -123,7 +123,7 @@ with it, and summary rows stay at the end.
 What **Best first** means, table by table (the server decides it; the page only sorts by it):
 
 - **Home** and **Stats** models: the goal's rank on the default Compare set (`benchmark.goal`:
-  within the speed budget and the target met first, by the cross-validated goal metric; see
+  not too slow and the target met first, by the cross-validated goal metric; see
   *Goal, cross-validation and ranks* on [Benchmark](benchmark.md)), each model at the place of its
   recommended device's combo (else its best combo); models the Compare set does not hold follow by
   the grades (overall grade, then accuracy, then speed, on the recommended device), models without
@@ -131,8 +131,9 @@ What **Best first** means, table by table (the server decides it; the page only 
 - **Config → Models**: no best order; the config order (the load order) is the table's own order.
 - **Benchmark → Compare** (every model on every device on one image set): the goal's rank (rows
   within the speed budget and the target met first, by the cross-validated goal metric, rows that
-  are not clearly different sharing a rank; then too slow, then target not met; models that
-  trained on these images last), the server's order of `GET /v1/benchmark/compare`.
+  are not clearly different, or cannot be told apart, sharing a rank; then too slow, also for refusing
+  over 5% of the burst requests, then target not met; models that trained on these images last), the
+  server's order of `GET /v1/benchmark/compare`.
 - **Benchmark → Tune & save, All models and devices**: the same Compare order of the image set the
   step shows.
 - **Benchmark → History**: newest run first.

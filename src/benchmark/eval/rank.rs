@@ -3,8 +3,10 @@
 //! Order, in blocks: rows within the speed budget with the target met (or no target); then rows
 //! over the budget ("too slow"); then rows whose target is not met on its bound ("unmet",
 //! whatever their speed); then rows that cannot be judged fairly (trained on these frames, or
-//! no metric). Within a block: the goal metric (higher is better for every goal), then the p95
-//! (faster first), then the input order.
+//! no metric). Within a block: the goal metric (higher is better for every goal), then the
+//! one-at-a-time p95 (faster first; every row has one, a burst test or not), then the input
+//! order. "Too slow" is over the budget, or refusing too many burst requests
+//! ([`super::compare`], "Speed").
 //!
 //! Rank groups: the first row is rank 1 and leads its group. Each next row of the same block is
 //! compared with the block's group leaders in rank order and joins the first one it is not
@@ -15,6 +17,10 @@
 //! is (it never lands in a lower group than the evidence says). The first row of each block
 //! starts a new group too. Each row also keeps its difference from the best row
 //! ([`Place::vs_best`]), which the headline's "not clearly different" reads.
+//!
+//! A difference without an interval (too few camera days with labelled objects,
+//! [`super::assess::Assessment::too_few`]) is never clear: all rows of a block then share
+//! its rank, which means "cannot be told apart", not "about the same".
 
 use super::stats::Difference;
 
@@ -38,6 +44,7 @@ pub struct Rankable<'a> {
     pub unmet: bool,
     /// Shown, never ranked among the fair rows.
     pub unfair: bool,
+    /// One request at a time, for the ties.
     pub p95_ms: Option<f64>,
 }
 
