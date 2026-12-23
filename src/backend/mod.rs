@@ -201,6 +201,19 @@ pub struct RuntimeInfo {
     pub has_gpu: bool,
 }
 
+/// OpenVINO was not loaded because there is no library of it. Any other error of [`OvCore::new`]
+/// means that there is one (it does not load), or that its folder was refused.
+#[derive(Debug)]
+struct NoOpenVino(String);
+
+impl fmt::Display for NoOpenVino {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoOpenVino {}
+
 /// Owns the OpenVINO `Core`. One per process; models are loaded sequentially through it.
 pub struct OvCore {
     core: openvino::Core,
@@ -221,7 +234,12 @@ impl OvCore {
     pub fn new(opts: &CoreOptions) -> Result<Self> {
         libs::prepare_environment(opts.openvino_dir.as_deref()).map_err(anyhow::Error::msg)?;
         let core = openvino::Core::new().map_err(|e| {
-            anyhow::anyhow!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics())
+            let text = format!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics());
+            if libs::finds_openvino(opts.openvino_dir.as_deref()) {
+                anyhow::Error::msg(text)
+            } else {
+                NoOpenVino(text).into()
+            }
         })?;
         let available = core
             .available_devices()
@@ -666,6 +684,8 @@ pub struct Runtimes {
     ort: Option<self::ort::OrtRuntime>,
     /// Why ONNX Runtime could not be initialized (`{e:#}`).
     ort_error: Option<String>,
+    /// See [`Self::library_found`].
+    library_found: bool,
     /// Detected once per process ([`detect::hardware`]).
     hw: HardwareInfo,
     /// What each runtime offers, captured at construction.
@@ -694,9 +714,13 @@ impl Runtimes {
             "CPU inference threads: {}",
             cpu_threads::describe(opts.intra_threads)
         );
+        let mut library_found = true;
         let (ov, ov_error) = match OvCore::new(opts) {
             Ok(core) => (Some(core), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
+            Err(e) => {
+                library_found = !e.is::<NoOpenVino>();
+                (None, Some(format!("{e:#}")))
+            }
         };
         let openvino = match &ov {
             Some(core) => core.probe(),
@@ -710,6 +734,7 @@ impl Runtimes {
                 tracing::info!("{text}");
             }
             let lookup = ort_opts.lookup();
+            library_found |= lookup.library.is_some();
             match &lookup.library {
                 None => (
                     None,
@@ -767,6 +792,7 @@ impl Runtimes {
             #[cfg(feature = "onnxruntime")]
             ort,
             ort_error,
+            library_found,
             hw,
             probe,
             measured: HashMap::new(),
@@ -785,6 +811,7 @@ impl Runtimes {
             #[cfg(feature = "onnxruntime")]
             ort: None,
             ort_error: Some("fake runtime".into()),
+            library_found: true,
             hw: HardwareInfo::default(),
             probe: RuntimeProbe::default(),
             measured: HashMap::new(),
@@ -841,6 +868,12 @@ impl Runtimes {
             .context("initializing OpenVINO")),
             _ => Err(anyhow::anyhow!("{err}").context("initializing OpenVINO")),
         }
+    }
+
+    /// A library of some runtime was there to load, whether it loaded or not. A folder that was
+    /// refused ([`load_guard::admit`]) counts as one. False: another try would find nothing either.
+    pub fn library_found(&self) -> bool {
+        self.library_found
     }
 
     /// ONNX Runtime was loaded.

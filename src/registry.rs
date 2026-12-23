@@ -230,6 +230,19 @@ impl Slots {
     }
 }
 
+/// What a registry's start does when no runtime loads and none is missing for a model
+/// ([`Provision::has_needs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRuntime {
+    /// It fails: the caller has a config to go back to, or nothing to do without a runtime.
+    Fails,
+    /// It fails when a library is there that does not load or was refused, since the next try may
+    /// work. With no library at all it goes on: nothing would be different the next time.
+    GoesOnIfNoneIsThere,
+    /// It goes on: the server would end otherwise.
+    GoesOn,
+}
+
 /// Which runtime libraries a registry loaded. Known before any worker takes the runtimes lock,
 /// so asking never waits for a compile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1019,15 +1032,23 @@ impl ModelRegistry {
         provision: Option<&Provision>,
         benchmark: Option<&Path>,
     ) -> Result<Self> {
-        Self::start_replacing(config, metrics, shutdown, provision, benchmark, None, false)
+        Self::start_replacing(
+            config,
+            metrics,
+            shutdown,
+            provision,
+            benchmark,
+            None,
+            NoRuntime::Fails,
+        )
     }
 
     /// [`Self::start_with_benchmark`] for a generation that replaces `previous`, which keeps
     /// serving while this one loads: a model's first candidate that has no memory beside the
     /// old copy asks `previous` to give it up ([`Self::yield_model`]).
     ///
-    /// `without_runtime`: start also when no runtime loads (every model then fails with the reason,
-    /// and the pages say what to correct), for a server that would end otherwise.
+    /// `no_runtime`: whether it starts also when no runtime loads (every model then fails with the
+    /// reason, and the pages say what to correct).
     pub fn start_replacing(
         config: &Config,
         metrics: &Arc<Metrics>,
@@ -1035,7 +1056,7 @@ impl ModelRegistry {
         provision: Option<&Provision>,
         benchmark: Option<&Path>,
         previous: Option<Weak<ModelRegistry>>,
-        without_runtime: bool,
+        no_runtime: NoRuntime,
     ) -> Result<Self> {
         if config.models.is_empty() {
             bail!(
@@ -1078,7 +1099,9 @@ impl ModelRegistry {
                 // Fresh install: the runtimes are being downloaded (or must be fetched); serve
                 // HTTP with the models waiting / failed instead of exiting.
                 warn!("{e:#} (the missing runtime is being provisioned)");
-            } else if without_runtime {
+            } else if no_runtime == NoRuntime::GoesOn
+                || (no_runtime == NoRuntime::GoesOnIfNoneIsThere && !runtimes.library_found())
+            {
                 warn!("{e:#}; going on without a runtime: no model runs until one loads");
             } else {
                 return Err(e);

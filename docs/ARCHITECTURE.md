@@ -391,12 +391,15 @@ flowchart TD
 - **A restart never ends a server that was serving.** The first attempt is strict: it fails when no runtime
   loads and nothing is missing, so an `openvino_dir` whose library does not load brings the previous config
   back. The attempt that restores the previous config starts without any runtime if it must
-  (`without_runtime` of `ModelRegistry::start_replacing`): its models fail with the reason, HTTP and the pages
-  stay up.
-- **The first start of a process needs no runtime either.** There is no config to go back to, and a process
-  that ends would only be started again by its service manager, over and over, with no page to say why. It does
-  not try again by itself: once the cause is gone, *Restart server* or a restart of the service loads the
-  runtime (one that is downloaded is loaded without either, when no copy of it is in use).
+  (`registry::NoRuntime`): its models fail with the reason, HTTP and the pages stay up.
+- **The first start of a process goes on without a runtime only when there is none**
+  (`Runtimes::library_found`): the next try would find nothing either, and no page would say why. A library that
+  is there but does not load, or whose folder the load guard refused, ends the process with the error, whatever
+  the config names: its service starts it again, and what kept the library from loading (a lock of antivirus
+  software, memory short at boot) may have passed. A model that waits for a missing runtime comes first
+  (`Provision::has_needs`, also with `auto_download` off): then the server starts in any case.
+- **What does not heal by itself:** a runtime that turns up later without a download, for example on a drive that
+  is mounted after the start, is loaded only by *Restart server* or a restart of the service.
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
   (`AppState::running`), never what it started with, plus the saved settings only the next process applies
   (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no

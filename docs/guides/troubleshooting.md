@@ -80,7 +80,9 @@ recovery actions restart it:
 ## `Unable to find the openvino_c library`
 
 **Cause.** The OpenVINO runtime is not where the service looks for it. The service starts all the same, so
-Home and the log say this, and no model runs on OpenVINO until it is found.
+Home and the log say this, and no model runs on OpenVINO until it is found. When the message also says
+`loading ... failed`, the library is there but does not load: with no other runtime the service then does not
+start, and tries again.
 
 **Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`. Then
 [restart the service](install.md#controlling-the-service) or the program.

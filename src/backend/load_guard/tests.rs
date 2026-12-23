@@ -148,7 +148,7 @@ fn is_refusal(e: &str, command: &str) -> bool {
 /// write would be: Windows grants Everyone modify (inherited by what is made inside), Unix sets
 /// mode 0777. False on a volume that keeps no permissions (FAT, exFAT): every folder there is
 /// open already, so the test proves nothing.
-fn open_up(dir: &Path) -> bool {
+pub(crate) fn open_up(dir: &Path) -> bool {
     #[cfg(windows)]
     {
         if !crate::backend::acl::keeps_acls(dir).unwrap() {

@@ -173,6 +173,13 @@ pub fn openvino_install_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// Whether there is an OpenVINO library to load for `explicit`, after [`prepare_environment`]: in
+/// the folder it chose, or where `openvino::Core::new` looks.
+pub(crate) fn finds_openvino(explicit: Option<&Path>) -> bool {
+    openvino_install_dir(explicit).is_some_and(|d| holds_openvino(&d))
+        || openvino_sys::library::find().is_some()
+}
+
 /// Set up environment variables so the finder can locate the runtime (and, on affected Windows
 /// CPUs, `ONEDNN_MAX_CPU_ISA`; see [`super::cpu_isa`]).
 /// `explicit` (from config `openvino_dir`) wins over `<exe_dir>/openvino`; an already-set

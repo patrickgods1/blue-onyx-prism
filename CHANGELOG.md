@@ -138,9 +138,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   deleted (by antivirus software, for example), the repaired copy waited beside it for the next start of the
   service, but the server restarted itself again and again to load it. Now it does not, and the log says to
   restart the service or the program.
-- **The server no longer ends when no runtime loads.** If an installed runtime turns out not to work and there is
-  no other, the server keeps serving its pages and the models show why they failed, at its start and after a
-  restart. Before, the program ended, and a service was started again and again.
+- **The server no longer ends when a restart finds no runtime that loads.** If an installed runtime turns out not
+  to work and there is no other, the server keeps serving its pages and the models show why they failed. Before,
+  the program ended, and a service was started again and again. A service also starts when there is no runtime at
+  all; one that is there but does not load still ends the start, and the service tries again.
 - **Restart server no longer loses saved settings.** When the new settings could not start (an `openvino_dir`
   whose library does not load) or the config file was damaged, the server went back to the settings of its last start, and
   the next save wrote those over the file. Now it goes back to what ran, with everything saved and applied

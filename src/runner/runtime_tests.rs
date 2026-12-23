@@ -28,8 +28,8 @@ enum Start {
 }
 
 /// Called each time a registry is started, with the run's shared parts, the generation's config and
-/// whether it may start without a runtime: the first one and one that restores the previous config.
-type OnStart = Box<dyn Fn(&Process, &Config, bool) -> Start>;
+/// what it does when no runtime loads.
+type OnStart = Box<dyn Fn(&Process, &Config, NoRuntime) -> Start>;
 
 /// None of the fake's runtimes counts as loaded, as when the installed libraries do not load.
 const FAKE_START: Start = Start::Fake(LoadedRuntimes {
@@ -54,10 +54,10 @@ pub(super) fn fake_registry(
     config: &Config,
     workers: &CancellationToken,
     provision: &Provision,
-    without_runtime: bool,
+    no_runtime: NoRuntime,
 ) -> Option<ModelRegistry> {
     FAKE.with_borrow(|on_start| {
-        let Start::Fake(loaded) = on_start.as_ref()?(process, config, without_runtime) else {
+        let Start::Fake(loaded) = on_start.as_ref()?(process, config, no_runtime) else {
             return None;
         };
         Some(ModelRegistry::fake_for_test(
@@ -181,13 +181,13 @@ impl Service {
 
     /// The next generation, from the live config.
     fn start(&self) -> Built {
-        self.try_start(false).unwrap()
+        self.try_start(NoRuntime::Fails).unwrap()
     }
 
-    fn try_start(&self, without_runtime: bool) -> Result<Built> {
+    fn try_start(&self, no_runtime: NoRuntime) -> Result<Built> {
         let config = self.process.parts.config.snapshot().1;
         self.process
-            .build_generation(&config, &self.shutdown, None, None, without_runtime)
+            .build_generation(&config, &self.shutdown, None, None, no_runtime)
     }
 
     /// Tell every watcher that the download of `res` ended.
@@ -666,9 +666,9 @@ fn a_restart_that_can_go_back_needs_a_runtime() {
     let s = Service::new(|c| c.models[0].enabled = true);
     FAKE.set(Some(Box::new(|_, _, _| Start::Real)));
     s.install_by_hand();
-    let e = s.try_start(false).err().expect("it can go back");
+    let e = s.try_start(NoRuntime::Fails).err().expect("it can go back");
     assert!(format!("{e:#}").contains("OpenVINO"), "{e:#}");
-    let g = s.try_start(true).unwrap();
+    let g = s.try_start(NoRuntime::GoesOn).unwrap();
     let m = g.next.registry.by_name("m").unwrap();
     wait_until("failed", || matches!(m.state.get(), ModelState::Failed(_)));
     let why = m.state.describe();
@@ -688,7 +688,7 @@ fn a_broken_runtime_that_is_downloaded_again_is_loaded() {
     let mut s = Service::new(|c| c.models[0].enabled = true);
     FAKE.set(Some(Box::new(|_, _, _| Start::Real)));
     s.install_by_hand();
-    let g = s.try_start(true).unwrap();
+    let g = s.try_start(NoRuntime::GoesOnIfNoneIsThere).unwrap();
     let m = g.next.registry.by_name("m").unwrap();
     wait_until("failed", || matches!(m.state.get(), ModelState::Failed(_)));
     drop(m);
@@ -705,7 +705,7 @@ fn a_broken_runtime_that_is_downloaded_again_is_loaded() {
     assert!(g.restarts_for_runtime());
     g.retire();
     // The next one had it at its start: once is enough.
-    let g = s.try_start(true).unwrap();
+    let g = s.try_start(NoRuntime::GoesOnIfNoneIsThere).unwrap();
     assert!(g.stays());
     g.retire();
 }
@@ -723,7 +723,7 @@ fn the_repair_of_a_runtime_without_its_library_is_loaded() {
     });
     FAKE.set(Some(Box::new(|_, _, _| Start::Real)));
     s.install_by_hand();
-    let g = s.try_start(true).unwrap();
+    let g = s.try_start(NoRuntime::GoesOnIfNoneIsThere).unwrap();
     let staging = s.dir.join("staging");
     install_as(&staging, openvino(), openvino().version);
     crate::test_dirs::put_openvino(&staging);
@@ -822,24 +822,34 @@ impl User {
     }
 }
 
-/// Run the whole loop on two free ports until `user`, on a thread of its own, returns. `on_start` is
-/// told the number of each start.
+/// [`run`] for a loop that ends because `user` returned.
 fn run_loop(
-    mut config: Config,
+    config: Config,
     dir: &Path,
-    on_start: impl Fn(usize, &Process, &Config, bool) -> Start + 'static,
+    on_start: impl Fn(usize, &Process, &Config, NoRuntime) -> Start + 'static,
     user: impl FnOnce(&User) + Send + 'static,
 ) {
+    run(config, dir, on_start, user).unwrap();
+}
+
+/// Run the whole loop on two free ports until `user`, on a thread of its own, returns, or until it
+/// ends by itself. `on_start` is told the number of each start.
+fn run(
+    mut config: Config,
+    dir: &Path,
+    on_start: impl Fn(usize, &Process, &Config, NoRuntime) -> Start + 'static,
+    user: impl FnOnce(&User) + Send + 'static,
+) -> Result<()> {
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = starts.clone();
     let (tx, parts) = std::sync::mpsc::channel();
-    FAKE.set(Some(Box::new(move |p, c, without_runtime| {
+    FAKE.set(Some(Box::new(move |p, c, no_runtime| {
         let n = count.fetch_add(1, Ordering::SeqCst) + 1;
         if n == 1 {
             tx.send((p.parts.config.clone(), p.provisioner.clone()))
                 .unwrap();
         }
-        on_start(n, p, c, without_runtime)
+        on_start(n, p, c, no_runtime)
     })));
     let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (http, https) = (free(), free());
@@ -877,8 +887,8 @@ fn run_loop(
     );
     rt.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
     user.join().unwrap();
-    ended.unwrap();
     FAKE.set(None);
+    ended
 }
 
 /// A runtime fetched by hand is loaded by a second generation; while that one is built, another
@@ -964,8 +974,13 @@ fn a_runtime_that_does_not_load_ends_no_server() {
     }
     let dir = TempDir::new("runner-broken-runtime");
     let config = waiting_for_openvino(&dir);
-    let on_start = |n, _: &Process, _: &Config, without_runtime| {
-        assert_eq!(without_runtime, n != 2 && n != 4);
+    let on_start = |n, _: &Process, _: &Config, no_runtime| {
+        let expected = match n {
+            1 => NoRuntime::GoesOnIfNoneIsThere,
+            3 | 5 => NoRuntime::GoesOn,
+            _ => NoRuntime::Fails,
+        };
+        assert_eq!(no_runtime, expected, "start {n}");
         if n == 1 { FAKE_START } else { Start::Real }
     };
     run_loop(config, &dir, on_start, |user| {
@@ -1131,12 +1146,19 @@ fn start_real(config: &Config, dir: &Path, user: fn(&User)) {
     });
 }
 
-/// A process starts its server whatever keeps every runtime from loading, also when the plan misses
-/// nothing: a useless folder is named, the key was removed as its warning says, the library that is
-/// there does not load.
+/// The error a process ends with when its first start, on what is installed, fails.
+fn first_start_error(config: &Config, dir: &Path) -> String {
+    config.save(&dir.join("config.json")).unwrap();
+    let on_start = |_, _: &Process, _: &Config, _| Start::Real;
+    let ended = run(config.clone(), dir, on_start, |_| ());
+    format!("{:#}", ended.expect_err("the server started"))
+}
+
+/// With no runtime anywhere a process starts its server, also when the plan misses nothing: while
+/// the config names a useless folder, and once the key was removed as the warning says.
 #[test]
-fn a_process_starts_without_any_runtime() {
-    if !alone_without_openvino("a_process_starts_without_any_runtime") {
+fn a_process_starts_where_there_is_no_runtime() {
+    if !alone_without_openvino("a_process_starts_where_there_is_no_runtime") {
         return;
     }
     let dir = TempDir::new("runner-no-runtime");
@@ -1153,15 +1175,60 @@ fn a_process_starts_without_any_runtime() {
         let home = user.ask(reqwest::Method::GET, "/");
         assert!(!home.contains("openvino_dir names"), "{home}");
     });
-    install_the_rest(&config, &dir);
-    install(&dir, openvino());
+}
+
+/// A library that is there but does not load ends the first start, so that the process is started
+/// again: what keeps it from loading may pass. A useless folder in the config changes nothing.
+#[test]
+fn a_runtime_that_does_not_load_ends_the_first_start() {
+    if !alone_without_openvino("a_runtime_that_does_not_load_ends_the_first_start") {
+        return;
+    }
+    // One folder for both: on Windows the process keeps the first one that has a library.
+    let dir = TempDir::new("runner-first-broken");
+    let mut config = config_in(&dir);
     crate::test_dirs::put_openvino(&dir.join(openvino().dest));
-    config.models[0].enabled = true;
-    start_real(&config, &dir, |user| {
-        user.ask(reqwest::Method::GET, "/");
-        let model = || user.status()["models"][0]["state"].clone();
-        wait_until("failed", || model() == "failed");
-    });
+    for named in [None, Some(dir.join("gone"))] {
+        config.openvino_dir = named;
+        let e = first_start_error(&config, &dir);
+        assert!(e.contains("OpenVINO Core::new failed"), "{e}");
+    }
+}
+
+/// The same when ONNX Runtime is the one that is there.
+#[cfg(feature = "onnxruntime")]
+#[test]
+fn an_onnxruntime_that_does_not_load_ends_the_first_start() {
+    if !alone_without_openvino("an_onnxruntime_that_does_not_load_ends_the_first_start") {
+        return;
+    }
+    let dir = TempDir::new("runner-first-broken-ort");
+    let config = config_in(&dir);
+    crate::test_dirs::put_onnxruntime(&dir.join("onnxruntime/cpu"));
+    let e = first_start_error(&config, &dir);
+    assert!(e.contains("loading ONNX Runtime from"), "{e}");
+}
+
+/// A refused folder counts as one with a library, here one without: an elevated server does not stay
+/// up on what it must not load.
+#[test]
+fn a_refused_runtime_ends_the_first_start() {
+    use crate::backend::load_guard::{Class, Elevation, tests as guard, with_test_policy};
+    if !alone_without_openvino("a_refused_runtime_ends_the_first_start") {
+        return;
+    }
+    let s = Service::new(|_| ());
+    FAKE.set(Some(Box::new(|_, _, _| Start::Real)));
+    let folder = s.dir.join(openvino().dest);
+    std::fs::create_dir_all(&folder).unwrap();
+    if !guard::open_up(&folder) {
+        return;
+    }
+    let server = "blue-onyx-prism";
+    let start = || s.try_start(NoRuntime::GoesOnIfNoneIsThere);
+    let started = with_test_policy(server, Class::LoadsRuntime, Elevation::Administrator, start);
+    let e = format!("{:#}", started.err().expect("refused"));
+    assert!(e.contains(&format!("refused: `{server}`")), "{e}");
 }
 
 /// *Restart server*, or a restart for a runtime, with an `openvino_dir` in the file whose library
@@ -1184,8 +1251,13 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
         let broken = dir.join("broken");
         crate::test_dirs::put_openvino(&broken);
         let bad = broken.clone();
-        let on_start = move |n, _: &Process, c: &Config, without_runtime| {
-            assert_eq!(without_runtime, n != 2);
+        let on_start = move |n, _: &Process, c: &Config, no_runtime| {
+            let expected = match n {
+                1 => NoRuntime::GoesOnIfNoneIsThere,
+                2 => NoRuntime::Fails,
+                _ => NoRuntime::GoesOn,
+            };
+            assert_eq!(no_runtime, expected, "start {n}");
             assert_eq!(c.openvino_dir.as_ref(), (n == 2).then_some(&bad));
             if n == 3 {
                 assert_eq!(c.request_timeout_secs, 7, "by hand: {by_hand}");

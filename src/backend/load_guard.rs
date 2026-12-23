@@ -1131,4 +1131,4 @@ fn writable_by(mode: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
