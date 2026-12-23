@@ -147,7 +147,7 @@
     var option = document.getElementById("al-gdino-sam3");
     var select = document.getElementById("al-gdino");
     var download = $("download"), retry = $("retry"), remove = $("remove"), progress = $("progress");
-    var msg = $("msg"), command = $("command"), copied = $("copied");
+    var msg = $("msg"), command = $("command");
     var SUMMARY = {
       not_requested: "needs access", needs_login: "needs a login", token_unreadable: "login unreadable",
       needs_access: "waiting for access", checking: "checking the files", downloading: "downloading",
@@ -227,20 +227,6 @@
     retry.addEventListener("click", function () { act("/download", retry); });
     remove.addEventListener("click", function () {
       if (window.confirm("Remove SAM 3 (" + sizeText + ") from this machine?")) act("/remove", remove);
-    });
-    $("copy").addEventListener("click", function () {
-      var said = function (t) { copied.textContent = t; };
-      var byHand = function () {
-        // No clipboard API outside a secure context (or when the browser refuses it).
-        var range = document.createRange();
-        range.selectNodeContents(command);
-        var sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        try { said(document.execCommand("copy") ? "copied" : "selected: press Ctrl+C"); } catch (e) { said("selected: press Ctrl+C"); }
-      };
-      if (navigator.clipboard) navigator.clipboard.writeText(command.textContent).then(function () { said("copied"); }, byHand);
-      else byHand();
     });
     poll.start();
   })();

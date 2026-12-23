@@ -15,6 +15,7 @@
 use super::catalog::{self, Gated, Resource};
 use super::export::train::TrainPaths;
 use super::manager;
+use crate::cli::shown::{self, CommandPlace, ShownCommand};
 use crate::config::Config;
 #[cfg(any(windows, test))]
 use crate::private_dir::acl;
@@ -36,8 +37,6 @@ pub const GATED_REPO: &str = "GatedRepo";
 
 /// How long [`probe`] and [`whoami`] wait for an answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Name of the CLI, beside the service exe.
-const CLI_NAME: &str = "blue-onyx-prism";
 
 /// Reads one environment variable.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -590,128 +589,19 @@ pub fn sam3_parts_present(paths: &TrainPaths) -> bool {
 // The command shown
 // ---------------------------------------------------------------------------------------------
 
-/// Where the login has to happen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommandPlace<'a> {
-    /// `windows`, `linux`, `macos`.
-    pub os: &'a str,
-    /// Folder of the running exe: the CLI sits beside the service exe, which has no CLI, and it
-    /// is not on PATH.
-    pub exe_dir: &'a str,
-    pub config: &'a str,
-    /// Account of the running service (Unix), for `sudo -u`.
-    pub account: Option<&'a str>,
-}
-
-/// The login command and how to run it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LoginCommand {
-    pub command: String,
-    pub note: String,
-}
-
-/// Quoted for PowerShell, the default Windows terminal: `'` keeps `$` and backticks literal.
-fn powershell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-/// Quoted for a POSIX shell.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// An MSI install: the program under Program Files or the data under ProgramData.
-fn windows_system_install(place: &CommandPlace<'_>) -> bool {
-    let inside = |p: &str, what: &str| p.to_ascii_lowercase().contains(what);
-    inside(place.exe_dir, "\\program files") || inside(place.config, "\\programdata\\")
-}
-
-/// The command line that runs `subcommand` for the service at `place`, as the service's account.
-/// `--config` goes before the subcommand: it is not a global option. Docker has no shape here:
-/// `docker exec -it <name> ...`, in the docs.
-pub fn cli_command(place: &CommandPlace<'_>, subcommand: &str) -> String {
-    if place.os == "windows" {
-        let exe = format!(
-            "{}\\{CLI_NAME}.exe",
-            place.exe_dir.trim_end_matches(['\\', '/'])
-        );
-        return format!(
-            "& {} --config {} {subcommand}",
-            powershell_quote(&exe),
-            powershell_quote(place.config)
-        );
-    }
-    let exe = format!("{}/{CLI_NAME}", place.exe_dir.trim_end_matches('/'));
-    let fallback = if place.os == "macos" {
-        "_blueonyx"
-    } else {
-        "blueonyx"
-    };
-    let account = place
-        .account
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .unwrap_or(fallback);
-    let sudo = if account == "root" {
-        "sudo".to_string()
-    } else {
-        format!("sudo -u {}", sh_quote(account))
-    };
-    format!(
-        "{sudo} {} --config {} {subcommand}",
-        sh_quote(&exe),
-        sh_quote(place.config)
-    )
-}
-
-/// The command that signs in for the service at `place` ([`cli_command`]) and how to run it.
-pub fn login_command(place: &CommandPlace<'_>) -> LoginCommand {
-    const HIDDEN: &str = "It asks for the token and does not show what you paste; a read-only \
-                          token is enough.";
-    let command = cli_command(place, "hf-login");
-    if place.os == "windows" {
-        let how = if windows_system_install(place) {
-            "Run it in PowerShell from an elevated terminal (Run as administrator)."
-        } else {
-            "Run it in PowerShell."
-        };
-        return LoginCommand {
-            command,
-            note: format!("{how} {HIDDEN}"),
-        };
-    }
-    LoginCommand {
-        command,
-        note: format!(
-            "Run it as the service's account, so the service can read the token. {HIDDEN}"
-        ),
-    }
+/// The command that signs in for the service at `place` and how to run it ([`shown::shown`]).
+fn login_command(place: &CommandPlace<'_>) -> ShownCommand {
+    let mut c = shown::shown(place, "hf-login");
+    c.note.push_str(
+        " The command then asks for your Hugging Face token and does not show what you paste; a \
+         read-only token is enough.",
+    );
+    c
 }
 
 /// [`login_command`] for this process, serving the config at `config`.
-pub fn login_command_for(config: &Path) -> LoginCommand {
-    with_place_for(config, login_command)
-}
-
-/// [`cli_command`] for this process, serving the config at `config`.
-pub fn cli_command_for(config: &Path, subcommand: &str) -> String {
-    with_place_for(config, |place| cli_command(place, subcommand))
-}
-
-/// `f` on where this process's CLI runs for the config at `config`.
-fn with_place_for<T>(config: &Path, f: impl FnOnce(&CommandPlace<'_>) -> T) -> T {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(crate::exe_dir);
-    let config = std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf());
-    let account = process_env("USER").or_else(|| process_env("LOGNAME"));
-    f(&CommandPlace {
-        os: std::env::consts::OS,
-        exe_dir: &exe_dir.to_string_lossy(),
-        config: &config.to_string_lossy(),
-        account: account.as_deref(),
-    })
+pub fn login_command_for(config: &Path) -> ShownCommand {
+    shown::with_place(config, login_command)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1223,7 +1113,7 @@ mod tests {
         let bad = refusal_message(Refusal::NeedsLogin, g, Some(TokenSource::Env));
         assert!(bad.contains("HF_TOKEN") && bad.contains("refused"), "{bad}");
         for text in [&none, &bad] {
-            assert!(!text.contains(&format!("{CLI_NAME} hf-login")), "{text}");
+            assert!(!text.contains("blue-onyx-prism hf-login"), "{text}");
         }
         let wait = refusal_message(Refusal::NeedsAccess, g, Some(TokenSource::Saved));
         assert!(
@@ -1263,115 +1153,20 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// The login's note is the shared one plus what the command asks for.
     #[test]
-    fn windows_command_shapes() {
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"C:\Users\Pat\Blue Onyx",
-            config: r"C:\Users\Pat\Blue Onyx\blue_onyx_prism_config.json",
-            account: None,
-        });
-        assert_eq!(
-            c.command,
-            r"& 'C:\Users\Pat\Blue Onyx\blue-onyx-prism.exe' --config 'C:\Users\Pat\Blue Onyx\blue_onyx_prism_config.json' hf-login"
-        );
-        assert!(c.note.contains("PowerShell") && !c.note.contains("elevated"));
-        assert!(c.note.contains("read-only"));
-
-        // MSI: the service exe's sibling, the service config, elevated.
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"C:\Program Files\Blue Onyx Prism\",
-            config: r"C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json",
-            account: Some("LOCAL SERVICE"),
-        });
-        assert_eq!(
-            c.command,
-            r"& 'C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe' --config 'C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json' hf-login"
-        );
-        assert!(c.note.contains("elevated terminal"), "{}", c.note);
-
-        // The data alone can be under ProgramData; a quote in a path is doubled.
-        let c = login_command(&CommandPlace {
-            os: "windows",
-            exe_dir: r"D:\Pat's tools",
-            config: r"C:\ProgramData\x\c.json",
-            account: None,
-        });
-        assert!(
-            c.command
-                .starts_with(r"& 'D:\Pat''s tools\blue-onyx-prism.exe'")
-        );
-        assert!(c.note.contains("elevated terminal"));
-    }
-
-    #[test]
-    fn unix_command_shapes() {
-        let c = login_command(&CommandPlace {
-            os: "linux",
-            exe_dir: "/opt/blue-onyx-prism",
-            config: "/var/lib/blue-onyx-prism/blue_onyx_prism_config.json",
-            account: Some("blueonyx"),
-        });
-        assert_eq!(
-            c.command,
-            "sudo -u 'blueonyx' '/opt/blue-onyx-prism/blue-onyx-prism' --config \
-             '/var/lib/blue-onyx-prism/blue_onyx_prism_config.json' hf-login"
-        );
-        assert!(c.note.contains("service's account"));
-
-        // No account in the environment: the one the installers create, per OS.
-        let c = login_command(&CommandPlace {
-            os: "macos",
-            exe_dir: "/usr/local/blue-onyx-prism/",
-            config: "/Library/Application Support/c.json",
-            account: None,
-        });
-        assert_eq!(
-            c.command,
-            "sudo -u '_blueonyx' '/usr/local/blue-onyx-prism/blue-onyx-prism' --config \
-             '/Library/Application Support/c.json' hf-login"
-        );
-        let c = login_command(&CommandPlace {
-            os: "linux",
-            exe_dir: "/opt/x",
-            config: "/opt/x/it's.json",
-            account: Some(" "),
-        });
-        assert!(
-            c.command.starts_with("sudo -u 'blueonyx' "),
-            "{}",
-            c.command
-        );
-        assert!(
-            c.command.contains(r"'/opt/x/it'\''s.json'"),
-            "{}",
-            c.command
-        );
-
-        // A service running as root: no `-u`.
-        let c = login_command(&CommandPlace {
+    fn the_login_command_says_what_it_asks_for() {
+        let place = CommandPlace {
             os: "linux",
             exe_dir: "/opt/x",
             config: "/opt/x/c.json",
-            account: Some("root"),
-        });
-        assert!(c.command.starts_with("sudo '/opt/x/"), "{}", c.command);
-    }
-
-    #[test]
-    fn subcommand_comes_after_config() {
-        for os in ["windows", "linux", "macos"] {
-            let c = login_command(&CommandPlace {
-                os,
-                exe_dir: "x",
-                config: "y",
-                account: None,
-            });
-            let config = c.command.find("--config").unwrap();
-            let sub = c.command.find("hf-login").unwrap();
-            assert!(config < sub, "{}", c.command);
-        }
+            account: Some("blueonyx"),
+            container: false,
+        };
+        let (c, plain) = (login_command(&place), shown::shown(&place, "hf-login"));
+        assert_eq!(c.command, plain.command);
+        assert!(c.command.ends_with(" --config '/opt/x/c.json' hf-login"));
+        assert!(c.note.starts_with(&plain.note) && c.note.contains("read-only"));
     }
 
     #[test]

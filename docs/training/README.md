@@ -82,9 +82,94 @@ below.
 
 Sizes whose estimated memory does not fit the GPU even at batch 1 are shown but cannot be ticked.
 
+### Collect here, train elsewhere
+
+A machine that cannot train still collects, reviews and exports; Home, the Collect tab and *Suggested next* say
+so before you turn collecting on. Blue Onyx Prism on another machine that can train takes over from the export:
+
+1. **Here:** export the reviewed frames on the **Dataset** tab ([Export](export.md#export)) and copy the export
+   to a USB stick. It is one folder, named by its date and time: `EXPORT` below.
+2. **On the other machine:** install Blue Onyx Prism and copy the folder in. The Train tab lists it the next
+   time you open the page: tick it and train ([Dataset](export.md#dataset)). Then copy the trained model to the
+   stick, two files: `NAME.onnx` and `NAME.yaml`.
+3. **Here:** copy both files in and open the Config page, *Models* tab. An RF-DETR model: *Add a model by path*,
+   with the family `rfdetr`. Any other model: *Add to config* under *Local models (not in config)*. Then tick
+   *Load* in the model's row and press **Save models**.
+
+Put your own names in place of `EXPORT`, `NAME` and the stick's. Started by hand, the program has `training` and
+`models` in its own folder: copy as usual, without the commands. If you set `training.dir`, `exports` is in that
+folder.
+
+**Windows**, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*). `E:` is the stick; Explorer shows its letter. The export out, on this machine:
+
+```powershell
+Copy-Item -Recurse "C:\ProgramData\BlueOnyxPrism\training\exports\EXPORT" E:\
+```
+
+On the other machine, the export in, and after the training the model out:
+
+```powershell
+New-Item -ItemType Directory -Force "C:\ProgramData\BlueOnyxPrism\training\exports"
+Copy-Item -Recurse "E:\EXPORT" "C:\ProgramData\BlueOnyxPrism\training\exports\"
+```
+
+```powershell
+Copy-Item "C:\ProgramData\BlueOnyxPrism\models\NAME.onnx", "C:\ProgramData\BlueOnyxPrism\models\NAME.yaml" E:\
+```
+
+The model in, on this machine:
+
+```powershell
+Copy-Item "E:\NAME.onnx", "E:\NAME.yaml" "C:\ProgramData\BlueOnyxPrism\models\"
+```
+
+**Linux and macOS**, in a terminal. In every terminal you open for this, first go to the stick. On Linux (`lsblk`
+shows its folder in the last column, mostly `/media/YOU/STICK` or `/run/media/YOU/STICK`):
+
+```sh
+cd "/media/YOU/STICK" && DATA=/var/lib/blue-onyx-prism SERVICE=blueonyx
+```
+
+On macOS (`ls /Volumes` shows its name):
+
+```sh
+cd "/Volumes/STICK" && DATA=/usr/local/var/blue-onyx-prism SERVICE=_blueonyx
+```
+
+The export out, on this machine:
+
+```sh
+sudo cp -R "${DATA:?}/training/exports/EXPORT" .
+```
+
+On the other machine, the export in, and after the training the model out:
+
+```sh
+sudo mkdir -p "${DATA:?}/training/exports" && sudo cp -R "EXPORT" "$DATA/training/exports/" &&
+  sudo chown -hR "$SERVICE:$SERVICE" "$DATA/training/"
+```
+
+```sh
+sudo cp "${DATA:?}/models/NAME.onnx" "$DATA/models/NAME.yaml" .
+```
+
+The model in, on this machine:
+
+```sh
+sudo install -o "$SERVICE" -g "$SERVICE" -m 640 "NAME.onnx" "NAME.yaml" "${DATA:?}/models/"
+```
+
+**Docker** can only be the machine that collects: the image has no NVIDIA support. In the stick's folder on the
+machine that runs Docker, `docker cp "blue-onyx-prism:/app/data/training/exports/EXPORT" .` takes the export out.
+`docker cp "NAME.onnx" blue-onyx-prism:/app/models/`, and the same with `NAME.yaml`, brings the model in; on Linux
+and macOS run `sudo chmod a+r "NAME.onnx" "NAME.yaml"` first, so that the container may read it.
+
 ### Training by hand
 
-Use this path on another machine with a GPU, or, slowly, on this machine's CPU.
+Use this path on another machine with a GPU without Blue Onyx Prism on it, or, slowly, on this machine's CPU.
+Make `prepared` on the machine that trains, or, after copying it, set the `path:` line of its `data.yaml` to
+where it is now.
 
 1. Get the scripts: they are in the `scripts` folder of the release archives and installers. Docker
    images do not hold them. The service does not read those copies: it runs the ones embedded in the

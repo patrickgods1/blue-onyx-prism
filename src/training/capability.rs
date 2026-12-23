@@ -216,6 +216,9 @@ pub struct Capability {
     /// Why training is not available, or notes (GPUs passed over).
     pub reasons: Vec<String>,
     pub families: Vec<FamilyFit>,
+    /// The machine has an NVIDIA GPU, usable or not.
+    #[serde(skip)]
+    has_nvidia: bool,
 }
 
 impl Capability {
@@ -332,6 +335,23 @@ impl Capability {
         }
     }
 
+    /// What a person who starts to collect frames has to know first: this machine cannot train a
+    /// model from them. None where it can. The one wording of Home, the Collect tab and the
+    /// strip's next step.
+    pub fn no_training_note(&self) -> Option<&'static str> {
+        if self.available {
+            return None;
+        }
+        Some(if self.has_nvidia {
+            "This machine has an NVIDIA GPU, but as it is now it cannot train a model on it (the \
+             Train tab says why). Frames you collect and review here can be exported and trained \
+             on another machine."
+        } else {
+            "This machine cannot train a model itself: that needs an NVIDIA GPU or Apple silicon. \
+             Frames you collect and review here can be exported and trained on another machine."
+        })
+    }
+
     /// One line for logs and the CLI.
     pub fn summary(&self) -> String {
         match &self.accelerator {
@@ -363,9 +383,11 @@ pub struct MeasuredPeak {
 /// release archives and installers (the service itself runs the copies embedded in the binary,
 /// [`crate::resources::export::train`]). The command ran as written, on the CPU, down to a checked
 /// ONNX (`--epochs 1 --workers 0` added); `--allow-cpu` is a no-op when PyTorch sees a GPU.
-pub const BY_HAND: &str = "you can still train by hand, on a machine with a GPU or slowly on this \
-    one's CPU, with the scripts folder of the release: `blue-onyx-prism train prepare --out \
-    prepared`, `uv venv --python 3.13 .venv`, `uv pip install -r \
+pub const BY_HAND: &str = "the easy way: install Blue Onyx Prism on a machine with an NVIDIA GPU or \
+    Apple silicon and train your export there \
+    (https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/training/README.md#collect-here-train-elsewhere). \
+    By hand, on a machine with a GPU or slowly on this one's CPU, with the scripts folder of the \
+    release: `blue-onyx-prism train prepare --out prepared`, `uv venv --python 3.13 .venv`, `uv pip install -r \
     scripts/requirements-model-train.txt`, put yolo26n.pt from \
     https://github.com/ultralytics/assets/releases here (AGPL-3.0, so is the result), then \
     `.venv/bin/python scripts/train_model.py --trainer ultralytics --family yolo26 --size n \
@@ -434,6 +456,7 @@ pub fn capability(hw: &HardwareInfo, ram_gb: Option<f64>) -> Capability {
         cuda_options,
         passed_over,
         reasons,
+        has_nvidia: hw.has_vendor(GpuVendor::Nvidia),
     }
 }
 
@@ -1017,5 +1040,36 @@ mod tests {
             );
             assert!(BY_HAND.contains(f) || f == "autolabel.py", "{f}");
         }
+    }
+
+    /// A machine that cannot train says so in one sentence, and that another machine can do it; an
+    /// NVIDIA card the driver or its age keeps from training is not told that it is missing.
+    #[test]
+    fn a_machine_that_cannot_train_says_so() {
+        assert_eq!(host_for_tests().no_training_note(), None);
+        let without = [
+            HardwareInfo::new("windows", "x86_64", vec![]),
+            HardwareInfo::new("macos", "x86_64", vec![]),
+        ];
+        for hw in without {
+            let note = capability(&hw, None).no_training_note().expect("a note");
+            assert!(
+                note.contains("cannot train") && note.contains("another machine"),
+                "{note}"
+            );
+            assert!(note.contains("NVIDIA GPU or Apple silicon"), "{note}");
+        }
+        let mut hw = HardwareInfo::new(
+            "windows",
+            "x86_64",
+            vec![nvidia("NVIDIA GeForce RTX 3060", (8, 6), 12 * 1024, 0)],
+        );
+        hw.cuda_driver = None;
+        let note = capability(&hw, None).no_training_note().expect("a note");
+        assert!(!note.contains("needs an NVIDIA GPU"), "{note}");
+        assert!(
+            note.contains("another machine") && note.contains("Train tab"),
+            "{note}"
+        );
     }
 }

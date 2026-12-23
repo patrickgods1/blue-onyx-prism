@@ -47,14 +47,19 @@ use crate::backend::select::{
     self, EpStatus, OpenVinoProbe, OrtProbe, OvDevice, RuntimeProbe, Selection,
 };
 use crate::backend::spec::{Device, DeviceSpec, Runtime, Target};
+use crate::cli::shown::ShownCommand;
 use crate::config::{Config, ModelConfig};
 use crate::model::name::same_model_name;
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// Command that downloads everything the config needs (for `auto_download: false`).
+/// Command that downloads everything the config needs (for `auto_download: false`), as a person
+/// types it who runs the CLI already; the service shows its whole line ([`Resolution::fetch`]).
 pub const FETCH_FOR_CONFIG: &str = "blue-onyx-prism fetch --for-config";
+
+/// The subcommand of [`FETCH_FOR_CONFIG`].
+pub const FETCH: &str = "fetch --for-config";
 
 /// What is present, as plain data (built by [`detect_installed`], or by hand in tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +316,10 @@ pub struct Resolution {
     pub ort_pinned: bool,
     /// Config `auto_download`.
     pub auto_download: bool,
+    /// [`FETCH_FOR_CONFIG`] with the program's folder and the config file of the service and how to
+    /// run it, once the provisioner that knows them has the resolution.
+    #[serde(skip)]
+    pub fetch: Option<ShownCommand>,
 }
 
 impl Resolution {
@@ -358,7 +367,7 @@ impl Resolution {
         if self.auto_download {
             return None;
         }
-        manual_text(&self.needs.iter().collect::<Vec<_>>())
+        self.manual_text(&self.needs.iter().collect::<Vec<_>>())
     }
 
     /// [`Self::manual_message`] limited to what blocks `model` (effective name): its `Failed`
@@ -373,7 +382,21 @@ impl Resolution {
             .iter()
             .filter(|n| n.blocking_models.iter().any(|m| same_model_name(m, model)))
             .collect();
-        manual_text(&blocking)
+        self.manual_text(&blocking)
+    }
+
+    /// The `auto_download: false` text for `needs`: what is to be fetched and the command.
+    fn manual_text(&self, needs: &[&Need]) -> Option<String> {
+        let what = missing_text(needs)?;
+        let how = match &self.fetch {
+            Some(c) => format!("`{}`. {}", c.command, c.note),
+            None => format!("`{FETCH_FOR_CONFIG}`."),
+        };
+        Some(format!(
+            "auto_download is off; {what}. This command fetches it: {how} You can also turn on \
+             auto_download. No internet on the server: \
+             https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/guides/install.md#downloading-ahead-and-offline-installs"
+        ))
     }
 }
 
@@ -383,8 +406,8 @@ pub fn is_plain_update(n: &Need) -> bool {
     n.update_from.is_some() && n.unusable.is_none()
 }
 
-/// The `auto_download: false` text for `needs`: missing, installed but unusable, updates.
-fn manual_text(needs: &[&Need]) -> Option<String> {
+/// What `needs` are: missing, installed but unusable, updates.
+fn missing_text(needs: &[&Need]) -> Option<String> {
     if needs.is_empty() {
         return None;
     }
@@ -430,11 +453,7 @@ fn manual_text(needs: &[&Need]) -> Option<String> {
             list.join(", ")
         ));
     }
-    Some(format!(
-        "auto_download is off; {}. Run `{FETCH_FOR_CONFIG}` (on a machine with \
-             network access, then copy the directory), or enable auto_download",
-        parts.join("; ")
-    ))
+    Some(parts.join("; "))
 }
 
 /// The resources `config` needs on `hw` given what is `installed`. Pure.
@@ -452,6 +471,7 @@ pub fn needed(config: &Config, hw: &HardwareInfo, installed: &Installed) -> Reso
             active_ort: installed.active_flavor(),
             ort_pinned: installed.ort_pinned,
             auto_download: config.auto_download,
+            fetch: None,
         },
     };
     if installed.ort_pinned {
@@ -1175,6 +1195,7 @@ pub fn downloadable_options(
             active_ort: installed.active_flavor(),
             ort_pinned: installed.ort_pinned,
             auto_download: config.auto_download,
+            fetch: None,
         },
     };
     let (probe, _) = r.hypothetical_probe();
@@ -1639,6 +1660,7 @@ mod install_damage_tests {
             active_ort: None,
             ort_pinned: false,
             auto_download: true,
+            fetch: None,
         };
         let ort_root = root.join(crate::backend::libs::ORT_DIR_NAME);
         std::fs::remove_file(&file).unwrap();

@@ -29,9 +29,11 @@ use super::catalog::{self, Flavor, Resource, ResourceKind};
 use super::manager::{self, Manager, ManagerOptions, State, Subscribers, Subscription};
 use super::resolve::{self, Need, Resolution};
 use crate::backend::spec::{Device, Runtime, Target};
+use crate::cli::shown::{self, ShownCommand};
 use crate::config::Config;
 use crate::sync::LockExt;
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -39,9 +41,11 @@ use tracing::{info, warn};
 /// How long the service waits for another process's download lock before retrying later.
 pub const SERVICE_LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// Test hooks.
+/// Whose resources these are, and test hooks.
 #[derive(Clone, Default)]
 pub struct ProvisionOptions {
+    /// The command that fetches them by hand, for the messages of `auto_download: false`.
+    pub fetch: Option<ShownCommand>,
     /// Extra downloadable models (see `resolve::Installed::extra_models`).
     pub extra_models: Vec<&'static Resource>,
     /// Retry schedule override for the manager.
@@ -53,6 +57,16 @@ pub struct ProvisionOptions {
         Arc<dyn super::export::CommandRunner>,
         Arc<dyn super::export::Fetcher>,
     )>,
+}
+
+impl ProvisionOptions {
+    /// For the service at the config file `config`.
+    pub fn for_config(config: &Path) -> Self {
+        Self {
+            fetch: Some(shown::fetch_for(config)),
+            ..Self::default()
+        }
+    }
 }
 
 impl std::fmt::Debug for ProvisionOptions {
@@ -242,7 +256,8 @@ impl Provisioner {
         if loaded_ort.is_some() {
             installed.active_ort = loaded_ort;
         }
-        let resolution = resolve::needed(config, hw, &installed);
+        let mut resolution = resolve::needed(config, hw, &installed);
+        resolution.fetch.clone_from(&self.opts.fetch);
         if resolution.ort_activation().is_some() {
             match manager::apply_ort_activation(&resolution, &root) {
                 Ok(Some(f)) if loaded_ort.is_none() => {
@@ -751,6 +766,7 @@ impl Provision {
                 active_ort: None,
                 ort_pinned: false,
                 auto_download: config.auto_download,
+                fetch: None,
             },
             manager: None,
             blocks: HashMap::new(),

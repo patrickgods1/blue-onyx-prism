@@ -997,6 +997,9 @@
   }
   document.addEventListener("DOMContentLoaded", function () { document.querySelectorAll("nav.tabs").forEach(tabs); });
 
+  // The Copy buttons of the shown commands, on every page (/setup too).
+  document.addEventListener("DOMContentLoaded", function () { PrismDom.copyButtons(); });
+
   // ---- forms without leaving the page ----------------------------------------------------------
   // `<form data-ajax>`: submitted with fetch (Accept: application/json) instead of navigating,
   // so the page keeps its scroll position; the clicked button is disabled while the request

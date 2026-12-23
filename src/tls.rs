@@ -1107,16 +1107,19 @@ pub fn fingerprint_report(config: &Config) -> Result<String> {
         &source,
         config.https_port,
         &local_ips(),
+        crate::system_info::in_container(),
         SystemTime::now(),
     ))
 }
 
-/// The text of [`fingerprint_report`].
+/// The text of [`fingerprint_report`]. A `container` has an address of its own that nobody outside it
+/// reaches: the port is opened on the machine that runs Docker.
 fn report_text(
     loaded: &Loaded,
     source: &Source,
     port: u16,
     ips: &[IpAddr],
+    container: bool,
     now: SystemTime,
 ) -> String {
     let mut out = format!("SHA-256 fingerprint: {}\n", loaded.fingerprint);
@@ -1129,7 +1132,13 @@ fn report_text(
     }
     out.push_str("Open the web UI at:\n");
     out.push_str(&format!("  https://localhost:{port}/\n"));
-    for ip in ips.iter().filter(|ip| !ip.is_loopback()) {
+    if container {
+        out.push_str(
+            "  or, if you opened the port to your network, at the address of the machine that runs \
+             Docker\n",
+        );
+    }
+    for ip in ips.iter().filter(|ip| !container && !ip.is_loopback()) {
         out.push_str(&format!(
             "  https://{}/\n",
             std::net::SocketAddr::new(*ip, port)

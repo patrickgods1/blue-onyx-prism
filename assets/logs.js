@@ -105,14 +105,7 @@
   });
   function text() { return entries.filter(visible).map(line).join("\n") + "\n"; }
   document.getElementById("copy").addEventListener("click", function () {
-    var t = text();
-    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
-      status.textContent = "copied " + entries.filter(visible).length + " lines";
-    }, function () {
-      var ta = document.createElement("textarea"); ta.value = t; ta.readOnly = true; ta.setAttribute("inputmode", "none"); document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); status.textContent = "copied"; } catch (e) { status.textContent = "copy failed"; }
-      ta.remove();
-    });
+    PrismDom.copy(text(), note, null, "Copied " + PrismFmt.plural(entries.filter(visible).length, "line"));
   });
   document.getElementById("download").addEventListener("click", function () {
     var a = document.createElement("a");

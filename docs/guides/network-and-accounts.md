@@ -36,8 +36,9 @@ the address and the certificate's fingerprint:
 
 - **Check the fingerprint once.** The browser warns about a certificate no authority signed. Before
   accepting it, compare the SHA-256 fingerprint it shows (certificate details) with the one the server
-  prints: `blue-onyx-prism tls-fingerprint` (with `--config <file>` for the service's config; run it as
-  the service's account), which also lists the `https://<address>:32169/` URLs. A match means you reached
+  prints: `blue-onyx-prism tls-fingerprint` ([the whole line for your
+  system](troubleshooting.md#config-file-log-and-commands-on-each-system)), which also lists the
+  `https://<address>:32169/` URLs. A match means you reached
   this server and nothing in between.
 - **The certificate** is self-signed, made on the first start and kept in `<data root>/auth/tls/`
   (`cert.pem`, `key.pem`; the `auth` folder is readable by the service's account and administrators
@@ -159,19 +160,21 @@ Blue Iris may run on another machine, so the service listens on every interface 
 ### The first start
 
 While no account exists the service makes a one-time setup code and logs
-`no web UI accounts yet: run '<command> setup-code' on this server and open
-https://localhost:32169/setup` (the code itself is never logged).
+`no web UI accounts yet: open https://localhost:32169/setup ...` with the command that prints the code (the
+code itself is never logged).
 
-1. On the server, as the service's account: `blue-onyx-prism setup-code` (with `--config <file>` when the
-   service has its own config: the Windows service, the packages, Docker). It prints the code, the HTTPS
-   addresses and the certificate's fingerprint.
+1. Print the code with `blue-onyx-prism setup-code` on the server. The easiest way: open
+   `https://<server address>:32169/`, which shows the whole command for this install with a Copy button and says how
+   to run it. The same lines by system: [Config file, log and commands on each
+   system](troubleshooting.md#config-file-log-and-commands-on-each-system). The command prints the code, the HTTPS addresses and the
+   certificate's fingerprint.
 2. Open `https://<server address>:32169/` in a browser (`http://...:32168/` sends you there), open the
    certificate's details, compare the SHA-256 fingerprint the browser shows with the one printed on the
    server, and accept it once. Only the server's output counts: no page (the setup page included) shows a
    fingerprint, since a page put in between would show its own.
 3. The browser lands on `/setup`: type the code, a username and a password twice. That creates the first
    account and signs you in; `/setup` closes for good once an account exists. (Or create it on the server
-   with `blue-onyx-prism user add <name>`.) More accounts, your password and *Sign out everywhere*: the
+   with `blue-onyx-prism user add NAME`.) More accounts, your password and *Sign out everywhere*: the
    Config page's **Accounts** card ([Accounts](#accounts)).
 
 ### Sessions
@@ -190,7 +193,7 @@ Sessions survive a restart of the service.
 ### Wrong passwords
 
 Every refusal reads "Wrong username or password." Names without an account get the same answers. A
-forgotten password: `blue-onyx-prism user reset-password <name>` on the server.
+forgotten password: `blue-onyx-prism user reset-password NAME` on the server.
 
 - **Per address.** Five wrong attempts a minute from one address answer **429** with `Retry-After`, the
   right password included.
@@ -201,7 +204,7 @@ forgotten password: `blue-onyx-prism user reset-password <name>` on the server.
     `fe80::` addresses, or IPv4 aliases, count one by one): for that the account's wait is the bound.
 - **Per account.** An account waits 1 s after 10 wrong passwords in a row, doubling up to 15 minutes from
   20 in a row on (96 guesses a day while the count stays there; the owner's sign-in resets it, which gives
-  a guesser about 20 quicker guesses again), and is never disabled; `blue-onyx-prism user unlock <name>`
+  a guesser about 20 quicker guesses again), and is never disabled; `blue-onyx-prism user unlock NAME`
   clears the wait.
 - **In flight.** Attempts still being checked count as failures already, so guesses sent at once from
   many addresses are judged as if one at a time.
@@ -306,7 +309,8 @@ how browsers use them). They are managed in the browser on the Config page (**Ac
 server with the commands below.
 
 To add an account in the browser: Config page, **Accounts** tab, **Add an account**: its name and password
-twice, then *your* current password. On the server: `blue-onyx-prism user add <name>`.
+twice, then *your* current password. On the server: `blue-onyx-prism user add NAME`
+([Account commands](#account-commands)).
 
 ### The Accounts card
 
@@ -331,19 +335,20 @@ from which address.
 
 ### Account commands
 
-Run the commands as the service's account, with `--config <file>` when the service has its own config
-(the Windows service, the packages, Docker: `docker exec -it blue-onyx-prism
-/app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json user list`). Every option is in
-[the command reference](../reference/cli.md#blue-onyx-prism-user).
+The commands below are the ends of longer lines: which program, which config file and with what rights is the
+same for all of them and depends on your system. [Config file, log and commands on each
+system](troubleshooting.md#config-file-log-and-commands-on-each-system) has the whole line for each; the setup page and
+the **Accounts** tab show it for this install, with a Copy button. Put the account's name in place of `NAME`.
+Every option is in [the command reference](../reference/cli.md#blue-onyx-prism-user).
 
 - **The first account:** `blue-onyx-prism setup-code` prints a one-time setup code
   (`XXXX-XXXX-XXXX-XXXX-XXXX`, 100 random bits; case, spaces and dashes do not matter), the HTTPS
   addresses and the certificate's fingerprint. The code creates the first account once and is then
-  deleted; once an account exists the command refuses. On the server, `blue-onyx-prism user add <name>`
+  deleted; once an account exists the command refuses. On the server, `blue-onyx-prism user add NAME`
   creates an account without a code, the first one included.
-- `user add <name>`, `user remove <name>` (never the last account; its sessions and device cookies end,
+- `user add NAME`, `user remove NAME` (never the last account; its sessions and device cookies end,
   and a new account of the same name inherits none of them), `user list` (name, created, password
-  changed, failed attempts in a row; never the hashes), `user reset-password <name>`, `user unlock <name>`
+  changed, failed attempts in a row; never the hashes), `user reset-password NAME`, `user unlock NAME`
   (clears the wait after wrong passwords).
 - Names are 1 to 32 characters of `a-z`, `0-9`, `.`, `_`, `-` (upper case is lowered).
 
@@ -367,9 +372,21 @@ Run the commands as the service's account, with `--config <file>` when the servi
     password after the wait signs in. The count stops at 99, so going back to such a version never finds
     an account disabled.
 - **Recovery:** a forgotten password is reset on the server with
-  `blue-onyx-prism user reset-password <name>` (it also clears the account's wait and ends its sessions).
+  `blue-onyx-prism user reset-password NAME` (it also clears the account's wait and ends its sessions).
   If `users.json` cannot be read or is damaged, nobody can sign in and setup does not reopen: restore the
-  file from a backup, or delete it to start over with a new setup code.
+  file from a backup, or delete it to start over with a new setup code. To restore it, put the path of your
+  backup in place of `PATH/TO/BACKUP`; the service reads the file at once, without a restart. If the log then says
+  that the service may not read it:
+  [Give the file back to the service](troubleshooting.md#the-service-may-not-read-its-own-files).
+  - Windows, in PowerShell started as administrator:
+    `Copy-Item "PATH\TO\BACKUP\users.json" C:\ProgramData\BlueOnyxPrism\auth\users.json` (copy, do not move: a
+    moved file keeps its old rights).
+  - Linux:
+    `sudo install -o blueonyx -g blueonyx -m 600 "PATH/TO/BACKUP/users.json" /var/lib/blue-onyx-prism/auth/users.json`
+  - macOS:
+    `sudo install -o _blueonyx -g _blueonyx -m 600 "PATH/TO/BACKUP/users.json" /usr/local/var/blue-onyx-prism/auth/users.json`
+  - Docker, in `sh` or Bash:
+    `docker exec -i blue-onyx-prism sh -c 'cat > /app/data/auth/users.json' < "PATH/TO/BACKUP/users.json"`
 
 ## Local network only
 

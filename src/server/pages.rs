@@ -358,6 +358,9 @@ struct WelcomeTemplate {
     review_counts: bool,
     /// `collect.enabled`: off, Home suggests it in one line.
     collecting: bool,
+    /// This machine cannot train ([`crate::training::capability::Capability::no_training_note`]):
+    /// said beside the suggestion to collect.
+    no_training: Option<&'static str>,
     /// Detection requests refused by `detection_clients` that it still refuses, with the line
     /// that lets them in ([`super::network::clients::home_banner`]). Signed-in Home only.
     detection_refused: Vec<String>,
@@ -367,119 +370,122 @@ struct WelcomeTemplate {
 }
 
 pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
-    blocking(move || {
-        let reg = &state.registry;
-        let snap = devices_snapshot(&state);
-        let default = default_name(reg);
-        let pending = crate::config_merge::pending(&state.running(), &state.config_read());
-        let ranks = super::benchmark::model_ranks(&state);
-        let provision = state.resources.as_ref().map(|r| r.provision.clone());
-        let workers = reg.workers();
-        let openvino_runs = !reg.runtime_info.available_devices.is_empty();
-        let facts: Vec<super::home::Facts> = workers
-            .iter()
-            .map(|w| home_facts(w, provision.as_deref(), openvino_runs))
-            .collect();
-        let models = workers
-            .iter()
-            .zip(&facts)
-            .map(|(w, f)| {
-                // The banner's answer: the row and the banner never disagree.
-                let (state, state_class, state_detail) = state_view_with(w, f.gpu_hung.clone());
-                let (device, device_name) = w.device_lines();
-                ModelRow {
-                    fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),
-                    best: ranks
-                        .get(&crate::registry::normalize_name(&w.name))
-                        .copied(),
-                    pending: pending.for_model(&w.name).join("; "),
-                    key: crate::registry::normalize_name(&w.name),
-                    name: w.name.clone(),
-                    is_default: w.name == default,
-                    state,
-                    state_class,
-                    state_detail,
-                    device,
-                    device_name,
-                    requests: w.metrics.requests.load(Ordering::Relaxed),
-                    queue: format!("{}/{}", w.sender.len(), w.queue_capacity()),
-                }
-            })
-            .collect();
-        let status = super::home::view(
-            &facts,
-            workers.iter().position(|w| w.name == default),
-            &devices_in_use(reg),
-        );
-        let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
-        let (settings, review_elsewhere) = {
-            let cfg = state.config_read();
-            let s = crate::collect::CollectSettings::for_config(&cfg);
-            let elsewhere = cfg.collect.resolved_review_dir(&cfg.data_root()) != s.dir;
-            (s, elsewhere)
-        };
-        let collecting = settings.enabled;
-        let dataset = crate::collect::global().brief_for(&settings);
-        render(&WelcomeTemplate {
-            page: Page::new("home"),
-            version: crate::VERSION,
-            openvino_version: if reg.runtime_info.openvino_version.is_empty() {
-                "not available (run setup-openvino)".to_string()
-            } else {
-                reg.runtime_info.openvino_version.clone()
-            },
-            onnxruntime: snap.onnxruntime_label(),
-            runtime_notes: {
-                let notes = provision.as_ref().map(|p| p.folder_warnings.clone());
-                let mut notes = notes.unwrap_or_default();
-                notes.extend(crate::backend::libs::openvino_dir_override_warning());
-                notes
-            },
-            devices: if reg.runtime_info.available_devices.is_empty() {
-                "none".to_string()
-            } else {
-                reg.runtime_info
-                    .available_devices
-                    .iter()
-                    .map(|d| crate::backend::device::openvino_name_spec(d))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            },
-            gpus: snap.hardware.gpus.iter().map(|g| g.to_string()).collect(),
-            // The device spec `auto` resolves to now ("auto device ..." read as a device's name).
-            auto_pick: if snap.selection.auto_pick().is_some() {
-                format!("auto would pick {}", snap.auto_pick_label())
-            } else {
-                "auto finds no device that can run".to_string()
-            },
-            profile: {
-                let (p, n) = profile_view(&state);
-                p.summary(n)
-            },
-            status,
-            force_cpu_note,
-            uptime: format_uptime(state.started.elapsed()),
-            port: state.config_read().port,
-            default_model: default,
-            models,
-            revert: crate::training::switch::revert_view(&state.config_read()),
-            dataset_state: crate::collect::health::state_word(
-                collecting,
-                dataset.disabled.is_some() || dataset.folder_problem.is_some(),
-            ),
-            review_counts: dataset.folder_problem.is_none() || review_elsewhere || !collecting,
-            dataset_missing: dataset.folder_problem,
-            dataset_frames: dataset.summary.frames,
-            dataset_stopped: dataset.disabled,
-            collecting,
-            detection_refused: super::network::clients::home_banner(&state),
-            clients_line: super::home::clients_line(&crate::config::DetectionClients::effective(
-                state.config_read().detection_clients.as_ref(),
-                state.network.snapshot().container,
-            )),
+    blocking(move || welcome_page(&state, &crate::training::capability_now())).await
+}
+
+/// Home on a machine that can train `cap`.
+fn welcome_page(state: &AppState, cap: &crate::training::capability::Capability) -> Response {
+    let reg = &state.registry;
+    let snap = devices_snapshot(state);
+    let default = default_name(reg);
+    let pending = crate::config_merge::pending(&state.running(), &state.config_read());
+    let ranks = super::benchmark::model_ranks(state);
+    let provision = state.resources.as_ref().map(|r| r.provision.clone());
+    let workers = reg.workers();
+    let openvino_runs = !reg.runtime_info.available_devices.is_empty();
+    let facts: Vec<super::home::Facts> = workers
+        .iter()
+        .map(|w| home_facts(w, provision.as_deref(), openvino_runs))
+        .collect();
+    let models = workers
+        .iter()
+        .zip(&facts)
+        .map(|(w, f)| {
+            // The banner's answer: the row and the banner never disagree.
+            let (state, state_class, state_detail) = state_view_with(w, f.gpu_hung.clone());
+            let (device, device_name) = w.device_lines();
+            ModelRow {
+                fail: f.why.as_ref().map(|why| super::home::failure(&f.key, why)),
+                best: ranks
+                    .get(&crate::registry::normalize_name(&w.name))
+                    .copied(),
+                pending: pending.for_model(&w.name).join("; "),
+                key: crate::registry::normalize_name(&w.name),
+                name: w.name.clone(),
+                is_default: w.name == default,
+                state,
+                state_class,
+                state_detail,
+                device,
+                device_name,
+                requests: w.metrics.requests.load(Ordering::Relaxed),
+                queue: format!("{}/{}", w.sender.len(), w.queue_capacity()),
+            }
         })
+        .collect();
+    let status = super::home::view(
+        &facts,
+        workers.iter().position(|w| w.name == default),
+        &devices_in_use(reg),
+    );
+    let force_cpu_note = force_cpu_note(&state.config_read(), &snap);
+    let (settings, review_elsewhere) = {
+        let cfg = state.config_read();
+        let s = crate::collect::CollectSettings::for_config(&cfg);
+        let elsewhere = cfg.collect.resolved_review_dir(&cfg.data_root()) != s.dir;
+        (s, elsewhere)
+    };
+    let collecting = settings.enabled;
+    let dataset = crate::collect::global().brief_for(&settings);
+    render(&WelcomeTemplate {
+        page: Page::new("home"),
+        version: crate::VERSION,
+        openvino_version: if reg.runtime_info.openvino_version.is_empty() {
+            "not available (run setup-openvino)".to_string()
+        } else {
+            reg.runtime_info.openvino_version.clone()
+        },
+        onnxruntime: snap.onnxruntime_label(),
+        runtime_notes: {
+            let notes = provision.as_ref().map(|p| p.folder_warnings.clone());
+            let mut notes = notes.unwrap_or_default();
+            notes.extend(crate::backend::libs::openvino_dir_override_warning());
+            notes
+        },
+        devices: if reg.runtime_info.available_devices.is_empty() {
+            "none".to_string()
+        } else {
+            reg.runtime_info
+                .available_devices
+                .iter()
+                .map(|d| crate::backend::device::openvino_name_spec(d))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        gpus: snap.hardware.gpus.iter().map(|g| g.to_string()).collect(),
+        // The device spec `auto` resolves to now ("auto device ..." read as a device's name).
+        auto_pick: if snap.selection.auto_pick().is_some() {
+            format!("auto would pick {}", snap.auto_pick_label())
+        } else {
+            "auto finds no device that can run".to_string()
+        },
+        profile: {
+            let (p, n) = profile_view(state);
+            p.summary(n)
+        },
+        status,
+        force_cpu_note,
+        uptime: format_uptime(state.started.elapsed()),
+        port: state.config_read().port,
+        default_model: default,
+        models,
+        revert: crate::training::switch::revert_view(&state.config_read()),
+        dataset_state: crate::collect::health::state_word(
+            collecting,
+            dataset.disabled.is_some() || dataset.folder_problem.is_some(),
+        ),
+        review_counts: dataset.folder_problem.is_none() || review_elsewhere || !collecting,
+        dataset_missing: dataset.folder_problem,
+        dataset_frames: dataset.summary.frames,
+        dataset_stopped: dataset.disabled,
+        collecting,
+        no_training: cap.no_training_note(),
+        detection_refused: super::network::clients::home_banner(state),
+        clients_line: super::home::clients_line(&crate::config::DetectionClients::effective(
+            state.config_read().detection_clients.as_ref(),
+            state.network.snapshot().container,
+        )),
     })
-    .await
 }
 
 pub(super) async fn update_available(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -1217,6 +1223,27 @@ mod tests {
     /// Home and Stats rank their rows by the benchmark (`data-best` = the model's place in the
     /// cross-model ranking; `/v1/stats` `best`), unbenchmarked models without one (after the
     /// ranked ones, in config order).
+    /// Home suggests collecting while it is off; on a machine that cannot train it says so there.
+    #[tokio::test]
+    async fn home_says_that_this_machine_cannot_train_before_you_collect() {
+        use crate::backend::detect::HardwareInfo;
+        use crate::training::capability::{capability, host_for_tests};
+        let none = capability(&HardwareInfo::new("windows", "x86_64", vec![]), None);
+        let home = async |state: &Arc<AppState>, cap| {
+            let b = welcome_page(state, cap).into_body();
+            let b = axum::body::to_bytes(b, usize::MAX).await.unwrap();
+            String::from_utf8(b.to_vec()).unwrap()
+        };
+        let off = test_state_with(|c| c.collect.enabled = false);
+        let html = home(&off, &none).await;
+        assert!(html.contains("Turn on collecting"), "{html}");
+        assert_eq!(html.matches("cannot train a model").count(), 1, "{html}");
+        let trains = host_for_tests();
+        assert!(!home(&off, &trains).await.contains("cannot train"));
+        let on = test_state_with(|c| c.collect.enabled = true);
+        assert!(!home(&on, &none).await.contains("cannot train"));
+    }
+
     #[tokio::test]
     async fn home_and_stats_carry_the_benchmark_rank() {
         use crate::benchmark::report::test_support::{graded, model};
@@ -1551,7 +1578,7 @@ mod tests {
             );
         }
         assert!(cfg.contains("data-term=\"dns_rebinding\""));
-        assert!(cfg.contains("Static-box suppression</label> <button type=\"button\" class=\"term term-q\" data-term=\"static_suppression\""));
+        assert!(cfg.contains("Static-box suppression, day and night</label> <button type=\"button\" class=\"term term-q\" data-term=\"static_suppression\""));
         // The models JSON has its own form; the Server form carries the checkbox markers.
         assert!(cfg.contains("id=\"models-json-form\""));
         assert!(cfg.contains("name=\"inference_settings\""));

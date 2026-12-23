@@ -460,14 +460,12 @@ app's own `hf-login` as the account that runs the service, with the service's co
 gives `tools\hf` a protected ACL: Administrators, SYSTEM, you, and the service account read-only; a
 failure is a warning):
 
-- Windows, MSI install (service runs as its virtual account `NT SERVICE\BlueOnyxPrismService`): an
-  elevated PowerShell (Run as administrator) and the command the page shows, which names the installed
-  `blue-onyx-prism.exe` by full path and passes
-  `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` (the page prints the exact
-  path) before `hf-login`.
-- Linux and macOS: `sudo -u <service account> /path/to/blue-onyx-prism --config <config> hf-login`.
-- Docker: `docker exec -it <container> blue-onyx-prism hf-login`, or start the container with
-  `HF_TOKEN` set.
+- The easiest way: the SAM 3 panel of the Auto-label tab shows the whole command for this install with a
+  **Copy** button, and says how to run it.
+- The same line by system: [Config file, log and commands on each
+  system](../guides/troubleshooting.md#config-file-log-and-commands-on-each-system), with `hf-login` at its
+  end. In Docker it asks for the token, so it needs `docker exec -it`.
+- Docker, instead: start the container with `HF_TOKEN` set.
 
 ### Removing SAM 3
 

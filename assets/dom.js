@@ -1,5 +1,5 @@
 // Shared DOM, fetch and format helpers of every page (QA-141): globalThis.PrismDom (el, clear,
-// report, say), globalThis.PrismFetch (send, json, postJson) and globalThis.PrismFmt (bytes, gib,
+// report, say, copy, copyButtons), globalThis.PrismFetch (send, json, postJson) and globalThis.PrismFmt (bytes, gib,
 // duration, num, plural, cap). Loaded by base.html after live.js, before any page script. Nothing
 // here touches `document` or `fetch` at load, so node can load it; both are read when a helper is
 // called (`fetch` is then live.js's signed-in wrapper, called synchronously, so a request made
@@ -25,6 +25,13 @@
 // (`form-msg`, `action-msg`, `bn-msg small`, ...) and only its tone class is replaced. A Benchmark
 // line (`bn-msg`) shows 'ok' and 'error' boxed (`notice`, `bn-error`), every other line as
 // coloured text (`ok-text`, `error-text`).
+//
+// PrismDom.copy(text, said, shown, done): `text` to the clipboard, the one way the pages copy.
+// `said(line)` gets what became of it, for a line with role="status": `done` (default "Copied"), or,
+// where the browser allows no copying (an old one, a page over plain HTTP), that the element `shown`
+// is selected for the keyboard. PrismDom.copyButtons() turns on every `button[data-copy="<id>"]`: it
+// copies the text of `#<id>` and says so in the `role="status"` element after it (the macro
+// `ui::command`). The buttons are `hidden` in the markup, so without JavaScript there are none.
 //
 // PrismFmt: bytes(n) ("1.2 GB", "45 MB", "3.4 MB", "12 kB", "512 B": SI units), gib(mib) (a
 // size in MiB as GiB, "7.9 GB": the GPU memory figures), duration(s) ("42 s", "12 min", "2.5 h";
@@ -155,7 +162,49 @@
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many == null ? one + 's' : many)); }
   function cap(t) { t = String(t || ''); return t.charAt(0).toUpperCase() + t.slice(1); }
 
-  globalThis.PrismDom = { el: el, clear: clear, report: report, say: say };
+  // The old copy command, through a field that takes the focus and gives it back.
+  function copyOld(text) {
+    var by = document.activeElement, field = document.createElement('textarea'), ok = false;
+    field.value = text;
+    field.readOnly = true;
+    field.setAttribute('inputmode', 'none');
+    document.body.appendChild(field);
+    field.select();
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    field.remove();
+    if (by && by.focus) by.focus();
+    return ok;
+  }
+
+  function copy(text, said, shown, done) {
+    var byHand = function () {
+      if (copyOld(text)) { said(done || 'Copied'); return; }
+      if (!shown) { said('Could not copy: this browser does not allow it'); return; }
+      var range = document.createRange(), sel = globalThis.getSelection();
+      range.selectNodeContents(shown);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      said('Selected: press Ctrl+C (on a Mac Cmd+C) to copy it');
+    };
+    var clip = globalThis.navigator && globalThis.navigator.clipboard;
+    if (clip) clip.writeText(text).then(function () { said(done || 'Copied'); }, byHand);
+    else byHand();
+  }
+
+  function copyButtons() {
+    Array.prototype.forEach.call(document.querySelectorAll('button[data-copy]'), function (b) {
+      var slot = b.nextElementSibling;
+      b.addEventListener('click', function () {
+        var shown = document.getElementById(b.dataset.copy);
+        // Emptied first: a screen reader reads the same words again only when they are new.
+        slot.textContent = '';
+        copy(shown.textContent.trim(), function (t) { slot.textContent = t; }, shown);
+      });
+      b.hidden = false;
+    });
+  }
+
+  globalThis.PrismDom = { el: el, clear: clear, report: report, say: say, copy: copy, copyButtons: copyButtons };
   globalThis.PrismFetch = { send: send, json: json, postJson: postJson };
   globalThis.PrismFmt = { bytes: bytes, gib: gib, duration: duration, num: num, plural: plural, cap: cap };
 })();

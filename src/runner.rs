@@ -55,11 +55,11 @@ use crate::metrics::Metrics;
 use crate::registry::{LoadedRuntimes, ModelRegistry, NoRuntime};
 use crate::resources::catalog::{self, Platform};
 use crate::resources::manager::{Subscription, waits_for_next_start};
-use crate::resources::provision::{Provision, Provisioner};
+use crate::resources::provision::{Provision, ProvisionOptions, Provisioner};
 use crate::server::{self, AppState};
 use crate::sync::LockExt;
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -185,7 +185,8 @@ pub fn run_server_on(
     log: LogReloadHandle,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    run_server_with(rt, config, config_path, log, shutdown, Provisioner::new())
+    let provisioner = provisioner_for(&config_path);
+    run_server_with(rt, config, config_path, log, shutdown, provisioner)
 }
 
 /// How long a retired generation's in-flight requests may take before its workers are stopped.
@@ -390,7 +391,7 @@ fn prepare_sign_in(config: &Config, config_path: &std::path::Path) {
             "allow_remote_admin was on, so the API token travelled in a cookie over plain HTTP: it \
              was replaced by a new one, once. Scripts and Prometheus that use it must read the new \
              one with: {}",
-            crate::admin_token::read_command(config_path)
+            crate::admin_token::read_command(config_path).command
         ),
         Ok(false) => {}
         Err(e) => warn!(
@@ -399,13 +400,13 @@ fn prepare_sign_in(config: &Config, config_path: &std::path::Path) {
         ),
     }
     use crate::accounts::setup::{Ensured, ensure_code};
+    let code = crate::cli::shown::shown_for(config_path, "setup-code");
     match ensure_code(&config.data_root()) {
         Ok(Ensured::Created(_) | Ensured::Existing(_)) => warn!(
-            "no web UI accounts yet: run `{}` on this server and open \
-             https://localhost:{}/setup (or this server's address from another computer of the \
-             local network)",
-            crate::resources::hf_token::cli_command_for(config_path, "setup-code"),
-            config.https_port
+            "no web UI accounts yet: open https://localhost:{}/setup (or this server's address from \
+             another computer of the local network). It asks for the setup code, which this command \
+             prints: `{}`. {}",
+            config.https_port, code.command, code.note
         ),
         Ok(Ensured::AccountsExist) => {}
         Err(e) => warn!(
@@ -935,15 +936,21 @@ pub fn run_server_notifying(
     shutdown: CancellationToken,
     on_bound: Box<dyn FnOnce(u16) + Send>,
 ) -> Result<()> {
+    let provisioner = provisioner_for(&config_path);
     run_server_inner(
         rt,
         config,
         config_path,
         log,
         shutdown,
-        Provisioner::new(),
+        provisioner,
         Some(on_bound),
     )
+}
+
+/// The downloads of the service that serves the config file at `config`.
+fn provisioner_for(config: &Path) -> Provisioner {
+    Provisioner::with_options(ProvisionOptions::for_config(config))
 }
 
 /// The HTTP listener could not be bound, so no generation started. Typed so the Windows service

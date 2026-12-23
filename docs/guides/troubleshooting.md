@@ -23,6 +23,7 @@ Symptoms, the ones a new install meets first:
   wait](#the-password-is-forgotten-or-the-sign-in-page-says-to-wait)
 - [The GPU is not used, or `executionProvider` says CPU](#the-gpu-is-not-used-or-executionprovider-says-cpu)
 - [A page says the config file cannot be used](#a-page-says-the-config-file-cannot-be-used)
+- [The service may not read its own files](#the-service-may-not-read-its-own-files)
 - [The service does not start after a change to the config
   file](#the-service-does-not-start-after-a-change-to-the-config-file)
 - [The first start is slow](#the-first-start-is-slow)
@@ -61,16 +62,18 @@ on). They are here for the installers and Docker:
   says the file has a mistake, correct it at once: until then the service goes on with the settings it had,
   but it would not start with that file, and a save in the web UI replaces your change.
 - **To run a command on the service's config**, take the line for your system and put the command in place of
-  `tls-fingerprint` at its end, for example `... user reset-password NAME`.
+  `tls-fingerprint` at its end, for example `... user reset-password NAME`. The web UI shows some of these
+  lines whole, for your install, with a **Copy** button: the setup page (`setup-code`), Config's *Accounts* tab
+  (`user reset-password NAME`, `admin-token`).
 
-Windows, in PowerShell started with *Run as administrator* (an archive install: with the program's own
-folder):
+Windows, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*). An archive install: with the program's own folder:
 
 ```powershell
 & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json tls-fingerprint
 ```
 
-Linux:
+Linux, in a terminal; `sudo` asks for your own password:
 
 ```sh
 sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json tls-fingerprint
@@ -82,10 +85,12 @@ macOS:
 sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json tls-fingerprint
 ```
 
-Docker, on the host:
+Docker, on the machine that runs it. A command that asks you something (`user ...`, `hf-login`) needs
+`docker exec -it` instead of `docker exec`. If your container has another name, put that in. If Docker
+answers "permission denied", put `sudo` in front:
 
 ```sh
-docker exec -it blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint
+docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint
 ```
 
 An archive you start by hand, without a service, has `blue_onyx_prism_config.json` beside the program: leave
@@ -204,15 +209,46 @@ How the certificate works, when it is renewed, and how to use one of your own:
 
 ## The password is forgotten, or the sign-in page says to wait
 
-**A forgotten password.** Set a new one on the server, with your account's name for `NAME`
-([the full command](#config-file-log-and-commands-on-each-system)):
+**A forgotten password.** Set a new one on the server: take the line for your system, with your account's name
+for `NAME`.
 
-```text
-user reset-password NAME
+Windows, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*):
+
+```powershell
+& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME
 ```
 
-On Windows, for example, the whole line is `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config
-C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME`, in one line.
+Windows, unpacked and started by hand: right-click an empty place in the program's folder, then *Open in
+Terminal* (Windows 10: Shift and right-click, then *Open PowerShell window here*):
+
+```powershell
+.\blue-onyx-prism.exe user reset-password NAME
+```
+
+Linux, in a terminal; `sudo` asks for your own password first:
+
+```sh
+sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME
+```
+
+macOS, in the Terminal app; `sudo` asks for your own password first:
+
+```sh
+sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME
+```
+
+Linux or macOS, unpacked and started by hand: in a terminal in the program's folder, as the user who starts it:
+
+```sh
+./blue-onyx-prism user reset-password NAME
+```
+
+Docker, on the machine that runs it:
+
+```sh
+docker exec -it blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json user reset-password NAME
+```
 
 It asks for the new password twice (at least 15 characters; nothing shows while you type), signs the account
 out everywhere and clears its wait. If you forgot the name too, `user list` shows the accounts.
@@ -272,10 +308,75 @@ no restart.
 - **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
   saved. Install the later version again, or put back a copy of the file from before the upgrade.
 - **"cannot read its config file"**: the account the service runs as has no right to read the file, or
-  another program holds it. No setting can be saved. On Linux, `sudo chown blueonyx:
-  /var/lib/blue-onyx-prism/blue_onyx_prism_config.json` gives it back to the service, on macOS
-  `sudo chown _blueonyx: /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json`; on Windows,
-  `icacls <file> /reset` in an administrator terminal gives it the folder's permissions again.
+  another program holds it. No setting can be saved.
+  [Give the file back to the service](#the-service-may-not-read-its-own-files).
+
+## The service may not read its own files
+
+**Cause.** The log or a page says "Permission denied" or "Access is denied" for a file in the data folder. The
+file belongs to another account, mostly because it was put there by hand: a restored backup, a file edited as
+another user, a moved folder. A command you ran says the same when it lacked the service's rights: then only run
+it as the message says.
+
+**Fix.** Give everything in the data folder back to the service, then
+[restart it](install.md#controlling-the-service). If you chose another account or data folder at the
+installation, put yours in.
+
+Linux:
+
+```sh
+sudo chown -hR blueonyx: /var/lib/blue-onyx-prism/
+```
+
+macOS:
+
+```sh
+sudo chown -hR _blueonyx:_blueonyx /usr/local/var/blue-onyx-prism/
+```
+
+If a backup program keeps its copies as hard links on the same disk, install the same version again instead (deb
+and rpm: with the [reinstall command](install.md#linux-packages-deb-rpm)): the installer gives the files back
+too, and leaves hard-linked ones alone.
+
+Windows, in PowerShell started as administrator:
+
+- **The log names a file.** Put its path from the log in place of `FILE`. It then gets the rights of its folder; a
+  file in `auth` stays closed to everybody but the service and administrators:
+
+  ```powershell
+  icacls "FILE" /reset /L
+  ```
+
+- **The whole `dataset`, `training` or `models` folder in the data folder.** Put its path in place of `FOLDER`. Use
+  this only for these three, never for the data folder itself, `auth` or `tools`, which have rights of their own,
+  and not for a folder that the config puts somewhere else, such as `D:\dataset`: the service would lose its
+  right to it ([how to give it again](install.md#service-account-and-permissions)).
+
+  ```powershell
+  Stop-Service BlueOnyxPrismService
+  icacls "FOLDER" /reset /T /C /L
+  Start-Service BlueOnyxPrismService
+  ```
+
+- **The log names the data folder itself or `auth`.** Run the installer (`.msi`) of your version again and choose
+  *Repair*. Installed from the archive: `Stop-Service BlueOnyxPrismService`, then `scripts\install_service.ps1`
+  with the same options as the first time. Both set the rights of these two folders again. If they stop with an
+  error instead, because the data folder was put there by hand, the error (for the `.msi`, its log) says what to
+  do.
+
+Docker, on the machine that runs it (with `sudo` in front if Docker answers "permission denied"):
+
+```sh
+docker run --rm --user 0 --volumes-from blue-onyx-prism --entrypoint chown blue-onyx-prism:latest -hR openvino: /app/config /app/cache /app/data /app/models
+```
+
+Unpacked and started by hand: the files belong to the user who starts the program. On Linux and macOS, files of
+another user are there mostly after one start with `sudo`. Go to the program's folder in a terminal (`cd`); the
+line does nothing anywhere else:
+
+```sh
+test -f blue-onyx-prism && sudo chown -hR "$(id -un):" .
+```
 
 ## The service does not start after a change to the config file
 
@@ -301,15 +402,21 @@ than yours.
 3. Check the file. This command only reads it: it prints the reason and ends with exit code 1, or lists the
    models and downloads when the file is good.
 
+   Windows, in PowerShell started as administrator:
+
    ```powershell
-   # Windows
    & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json list-resources
    ```
 
+   Linux:
+
    ```sh
-   # Linux
    sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json list-resources
-   # macOS
+   ```
+
+   macOS:
+
+   ```sh
    sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json list-resources
    ```
 4. The service starts by itself at its next try, on Windows within about 2 minutes. To start it at once:

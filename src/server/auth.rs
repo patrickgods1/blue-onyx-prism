@@ -46,6 +46,7 @@ use super::{AppState, blocking, encode_uri_component, render, wants_html};
 use crate::accounts::sessions::{Activity, SessionId};
 use crate::accounts::{self, Snapshot, cookies, lockout, password};
 use crate::admin_token::{self, AdminToken};
+use crate::cli::shown::{self, CommandPlace, ShownCommand};
 use crate::logthrottle::Throttle;
 use crate::server::page::Page;
 use crate::sync::LockExt;
@@ -823,7 +824,7 @@ fn to_setup(headers: &HeaderMap) -> Response {
         StatusCode::UNAUTHORIZED,
         "No web UI account exists yet. Open /setup over HTTPS in a browser and create the first \
          account with the setup code that `blue-onyx-prism setup-code` prints on the server (or \
-         run `blue-onyx-prism user add <name>` there); scripts can use `Authorization: Bearer \
+         run `blue-onyx-prism user add NAME` there); scripts can use `Authorization: Bearer \
          <API token>` meanwhile.",
     ))
 }
@@ -1150,7 +1151,7 @@ pub(super) fn verify_logged(
     match password::verify(&u.hash, password, permit) {
         Ok(good) => good,
         Err(e) => {
-            error!(user = %u.name, "the stored password of this account cannot be checked: {e:#}; reset it with `blue-onyx-prism user reset-password <name>`");
+            error!(user = %u.name, "the stored password of this account cannot be checked: {e:#}; reset it with `blue-onyx-prism user reset-password NAME`");
             false
         }
     }
@@ -1331,7 +1332,7 @@ pub(super) async fn login_submit(
                 }
                 match accounts::Store::open(st.auth.data_root()).record_failure(&u.name, now) {
                     Ok(Some(s)) if s.failures >= lockout::DELAY_AFTER => {
-                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt (`blue-onyx-prism user unlock <name>` on the server clears it)")
+                        warn!(peer = %who, user = %u.name, failures = s.failures, "wrong password; the account now waits before each attempt (`blue-onyx-prism user unlock NAME` on the server clears it)")
                     }
                     Ok(_) => {
                         warn!(peer = %who, user = %u.name, "wrong password for a web UI account")
@@ -1406,13 +1407,26 @@ pub(super) async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMa
 struct SetupTemplate {
     page: Page,
     /// The command that prints the code on the server.
-    command: String,
+    command: ShownCommand,
     /// The command that prints the certificate's fingerprint on the server. The page never shows
     /// a fingerprint itself: one shown by the page proves nothing (a man in the middle would
     /// show its own).
-    fingerprint_command: String,
+    fingerprint_command: ShownCommand,
     username: String,
     error: Option<String>,
+}
+
+impl SetupTemplate {
+    /// The page of the service at `place`.
+    fn of(place: &CommandPlace<'_>, username: &str, error: Option<String>) -> Self {
+        Self {
+            page: Page::SIGNED_OUT,
+            command: shown::shown(place, "setup-code"),
+            fingerprint_command: shown::shown(place, "tls-fingerprint"),
+            username: username.to_string(),
+            error,
+        }
+    }
 }
 
 fn setup_form(
@@ -1421,16 +1435,9 @@ fn setup_form(
     username: &str,
     error: Option<String>,
 ) -> Response {
-    let page = SetupTemplate {
-        page: Page::SIGNED_OUT,
-        command: crate::resources::hf_token::cli_command_for(&state.config_path, "setup-code"),
-        fingerprint_command: crate::resources::hf_token::cli_command_for(
-            &state.config_path,
-            "tls-fingerprint",
-        ),
-        username: username.to_string(),
-        error,
-    };
+    let page = shown::with_place(&state.config_path, |place| {
+        SetupTemplate::of(place, username, error)
+    });
     no_store((status, render(&page)).into_response())
 }
 
@@ -1642,7 +1649,7 @@ pub(super) async fn rotate(
     }
     blocking(move || {
         let path = admin_token::path_in(state.auth.data_root());
-        let command = admin_token::read_command(&state.config_path);
+        let command = admin_token::read_command(&state.config_path).command;
         let html = wants_html(&headers);
         let rotated = crate::private_dir::ensure(state.auth.data_root())
             .and_then(|_| admin_token::rotate(&path));

@@ -665,7 +665,7 @@ pub(super) struct TokenPanel {
     /// Where the file is.
     path: String,
     /// The command that prints it on the server.
-    command: String,
+    command: crate::cli::shown::ShownCommand,
     /// The Rotate button: only for a browser on the server itself ([`super::direct_local`]).
     can_rotate: bool,
 }
@@ -1851,6 +1851,22 @@ mod tests {
         annotate_model_devices(&mut v, &c, &m, &snap.selection, None, None);
         let bad = v.iter().find(|d| d.selected).unwrap();
         assert_eq!((bad.key.as_str(), bad.thr.as_str()), ("", ""));
+    }
+
+    /// Only the two thresholds are for night frames: the other fields of the group take boxes away
+    /// in daylight too, which the page has to say (a person who sits is wider than tall).
+    #[test]
+    fn the_night_group_says_what_acts_by_day_too() {
+        let html = page_with_accounts(&test_state(), |_| {});
+        let at = html.find("name=\"night_settings\"").unwrap();
+        let group = &html[at..at + html[at..].find("</fieldset>").unwrap()];
+        assert!(!group.contains("rules apply to dark"), "{group}");
+        let said = group.find("day and night").expect(group);
+        let night = group.find("name=\"night_person_threshold\"").unwrap();
+        assert!(night < said, "{group}");
+        for want in ["lying", "sitting", "wider than", "<code>night_only</code>"] {
+            assert!(group.contains(want), "{want}: {group}");
+        }
     }
 
     #[tokio::test]

@@ -38,8 +38,10 @@ other filters apply to every scene, except an overlap rule with `"night_only": t
 From the measurements ([Measured](#measured)):
 
 - Keep the main model.
-- Enable the night rules: `night_label_thresholds: {"person": 0.6}`, `person_aspect: [0.2, 0.9]`,
-  and drop `person` overlapping `potted plant`.
+- Set the night threshold `night_label_thresholds: {"person": 0.6}` (night and IR frames only), and the rules
+  `person_aspect: [0.2, 0.9]` and drop `person` overlapping `potted plant`. **These two rules act by day too**:
+  a person lying, sitting or crouching is wider than a standing one, and `person_aspect` can lose them in
+  daylight.
 - Enable `static_suppression` for cameras with recurring false positives.
 - Leave preprocessing off.
 
@@ -52,8 +54,8 @@ In the config file (globally, or in one model's entry):
 "static_suppression": {"enabled": true}
 ```
 
-`person_aspect` and `suppress_overlaps` act on day frames too; add `"night_only": true` to an
-overlap rule to keep it to night and IR frames.
+`person_aspect`, `suppress_overlaps` and `static_suppression` act on day frames too. Add `"night_only": true`
+to an overlap rule to keep it to night and IR frames; the other two have no such switch.
 
 ## Settings
 
@@ -66,7 +68,8 @@ the per-model value wins. The exact keys, their fields and defaults are in
   - `night_confidence_threshold`: the minimum confidence for every label on night and IR frames.
   - `label_thresholds` / `night_label_thresholds`: per-label minimums, e.g. `{"person": 0.6}`.
 - **Shape rules:**
-  - `person_aspect: [min, max]` checks a person box's width / height; real people are tall.
+  - `person_aspect: [min, max]` checks a person box's width / height, by day too; a standing person is tall, one who
+    lies, sits or crouches is not.
   - `min_box_area_frac` drops tiny boxes.
 - **`suppress_overlaps`:** drops a box that overlaps another label, e.g. a `person` box on a
   `potted plant`. Use this instead of Blue Iris "to cancel" labels, which cancel the whole alert.
@@ -124,7 +127,9 @@ the `verify` row of [the config reference](../reference/config.md#the-config-fil
 ## Night model candidates
 
 Five exportable models can serve as a `night_model`. Nothing is exported automatically: get one from
-the Config page's *Resources* card, or with `fetch --resource model:<name>`.
+the Config page's *Resources* card, or with `fetch --resource model:<name>`, which only puts the files into the
+models folder: press *Add to config* in the model's row on that card, or add it to `models` in the config file, then
+[restart the service](install.md#controlling-the-service).
 
 | Model | Source | License | Classes | Input |
 |---|---|---|---|---|

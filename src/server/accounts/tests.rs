@@ -971,6 +971,11 @@ async fn changes_go_to_the_start_data_root() {
 // The card
 // ---------------------------------------------------------------------------------------------
 
+/// `s` as a template prints it.
+fn askama_text(s: &str) -> String {
+    s.replace('&', "&#38;").replace('\'', "&#39;")
+}
+
 #[tokio::test]
 async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     let state = two_accounts();
@@ -1000,6 +1005,16 @@ async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     ] {
         assert!(card.contains(want), "{want}");
     }
+    // The forgotten password: how to run the command here, a copy button, and no `<name>` a shell
+    // would take for a file.
+    for want in [
+        "user reset-password NAME</code>",
+        "data-copy=\"reset-command\"",
+        &askama_text(&crate::cli::shown::shown_for(&state.config_path, "user").note),
+    ] {
+        assert!(card.contains(want), "{want}: {card}");
+    }
+    assert!(!card.contains("service&#39;s account"), "{card}");
     assert!(!card.contains("$argon2"), "never a hash");
     assert!(
         !html.contains(" style=") && !html.contains("<script>") && !html.contains(" onclick="),
@@ -1086,7 +1101,8 @@ async fn refused_account_changes_are_logged_at_most_once_a_minute() {
 /// Extra [14]: the line of a wrong current password says when the account now waits.
 #[test]
 fn a_wrong_current_password_says_when_the_account_starts_waiting() {
-    use super::after_wrong;
+    let config = std::path::Path::new("/data/c.json");
+    let after_wrong = |s: Option<&State>| super::after_wrong(s, config);
     use crate::accounts::lockout::{DELAY_AFTER, State};
     let at = |failures| State {
         failures,
@@ -1095,6 +1111,11 @@ fn a_wrong_current_password_says_when_the_account_starts_waiting() {
     assert_eq!(after_wrong(None), "");
     assert_eq!(after_wrong(Some(&at(DELAY_AFTER - 1))), "");
     assert!(after_wrong(Some(&at(DELAY_AFTER))).contains("now waits"));
+    let line = after_wrong(Some(&at(DELAY_AFTER)));
+    assert!(
+        line.contains("c.json") && line.contains(" user unlock NAME`"),
+        "{line}"
+    );
     for n in [99, 100, 1_000] {
         let line = after_wrong(Some(&at(n)));
         assert!(

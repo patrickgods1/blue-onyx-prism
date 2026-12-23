@@ -156,7 +156,7 @@ fn list(store: &Store, out: &mut dyn Write) -> Result<()> {
     let Some(users) = store.load()? else {
         writeln!(
             out,
-            "No accounts yet. Create the first with `blue-onyx-prism user add <name>`, or get \
+            "No accounts yet. Create the first with `blue-onyx-prism user add NAME`, or get \
              the setup code for the web UI with `blue-onyx-prism setup-code`."
         )?;
         return Ok(());
@@ -165,7 +165,7 @@ fn list(store: &Store, out: &mut dyn Write) -> Result<()> {
         writeln!(
             out,
             "{} lists no accounts, so nobody can sign in; add one with `blue-onyx-prism user \
-             add <name>`.",
+             add NAME`.",
             store.path().display()
         )?;
         return Ok(());
@@ -196,14 +196,14 @@ pub fn setup_code(config: &Config) -> Result<String> {
         setup::Ensured::Created(c) | setup::Ensured::Existing(c) => c,
         setup::Ensured::AccountsExist => bail!(
             "accounts exist already, so there is no setup code: sign in with one of them, add \
-             another with `blue-onyx-prism user add <name>`, or reset a forgotten password on \
-             this machine with `blue-onyx-prism user reset-password <name>`"
+             another with `blue-onyx-prism user add NAME`, or reset a forgotten password on \
+             this machine with `blue-onyx-prism user reset-password NAME`"
         ),
     };
     let mut text = format!(
         "Setup code: {}\n\nIt creates the first account of the web UI, once: enter it there \
          with a username and a password (15 to 128 characters). On this machine, \
-         `blue-onyx-prism user add <name>` does the same without it.\n\n",
+         `blue-onyx-prism user add NAME` does the same without it.\n\n",
         code.grouped()
     );
     match crate::tls::fingerprint_report(config) {

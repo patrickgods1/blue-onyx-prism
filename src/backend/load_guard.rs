@@ -653,7 +653,7 @@ fn read_elevation() -> Elevation {
 
 /// This process's effective uid.
 #[cfg(unix)]
-fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid takes no arguments, cannot fail and touches no memory of ours.
     unsafe { libc::geteuid() }
 }

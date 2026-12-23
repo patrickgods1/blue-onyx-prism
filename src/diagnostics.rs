@@ -424,8 +424,8 @@ async fn fetch_live(config: &Config) -> Live {
         Ok(c) => c,
         Err(e) => {
             live.notes.push(format!(
-                "devices, metrics: not asked ({e:#}); run this as the service's account with \
-                 the service's config (--config), or use the Diagnostics link of its web page"
+                "devices, metrics: not asked ({e:#}); name the service's config file (--config), \
+                 or use the Diagnostics link of its web page"
             ));
             return live;
         }
@@ -460,7 +460,8 @@ async fn fetch_live(config: &Config) -> Live {
 /// zip's path.
 pub fn command(config_path: &Path, out: Option<&Path>) -> Result<PathBuf> {
     let mut notes = Vec::new();
-    let config = if config_path.exists() {
+    // One that may not be looked for is there: the note below says so.
+    let config = if config_path.try_exists().unwrap_or(true) {
         Config::load(config_path).unwrap_or_else(|e| match Config::parse_file(config_path) {
             // A config that parses but fails a check (a value out of range, a later format):
             // its log folder and data root still are the service's, and the bundle needs them

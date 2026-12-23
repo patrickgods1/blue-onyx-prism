@@ -288,11 +288,11 @@
     <input type="hidden" name="night_settings" value="1">
     <label>Night / IR threshold (empty = off) <input type="number" name="night_confidence_threshold" min="0" max="1" step="0.01" value="{{ c.night_confidence_threshold }}" placeholder="off"></label>
     <label>Night / IR person threshold (empty = off) <input type="number" name="night_person_threshold" min="0" max="1" step="0.01" value="{{ c.night_person_threshold }}" placeholder="off"></label>
-    <label>Person width/height min <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
-    <label>Person width/height max <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
+    <label>Person width/height min, day and night <input type="number" name="person_aspect_min" min="0" max="20" step="0.01" value="{{ c.person_aspect_min }}" placeholder="off (e.g. 0.2)"></label>
+    <label>Person width/height max, day and night <input type="number" name="person_aspect_max" min="0" max="20" step="0.01" value="{{ c.person_aspect_max }}" placeholder="off (e.g. 0.9)"></label>
     <label class="check"><input type="checkbox" name="drop_person_on_plant"{% if c.drop_person_on_plant %} checked{% endif %}> Drop a person box that overlaps a potted plant box</label>
-    <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
-    <p class="muted">Night / IR rules apply to dark or monochrome (IR) frames and only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
+    <div class="wide check-field"><label class="check"><input type="checkbox" name="static_suppression"{% if c.static_suppression %} checked{% endif %}> Static-box suppression, day and night</label> {% call ui::term("static_suppression", "static-box suppression") %}{% endcall %}</div>
+    <p class="muted">Only the two thresholds are for night: they act on dark or black-and-white (IR) images. The other rules act by day too (the plant rule not, if the config file has <code>night_only</code> for it). A person lying, sitting or crouching is wider than a standing one, so a small width/height max can lose them in daylight. All of these only remove boxes, never add them. Per-model values (<code>night_confidence_threshold</code>, <code>label_thresholds</code>, <code>night_label_thresholds</code>, <code>person_aspect</code>, <code>min_box_area_frac</code>, <code>suppress_overlaps</code>, <code>static_suppression</code>) go in the Models JSON.</p>
   </fieldset>
 
   <fieldset class="group" id="logging">
@@ -337,7 +337,7 @@
   </div>
   {% endif %}
   {% if accounts.token %}
-  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use <code>blue-onyx-prism user add|remove|unlock|reset-password</code> on the server.</p>
+  <p class="muted">You are using the API token, which has no password: account changes need an account. Sign in with one, or use the command at the end of this card on the server: it can end with <code>user add NAME</code>, <code>user remove NAME</code> or <code>user unlock NAME</code> too.</p>
   {% else if accounts.closed.is_none() %}
   <div class="acct-forms">
   <form method="post" action="/v1/accounts/password#accounts" class="acct-form" id="acct-password">
@@ -385,19 +385,22 @@
   </form>
   </div>
   {% endif %}
-  <p class="muted acct-reset">A forgotten password is reset on the server (as the service's account): <code>{{ accounts.reset_command }}</code></p>
+  <div class="acct-reset">
+    <p class="muted">A forgotten password is reset on the server with this command; put the account's name in place of <code>NAME</code>. {{ accounts.reset_command.note }}</p>
+    {% call ui::command("reset-command", accounts.reset_command.command) %}{% endcall %}
+  </div>
 </section>
 {% if let Some(t) = token_panel %}
 <div class="card" id="admin-token">
   <h2>API token</h2>
   {% call notices("admin-token") %}{% endcall %}
-  <p>Scripts and Prometheus use the admin API with this token instead of an account: send <code>Authorization: Bearer &lt;token&gt;</code> to the HTTPS port (never the plain port, which refuses it). It is stored in <code>{{ t.path }}</code>; this page does not show it. Read it on the server with:</p>
-  <p><code>{{ t.command }}</code></p>
-  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file <code>blue-onyx-prism tls-fingerprint</code> names) rather than turning verification off.</p>
+  <p>Scripts and Prometheus use the admin API with this token instead of an account: send <code>Authorization: Bearer &lt;token&gt;</code> to the HTTPS port (never the plain port, which refuses it). It is stored in <code>{{ t.path }}</code>; this page does not show it. This command prints it. {{ t.command.note }}</p>
+  {% call ui::command("token-command", t.command.command) %}{% endcall %}
+  <p class="muted">The certificate is self-signed: point the client at it (for curl <code>--cacert</code> with the file that the command above names when it ends with <code>tls-fingerprint</code> instead of <code>admin-token</code>) rather than turning verification off.</p>
   {% if t.can_rotate %}
   <form method="post" action="/v1/admin-token/rotate#admin-token" class="inline"><button type="submit" class="danger small" data-confirm="Replace the API token? The old one stops working at once, so scripts and Prometheus need the new one.">Rotate token</button></form>
   {% else %}
-  <p class="muted">Rotating it is possible from a browser on the server itself, or with <code>blue-onyx-prism admin-token --rotate</code> there.</p>
+  <p class="muted">Rotating it is possible from a browser on the server itself, or with the command above and <code>--rotate</code> at its end.</p>
   {% endif %}
 </div>
 {% endif %}

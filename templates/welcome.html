@@ -26,7 +26,7 @@
 </details>
 {% if let Some(d) = dataset_stopped %}<p class="error">Dataset collection stopped: {{ d }}. It starts again by itself once space is free; see the <a href="/train/collect">Collect</a> tab, and what uses the disk on <a href="/config#storage">Config &gt; Resources &gt; Storage</a>.</p>{% endif %}
 {% if let Some(p) = dataset_missing %}{% if collecting %}<p class="error" id="home-dataset-missing">Dataset collection stopped. {{ p }} No frame is saved until then; detection goes on as usual, and collecting starts again by itself once the folder is there. See the <a href="/train/collect">Collect</a> tab.</p>{% endif %}{% endif %}
-{% if !collecting %}<p class="muted">Want a model trained on your own cameras? <a href="/train/collect">Turn on collecting</a> to start gathering frames.</p>{% endif %}
+{% if !collecting %}<p class="muted">Want a model trained on your own cameras? <a href="/train/collect">Turn on collecting</a> to start gathering frames.{% if let Some(n) = no_training %} {{ n }} <a href="/train/train">Why not here</a>{% endif %}</p>{% endif %}
 {% if let Some(n) = force_cpu_note %}<p class="warn">{{ n }} <a href="/config#inference">Change</a></p>{% endif %}
 {% for n in runtime_notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% include "revert.html" %}

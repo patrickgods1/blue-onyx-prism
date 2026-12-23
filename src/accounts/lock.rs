@@ -55,12 +55,11 @@ pub fn lock(auth: &Path) -> Result<AuthLock> {
 
 /// [`lock`] with its own longest wait.
 pub fn lock_within(auth: &Path, wait: Duration) -> Result<AuthLock> {
-    acquire(auth, wait).map_err(|e| match e {
+    acquire(auth, wait).map_err(|e| match &e {
         NoLock::Held { .. } => anyhow::anyhow!("{e}, so nothing was changed. {HELD_ADVICE}"),
-        NoLock::Unusable { .. } => anyhow::anyhow!(
-            "{e}, so nothing was changed; check that this runs as the service's account (the \
-             folder is readable by it and administrators only) and keep the data folder on a \
-             local disk"
+        NoLock::Unusable { source, .. } => anyhow::anyhow!(
+            "{e}, so nothing was changed{}. Keep the data folder on a local disk",
+            crate::cli::shown::if_refused(source)
         ),
     })
 }

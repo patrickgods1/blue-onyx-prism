@@ -107,6 +107,18 @@ pub fn later_format(text: &str) -> Option<u64> {
     file_format(text).filter(|&f| f > u64::from(CONFIG_FORMAT))
 }
 
+/// The error of a config file that the system does not let us read.
+fn unreadable_config(path: &Path, e: &std::io::Error) -> anyhow::Error {
+    let how = match crate::cli::shown::if_refused(e) {
+        how if how.is_empty() => "; check the file, or pass --config <another file>".to_string(),
+        how => how,
+    };
+    anyhow::anyhow!(
+        "could not read the config file {} ({e}){how}",
+        path.display()
+    )
+}
+
 /// Why a config of format `found` (a later one than [`CONFIG_FORMAT`]) is refused, and what to do.
 pub fn newer_format_error(found: u64) -> anyhow::Error {
     anyhow::anyhow!(
@@ -1270,13 +1282,7 @@ impl Config {
     /// be used is said by the check the running service makes too (`config_store::judge`).
     pub fn load(path: &Path) -> Result<Self> {
         use crate::config_store::Problem;
-        let bytes = std::fs::read(path).with_context(|| {
-            format!(
-                "could not read the config file {} (missing permission or a locked file?); \
-                 check the file, or pass --config <another file>",
-                path.display()
-            )
-        })?;
+        let bytes = std::fs::read(path).map_err(|e| unreadable_config(path, &e))?;
         let (config, text) = match crate::config_store::judge(&bytes) {
             Ok(read) => read,
             Err(Problem::LaterFormat(found)) => {
@@ -1303,11 +1309,19 @@ impl Config {
     /// used is an error that says what to do (fix it, or pass another file), never the default
     /// config (which a save would write over the user's file).
     pub fn load_or_default(path: &Path) -> Result<Self> {
-        if path.exists() {
-            Self::load(path).context("fix the config file, or pass --config <another file>")
-        } else {
-            Ok(Self::default())
-        }
+        Ok(Self::load_if_there(path)?.unwrap_or_default())
+    }
+
+    /// [`Self::load_or_default`], `None` when there is no such file. A file this account may not
+    /// look for (a service's folder is closed to others) is an error, never "not there": the
+    /// command would answer for the default config.
+    pub fn load_if_there(path: &Path) -> Result<Option<Self>> {
+        let there = path.try_exists().map_err(|e| unreadable_config(path, &e))?;
+        there
+            .then(|| {
+                Self::load(path).context("fix the config file, or pass --config <another file>")
+            })
+            .transpose()
     }
 
     /// The switches a command-line flag turns on for one run only (`force_cpu`,
@@ -5004,6 +5018,32 @@ mod tests {
         );
         assert!(err.contains(&path.display().to_string()), "{err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A config file in a folder this account may not look into is not a missing one: an error that
+    /// names the file, the system's reason and how to run the command, never the default config.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_that_may_not_be_looked_at_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dirs::TempDir::new("cfg-closed");
+        let closed = dir.join("data");
+        std::fs::create_dir_all(&closed).unwrap();
+        let path = closed.join("c.json");
+        std::fs::write(&path, r#"{"port": 4000}"#).unwrap();
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        // Root looks everywhere.
+        let root = std::fs::metadata(&path).is_ok();
+        let got = Config::load_or_default(&path);
+        mode(0o700).unwrap();
+        if root {
+            return;
+        }
+        let err = format!("{:#}", got.expect_err("not the default config"));
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("ermission denied"), "{err}");
+        assert!(err.contains(&crate::cli::shown::rights_hint()), "{err}");
     }
 
     #[test]

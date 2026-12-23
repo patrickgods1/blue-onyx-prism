@@ -187,3 +187,52 @@ fn a_config_without_models_needs_the_default_one() {
     assert!(!text.contains("IPcam-general'"), "{text}");
     assert!(!missing.exists());
 }
+
+/// A config file this user may not even look for (Unix: the service's folder is 0750) is there: the
+/// commands end with an error that says how to run them, never with "everything is installed" or "no
+/// config file".
+#[cfg(unix)]
+#[test]
+fn a_config_file_in_a_closed_folder_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::temp_dir("closed-config-cli");
+    let config = junk_root(&dir);
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let file = closed.join("service.json");
+    std::fs::copy(&config, &file).unwrap();
+    let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads everything.
+    let refused = file.try_exists().is_err();
+    let hint = blue_onyx_prism::cli::shown::rights_hint();
+    let outs: Vec<_> = [
+        &["list-resources"][..],
+        &["fetch", "--for-config"],
+        &["setup-code"],
+        &["user", "list"],
+        &["admin-token"],
+        &["train", "list"],
+    ]
+    .map(|args| (args, run(&file, args, &dir)))
+    .into();
+    let diagnostics = run(&file, &["diagnostics"], &dir);
+    mode(0o700);
+    if !refused {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (args, (code, text)) in outs {
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if code == Some(0)
+            || !text.contains("service.json")
+            || !text.contains("ermission denied")
+            || !one_line.contains(&hint)
+        {
+            wrong.push(format!("{args:?} exited {code:?}: {text}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The bug report is still made (the error is a note in it).
+    assert_eq!(diagnostics.0, Some(0), "{}", diagnostics.1);
+}
