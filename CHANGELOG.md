@@ -149,8 +149,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **A deleted or mistyped `openvino_dir` or `onnxruntime_dir` no longer keeps the service from starting.** When
   the folder was missing, empty or without the library, the service could stop at every start, or restart over
   and over, for example after the folder of a release archive was deleted. Now it uses the runtime it downloads
-  (or an OpenVINO that is installed on the system), and Home and the log say which setting to correct. Your
-  config is not changed.
+  (until that is there, an OpenVINO that is installed on the system), and Home and the log say which setting to
+  correct. Your config is not changed.
 - **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
   loaded yet: *Restart server* is enough.
 - **A repaired or updated runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of

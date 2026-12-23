@@ -844,9 +844,10 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 - **A named folder without the library counts as not named**, for `openvino_dir` and `onnxruntime_dir` alike,
   so a deleted, empty or mistyped folder never keeps the service from starting. The downloaded runtime is planned,
   used and updated instead. A folder with the library is the user's, never updated or replaced.
-  - The system's OpenVINO is the user's too when `openvino_dir` is set, holds none and ours is not installed:
-    that one is loaded then (`libs::openvino_source`, which the plan, the load and the warning ask), so nothing is
-    planned. Without the key it does not count, and ours is downloaded.
+  - Until ours is installed, the system's OpenVINO is loaded where there is one (`libs::openvino_source`, which
+    the plan, the load and the warning ask). With `auto_download` ours is planned all the same, as without the
+    key: the system's may be too old or not load, and then every process start would end. With `auto_download`
+    off and `openvino_dir` set it counts as the user's, so no model waits for a download that nobody starts.
   - The rule is asked in one place per runtime: `Config::usable_openvino_dir` (`libs::holds_openvino`, the
     loader's own search) and `OrtLookup::source`. `Config::openvino_dir_effective` builds on the first, so the
     load, the plan and the elevated run's preflight see the same folder.

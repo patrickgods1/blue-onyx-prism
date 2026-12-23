@@ -1246,9 +1246,10 @@ pub(crate) mod tests {
         assert!(w.contains("(or the option --onnxruntime-dir)"), "{w}");
     }
 
-    /// An OpenVINO of the system that is loaded because `openvino_dir` holds none is the user's:
-    /// nothing is planned. Ours goes first where it is installed, and is updated. Without the key the
-    /// system's does not count.
+    /// An OpenVINO of the system that is loaded because `openvino_dir` holds none is enough where
+    /// nothing is downloaded by itself. With `auto_download` ours is planned: the system's may not
+    /// load. Ours goes first where it is installed, and is updated. Without the key the system's does
+    /// not count.
     #[test]
     fn a_system_openvino_is_used_when_the_named_folder_has_none() {
         const VAR: &str = "INTEL_OPENVINO_DIR";
@@ -1267,8 +1268,18 @@ pub(crate) mod tests {
         for folder in useless_folders(&dir) {
             config.openvino_dir = Some(folder);
             assert!(!needs(&config, res));
-            let w = folder_warnings(&config).remove(0);
-            assert!(w.contains(&system) && w.contains("is used instead"), "{w}");
+            let auto = Config {
+                auto_download: true,
+                ..config.clone()
+            };
+            // Only the plan: a `Provisioner` would start the download.
+            let found = resolve::detect_installed(&auto, &dir, None);
+            let plan = resolve::needed(&auto, crate::backend::detect::hardware(), &found);
+            assert!(plan.needs.iter().any(|n| n.id() == res.id), "{plan:?}");
+            for config in [&config, &auto] {
+                let w = folder_warnings(config).remove(0);
+                assert!(w.contains(&system) && w.contains("is used instead"), "{w}");
+            }
         }
         install(&dir, res, "0.1");
         assert!(needs(&config, res), "ours, so it is updated");
