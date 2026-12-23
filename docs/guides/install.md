@@ -844,6 +844,7 @@ N=blue-onyx-prism-$V-macos-aarch64
 shasum -a 256 -c $N.tar.gz.sha256 &&
   tar -xzf $N.tar.gz &&
   test -x $N/blue-onyx-prism &&
+  chmod -R u+w $N &&
   xattr -dr com.apple.quarantine $N &&
   { test ! -e /usr/local/blue-onyx-prism ||
     sudo mv /usr/local/blue-onyx-prism /usr/local/blue-onyx-prism.old-$(date +%Y%m%d-%H%M%S); } &&
@@ -860,7 +861,8 @@ running the program by hand. The folders here are `/usr/local/blue-onyx-prism` a
 If you find a `.tar` file or a folder instead of the `.tar.gz`, Safari has unpacked the download: switch off
 *Open "safe" files after downloading* in its settings (*General*) and download it again. The `xattr` line
 removes the mark that browsers put on a download; with it macOS does not run these programs, which are not
-notarized. The service starts now and at every boot.
+notarized. It needs the `chmod` line when you ran the program in that folder before, since compiled models in
+its cache are read-only. The service starts now and at every boot.
 
 To remove it: `sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh` removes the daemon and the
 program folder with everything in it (`--keep-program` keeps that) and keeps the service's data (`--purge`
@@ -1172,8 +1174,19 @@ In the `deploy` folder of your copy of the repository, where the install left yo
 
    The old container runs until the new image is built.
 
-**To go back**, put your copy of the config back and do step 2 with the old version's number, but not to 0.2.0
-or earlier, which has no sign-in.
+**If git says `not a git repository`**, you downloaded the source as an archive. Then clone the new version into
+another place (step 2 of [Docker](#docker)), stop the old container with `docker compose down` in the old
+`deploy` folder, and move the folders `config` and `cache` from there into the new `deploy`, and `models` if you
+made one. Do steps 3 to 5 of [Docker](#docker) in the new folder. The volumes with your data are found again,
+because their names come from the folder's name, `deploy`.
+
+**To go back**, but not to 0.2.0 or earlier, which has no sign-in: put your copy of the config back, empty the
+cache, which is made again, and do step 2 with the old version's number. The build of 0.3.0 reads that
+folder too, and can stop at files in it that only the container may read:
+
+```sh
+docker compose stop && sudo find cache -mindepth 1 -delete
+```
 
 - **What stays:** the folders `config` and `cache`, `.env`, your override file, and the volumes `data`
   (accounts, certificate, downloads, dataset, training runs) and `models`. **Never run
