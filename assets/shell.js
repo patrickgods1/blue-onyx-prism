@@ -15,16 +15,15 @@
 // - Row menus: `details.row-menu` (a row's "…" with its destructive actions, each opening the
 //   form's own confirm) closes on a click outside it, on Esc (the focus back on its summary) and
 //   when another opens.
-// - The settings file's notice (`#file-notice`, under the top bar): while the config file on disk
+// - The config file's notice (`#file-notice`, under the top bar): while the config file on disk
 //   cannot be used, its line and, behind More, the reason, the file and what to do. The words are the
-//   server's (`fileNotice` of GET /v1/config, through PrismLive.onConfig). An alert, so the page is
-//   touched only when the words change: the same answer again is not announced again.
+//   server's (`fileNotice` of GET /v1/config, through PrismLive.onConfig). A live region, so the page
+//   is touched only when the words change (the same answer again is not announced again), and then in
+//   place: More stays open and keeps the focus.
 // - Listeners: S.onSummary(fn) gets every summary the page shows (Home's dataset counts), the last
 //   one at once when there is one.
 // Pure part (globalThis.PrismShell, node-tested in tests/it/js_shell.rs): badges(summary) -> the
-// text and spoken label of each badge, or null for none; short(n) the count a badge shows;
-// fileNotice(config) -> {line, more, key} or null for none; saveQuestion(config) -> what the Config
-// page asks before a save that would replace a settings file the service cannot use, or null.
+// text and spoken label of each badge, or null for none; short(n) the count a badge shows.
 (function (root) {
   "use strict";
 
@@ -56,20 +55,7 @@
     return out;
   }
 
-  // From a /v1/config answer; `key` is the same as long as the words are.
-  function fileNotice(j) {
-    var n = j && j.fileNotice;
-    if (!n || !n.line) return null;
-    var more = n.more || [];
-    return {line: n.line, more: more, key: [n.line].concat(more).join("\n")};
-  }
-  // Only a file that a save replaces: with any other the save is refused and says why.
-  function saveQuestion(j) {
-    if (!fileNotice(j) || !j.fileNotice.saveReplaces) return null;
-    return "The service cannot use the settings file as it is now. If this changes a setting, the file is replaced with the settings in use, without the edits made in the file. A copy of the file is kept beside it. Go on?";
-  }
-
-  var S = root.PrismShell = {badges: badges, short: short, fileNotice: fileNotice, saveQuestion: saveQuestion};
+  var S = root.PrismShell = {badges: badges, short: short};
   if (typeof document === "undefined") return; // a node test: the pure part only
 
   // ---- badges ------------------------------------------------------------------------------------
@@ -106,22 +92,26 @@
     }
   });
 
-  // ---- the settings file's notice ------------------------------------------------------------------
-  var noticeKey = null;
+  // ---- the config file's notice --------------------------------------------------------------------
+  var noticeWords = "", noticeParts = null;
   function showFileNotice(j) {
-    var box = document.getElementById("file-notice"), n = fileNotice(j), key = n && n.key;
-    if (!box || key === noticeKey) return;
-    noticeKey = key;
+    var box = document.getElementById("file-notice"), n = (j && j.fileNotice) || null;
+    var words = n ? [n.line].concat(n.more).join("\n") : "";
+    if (!box || words === noticeWords) return;
+    noticeWords = words;
     box.hidden = !n;
-    PrismDom.clear(box);
-    if (!n) return;
-    var d = PrismDom.el("details", "more-line"), s = PrismDom.el("summary", null, n.line + " ");
-    var word = PrismDom.el("span", "more-word", "More");
-    word.setAttribute("aria-hidden", "true");
-    s.appendChild(word);
-    d.appendChild(s);
-    n.more.forEach(function (t) { d.appendChild(PrismDom.el("p", null, t)); });
-    box.appendChild(d);
+    if (!n) { PrismDom.clear(box); noticeParts = null; return; }
+    if (!noticeParts) {
+      var d = PrismDom.el("details", "more-line"), s = PrismDom.el("summary"), word = PrismDom.el("span", "more-word", "More");
+      noticeParts = {line: PrismDom.el("span"), more: PrismDom.el("div")};
+      word.setAttribute("aria-hidden", "true");
+      [noticeParts.line, word].forEach(function (e) { s.appendChild(e); });
+      [s, noticeParts.more].forEach(function (e) { d.appendChild(e); });
+      box.appendChild(d);
+    }
+    noticeParts.line.textContent = n.line + " ";
+    PrismDom.clear(noticeParts.more);
+    n.more.forEach(function (t) { noticeParts.more.appendChild(PrismDom.el("p", null, t)); });
   }
   PrismLive.onConfig(showFileNotice);
 

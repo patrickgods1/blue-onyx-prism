@@ -13,7 +13,7 @@ use crate::config_form::{
 };
 use crate::server::answer::{Refused, json_fail};
 use crate::server::form::{self, all, checked, value};
-use crate::server::{AppState, save_config, schedule_restart};
+use crate::server::{AppState, save_config_noted, schedule_restart};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, State};
@@ -52,15 +52,19 @@ fn apply_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Response 
         Err(e) => return e.into_response(),
     };
     let mut changes: Vec<DeviceChange> = Vec::new();
-    let saved = save_config(state, "benchmark apply", |c| {
+    let saved = save_config_noted(state, "benchmark apply", |c| {
         changes = apply_model_devices(c, &picks)?;
         Ok(())
     });
-    if let Err(e) = saved {
-        warn!("benchmark apply refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
-    let (message, restarting, needs_restart) = device_apply_outcome(state, &changes, restart);
+    let kept_note = match saved {
+        Ok(s) => s.kept_note,
+        Err(e) => {
+            warn!("benchmark apply refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
+    let (mut message, restarting, needs_restart) = device_apply_outcome(state, &changes, restart);
+    message.push_str(&kept_note);
     info!("benchmark apply: {message}");
     // For Undo: POST `model=<m>&device=<previous>` (`global` = follow the global device).
     let previous: serde_json::Map<String, serde_json::Value> = changes
@@ -396,7 +400,7 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
     let mut changes: Vec<ThresholdChange> = Vec::new();
     let mut profiles: Vec<ProfileChange> = Vec::new();
     let mut profile_undo: Vec<(String, String, String)> = Vec::new();
-    if let Err(e) = save_config(state, "benchmark apply-threshold", |c| {
+    let saved = save_config_noted(state, "benchmark apply-threshold", |c| {
         let before = c.clone();
         let set: Vec<(String, f32)> = picks
             .iter()
@@ -423,10 +427,14 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
             })
             .collect();
         Ok(())
-    }) {
-        warn!("benchmark threshold apply refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
+    });
+    let kept_note = match saved {
+        Ok(s) => s.kept_note,
+        Err(e) => {
+            warn!("benchmark threshold apply refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
     let described: Vec<String> = changes
         .iter()
         .map(ThresholdChange::describe)
@@ -446,6 +454,7 @@ fn apply_threshold_blocking(state: &Arc<AppState>, form: &[(String, String)]) ->
     if !described.is_empty() {
         message.push_str(" Applied now: the next detections use it.");
     }
+    message.push_str(&kept_note);
     message.push_str(&skipped_note(&skipped));
     message.push(' ');
     message.push_str(BLUE_IRIS_THRESHOLD_NOTE);
@@ -868,7 +877,7 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
     let mut devices: Vec<DeviceChange> = Vec::new();
     let mut profiles: Vec<ProfileChange> = Vec::new();
     let mut undo: Vec<[String; 2]> = Vec::new();
-    let saved = save_config(state, "benchmark apply-profiles", |c| {
+    let saved = save_config_noted(state, "benchmark apply-profiles", |c| {
         let before = c.clone();
         devices = apply_model_devices(c, &asked.uses)?;
         profiles = apply_device_thresholds(c, &asked.profiles)?;
@@ -888,10 +897,13 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
             .collect();
         Ok(())
     });
-    if let Err(e) = saved {
-        warn!("benchmark apply-profiles refused: {e:#}");
-        return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    }
+    let kept_note = match saved {
+        Ok(s) => s.kept_note,
+        Err(e) => {
+            warn!("benchmark apply-profiles refused: {e:#}");
+            return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
     let described: Vec<String> = devices
         .iter()
         .map(DeviceChange::describe)
@@ -918,6 +930,7 @@ fn apply_profiles_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> 
         );
         message.push_str(BLUE_IRIS_THRESHOLD_NOTE);
     }
+    message.push_str(&kept_note);
     message.push_str(&skipped_note(&asked.skipped));
     info!("benchmark apply-profiles: {message}");
     Json(serde_json::json!({

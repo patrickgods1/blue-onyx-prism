@@ -368,22 +368,31 @@ flowchart TD
 
 ### A config file the service cannot use
 
-- `config_store::file_error::judge` is the one check of the file's bytes (a later format first, then the parse,
-  `normalize`, `validate`), for the disk check, the store's start, a restart (`adopt`) and a save. The running
-  config stays, and `FileError` holds the words for the log, `fileError` and the pages (`fileNotice`).
+- `config_store::judge` is the one check of the file's bytes (a UTF-8 byte order mark dropped, a later format
+  first, then the parse, `normalize`, `validate`), for `Config::load`, the disk check, a restart (`adopt`) and a
+  save, so the start and the banner name the same reason. The running config stays, and `FileError` holds the
+  words for the log, `fileError` and the pages (`fileNotice`).
+- **Only bytes the store took over or wrote are never adopted again** (`Writer::taken`: memory may hold one-off
+  flags such as `--force-cpu`). Refused bytes are judged again at every check, because `validate` looks at the
+  folders they name. Bytes in use that would be refused now are no edit: no banner, no copy.
+- After a restart that worked, a file that differs from the config it brought was edited meanwhile, and the next
+  check adopts it. After a failed one (`Restarted::Restored`) it is not adopted again.
+- A save writes the one-off flags of the last usable file, never this run's or those of a refused one.
 - **The file error is there exactly while the file on disk cannot be used.** Every read of the file sets or
   clears it, also one that finds the bytes stamped before. A deleted file has no error: the next save writes one.
   The revision stays; the store's `serial` and the answer's `ETag` change, so polls see it come and go.
 - A file that ends too early, or cannot be read, is looked at again for `SETTLE` before it is reported: an
-  editor may be writing it. On Windows a change of the file's permissions alone shows at the next save.
+  editor may be writing it. A save that cannot read it is refused at once, without a banner. On Windows a change
+  of the file's permissions alone shows once a save cannot read it.
 - **A save never loses a refused file.** Right before it writes, `ConfigStore::update` judges the bytes on disk
   again (`keep_refused`) and keeps a copy beside the file, `<name>.bad-<time>`: once per content, 0600 on Unix. It
   is a copy, not a move, because a crash before the save must not leave the service without a config. No copy, no
-  save. The log and the save's message name the copy (`Updated::kept`).
+  save. The log and every answer to such a save name the copy (`Updated::kept_note`; a route that does not
+  show `save_config`'s message adds `Saved::kept_note`).
 - **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
 - The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`. The Config page asks
-  before a save that would replace the file (`PrismShell.saveQuestion`); without JavaScript a form saves as
-  always.
+  before a save that would replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together
+  with the button's `data-confirm`); without JavaScript a form saves as always.
 
 ### A save applies live
 
@@ -2541,8 +2550,8 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
-- under it `#file-notice`, while the config file on disk cannot be used. It is an alert in the page's flow, never
-  sticky, and shell.js touches it only when its words change, so a poll does not announce it again;
+- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used. It is in the page's flow,
+  never sticky, and shell.js touches it only when its words change, so a poll does not announce it again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 

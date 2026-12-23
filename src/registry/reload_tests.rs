@@ -7,6 +7,7 @@ use crate::api::{VisionDetectionRequest, VisionDetectionResponse};
 use crate::backend::fake::{FakeScript, Step};
 use crate::backend::plan::LoadFailure;
 use crate::backend::spec::{Device, Runtime, Target};
+use crate::config_store::Restarted;
 use crate::image::RgbImage;
 use crate::model::ModelFamilyKind;
 use crate::supervisor::Status;
@@ -833,7 +834,7 @@ fn a_save_during_the_takeover_wait_reaches_the_new_generation() {
     assert!(
         state
             .config
-            .adopt(Some(stale), "restart (config file reloaded)", based_on)
+            .adopt(Some((stale, Restarted::Reloaded)), based_on)
             .is_none(),
         "the save must win"
     );

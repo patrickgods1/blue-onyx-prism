@@ -614,7 +614,7 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         "fileNotice": file_error.map(|e| json!({
             "line": e.line(),
             "more": e.details(),
-            "saveReplaces": e.save_replaces(),
+            "saveQuestion": e.save_question(),
         })),
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),
@@ -1431,7 +1431,8 @@ pub(super) mod tests {
         let line = notice["line"].as_str().unwrap().to_string();
         assert!(line.contains("cannot use it"), "{line}");
         assert!(notice["more"].as_array().unwrap().len() >= 3, "{notice}");
-        assert_eq!(notice["saveReplaces"], true);
+        let question = notice["saveQuestion"].as_str().unwrap();
+        assert!(question.ends_with("Save anyway?"), "{question}");
         assert_eq!(j["revision"], revision, "no change of the config");
         poll(StatusCode::NOT_MODIFIED).await;
 

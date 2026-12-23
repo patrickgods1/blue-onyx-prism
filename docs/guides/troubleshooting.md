@@ -15,7 +15,7 @@ error says what happened, the likely cause and what to do next.
 Symptoms:
 
 - [The GPU is not used, or `executionProvider` says CPU](#the-gpu-is-not-used-or-executionprovider-says-cpu)
-- [A page says the settings file cannot be used](#a-page-says-the-settings-file-cannot-be-used)
+- [A page says the config file cannot be used](#a-page-says-the-config-file-cannot-be-used)
 - [The service does not start after a change to the config
   file](#the-service-does-not-start-after-a-change-to-the-config-file)
 - [The first start is slow](#the-first-start-is-slow)
@@ -51,7 +51,7 @@ another device, usually the CPU, and reports for example `OpenVINO CPU (fallback
    another `-Account`, for example `-Account LocalSystem` (the service section of
    [install.md](install.md) lists the choices).
 
-## A page says the settings file cannot be used
+## A page says the config file cannot be used
 
 **Cause.** The config file was edited, and the service cannot use it as it is: a comma or a quote is missing,
 or a setting has a value it does not take. The service keeps running with the settings it had. *More* in the
@@ -60,16 +60,17 @@ red box names the reason, with the line for most mistakes, and the file.
 **Fix.** Correct the file and save it. The service reads it again within 2 s and the box goes away. You need
 no restart.
 
-- **Do it before the next restart.** The service does not start with such a file
-  ([below](#the-service-does-not-start-after-a-change-to-the-config-file)).
+- **Do it before the service stops.** It does not start again with such a file, for example when the computer
+  restarts ([below](#the-service-does-not-start-after-a-change-to-the-config-file)).
 - **A save on a page replaces the file** with the settings in use plus that change; the Config page asks
-  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`, and the log names it. Only
-  the account the service runs as can read that copy (and root; on Windows it gets the folder's permissions).
+  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`; the answer to the save
+  and the log name it. Only the account the service runs as can read that copy (and root; on Windows it gets the
+  folder's permissions).
   To get your edits back, copy them from there into the config file. Delete the copy when you no longer need
   it: the service never does.
 - **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
   saved. Install the later version again, or put back a copy of the file from before the upgrade.
-- **"cannot read its settings file"**: the account the service runs as has no right to read the file, or
+- **"cannot read its config file"**: the account the service runs as has no right to read the file, or
   another program holds it. No setting can be saved. On Linux, `sudo chown blueonyx:
   /var/lib/blue-onyx-prism/blue_onyx_prism_config.json` gives it back to the service, on macOS
   `sudo chown _blueonyx: /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json`; on Windows,

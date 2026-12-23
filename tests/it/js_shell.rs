@@ -2,7 +2,8 @@
 //! `GET /v1/train/summary` answer shows (Review: frames to review once counted; Refine: dataset
 //! check suggestions to answer; Jobs: running, else paused, else queued jobs), with the short text
 //! a badge shows and the exact count it says to a screen reader. On a stub page: the rail's own
-//! poll (`?rail=1`, sooner while counting), the row menus and the settings file's notice.
+//! poll (`?rail=1`, sooner while counting), the row menus, the config file's notice and what
+//! the Config page asks before a save.
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI).
 
@@ -150,10 +151,10 @@ console.log('ok');
     run_node_ok(&driver, &[asset("shell.js").as_os_str()]);
 }
 
-/// U1: the notice that the settings file cannot be used, on a stub page: it comes and goes with the
+/// U1: the notice that the config file cannot be used, on a stub page: it comes and goes with the
 /// `GET /v1/config` answers, holds the server's words as text, and is left alone while they stay
-/// the same (a screen reader would say an alert that is written again). Its pure part, with the
-/// question the Config page asks only where a save replaces the file.
+/// the same (a screen reader would say a live region that is written again). Other words change it
+/// in place: More stays open, on the same elements (the focus stays).
 const NOTICE: &str = r#"
 const assert = require('assert');
 const fs = require('fs'), vm = require('vm');
@@ -182,21 +183,12 @@ const ctx = vm.createContext({
 });
 vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);   // dom.js
 vm.runInContext(src, ctx);
-const S = ctx.PrismShell;
-const refused = why => ({revision: 7, fileNotice: {line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveReplaces: true}});
-const later = {fileNotice: {line: 'From a later version.', more: ['Install it.'], saveReplaces: false}};
+const refused = why => ({revision: 7, fileNotice: {line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveQuestion: 'Save anyway?'}});
+const later = {fileNotice: {line: 'From a later version.', more: ['Install it.'], saveQuestion: null}};
 const fine = {revision: 7, fileError: null, fileNotice: null};
 
-for (const none of [null, undefined, {}, fine]) {
-  assert.strictEqual(S.fileNotice(none), null);
-  assert.strictEqual(S.saveQuestion(none), null);
-}
-assert.strictEqual(S.fileNotice(later).line, 'From a later version.');
-assert.strictEqual(S.saveQuestion(later), null, 'that save is refused: nothing to ask');
-assert.ok(/copy of the file is kept/.test(S.saveQuestion(refused('x'))));
-
 const said = f => { writes = 0; f(); return writes; };
-assert.strictEqual(said(() => onConfig(fine)), 0, 'nothing to show, nothing touched');
+for (const none of [null, undefined, {}, fine]) assert.strictEqual(said(() => onConfig(none)), 0, 'nothing to show, nothing touched');
 assert.ok(box.hidden);
 const bad = '<img src=x onerror=alert(1)>';
 assert.ok(said(() => onConfig(refused(bad))) > 0);
@@ -204,24 +196,26 @@ assert.ok(!box.hidden);
 const d = box.children[0];
 assert.strictEqual(d.tag, 'details');
 assert.strictEqual(d.className, 'more-line');
-assert.strictEqual(d.children[0].tag, 'summary');
-assert.strictEqual(d.children[0].textContent, 'The service cannot use it. More');
-assert.deepStrictEqual(d.children.slice(1).map(c => [c.tag, c.textContent]),
-  [['p', 'What is wrong: ' + bad], ['p', 'File: /x']]);
+const summary = d.children[0], more = () => d.children[1].children.map(c => [c.tag, c.textContent]);
+assert.strictEqual(summary.tag, 'summary');
+assert.strictEqual(summary.textContent, 'The service cannot use it. More');
+assert.deepStrictEqual(more(), [['p', 'What is wrong: ' + bad], ['p', 'File: /x']]);
 d.open = true;                                                    // the reader pressed More
 assert.strictEqual(said(() => onConfig(refused(bad))), 0, 'the same words are not said again');
 assert.ok(box.children[0] === d && d.open, 'More stays open');
-onConfig(refused('another reason'));
-assert.ok(/another reason/.test(box.textContent));
+onConfig(later);
+assert.ok(box.children[0] === d && d.open && d.children[0] === summary, 'other words: still open, the same summary');
+assert.strictEqual(summary.textContent, 'From a later version. More');
+assert.deepStrictEqual(more(), [['p', 'Install it.']]);
 onConfig(fine);
 assert.ok(box.hidden && box.children.length === 0, 'gone without a reload');
 onConfig(later);
-assert.ok(!box.hidden && /later version/.test(box.textContent));
+assert.ok(!box.hidden && /later version/.test(box.textContent) && box.children[0] !== d && !box.children[0].open);
 console.log('ok');
 "#;
 
 #[test]
-fn the_settings_file_notice_comes_and_goes_and_is_said_once() {
+fn the_config_file_notice_comes_and_goes_and_is_said_once() {
     if !have_node() {
         return;
     }
@@ -229,6 +223,64 @@ fn the_settings_file_notice_comes_and_goes_and_is_said_once() {
         NOTICE,
         &[asset("shell.js").as_os_str(), asset("dom.js").as_os_str()],
     );
+}
+
+/// What a submit of the Config page asks (the first part of config.js, before anything looks for the
+/// page's own elements): the button's question and the server's, in one dialog; nothing where the
+/// file is fine, where the server has no question, or where the route saves nothing. A "no" stops the
+/// submit for every other handler.
+const ASKS: &str = r#"
+const assert = require('assert');
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8'), end = src.indexOf('// Force CPU disables');
+assert.ok(end > 0, 'the first part of config.js');
+let submit = null, last = null, answer = true, asked = [], add = {checked: true};
+const ctx = vm.createContext({
+  document: {getElementById: id => (id === 'export-add-to-config' ? add : null),
+    addEventListener(t, f, capture) { assert.strictEqual(t, 'submit'); assert.strictEqual(capture, true); submit = f; }},
+  PrismLive: {last: () => last},
+  confirm(t) { asked.push(t); return answer; },
+});
+vm.runInContext(src.slice(0, end), ctx);
+const attrs = a => ({getAttribute: k => (k in a ? a[k] : null)});
+// Submit a form to `action` by a button: what was asked, and whether the submit went on.
+function go(action, button) {
+  asked = [];
+  let stopped = '';
+  submit({target: attrs({action}), submitter: button && Object.assign(attrs(button), {dataset: button.confirm ? {confirm: button.confirm} : {}}),
+    preventDefault() { stopped += 'default '; }, stopImmediatePropagation() { stopped += 'handlers'; }});
+  return [asked, stopped || true];
+}
+const Q = 'It is replaced. Save anyway?', refused = {fileNotice: {saveQuestion: Q}};
+const save = {}, remove = {confirm: 'Remove m?'};
+for (last of [null, {fileNotice: null}, {fileNotice: {saveQuestion: null}}]) {
+  assert.deepStrictEqual(go('/config', save), [[], true]);
+  assert.deepStrictEqual(go('/v1/models/remove', remove), [['Remove m?'], true]);
+}
+last = refused;
+for (const a of ['/config', '/config#at-server', '/config/models?x=1', '/v1/models/add', '/v1/resources/add-to-config#resource-a'])
+  assert.deepStrictEqual(go(a, save), [[Q], true], a);
+assert.deepStrictEqual(go('/config', null), [[Q], true], 'no button: the Enter key in an old browser');
+assert.deepStrictEqual(go('/v1/models/remove#x', remove), [['Remove m?\n\n' + Q], true], 'one dialog');
+// The button's own route counts, not its form's.
+assert.deepStrictEqual(go('/config/models', {formaction: '/config/restart?back=models'}), [[], true]);
+assert.deepStrictEqual(go('/v1/accounts/unlock', {formaction: '/v1/accounts/remove#accounts', confirm: 'Remove it?'}), [['Remove it?'], true]);
+assert.deepStrictEqual(go('/v1/resources/download', {confirm: '3 GB?'}), [['3 GB?'], true]);
+assert.deepStrictEqual(go('/v1/resources/export', save), [[Q], true], 'the model is added to the config');
+add.checked = false;
+assert.deepStrictEqual(go('/v1/resources/export', save), [[], true]);
+answer = false;
+const no = 'default handlers';
+assert.deepStrictEqual(go('/config', save), [[Q], no]);
+assert.deepStrictEqual(go('/v1/resources/download', {confirm: '3 GB?'}), [['3 GB?'], no]);
+console.log('ok');
+"#;
+
+#[test]
+fn a_config_page_save_asks_once_before_it_replaces_the_file() {
+    if have_node() {
+        run_node_ok(ASKS, &[asset("config.js").as_os_str()]);
+    }
 }
 
 #[test]

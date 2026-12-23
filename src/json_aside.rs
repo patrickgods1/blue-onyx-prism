@@ -1,12 +1,16 @@
 //! Setting a damaged JSON store aside: the one policy every store of the data root follows when
-//! its file cannot be used (audit 2026-11, phase 7: QA-126). Training's `runs.json` /
-//! `tasks.json` ([`crate::training::task`], tag `corrupt`) and the benchmark's `benchmark.json`,
-//! `benchmark-history.json` and `benchmark-preds.json` ([`crate::benchmark::report`], tag `bad`)
-//! use these primitives; so do the training ledger ([`crate::training::ledger`], tag `corrupt`) and
-//! a review save of a label file ([`crate::collect::labels::write_checked`], tag `corrupt`) and a
-//! save over a config file the service refuses ([`crate::config_store::ConfigStore::update`], tag
-//! `bad`). Each keeps its own contract around them (training never fails a load, the benchmark
-//! refuses the save, a label file and the config file are copied aside, never moved).
+//! its file cannot be used (audit 2026-11, phase 7: QA-126). Who uses these primitives, each with
+//! its own contract around them:
+//!
+//! - training's `runs.json` / `tasks.json` ([`crate::training::task`], tag `corrupt`): a load never
+//!   fails;
+//! - the training ledger ([`crate::training::ledger`], tag `corrupt`);
+//! - the benchmark's `benchmark.json`, `benchmark-history.json` and `benchmark-preds.json`
+//!   ([`crate::benchmark::report`], tag `bad`): the save is refused;
+//! - a review save of a label file ([`crate::collect::labels::write_checked`], tag `corrupt`): copied,
+//!   never moved;
+//! - a save over a config file the service cannot use
+//!   ([`crate::config_store::ConfigStore::update`], tag `bad`): copied, never moved.
 //!
 //! The policy:
 //!
@@ -23,11 +27,10 @@
 //!   holds the same bytes ([`Aside::AlreadyCopied`]), so a file held for a while does not leave a
 //!   new copy on every load.
 //! - **What a load drops is kept before a save can lose it:** [`keep_copy`] (bytes the caller
-//!   chose, e.g. the records this build cannot read; [`keep_copy_with`] for one only this account may
-//!   read) and [`copy_aside`] (the whole file, streamed),
-//!   both deduplicated by content against the existing asides of the tag and written through a
-//!   temporary file of their own ([`crate::fsx`]). A caller that cannot keep the copy saves
-//!   nothing.
+//!   chose, e.g. the records this build cannot read; [`keep_copy_with`] for a copy only this account
+//!   may read) and [`copy_aside`] (the whole file, streamed), all deduplicated by content against the
+//!   existing asides of the tag and written through a temporary file of their own ([`crate::fsx`]).
+//!   A caller that cannot keep the copy saves nothing.
 //!
 //! Asides are user data: nothing deletes them (the storage sweep matches neither tag); the logs
 //! tell the user to restore one by hand. Std + [`crate::fsx`] + [`crate::clock`] (for the

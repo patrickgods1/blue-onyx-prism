@@ -1266,37 +1266,35 @@ impl Config {
 }
 
 impl Config {
+    /// The config in the file at `path`, normalized and valid. What is wrong with a file that cannot
+    /// be used is said by the check the running service makes too (`config_store::judge`).
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| {
+        use crate::config_store::Problem;
+        let bytes = std::fs::read(path).with_context(|| {
             format!(
                 "could not read the config file {} (missing permission or a locked file?); \
                  check the file, or pass --config <another file>",
                 path.display()
             )
         })?;
-        // Before the full parse: a later format may hold a value this build cannot parse, and
-        // "not valid config JSON" would send the user after a typo that is not there.
-        if let Some(found) = later_format(&text) {
-            return Err(newer_format_error(found))
-                .with_context(|| format!("the config file {} is not loaded", path.display()));
-        }
-        let mut config: Config = serde_json::from_str(&text).with_context(|| {
-            format!(
-                "the config file {} is not valid config JSON (most likely a hand edit: a missing \
-                 comma or quote, or a misspelled value); fix the place named below or restore \
-                 a backup",
-                path.display()
-            )
-        })?;
-        config.normalize();
-        config.validate().with_context(|| {
-            format!(
-                "the config file {} has a value out of range (most likely a hand edit); fix the \
-                 key named below or delete it to use its default",
-                path.display()
-            )
-        })?;
-        log_format_moves(path, &text);
+        let (config, text) = match crate::config_store::judge(&bytes) {
+            Ok(read) => read,
+            Err(Problem::LaterFormat(found)) => {
+                return Err(newer_format_error(found))
+                    .with_context(|| format!("the config file {} is not loaded", path.display()));
+            }
+            Err(Problem::Refused(why) | Problem::Unreadable(why)) => {
+                return Err(anyhow::Error::msg(why)).with_context(|| {
+                    format!(
+                        "the config file {} cannot be used (most likely a hand edit); fix the \
+                         place named here, delete that setting to use its default, or restore a \
+                         backup",
+                        path.display()
+                    )
+                });
+            }
+        };
+        log_format_moves(path, text);
         Ok(config)
     }
 
@@ -1328,7 +1326,8 @@ impl Config {
     /// The config in the file at `path`, parsed only (nothing is logged or checked), for what a
     /// writer has to keep from it. `None`: no such file, or not a config.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        let bytes = std::fs::read(path).ok()?;
+        serde_json::from_slice(crate::config_store::without_bom(&bytes)).ok()
     }
 
     /// Give a config without any model the default catalog model ([`DEFAULT_MODEL_NAME`],
@@ -4901,7 +4900,8 @@ mod tests {
         // Not a number: the ordinary parse error.
         std::fs::write(&path, r#"{"format": "two"}"#).unwrap();
         let err = format!("{:#}", Config::load(&path).unwrap_err());
-        assert!(err.contains("not valid config JSON"), "{err}");
+        assert!(err.contains("cannot be used"), "{err}");
+        assert!(err.contains("not of the kind its setting takes"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

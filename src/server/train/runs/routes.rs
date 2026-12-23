@@ -17,7 +17,7 @@ use crate::resources::export::train::{self as env, TrainPaths};
 use crate::server::answer::{body_bytes, json_body, json_fail};
 use crate::server::form::{all, checked, field, num};
 use crate::server::train::{AUTOLABEL, IMPORT, JOBS, MODELS, TRAIN, jobs_tab};
-use crate::server::{AppState, Shared, blocking, save_config};
+use crate::server::{AppState, Shared, blocking, save_config, save_config_noted};
 use crate::training::job::{TrainOutput, TrainRequest};
 use crate::training::recipe::{self, Augment, TrainRecipe};
 use crate::training::service::{RunRecord, TrainingService};
@@ -693,15 +693,17 @@ pub(in crate::server) async fn queue(
                 queued.push(label);
             }
             // The ticked benchmark devices become the setting (the next form starts from them).
-            if bench_devices != config.training.benchmark_devices
-                && let Err(e) = save_config(&state, "training page", |c| {
+            let mut kept_note = String::new();
+            if bench_devices != config.training.benchmark_devices {
+                match save_config_noted(&state, "training page", |c| {
                     c.training.benchmark_devices.clone_from(&bench_devices);
                     Ok(())
-                })
-            {
-                tracing::warn!("benchmark devices not saved: {e:#}");
+                }) {
+                    Ok(saved) => kept_note = saved.kept_note,
+                    Err(e) => tracing::warn!("benchmark devices not saved: {e:#}"),
+                }
             }
-            Ok(format!("Queued: {}.", queued.join(", ")))
+            Ok(format!("Queued: {}.{kept_note}", queued.join(", ")))
         })();
         flash(
             &state,

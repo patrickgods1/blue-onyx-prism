@@ -31,8 +31,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   service did not come up at its next start. Now a red box on every page says what is wrong, and goes away once the
   file is repaired. The Config page asks before it saves over such a file, and your file is kept beside the new
   one as `<config file>.bad-<date>-<time>`. When no copy can be kept, nothing is saved. A file the service cannot
-  read is no longer saved over either. [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the
-  service does not start after an edit.
+  read is no longer saved over either. A file saved with a UTF-8 byte order mark, as some Windows editors do, now
+  works. [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after
+  an edit.
 - **RF-DETR training no longer fails at its final export check although the model is fine.** Where two candidates
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way

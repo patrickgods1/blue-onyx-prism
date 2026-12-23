@@ -1049,10 +1049,9 @@
   // waits for one poll-style GET /v1/config first: signed in, the form goes on with the same
   // button (`requestSubmit(submitter)` keeps its name, value and formaction); signed out, the
   // sign-in dialog opens and the form goes on after it. This runs first (capture on window) and
-  // keeps the first submit from every other listener, so a `data-confirm` on submit asks once,
-  // on the submit that goes on; one on the button's click has asked already. Skipped: forms with
-  // `data-no-auth-check` (Sign out, the dialog's own), the /login and /setup pages, and pages
-  // never signed in (refusal pages).
+  // keeps the first submit from every other listener, so a `data-confirm` asks once, on the
+  // submit that goes on. Skipped: forms with `data-no-auth-check` (Sign out, the dialog's own), the
+  // /login and /setup pages, and pages never signed in (refusal pages).
   var SESSION_FRESH_MS = 60000;
   function postForm(f) { return !!(f && f.getAttribute && String(f.getAttribute("method") || "").toLowerCase() === "post"); }
   function everSignedIn() {

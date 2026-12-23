@@ -26,8 +26,8 @@ against the executable directory. The Windows service reads `blue_onyx_prism_con
 A file edited while the service runs is read within 2 s. One it cannot use (not valid JSON, a value out of
 range, a later `format`) or cannot read changes nothing: the service keeps its settings, every page says so,
 and the service does not start with that file
-([A page says the settings file cannot be
-used](../guides/troubleshooting.md#a-page-says-the-settings-file-cannot-be-used)). A save on a page replaces a
+([A page says the config file cannot be
+used](../guides/troubleshooting.md#a-page-says-the-config-file-cannot-be-used)). A save on a page replaces a
 file with a mistake and keeps it beside the new one as `<config file>.bad-<date>-<time>`; it never replaces one
 of a later `format` or one it cannot read.
 

@@ -1,10 +1,9 @@
 //! Why the config file on disk is not the config in use, and the words for it: the log line (also
-//! `fileError` of `GET /v1/config`), the pages' banner (`fileNotice`: a short line and what is
-//! behind "More") and the error of a save that would have to go over the file ([`NotSaved`]).
+//! `fileError` of `GET /v1/config`), the pages' banner and the question before a save over the file
+//! (`fileNotice`), and the error of a save that must not go over it ([`NotSaved`]).
 //!
-//! [`judge`] is the one check of the file's bytes, for the store's disk check, its start, a restart
-//! and a save: a later format first (as [`Config::load`]: a value this version cannot parse is then
-//! no typo), then the parse, `normalize` and `validate`.
+//! [`judge`] is the one check of the file's bytes, for [`Config::load`], the store's disk check, a
+//! restart and a save, so the start and the banner name the same reason.
 
 use super::DISK_POLL;
 use crate::config::Config;
@@ -22,13 +21,23 @@ pub enum Problem {
     Unreadable(String),
 }
 
-/// The config in `bytes`, normalized and valid, or why the service cannot use them.
-pub(super) fn judge(bytes: &[u8]) -> Result<Config, Problem> {
+/// `bytes` without the UTF-8 byte order mark that some Windows editors write first; no JSON parser
+/// here takes it.
+pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+/// The config in `bytes`, normalized and valid, with its text; or why the service cannot use them.
+/// The verdict on the same bytes can change: `validate` looks at the folders they name.
+pub(crate) fn judge(bytes: &[u8]) -> Result<(Config, &str), Problem> {
     let refused = |what: &str, e: &dyn std::fmt::Display| {
         let e = e.to_string();
         Problem::Refused(format!("{what}: {}", e.trim_end_matches('.')))
     };
-    let text = std::str::from_utf8(bytes).map_err(|e| refused("it is not UTF-8 text", &e))?;
+    let text = std::str::from_utf8(without_bom(bytes))
+        .map_err(|e| refused("it is not UTF-8 text (save it with the encoding UTF-8)", &e))?;
+    // Before the parse: a later format may hold a value this version cannot parse, which is then no
+    // typo to look for.
     if let Some(found) = crate::config::later_format(text) {
         return Err(Problem::LaterFormat(found));
     }
@@ -44,7 +53,7 @@ pub(super) fn judge(bytes: &[u8]) -> Result<Config, Problem> {
     config
         .validate()
         .map_err(|e| refused("a value in it is not allowed", &format!("{e:#}")))?;
-    Ok(config)
+    Ok((config, text))
 }
 
 /// The config file cannot be used, and why.
@@ -60,11 +69,6 @@ impl FileError {
             path: path.to_path_buf(),
             problem,
         }
-    }
-
-    /// A save replaces the file (after keeping a copy); otherwise every save is refused.
-    pub fn save_replaces(&self) -> bool {
-        matches!(self.problem, Problem::Refused(_))
     }
 
     /// The log line, and `fileError` of `GET /v1/config`.
@@ -98,16 +102,15 @@ impl FileError {
     pub fn line(&self) -> &'static str {
         match self.problem {
             Problem::Refused(_) => {
-                "The settings file was changed, but the service cannot use it. It keeps running \
-                 with the settings it had."
+                "The config file was changed, but the service cannot use it. It keeps running with \
+                 the settings it had."
             }
             Problem::LaterFormat(_) => {
-                "The settings file comes from a later version of Blue Onyx Prism, so this version \
+                "The config file comes from a later version of Blue Onyx Prism, so this version \
                  cannot use it. It keeps running with the settings it had."
             }
             Problem::Unreadable(_) => {
-                "The service cannot read its settings file. It keeps running with the settings it \
-                 had."
+                "The service cannot read its config file. It keeps running with the settings it had."
             }
         }
     }
@@ -115,7 +118,8 @@ impl FileError {
     /// What the banner shows behind "More", a paragraph each: the reason, the file, what to do.
     pub fn details(&self) -> Vec<String> {
         let secs = DISK_POLL.as_secs();
-        let start = "the service may not start again after a restart of this computer";
+        let start = "the service does not start again once it has stopped, for example when this \
+                     computer restarts";
         let (why, todo) = match &self.problem {
             Problem::Refused(why) => (
                 format!("What is wrong: {why}."),
@@ -155,28 +159,52 @@ impl FileError {
         out
     }
 
-    /// The error of a save that must not go over the file.
-    pub(super) fn not_saved(&self) -> NotSaved {
+    /// What the Config page asks before a save, when a save replaces the file; None when every save
+    /// is refused ([`Self::not_saved`]), which says why itself.
+    pub fn save_question(&self) -> Option<&'static str> {
+        matches!(self.problem, Problem::Refused(_)).then_some(
+            "The service cannot use the config file as it is now. A save that changes a setting \
+             replaces the file with the settings in use, without the edits you made in it. Your \
+             edited file is kept beside it as a copy. Save anyway?",
+        )
+    }
+
+    /// The error of a save, when the file must not be replaced; None when it may be, after a copy.
+    pub(super) fn not_saved(&self) -> Option<NotSaved> {
         let path = self.path.display();
-        NotSaved(match &self.problem {
-            Problem::LaterFormat(found) => format!(
-                "the config file {path} was not saved: {}",
+        match &self.problem {
+            Problem::Refused(_) => None,
+            Problem::LaterFormat(found) => Some(NotSaved(format!(
+                "no setting can be saved while the config file {path} is there: {}",
                 crate::config::newer_format_error(*found)
-            ),
-            // A refused file is replaced, so only the unreadable one gets here.
-            Problem::Refused(why) | Problem::Unreadable(why) => format!(
-                "the config file {path} was not saved: the service cannot read what is in it now \
-                 ({why}), and a save would replace it unseen. Give the account the service runs as \
-                 the right to read the file, or close the program that holds it, then save again; \
-                 or move the file away, and the next save writes a new one"
-            ),
-        })
+            ))),
+            Problem::Unreadable(why) => Some(NotSaved(format!(
+                "the service cannot read the config file {path} now ({why}), and does not replace \
+                 what it has not read. Give the account the service runs as the right to read the \
+                 file, or close the program that holds it, then save again; or move the file away, \
+                 and the next save writes a new one"
+            ))),
+        }
+    }
+
+    /// The error of a save, when the copy of the file it would replace could not be kept (`e`).
+    pub(super) fn no_copy(&self, e: &std::io::Error) -> NotSaved {
+        let why = match &self.problem {
+            Problem::Refused(why) | Problem::Unreadable(why) => why.clone(),
+            Problem::LaterFormat(found) => crate::config::newer_format_error(*found).to_string(),
+        };
+        NotSaved(format!(
+            "the service cannot use the config file {} as it is ({why}), and no copy of it could \
+             be kept beside it ({e}), so nothing was changed. Fix the file, or make room and let \
+             the service write in its folder, then save again",
+            self.path.display()
+        ))
     }
 }
 
 /// A save refused because of the file it would replace, not because of a submitted value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotSaved(pub(super) String);
+pub struct NotSaved(String);
 
 impl std::fmt::Display for NotSaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -185,3 +213,12 @@ impl std::fmt::Display for NotSaved {
 }
 
 impl std::error::Error for NotSaved {}
+
+/// What a save's answer says when it replaced a file the service could not use, now kept as `copy`.
+pub(super) fn replaced_note(copy: &Path) -> String {
+    format!(
+        "The config file could not be used and was replaced. Your edited file is kept as {}: copy \
+         your edits from there if you still want them.",
+        copy.display()
+    )
+}
