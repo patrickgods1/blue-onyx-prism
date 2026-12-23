@@ -47,7 +47,7 @@ on). They are here for the installers and Docker:
 |---|---|---|
 | Windows | `C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` | `C:\ProgramData\BlueOnyxPrism\logs`, one file per day; also Event Viewer, *Windows Logs*, *Application*, source `BlueOnyxPrism` |
 | Linux | `/var/lib/blue-onyx-prism/blue_onyx_prism_config.json` | `sudo journalctl -u blue-onyx-prism` |
-| macOS | `/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json` | `/var/log/blue-onyx-prism`, one file per day |
+| macOS | `/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json` | `sudo sh -c 'tail -n 200 /var/log/blue-onyx-prism/*'`: the folder has one file per day |
 | Docker | `deploy/config/blue_onyx_prism_config.json` in the folder you cloned | `docker logs blue-onyx-prism` |
 
 - **The log** is also on the *Logs* page of the web UI, once you are signed in.
@@ -237,9 +237,10 @@ another device, usually the CPU, and reports for example `OpenVINO CPU (fallback
 5. Docker: the container needs the number of the host's `render` group ([Docker](install.md#docker), "The
    GPU").
 6. Windows, installed from the archive with `scripts\install_service.ps1`: if GPU access fails under the
-   service's own account, stop the service (`net stop BlueOnyxPrismService`) and run the script again with
-   another `-Account`, for example `-Account LocalSystem` ([Service account and
-   permissions](install.md#service-account-and-permissions) lists the choices).
+   service's own account, stop the service (`net stop BlueOnyxPrismService`) and run the script again, as in
+   [Windows service (archive)](install.md#windows-service-archive), with another `-Account`, for example
+   `-Account LocalSystem` ([Service account and permissions](install.md#service-account-and-permissions) lists
+   the choices).
 7. Windows, installed with the MSI: its setup has no such option, and its service always runs under its own
    account. If the current driver and a restart of the PC do not help, please report it with the
    [diagnostics](#collecting-diagnostics-for-a-bug-report). If you need another account, change to the

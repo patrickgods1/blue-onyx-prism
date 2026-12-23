@@ -479,7 +479,8 @@ do not count.
   refused: copy what you want to keep from its folder as below, then remove the service as administrator
   with `sc.exe delete BlueOnyxPrismService`.
 
-Upgrade by hand:
+Upgrade by hand, in PowerShell started with *Run as administrator*. In each new window first run
+`Set-ExecutionPolicy -Scope Process Bypass -Force`, or Windows refuses to run the scripts:
 
 1. As administrator, stop and remove the old service: run `scripts\uninstall_service.ps1` from the old
    folder (or `net stop BlueOnyxPrismService`, then `sc.exe delete BlueOnyxPrismService`). It keeps the old
@@ -557,8 +558,8 @@ Upgrade by hand:
    `& "<new folder>\blue-onyx-prism-service.exe" --remove-data-folder "<old folder>"`. If it cannot delete
    everything, run the same command again; never delete the rest by hand.
 6. Create your account again, as administrator, with
-   `blue-onyx-prism.exe --config <data root>\blue_onyx_prism_config_service.json user add <name>`. The
-   service makes a new HTTPS certificate and API token too, so scripts need the new token and browsers warn
+   `& "<new folder>\blue-onyx-prism.exe" --config "<data root>\blue_onyx_prism_config_service.json" user add <name>`.
+   The service makes a new HTTPS certificate and API token too, so scripts need the new token and browsers warn
    once about the new certificate.
 7. Run `scripts\install_service.ps1` without `-NoStart`: after the same checks it sets the service to start
    automatically and starts it.
