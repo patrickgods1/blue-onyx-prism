@@ -35,8 +35,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   saved with a UTF-8 byte order mark, as some Windows editors do, now works.
   [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after an
   edit.
-- **Restart server no longer ends the service when the config file lists no models.** It now runs the default
-  model, as a start does; the file changes only at your next save.
+- **Restart server no longer ends the service when the config file lists no models.** Such a file now means
+  the default model wherever the service reads it, as it did at a start: the model runs as soon as you save
+  the file. The file itself changes only at the next save on a page, or at the next start.
 - **RF-DETR training no longer fails at its final export check although the model is fine.** Where two candidates
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way

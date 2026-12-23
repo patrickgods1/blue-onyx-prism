@@ -230,7 +230,8 @@ fn being_written(stat: Option<&FileStat>, bytes: &[u8]) -> bool {
             .is_some_and(|age| age < SETTLE)
 }
 
-/// Read, judge ([`judge`]) and stamp the file at `path`.
+/// Read, judge ([`judge`]) and stamp the file at `path`. Without any model it means the default one:
+/// in memory only, since the file is the user's.
 fn look(path: &Path, w: &mut Writer) -> Look {
     // Before the read: a write in between leaves a stamp the next check does not match.
     let now = stat(path);
@@ -263,14 +264,19 @@ fn look(path: &Path, w: &mut Writer) -> Look {
     let same = w.disk.as_ref().is_some_and(|d| d.hash == hash);
     w.disk = Some(DiskStamp { stat: now, hash });
     match judged {
-        Ok((config, text)) => Look::Usable {
-            text: text.to_string(),
-            taken: taken
-                || w.failed
-                    .as_deref()
-                    .is_some_and(|f| *f == as_restarted(&config)),
-            config: Box::new(config),
-        },
+        Ok((mut config, text)) => {
+            let seeded = config.seed_default_model();
+            let taken = taken || w.failed.as_deref() == Some(&config);
+            if let Some(name) = seeded.filter(|_| !taken) {
+                let path = path.display();
+                tracing::warn!("no model in {path}, so the default one runs: {name}");
+            }
+            Look::Usable {
+                config: Box::new(config),
+                text: text.to_string(),
+                taken,
+            }
+        }
         Err(_) if taken => Look::TakenBefore,
         Err(problem) => Look::Unusable { problem, same },
     }
@@ -866,7 +872,7 @@ impl ConfigStore {
                 self.show_file_error(&w, None, true);
                 // Else the next check looks: a file edited while the restart ran is an edit like any
                 // other.
-                if runs_the_file(&config, &as_restarted(&file), w.file_flags) {
+                if runs_the_file(&config, &file, w.file_flags) {
                     w.take(file.one_off_flags());
                 } else {
                     w.look_again = true;
@@ -886,13 +892,6 @@ impl ConfigStore {
             Self::record(p, source, &before)
         })
     }
-}
-
-/// What a restart makes of `file`: without any model the default one runs, in memory only.
-fn as_restarted(file: &Config) -> Config {
-    let mut config = file.clone();
-    config.seed_default_model();
-    config
 }
 
 /// `config`, which runs, is what `file` holds. A one-off flag that only this run has is no
@@ -1924,6 +1923,8 @@ mod tests {
         let path = tmp();
         let s = ConfigStore::new(cfg(), path.clone());
         s.update("test", |_| Ok(())).unwrap();
+        // The first look after a save reads the file in any case.
+        s.check_disk();
         let set = |mode| {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
@@ -2223,10 +2224,11 @@ mod tests {
         assert_eq!(s.file_error(), None);
     }
 
-    /// A restart gives a config without models the default one, in memory only: the file, which lacks
-    /// it, is no edit then, neither after that restart nor after one that failed with it.
+    /// A file without models means the default one, for a check and a restart alike, and is not
+    /// written: it is no edit after that restart, nor after one that failed with it, and an edit of
+    /// another key leaves the model.
     #[test]
-    fn a_file_without_models_is_no_edit_after_a_restart() {
+    fn a_file_without_models_means_the_default_one() {
         let mut running = cfg();
         running.models[0].name = Some("m".into());
         for seen in [true, false] {
@@ -2239,8 +2241,10 @@ mod tests {
                 file.save(&path).unwrap();
                 let text = std::fs::read(&path).unwrap();
                 assert!(!seen || s.check_disk().is_some());
-                let seeded = as_restarted(&file);
+                let mut seeded = file.clone();
+                seeded.seed_default_model();
                 assert_eq!(seeded.models.len(), 1);
+                assert_eq!(s.read().models == seeded.models, seen);
                 let (runs, how) = if fails {
                     (running.clone(), Restarted::Restored(Box::new(seeded)))
                 } else {
@@ -2250,6 +2254,12 @@ mod tests {
                 assert!(s.check_disk().is_none() && s.check_disk().is_none());
                 assert_eq!(s.read().models, runs.models);
                 assert_eq!(std::fs::read(&path).unwrap(), text);
+                if !fails {
+                    file.nms_iou = 0.33;
+                    file.save(&path).unwrap();
+                    assert!(s.check_disk().is_some());
+                    assert_eq!((s.read().nms_iou, &s.read().models), (0.33, &runs.models));
+                }
                 // The next save writes what runs. Only the file that failed was not in use.
                 let kept = s.update("config page", set_port(4002)).unwrap().kept;
                 assert_eq!(kept.is_some(), fails);

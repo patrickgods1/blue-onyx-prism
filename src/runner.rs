@@ -734,9 +734,9 @@ impl Process {
     }
 
     /// The config of the next generation after `POST /config/restart`: the config file again, or
-    /// `current` when it cannot be used. Without any model it gets the default one, in memory only: the
-    /// file is the user's, and the next save from a page writes what runs.
-    /// Applies a changed log level and warns about the settings that wait for a process restart.
+    /// `current` when it cannot be used. Without any model it gets the default one, in memory only, as
+    /// wherever the store reads the file. Applies a changed log level and warns about the settings that
+    /// wait for a process restart.
     fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
         let mut next = match Config::load(&self.parts.config_path) {
@@ -746,12 +746,7 @@ impl Process {
                 current.clone()
             }
         };
-        if let Some(name) = next.seed_default_model() {
-            warn!(
-                "no model is configured, so the default model {name} runs; the next save from a page \
-                 writes it to the config file"
-            );
-        }
+        next.seed_default_model();
         // Not the running config's: the disk watch may have read the file already, and it leaves the
         // level to this. So does a restart that failed.
         if next.log_level != self.log.level()

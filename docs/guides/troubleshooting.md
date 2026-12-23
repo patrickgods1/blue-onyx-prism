@@ -63,8 +63,8 @@ no restart.
 - **Do it before the service stops.** It does not start again with such a file, for example when the computer
   restarts ([below](#the-service-does-not-start-after-a-change-to-the-config-file)).
 - **A save on a page replaces the file** with the settings in use plus that change; the Config page asks
-  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`. The log names it, and
-  so does a grey box on every page for 10 minutes. Only the account the service runs as can read that copy (and
+  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`. The log names it, and so
+  does a grey box on every page for 10 minutes. Only the account the service runs as can read that copy (and
   root; on Windows it gets the folder's permissions). To get your edits back, copy them from there into the
   config file. Delete the copy when you no longer need it: the service never does.
 - **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
@@ -92,8 +92,8 @@ than yours.
    | Docker | `deploy/config/blue_onyx_prism_config.json` | `docker compose logs` | ends with exit code 1; Docker starts it again |
 
 2. Correct the file in a text editor, as administrator or with `sudo`. Or put a working copy over it, for
-   example one from your backup: on Linux and macOS `sudo cp <copy> <config file>` (it keeps the file's owner),
-   on Windows `Copy-Item <copy> <config file>` in an administrator PowerShell. A file named
+   example one from your backup: on Linux and macOS `sudo cp <copy> <config file>` (it keeps the file's
+   owner), on Windows `Copy-Item <copy> <config file>` in an administrator PowerShell. A file named
    `<config file>.bad-<date>-<time>` is an edit that was not in use when a page saved over it, mostly because
    the service could not use it: step 3 shows whether it is good.
 3. Check the file. This command only reads it: it prints the reason and ends with exit code 1, or lists the

@@ -346,10 +346,12 @@ flowchart TD
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
 - Every UI writer goes through `save_config`; saving is last write wins.
 - "File, else default" loading is `Config::load_or_default`.
-- A config with no models is seeded with IPcam-general at the start, in the file too
-  (`cli::seed_default_model`). A restart of the server seeds it in memory only (`Config::seed_default_model`), and
-  so what a failed restart goes back to: the file is the user's, and the next save from a page writes the model.
-  While the service runs, an edit that empties `models` applies like any other.
+- **A file without models means the default model**, IPcam-general, wherever the service reads it. The start
+  writes it to the file (`cli::seed_default_model`). A check of the disk and a restart add it in memory only
+  (`Config::seed_default_model`), since the file is the user's; the next save from a page writes it. So an
+  edit that empties `models` stops the models that ran and starts the default one, without a restart. Memory
+  is without models only after a page removed the last one, until the next edit by hand or restart; what a
+  failed restart goes back to is therefore seeded too.
 
 ### Config file lock
 
@@ -381,15 +383,15 @@ flowchart TD
   `validate` looks at the folders they name. One gap: the start takes a usable file as the one it loaded just
   before, so an edit between the two is not adopted, and a save replaces it without a copy.
 - After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
-  adopts it, also when the restart failed. "What the restart read" has the default model where the file has
-  none (`as_restarted`). A file with the config it failed with (`Restarted::Restored`, `Writer::failed`) is not
-  adopted, or that config would be back, but it is not the store's own either.
+  adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
+  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.
 - After a save the next check reads the file once, so an edit right after the write is seen as one.
 - A save writes the one-off flags of the bytes last taken, never this run's or those of a refused file, and one
   that is off in memory is off in the file.
-- **The file error is there exactly while the file on disk cannot be used.** Every read of the file sets or
-  clears it, also one that finds the bytes stamped before. A deleted file has no error: the next save writes one.
-  The revision stays; the store's `serial` and the answer's `ETag` change, so polls see it come and go.
+- **The file error is there exactly while the file on disk cannot be used, except bytes already in use.**
+  Every read of the file sets or clears it, also one that finds the bytes stamped before. A deleted file has
+  no error: the next save writes one. The revision stays; the store's `serial` and the answer's `ETag` change,
+  so polls see it come and go.
 - A file that ends too early, or cannot be read, is looked at again for `SETTLE` before it is reported: an
   editor may be writing it. A save meanwhile is refused at once, without a banner. On Windows a change of the
   file's permissions alone shows once a save cannot read it.
