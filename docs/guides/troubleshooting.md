@@ -347,8 +347,10 @@ Windows, in PowerShell started as administrator:
   icacls "FILE" /reset /L
   ```
 
-- **A whole folder, such as `dataset`, `training` or `models`.** Put its path in place of `FOLDER`. Use this only
-  for these three, never for the data folder itself, `auth` or `tools`, which have rights of their own:
+- **The whole `dataset`, `training` or `models` folder in the data folder.** Put its path in place of `FOLDER`. Use
+  this only for these three, never for the data folder itself, `auth` or `tools`, which have rights of their own,
+  and not for a folder that the config puts somewhere else, such as `D:\dataset`: the service would lose its
+  right to it ([how to give it again](install.md#service-account-and-permissions)).
 
   ```powershell
   Stop-Service BlueOnyxPrismService
