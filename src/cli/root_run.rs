@@ -110,7 +110,7 @@ impl RootRun {
     pub fn current() -> Option<Self> {
         (load_guard::elevation() == Elevation::Root).then(|| Self {
             sudo: load_guard::sudo_user(),
-            container: std::env::var("BOP_IN_CONTAINER").is_ok_and(|v| v.trim() == "1"),
+            container: crate::system_info::in_container(),
         })
     }
 }

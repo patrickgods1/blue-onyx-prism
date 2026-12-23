@@ -9,5 +9,13 @@
   <label>Password <input type="password" name="password" autocomplete="current-password" maxlength="512" required{% if !username.is_empty() %} autofocus{% endif %}></label>
   <div class="actions"><button type="submit">Sign in</button></div>
 </form>
-<p class="muted">Forgot the password? On the server, <code>blue-onyx-prism user reset-password &lt;name&gt;</code> sets a new one (add <code>--config &lt;file&gt;</code> if the service uses its own config file). Blue Iris needs no account: it uses the plain HTTP port.</p>
+<details class="more-line muted"><summary>Forgot the password? <span class="more-word" aria-hidden="true">More</span></summary>
+<p>Somebody who can use the server itself sets a new one there, with the command <code>blue-onyx-prism user reset-password NAME</code> (the account's name in place of <code>NAME</code>):</p>
+<ul>
+  <li>Windows: in PowerShell, opened as administrator.</li>
+  <li>Linux and macOS: in a terminal, with <code>sudo</code>.</li>
+  <li>Docker: inside the container, from the machine that runs Docker.</li>
+</ul>
+<p>The whole command for each system is in <a href="https://github.com/patrickgods1/blue-onyx-prism/blob/main/docs/guides/troubleshooting.md#the-password-is-forgotten-or-the-sign-in-page-says-to-wait" target="_blank" rel="noopener">the guide: the password is forgotten</a>.</p></details>
+<p class="muted">Blue Iris needs no account: it uses the plain HTTP port.</p>
 {% endblock %}

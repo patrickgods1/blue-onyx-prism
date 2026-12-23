@@ -270,7 +270,8 @@ The commands use the same code the service uses:
 - `blue-onyx-prism fetch --resource model:ipcam-bird --resource onnxruntime-cpu`: only these.
 - `blue-onyx-prism fetch --all-for-platform`: everything for this OS (large ones need `--allow-large`).
 - **Offline / air-gapped:** set `"auto_download": false`, run `fetch --for-config` on a machine with
-  network (same OS/arch and config), then copy the whole directory. `list-resources` on the target
+  network (same OS/arch, and a copy of this config file passed with `--config`; without it nothing is
+  downloaded), then copy the whole directory. `list-resources` on the target
   shows anything still missing.
 - **Web UI:** the Config page has a *Resources* card, grouped into Runtimes, GPU libraries, Models
   by family (YOLOv5, RT-DETRv2, D-FINE, RF-DETR) and *Local models (not in config)* (`.onnx` / `.xml`

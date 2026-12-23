@@ -196,6 +196,8 @@ struct DatasetTemplate {
     message: Option<String>,
     error: Option<String>,
     enabled: bool,
+    /// This machine cannot train ([`crate::training::capability::Capability::no_training_note`]).
+    no_training: Option<&'static str>,
     dir: String,
     dir_setting: String,
     frames: u64,
@@ -312,6 +314,17 @@ struct ReviewCounts {
 
 /// The page for the config as it is now (call off the async runtime: it may scan the folder).
 fn view(state: &AppState, message: Option<String>, error: Option<String>) -> DatasetTemplate {
+    let cap = crate::training::capability_now();
+    view_on(state, &cap, message, error)
+}
+
+/// [`view`] on a machine that can train `cap`.
+fn view_on(
+    state: &AppState,
+    cap: &crate::training::capability::Capability,
+    message: Option<String>,
+    error: Option<String>,
+) -> DatasetTemplate {
     let (c, settings) = {
         let cfg = state.config_read();
         (cfg.collect.clone(), CollectSettings::for_config(&cfg))
@@ -419,6 +432,7 @@ fn view(state: &AppState, message: Option<String>, error: Option<String>) -> Dat
         message,
         error,
         enabled: c.enabled,
+        no_training: cap.no_training_note(),
         dir: settings.dir.display().to_string(),
         dir_setting: c
             .dir
@@ -1094,6 +1108,28 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body.to_string()))
             .unwrap()
+    }
+
+    /// Beside the switch, once: this machine cannot train. Nothing of it where it can.
+    #[test]
+    fn the_switch_says_that_this_machine_cannot_train() {
+        use crate::backend::detect::HardwareInfo;
+        use crate::training::capability::{capability, host_for_tests};
+        let (state, _dir) = dataset_state();
+        let page = |cap| view_on(&state, cap, None, None).render().unwrap();
+        let none = capability(&HardwareInfo::new("windows", "x86_64", vec![]), None);
+        let html = page(&none);
+        assert_eq!(html.matches("cannot train a model").count(), 1, "{html}");
+        let (switch, note) = (
+            html.find("name=\"enabled\""),
+            html.find("cannot train a model"),
+        );
+        let advanced = html.find("id=\"collect-advanced\"");
+        assert!(
+            switch < note && note < advanced,
+            "{switch:?} {note:?} {advanced:?}"
+        );
+        assert!(!page(&host_for_tests()).contains("cannot train a model"));
     }
 
     #[tokio::test]

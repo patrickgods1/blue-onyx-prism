@@ -312,9 +312,22 @@ for how in "deb install:debian/postinst configure" "deb upgrade:debian/postinst 
   expect_call 'systemctl daemon-reload'
   expect_no_call 'systemctl reenable'
 
+  # The comments of the unit change between versions; they are nobody's settings.
+  setup "the unit file of an earlier archive, with other comments (${how%%:*})"
+  archive_unit "$OPT"
+  sed 's/^# Sockets: .*/# As an earlier version said it./' "$HIDES" > "$WORK/before"
+  cmp -s "$WORK/before" "$HIDES" && fail "no comment was changed"
+  cp "$WORK/before" "$HIDES"
+  run "$script" "$@"
+  expect_no_file "$HIDES"
+  [ "$(cat "$ASIDE")" = "$(cat "$WORK/before")" ] || fail "$ASIDE is not the file that was there"
+  expect_no_out 'Warning'
+
   setup "an edited unit file in the way (${how%%:*})"
   archive_unit "$OPT"
-  echo '# mine' >> "$HIDES"
+  sed 's/^#DeviceAllow=char-nvidia-uvm/DeviceAllow=char-nvidia-uvm/' "$HIDES" > "$WORK/before"
+  cmp -s "$WORK/before" "$HIDES" && fail "no setting was changed"
+  cp "$WORK/before" "$HIDES"
   cp "$HIDES" "$WORK/before"
   run "$script" "$@"
   expect_hides

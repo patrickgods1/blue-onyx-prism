@@ -971,6 +971,11 @@ async fn changes_go_to_the_start_data_root() {
 // The card
 // ---------------------------------------------------------------------------------------------
 
+/// `s` as a template prints it.
+fn askama_text(s: &str) -> String {
+    s.replace('&', "&#38;").replace('\'', "&#39;")
+}
+
 #[tokio::test]
 async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     let state = two_accounts();
@@ -1000,6 +1005,16 @@ async fn the_card_lists_accounts_marks_you_and_has_no_inline_code() {
     ] {
         assert!(card.contains(want), "{want}");
     }
+    // The forgotten password: how to run the command here, a copy button, and no `<name>` a shell
+    // would take for a file.
+    for want in [
+        "user reset-password NAME</code>",
+        "data-copy=\"reset-command\"",
+        &askama_text(&crate::cli::shown::shown_for(&state.config_path, "user").note),
+    ] {
+        assert!(card.contains(want), "{want}: {card}");
+    }
+    assert!(!card.contains("service&#39;s account"), "{card}");
     assert!(!card.contains("$argon2"), "never a hash");
     assert!(
         !html.contains(" style=") && !html.contains("<script>") && !html.contains(" onclick="),

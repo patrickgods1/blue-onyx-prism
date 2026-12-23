@@ -401,3 +401,37 @@ fn files_are_private_on_unix() {
         0o600
     );
 }
+
+/// What the service's account alone may read says how to run a command here, in every error of
+/// the accounts folder.
+#[cfg(unix)]
+#[test]
+fn a_refused_file_says_how_to_run_the_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::test_dirs::TempDir::new("auth-closed");
+    let root = dir.join("data");
+    let store = Store::open(&root);
+    let auth = store.path().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&auth).unwrap();
+    std::fs::write(store.path(), b"{}").unwrap();
+    std::fs::write(auth.join("setup-code"), b"x").unwrap();
+    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = std::fs::metadata(store.path()).is_err();
+    let errors = closed.then(|| {
+        [
+            format!("{:#}", store.load().unwrap_err()),
+            format!("{:#}", setup::read_code(&root).unwrap_err()),
+            format!("{:#}", lock::lock(&auth).unwrap_err()),
+            match &*Cached::new(&root).get() {
+                Snapshot::Broken(why) => why.clone(),
+                other => panic!("{other:?}"),
+            },
+        ]
+    });
+    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Root reads everything.
+    for e in errors.into_iter().flatten() {
+        assert!(e.contains(&crate::cli::shown::rights_hint(&auth)), "{e}");
+        assert!(!e.contains("as the service's account"), "{e}");
+    }
+}

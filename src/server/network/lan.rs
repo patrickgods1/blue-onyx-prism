@@ -16,7 +16,7 @@
 //!   request path: on Windows `netdev` may call `SendARP` for a gateway missing from the
 //!   neighbour cache, which blocks (about 3 s). Reads are at least [`MIN_REFRESH_GAP`] apart, so
 //!   a scanner that is refused on every connection costs one read per gap.
-//! - `BOP_IN_CONTAINER=1` (set by `deploy/docker-entrypoint.sh`) is read once, with the first
+//! - Whether this is a container ([`crate::system_info::in_container`]) is asked once, with the first
 //!   table ([`Lan::container`]).
 //! - The thread waits with [`crate::sync::nap`] on a per-cycle child of the state's stop token,
 //!   which [`NetworkState::kick`] cancels; dropping the state (tests) ends the thread.
@@ -46,9 +46,6 @@ pub(crate) const MIN_REFRESH_GAP: Duration = Duration::from_secs(5);
 /// read past this leaves the rule closed (loopback, link-local, `allowed_networks`) until it
 /// lands.
 pub(crate) const FIRST_READ_WAIT: Duration = Duration::from_secs(10);
-
-/// Environment variable naming a container run (`deploy/docker-entrypoint.sh` sets it to `1`).
-pub(crate) const IN_CONTAINER_ENV: &str = "BOP_IN_CONTAINER";
 
 /// Where a [`NetworkState`] reads its tables.
 type Source = Box<dyn Fn() -> Lan + Send + Sync>;
@@ -81,7 +78,7 @@ impl Drop for NetworkState {
 }
 
 impl NetworkState {
-    /// The process's state: the first call reads `BOP_IN_CONTAINER` and starts the `bop-lan`
+    /// The process's state: the first call asks whether this is a container and starts the `bop-lan`
     /// refresher, whose first read runs while the rest of the start goes on (the runner calls
     /// this first thing, `server::start_network`); later calls share it. Never waits:
     /// [`Self::system_ready`] does.
@@ -231,7 +228,7 @@ impl NetworkState {
 fn system_slot() -> &'static (Arc<NetworkState>, Instant) {
     static SYSTEM: OnceLock<(Arc<NetworkState>, Instant)> = OnceLock::new();
     SYSTEM.get_or_init(|| {
-        let container = std::env::var(IN_CONTAINER_ENV).is_ok_and(|v| v.trim() == "1");
+        let container = crate::system_info::in_container();
         let started = Instant::now();
         let state = NetworkState::spawn(
             Box::new(move || read_system(container)),

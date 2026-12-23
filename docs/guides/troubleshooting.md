@@ -61,16 +61,18 @@ on). They are here for the installers and Docker:
   says the file has a mistake, correct it at once: until then the service goes on with the settings it had,
   but it would not start with that file, and a save in the web UI replaces your change.
 - **To run a command on the service's config**, take the line for your system and put the command in place of
-  `tls-fingerprint` at its end, for example `... user reset-password NAME`.
+  `tls-fingerprint` at its end, for example `... user reset-password NAME`. The web UI shows some of these
+  lines whole, for your install, with a **Copy** button: the setup page (`setup-code`), Config's *Accounts* tab
+  (`user reset-password NAME`, `admin-token`).
 
-Windows, in PowerShell started with *Run as administrator* (an archive install: with the program's own
-folder):
+Windows, in PowerShell started as administrator (right-click Start, then *Terminal (Admin)* or *Windows
+PowerShell (Admin)*). An archive install: with the program's own folder:
 
 ```powershell
 & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json tls-fingerprint
 ```
 
-Linux:
+Linux, in a terminal; `sudo` asks for your own password:
 
 ```sh
 sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json tls-fingerprint
@@ -82,10 +84,12 @@ macOS:
 sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json tls-fingerprint
 ```
 
-Docker, on the host:
+Docker, on the machine that runs it. A command that asks you something (`user ...`, `hf-login`) needs
+`docker exec -it` instead of `docker exec`. If your container has another name, put that in. If Docker
+answers "permission denied", put `sudo` in front:
 
 ```sh
-docker exec -it blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint
+docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json tls-fingerprint
 ```
 
 An archive you start by hand, without a service, has `blue_onyx_prism_config.json` beside the program: leave
@@ -211,7 +215,7 @@ How the certificate works, when it is renewed, and how to use one of your own:
 user reset-password NAME
 ```
 
-On Windows, for example, the whole line is `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config
+In Docker the line begins with `docker exec -it`. On Windows, for example, the whole line is `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config
 C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME`, in one line.
 
 It asks for the new password twice (at least 15 characters; nothing shows while you type), signs the account

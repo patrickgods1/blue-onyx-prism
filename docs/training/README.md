@@ -82,9 +82,23 @@ below.
 
 Sizes whose estimated memory does not fit the GPU even at batch 1 are shown but cannot be ticked.
 
+### Collect here, train elsewhere
+
+A machine that cannot train still collects, reviews and exports; Home, the Collect tab and *Suggested next* say
+so before you turn collecting on. Blue Onyx Prism on another machine that can train takes over from the export:
+
+1. Export the reviewed frames here ([Export](export.md#export)) and copy the export's folder to the other
+   machine.
+2. There, install Blue Onyx Prism, open the Train tab, choose the copied folder as **Another folder** and train
+   ([Dataset](export.md#dataset)).
+3. Copy the trained `.onnx` and its `.yaml` back and add them on this machine's Config page (*Add a model by
+   path*; see [Adding a model by path](../guides/models.md#adding-a-model-by-path)).
+
 ### Training by hand
 
-Use this path on another machine with a GPU, or, slowly, on this machine's CPU.
+Use this path on another machine with a GPU without Blue Onyx Prism on it, or, slowly, on this machine's CPU.
+Make `prepared` on the machine that trains, or, after copying it, set the `path:` line of its `data.yaml` to
+where it is now.
 
 1. Get the scripts: they are in the `scripts` folder of the release archives and installers. Docker
    images do not hold them. The service does not read those copies: it runs the ones embedded in the

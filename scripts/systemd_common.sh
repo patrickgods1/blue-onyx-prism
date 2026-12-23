@@ -232,13 +232,14 @@ EOF
 }
 
 # bop_is_archive_unit PACKAGE_UNIT FILE: FILE is a plain file and what bop_install_unit writes from
-# the same template for the program folder it names.
+# the same template for the program folder it names. Comments do not count: they change between
+# versions and set nothing.
 bop_is_archive_unit() {
   [ -f "$2" ] && [ ! -L "$2" ] && [ -f "$1" ] || return 1
   _bop_dir="$(sed -n 's#^ExecStart=\(/.*\)/blue-onyx-prism --config .*#\1#p' "$2")" || return 1
   [ -n "$_bop_dir" ] && bop_check_paths "$_bop_dir" 2>/dev/null || return 1
-  _bop_made="$(sed "s#/opt/blue-onyx-prism#$_bop_dir#g" "$1" 2>/dev/null)" || return 1
-  [ "$_bop_made" = "$(cat "$2")" ]
+  _bop_made="$(sed -e '/^#/d' -e "s#/opt/blue-onyx-prism#$_bop_dir#g" "$1" 2>/dev/null)" || return 1
+  [ "$_bop_made" = "$(sed '/^#/d' "$2")" ]
 }
 
 # bop_install_unit UNIT_SRC UNIT_DEST INSTALL_DIR: the unit template names /opt/blue-onyx-prism.

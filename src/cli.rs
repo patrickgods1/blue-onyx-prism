@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod root_run;
+pub mod shown;
 pub use root_run::{
     Place, RootRun, Writes, check as check_root_run, check_folder as check_root_folder,
 };
@@ -710,15 +711,19 @@ pub fn seed_default_model(config: &mut Config, path: &Path) -> bool {
         return false;
     };
     let fetch = if config.auto_download {
-        "it is downloaded in the background now"
+        "it is downloaded in the background now".to_string()
     } else {
-        "auto_download is off, so fetch it with `blue-onyx-prism fetch --for-config`"
+        let c = shown::shown_for(path, crate::resources::resolve::FETCH);
+        format!(
+            "auto_download is off, so fetch it with `{}`. {}",
+            c.command, c.note
+        )
     };
     crate::logbuf::early(
         tracing::Level::WARN,
         format!(
-            "no models were configured in {} (first start?); added the default model '{name}' \
-             ({fetch}). Add or replace models on the Config page (Add a model by path) or with \
+            "no models were configured in {} (first start?); added the default model '{name}': \
+             {fetch}. Add or replace models on the Config page (Add a model by path) or with \
              `blue-onyx-prism add-model --path <file>`",
             path.display()
         ),
@@ -799,7 +804,7 @@ pub fn retired_remote_admin_warning(config: &Config, config_path: &Path) -> Opti
              code `{}` prints; the API token is for scripts, over HTTPS only); remove the key \
              from {}",
             config.https_port,
-            crate::resources::hf_token::cli_command_for(config_path, "setup-code"),
+            shown::shown_for(config_path, "setup-code").command,
             config_path.display()
         )
     })

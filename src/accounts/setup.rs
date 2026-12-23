@@ -99,8 +99,9 @@ fn read_in(auth: &Path) -> Result<Option<SetupCode>> {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!(
-            "could not read the setup code in {} ({e}); run this as the service's account",
-            path.display()
+            "could not read the setup code in {} ({e}){}",
+            path.display(),
+            crate::cli::shown::if_refused(&path, &e)
         ),
     };
     let mut bytes = Vec::new();

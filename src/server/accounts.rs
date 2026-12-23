@@ -33,6 +33,7 @@ use super::{AppState, blocking, wants_html};
 use crate::accounts::lockout;
 use crate::accounts::sessions::{ABSOLUTE_SECS, SessionId};
 use crate::accounts::{self, Refused, Snapshot, Store, cookies, password};
+use crate::cli::shown::{self, ShownCommand};
 use crate::logthrottle::Throttle;
 use axum::Json;
 use axum::extract::rejection::{ExtensionRejection, FormRejection};
@@ -92,7 +93,7 @@ pub(super) struct AccountsPanel {
     /// Signed in with the API token: the forms are left out.
     pub(super) token: bool,
     /// The command that resets a forgotten password on the server.
-    pub(super) reset_command: String,
+    pub(super) reset_command: ShownCommand,
 }
 
 /// `secs` (unix) in the process-wide zone, `YYYY-MM-DD HH:MM PST`.
@@ -157,10 +158,7 @@ impl AccountsPanel {
             closed,
             me: None,
             token: false,
-            reset_command: crate::resources::hf_token::cli_command_for(
-                &state.config_path,
-                "user reset-password <name>",
-            ),
+            reset_command: shown::shown_for(&state.config_path, "user reset-password NAME"),
         }
     }
 
@@ -500,7 +498,7 @@ async fn reauth<T: Send + 'static>(
 fn after_wrong(state: Option<&lockout::State>) -> &'static str {
     match state {
         Some(s) if s.failures >= lockout::DELAY_AFTER => {
-            "; the account now waits before each attempt (`blue-onyx-prism user unlock <name>` on \
+            "; the account now waits before each attempt (`blue-onyx-prism user unlock NAME` on \
              the server clears it)"
         }
         _ => "",

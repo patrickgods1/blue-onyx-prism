@@ -63,13 +63,15 @@ needs internet access once; the web UI shows the progress.
 
 ### First sign-in
 
-1. On the server, as the service's account, run `blue-onyx-prism setup-code --config <the service's config>`.
-   It prints a one-time code, the HTTPS addresses and the certificate's fingerprint
-   ([The first start](docs/guides/network-and-accounts.md#the-first-start)).
-2. Open `https://localhost:32169/`. The browser warns once about the self-signed certificate: check that its
-   fingerprint is the one printed
-   ([Trusting the certificate](docs/guides/network-and-accounts.md#trusting-the-certificate)).
-3. Enter the code and create the first account.
+1. Open `https://localhost:32169/` on the server, or `https://<server address>:32169/` on another computer of
+   your network. The browser warns once that it does not know the certificate: that is expected, go on to the
+   page.
+2. The page shows a command for your system, with a Copy button, and says how to run it. Run it on the server. It
+   prints a one-time setup code and the certificate's fingerprint. Without the page: the
+   [command for each system](docs/guides/troubleshooting.md#config-file-log-and-commands-on-each-system).
+3. Check that the fingerprint your browser shows is the one printed
+   ([Trusting the certificate](docs/guides/network-and-accounts.md#trusting-the-certificate)), then enter the
+   code and create the first account ([The first start](docs/guides/network-and-accounts.md#the-first-start)).
 
 ### Blue Iris setup
 

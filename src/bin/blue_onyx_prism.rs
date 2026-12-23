@@ -18,7 +18,7 @@
 )]
 #![deny(unsafe_code)]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use blue_onyx_prism::backend::{CoreOptions, DeviceSpec, OrtOptions, Runtimes, load_guard, select};
 use blue_onyx_prism::cli::{self, Cli, Command};
 use blue_onyx_prism::config::{Config, LogLevel, ModelConfig};
@@ -116,14 +116,13 @@ fn service_config(cli: &Cli, config: Option<PathBuf>, what: &str) -> Result<Conf
         ..cli.clone()
     };
     let file = config_path(&cli);
-    if !file.is_file() {
-        anyhow::bail!(
+    Config::load_if_there(&file)?.with_context(|| {
+        format!(
             "there is no config file at {}, so the service's {what} cannot be found; pass the \
              service's config with --config <file> (it is named in the service's start command)",
             file.display()
-        );
-    }
-    read_config(&cli)
+        )
+    })
 }
 
 /// `admin-token`: the token on stdout, nothing else there. No config file means this is not the
@@ -260,15 +259,14 @@ fn read_config(cli: &Cli) -> Result<Config> {
 /// the path is named.
 fn config_with_model(cli: &Cli) -> Result<Config> {
     let file = config_path(cli);
-    let mut config = read_config(cli)?;
-    if file.exists() {
-        config.seed_default_model();
-    } else {
+    let Some(mut config) = Config::load_if_there(&file)? else {
         eprintln!(
             "No config file at {}. For a service, name its config file: --config <file>",
             file.display()
         );
-    }
+        return Ok(Config::default());
+    };
+    config.seed_default_model();
     Ok(config)
 }
 

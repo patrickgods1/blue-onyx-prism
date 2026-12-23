@@ -88,7 +88,7 @@ pub enum Refused {
     #[error("no account has that name; `blue-onyx-prism user list` shows them")]
     UnknownName,
     #[error(
-        "there are no accounts yet: create the first one with `blue-onyx-prism user add <name>` \
+        "there are no accounts yet: create the first one with `blue-onyx-prism user add NAME` \
          or with the setup code (`blue-onyx-prism setup-code`)"
     )]
     NoAccounts,
@@ -241,7 +241,7 @@ fn parse(text: &[u8], path: &Path) -> Result<Users> {
         anyhow::anyhow!(
             "{} is damaged ({what}), so nobody can sign in to the web UI and setup stays \
              closed. Restore it from a backup, or reset an account's password with \
-             `blue-onyx-prism user reset-password <name>` once it reads again; to start over, \
+             `blue-onyx-prism user reset-password NAME` once it reads again; to start over, \
              delete the file (then `blue-onyx-prism setup-code`). It is never replaced \
              automatically",
             path.display()
@@ -287,9 +287,9 @@ fn read_file(path: &Path) -> Result<Option<Users>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!(
             "could not read {} ({e}), so nobody can sign in to the web UI and setup stays \
-             closed; run this as the service's account (the folder is readable by it and \
-             administrators only)",
-            path.display()
+             closed{}",
+            path.display(),
+            crate::cli::shown::if_refused(path, &e)
         ),
     };
     let mut bytes = Vec::new();
@@ -297,8 +297,7 @@ fn read_file(path: &Path) -> Result<Option<Users>> {
         .read_to_end(&mut bytes)
         .with_context(|| {
             format!(
-                "reading {}, so nobody can sign in to the web UI; run this as the service's \
-                 account",
+                "reading {}, so nobody can sign in to the web UI",
                 path.display()
             )
         })?;
@@ -578,9 +577,9 @@ impl Cached {
             Ok(s) => s,
             Err(e) => {
                 return Arc::new(Snapshot::Broken(format!(
-                    "could not read {} ({e}), so nobody can sign in to the web UI; check that \
-                     the service's account may read it",
-                    self.path.display()
+                    "could not read {} ({e}), so nobody can sign in to the web UI{}",
+                    self.path.display(),
+                    crate::cli::shown::if_refused(&self.path, &e)
                 )));
             }
         };

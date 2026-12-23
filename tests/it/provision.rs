@@ -21,7 +21,7 @@ use blue_onyx_prism::resources::catalog::{
     Layout, OPENVINO_RUNTIME_ID, Part, Provides, Resource, ResourceKind,
 };
 use blue_onyx_prism::resources::provision::{ProvisionOptions, Provisioner};
-use blue_onyx_prism::resources::resolve::{FETCH_FOR_CONFIG, Installed, annotate_selection};
+use blue_onyx_prism::resources::resolve::{Installed, annotate_selection};
 use blue_onyx_prism::startup::ModelState;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -203,13 +203,15 @@ fn auto_download_off_fails_with_the_command() {
     let root = common::temp_dir("manual");
     let mut cfg = config(&root, None);
     cfg.auto_download = false;
+    let file = root.join("my_config.json");
     let prov = Provisioner::with_options(ProvisionOptions {
         extra_models: vec![res],
-        ..ProvisionOptions::default()
+        ..ProvisionOptions::for_config(&file)
     });
     let plan = prov.prepare(&cfg, None);
     assert!(plan.has_needs());
     assert!(prov.manager().is_none(), "nothing is downloaded");
+    let fetch = blue_onyx_prism::cli::shown::shown_for(&file, "fetch --for-config");
     let metrics = std::sync::Arc::new(Metrics::new("test"));
     let token = CancellationToken::new();
     // Starts even when no runtime is installed here: the models are reported, not fatal.
@@ -217,8 +219,10 @@ fn auto_download_off_fails_with_the_command() {
     let w = reg.by_name("fixture-model").unwrap();
     match w.state.get() {
         ModelState::Failed(msg) => {
-            assert!(msg.contains(FETCH_FOR_CONFIG), "{msg}");
             assert!(msg.contains("Model fixture-model"), "{msg}");
+            // The whole command of this service, with its config file, and how to run it.
+            assert!(msg.contains(&fetch.command), "{msg}");
+            assert!(msg.contains(&fetch.note), "{msg}");
         }
         other => panic!("{other:?}"),
     }

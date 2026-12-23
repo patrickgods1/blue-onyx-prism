@@ -345,7 +345,9 @@ flowchart TD
 
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
 - Every UI writer goes through `save_config`; saving is last write wins.
-- "File, else default" loading is `Config::load_or_default`.
+- "File, else default" loading is `Config::load_or_default` (`load_if_there` tells the two apart). A file this
+  account may not look for (the service's folder is closed to others) is an error that says how to run the
+  command (`cli::shown::if_refused`), never "no file": the command would answer for the default config.
 - **A file without models means the default model**, IPcam-general, wherever the service reads it. The start
   writes it to the file (`cli::seed_default_model`). A check of the disk and a restart add it in memory only
   (`Config::seed_default_model`), since the file is the user's; the next save from a page writes it. So an
@@ -781,6 +783,19 @@ User view: [Signing in](guides/network-and-accounts.md#signing-in) and
 
 User view:
 [Other sites, host names and proxies](guides/network-and-accounts.md#other-sites-host-names-and-proxies).
+
+### Commands shown to a person
+
+- **`cli/shown.rs` words every command that a page, the log or an error tells a person to run**: the whole line
+  for this install (`shown_for`: exe folder, config file, account) and one note on how to run it there
+  (`ShownCommand`). Windows installed as a service: PowerShell as administrator; by hand: without. Linux and
+  macOS: `sudo -u <account>`. In a container (`system_info::in_container`, the one reader of
+  `BOP_IN_CONTAINER`): `docker exec`, with `-it` only for a command that asks something.
+- An error that knows no command (`users.json` refused) ends with `if_refused`: the account that owns the folder,
+  never the one that ran the command.
+- A command to copy has `NAME` where a name goes, never `<name>`, which a shell takes for a file.
+- **`/setup` shows the line, `/login` never does**: whoever reaches the port reads `/login`, so its text is fixed
+  and names no folder, config file, account or container. `/setup` is open only while no account exists.
 
 ### Sign-in attempts and lockout
 
@@ -2042,6 +2057,9 @@ Key files: `server/train/`, `templates/train/`, `assets/train-area.js`, `server/
   - on Jobs, for a job;
   - on Review;
   - for the model steps (`benchmark_model`, `use_model`) on Collect, Import, Auto-label and Refine.
+- **A machine that cannot train says so before anyone collects for weeks**: Home beside *Turn on collecting*,
+  the Collect tab under its switch, and the steps that lead to collecting. One wording,
+  `Capability::no_training_note`; the hardware is read at the start, so it is never "not known yet".
 
 ### Summary route
 
@@ -2705,6 +2723,10 @@ API token; `#accounts` and `#admin-token` open it.
 (`''`/`muted`/`ok`/`error`/`alert`) is swapped on the slot's own classes. `bn-msg` lines box ok / error as
 `notice` / `bn-error`.
 
+`copy` is the one way the pages copy: the clipboard, else the old copy command, else the text is selected and
+the line says which key copies it. `copyButtons` (live.js calls it on every page) turns on each
+`button[data-copy="<id>"]`, which the macro `ui::command` writes beside a shown command, `hidden` until then.
+
 **PrismFmt.** `PrismFmt` has `bytes` (SI), `gib` (for MiB figures), `duration`, `num`, `plural` and `cap`.
 bench-core.js and train-metrics.js look it up when a format runs, because src tests load them without dom.js.
 sort.js stays standalone, because it is inlined into exported reports.
@@ -3095,7 +3117,7 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 - **The archive's unit file hides the package's.** `install_systemd.sh` writes
   `/etc/systemd/system/blue-onyx-prism.service`, which systemd prefers to the package's in `/usr/lib`. The deb
   and rpm scripts, on an install and on an upgrade, move it aside when it is what `bop_install_unit` writes for
-  its program folder, and enable the service again only if it was (`bop_unhide_unit`). Any other file, a link,
+  its program folder (comments aside: they change between versions), and enable the service again only if it was (`bop_unhide_unit`). Any other file, a link,
   and every one where systemd does not run stay, with a warning. A link to `/dev/null` stays without one: the
   admin masked the unit. Drop-ins stay.
 - Removing a package or purging ends what else runs as the account before its data and the account go.

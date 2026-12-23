@@ -192,6 +192,10 @@ pub(crate) struct Summary {
     pub(crate) jobs: JobCounts,
     /// This machine can train.
     pub(crate) can_train: bool,
+    /// Why not, for the steps that lead to it
+    /// ([`crate::training::capability::Capability::no_training_note`]).
+    #[serde(skip)]
+    pub(crate) no_training: Option<&'static str>,
     /// This machine can run the open-vocabulary labelers.
     pub(crate) can_autolabel: bool,
     /// Why the folder under review cannot be used (an unplugged drive), as the page words it.
@@ -423,9 +427,7 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
         return step(
             "cannot_train",
             TRAIN,
-            "This machine cannot train: it needs an NVIDIA GPU or Apple silicon. Your exports can \
-             still be used on another machine."
-                .to_string(),
+            format!("Your export is ready.{}", cannot_train_here(s)),
             "/train/train".to_string(),
             "Why not",
         );
@@ -442,7 +444,10 @@ pub(crate) fn next_step(s: &Summary) -> NextStep {
     step(
         "done",
         COLLECT,
-        "All caught up. Turn on collecting to gather more frames from your cameras.".to_string(),
+        format!(
+            "All caught up. Turn on collecting to gather more frames from your cameras.{}",
+            cannot_train_here(s)
+        ),
         "/train/collect".to_string(),
         "Turn on collecting",
     )
@@ -520,11 +525,19 @@ fn collect_or_import(s: &Summary) -> NextStep {
         step(
             "start_collecting",
             COLLECT,
-            "No frames yet. Turn on collecting, or import footage you already have.".to_string(),
+            format!(
+                "No frames yet. Turn on collecting, or import footage you already have.{}",
+                cannot_train_here(s)
+            ),
             "/train/collect".to_string(),
             "Turn on collecting",
         )
     }
+}
+
+/// The sentence for a step that leads to weeks of collecting on a machine that cannot train.
+fn cannot_train_here(s: &Summary) -> String {
+    s.no_training.map(|n| format!(" {n}")).unwrap_or_default()
 }
 
 /// The dataset check's open wrong-class (`relabel`) and missing-box (`add`) suggestions, before any
@@ -1307,6 +1320,7 @@ pub(super) fn summary_of(
             job: current_job(&runs, &tasks),
             jobs: job_counts(&jobs::view(&runs, &tasks, &|_| None, &jobs::beside(state))),
             can_train: cap.available,
+            no_training: cap.no_training_note(),
             can_autolabel: cap.accelerator.is_some(),
         },
         tally,
@@ -1628,6 +1642,49 @@ mod tests {
 
     fn key(s: &Summary) -> &'static str {
         next_step(s).key
+    }
+
+    /// Before anyone collects for weeks: the step that leads to it says that this machine cannot
+    /// train, once, and says nothing of it where it can.
+    #[test]
+    fn turning_on_collecting_says_that_this_machine_cannot_train() {
+        const NOTE: &str = "This machine cannot train, says the capability.";
+        let no = Summary {
+            can_train: false,
+            no_training: Some(NOTE),
+            ..counted()
+        };
+        let caught_up = Summary {
+            frames_collected: 80,
+            frames_reviewed: 80,
+            exported_frames: 80,
+            exports: 1,
+            runs: 1,
+            ..no.clone()
+        };
+        for s in [no.clone(), caught_up.clone()] {
+            let n = next_step(&s);
+            assert_eq!((n.label.as_str(), n.tab), ("Turn on collecting", COLLECT));
+            assert_eq!(n.text.matches(NOTE).count(), 1, "{}", n.text);
+            let yes = Summary {
+                can_train: true,
+                no_training: None,
+                ..s
+            };
+            assert!(
+                !next_step(&yes).text.contains("train"),
+                "{:?}",
+                next_step(&yes)
+            );
+        }
+        // The export's own step uses the same words.
+        let exported = Summary {
+            runs: 0,
+            ..caught_up
+        };
+        let n = next_step(&exported);
+        assert_eq!(n.key, "cannot_train");
+        assert!(n.text.contains(NOTE), "{}", n.text);
     }
 
     #[test]

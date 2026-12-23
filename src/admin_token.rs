@@ -31,8 +31,8 @@
 //! replaced by `--rotate` with it ([`for_metrics_command`]). A scraper's config then holds a
 //! credential that reads metrics and nothing else.
 
+use crate::cli::shown::{self, ShownCommand};
 use crate::config::Config;
-use crate::resources::hf_token;
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -243,9 +243,10 @@ fn is_token(text: &[u8]) -> bool {
 fn unreadable(path: &Path, e: &std::io::Error) -> anyhow::Error {
     let (what, command) = names(path);
     anyhow::anyhow!(
-        "could not read {what} in {} ({e}), so no request passes with it; run this as the \
-         service's account, or replace the file with `{command} --rotate`",
-        path.display()
+        "could not read {what} in {} ({e}), so no request passes with it{}. `{command} --rotate` \
+         replaces the file",
+        path.display(),
+        shown::if_refused(path, e)
     )
 }
 
@@ -394,8 +395,8 @@ pub fn for_metrics_command(config: &Config, rotate_it: bool) -> Result<AdminToke
 }
 
 /// The command that prints the token of the service using the config at `config`.
-pub fn read_command(config: &Path) -> String {
-    hf_token::cli_command_for(config, "admin-token")
+pub fn read_command(config: &Path) -> ShownCommand {
+    shown::shown_for(config, "admin-token")
 }
 
 #[cfg(test)]

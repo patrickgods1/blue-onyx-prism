@@ -752,6 +752,11 @@ details.row-menu.in-place .row-menu-items { position: static; margin-top: var(--
 /* Sign-in and first-account forms: one column, phone-wide fields. */
 form.auth-form { max-width: 28rem; }
 form.auth-form input { width: 100%; box-sizing: border-box; }
+/* A command to copy (ui::command): whole, never cut at the edge; the button beside it, under it on a phone. */
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin: var(--sp-2) 0 var(--sp-3); }
+.cmd pre { flex: 0 1 auto; min-width: 0; margin: 0; padding: var(--sp-2) var(--sp-3); max-height: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd pre code { padding: 0; background: none; }
+.cmd button { flex: none; margin: 0; }
 code.fingerprint { overflow-wrap: anywhere; }
 /* Config page, Accounts card: the list, then its forms side by side (one column on phones). */
 #accounts code { overflow-wrap: anywhere; }

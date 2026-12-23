@@ -23,8 +23,27 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   October 2029). It comes with the same one rebuild; the service installs it itself, and your system's Python is not
   touched. The old one (under 100 MB, in `tools/python`) stays until you remove the toolchain.
 
+- **Every command the pages show says how to run it on your system, with a Copy button.** "Run this as the
+  service's account" said little to someone who is no administrator by trade. The setup page, Config's
+  *Accounts* tab, the SAM 3 panel and the log now say which window to open and what it asks for. In Docker they show
+  the `docker exec` line instead of a `sudo` line that cannot work there. The sign-in page says how to reset a
+  forgotten password on each system, with a link to the guide.
+- **A machine that cannot train a model says so before you collect.** Home, the Collect tab and *Suggested next*
+  say it beside *Turn on collecting*, and that the frames can be trained on another machine. It used to come up
+  only once an export was ready.
+- **Config's Night / IR section says what acts by day too.** Only the two thresholds are for night. The person
+  width/height limits, the potted plant rule and static-box suppression work in daylight as well, where a width/height
+  limit can lose a person who lies, sits or crouches. Nothing changed in what they do.
+- **Linux: the comments in the service's unit file say to put your own settings in a drop-in**
+  (`sudo systemctl edit blue-onyx-prism`), which updates keep, not in the file itself.
+
 ### Fixed
 
+- **A command run without the right to read the service's config file no longer answers for an empty one.**
+  `list-resources` said "Everything the config needs is installed.", and `setup-code` that there is no config file.
+  They now say that the file could not be read, and what to put in front of the command.
+- **With `auto_download` off, the message of a missing download shows the whole command**, with the program's folder
+  and the service's config file. The short one looked at another config file.
 - **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
   you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
   the log said so. The next save on any page then replaced the file, with every other edit in it, and without

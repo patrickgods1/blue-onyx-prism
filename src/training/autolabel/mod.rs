@@ -57,11 +57,12 @@ pub mod triage;
 pub use job::AutolabelJob;
 
 use super::capability::Capability;
+use crate::cli::shown::ShownCommand;
 use crate::collect::labels::queue::Filters;
 use crate::config::Config;
 use crate::resources::catalog::{self as res_catalog, Platform, Resource};
 use crate::resources::export::train::{self as env, TrainPaths};
-use crate::resources::hf_token::{self, LoginCommand, Lookup};
+use crate::resources::hf_token::{self, Lookup};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -695,7 +696,7 @@ impl AutolabelRequest {
 /// Why a SAM 3 run could not get its weights, with what to do; None when it can: every file is on
 /// disk (`parts_on_disk`: adopted by hash, nothing is downloaded), or there is a token to try.
 /// Whether that token has access only the download can tell.
-fn sam3_problem(parts_on_disk: bool, lookup: &Lookup, login: &LoginCommand) -> Option<String> {
+fn sam3_problem(parts_on_disk: bool, lookup: &Lookup, login: &ShownCommand) -> Option<String> {
     if parts_on_disk || lookup.token().is_some() {
         return None;
     }
@@ -1779,7 +1780,7 @@ mod tests {
 
     #[test]
     fn sam3_with_no_way_to_get_it_names_the_login() {
-        let login = LoginCommand {
+        let login = ShownCommand {
             command: "bop --config c.json hf-login".into(),
             note: "Run it in PowerShell.".into(),
         };

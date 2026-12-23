@@ -1875,6 +1875,88 @@ fn setup_body(code: &str, user: &str, pw: &str, pw2: &str) -> String {
 
 const NEW_PW: &str = "a fresh long passphrase here";
 
+/// In a container the setup page shows `docker exec`, on every system it says how to run the first
+/// command and each command has a Copy button, hidden until the script shows it.
+#[test]
+fn the_setup_page_says_how_to_run_its_commands_here() {
+    use crate::cli::shown::CommandPlace;
+    let docker = CommandPlace {
+        os: "linux",
+        exe_dir: "/app",
+        config: "/app/config/blue_onyx_prism_config.json",
+        account: None,
+        container: true,
+    };
+    let linux = CommandPlace {
+        exe_dir: "/opt/blue-onyx-prism",
+        account: Some("blueonyx"),
+        container: false,
+        ..docker
+    };
+    let page = |place| askama::Template::render(&SetupTemplate::of(place, "", None)).unwrap();
+    let html = page(&docker);
+    assert!(html.contains("docker exec blue-onyx-prism /app/"), "{html}");
+    assert!(html.contains("runs Docker"), "{html}");
+    assert!(!html.contains("sudo"), "{html}");
+    let html = page(&linux);
+    assert!(html.contains("sudo -u"), "{html}");
+    let note = html.find("terminal on the server").expect(&html);
+    assert!(
+        note < html.find("setup-code").unwrap(),
+        "the note comes first"
+    );
+    for html in [page(&docker), page(&linux)] {
+        assert!(!html.contains("service&#39;s account"), "{html}");
+        for id in ["setup-command", "fingerprint-command"] {
+            assert!(
+                html.contains(&format!("data-copy=\"{id}\"")),
+                "{id}: {html}"
+            );
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
+        }
+        assert_eq!(html.matches(" hidden>Copy</button>").count(), 2, "{html}");
+    }
+}
+
+/// The sign-in page is read by whoever reaches the port: it says how a forgotten password is
+/// reset on every system, and nothing about this one (no folder, config file, account, container).
+#[tokio::test]
+async fn the_login_page_says_nothing_about_this_server() {
+    let state = test_state();
+    let wrong = login(REMOTE, creds("nobody", "not the password at all"), true);
+    let pages = [
+        call(&state, anon(REMOTE, "GET", "/login", true)).await.2,
+        call(&state, wrong).await.2,
+    ];
+    let account = std::env::var("USER").unwrap_or_else(|_| "blueonyx".into());
+    for b in pages {
+        let html = text(&b);
+        for want in [
+            "user reset-password NAME",
+            "Windows",
+            "Linux",
+            "macOS",
+            "Docker",
+        ] {
+            assert!(html.contains(want), "{want}: {html}");
+        }
+        assert!(
+            html.contains("docs/guides/troubleshooting.md#the-password-is-forgotten-or-the-sign-in-page-says-to-wait"),
+            "{html}"
+        );
+        for secret in [
+            crate::exe_dir().display().to_string(),
+            state.config_path.display().to_string(),
+            root(&state).display().to_string(),
+            format!("sudo -u '{account}'"),
+            "docker exec".to_string(),
+            "BOP_IN_CONTAINER".to_string(),
+        ] {
+            assert!(!html.contains(&secret), "{secret}: {html}");
+        }
+    }
+}
+
 /// The setup page explains the code and the certificate check, and never shows a fingerprint
 /// itself (one served by the page would prove nothing: a page in the middle shows its own).
 #[tokio::test]
