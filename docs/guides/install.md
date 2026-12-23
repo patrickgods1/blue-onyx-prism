@@ -273,10 +273,14 @@ The commands use the same code the service uses:
   [restart the service](#controlling-the-service) (Docker: `docker restart blue-onyx-prism`). When a missing
   runtime or model is downloaded on the web UI's Config page instead, the service loads it by itself; an update
   of a runtime in use waits for a restart, and the page says so.
-- **Offline / air-gapped:** set `"auto_download": false`, run `fetch --for-config` on a machine with
-  network (same OS/arch, and a copy of this config file passed with `--config`; without it nothing is
-  downloaded), then copy the whole directory. `list-resources` on the target
-  shows anything still missing.
+- **Offline / air-gapped:** set `"auto_download": false` in the config file and copy the file to a machine with
+  network and the same OS and architecture. In the copy, set `download_dir` to a new, empty folder there (in the
+  config of an installed service it names the service's data folder). Run `fetch --for-config` with
+  `--config <the copy>`; without it nothing is downloaded. Then copy everything from that folder into the data
+  folder of the offline machine (a program started by hand: into its own folder) and
+  [restart the service](#controlling-the-service). If the service may not read the files:
+  [give them to it](troubleshooting.md#the-service-may-not-read-its-own-files). `list-resources` there shows
+  anything still missing.
 - **Web UI:** the Config page has a *Resources* card, grouped into Runtimes, GPU libraries, Models
   by family (YOLOv5, RT-DETRv2, D-FINE, RF-DETR) and *Local models (not in config)* (`.onnx` / `.xml`
   files in `models_dir` that no config entry uses, e.g. exports made by hand), with state, size,
@@ -810,8 +814,9 @@ only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), 
   `blue_onyx_prism_config.json` and `models/`; for the rest see "Data from running the program by hand" above.
 - To change from the archive to the deb or rpm package, install the package over it. The archive's unit file in
   `/etc/systemd/system` would hide the package's, so the package renames it to
-  `blue-onyx-prism.service.from-archive`. One that you edited, that is a link or that is from another release
-  stays: the package prints a warning with the commands that put it aside. A masked unit stays masked. Removing
+  `blue-onyx-prism.service.from-archive`. One that is a link or whose settings differ from the package's (you
+  edited it, or it is from another release) stays: the package prints a warning with the commands that put it
+  aside. A masked unit stays masked. Removing
   or purging the package leaves the `.from-archive` file; systemd does not read it, so you can delete it at any
   time. If the config still names runtime folders of the archive that you delete later, the service downloads
   its own; Home then warns until you remove `openvino_dir` / `onnxruntime_dir`.

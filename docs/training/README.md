@@ -147,7 +147,7 @@ On the other machine, the export in, and after the training the model out:
 
 ```sh
 sudo mkdir -p "${DATA:?}/training/exports" && sudo cp -R "EXPORT" "$DATA/training/exports/" &&
-  sudo chown -hR "$SERVICE:" "$DATA/training/"
+  sudo chown -hR "$SERVICE:$SERVICE" "$DATA/training/"
 ```
 
 ```sh

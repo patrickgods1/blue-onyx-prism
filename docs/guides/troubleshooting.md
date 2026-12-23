@@ -331,21 +331,29 @@ sudo chown -hR blueonyx: /var/lib/blue-onyx-prism/
 macOS:
 
 ```sh
-sudo chown -hR _blueonyx: /usr/local/var/blue-onyx-prism/
+sudo chown -hR _blueonyx:_blueonyx /usr/local/var/blue-onyx-prism/
 ```
 
-Windows:
+If a backup program keeps its copies as hard links on the same disk, install the same version again instead: the
+installer gives the files back too, and leaves hard-linked ones alone.
 
-1. Run the installer (`.msi`) of the version you have again and choose *Repair*. It sets the rights of the data
-   folder and of `auth` again. Installed from the archive: run `scripts\install_service.ps1` again, with the same
-   options as the first time.
-2. If the log still names a file, open PowerShell as administrator and put the file's path from the log in place
-   of `FILE`. The file then gets the rights of its folder; one in `auth` stays closed to everybody but the service
-   and administrators:
+Windows, in PowerShell started as administrator:
 
-   ```powershell
-   icacls "FILE" /reset /L
-   ```
+- **The log names a file.** Put its path from the log in place of `FILE`. It then gets the rights of its folder; a
+  file in `auth` stays closed to everybody but the service and administrators:
+
+  ```powershell
+  icacls "FILE" /reset /L
+  ```
+
+- **A whole folder in the data folder, such as `dataset`.** Rename it and copy it back under its old name with
+  `Copy-Item -Recurse`. A copy gets the right rights, a moved folder keeps its old ones. Delete the renamed one
+  once everything works.
+- **The log names the data folder itself or `auth`.** Run the installer (`.msi`) of your version again and choose
+  *Repair*. Installed from the archive: `Stop-Service BlueOnyxPrismService`, then `scripts\install_service.ps1`
+  with the same options as the first time. Both set the rights of these two folders again. If they stop with an
+  error instead, because the data folder was put there by hand, the error (for the `.msi`, its log) says what to
+  do.
 
 Docker, on the machine that runs it (with `sudo` in front if Docker answers "permission denied"):
 
@@ -354,10 +362,11 @@ docker run --rm --user 0 --volumes-from blue-onyx-prism --entrypoint chown blue-
 ```
 
 Unpacked and started by hand: the files belong to the user who starts the program. On Linux and macOS, files of
-another user are there mostly after one start with `sudo`; in the program's folder:
+another user are there mostly after one start with `sudo`. Go to the program's folder in a terminal (`cd`); the
+line does nothing anywhere else:
 
 ```sh
-sudo chown -hR "$(id -un):" .
+test -f blue-onyx-prism && sudo chown -hR "$(id -un):" .
 ```
 
 ## The service does not start after a change to the config file
