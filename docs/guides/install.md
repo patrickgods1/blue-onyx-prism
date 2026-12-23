@@ -701,14 +701,54 @@ N=blue-onyx-prism-$V-linux-x86_64
 sha256sum -c $N.tar.gz.sha256 &&
   tar -xzf $N.tar.gz &&
   test -x $N/blue-onyx-prism &&
-  sudo rm -rf /opt/blue-onyx-prism &&
+  { test ! -e /opt/blue-onyx-prism ||
+    sudo mv /opt/blue-onyx-prism /opt/blue-onyx-prism.old-$(date +%Y%m%d-%H%M%S); } &&
   sudo cp -r $N /opt/blue-onyx-prism &&
   sudo /opt/blue-onyx-prism/scripts/install_systemd.sh
 ```
 
-It checks and extracts the archive, puts the program in place and installs the service. If a step fails, the
-rest does not run: correct what it says and paste the whole block again. It replaces the program folder, so
-what you put there by hand goes, such as an ONNX Runtime from `setup-onnxruntime` without `--config`.
+It checks and extracts the archive, moves a program folder that is already there aside, puts the new one in
+its place and installs the service. It deletes nothing. If a step fails, the rest does not run: correct what
+it says and paste the whole block again.
+
+**The old program folder** is then `/opt/blue-onyx-prism.old-<date and time>`, with everything you ever put
+there. Once the new version runs, look what is there, and look inside:
+
+```sh
+ls -d /opt/blue-onyx-prism.old-*
+ls -a /opt/blue-onyx-prism.old-<date and time>
+```
+
+If it holds a `dataset`, `training` or `auth` folder, or a config whose settings you miss, someone ran the
+program by hand there: first move that data (next paragraph). Then delete the folder by its full name:
+`sudo rm -rf /opt/blue-onyx-prism.old-<date and time>`.
+
+**Data from running the program by hand** lies in the folder that program ran in, and the service does not see
+it: its own data is in `/var/lib/blue-onyx-prism`. These steps are only for a service that you have not used
+yet: the copy replaces files of the same name, so a service in use would lose accounts, labels or training runs
+of its own. If yours is in use, copy nothing and keep the old folder.
+
+1. Stop the service and copy the data, with that folder as `OLD`. `cp` names the folders that are not there;
+   that does no harm:
+
+   ```sh
+   OLD=/opt/blue-onyx-prism.old-<date and time>
+   sudo systemctl stop blue-onyx-prism
+   sudo cp -r $OLD/dataset $OLD/training $OLD/auth $OLD/models $OLD/.training-runs.json /var/lib/blue-onyx-prism/
+   ```
+2. Put the old config where the script looks for one, and the service's new config aside, since the script
+   never replaces one:
+
+   ```sh
+   sudo cp $OLD/blue_onyx_prism_config.json /opt/blue-onyx-prism/ &&
+     sudo mv /var/lib/blue-onyx-prism/blue_onyx_prism_config.json /var/lib/blue-onyx-prism/config-before.json
+   ```
+3. With `sudo nano`, search `/opt/blue-onyx-prism/blue_onyx_prism_config.json` and
+   `/var/lib/blue-onyx-prism/training/runs.json` for full paths into the folder the program ran in, by the
+   name it had then, and put `/var/lib/blue-onyx-prism` in that folder's place.
+4. Run `sudo /opt/blue-onyx-prism/scripts/install_systemd.sh` again. It takes over the config with the
+   service's own folders in it (or prints what you must still change), gives the files to `blueonyx` and
+   starts the service. Delete the old folder once Home and *Train* show your data.
 
 The script creates the user `blueonyx` (in the `render` and `video` groups), and enables and starts the
 service. Its log: `journalctl -u blue-onyx-prism -f`. To remove the service:
@@ -738,7 +778,7 @@ only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), 
 - To use another ONNX Runtime flavor (CUDA), remove `onnxruntime_dir` from the config, and the service
   downloads it into `/var/lib/blue-onyx-prism`.
 - If you ran the program by hand in the extracted folder before, the first install takes over its
-  `blue_onyx_prism_config.json` and `models/`.
+  `blue_onyx_prism_config.json` and `models/`; for the rest see "Data from running the program by hand" above.
 - To change from the archive to the deb or rpm package, install the package over it. The archive's unit file in
   `/etc/systemd/system` would hide the package's, so the package renames it to
   `blue-onyx-prism.service.from-archive`. One that you edited, that is a link or that is from another release
@@ -775,18 +815,26 @@ shasum -a 256 -c $N.tar.gz.sha256 &&
   tar -xzf $N.tar.gz &&
   test -x $N/blue-onyx-prism &&
   xattr -dr com.apple.quarantine $N &&
-  sudo rm -rf /usr/local/blue-onyx-prism &&
+  { test ! -e /usr/local/blue-onyx-prism ||
+    sudo mv /usr/local/blue-onyx-prism /usr/local/blue-onyx-prism.old-$(date +%Y%m%d-%H%M%S); } &&
   sudo cp -r $N /usr/local/blue-onyx-prism &&
   sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh
 ```
 
 This is the [Linux block](#linux-service-systemd) for macOS, and what is said there holds here: paste it again
-after a failure, and for a newer version. The `xattr` line removes the mark that browsers put on a download;
-with it macOS does not run these programs, which are not notarized. The service starts now and at every boot.
+after a failure and for a newer version, look into the `.old-` folder before you delete it, and move data from
+running the program by hand. The folders here are `/usr/local/blue-onyx-prism` and
+`/usr/local/var/blue-onyx-prism`, the script is `install_launchd.sh`, and
+`sudo /usr/local/blue-onyx-prism/blue-onyx-prism service stop` stops the service.
+
+If you find a `.tar` file or a folder instead of the `.tar.gz`, Safari has unpacked the download: switch off
+*Open "safe" files after downloading* in its settings (*General*) and download it again. The `xattr` line
+removes the mark that browsers put on a download; with it macOS does not run these programs, which are not
+notarized. The service starts now and at every boot.
 
 To remove it: `sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh` removes the daemon and the
-program folder (`--keep-program` keeps that) and keeps the data (`--purge` deletes the data, the logs and the
-account too).
+program folder with everything in it (`--keep-program` keeps that) and keeps the service's data (`--purge`
+deletes the data, the logs and the account too).
 
 - The daemon runs as the hidden role account `_blueonyx` (created by the script, UID below 500).
 - The program in `/usr/local/blue-onyx-prism` stays owned by root.
@@ -992,19 +1040,20 @@ install it over the old version:
 | Fedora / RHEL | `sudo dnf install ./blue-onyx-prism-<version>-1.x86_64.rpm` | Only if it was running before |
 
 If the Windows setup ends with an error, it has changed nothing; if the old version does not run, start it
-from the tray icon. One cause is a service that needs more than 30 s to stop, for example while it compiles a
-model: wait until Home says *Ready*, then run setup again.
+from the tray icon (if that is gone, open *Blue Onyx Prism* from the Start Menu). One cause is a service that
+needs more than 30 s to stop, for example while it compiles a model: wait until Home says *Ready*, then run
+setup again.
 
 **To go back**, but not to 0.2.0 or earlier: uninstall the new version, which [keeps your
 data](#uninstalling-keeps-your-data), put your copy of the config back, and install the old version's file
-from the releases page.
+from the releases page. If you gave the MSI a `PORT=` or `HTTPS_PORT=`, give it again.
 
 ### Upgrade an archive
 
 **A Linux or macOS service.** Download the new archive and its `.sha256` file, and paste the block of the
 first install with the new version in it: [Linux](#linux-service-systemd), [macOS](#macos-service-launchd). If
 you edited the Linux unit file, first move your lines to a drop-in ("Sandbox" there): the script writes that
-file anew.
+file anew. The old program folder is kept; "The old program folder" there says when to delete it.
 
 **To go back**, put your copy of the config back and do the same with the old version's archive.
 
@@ -1076,7 +1125,8 @@ In the `deploy` folder of your copy of the repository, where the install left yo
    - You edited `docker-compose.yml`, for example its ports: `git diff` shows your changes. Put them into
      `docker-compose.override.yml` ("Open the ports" there), then undo them with
      `git restore docker-compose.yml`. Otherwise git refuses the next step
-     (`would be overwritten by checkout`).
+     (`would be overwritten by checkout`). A port line without an address, such as `"32168:32168"`, opens the
+     port on every network: write the host's address in front, and add the line for 32169, as shown there.
 2. Get the new version, build it and start it:
 
    ```sh
@@ -1085,7 +1135,8 @@ In the `deploy` folder of your copy of the repository, where the install left yo
 
    The old container runs until the new image is built.
 
-**To go back**, put your copy of the config back and do step 2 with the old version's number.
+**To go back**, put your copy of the config back and do step 2 with the old version's number, but not to 0.2.0
+or earlier: it has no sign-in, so the ports you opened would show its settings to your whole network.
 
 - **What stays:** the folders `config` and `cache`, `.env`, your override file, and the volumes `data`
   (accounts, certificate, downloads, dataset, training runs) and `models`. **Never run

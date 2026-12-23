@@ -99,6 +99,8 @@ Blue Iris runs on.
    It needs no sign-in. On a server without a screen: `curl http://127.0.0.1:32168/v1/status`.
    - No answer: the service is not running. Start it ([Controlling the
      service](install.md#controlling-the-service)); if it stops again, the log says why.
+   - Another page, or an error page: another program has the port, often CodeProject.AI ([Port 32168 is
+     already in use](#port-32168-is-already-in-use)).
    - `"ready":true`: at least one model can detect. If Home says *Not ready* all the same, the default model
      cannot: follow Home's banner. Else go on with step 2.
    - `"status":"initializing"`: it is still downloading or compiling, which can take minutes the first time.
@@ -147,8 +149,9 @@ By default that is only the machine the service runs on. (In Docker it is the wh
 2. Open the config file on the server ([where it is and
    how](#config-file-log-and-commands-on-each-system)) and search it for `detection_clients`:
    - Not there: put Home's line directly under the first `{`, with a comma at its end.
-   - There: replace the whole entry, up to its `]`, which can be several lines further down, and keep the
-     comma after it. Home's line contains the addresses you allowed before.
+   - There: replace the whole entry and keep the comma after it. The entry ends at its `]`, which can be
+     several lines further down; a value without `[`, such as `"lan"`, ends at its closing quote. Home's line
+     contains the addresses you allowed before.
 
    The Config page shows this setting but cannot change it.
 3. Save. It applies within a few seconds, without a restart, and Home's message goes away.
