@@ -190,6 +190,7 @@ const body = {
 };
 const sandbox = {
   console, Promise, window: win, history: {replaceState() {}}, location: {pathname: '/train/jobs', hash: ''},
+  PrismLive: {onConfig() {}},   // live.js runs without a page here, so it makes only PrismPoll
   fetch(url) {
     return new Promise(resolve => { W.reqs.push({url, resolve}); W.log.push(url); });
   },

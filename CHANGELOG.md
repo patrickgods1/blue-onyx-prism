@@ -25,6 +25,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 
 ### Fixed
 
+- **A mistake in the config file is shown on every page, and a save no longer throws your edits away.** When
+  you edited the file by hand and the service could not use it (a missing comma, a value out of range), only
+  the log said so. The next save on any page then replaced the file, with every other edit in it, and without
+  a save the service did not come up at its next start. Now a red box on every page says what is wrong, and
+  goes away once the file is repaired. The Config page asks before it saves over such a file, and your file is
+  kept beside the new one as `<config file>.bad-<date>-<time>`; every page says where for 10 minutes. When no
+  copy can be kept, nothing is saved. A file the service cannot read is no longer saved over either. A file
+  saved with a UTF-8 byte order mark, as some Windows editors do, now works.
+  [Troubleshooting](docs/guides/troubleshooting.md) says what to do when the service does not start after an
+  edit.
+- **Restart server no longer ends the service when the config file lists no models.** Such a file now means
+  the default model wherever the service reads it, as it did at a start: the model runs as soon as you save
+  the file. The file itself changes only at the next save on a page, or at the next start. `fetch` and
+  `list-resources` count that model too, and say so when there is no config file at the path they were given.
 - **RF-DETR training no longer fails at its final export check although the model is fine.** Where two candidates
   had all but equal scores, PyTorch and ONNX Runtime could list them in a different order, and the check took that
   for different boxes ("the ONNX export's boxes and rfdetr's PyTorch model's disagree"). A run that failed this way

@@ -298,6 +298,110 @@ fn a_runtime_downloaded_after_a_healthy_start_is_loaded() {
     }
 }
 
+/// A run whose models, `m` and what `edit` adds, are on OpenVINO unless they say otherwise.
+fn on_openvino(auto_download: bool, edit: impl FnOnce(&mut Config)) -> Service {
+    Service::new(|c| {
+        c.auto_download = auto_download;
+        c.device = "openvino:cpu".into();
+        edit(c);
+    })
+}
+
+/// The entry of the default model as a config without models gets it.
+fn default_entry(config: &Config) -> ModelConfig {
+    let mut c = Config {
+        models: Vec::new(),
+        ..config.clone()
+    };
+    c.seed_default_model();
+    c.models.remove(0)
+}
+
+/// Edit the config file by hand; the store has read it when this returns.
+fn edit_by_hand(s: &Service, edit: impl FnOnce(&mut Config)) {
+    let store = &s.process.parts.config;
+    let mut file = store.snapshot().1;
+    edit(&mut file);
+    file.save(store.path()).unwrap();
+    assert!(store.check_disk().is_some());
+}
+
+/// Nobody picked the default model of a file without models: it is downloaded with `auto_download`
+/// only, also where it was listed but switched off or ran on another device, and where a page saves
+/// another setting before it is applied.
+#[test]
+fn a_default_model_nobody_picked_is_downloaded_only_with_auto_download() {
+    for auto_download in [true, false] {
+        for listed in [None, Some(false), Some(true)] {
+            for save in [false, true] {
+                let s = on_openvino(auto_download, |c| {
+                    if let Some(enabled) = listed {
+                        c.models.push(ModelConfig {
+                            enabled,
+                            device: Some("CPU".into()),
+                            ..default_entry(c)
+                        });
+                    }
+                });
+                let g = s.start();
+                edit_by_hand(&s, |c| c.models.clear());
+                if save {
+                    let timeout = |c: &mut Config| {
+                        c.request_timeout_secs = 6;
+                        Ok(())
+                    };
+                    s.process.parts.config.update("test", timeout).unwrap();
+                }
+                let applied = server::apply_config(&g.next.state);
+                assert_eq!(names(&g.next.state.running()), ["IPcam-general"]);
+                let case = format!("listed {listed:?}, save {save}: {applied:?}");
+                assert_eq!(applied.queued.is_empty(), !auto_download, "{case}");
+                assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+                g.retire();
+            }
+        }
+    }
+}
+
+/// The same model is downloaded in any case when a person switched it on, wrote it into the file, or
+/// added it on a page, and when a person changes the device it runs on.
+#[test]
+fn a_default_model_someone_picked_is_downloaded_without_auto_download() {
+    let only_default = |c: &mut Config| c.models = vec![default_entry(c)];
+    type Pick<'a> = &'a dyn Fn(&Service, &Built);
+    let picks: [(&str, Pick); 4] = [
+        ("switched on", &|s, _| s.save(|m| m.enabled = true)),
+        ("in the file", &|s, _| edit_by_hand(s, only_default)),
+        ("on a page", &|s, _| {
+            let add = |c: &mut Config| {
+                only_default(c);
+                Ok(())
+            };
+            s.process.parts.config.update("test", add).unwrap();
+        }),
+        ("its device", &|s, g| {
+            edit_by_hand(s, |c| c.models.clear());
+            let applied = server::apply_config(&g.next.state);
+            assert!(applied.queued.is_empty(), "{applied:?}");
+            s.save(|m| m.device = Some("CPU".into()));
+        }),
+    ];
+    for (how, pick) in picks {
+        let s = on_openvino(false, |c| {
+            if how == "switched on" {
+                only_default(c);
+                c.models[0].enabled = false;
+            }
+        });
+        let g = s.start();
+        pick(&s, &g);
+        let applied = server::apply_config(&g.next.state);
+        assert_eq!(names(&g.next.state.running()), ["IPcam-general"]);
+        assert!(!applied.queued.is_empty(), "{how}: {applied:?}");
+        g.retire();
+    }
+}
+
 #[test]
 fn a_missing_runtime_fetched_with_the_download_button_is_loaded() {
     let mut s = Service::new(|c| {
@@ -1453,4 +1557,117 @@ fn a_log_level_edited_by_hand_applies_with_a_restart() {
             assert_eq!(user.log.level(), LogLevel::Debug);
         },
     );
+}
+
+/// The names of the models in `config`.
+fn names(config: &Config) -> Vec<String> {
+    config
+        .models
+        .iter()
+        .map(ModelConfig::effective_name)
+        .collect()
+}
+
+/// Put files for the default model into the data root `dir`, so that nothing is missing.
+fn put_default_model(dir: &Path) {
+    let models = dir.join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(models.join("IPcam-general.onnx"), b"fake").unwrap();
+    std::fs::write(models.join("IPcam-general.yaml"), "names: [person]\n").unwrap();
+}
+
+/// Write the config file by hand, without models and with this timeout, and return its text once the
+/// server has read it.
+fn write_without_models(user: &User, timeout: u64) -> Vec<u8> {
+    let mut file = user.file();
+    file["models"] = serde_json::json!([]);
+    file["request_timeout_secs"] = timeout.into();
+    let text = serde_json::to_vec(&file).unwrap();
+    std::fs::write(user.dir.join("config.json"), &text).unwrap();
+    wait_until("read", || {
+        user.ask(reqwest::Method::GET, "/v1/config");
+        user.store.snapshot().1.request_timeout_secs == timeout
+    });
+    text
+}
+
+/// A config file without models, written by hand: the default model runs at once and after *Restart
+/// server*, also when the file is gone by then, and stays when another key is edited. Nothing is
+/// written until the next save.
+#[test]
+fn a_file_without_models_runs_the_default_one() {
+    if !alone("a_file_without_models_runs_the_default_one") {
+        return;
+    }
+    for missing in [false, true] {
+        let dir = TempDir::new("runner-no-models");
+        let mut config = waiting_for_openvino(&dir);
+        config.device = "openvino:cpu".into();
+        install(&dir, openvino());
+        put_default_model(&dir);
+        let on_start = |n, _: &Process, c: &Config, _| {
+            let expected = if n == 1 { "m" } else { "IPcam-general" };
+            assert_eq!(names(c), [expected], "start {n}");
+            WORKING
+        };
+        run_loop(config, &dir, on_start, move |user| {
+            let file = user.dir.join("config.json");
+            let runs_the_default = |text: Option<Vec<u8>>| {
+                user.ask(reqwest::Method::GET, "/v1/config");
+                assert_eq!(names(&user.store.snapshot().1), ["IPcam-general"]);
+                assert_eq!(std::fs::read(&file).ok(), text);
+            };
+            user.save(|c| c.request_timeout_secs = 6);
+            let text = write_without_models(user, 7);
+            runs_the_default(Some(text.clone()));
+            if missing {
+                std::fs::remove_file(&file).unwrap();
+            }
+            user.restarts_after(|| user.press_restart());
+            assert_eq!(user.starts(), 2);
+            runs_the_default((!missing).then_some(text));
+            if !missing {
+                runs_the_default(Some(write_without_models(user, 9)));
+            }
+
+            user.save(|c| c.request_timeout_secs = 8);
+            assert_eq!(user.file()["models"][0]["name"], "IPcam-general");
+            assert_eq!(user.file()["request_timeout_secs"], 8);
+        });
+    }
+}
+
+/// A restart that fails after a page removed the last model: what it goes back to gets the default
+/// model, since a config without one does not start and the process would end.
+#[test]
+fn a_failed_restart_goes_back_also_where_no_model_ran() {
+    if !alone_without_openvino("a_failed_restart_goes_back_also_where_no_model_ran") {
+        return;
+    }
+    let dir = TempDir::new("runner-no-models-fails");
+    let mut config = waiting_for_openvino(&dir);
+    config.device = "openvino:cpu".into();
+    install(&dir, openvino());
+    // With something missing, a restart goes on without a runtime.
+    put_default_model(&dir);
+    crate::test_dirs::put_openvino(&dir.join(openvino().dest));
+    let on_start = |n, _: &Process, c: &Config, _| {
+        let expected = if n == 1 { "m" } else { "IPcam-general" };
+        assert_eq!(names(c), [expected], "start {n}");
+        if n == 2 { Start::Real } else { WORKING }
+    };
+    run_loop(config, &dir, on_start, |user| {
+        user.save(|c| c.models.clear());
+        assert!(user.store.snapshot().1.models.is_empty());
+        let file = user.file();
+        user.restarts_after(|| user.press_restart());
+        assert_eq!(
+            user.starts(),
+            3,
+            "the first, one that failed, the one before"
+        );
+        user.ask(reqwest::Method::GET, "/v1/config");
+        assert_eq!(names(&user.store.snapshot().1), ["IPcam-general"]);
+        assert_eq!(user.file(), file);
+    });
 }

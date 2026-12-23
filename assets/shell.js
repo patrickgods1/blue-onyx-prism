@@ -15,6 +15,12 @@
 // - Row menus: `details.row-menu` (a row's "…" with its destructive actions, each opening the
 //   form's own confirm) closes on a click outside it, on Esc (the focus back on its summary) and
 //   when another opens.
+// - The config file's notice (`#file-notice`, under the top bar): while the config file on disk
+//   cannot be used, its line and, behind More, the reason, the file and what to do; after a save
+//   replaced such a file, where it is kept (`kind` "replaced", in another colour). The words are the
+//   server's (`fileNotice` of GET /v1/config, through PrismLive.onConfig). A live region, so the page
+//   is touched only when the words change (the same answer again is not announced again), and then in
+//   place: More stays open and keeps the focus.
 // - Listeners: S.onSummary(fn) gets every summary the page shows (Home's dataset counts), the last
 //   one at once when there is one.
 // Pure part (globalThis.PrismShell, node-tested in tests/it/js_shell.rs): badges(summary) -> the
@@ -86,6 +92,31 @@
       });
     }
   });
+
+  // ---- the config file's notice --------------------------------------------------------------------
+  var noticeWords = "", noticeParts = null;
+  function showFileNotice(j) {
+    var box = document.getElementById("file-notice"), n = (j && j.fileNotice) || null;
+    var words = n ? [n.line].concat(n.more).join("\n") : "";
+    if (!box || words === noticeWords) return;
+    noticeWords = words;
+    box.hidden = !n;
+    // Where a save put the file it replaced is no error: another colour.
+    box.className = "file-notice" + (n && n.kind === "replaced" ? " replaced" : "");
+    if (!n) { PrismDom.clear(box); noticeParts = null; return; }
+    if (!noticeParts) {
+      var d = PrismDom.el("details", "more-line"), s = PrismDom.el("summary"), word = PrismDom.el("span", "more-word", "More");
+      noticeParts = {line: PrismDom.el("span"), more: PrismDom.el("div")};
+      word.setAttribute("aria-hidden", "true");
+      [noticeParts.line, word].forEach(function (e) { s.appendChild(e); });
+      [s, noticeParts.more].forEach(function (e) { d.appendChild(e); });
+      box.appendChild(d);
+    }
+    noticeParts.line.textContent = n.line + " ";
+    PrismDom.clear(noticeParts.more);
+    n.more.forEach(function (t) { noticeParts.more.appendChild(PrismDom.el("p", null, t)); });
+  }
+  PrismLive.onConfig(showFileNotice);
 
   // ---- the drawer ----------------------------------------------------------------------------------
   var NARROW = "(max-width: 900px), (max-height: 500px) and (orientation: landscape)";

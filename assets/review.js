@@ -2886,7 +2886,7 @@
   });
   if (window.ResizeObserver) {
     var aboveSizes = new window.ResizeObserver(queueFit);
-    ['.topbar', '.train-title', '#train-strip', '.rv-bar', '#rv-al-progress', '#rv-al-status', '#rv-filters-card'].forEach(function (q) {
+    ['.topbar', '#file-notice', '.train-title', '#train-strip', '.rv-bar', '#rv-al-progress', '#rv-al-status', '#rv-filters-card'].forEach(function (q) {
       var e = document.querySelector(q);
       if (e) aboveSizes.observe(e);
     });

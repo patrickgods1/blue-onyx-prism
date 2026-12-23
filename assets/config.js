@@ -1,11 +1,27 @@
 // Blue Onyx Prism: Config page (served from /static/; no inline scripts under the CSP).
 // The Browse... buttons (model, classes, folders) are wired by /static/browse.js.
-// Confirmation for large downloads and removals (without JS the button label shows the size).
-// Delegated: the Resources section is re-rendered in place.
-document.addEventListener("click", function (e) {
-  var b = e.target.closest && e.target.closest("button[data-confirm]");
-  if (b && !confirm(b.dataset.confirm)) e.preventDefault();
-});
+// What a submit of this page asks first, in one dialog: its button's own question (`data-confirm`:
+// large downloads, removals; without JS the button label shows the size), and, while the config file
+// on disk is one that a save replaces, whether to go on with a save (`fileNotice.saveQuestion` of
+// GET /v1/config: the server's words, null when there is nothing to ask). Delegated: the Resources
+// section is re-rendered in place. In the capture phase: before the page's own submit handlers, and
+// after live.js's session check (on window), which lets only the submit that goes on through.
+(function () {
+  // The routes that write the config file (an export does with "Add exported models" ticked).
+  var SAVES = ["/config", "/config/models", "/v1/models/add", "/v1/models/remove", "/v1/resources/add-to-config", "/v1/resources/remove"];
+  function fileQuestion(form, by) {
+    var to = ((by && by.getAttribute("formaction")) || form.getAttribute("action") || "").split(/[?#]/)[0];
+    var add = document.getElementById("export-add-to-config"), j = PrismLive.last();
+    var saves = SAVES.indexOf(to) >= 0 || (to === "/v1/resources/export" && !!add && add.checked);
+    return (saves && j && j.fileNotice && j.fileNotice.saveQuestion) || "";
+  }
+  document.addEventListener("submit", function (e) {
+    var by = e.submitter, asks = [(by && by.dataset.confirm) || "", fileQuestion(e.target, by)].filter(Boolean);
+    if (!asks.length || confirm(asks.join("\n\n"))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+})();
 // Force CPU disables the Device select (a disabled select is not submitted: the saved device stays).
 (function () {
   var cb = document.getElementById("force-cpu"), sel = document.getElementById("device"), hint = document.getElementById("device-hint");

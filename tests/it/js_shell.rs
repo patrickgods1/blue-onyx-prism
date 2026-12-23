@@ -2,7 +2,8 @@
 //! `GET /v1/train/summary` answer shows (Review: frames to review once counted; Refine: dataset
 //! check suggestions to answer; Jobs: running, else paused, else queued jobs), with the short text
 //! a badge shows and the exact count it says to a screen reader. On a stub page: the rail's own
-//! poll (`?rail=1`, sooner while counting) and the row menus.
+//! poll (`?rail=1`, sooner while counting), the row menus, the config file's notice and what
+//! the Config page asks before a save.
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI).
 
@@ -74,6 +75,7 @@ const ctx = vm.createContext({
   PrismPoll: {create(o) { made = o; return poll; }},
   PrismFetch: {send(url) { sent.push(url); return Promise.resolve({ok: true, status: 200, body: {success: true, summary: answer}}); }},
   PrismDom: {clear() {}, el() { return {setAttribute() {}}; }},
+  PrismLive: {onConfig() {}},
   setTimeout(f, ms) { timers.push({f, ms}); }
 });
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
@@ -147,6 +149,145 @@ console.log('ok');
 "#
     );
     run_node_ok(&driver, &[asset("shell.js").as_os_str()]);
+}
+
+/// U1: the notice that the config file cannot be used, on a stub page: it comes and goes with the
+/// `GET /v1/config` answers, holds the server's words as text, and is left alone while they stay
+/// the same (a screen reader would say a live region that is written again). Other words change it
+/// in place: More stays open, on the same elements (the focus stays).
+const NOTICE: &str = r#"
+const assert = require('assert');
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+let writes = 0;
+class El {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.own = ''; this.hid = false; this.open = false; }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { writes++; this.children.push(c); return c; }
+  removeChild(c) { writes++; this.children = this.children.filter(x => x !== c); return c; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  set textContent(t) { writes++; this.own = t; this.children = []; }
+  get textContent() { return this.own + this.children.map(c => c.textContent).join(''); }
+  set hidden(v) { writes++; this.hid = v; }
+  get hidden() { return this.hid; }
+  set innerHTML(v) { throw new Error('markup: ' + v); }
+}
+const box = new El('div'); box.hid = true;
+let onConfig = null;
+const ctx = vm.createContext({
+  window: {addEventListener() {}},
+  document: {addEventListener() {}, createElement: t => new El(t), getElementById: id => (id === 'file-notice' ? box : null),
+    querySelectorAll: () => [], querySelector: () => null},
+  PrismPoll: {create: () => ({start() {}, kick() {}})},
+  PrismLive: {onConfig(f) { onConfig = f; }},
+});
+vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);   // dom.js
+vm.runInContext(src, ctx);
+const refused = why => ({revision: 7, fileNotice: {kind: 'error', line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveQuestion: 'Save anyway?'}});
+const kept = {revision: 8, fileError: null, fileNotice: {kind: 'replaced', line: 'Kept as /x.bad-1.', more: ['Copy them.'], saveQuestion: null}};
+const later = {fileNotice: {kind: 'error', line: 'From a later version.', more: ['Install it.'], saveQuestion: null}};
+const fine = {revision: 7, fileError: null, fileNotice: null};
+
+const said = f => { writes = 0; f(); return writes; };
+for (const none of [null, undefined, {}, fine]) assert.strictEqual(said(() => onConfig(none)), 0, 'nothing to show, nothing touched');
+assert.ok(box.hidden);
+const bad = '<img src=x onerror=alert(1)>';
+assert.ok(said(() => onConfig(refused(bad))) > 0);
+assert.ok(!box.hidden);
+const d = box.children[0];
+assert.strictEqual(d.tag, 'details');
+assert.strictEqual(d.className, 'more-line');
+const summary = d.children[0], more = () => d.children[1].children.map(c => [c.tag, c.textContent]);
+assert.strictEqual(summary.tag, 'summary');
+assert.strictEqual(summary.textContent, 'The service cannot use it. More');
+assert.deepStrictEqual(more(), [['p', 'What is wrong: ' + bad], ['p', 'File: /x']]);
+d.open = true;                                                    // the reader pressed More
+assert.strictEqual(said(() => onConfig(refused(bad))), 0, 'the same words are not said again');
+assert.ok(box.children[0] === d && d.open, 'More stays open');
+onConfig(later);
+assert.ok(box.children[0] === d && d.open && d.children[0] === summary, 'other words: still open, the same summary');
+assert.strictEqual(summary.textContent, 'From a later version. More');
+assert.deepStrictEqual(more(), [['p', 'Install it.']]);
+assert.strictEqual(box.className, 'file-notice');
+onConfig(kept);
+assert.strictEqual(box.className, 'file-notice replaced', 'no error, another colour');
+assert.strictEqual(summary.textContent, 'Kept as /x.bad-1. More');
+onConfig(later);
+assert.strictEqual(box.className, 'file-notice');
+onConfig(fine);
+assert.ok(box.hidden && box.children.length === 0, 'gone without a reload');
+onConfig(later);
+assert.ok(!box.hidden && /later version/.test(box.textContent) && box.children[0] !== d && !box.children[0].open);
+console.log('ok');
+"#;
+
+#[test]
+fn the_config_file_notice_comes_and_goes_and_is_said_once() {
+    if !have_node() {
+        return;
+    }
+    run_node_ok(
+        NOTICE,
+        &[asset("shell.js").as_os_str(), asset("dom.js").as_os_str()],
+    );
+}
+
+/// What a submit of the Config page asks (the first part of config.js, before anything looks for the
+/// page's own elements): the button's question and the server's, in one dialog; nothing where the
+/// file is fine, where the server has no question, or where the route saves nothing. A "no" stops the
+/// submit for every other handler.
+const ASKS: &str = r#"
+const assert = require('assert');
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8'), end = src.indexOf('// Force CPU disables');
+assert.ok(end > 0, 'the first part of config.js');
+let submit = null, last = null, answer = true, asked = [], add = {checked: true};
+const ctx = vm.createContext({
+  document: {getElementById: id => (id === 'export-add-to-config' ? add : null),
+    addEventListener(t, f, capture) { assert.strictEqual(t, 'submit'); assert.strictEqual(capture, true); submit = f; }},
+  PrismLive: {last: () => last},
+  confirm(t) { asked.push(t); return answer; },
+});
+vm.runInContext(src.slice(0, end), ctx);
+const attrs = a => ({getAttribute: k => (k in a ? a[k] : null)});
+// Submit a form to `action` by a button: what was asked, and whether the submit went on.
+function go(action, button) {
+  asked = [];
+  let stopped = '';
+  submit({target: attrs({action}), submitter: button && Object.assign(attrs(button), {dataset: button.confirm ? {confirm: button.confirm} : {}}),
+    preventDefault() { stopped += 'default '; }, stopImmediatePropagation() { stopped += 'handlers'; }});
+  return [asked, stopped || true];
+}
+const Q = 'It is replaced. Save anyway?', refused = {fileNotice: {saveQuestion: Q}};
+const save = {}, remove = {confirm: 'Remove m?'};
+for (last of [null, {fileNotice: null}, {fileNotice: {saveQuestion: null}}]) {
+  assert.deepStrictEqual(go('/config', save), [[], true]);
+  assert.deepStrictEqual(go('/v1/models/remove', remove), [['Remove m?'], true]);
+}
+last = refused;
+for (const a of ['/config', '/config#at-server', '/config/models?x=1', '/v1/models/add', '/v1/resources/add-to-config#resource-a'])
+  assert.deepStrictEqual(go(a, save), [[Q], true], a);
+assert.deepStrictEqual(go('/config', null), [[Q], true], 'no button: the Enter key in an old browser');
+assert.deepStrictEqual(go('/v1/models/remove#x', remove), [['Remove m?\n\n' + Q], true], 'one dialog');
+// The button's own route counts, not its form's.
+assert.deepStrictEqual(go('/config/models', {formaction: '/config/restart?back=models'}), [[], true]);
+assert.deepStrictEqual(go('/v1/accounts/unlock', {formaction: '/v1/accounts/remove#accounts', confirm: 'Remove it?'}), [['Remove it?'], true]);
+assert.deepStrictEqual(go('/v1/resources/download', {confirm: '3 GB?'}), [['3 GB?'], true]);
+assert.deepStrictEqual(go('/v1/resources/export', save), [[Q], true], 'the model is added to the config');
+add.checked = false;
+assert.deepStrictEqual(go('/v1/resources/export', save), [[], true]);
+answer = false;
+const no = 'default handlers';
+assert.deepStrictEqual(go('/config', save), [[Q], no]);
+assert.deepStrictEqual(go('/v1/resources/download', {confirm: '3 GB?'}), [['3 GB?'], no]);
+console.log('ok');
+"#;
+
+#[test]
+fn a_config_page_save_asks_once_before_it_replaces_the_file() {
+    if have_node() {
+        run_node_ok(ASKS, &[asset("config.js").as_os_str()]);
+    }
 }
 
 #[test]

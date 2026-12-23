@@ -56,6 +56,8 @@ pub fn read_service_listen() -> ServiceListen {
 /// `port`, `https_port` and `bind_address` of a config JSON (missing or invalid fields are
 /// `None`).
 pub fn parse_service_listen(text: &str) -> ServiceListen {
+    // The byte order mark some Windows editors write first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return ServiceListen::default();
     };
@@ -146,6 +148,10 @@ mod tests {
         assert_eq!(l.https_port, Some(8443));
         assert_eq!(parse_service_listen(r#"{"port": 8080}"#).https_port, None);
         assert_eq!(l.bind_address, Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert_eq!(
+            parse_service_listen("\u{feff}{\"port\": 8080}").port,
+            Some(8080)
+        );
         assert_eq!(parse_service_listen("not json"), ServiceListen::default());
         assert_eq!(parse_service_listen(r#"{"port": 70000}"#).port, None);
         assert_eq!(parse_service_listen(r#"{"port": 0}"#).port, None);

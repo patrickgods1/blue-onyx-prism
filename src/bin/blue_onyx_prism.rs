@@ -254,6 +254,24 @@ fn read_config(cli: &Cli) -> Result<Config> {
     Config::load_or_default(&config_path(cli))
 }
 
+/// The config as the service runs it, for the commands that tell or fetch what it needs: a file
+/// without any model means the default one, in memory only. No file at all is more likely another
+/// path than the service's, so nothing is added (`fetch` would put the model beside the program) and
+/// the path is named.
+fn config_with_model(cli: &Cli) -> Result<Config> {
+    let file = config_path(cli);
+    let mut config = read_config(cli)?;
+    if file.exists() {
+        config.seed_default_model();
+    } else {
+        eprintln!(
+            "No config file at {}. For a service, name its config file: --config <file>",
+            file.display()
+        );
+    }
+    Ok(config)
+}
+
 /// `--dir` if given, else the configured `models_dir` (from the config file when it exists),
 /// resolved against the exe dir.
 fn models_dir(cli: &Cli, dir: Option<PathBuf>) -> Result<PathBuf> {
@@ -479,7 +497,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 all_for_platform,
                 allow_large,
             };
-            resources::commands::fetch(&read_config(&cli)?, &req)?;
+            resources::commands::fetch(&config_with_model(&cli)?, &req)?;
         }
         Some(Command::ListResources { check_urls: true }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
@@ -487,7 +505,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Command::ListResources { check_urls: false }) => {
             let _log = cli::init_logging(LogLevel::Warn, None)?;
-            let cfg = read_config(&cli)?;
+            let cfg = config_with_model(&cli)?;
             let root = resources::download_root(&cfg);
             let installed = resources::detect_installed(&cfg, &root, None);
             print!(

@@ -317,8 +317,8 @@ adopted without it); each is then applied to the running service as far as it ca
 restart, or a runtime that got installed, builds a new *generation* (one model registry plus its `AppState`)
 while the old one keeps serving.
 
-Key files: `src/config.rs`, `config_store.rs`, `config_merge.rs`, `src/config_file.rs`, `src/server/apply.rs`,
-`src/runner.rs`, `src/resources/provision.rs`.
+Key files: `src/config.rs`, `config_store.rs` (with `config_store/file_error.rs`), `config_merge.rs`,
+`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:
 
@@ -346,7 +346,14 @@ flowchart TD
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
 - Every UI writer goes through `save_config`; saving is last write wins.
 - "File, else default" loading is `Config::load_or_default`.
-- A config with no models is seeded with IPcam-general.
+- **A file without models means the default model**, IPcam-general, wherever the service reads it. The start
+  writes it to the file (`cli::seed_default_model`). A check of the disk and a restart add it in memory only
+  (`Config::seed_default_model`), since the file is the user's; the next save from a page writes it. So an
+  edit that empties `models` stops the models that ran and starts the default one, without a restart. Memory
+  is without models only after a page removed the last one, until the next edit by hand or restart; what a
+  failed restart goes back to is therefore seeded too. The store knows that nobody chose that model
+  (`ConfigRef::seeded`, until an edit changes the models), so its start downloads nothing with `auto_download`
+  off. `fetch` and `list-resources` count it as needed (`config_with_model` in `src/bin/blue_onyx_prism.rs`).
 
 ### Config file lock
 
@@ -365,6 +372,46 @@ flowchart TD
   waits for a save's fsync.
 - Writers serialize on `writer`, taken after `apply_lock`, never before.
 - `config_store::spawn_disk_watch` applies on-disk edits within 2 s, exactly like a Save.
+
+### A config file the service cannot use
+
+- `config_store::judge` is the one check of the file's bytes (a UTF-8 byte order mark dropped, a later format
+  first, then the parse, `normalize`, `validate`), for `Config::load`, the disk check, a restart (`adopt`) and a
+  save, so the start and the banner name the same reason. The running config stays, and `FileError` holds the
+  words for the log, `fileError` and the pages (`fileNotice`).
+- **Bytes are the store's own only when memory holds them: it took them over, or wrote them** (`Writer::taken`).
+  They are not adopted again (memory may hold one-off flags such as `--force-cpu`), and a save needs no copy of
+  them, even when they would be refused by now. Refused bytes are checked again every time, because
+  `validate` looks at the folders they name, but parsed once, so the parse logs its warnings once. Two short
+  gaps, where a save replaces an edit without a copy: the start takes a usable file as the one it loaded just
+  before, so an edit between the two is not adopted either; and an edit between a save's last look at the file
+  and its rename.
+- After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
+  adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
+  `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.
+- After a save the next check reads the file once, so an edit right after the write is seen as one.
+- A save writes the one-off flags of the bytes last taken, never this run's or those of a refused file, and one
+  that is off in memory is off in the file.
+- **The file error is there exactly while the file on disk cannot be used, except bytes already in use.**
+  Every read of the file sets or clears it, also one that finds the bytes stamped before. A deleted file has
+  no error: the next save writes one. The revision stays; the store's `serial` and the answer's `ETag` change,
+  so polls see it come and go.
+- A file that ends too early, or cannot be read, is looked at again for `SETTLE` before it is reported: an
+  editor may be writing it. A save meanwhile is refused at once, without a banner. On Windows a change of the
+  file's permissions alone shows once a save cannot read it.
+- **Everything that is not the store's own is copied before a save replaces it.** Right before it writes,
+  `ConfigStore::update` looks at the bytes on disk again (`keep_replaced`) and keeps a copy beside the file,
+  `<name>.bad-<time>`: once per content, 0600 on Unix. That is a file the service cannot use, one a restart
+  failed with, or an edit that landed since the save's first look. It is a copy, not a move, because a crash
+  before the save must not leave the service without a config. No copy, no save.
+- Where the copy is (`Replaced`) is in the store, so no route has to pass it on: the log, `save_config`'s
+  message and, for `REPLACED_SHOWN` (10 min), every page say it. A restart of the server keeps it, a new
+  process does not.
+- **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
+- The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`: the file
+  error or, without one, the replaced file (`fileNotice.kind`). The Config page asks before a save that would
+  replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together with the button's
+  `data-confirm`); without JavaScript a form saves as always.
 
 ### A save applies live
 
@@ -1555,6 +1602,8 @@ flowchart LR
   content (antivirus or a backup can hold it for a moment; another account's file can be unreadable here).
 - Only a parse failure moves the file aside; when the rename fails it is copied once instead.
 - A benchmark save that would drop unreadable entries copies the whole file aside first.
+- The config file is only ever copied aside, by the save that replaces it
+  ([A config file the service cannot use](#a-config-file-the-service-cannot-use)).
 
 ### One label write path
 
@@ -2520,6 +2569,9 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
+- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used, and for a while
+  after a save replaced such a file. It is in the page's flow, never sticky, and shell.js touches it only when
+  its words change, so a poll does not announce it again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 
@@ -2531,7 +2583,8 @@ Review gets a narrow icon rail with visible labels, through `body[data-page="rev
   sooner while a count is not yet made. On a Train tab train-area.js's summary poll calls `PrismShell.show`
   instead. There are never two polls.
 - the drawer;
-- `details.row-menu` (closing on a click outside, on Esc and when another opens).
+- `details.row-menu` (closing on a click outside, on Esc and when another opens);
+- `#file-notice`, from `fileNotice` of `GET /v1/config` (`PrismLive.onConfig`).
 
 ### Shared components
 

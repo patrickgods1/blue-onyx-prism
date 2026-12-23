@@ -50,6 +50,7 @@
 
 use crate::cli::LogReloadHandle;
 use crate::config::Config;
+use crate::config_store::Restarted;
 use crate::metrics::Metrics;
 use crate::registry::{LoadedRuntimes, ModelRegistry, NoRuntime};
 use crate::resources::catalog::{self, Platform};
@@ -732,25 +733,20 @@ impl Process {
         }
     }
 
-    /// The config of the next generation after `POST /config/restart`: the config file again,
-    /// or `current` when it cannot be read or has no models. Applies a changed log level and
-    /// warns about the settings that wait for a process restart.
+    /// The config of the next generation after `POST /config/restart`: the config file again, or
+    /// `current` when it cannot be used. Without any model it gets the default one, in memory only, as
+    /// wherever the store reads the file. Applies a changed log level and warns about the settings that
+    /// wait for a process restart.
     fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
-        let next = match Config::load(&self.parts.config_path) {
-            Ok(c) if !c.models.is_empty() => c,
-            Ok(_) => {
-                warn!(
-                    "the reloaded config file has no models (removed by hand?); keeping the \
-                     running config. Add a model to the file and restart again"
-                );
-                current.clone()
-            }
+        let mut next = match Config::load(&self.parts.config_path) {
+            Ok(c) => c,
             Err(e) => {
                 warn!("{e:#}; keeping the running config until the file is fixed");
                 current.clone()
             }
         };
+        next.seed_default_model();
         // Not the running config's: the disk watch may have read the file already, and it leaves the
         // level to this. So does a restart that failed.
         if next.log_level != self.log.level()
@@ -1156,7 +1152,7 @@ fn run_server_inner(
     let mut previous: Option<Config> = None;
     // ONNX Runtime flavor loaded by an earlier generation (fixed for the process).
     let mut loaded_ort: Option<crate::resources::catalog::Flavor> = None;
-    let mut adopt: Option<&'static str> = None;
+    let mut adopt: Option<Restarted> = None;
     // The store revision `config` was read at: a config saved while the next generation is being
     // built is newer, and wins over `config` (see `ConfigStore::adopt`).
     let mut based_on = process.parts.config.revision();
@@ -1187,28 +1183,27 @@ fn run_server_inner(
             None if !first => NoRuntime::GoesOn,
             _ => NoRuntime::GoesOnIfNoneIsThere,
         };
-        let built = match process
-            .build_generation(&config, &shutdown, serving, loaded_ort, no_runtime)
-        {
-            Ok(b) => b,
-            Err(e) => match previous.take() {
-                Some(prev) => {
-                    // The previous generation (if any) stays current meanwhile.
-                    let why = if for_runtime {
-                        "to load an installed runtime"
-                    } else {
-                        "with the new config"
-                    };
-                    error!("restart {why} failed: {e:#}; restoring the previous config");
-                    config = prev;
-                    // Nobody asked a restart for a runtime to change the config, so the saved one
-                    // stays: the apply below brings what it can to the generation.
-                    adopt = (!for_runtime).then_some("restart failed: previous config restored");
-                    continue;
-                }
-                None => return run.finish(Err(e), &timeline),
-            },
-        };
+        let built =
+            match process.build_generation(&config, &shutdown, serving, loaded_ort, no_runtime) {
+                Ok(b) => b,
+                Err(e) => match previous.take() {
+                    Some(prev) => {
+                        // The previous generation (if any) stays current meanwhile.
+                        let why = if for_runtime {
+                            "to load an installed runtime"
+                        } else {
+                            "with the new config"
+                        };
+                        error!("restart {why} failed: {e:#}; restoring the previous config");
+                        let failed = std::mem::replace(&mut config, prev);
+                        // Nobody asked a restart for a runtime to change the config, so the saved one
+                        // stays: the apply below brings what it can to the generation.
+                        adopt = (!for_runtime).then(|| Restarted::Restored(Box::new(failed)));
+                        continue;
+                    }
+                    None => return run.finish(Err(e), &timeline),
+                },
+            };
         let Built {
             generation,
             loaded_ort: now_loaded,
@@ -1255,11 +1250,10 @@ fn run_server_inner(
             )
         };
         if restarted {
-            process.parts.config.adopt(
-                adopt.map(|_| config.clone()),
-                adopt.unwrap_or("restart"),
-                based_on,
-            );
+            process
+                .parts
+                .config
+                .adopt(adopt.map(|how| (config.clone(), how)), based_on);
             // A config saved while this generation was built went to the previous one: apply it
             // here too before serving, so a model switched off meanwhile never answers again.
             server::apply_config(&current.state);
@@ -1311,10 +1305,13 @@ fn run_server_inner(
                 info!("restarting the registry to load an installed runtime");
                 live
             } else {
-                adopt = Some("restart (config file reloaded)");
+                adopt = Some(Restarted::Reloaded);
                 process.reload_config(&live)
             };
-            previous = Some(crate::config_merge::restart_fallback(&running, &config));
+            let mut fallback = crate::config_merge::restart_fallback(&running, &config);
+            // It has to start: without any model it would not, and the process would end.
+            fallback.seed_default_model();
+            previous = Some(fallback);
         }
     }
 }
