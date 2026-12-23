@@ -818,7 +818,10 @@ each line. Do not edit the unit file: the script and the packages write it anew 
 lines in a drop-in, which stays, with `sudo systemctl edit blue-onyx-prism`, under a line `[Service]`:
 
 - NVIDIA: the three `DeviceAllow=char-nvidia-...` lines that the unit file has commented out, without the `#`;
-- a `save_image_path` or `log_path` outside `/var/lib/blue-onyx-prism`: `ReadWritePaths=<that folder>`.
+- a folder outside `/var/lib/blue-onyx-prism` that the service writes in (`save_image_path`, `log_path`,
+  `collect.dir`, `collect.review_dir`, `training.dir`, `models_dir`, `cache_dir`): `ReadWritePaths=<that folder>`.
+  Also give it to the service's account: `sudo chown -R blueonyx: <that folder>`. A folder under `/home` does
+  not work.
 
 Then restart the service.
 
