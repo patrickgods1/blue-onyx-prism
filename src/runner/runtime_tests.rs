@@ -298,40 +298,108 @@ fn a_runtime_downloaded_after_a_healthy_start_is_loaded() {
     }
 }
 
-/// Nobody picked the default model of a file without models: it is downloaded with `auto_download`
-/// only. The same model switched on by someone is downloaded in any case.
-#[test]
-fn a_default_model_nobody_picked_is_downloaded_only_with_auto_download() {
-    let on_openvino = |c: &mut Config, auto_download| {
+/// A run whose models, `m` and what `edit` adds, are on OpenVINO unless they say otherwise.
+fn on_openvino(auto_download: bool, edit: impl FnOnce(&mut Config)) -> Service {
+    Service::new(|c| {
         c.auto_download = auto_download;
         c.device = "openvino:cpu".into();
+        edit(c);
+    })
+}
+
+/// The entry of the default model as a config without models gets it.
+fn default_entry(config: &Config) -> ModelConfig {
+    let mut c = Config {
+        models: Vec::new(),
+        ..config.clone()
     };
+    c.seed_default_model();
+    c.models.remove(0)
+}
+
+/// Edit the config file by hand; the store has read it when this returns.
+fn edit_by_hand(s: &Service, edit: impl FnOnce(&mut Config)) {
+    let store = &s.process.parts.config;
+    let mut file = store.snapshot().1;
+    edit(&mut file);
+    file.save(store.path()).unwrap();
+    assert!(store.check_disk().is_some());
+}
+
+/// Nobody picked the default model of a file without models: it is downloaded with `auto_download`
+/// only, also where it was listed but switched off or ran on another device, and where a page saves
+/// another setting before it is applied.
+#[test]
+fn a_default_model_nobody_picked_is_downloaded_only_with_auto_download() {
     for auto_download in [true, false] {
-        let s = Service::new(|c| on_openvino(c, auto_download));
+        for listed in [None, Some(false), Some(true)] {
+            for save in [false, true] {
+                let s = on_openvino(auto_download, |c| {
+                    if let Some(enabled) = listed {
+                        c.models.push(ModelConfig {
+                            enabled,
+                            device: Some("CPU".into()),
+                            ..default_entry(c)
+                        });
+                    }
+                });
+                let g = s.start();
+                edit_by_hand(&s, |c| c.models.clear());
+                if save {
+                    let timeout = |c: &mut Config| {
+                        c.request_timeout_secs = 6;
+                        Ok(())
+                    };
+                    s.process.parts.config.update("test", timeout).unwrap();
+                }
+                let applied = server::apply_config(&g.next.state);
+                assert_eq!(names(&g.next.state.running()), ["IPcam-general"]);
+                let case = format!("listed {listed:?}, save {save}: {applied:?}");
+                assert_eq!(applied.queued.is_empty(), !auto_download, "{case}");
+                assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+                g.retire();
+            }
+        }
+    }
+}
+
+/// The same model is downloaded in any case when a person switched it on, wrote it into the file, or
+/// added it on a page, and when a person changes the device it runs on.
+#[test]
+fn a_default_model_someone_picked_is_downloaded_without_auto_download() {
+    let only_default = |c: &mut Config| c.models = vec![default_entry(c)];
+    type Pick<'a> = &'a dyn Fn(&Service, &Built);
+    let picks: [(&str, Pick); 4] = [
+        ("switched on", &|s, _| s.save(|m| m.enabled = true)),
+        ("in the file", &|s, _| edit_by_hand(s, only_default)),
+        ("on a page", &|s, _| {
+            let add = |c: &mut Config| {
+                only_default(c);
+                Ok(())
+            };
+            s.process.parts.config.update("test", add).unwrap();
+        }),
+        ("its device", &|s, g| {
+            edit_by_hand(s, |c| c.models.clear());
+            let applied = server::apply_config(&g.next.state);
+            assert!(applied.queued.is_empty(), "{applied:?}");
+            s.save(|m| m.device = Some("CPU".into()));
+        }),
+    ];
+    for (how, pick) in picks {
+        let s = on_openvino(false, |c| {
+            if how == "switched on" {
+                only_default(c);
+                c.models[0].enabled = false;
+            }
+        });
         let g = s.start();
-        let store = &s.process.parts.config;
-        let mut file = store.snapshot().1;
-        file.models.clear();
-        file.save(store.path()).unwrap();
-        assert!(store.check_disk().is_some());
+        pick(&s, &g);
         let applied = server::apply_config(&g.next.state);
         assert_eq!(names(&g.next.state.running()), ["IPcam-general"]);
-        assert_eq!(applied.queued.is_empty(), !auto_download, "{applied:?}");
-        assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+        assert!(!applied.queued.is_empty(), "{how}: {applied:?}");
         g.retire();
     }
-
-    let s = Service::new(|c| {
-        on_openvino(c, false);
-        c.models.clear();
-        c.seed_default_model();
-        c.models[0].enabled = false;
-    });
-    let g = s.start();
-    s.save(|m| m.enabled = true);
-    let applied = server::apply_config(&g.next.state);
-    assert!(!applied.queued.is_empty(), "{applied:?}");
-    g.retire();
 }
 
 #[test]

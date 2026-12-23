@@ -29,13 +29,21 @@ pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
+fn refused(what: &str, e: &dyn std::fmt::Display) -> Problem {
+    let e = e.to_string();
+    Problem::Refused(format!("{what}: {}", e.trim_end_matches('.')))
+}
+
 /// The config in `bytes`, normalized and valid, with its text; or why the service cannot use them.
-/// The verdict on the same bytes can change: `validate` looks at the folders they name.
 pub(crate) fn judge(bytes: &[u8]) -> Result<(Config, &str), Problem> {
-    let refused = |what: &str, e: &dyn std::fmt::Display| {
-        let e = e.to_string();
-        Problem::Refused(format!("{what}: {}", e.trim_end_matches('.')))
-    };
+    let (config, text) = parse(bytes)?;
+    validate(&config)?;
+    Ok((config, text))
+}
+
+/// The half of [`judge`] that is the same for the same bytes, its warnings included (a value that is
+/// replaced by its default, a moved port).
+pub(super) fn parse(bytes: &[u8]) -> Result<(Config, &str), Problem> {
     let text = std::str::from_utf8(without_bom(bytes))
         .map_err(|e| refused("it is not UTF-8 text (save it with the encoding UTF-8)", &e))?;
     // Before the parse: a later format may hold a value this version cannot parse, which is then no
@@ -49,10 +57,16 @@ pub(crate) fn judge(bytes: &[u8]) -> Result<(Config, &str), Problem> {
     let mut config: Config =
         serde_json::from_str(text).map_err(|e| Problem::Refused(not_json(&e)))?;
     config.normalize();
+    Ok((config, text))
+}
+
+/// The other half, whose answer can change while the file does not: it looks at the folders the
+/// config names. It runs at every check of a refused file, so what it logs is logged once per
+/// process (`config::first_self_overlap`).
+pub(super) fn validate(config: &Config) -> Result<(), Problem> {
     config
         .validate()
-        .map_err(|e| refused("a value in it is not allowed", &format!("{e:#}")))?;
-    Ok((config, text))
+        .map_err(|e| refused("a value in it is not allowed", &format!("{e:#}")))
 }
 
 /// The parser's error for a person: what to look for, then its own text with the place, where the

@@ -2,6 +2,7 @@
 
 use super::AppState;
 use crate::config::Config;
+use crate::config_store::ConfigRef;
 use crate::resources::catalog::{self, Platform};
 use crate::resources::provision::runtime_to_load;
 use crate::sync::LockExt;
@@ -87,7 +88,8 @@ pub(crate) fn apply_config_locked(
     state: &AppState,
     held: std::sync::MutexGuard<'_, ()>,
 ) -> Applied {
-    let (revision, current) = state.config.snapshot();
+    let current = state.config.read();
+    let revision = ConfigRef::revision(&current);
     let running = state.running();
     let mut next = crate::config_merge::runtime_overlay(&running, &current);
     let names = crate::config_merge::model_reloads(&running, &next);
@@ -107,17 +109,9 @@ pub(crate) fn apply_config_locked(
                 };
                 dev(&next).is_some() && dev(&running) != dev(&next)
             });
-            // Nobody picked the default model of a file without models (`config_store`).
-            let nobody_picked = || {
-                let mut unset = Config {
-                    models: Vec::new(),
-                    ..current.clone()
-                };
-                unset.seed_default_model();
-                running.model(crate::config::DEFAULT_MODEL_NAME).is_none()
-                    && unset.models == current.models
-            };
-            if device_changed && (next.auto_download || !nobody_picked()) {
+            // Not the default model of a file without models: nobody picked that.
+            let picked = !ConfigRef::seeded(&current);
+            if device_changed && (next.auto_download || picked) {
                 out.queued = crate::resources::actions::queue_needs(ctx, &next);
                 if !out.queued.is_empty() {
                     info!("device change needs downloads: {}", out.queued.join(", "));
