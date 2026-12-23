@@ -847,10 +847,9 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
   - Until ours is installed, the system's OpenVINO is loaded where there is one (`libs::openvino_source` is what
     the load and the warning ask). It never counts as installed, with a useless key as without one: it may be too
     old or not load, and ours stays planned, so the server starts all the same and says what to download.
-  - With `auto_download` off nobody fetches what is planned, so a model that lacks only our OpenVINO runs on the
-    one that is loaded, the system's or one from a folder the config no longer names
-    (`registry::plan::runs_on_loaded_openvino`). Not on another runtime, and not on the CPU instead of the
-    device it is set to: there it fails and says what is missing.
+  - Where another OpenVINO is loaded, the system's or one from a folder the config no longer names, a model that
+    lacks only ours neither fails nor waits for it: it runs on its device or what that falls back to
+    (`registry::plan::runs_without_ours`).
   - The rule is asked in one place per runtime: `Config::usable_openvino_dir` (`libs::holds_openvino`, the
     loader's own search) and `OrtLookup::source`. `Config::openvino_dir_effective` builds on the first, so the
     load, the plan and the elevated run's preflight see the same folder.

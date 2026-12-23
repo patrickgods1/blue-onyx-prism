@@ -110,14 +110,12 @@ fn holds_a_library() -> bool {
     std::env::current_exe().is_ok_and(|exe| openvino_sys::load_from(exe.join("none")).is_ok())
 }
 
-/// After `openvino::Core::new`: when this process has its library from there, and not from the
-/// folder [`prepare_environment`] chose, it is `found` ([`found_outside`], asked just before).
-pub(crate) fn note_loaded(found: Option<PathBuf>) {
-    if holds_a_library() {
-        let mut loaded = LOADED_OPENVINO_C.lock_recover();
-        if loaded.is_none() {
-            *loaded = found;
-        }
+/// After an `openvino::Core::new` that worked: the library is the one the finder picks, unless
+/// [`prepare_environment`] loaded it.
+pub(crate) fn note_loaded() {
+    let mut loaded = LOADED_OPENVINO_C.lock_recover();
+    if loaded.is_none() {
+        *loaded = openvino_sys::library::find();
     }
 }
 
@@ -194,17 +192,6 @@ pub(crate) fn openvino_source(explicit: Option<&Path>) -> Option<PathBuf> {
     openvino_install_dir(explicit)
         .filter(|d| holds_openvino(d))
         .or_else(openvino_sys::library::find)
-}
-
-/// The library `openvino::Core::new` is about to load by itself, for [`note_loaded`]: the one it finds
-/// when the folder [`prepare_environment`] chose for `explicit` has none. None when that one has: it
-/// goes first, and which library is loaded should it fail is not known. None as well when a library was
-/// `held` before that call: this process keeps it.
-pub(crate) fn found_outside(held: bool, explicit: Option<&Path>) -> Option<PathBuf> {
-    if held || openvino_install_dir(explicit).is_some_and(|d| holds_openvino(&d)) {
-        return None;
-    }
-    openvino_sys::library::find()
 }
 
 /// The folder `OPENVINO_INSTALL_DIR` names when it was set outside this process: OpenVINO is then
@@ -340,18 +327,18 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
             .collect();
         prepend_to_path(&dirs);
     }
+    // Not once a library is held: a load then succeeds and does nothing.
     #[cfg(unix)]
-    if let Some(dir) = &install_dir {
+    if let Some(dir) = &install_dir
+        && !holds_a_library()
+    {
         preload_dependencies(dir);
         if let Some(lib_dir) = lib_dir_of(dir) {
             let lib = lib_dir.join(openvino_c_file_name());
             match openvino_sys::library::load_from(&lib) {
                 Ok(()) => {
                     note(format!("loaded {}", lib.display()));
-                    let mut g = LOADED_OPENVINO_C.lock_recover();
-                    if g.is_none() {
-                        *g = Some(lib.clone());
-                    }
+                    *LOADED_OPENVINO_C.lock_recover() = Some(lib.clone());
                 }
                 Err(e) => note(format!("loading {} failed: {e}", lib.display())),
             }
@@ -1817,25 +1804,28 @@ mod tests {
         assert_eq!(openvino_folder_fixed(), cfg!(windows));
     }
 
-    /// The system's library speaks for this process only when it loads that one: not beside a chosen
-    /// folder that has its own, and not when a library is held already.
+    /// Once a library is held, loading another one succeeds and does nothing: the folder chosen then is
+    /// not what this process runs on. (On Windows the finder is told the folder instead.)
+    #[cfg(unix)]
     #[test]
-    fn the_systems_library_is_noted_only_when_it_is_loaded() {
+    fn a_folder_chosen_after_the_load_is_not_recorded() {
         let system = crate::test_dirs::TempDir::new("openvino-system");
         crate::test_dirs::put_openvino(&system);
         if !crate::test_dirs::in_own_process_with(
-            "backend::libs::tests::the_systems_library_is_noted_only_when_it_is_loaded",
+            "backend::libs::tests::a_folder_chosen_after_the_load_is_not_recorded",
             &[("INTEL_OPENVINO_DIR", &system)],
         ) {
             return;
         }
+        crate::test_dirs::hold_a_library();
+        let dir = crate::test_dirs::TempDir::new("openvino-chosen");
+        crate::test_dirs::put_openvino(&dir);
+        prepare_environment(Some(&dir)).unwrap();
+        assert_eq!(*LOADED_OPENVINO_C.lock_recover(), None);
+        note_loaded();
         let found = openvino_sys::library::find();
         assert!(found.is_some());
-        let dir = crate::test_dirs::TempDir::new("openvino-chosen");
-        assert_eq!(found_outside(false, Some(&dir)), found);
-        assert_eq!(found_outside(true, Some(&dir)), None);
-        crate::test_dirs::put_openvino(&dir);
-        assert_eq!(found_outside(false, Some(&dir)), None);
+        assert_eq!(loaded_openvino_c(), found);
     }
 
     #[test]

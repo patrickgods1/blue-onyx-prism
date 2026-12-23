@@ -1005,9 +1005,9 @@ fn a_runtime_that_does_not_load_ends_no_server() {
     });
 }
 
-/// This process has OpenVINO in use when one of its files is deleted, so the repair waits beside it
-/// for the next process. Every generation needs the runtime again and hears at once that it is there;
-/// none of them could use it.
+/// This process has OpenVINO in use when one of its files is deleted, and nothing runs without that
+/// file. The repair waits beside it for the next process. Every generation needs the runtime again and
+/// hears at once that it is there; none of them could use it.
 #[test]
 fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
     if !alone("a_staged_repair_of_a_runtime_in_use_restarts_nothing") {
@@ -1027,7 +1027,7 @@ fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
     install_as(&staging, res, res.version);
     let placed = manager::place(res, &staging, &target).unwrap();
     assert!(matches!(placed, manager::Placed::Staged(_)), "{placed:?}");
-    let on_start = |_, _: &Process, _: &Config, _| WORKING;
+    let on_start = |_, _: &Process, _: &Config, _| FAKE_START;
     run_loop(config, &dir, on_start, |user| {
         let ended = || {
             let jobs = user.provisioner.manager().map(|m| m.statuses());
@@ -1254,6 +1254,31 @@ fn a_model_runs_on_a_loaded_openvino_that_is_not_ours() {
         assert_eq!(user.store.snapshot().1.openvino_dir, None);
         runs("no key");
     });
+}
+
+/// Such a model that fails for another reason shows that one on Home, not the download it can do
+/// without.
+#[test]
+fn a_model_that_failed_on_a_loaded_openvino_shows_its_own_cause() {
+    let dir = TempDir::new("runner-own-cause");
+    let mut config = waiting_for_openvino(&dir);
+    config.models[0].classes = Some(dir.join("gone.yaml"));
+    for (openvino, short) in [
+        (true, "it did not load"),
+        (false, "a download it needs is missing"),
+    ] {
+        let loaded = LoadedRuntimes {
+            openvino,
+            ort: None,
+        };
+        let on_start = move |_, _: &Process, _: &Config, _| Start::Fake(loaded);
+        run_loop(config.clone(), &dir, on_start, move |user| {
+            let state = || user.status()["models"][0]["state"].to_string();
+            wait_until("failed", || state().contains("failed"));
+            let home = user.ask(reqwest::Method::GET, "/");
+            assert!(home.contains(short), "{short}: {home}");
+        });
+    }
 }
 
 /// A library that is there but does not load ends the first start, so that the process is started

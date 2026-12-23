@@ -1315,7 +1315,12 @@ impl ModelRegistry {
         shutdown: CancellationToken,
         loaded: LoadedRuntimes,
     ) -> Self {
-        let runtimes = Runtimes::fake(crate::backend::fake::FakeScript::new(1, (64, 64)));
+        let mut runtimes = Runtimes::fake(crate::backend::fake::FakeScript::new(1, (64, 64)));
+        let mut info = RuntimeInfo::default();
+        if loaded.openvino {
+            runtimes = runtimes.with_openvino_cpu();
+            info.available_devices = vec!["CPU".into()];
+        }
         let startup = StartupDevices::of(&runtimes);
         let spawner = Spawner {
             loaded,
@@ -1323,7 +1328,7 @@ impl ModelRegistry {
         };
         let runtimes = plan::LockedRuntimes(&spawner.runtimes, loaded);
         let plans = plan_models(config, &runtimes, provision, DeviceSpec::OPENVINO_CPU).unwrap();
-        Self::with_spawner(config, spawner, plans, RuntimeInfo::default())
+        Self::with_spawner(config, spawner, plans, info)
     }
 
     #[cfg(test)]

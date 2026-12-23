@@ -151,8 +151,8 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   and over, for example after the folder of a release archive was deleted. Now it uses the runtime it downloads
   (until that is there, an OpenVINO that is installed on the system), and Home and the log say which setting to
   correct. Your config is not changed.
-- **With `auto_download` off, models run on the OpenVINO of the system.** They failed with "missing: OpenVINO
-  runtime" although that one was loaded and worked.
+- **With `auto_download` off, models run on the OpenVINO of the system.** They failed as missing a download
+  although that one was loaded and worked.
 - **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
   loaded yet: *Restart server* is enough.
 - **A repaired or updated runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of

@@ -233,14 +233,10 @@ impl fmt::Debug for OvCore {
 impl OvCore {
     pub fn new(opts: &CoreOptions) -> Result<Self> {
         let dir = opts.openvino_dir.as_deref();
-        let held = libs::openvino_folder_fixed();
         libs::prepare_environment(dir).map_err(anyhow::Error::msg)?;
         // Asked before the load: a virus scanner may take the library away because of it.
         let there = libs::openvino_source(dir).is_some();
-        let found = libs::found_outside(held, dir);
-        let core = openvino::Core::new();
-        libs::note_loaded(found);
-        let core = core.map_err(|e| {
+        let core = openvino::Core::new().map_err(|e| {
             let text = format!("OpenVINO Core::new failed: {e:?}. {}", libs::diagnostics());
             if there {
                 anyhow::Error::msg(text)
@@ -248,6 +244,7 @@ impl OvCore {
                 NoOpenVino(text).into()
             }
         })?;
+        libs::note_loaded();
         let available = core
             .available_devices()
             .map(|v| v.iter().map(|d| d.to_string()).collect())
@@ -824,6 +821,16 @@ impl Runtimes {
             measured: HashMap::new(),
             fake: Some(script),
         }
+    }
+
+    /// The fake lists an OpenVINO CPU, so that its plan can run.
+    #[cfg(test)]
+    pub(crate) fn with_openvino_cpu(mut self) -> Self {
+        self.probe.openvino = select::OpenVinoProbe {
+            error: None,
+            devices: vec![select::OvDevice::named("CPU")],
+        };
+        self
     }
 
     pub fn hardware(&self) -> &HardwareInfo {

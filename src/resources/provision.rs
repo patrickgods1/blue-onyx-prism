@@ -21,7 +21,7 @@
 //!   catalog's version, and a runtime that a crash left missing mid-swap is put back.
 //! - **`auto_download: false`**: nothing is downloaded; blocked models are `Failed` with
 //!   [`Resolution::manual_message`] (the missing resources and the command to run). One that lacks
-//!   only our OpenVINO runs on another one that is loaded (`registry::plan`).
+//!   only our OpenVINO runs all the same where another one is loaded (`registry::plan`).
 //! - Downloads are queued model files first, then CPU-fallback runtimes (small, so something can
 //!   run early), then the rest.
 
@@ -1352,17 +1352,18 @@ pub(crate) mod tests {
     /// The system's OpenVINO that this process loaded stays in use when ours is installed later.
     #[test]
     fn a_loaded_system_openvino_is_named_as_in_use() {
-        use crate::backend::libs;
-        if !crate::test_dirs::in_own_process(
+        let system = crate::test_dirs::TempDir::new("provision-system-held");
+        crate::test_dirs::put_openvino(&system);
+        if !crate::test_dirs::in_own_process_with(
             "resources::provision::tests::a_loaded_system_openvino_is_named_as_in_use",
+            &[("INTEL_OPENVINO_DIR", &system)],
         ) {
             return;
         }
-        let dir = crate::test_dirs::TempDir::new("provision-system-held");
-        let system = dir.join("system").join(libs::openvino_c_file_name());
-        libs::note_loaded(Some(dir.join("nothing is loaded yet")));
+        let dir = crate::test_dirs::TempDir::new("provision-ours");
         crate::test_dirs::hold_a_library();
-        libs::note_loaded(Some(system.clone()));
+        crate::backend::libs::note_loaded();
+        let system = openvino_sys::library::find().unwrap();
         let mut config = config_on("openvino:cpu", &dir);
         config.openvino_dir = Some(dir.join("gone"));
         crate::test_dirs::put_openvino(&dir.join("openvino"));
