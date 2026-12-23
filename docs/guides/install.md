@@ -392,6 +392,10 @@ own end always runs. Keep that if you edit the unit, plist or compose file.
 
 ### Windows service (archive)
 
+If you ran the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. The service
+does not see that program's data: to keep it, follow
+[Upgrading an archive install](#upgrading-an-archive-install) instead of the commands here.
+
 In PowerShell started with *Run as administrator*, from the archive extracted as administrator into a folder
 only administrators can change, such as `C:\Program Files\Blue Onyx Prism`:
 
@@ -454,8 +458,9 @@ Refusals about the data root:
 #### Upgrading an archive install
 
 For an install made by the script of version 0.2.0 or earlier, and for a program folder in which you ran the
-program by hand (then there is no old service, and step 1 falls away): the new script refuses both. For every
-other archive: [Upgrade an archive](#upgrade-an-archive).
+program by hand. The new script does not install into such a folder, nor over a service that runs from one. For
+a program run by hand there is no old service: step 1 is only to stop the program (Ctrl-C). For every other
+archive: [Upgrade an archive](#upgrade-an-archive).
 
 An earlier version of the script kept the config and the data beside the exe, in a folder the old service
 could write, so neither the program nor anything else there is trusted any more. This version moves nothing
@@ -1163,7 +1168,7 @@ In the `deploy` folder of your copy of the repository, where the install left yo
    The old container runs until the new image is built.
 
 **To go back**, put your copy of the config back and do step 2 with the old version's number, but not to 0.2.0
-or earlier: it has no sign-in, so the ports you opened would show its settings to your whole network.
+or earlier, which has no sign-in.
 
 - **What stays:** the folders `config` and `cache`, `.env`, your override file, and the volumes `data`
   (accounts, certificate, downloads, dataset, training runs) and `models`. **Never run
