@@ -10,7 +10,7 @@
 # the uid, when they are not writable.
 # A named volume for /app/models starts with the models baked in at build time; a bind mount
 # (e.g. -v $PWD/models:/app/models) replaces them with your own. `-p 127.0.0.1:...` keeps the port
-# on this host; for a Blue Iris on another machine use `-p 32168:32168` (see docs/guides/install.md, "Docker").
+# on this host; for a Blue Iris on another machine use `-p <LAN address>:32168:32168` (see docs/guides/install.md, "Docker").
 
 # Base images are pinned by digest, the tag next to it says what it was; dependabot moves the
 # digests (.github/dependabot.yml). Multi-arch index of rust:1-bookworm, read 2026-11-06.

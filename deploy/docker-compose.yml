@@ -40,9 +40,10 @@ services:
     # user: "1000:1000"
     ports:
       # Default: this host only. Blue Iris's detection API (plain HTTP, no login). Blue Iris on
-      # another machine: publish it on a LAN address of this host instead
-      # (`192.168.1.10:32168:32168`), never on all interfaces: inside Docker the service cannot
-      # tell the LAN from the internet, so this binding is the gate.
+      # another machine: publish it on a LAN address of this host too, in
+      # docker-compose.override.yml (docs/guides/install.md, "Docker"; `192.168.1.10:32168:32168`),
+      # never on all interfaces: inside Docker the service cannot tell the LAN from the internet,
+      # so this binding is the gate.
       - "127.0.0.1:32168:32168"
       # The web UI over HTTPS, on this host only too; every browser signs in (inside Docker every
       # client arrives from the bridge network, so this host's browser is no exception). On the
@@ -50,9 +51,9 @@ services:
       #   docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code
       # and open https://127.0.0.1:32169/setup. The certificate is self-signed and kept in the
       # `data` volume (with the accounts and the API token); compare the browser's SHA-256
-      # fingerprint with the one `... tls-fingerprint` prints. To reach it from your PC, bind a
-      # LAN address of this host (`192.168.1.10:32169:32169`) rather than all interfaces, or use
-      # an SSH tunnel. Docker hides the client's address, so the binding is the network gate.
+      # fingerprint with the one `... tls-fingerprint` prints. To reach it from your PC, publish it
+      # on a LAN address of this host the same way (`192.168.1.10:32169:32169`), or use an SSH
+      # tunnel. Docker hides the client's address, so the binding is the network gate.
       - "127.0.0.1:32169:32169"
     devices:
       - /dev/dri:/dev/dri
@@ -60,7 +61,7 @@ services:
     # Write it once to the file .env in this folder, which compose reads at every `up` (given on
     # the command line it is lost at the next one); git and the image build ignore that file:
     #   echo "RENDER_GID=$(getent group render | cut -d: -f3)" > .env
-    # A host without a `render` group or without /dev/dri: docs/guides/install.md, "The GPU".
+    # A host whose group is 44, or without a `render` group or /dev/dri: docs/guides/install.md, "The GPU".
     group_add:
       - "${RENDER_GID:-109}"
       - "${VIDEO_GID:-44}"

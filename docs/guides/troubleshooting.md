@@ -26,6 +26,7 @@ Symptoms, the ones a new install meets first:
 - [Port 32168 is already in use](#port-32168-is-already-in-use)
 - [The server's IP address changed](#the-servers-ip-address-changed)
 - [The disk is full](#the-disk-is-full)
+- A new version is out: [Upgrading](install.md#upgrading)
 - [Windows error 1053 or `ServicesPipeTimeout`](#windows-error-1053-or-servicespipetimeout)
 - [`Unable to find the openvino_c library`](#unable-to-find-the-openvino_c-library)
 - [Home warns that `openvino_dir` or `onnxruntime_dir` names a folder without the
@@ -47,18 +48,20 @@ on). They are here for the installers and Docker:
 | Windows | `C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` | `C:\ProgramData\BlueOnyxPrism\logs`, one file per day; also Event Viewer, *Windows Logs*, *Application*, source `BlueOnyxPrism` |
 | Linux | `/var/lib/blue-onyx-prism/blue_onyx_prism_config.json` | `sudo journalctl -u blue-onyx-prism` |
 | macOS | `/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json` | `/var/log/blue-onyx-prism`, one file per day |
-| Docker | `deploy/config/blue_onyx_prism_config.json` in your copy of the repository | `docker logs blue-onyx-prism` |
+| Docker | `deploy/config/blue_onyx_prism_config.json` in the folder you cloned | `docker logs blue-onyx-prism` |
 
 - **The log** is also on the *Logs* page of the web UI, once you are signed in.
-- **To change the config file**, open it in a text editor with administrator rights (Windows: start Notepad
-  with *Run as administrator*; Linux and macOS: `sudo nano <file>`) and save it. The running service reads it
-  again within a few seconds. If the file has a mistake, the service keeps the settings it had, and the log
-  says what is wrong.
-- **To run a command on the service's config**, start it as below. The examples end in `tls-fingerprint`; put
-  the command you need in its place.
+- **To change the config file**, open it in an editor with administrator rights and save it. Windows, in
+  PowerShell started with *Run as administrator*:
+  `notepad C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json`. Linux, macOS and Docker:
+  `sudo nano <file>`. The running service reads it again within a few seconds. **Then look at the log.** If it
+  says the file has a mistake, correct it at once: until then the service goes on with the settings it had,
+  but it would not start with that file, and a save in the web UI replaces your change.
+- **To run a command on the service's config**, take the line for your system and put the command in place of
+  `tls-fingerprint` at its end, for example `... user reset-password NAME`.
 
-Windows, in PowerShell started with *Run as administrator* (with the archive: the folder you installed it
-from):
+Windows, in PowerShell started with *Run as administrator* (an archive install: with the program's own
+folder):
 
 ```powershell
 & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json tls-fingerprint
@@ -96,7 +99,8 @@ Blue Iris runs on.
    It needs no sign-in.
    - No answer: the service is not running. Start it ([Controlling the
      service](install.md#controlling-the-service)); if it stops again, the log says why.
-   - `"ready":true`: it can detect. Go on with step 2.
+   - `"ready":true`: at least one model can detect. If Home says *Not ready* all the same, the default model
+     cannot: follow Home's banner. Else go on with step 2.
    - `"status":"initializing"`: it is still downloading or compiling, which can take minutes the first time.
      Home shows the progress.
    - `"status":"failed"`: no model could load. Home and the log say why.
@@ -114,8 +118,8 @@ Blue Iris runs on.
      says so, with the line to add to `allowed_networks` ([Local network
      only](network-and-accounts.md#local-network-only)).
    - *`bind_address`.* With `127.0.0.1` the service answers only the server itself. The default is `0.0.0.0`.
-   - *Docker.* The compose file opens the port on the Docker host only ([Docker](install.md#docker), "Ports
-     and sign-in").
+   - *Docker.* The compose file alone opens the port on the Docker host only: [Docker](install.md#docker),
+     step 3, opens it to your network.
 4. **Is Blue Iris refused?** The detection API answers only the server itself until you add the other machine:
    see [the next entry](#blue-iris-on-another-machine-is-refused-403). Step 3 works also for a refused
    machine, because `/v1/status` answers the whole local network.
@@ -138,10 +142,13 @@ By default that is only the machine the service runs on. (In Docker it is the wh
 
    Go on only if you know the address: it should be the machine Blue Iris runs on. (`/32` means this one
    address; without it the entry means the same.)
-2. Put that line into the config file on the server ([where it
-   is](#config-file-log-and-commands-on-each-system)). If the file already has a `detection_clients` line,
-   replace it: Home's line contains the addresses you allowed before. Put a comma after the line unless it is
-   the last one before `}`. The Config page shows this setting but cannot change it.
+2. Open the config file on the server ([where it is and
+   how](#config-file-log-and-commands-on-each-system)) and search it for `detection_clients`:
+   - Not there: put Home's line directly under the first `{`, with a comma at its end.
+   - There: replace the whole entry, up to its `]`, which can be several lines further down, and keep the
+     comma after it. Home's line contains the addresses you allowed before.
+
+   The Config page shows this setting but cannot change it.
 3. Save. It applies within a few seconds, without a restart, and Home's message goes away.
 
 Give the Blue Iris machine a fixed address in your router, or it is refused again when its address changes.
@@ -153,9 +160,9 @@ Details: [Detection clients](network-and-accounts.md#detection-clients).
 **Cause.** The name in the camera's custom models field is not the name of a model that is loaded.
 
 **Fix.** Look the names up on *Config* > *Models*: the *Name* column, for the models with *Load* ticked. If
-the one you want is not ticked, tick it and press **Save models**. Then enter the name in Blue Iris, or leave
-the field empty to use the default model. Upper and lower case do not matter, nor does a file ending such as
-`.onnx`.
+the one you want is not in the list, tick *Show ... disabled models* under it, then the model's *Load*, and
+press **Save models**. Then enter the name in Blue Iris, or leave the field empty to use the default model.
+Upper and lower case do not matter, nor does a file ending such as `.onnx`.
 
 On the server, `http://127.0.0.1:32168/v1/vision/custom/list` shows the same names in a browser, without
 signing in.
@@ -171,18 +178,20 @@ whether it reached your server. You check that once, by comparing the certificat
 1. On the server, run `tls-fingerprint`
    ([the full command](#config-file-log-and-commands-on-each-system)). It prints a line
    `SHA-256 fingerprint:`.
-2. In the browser, open the certificate's details from the warning page and find its SHA-256 fingerprint.
-3. If the two are the same, accept the certificate. The browser remembers it.
+2. In the browser, open the certificate from the warning page:
+   - Chrome and Edge: click *Not secure* left of the address, then the entry about the certificate.
+   - Firefox: *Advanced...*, then *View Certificate*.
+3. Compare its SHA-256 fingerprint, the one of the *certificate*, not of the *public key*. Colons and upper or
+   lower case do not matter.
+4. If the two are the same, go on to the page (*Advanced*, then the link or button to continue).
 
 **When to stop.** If the two differ, do not go on and do not type your password: the page is not from the
 server you ran the command on. Check the address you opened.
 
-The warning comes back when the browser meets the certificate under an address it has not opened before, and
-when there is a new certificate: after `tls-regenerate`, after a renewal (it is valid for two years and is
-renewed 30 days before that ends), or after an install that did not keep the data. Compare the fingerprint
-again then.
+The warning comes back with a new certificate and under another address, and some browsers ask again after a
+while. As long as the fingerprint is the same, it is still your server.
 
-How the certificate works, and how to use one of your own:
+How the certificate works, when it is renewed, and how to use one of your own:
 [Trusting the certificate](network-and-accounts.md#trusting-the-certificate).
 
 ## The password is forgotten, or the sign-in page says to wait
@@ -194,18 +203,16 @@ How the certificate works, and how to use one of your own:
 user reset-password NAME
 ```
 
+On Linux, for example, the whole line is `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config
+/var/lib/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME`.
+
 It asks for the new password twice (at least 15 characters; nothing shows while you type), signs the account
 out everywhere and clears its wait. If you forgot the name too, `user list` shows the accounts.
 
-**"Too many attempts. Wait ... s, then try again."** Wrong passwords make the next try wait. Nothing is locked
-for good, and the right password works after the wait. There are two waits:
-
-- *Your address:* after five wrong tries within a minute, for up to a minute.
-- *The account:* after 10 wrong passwords in a row 1 s, then twice as long with each further one, up to 15
-  minutes. Someone else's wrong tries count too. `user unlock NAME` on the server ends this wait and keeps the
-  password.
-
-Every limit: [Wrong passwords](network-and-accounts.md#wrong-passwords).
+**"Too many attempts. Wait ... s, then try again."** Wrong passwords, someone else's too, make the next try
+wait, up to 15 minutes. Nothing is locked for good: wait and use the right password, or end the account's wait
+on the server with `user unlock NAME`. Every limit:
+[Wrong passwords](network-and-accounts.md#wrong-passwords).
 
 ## The GPU is not used, or `executionProvider` says CPU
 
@@ -225,9 +232,9 @@ another device, usually the CPU, and reports for example `OpenVINO CPU (fallback
 5. Docker: the container needs the number of the host's `render` group ([Docker](install.md#docker), "The
    GPU").
 6. Windows, installed from the archive with `scripts\install_service.ps1`: if GPU access fails under the
-   service's own account, stop the service and run the script again with another `-Account`, for example
-   `-Account LocalSystem` ([Service account and permissions](install.md#service-account-and-permissions) lists
-   the choices).
+   service's own account, stop the service (`net stop BlueOnyxPrismService`) and run the script again with
+   another `-Account`, for example `-Account LocalSystem` ([Service account and
+   permissions](install.md#service-account-and-permissions) lists the choices).
 7. Windows, installed with the MSI: its setup has no such option, and its service always runs under its own
    account. If the current driver and a restart of the PC do not help, please report it with the
    [diagnostics](#collecting-diagnostics-for-a-bug-report). If you need another account, change to the
@@ -274,7 +281,7 @@ once. Then change the address where it is used:
 | Blue Iris on another machine | *Settings* > *AI*: enter the new address. On the same machine it uses `127.0.0.1` and nothing changes. |
 | Bookmarks and the icon on a phone's home screen | Open `https://<new address>:32169/`, sign in and make them again. |
 | `bind_address` | Only if you set it to the old address (the default is `0.0.0.0`): enter the new one in the config file and [restart the service](install.md#controlling-the-service). |
-| Docker | Only if `docker-compose.yml` publishes the ports on the old address: change it there, then `docker compose up -d`. |
+| Docker | The address in `docker-compose.override.yml` ([Docker](install.md#docker), step 3): change it, then `docker compose up -d`. |
 | `allowed_hosts` | Nothing: it holds names, and the web UI answers under any IP address. |
 | The certificate | Nothing: it stays the same. The browser may warn again, because the address is new to it: [compare the fingerprint](#the-browser-warns-about-the-certificate), which has not changed. |
 | Scripts and Prometheus that check the certificate | The certificate names the addresses the server had when it was made. Run `tls-regenerate` and give them the new `cert.pem` ([The metrics token, for Prometheus](network-and-accounts.md#the-metrics-token-for-prometheus)). Browsers ask once more then. |
@@ -294,30 +301,21 @@ once. Then change the address where it is used:
 
 A footage import stops before the disk is full, and says so.
 
-**Fix.** Open *Config* > *Resources* > *Storage*. It lists what the service keeps, with sizes:
+**Fix.** First look at what fills the disk, with your system's own tools (Windows: *Settings* > *System* >
+*Storage*). Often it is not this service: Blue Iris's recordings can be the largest part, and Blue Iris has
+its own limits for them. What the service keeps is listed, with sizes, on *Config* > *Resources* > *Storage*:
 
 1. Under *Safe to clear*, press *Clear* where it is worth it. These files are made or downloaded again when
    needed.
 2. Under *Your data*, press *Remove* on review exports you no longer need. The model export toolchain, the
    training environment and runtimes you do not use are removed on the *Resources* card and the *Train* tab.
-3. On *Train* > *Collect*, lower *Max size (GiB)*. The oldest collected frames beyond it are deleted, except
-   the protected ones below.
+3. On *Train* > *Collect*, lower *Max size (GiB)* and press **Save**. This deletes the oldest collected frames
+   beyond it for good, but none you worked on and none with boxes waiting for review.
 4. Docker: old images take space too ([Upgrade a Docker install](install.md#upgrade-a-docker-install)).
 
-**What the service deletes by itself**, whether or not the disk is full:
-
-- once a day, files it can make again: caches unused for 60 days and what crashed jobs left;
-- collected frames nobody has worked on, the oldest first, past 5 GiB (`collect.max_gb`) or 90 days
-  (`collect.max_age_days`);
-- saved annotated images past 2 GB (`save_image_max_mb`) or 30 days (`save_image_max_age_days`);
-- log files past the newest 14, or past 500 MB in all.
-
-**What it never deletes:** reviewed frames and frames with a decision of yours or boxes waiting for review,
-their labels, images you put into the dataset yourself, exports, models, training runs, and the checkpoint a
-failed run keeps for a retry.
-
-More: [Disk use: the Storage card](web-ui.md#disk-use-the-storage-card) and the dataset's
-[Disk](../training/collect.md#disk) rules.
+The service also deletes by itself what it can make again, old log files, and collected frames and saved
+images past their limits; never your labels, exports, models or training runs: [Disk use: the Storage
+card](web-ui.md#disk-use-the-storage-card) and the dataset's [Disk](../training/collect.md#disk) rules.
 
 ## Windows error 1053 or `ServicesPipeTimeout`
 
@@ -418,18 +416,17 @@ The log line `CoreML loads a rewritten copy (...)` shows the CoreML graph rewrit
 
 ## Collecting diagnostics for a bug report
 
-Run `blue-onyx-prism diagnostics [--out <dir>]`; for a service, pass its config with
-`--config <file>` before the subcommand. Or call `GET /v1/diagnostics` on this machine (admin).
-Either writes one zip, which only the account that ran the command can read. On Linux and macOS run it as the
-service's account, not as root, and into a folder that account may write to:
+Signed in to the web UI, open `https://<server address>:32169/v1/diagnostics`: the browser downloads one zip.
 
-```sh
-sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json diagnostics --out /tmp
-sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip    # yours, to attach it
-```
+When the web UI does not open, make the zip with the command `diagnostics`
+([the full command](#config-file-log-and-commands-on-each-system)). Only the account that ran it can read the
+file, so where to write it and the next step differ:
 
-(macOS: `sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config
-/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json diagnostics --out /tmp`.)
+| System | The command at the end of the line | Then |
+|---|---|---|
+| Windows | `diagnostics --out C:\BlueOnyxPrismReport` | Take the zip from that folder |
+| Linux, macOS | `diagnostics --out /tmp` | `sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip` makes it yours |
+| Docker | `diagnostics --out /app/config` | In `deploy`: `sudo chown "$USER" config/blue-onyx-prism-diagnostics-*.zip` makes it yours. If the container does not run, attach what `docker logs blue-onyx-prism` prints instead |
 
 - **It holds**: version and OS, devices, resources, the config, the newest 5 MB of the log files,
   metrics and a benchmark summary.
@@ -459,6 +456,6 @@ which can cost time per detection. Unset (or any other value) keeps the arena.
 
 - [Monitoring](monitoring.md): readiness, logs, metrics and the test client
 - [Devices](devices.md): device specs and the `auto` pick
-- [Install](install.md): services, accounts and runtimes
+- [Install](install.md): services, accounts, runtimes and [upgrading](install.md#upgrading)
 - [Command line reference](../reference/cli.md)
 - [Reporting problems and security issues](../../README.md#reporting-problems-and-security-issues)

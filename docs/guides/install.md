@@ -1,23 +1,23 @@
 # Installing and running
 
 How to get Blue Onyx Prism running and answering Blue Iris: the native installers, the portable archive, what
-the first start downloads, connecting Blue Iris, uninstalling, and running it as a background service on
-Windows, Linux, macOS or Docker. For anyone setting up the service, and for agents that script an install.
+the first start downloads, connecting Blue Iris, uninstalling, running it as a background service on Windows,
+Linux, macOS or Docker, and upgrading to a new version. For anyone setting up the service, and for agents that
+script an install.
 
 ## Quick path
 
 1. Install: the [installer](#install-with-an-installer) for your OS registers a background service; the
    [archive](#quick-start-archive) is the portable option.
-2. Open `https://localhost:32169/` and create the first account with the code that
-   `blue-onyx-prism setup-code --config <the service's config>` prints.
+2. Open `https://localhost:32169/` and create the first account with the code that the command `setup-code`
+   prints on the server ([the full
+   command](troubleshooting.md#config-file-log-and-commands-on-each-system), with `setup-code` at its end).
 3. Let the [first run](#first-run) download what the config and the hardware need; the web UI shows the
    progress.
 4. [Connect Blue Iris](#blue-iris-setup) to port `32168`.
 5. With the archive: [run it as a service](#running-as-a-service).
 
-Already installed, and a new version is out: [Upgrading](#upgrading). A Windows MSI install of 0.2.0 or
-earlier needs one step by hand first: [Upgrading from 0.2.0 or
-earlier](../../README.md#upgrading-from-020-or-earlier) in the README.
+Already installed, and a new version is out: [Upgrading](#upgrading).
 
 ## Install with an installer
 
@@ -37,8 +37,9 @@ After installing:
 
 1. Open `https://localhost:32169/`. The browser warns once about the self-signed certificate (HTTPS in
    [Network and accounts](network-and-accounts.md) explains it).
-2. Create the first account with the code `blue-onyx-prism setup-code --config <the service's config>`
-   prints (*Signing in* in [Network and accounts](network-and-accounts.md)).
+2. Create the first account with the code that `setup-code` prints on the server ([the full
+   command](troubleshooting.md#config-file-log-and-commands-on-each-system), with `setup-code` at its end;
+   *Signing in* in [Network and accounts](network-and-accounts.md)).
 3. Point Blue Iris at port 32168 ([Blue Iris setup](#blue-iris-setup)).
 
 The installers are not code-signed yet; each OS below says how to get past its warning. The Windows and macOS
@@ -89,7 +90,8 @@ MSI is installed. Both use the same data folder and rule, so the data stays.
 
 **Console program.** The console `blue-onyx-prism.exe` in Program Files still looks for a config next to
 itself, so pass `--config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` to work on the
-service's config (stop the service first).
+service's config. The service may keep running: a command that needs it stopped, such as `train import`, says
+so.
 
 ### Linux packages (deb, rpm)
 
@@ -98,12 +100,9 @@ Install with `sudo apt install ./blue-onyx-prism_*.deb` (Debian, Ubuntu) or
 enables `blue-onyx-prism.service`.
 
 Another build of the version you already have (a test build before the release, say) is not an upgrade to
-the package manager, which may leave the installed one in place. Ask for a reinstall; the data stays:
-
-```sh
-sudo apt install --reinstall ./blue-onyx-prism_*.deb   # Debian, Ubuntu
-sudo dnf reinstall ./blue-onyx-prism-*.rpm             # Fedora, RHEL
-```
+the package manager, which may leave the installed one in place. Ask for a reinstall, with
+`sudo apt install --reinstall ./blue-onyx-prism_*.deb` (Debian, Ubuntu) or
+`sudo dnf reinstall ./blue-onyx-prism-*.rpm` (Fedora, RHEL); the data stays.
 
 `apt remove` and `dnf remove` keep the data and the user for a reinstall; `apt purge` removes everything
 ([Uninstalling keeps your data](#uninstalling-keeps-your-data)).
@@ -124,12 +123,12 @@ and a reinstall reuses it.
 
 ### Tray / menu bar icon
 
-The Windows and macOS installers also install a small icon app that starts at login (Windows: system
-tray, macOS: menu bar) and shows whether the service is running. Its menu has *Start*, *Stop* and
-*Restart* (each asks for administrator rights: UAC on Windows, your password on macOS), *Open Web UI*,
-and *Quit Tray*, which only closes the icon and leaves the service running. To bring it back after
-quitting, open *Blue Onyx Prism* from the Start Menu (Windows) or from *Applications* (macOS). Linux has
-no tray; use `systemctl`.
+The Windows and macOS installers also install a small icon app that starts at login (Windows: system tray,
+macOS: menu bar) and shows whether the service is running. Its menu has *Start Service*, *Stop Service* and
+*Restart Service* (each asks for administrator rights: UAC on Windows, your password on macOS), *Open Web UI*,
+and *Quit Tray*, which only closes the icon and leaves the service running. To bring it back after quitting,
+open *Blue Onyx Prism* from the Start Menu (Windows) or from *Applications* (macOS). Linux has no tray; use
+`systemctl`.
 
 ### Uninstalling keeps your data
 
@@ -170,16 +169,18 @@ The archive is the portable option: no installer, nothing registered until you
    ```powershell
    Expand-Archive blue-onyx-prism-*-windows-x86_64.zip .; cd blue-onyx-prism-*-windows-x86_64
    .\blue-onyx-prism.exe download-models --name IPcam-general --add-to-config
-   .\blue-onyx-prism.exe            # device "auto" (best GPU found); add --force-cpu to use the CPU for this run
+   .\blue-onyx-prism.exe
    ```
 
-   Linux / macOS:
+   Linux (macOS: `macos-aarch64` in place of `linux-x86_64`, twice):
 
    ```sh
    tar xzf blue-onyx-prism-*-linux-x86_64.tar.gz && cd blue-onyx-prism-*-linux-x86_64
    ./blue-onyx-prism download-models --name IPcam-general --add-to-config
-   ./blue-onyx-prism                 # device "auto": CoreML on Apple silicon, Intel GPU or CUDA where present, else CPU
+   ./blue-onyx-prism
    ```
+
+   It picks the best GPU it finds, else the CPU (`"device": "auto"`); `--force-cpu` uses the CPU for this run.
 
 3. Check it: open `https://127.0.0.1:32169/` and create the first account (*Signing in* in
    [Network and accounts](network-and-accounts.md)), or run `./test-blue-onyx-prism` (*Test client* in
@@ -254,13 +255,10 @@ The settings that control it (all rows: [config reference](../reference/config.m
 
 The commands use the same code the service uses:
 
-```sh
-blue-onyx-prism list-resources          # what is installed, needed by the config, or available, with sizes
-blue-onyx-prism fetch --for-config      # download everything the config needs now (default without flags)
-blue-onyx-prism fetch --resource model:ipcam-bird --resource onnxruntime-cpu
-blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large ones need --allow-large)
-```
-
+- `blue-onyx-prism list-resources`: what is installed, needed by the config, or available, with sizes.
+- `blue-onyx-prism fetch --for-config`: download everything the config needs now (also without a flag).
+- `blue-onyx-prism fetch --resource model:ipcam-bird --resource onnxruntime-cpu`: only these.
+- `blue-onyx-prism fetch --all-for-platform`: everything for this OS (large ones need `--allow-large`).
 - **Offline / air-gapped:** set `"auto_download": false`, run `fetch --for-config` on a machine with
   network (same OS/arch and config), then copy the whole directory. `list-resources` on the target
   shows anything still missing.
@@ -338,11 +336,21 @@ with `docker compose` ([Docker](#docker)).
 
 ### Controlling the service
 
-1. Check it: `blue-onyx-prism service status` prints the state (`running`, `stopped`, `starting`,
-   `stopping`, `not installed`) and exits 0 when it is running, 3 otherwise, so scripts can test it.
-2. Start, stop or restart it, with administrator rights: run `sudo blue-onyx-prism service start|stop|restart`
-   on macOS and Linux, or `blue-onyx-prism service start|stop|restart` from an administrator terminal on
-   Windows.
+| System | Start, stop or restart |
+|---|---|
+| Windows | The tray icon's menu: *Start Service*, *Stop Service*, *Restart Service*. Or in PowerShell started with *Run as administrator*: `Restart-Service BlueOnyxPrismService` (`Start-Service`, `Stop-Service`) |
+| macOS | The menu bar icon's menu, the same entries. Without it: the command below |
+| Linux | `sudo systemctl restart blue-onyx-prism` (`start`, `stop`, `status`) |
+| Docker | In the `deploy` folder: `docker compose restart` (`stop`, `start`) |
+
+The program can do it too, on every system but Docker. It is not on the `PATH`, so give its full path
+([where it is](troubleshooting.md#config-file-log-and-commands-on-each-system); no `--config` needed), for
+example on macOS `sudo /usr/local/blue-onyx-prism/blue-onyx-prism service restart`:
+
+- `service status` prints the state (`running`, `stopped`, `starting`, `stopping`, `not installed`) and exits
+  0 when it is running, 3 otherwise, so scripts can test it.
+- `service start`, `service stop` and `service restart` need administrator rights: `sudo`, or an administrator
+  terminal on Windows.
 
 The command waits until the service has actually started or stopped (up to 75 s for a start and 85 s for a
 stop) and prints the result. It drives the platform's own service manager, so `sc`/`services.msc`,
@@ -354,8 +362,7 @@ stop) and prints the result. It drives the platform's own service manager, so `s
 | macOS | the launchd daemon `com.blueonyx.prism` | unloads the daemon until the next `start` or reboot |
 | Linux | the systemd unit `blue-onyx-prism` | start type unchanged: it starts again at boot |
 
-On Windows and macOS the tray / menu bar icon (`blue-onyx-prism-tray`) does the same from a menu. Every
-option is in the [command line reference](../reference/cli.md#blue-onyx-prism-service).
+Every option is in the [command line reference](../reference/cli.md#blue-onyx-prism-service).
 
 ### Stopping
 
@@ -376,15 +383,22 @@ own end always runs. Keep that if you edit the unit, plist or compose file.
 
 ### Windows service (archive)
 
-Run these in an elevated PowerShell, from the archive extracted as administrator into a folder only
-administrators can change, such as `C:\Program Files\Blue Onyx Prism`:
+In PowerShell started with *Run as administrator*, from the archive extracted as administrator into a folder
+only administrators can change, such as `C:\Program Files\Blue Onyx Prism`:
 
 ```powershell
-.\scripts\install_service.ps1        # service BlueOnyxPrismService, auto start, auto restart, firewall rules (the service's program; local subnet; Domain and Private networks)
-.\scripts\install_service.ps1 -CheckOnly   # only the checks below; changes nothing, needs no administrator rights
-.\scripts\install_service.ps1 -DataRoot D:\BlueOnyxPrism   # another data root (default %ProgramData%\BlueOnyxPrism)
-.\scripts\uninstall_service.ps1      # remove the service; the data root and the program stay (it prints how to delete them)
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\scripts\install_service.ps1
 ```
+
+The first line lets this window, and only this one, run scripts: Windows blocks them by default. The second
+registers the service `BlueOnyxPrismService`, which starts with Windows and again after a failure, and opens
+the firewall for it (the service's program only, local subnet, Domain and Private networks), then starts it.
+
+- `-CheckOnly` runs only the checks below; it changes nothing and needs no administrator rights.
+- `-DataRoot D:\BlueOnyxPrism` names another data root (default `%ProgramData%\BlueOnyxPrism`).
+- To remove the service: `.\scripts\uninstall_service.ps1`. The data root and the program stay; it prints how
+  to delete them.
 
 The script checks first and changes nothing when a check fails; the message names the folder and the reason.
 [What the script checks](#what-the-script-checks) lists every check.
@@ -405,7 +419,7 @@ ProgramData or any profile Windows lists.
 - The config's `download_dir` must be the data root and it must name a `cache_dir` (without one the
   service caches beside its exe). A new config made at the first start does both.
 - The console `blue-onyx-prism.exe` looks for a config next to itself, so pass that `--config` to work on
-  the service's config (stop the service first).
+  the service's config, as with the [MSI](#windows-installer-msi) ("Console program").
 - The MSI and the archive's script exclude each other: the script refuses while the MSI is installed.
 
 Refusals about the data root:
@@ -429,6 +443,9 @@ Refusals about the data root:
 - A folder or permissions the script cannot read refuse too.
 
 #### Upgrading an archive install
+
+Only for an install made by the script of version 0.2.0 or earlier, which the new script refuses. For every
+other archive: [Upgrade an archive](#upgrade-an-archive).
 
 An earlier version of the script kept the config and the data beside the exe, in a folder the old service
 could write, so neither the program nor anything else there is trusted any more. This version moves nothing
@@ -667,19 +684,19 @@ WARN line per log statement per 10 s, every ERROR, never a model export's child-
 
 ### Linux service (systemd)
 
+In the folder where you extracted the archive:
+
 ```sh
-sudo cp -r blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism
-sudo /opt/blue-onyx-prism/scripts/install_systemd.sh      # creates user blueonyx (render, video groups)
-journalctl -u blue-onyx-prism -f
-sudo /opt/blue-onyx-prism/scripts/uninstall_systemd.sh    # stop and remove the unit, keep the data (--purge: also data and user)
+sudo cp -r blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism &&
+  sudo /opt/blue-onyx-prism/scripts/install_systemd.sh
 ```
 
-The archive's files belong to root when root copies or unpacks them. To unpack straight into `/opt`:
-`sudo tar -xzf blue-onyx-prism-<version>-linux-x86_64.tar.gz -C /opt`, then rename the folder.
+The script creates the user `blueonyx` (in the `render` and `video` groups), and enables and starts the
+service. Its log: `journalctl -u blue-onyx-prism -f`. To remove the service:
+`sudo /opt/blue-onyx-prism/scripts/uninstall_systemd.sh`, which keeps the data (`--purge` deletes the data and
+the user too).
 
-Re-running `install_systemd.sh` after putting a new release in `/opt/blue-onyx-prism` ([Upgrade an
-archive](#upgrade-an-archive)) restarts the service on the new binary. The script, like the deb and rpm
-packages:
+A newer version: [Upgrade an archive](#upgrade-an-archive). The script, like the deb and rpm packages:
 
 - stops the service first and ends anything else that runs as `blueonyx`, such as a command you started with
   `sudo -u blueonyx` (those are not started again). A package upgrade starts the service again only if it was running;
@@ -719,16 +736,27 @@ overrides.
 
 **Sandbox.** The unit is sandboxed (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`,
 `DevicePolicy=closed` with only `/dev/dri`, a system-call filter). `deploy/blue-onyx-prism.service` explains
-each line, which ones to relax for NVIDIA (`DeviceAllow` lines to uncomment) and where to add a
-`save_image_path` or `log_path` outside `/var/lib/blue-onyx-prism` (`ReadWritePaths=`).
+each line. Do not edit the unit file: the script and the packages write it anew at every upgrade. Put your own
+lines in a drop-in, which stays, with `sudo systemctl edit blue-onyx-prism`, under a line `[Service]`:
+
+- NVIDIA: the three `DeviceAllow=char-nvidia-...` lines that the unit file has commented out, without the `#`;
+- a `save_image_path` or `log_path` outside `/var/lib/blue-onyx-prism`: `ReadWritePaths=<that folder>`.
+
+Then restart the service.
 
 ### macOS service (launchd)
 
+In the folder where you extracted the archive:
+
 ```sh
-sudo cp -r blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism
-sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh   # KeepAlive; runs as _blueonyx
-sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh # unload, remove the daemon and the program dir, keep the data (--purge: also data, logs, account; --keep-program: keep the program dir)
+sudo cp -r blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism &&
+  sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh
 ```
+
+The script starts the service, now and at every boot. A newer version: [Upgrade an
+archive](#upgrade-an-archive). To remove it: `sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh`
+removes the daemon and the program folder (`--keep-program` keeps that) and keeps the data (`--purge` deletes
+the data, the logs and the account too).
 
 - The daemon runs as the hidden role account `_blueonyx` (created by the script, UID below 500).
 - The program in `/usr/local/blue-onyx-prism` stays owned by root.
@@ -764,26 +792,48 @@ source of a release; it is based on `openvino/ubuntu24_runtime`.
 
    ```sh
    echo "RENDER_GID=$(getent group render | cut -d: -f3)" > .env
-   cat .env      # RENDER_GID= and a number; without a number see "The GPU" below
+   cat .env
    ```
-3. Create the `cache` and `config` folders yourself, then build and start:
+
+   It should print `RENDER_GID=` and a number. Without a number, or with 44, see "The GPU" below.
+3. Open the ports to your network. Without this step only the Docker host itself reaches the service, while
+   Blue Iris and your browser are usually on other machines. Make a file `docker-compose.override.yml` in this
+   folder (`nano docker-compose.override.yml`) with these lines, and the host's own address on your network
+   (`hostname -I` lists it, before Docker's own) in place of `192.168.1.10`:
+
+   ```yaml
+   services:
+     blue-onyx-prism:
+       ports:
+         - "192.168.1.10:32168:32168"
+         - "192.168.1.10:32169:32169"
+   ```
+
+   Docker Compose adds them to the ports in `docker-compose.yml`, so `127.0.0.1` goes on working on the host.
+   Never leave the address out: Docker would open the ports on every network the host is on ("Ports and
+   sign-in" below). Any other change of yours belongs in this file too: an upgrade replaces
+   `docker-compose.yml` and leaves this one alone.
+4. Build the image, give the folders `cache` and `config` to the user it runs as, and start it:
 
    ```sh
-   mkdir -p cache config
-   docker compose up -d --build
+   mkdir -p cache config &&
+     docker compose build &&
+     sudo chown -R "$(docker run --rm --entrypoint id blue-onyx-prism:latest -u):$(docker run --rm --entrypoint id blue-onyx-prism:latest -g)" cache config &&
+     docker compose up -d
    ```
 
-   The container runs as the image's non-root `openvino` user, and a directory docker creates for a missing
-   bind mount is owned by root. If your user's uid differs from the image user's
-   (`docker run --rm --entrypoint id blue-onyx-prism:latest` prints it), either
-   `sudo chown -R <uid>:<gid> cache config` or set `user: "<uid>:<gid>"` (the directories'
-   owner) in `docker-compose.yml`. The entrypoint checks this and exits with the uid in the message
-   instead of starting with a config it cannot save.
-4. Create the first account. On the first start the log says no account exists yet; get the setup code with
-   `docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code`
-   and open `https://127.0.0.1:32169/setup` on the host.
-5. Check it: the container's health check polls `/v1/status`; `docker ps` shows `healthy` once a model can
-   serve (a second model still downloading or compiling does not make it unhealthy).
+   The service runs as the image's user `openvino`, not as you, and must be able to write there. If the
+   container does not stay up, `docker logs blue-onyx-prism` says why.
+5. Create the first account. Print the setup code on the host:
+
+   ```sh
+   docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code
+   ```
+
+   Then open `https://<the host's address>:32169/setup` in a browser on your PC.
+6. Check it: `docker ps` shows `healthy` once a model can serve (the health check polls `/v1/status`; a second
+   model still downloading or compiling does not make it unhealthy). Blue Iris uses the host's address and
+   port `32168` ([Blue Iris setup](#blue-iris-setup)).
 
 A newer release: [Upgrade a Docker install](#upgrade-a-docker-install).
 
@@ -792,13 +842,16 @@ A newer release: [Upgrade a Docker install](#upgrade-a-docker-install).
 
 - **The host has no `render` group** (`.env` has no number after `RENDER_GID=`). Run `ls -ln /dev/dri`: the
   fourth column of the line that ends in `renderD128` is the number of the group that owns the GPU. Write it
-  to `.env` (`RENDER_GID=<number>`). Without a number Compose takes 109. If that is the wrong group, the
-  service cannot open the GPU and runs on the CPU.
+  to `.env` (`RENDER_GID=<number>`). With a wrong number the service cannot open the GPU and runs on the CPU.
+- **The number is 44.** Leave it out (`RENDER_GID=`): the compose file already adds 44, the usual number of
+  the group `video`, and Docker Compose refuses the same number twice
+  (`group_add items at 0 and 1 are equal`).
 - **The host has no `/dev/dri`** (no GPU, or a virtual machine without one). The container does not start:
-  `error gathering device information while adding custom device "/dev/dri": no such file or directory`.
-  Delete the lines `devices:` and `- /dev/dri:/dev/dri` in `docker-compose.yml` and run `docker compose up -d`
-  again. The service then runs on the CPU.
-- After a change to `.env`, run `docker compose up -d` again: `docker compose restart` does not read it.
+  `error gathering device information while adding custom device "/dev/dri": no such file or directory`. Add
+  the line `devices: !reset []` to `docker-compose.override.yml`, under `blue-onyx-prism:` and as far in as
+  `ports:` (Docker Compose 2.24 or newer). The service then runs on the CPU.
+- After a change to `.env` or a compose file, run `docker compose up -d` again: `docker compose restart` does
+  not read them.
 
 **Volumes.** The compose file runs the container with a read-only root filesystem (`read_only: true`, a
 tmpfs at `/tmp`, `no-new-privileges`, all capabilities dropped). The service writes only to its volumes:
@@ -813,10 +866,18 @@ model-export toolchain).
   survive a new container.
 
 **Models.** The image contains IPcam-general; the compose file mounts it through the named volume `models`
-(at `/app/models`), so it is there on first start. To bring your own models, replace `models:/app/models`
-in `deploy/docker-compose.yml` with `./models:/app/models`, put the files in `deploy/models` and name them
-in `deploy/config/blue_onyx_prism_config.json` (copied there from `deploy/docker-config.json` on first
-start; edit it, then `docker compose restart`).
+(at `/app/models`), so it is there on first start. To bring your own models:
+
+1. Put the files in `deploy/models`, and these lines in `docker-compose.override.yml` under
+   `blue-onyx-prism:`, which mount that folder in the volume's place:
+
+   ```yaml
+       volumes:
+         - ./models:/app/models
+   ```
+2. Name them in `deploy/config/blue_onyx_prism_config.json` (copied there from `deploy/docker-config.json` on
+   first start). It belongs to the container's user, so edit it with `sudo`.
+3. Run `docker compose up -d`; after a later change to the config, `docker compose restart`.
 
 **Ports and sign-in.** The compose file publishes both ports on the host's loopback only
 (`127.0.0.1:32168:32168` for HTTP, `127.0.0.1:32169:32169` for the HTTPS web UI). The certificate lives in the
@@ -826,13 +887,13 @@ prints its fingerprint. Inside Docker every client, the host's browser included,
 network, so the web UI is behind sign-in like everywhere (*Signing in* in
 [Network and accounts](network-and-accounts.md)).
 
-- Blue Iris on another machine: publish 32168 on a LAN address of the host instead of `127.0.0.1` in
-  `deploy/docker-compose.yml` (`"192.168.1.10:32168:32168"`, never all interfaces): detection is then
-  reachable from the LAN (the image's config sets `"detection_clients": "lan"`).
-- The web UI from your PC: publish 32169 on a LAN address of the host the same way, or use an SSH tunnel
-  (`ssh -L 32169:127.0.0.1:32169 <docker host>`, then open `https://127.0.0.1:32169/`). Docker's proxy
-  hides the client's address (*Local network only* in [Network and accounts](network-and-accounts.md)), so
-  the published binding is the gate; passwords and the lockout still apply.
+- Other machines: publish the ports on a LAN address of the host too ([Docker](#docker), step 3), never on all
+  interfaces. Docker's proxy hides the client's address (*Local network only* in
+  [Network and accounts](network-and-accounts.md)), so the published binding is the gate; passwords and the
+  lockout still apply. Detection is then open to the whole LAN (the image's config sets
+  `"detection_clients": "lan"`).
+- The web UI without publishing 32169: an SSH tunnel (`ssh -L 32169:127.0.0.1:32169 <docker host>`, then open
+  `https://127.0.0.1:32169/`).
 
 **Stopping the container.** The image starts the service under `tini`, which reaps the processes a
 cancelled export or training leaves, and the compose file gives a stop 75 s (`stop_grace_period`). With
@@ -845,9 +906,9 @@ An upgrade replaces the program and keeps your data: the config, the accounts, t
 the dataset with its labels, and the training runs. Do not uninstall first. Blue Iris gets no answers while
 the service restarts.
 
-1. Read the new version's entry in the [CHANGELOG](../../CHANGELOG.md). When a version needs more than the
-   steps here, it has a part named *Upgrading*. From a Windows MSI install of 0.2.0 or earlier, follow
-   [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) first.
+1. Read the [CHANGELOG](../../CHANGELOG.md) entries of every version newer than yours, and follow each part
+   named *Upgrading*. From a Windows MSI install of 0.2.0 or earlier, first follow
+   [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier).
 2. Let a running training, auto-label or model export finish: the upgrade stops it ([Stopping](#stopping)).
 3. Follow the part for your kind of install: [installer](#upgrade-with-an-installer),
    [archive](#upgrade-an-archive) or [Docker](#upgrade-a-docker-install).
@@ -871,68 +932,141 @@ says *Ready*, then run setup again.
 
 ### Upgrade an archive
 
-**A Linux service.** Stop the service, put the new program folder in the old one's place and run the script
-again. Your data is in `/var/lib/blue-onyx-prism` and is not touched:
+The old program folder stays until you have seen the new version work, so you can go back. Copy the
+config file somewhere first: an old version may not start with a config that a newer one has saved, and then
+needs that copy. Put the new version
+in place of `<version>` everywhere.
+
+**A Linux service.** Your data is in `/var/lib/blue-onyx-prism` and is not touched. If you edited the
+service's unit file, first move your lines to a drop-in ("Sandbox" in [Linux
+service](#linux-service-systemd)): the script writes that file anew.
+
+1. In the folder with the downloaded archive, extract it beside the old program:
+
+   ```sh
+   sudo tar -xzf blue-onyx-prism-<version>-linux-x86_64.tar.gz -C /opt
+   ```
+2. Swap the folders and run the new version's script:
+
+   ```sh
+   ls -d /opt/blue-onyx-prism-<version>-linux-x86_64 && test ! -e /opt/blue-onyx-prism.old &&
+     sudo mv /opt/blue-onyx-prism /opt/blue-onyx-prism.old &&
+     sudo mv /opt/blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism &&
+     sudo /opt/blue-onyx-prism/scripts/install_systemd.sh
+   ```
+
+   The service runs on until the script stops it, and the script starts the new version. If it prints only the
+   folder's name and does nothing, the `.old` folder of an earlier upgrade is in the way: delete it as in
+   step 4, then paste this again.
+3. Check that the new version runs ([After an upgrade](#after-an-upgrade)). If not, go back (below).
+4. Only then delete the old program: `sudo rm -rf /opt/blue-onyx-prism.old`.
+
+**To go back**, before step 4. A script that fails half-way says why and tries to start the service again, but
+the program in `/opt/blue-onyx-prism` is the new one by then. So either correct the cause and run the script
+again, or put the old program back:
 
 ```sh
-sudo systemctl stop blue-onyx-prism
-sudo mv /opt/blue-onyx-prism /opt/blue-onyx-prism.old
-sudo cp -r blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism
-sudo /opt/blue-onyx-prism/scripts/install_systemd.sh     # starts the service
-sudo rm -rf /opt/blue-onyx-prism.old                     # once the new version runs
+ls -d /opt/blue-onyx-prism.old && sudo rm -rf /opt/blue-onyx-prism &&
+  sudo mv /opt/blue-onyx-prism.old /opt/blue-onyx-prism &&
+  sudo /opt/blue-onyx-prism/scripts/install_systemd.sh
 ```
 
-**A macOS service.** The same, with its own folders and script:
+**A macOS service.** The same steps with these commands; the data is in `/usr/local/var/blue-onyx-prism`.
+
+1. Extract:
+
+   ```sh
+   sudo tar -xzf blue-onyx-prism-<version>-macos-aarch64.tar.gz -C /usr/local
+   ```
+2. Swap and install:
+
+   ```sh
+   ls -d /usr/local/blue-onyx-prism-<version>-macos-aarch64 && test ! -e /usr/local/blue-onyx-prism.old &&
+     sudo mv /usr/local/blue-onyx-prism /usr/local/blue-onyx-prism.old &&
+     sudo mv /usr/local/blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism &&
+     sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh
+   ```
+3. Check that the new version runs ([After an upgrade](#after-an-upgrade)).
+4. Only then delete the old program: `sudo rm -rf /usr/local/blue-onyx-prism.old`.
+
+To go back, before step 4:
 
 ```sh
-sudo /usr/local/blue-onyx-prism/blue-onyx-prism service stop
-sudo mv /usr/local/blue-onyx-prism /usr/local/blue-onyx-prism.old
-sudo cp -r blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism
-sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh     # starts the service
-sudo rm -rf /usr/local/blue-onyx-prism.old                     # once the new version runs
+ls -d /usr/local/blue-onyx-prism.old && sudo rm -rf /usr/local/blue-onyx-prism &&
+  sudo mv /usr/local/blue-onyx-prism.old /usr/local/blue-onyx-prism &&
+  sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh
 ```
 
-**A Windows service.** In PowerShell started with *Run as administrator*, in the folder with the new `.zip`:
+**A Windows service.** If you gave the script options the first time (`-DataRoot`, `-Account`, `-Port`,
+`-HttpsPort`), give them in steps 2 and 3 too: it does not remember them.
 
-```powershell
-net stop BlueOnyxPrismService
-Expand-Archive blue-onyx-prism-<version>-windows-x86_64.zip "C:\Program Files"
-& "C:\Program Files\blue-onyx-prism-<version>-windows-x86_64\scripts\install_service.ps1"
-```
+1. In PowerShell started with *Run as administrator*, in the folder with the new `.zip`, allow scripts for
+   this window and extract the archive to a folder of its own:
 
-The script points the service at the new folder and starts it. Give it the same options as the first time, if
-you used any (`-DataRoot`, `-Account`, `-Port`, `-HttpsPort`): it does not remember them. Then delete the old
-program folder. If the script stops because the old folder holds a config or data, that install comes from an
-older version of the script: follow [Upgrading an archive install](#upgrading-an-archive-install).
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass -Force
+   Expand-Archive blue-onyx-prism-<version>-windows-x86_64.zip "C:\Program Files"
+   cd "C:\Program Files\blue-onyx-prism-<version>-windows-x86_64"
+   ```
+2. Let the script check, while the old version still runs:
 
-**An archive you start by hand**, without a service, keeps its config and data beside the program. Stop it,
-extract the new archive to a new folder, and copy these from the old folder, as far as they are there:
-`blue_onyx_prism_config.json`, `benchmark*.json`, and the folders `models`, `dataset`, `training` and `auth`.
-If the config names the old folder anywhere, change it to the new one. Everything else is downloaded or made
-again; a saved Hugging Face token you enter again with `hf-login`. Keep the old folder until the new version
-runs with your data.
+   ```powershell
+   .\scripts\install_service.ps1 -CheckOnly
+   ```
+
+   Go on when it says `Checks passed` (it also says that the service runs and must be stopped: that is step
+   3). Otherwise it names the reason: correct that and check again. When it finds a config or data beside the
+   old program, follow [Upgrading an archive install](#upgrading-an-archive-install) instead.
+3. Stop the old version and install the new one, which then starts:
+
+   ```powershell
+   net stop BlueOnyxPrismService
+   .\scripts\install_service.ps1
+   ```
+
+   - It says `stopped before changing anything`: correct what it names and run it again, or start the old
+     version again with `net start BlueOnyxPrismService`. If the service has not stopped yet, wait a minute.
+   - It fails with another message: the old service may be gone. Correct the cause and run it again, or go
+     back: run `scripts\install_service.ps1` in the old program folder.
+4. Check that the new version runs ([After an upgrade](#after-an-upgrade)).
+5. Only then delete the old program folder, and only if the config names nothing in it: search the config file
+   ([where it is](troubleshooting.md#config-file-log-and-commands-on-each-system)) for the folder's name, for
+   example in `openvino_dir`, `onnxruntime_dir` or a model's `path`.
+
+**An archive you start by hand**, without a service, keeps its config and data beside the program. The new
+program must get the old folder's exact name and place, because the config and the list of training runs can
+hold full paths:
+
+1. Stop the program and rename its folder: add `.old` to the name.
+2. Extract the new archive and give its folder the name the old one had.
+3. Copy these from the `.old` folder into it, as far as they are there: `blue_onyx_prism_config.json`,
+   `benchmark*.json`, and the folders `models`, `dataset`, `training` and `auth`. The rest is downloaded or
+   made again; a saved Hugging Face token you enter again with `hf-login`.
+4. Start it. Keep the `.old` folder until the new version runs with your data; to go back, swap the names.
 
 ### Upgrade a Docker install
 
-Upgrade in the folder you cloned at the first install: the config and the cache are in its `deploy` folder.
+In the folder you cloned at the first install:
 
-```sh
-cd blue-onyx-prism
-git fetch --tags
-git stash                         # only if you changed docker-compose.yml: puts your changes aside
-git checkout <version>            # the new release, such as 0.3.0
-git stash pop                     # only after git stash: brings your changes back
-cd deploy
-docker compose up -d --build
-```
+1. Two things to look at once, if you installed before version 0.3.1:
+   - You gave `RENDER_GID` on the command line: write it to `deploy/.env` ([Docker](#docker), step 2).
+   - You edited `docker-compose.yml`, for example its ports: `git diff` shows your changes. Put them into
+     `deploy/docker-compose.override.yml` ([Docker](#docker), step 3), then undo them with
+     `git restore deploy/docker-compose.yml`. Otherwise git refuses step 2
+     (`would be overwritten by checkout`).
+2. Get the new version, build it and start it:
 
-- If `git stash pop` reports a conflict, open `deploy/docker-compose.yml`, make your change again in the new
-  text and delete the lines git added (`<<<<<<<`, `=======`, `>>>>>>>`).
-- If you gave `RENDER_GID` on the command line until now, write it to `deploy/.env` first
-  ([Docker](#docker), step 2).
-- `docker compose up` replaces the container and starts the new one. What it keeps: `deploy/config` (the
-  config), `deploy/cache`, and the volumes `data` (accounts, certificate, downloads, dataset, training runs)
-  and `models`. **Never run `docker compose down -v`**: the `-v` deletes the two volumes.
+   ```sh
+   git fetch --tags && git checkout <version> && cd deploy && docker compose up -d --build
+   ```
+
+   The old container runs until the new image is built.
+
+To go back, do step 2 with the old version's number.
+
+- **What stays:** `deploy/config` (the config), `deploy/cache`, `deploy/.env`, your override file, and the
+  volumes `data` (accounts, certificate, downloads, dataset, training runs) and `models`. **Never run
+  `docker compose down -v`**: the `-v` deletes the two volumes.
 - The new image brings its own OpenVINO and ONNX Runtime. The models in the `models` volume stay as they are.
 - The previous image stays on the disk. `docker image prune` deletes every image on the host that has lost its
   name this way.
@@ -940,7 +1074,8 @@ docker compose up -d --build
 ### After an upgrade
 
 - **The version** is in Home's title. Without signing in: open `http://127.0.0.1:32168/v1/status` on the
-  server and look for `version`. Reload pages that were open during the upgrade.
+  server, or `http://<server address>:32168/v1/status` from a PC, and look for `version`. Reload pages that
+  were open during the upgrade.
 - **A newer OpenVINO or ONNX Runtime.** When a version comes with one, a service that downloads its own
   runtimes (the installers) goes on with the one it has and downloads the new one meanwhile. It uses it after
   one more [restart of the service](#controlling-the-service); *Config* > *Resources* says when that is due.
@@ -975,4 +1110,3 @@ Prometheus metrics are now prefixed `blue_onyx_prism_` ([metrics reference](../r
   sign-in.
 - [Monitoring](monitoring.md): the Stats page, metrics and the test client.
 - [Troubleshooting](troubleshooting.md).
-- [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) (Windows MSI).
