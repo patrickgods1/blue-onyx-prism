@@ -566,7 +566,7 @@ mod tests {
         let st = state();
         let hist = history_path(&results_path(&st.config_path));
         let mut h = History::seeded(Some(&results_with(T1, 40.0)));
-        let goal = |low_confidence: bool| {
+        let goal = |low_confidence: bool| -> crate::benchmark::eval::tune::GoalSnap {
             serde_json::from_value(serde_json::json!({
                 "optimize_for": "f1", "value": 0.8, "low": 0.8, "high": 0.8,
                 "low_confidence": low_confidence,
@@ -585,6 +585,14 @@ mod tests {
         assert!(devices[0]["goal"]["high"].is_null(), "{v}");
         assert_eq!(devices[1]["goal"]["low"], 0.8, "a real result stays");
         assert_eq!(std::fs::read_to_string(&hist).unwrap(), before);
+        // A run that says on how many days its objects are: three equal days are a real interval.
+        let mut days = goal(true);
+        days.object_days = Some(3);
+        h.models.get_mut("ipcam-general").unwrap()[0].devices[0].goal = Some(days);
+        h.save(&hist).unwrap();
+        let (_, v) = call(&st, get("/v1/benchmark/history")).await;
+        let g = &v["models"]["ipcam-general"][0]["devices"][0]["goal"];
+        assert_eq!((&g["low"], &g["high"]), (&0.8.into(), &0.8.into()), "{v}");
     }
 
     #[tokio::test]

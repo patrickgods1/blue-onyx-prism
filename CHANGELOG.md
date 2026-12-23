@@ -126,18 +126,22 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   again after 10 s, and each try could keep another copy of it in GPU memory. Now the model runs on the CPU
   (or another GPU) until the driver answers or the service is restarted, and Home says so. A benchmark in the
   service does not start on such a GPU, and labelling with one of your models uses the next device.
-  In a benchmark, the row of such a GPU says that saving the run replaces the model's earlier
-  results, and to benchmark it again once it answers.
+  In a benchmark, the row of such a GPU says that the run, once saved, replaces all of the model's earlier
+  results, and to benchmark the model on all its devices when the GPU answers again.
 - **Compare no longer calls a model clearly worse after one camera day.** With labelled objects on a single
-  camera day (a single image on the built-in sets) every difference looked certain. Now such results show without
-  a ±, the models share a rank, and the headline says that there are too few camera days to tell them apart. From
-  two days on nothing changes. History reads such results of older runs the same way.
+  camera day (a single image on the built-in sets) every difference looked certain. Now such results show
+  without a ±, the models share a rank, and the headline says that there are too few camera days to tell
+  them apart. Their order stays. This also holds for the held-out frames of a model you trained, and a
+  threshold picked on a single day asks before it is saved. From two days on nothing changes. History calls
+  no such difference better or worse for new runs, and for older ones where the saved interval has no width.
+- **Compare's headline says whom it speaks of when some models are left out.** It could call a model the best
+  while one marked "too slow" scored higher. Now it says, for example, "of the combos that are not too slow".
 - **A model that refuses requests in the burst test is no longer called fast.** Its time covered the answered
-  requests only, and with no answer at all Compare showed the time of one image at a time instead. Now more than 5%
-  refused requests is "too slow", with or without a speed budget, the chip says why, and a burst without an answer
-  reads "no answer". History compares the refused requests too; runs saved before did not record them, so their
-  burst times show without a verdict. The order of models on Compare, and *Best first* on Home and Stats, can change
-  through these two fixes without a new run.
+  requests only, and with no answer at all Compare showed the time of one image at a time instead. Now more
+  than 5% refused requests is "too slow", with or without a speed budget, the chip says why, and a burst
+  without an answer reads "no answer". Such a model moves down on Compare, and under *Best first* on Home and
+  Stats, without a new run. History compares the refused requests too; runs saved before did not record them,
+  so their burst times show without a verdict. The CSV has the burst test in three new columns at its end.
 - **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
   nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
   device, or with the Download button for a model that had failed without it, was installed but not used: the

@@ -154,7 +154,9 @@ model.
    the per-model behaviour settings onto the new model, narrowed to its classes. Classes, device and device
    profiles are not copied: they stay the new model's.
 3. Read the held-out benchmark's threshold, offered in words (`suggest`, `ThresholdAdvice`). It is part of the
-   switch, saved as the device's confidence profile.
+   switch, saved as the device's confidence profile. With low confidence it asks first, for example when
+   the labelled objects of the held-out frames are all of one camera day
+   ([Low confidence](../guides/benchmark.md#low-confidence)).
 4. Confirm. The switch records `previous_default`.
 
 ### Revert

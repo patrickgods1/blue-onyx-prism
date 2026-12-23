@@ -1125,11 +1125,8 @@ pub(super) fn print_compare(v: &crate::benchmark::eval::compare::CompareView) {
     );
     for r in &v.rows {
         let mut flags: Vec<String> = Vec::new();
-        if r.flags.too_slow {
-            flags.push(match &r.flags.too_slow_why {
-                Some(why) => format!("too slow: {why}"),
-                None => "too slow".into(),
-            });
+        if let Some(why) = &r.flags.too_slow_why {
+            flags.push(format!("too slow: {why}"));
         }
         if let Some(t) = &r.target
             && !t.met

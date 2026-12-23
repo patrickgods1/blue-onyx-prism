@@ -458,7 +458,7 @@
       });
     };
     if (plan.low.length) {
-      $("t-all-confirm-text").textContent = plan.low.length + " suggestion" + (plan.low.length === 1 ? " rests" : "s rest") + " on too little data to cross-validate (" + plan.low.map(function (r) { return r.model + " on " + r.device; }).join(", ") + "). Save " + (plan.low.length === 1 ? "it" : "them") + " too?";
+      $("t-all-confirm-text").textContent = plan.low.length + " suggestion" + (plan.low.length === 1 ? " rests" : "s rest") + " on too little data (" + plan.low.map(function (r) { return r.model + " on " + r.device; }).join(", ") + "). Save " + (plan.low.length === 1 ? "it" : "them") + " too?";
       conf.hidden = false;
       $("t-all-yes").onclick = function () { go(true); };
       $("t-all-skip").onclick = function () { go(false); };

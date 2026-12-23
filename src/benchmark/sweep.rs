@@ -70,16 +70,17 @@ pub(super) fn partial_summary(
 }
 
 /// Why a device's run failed, as its row says it. For a device that hangs (not for one refused
-/// only because every reaper is busy) also that the row takes the place of what an earlier run
-/// measured there: saving a run replaces the model's whole entry.
+/// only because every reaper is busy) also what saving does: a run replaces the model's whole
+/// entry, so this row takes the place of what an earlier run measured there, and a later run of
+/// that device alone would drop the other devices of this one.
 pub(super) fn failure_text(e: &anyhow::Error) -> String {
     let why = format!("{e:#}");
     if e.downcast_ref::<crate::worker::Hung>()
         .is_some_and(crate::worker::Hung::hangs)
     {
         return format!(
-            "{why}. Saving this run replaces this model's earlier results, so benchmark the \
-             device again once it answers."
+            "{why}. Once saved, this run replaces all of this model's earlier results. When the \
+             device answers again, benchmark the model on all its devices, not on this one alone."
         );
     }
     why

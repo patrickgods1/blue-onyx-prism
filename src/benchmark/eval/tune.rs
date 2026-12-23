@@ -129,6 +129,8 @@ pub struct TuneView {
     pub empty_frames: usize,
     pub groups: usize,
     pub folds: usize,
+    /// See [`super::assess::Assessment::partly_in_sample`].
+    pub partly_in_sample: bool,
     pub classes: Vec<String>,
     pub grid: Vec<GridRow>,
     pub suggested: Option<Suggestion>,
@@ -197,6 +199,7 @@ struct TuneFrame<'a> {
     eval: EvalImage,
     frame_classes: Vec<String>,
     group: String,
+    day: Option<String>,
     width: u32,
     height: u32,
 }
@@ -242,6 +245,7 @@ fn frames_of<'a>(
                     .group
                     .clone()
                     .unwrap_or_else(|| format!("{}/{}", img.set.id, img.info.file)),
+                day: img.info.camera_day(),
             })
         })
         .collect()
@@ -354,10 +358,12 @@ fn assess_prepared(
     let images: Vec<EvalImage> = p.frames.iter().map(|f| f.eval.clone()).collect();
     let fcs: Vec<Vec<String>> = p.frames.iter().map(|f| f.frame_classes.clone()).collect();
     let groups: Vec<String> = p.frames.iter().map(|f| f.group.clone()).collect();
+    let days: Vec<Option<String>> = p.frames.iter().map(|f| f.day.clone()).collect();
     assess(Input {
         images: &images,
         frame_classes: &fcs,
         groups: &groups,
+        days: &days,
         classes: &p.classes,
         goal,
         // The set's p50, as Compare grades it.
@@ -497,6 +503,7 @@ pub fn build(
         empty_frames: points.first().map_or(0, |x| x.empty),
         groups: a.groups.len(),
         folds: if a.in_sample { 0 } else { a.cv.k },
+        partly_in_sample: a.partly_in_sample(),
         classes: p.classes.clone(),
         grid: grid_rows,
         suggested,
@@ -867,9 +874,13 @@ pub struct GoalSnap {
     /// The suggested confidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
-    /// In-sample figures (too little data to cross-validate).
+    /// The figures rest on too little data ([`super::assess::Assessment::low_confidence`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub low_confidence: bool,
+    /// The camera days (images where none is known) that hold its labelled objects
+    /// ([`super::assess::Assessment::object_days`]); None in entries of versions before 0.3.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_days: Option<usize>,
     /// Frames and objects it rests on.
     #[serde(default)]
     pub frames: usize,
@@ -881,19 +892,26 @@ pub struct GoalSnap {
 }
 
 impl GoalSnap {
-    /// The 95% interval; None without one, and for `low == high` with low confidence: versions
-    /// before 0.3.1 stored that for a run on one camera day, where it says nothing
-    /// ([`super::assess::Assessment::too_few_days`]).
+    /// The 95% interval; None without one, and for one without width, with low confidence, of a
+    /// version before 0.3.1 (no [`Self::object_days`]): those stored it for a run on one camera
+    /// day, where it says nothing ([`super::assess::Assessment::too_few`]).
     pub fn interval(&self) -> Option<(f64, f64)> {
         self.low
             .zip(self.high)
-            .filter(|(l, h)| !(self.low_confidence && l == h))
+            .filter(|(l, h)| self.object_days.is_some() || !self.low_confidence || l != h)
     }
 }
 
 /// One frame of [`run_snapshot`]: real labels, its evaluation input, its frame classes, its
-/// cross-validation group and its (set id, file).
-type SnapFrame<'a> = (bool, EvalImage, Vec<String>, String, (&'a str, &'a str));
+/// cross-validation group, its (set id, file) and its camera day.
+type SnapFrame<'a> = (
+    bool,
+    EvalImage,
+    Vec<String>,
+    String,
+    (&'a str, &'a str),
+    Option<String>,
+);
 
 /// The [`GoalSnap`] of `run` (the stored form of a device run) over every frame it scored with
 /// real labels (else every scored frame, relative); None when nothing is scored. A grade's
@@ -952,6 +970,7 @@ pub fn run_snapshot(
             fc,
             group,
             (img.set.as_str(), img.file.as_str()),
+            info.camera_day(),
         ));
     }
     let real = frames.iter().any(|f| f.0);
@@ -962,11 +981,13 @@ pub fn run_snapshot(
     let images: Vec<EvalImage> = frames.iter().map(|f| f.1.clone()).collect();
     let fcs: Vec<Vec<String>> = frames.iter().map(|f| f.2.clone()).collect();
     let groups: Vec<String> = frames.iter().map(|f| f.3.clone()).collect();
+    let days: Vec<Option<String>> = frames.iter().map(|f| f.5.clone()).collect();
     let p50_ms = super::compare::p50_on(per_image, frames.iter().map(|f| f.4));
     let a = assess(Input {
         images: &images,
         frame_classes: &fcs,
         groups: &groups,
+        days: &days,
         classes: &classes,
         goal,
         p50_ms,
@@ -982,6 +1003,7 @@ pub fn run_snapshot(
         high: m.high,
         confidence: a.suggested_threshold(),
         low_confidence: a.low_confidence.is_some(),
+        object_days: Some(a.object_days),
         frames: images.len(),
         objects: a.objects,
         classes,

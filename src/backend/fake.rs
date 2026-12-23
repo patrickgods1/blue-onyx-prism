@@ -47,6 +47,17 @@ impl Step {
     }
 }
 
+impl super::Runtimes {
+    /// The fake lists an OpenVINO CPU and GPU, so that a sweep plans both.
+    pub(crate) fn with_openvino_cpu_and_gpu(mut self) -> Self {
+        self.probe.openvino = super::select::OpenVinoProbe {
+            error: None,
+            devices: ["CPU", "GPU"].map(super::select::OvDevice::named).into(),
+        };
+        self
+    }
+}
+
 /// The `[1, N, 6]` output tensor of a YOLO26 model holding `rows`.
 pub(crate) fn yolo26_output(rows: &[[f32; 6]]) -> NamedOutput {
     NamedOutput {

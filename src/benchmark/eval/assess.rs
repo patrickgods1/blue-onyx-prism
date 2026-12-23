@@ -6,7 +6,7 @@
 //!   With too little data ([`MIN_GROUPS`] groups or [`MIN_OBJECTS`] objects of the counted
 //!   classes) there is no cross-validated claim: the figures are the in-sample ones at the pick
 //!   on every frame, flagged [`Assessment::low_confidence`] with the reason (the interval is
-//!   still computed from [`MIN_INTERVAL_GROUPS`] groups with objects on). A fold that had to
+//!   still computed from [`MIN_INTERVAL_DAYS`] camera days with objects on). A fold that had to
 //!   borrow the pick on every frame ([`Cv::borrowed`]: no counted object on its other folds)
 //!   makes the figures partly in-sample: low confidence too, with that note ([`borrowed_note`]).
 //! - **Goal metric**: a threshold objective's value ([`super::pick::value`]) of the reported
@@ -20,11 +20,13 @@
 //!   records, [`super::rankfree`]). [`Assessment::resampled`] keeps every resample's value: two
 //!   combos on the same frames have the same groups in the same order and so the same
 //!   resamples, and their paired difference is taken resample by resample
-//!   ([`super::stats::Difference`]). With labelled objects of the counted classes in fewer than
-//!   [`MIN_INTERVAL_GROUPS`] groups there is no interval ([`Assessment::too_few_days`]: every
+//!   ([`super::stats::Difference`]). With labelled objects of the counted classes on fewer than
+//!   [`MIN_INTERVAL_DAYS`] camera days there is no interval ([`Assessment::too_few`]: every
 //!   resample draws what is known about finding them from one camera day, so any difference
 //!   would look certain): the bounds and every resample are None, and no two combos differ
-//!   clearly. The labels alone decide it, so every combo on the same frames gets the same answer.
+//!   clearly. Camera days count wherever the frames name them ([`Input::days`]), also on a set
+//!   folded image by image; an image without one counts for itself. The labels alone decide it,
+//!   so every combo on the same frames gets the same answer.
 //! - **Flat curve**: every grid value scores within the plateau of the best
 //!   ([`super::pick::GridPick::flat`], e.g. every scored frame is answered by the night model or
 //!   held at a fixed night threshold): [`Assessment::pick_informative`] is false.
@@ -47,12 +49,12 @@ pub const THRESHOLD_RESAMPLES: usize = 1000;
 pub const RANK_RESAMPLES: usize = 200;
 /// Fewer groups than this: low confidence (the plan's rule: camera days on Your cameras).
 pub const MIN_GROUPS: usize = MIN_CAMERA_DAYS;
-/// Fewer groups with a labelled object of the counted classes than this: no interval.
-pub const MIN_INTERVAL_GROUPS: usize = 2;
+/// Fewer camera days (else images) with a labelled object of the counted classes: no interval.
+pub const MIN_INTERVAL_DAYS: usize = 2;
 /// Said with the low confidence then.
-const NO_INTERVAL_NOTE: &str = "Fewer than 2 camera days (single images on other sets) hold \
-     a labelled object, so there is no interval and no model can be called clearly better or \
-     worse.";
+const NO_INTERVAL_NOTE: &str = "Fewer than 2 camera days (or images, where the camera day is \
+     not known) hold a labelled object of the counted classes, so there is no interval and no \
+     model can be called clearly better or worse.";
 
 /// Why a pick on a flat curve says nothing.
 pub const FLAT_NOTE: &str = "Every threshold from 0.05 to 1.00 scores within 0.002 of the best \
@@ -68,6 +70,9 @@ pub struct Input<'a> {
     pub frame_classes: &'a [Vec<String>],
     /// Per image: its cross-validation group.
     pub groups: &'a [String],
+    /// Per image: its camera day ([`crate::benchmark::report::ImageInfo::camera_day`]), counted
+    /// by the [`MIN_INTERVAL_DAYS`] rule alone.
+    pub days: &'a [Option<String>],
     /// The counted classes.
     pub classes: &'a [String],
     pub goal: &'a Goal,
@@ -88,8 +93,9 @@ pub struct Assessment {
     pub tallies: Vec<ImageTally>,
     pub groups: Groups,
     pub cv: Cv,
-    /// Why the figures are in-sample (too little data), or partly in-sample (a fold borrowed
-    /// the pick on every frame, [`Cv::borrowed`]); None = cross-validated.
+    /// Why the figures are in-sample (too little data), partly in-sample (a fold borrowed the
+    /// pick on every frame, [`Cv::borrowed`]) or without an interval ([`Self::too_few`]); None =
+    /// cross-validated on enough camera days.
     pub low_confidence: Option<String>,
     /// Every image is counted at the pick on every frame (too little data, or one group): no
     /// fold counts.
@@ -101,13 +107,16 @@ pub struct Assessment {
     pub pooled: At,
     /// The suggested pick: on every frame.
     pub suggested: Option<GridPick>,
-    /// Fewer than [`MIN_INTERVAL_GROUPS`] groups hold a labelled object of the counted classes:
-    /// no interval.
-    pub too_few_days: bool,
-    /// The goal metric and its 95% interval (none with [`Self::too_few_days`]).
+    /// The camera days, and images without one, that hold a labelled object of the counted
+    /// classes.
+    pub object_days: usize,
+    /// They are fewer than [`MIN_INTERVAL_DAYS`], so there is no interval: what they are, "camera
+    /// days" or (no frame names one) "images".
+    pub too_few: Option<&'static str>,
+    /// The goal metric and its 95% interval (none with [`Self::too_few`]).
     pub metric: Option<Estimate>,
     /// The goal metric of every bootstrap resample (aligned across combos on the same frames;
-    /// all None with [`Self::too_few_days`]).
+    /// all None with [`Self::too_few`]).
     pub resampled: Vec<Option<f64>>,
     pub ap: ApData,
     pub ap50: Option<f64>,
@@ -125,6 +134,11 @@ impl Assessment {
     /// The suggested pick says something about the confidence (the curve is not flat).
     pub fn pick_informative(&self) -> bool {
         !self.suggested.is_some_and(|p| p.flat)
+    }
+
+    /// Some folds were counted at the pick on every frame ([`Cv::borrowed`]).
+    pub fn partly_in_sample(&self) -> bool {
+        !self.in_sample && self.cv.borrowed > 0
     }
 
     /// The suggested confidence.
@@ -192,14 +206,20 @@ pub fn assess(input: Input<'_>) -> Assessment {
     if !in_sample && cv.borrowed > 0 {
         low_confidence = Some(borrowed_note(cv.borrowed, cv.k));
     }
-    let with_objects: std::collections::HashSet<usize> = tallies
-        .iter()
-        .zip(&groups.of_image)
-        .filter(|(t, _)| t.objects > 0)
-        .map(|(_, &g)| g)
-        .collect();
-    let too_few_days = with_objects.len() < MIN_INTERVAL_GROUPS;
-    if too_few_days {
+    let day = |i: usize| input.days.get(i).and_then(Option::as_deref);
+    let object_days = (0..tallies.len())
+        .filter(|&i| tallies.get(i).is_some_and(|t| t.objects > 0))
+        .map(|i| day(i).ok_or(i))
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let too_few = (object_days < MIN_INTERVAL_DAYS).then(|| {
+        if input.days.iter().any(Option::is_some) {
+            "camera days"
+        } else {
+            "images"
+        }
+    });
+    if too_few.is_some() {
         low_confidence = Some(match low_confidence {
             Some(why) => format!("{why} {NO_INTERVAL_NOTE}"),
             None => format!("low confidence: {NO_INTERVAL_NOTE}"),
@@ -290,7 +310,7 @@ pub fn assess(input: Input<'_>) -> Assessment {
                 .collect(),
         ),
     };
-    let resampled = if too_few_days {
+    let resampled = if too_few.is_some() {
         vec![None; resampled.len()]
     } else {
         resampled
@@ -308,7 +328,8 @@ pub fn assess(input: Input<'_>) -> Assessment {
         image_index,
         reported,
         pooled,
-        too_few_days,
+        object_days,
+        too_few,
         metric: point.map(|v| Estimate::of(v, &resampled)),
         resampled,
         ap,

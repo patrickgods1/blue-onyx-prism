@@ -732,22 +732,27 @@ pub fn goal_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> Option<MetricCh
     Some(c)
 }
 
-/// The burst test of two runs of one device (one of them had one). Not comparable under another
-/// load (more cameras wait longer by construction). Under the same load the refused requests
-/// decide first ([`refused_too_many`]; the p95 covers the answered ones only): a run that refuses
-/// too many is worse than one that does not, two of them do not compare, and neither does an entry
-/// of an older version, which did not record them. Else the p95 is a speed change.
+/// The burst test of two runs of one device (one of them had one). Not comparable when the other
+/// had none, or under another load (more cameras wait longer by construction). Under the same
+/// load the refused requests decide first ([`refused_too_many`]; the p95 covers the answered ones
+/// only): a run that refuses too many is worse than one that does not, two of them do not compare,
+/// and neither does an entry of an older version, which did not record them. Else the p95 is a
+/// speed change.
 fn burst_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> MetricChange {
     let mut c = speed_change("burst_p95_ms", dev, a.burst_p95_ms, b.burst_p95_ms, false);
-    let (Some(x), Some(y)) = (&a.burst_load, &b.burst_load) else {
-        return c; // one run without a burst: `speed_change` says which
-    };
     let not_comparable = |mut c: MetricChange, why: String| {
         c.verdict = Verdict::NotComparable;
         c.delta = None;
         c.rel = None;
         c.why = why;
         c
+    };
+    let (x, y) = match (&a.burst_load, &b.burst_load) {
+        (Some(x), Some(y)) => (x, y),
+        (x, _) => {
+            let which = if x.is_none() { "earlier" } else { "later" };
+            return not_comparable(c, format!("no burst test in the {which} run"));
+        }
     };
     if x != y {
         return not_comparable(c, format!("burst under another load ({x} -> {y})"));
@@ -768,24 +773,30 @@ fn burst_change(dev: &str, a: &DeviceSnap, b: &DeviceSnap) -> MetricChange {
         }
     };
     match (refused_too_many(ra, na), refused_too_many(rb, nb)) {
+        (false, false) if ra + rb > 0 => c.why.push_str(&format!(
+            "; refused burst requests: the earlier run {ra} of {na}, the later {rb} of {nb}"
+        )),
         (false, false) => {}
         (true, true) => {
             return not_comparable(
                 c,
                 format!(
-                    "both runs refused over 5% of the burst requests ({ra} of {na} -> {rb} of \
-                     {nb}), so the p95s of the answered ones do not compare"
+                    "both runs refused over 5% of the burst requests (the earlier {ra} of {na}, \
+                     the later {rb} of {nb}), so the p95s of the answered ones do not compare"
                 ),
             );
         }
         (false, true) => {
             c.verdict = Verdict::Worse;
-            c.why = format!("{} (over 5%; earlier {ra} of {na})", refused_text(rb, nb));
+            c.why = format!(
+                "the later run {} (over 5%), the earlier {ra} of {na}",
+                refused_text(rb, nb)
+            );
         }
         (true, false) => {
             c.verdict = Verdict::Better;
             c.why = format!(
-                "the earlier run {} (over 5%), this one {rb} of {nb}",
+                "the earlier run {} (over 5%), the later {rb} of {nb}",
                 refused_text(ra, na)
             );
         }

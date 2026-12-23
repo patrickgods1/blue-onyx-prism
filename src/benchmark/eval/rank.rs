@@ -19,7 +19,7 @@
 //! ([`Place::vs_best`]), which the headline's "not clearly different" reads.
 //!
 //! A difference without an interval (too few camera days with labelled objects,
-//! [`super::assess::Assessment::too_few_days`]) is never clear: all rows of a block then share
+//! [`super::assess::Assessment::too_few`]) is never clear: all rows of a block then share
 //! its rank, which means "cannot be told apart", not "about the same".
 
 use super::stats::Difference;

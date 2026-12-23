@@ -114,13 +114,13 @@
       fact("F1 / F2 / F0.5", fmt.n2(r.f1) + " / " + fmt.n2(r.f2) + " / " + fmt.n2(r.f05)),
       fact("AP50 · AP50-95", fmt.n2(r.ap50) + " · " + fmt.n2(r.ap5095)),
       fact("ROC AUC (frames)", fmt.n2(r.rocAuc)),
-      fact("p50 · p95 · p99", fmt.ms(s.p50Ms) + " · " + fmt.ms(s.p95Ms) + " · " + fmt.ms(s.p99Ms)),
+      fact("p50 · p95 · p99, one image at a time", fmt.ms(s.p50Ms) + " · " + fmt.ms(s.p95Ms) + " · " + fmt.ms(s.p99Ms)),
       fact("Burst p95", BC.columnValue(r, "burst")),
       fact("First load", BC.firstLoadText(s.firstLoad)),
       fact("CPU check", BC.agreementText(r.agreement)),
       fact("Saved threshold", BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "none"),
       fact("Equally good range", BC.rangeText(r.plateau) || (r.plateau ? "only " + fmt.n2(r.plateau[0]) : "-")),
-      fact("Cross-validation", BC.cvFact(r.folds, f.lowConfidence))
+      fact("Cross-validation", BC.cvFact(r.folds, r.partlyInSample))
     ];
     var vb = BC.vsBestText(r.vsBest);
     if (vb) facts.push(fact("Against the best", vb.charAt(0).toUpperCase() + vb.slice(1)));
@@ -238,7 +238,7 @@
     });
     items.push(el("li", {class: "muted", text: "filled = GPU or accelerator, hollow = CPU; bars = 95% interval"}));
     legend.replaceChildren.apply(legend, items);
-    $("sc-title").textContent = goal.metric + " against " + (v.rows.some(BC.burstTested) ? "burst p95" : "p95 latency");
+    $("sc-title").textContent = goal.metric + " against " + (!v.rows.some(BC.burstTested) ? "p95 latency" : v.rows.every(BC.burstTested) ? "burst p95" : "p95 (burst when run)");
     lastScatterWidth = box.clientWidth;
     box.replaceChildren(C.scatter(pts, {title: goal.metric + " against p95", desc: "One point per model and device: across, p95 latency on a log scale; up, " + goal.metric + ". The table above lists the same numbers.",
       yLabel: goal.metric, budget: goal.speedBudgetMs, avail: box.clientWidth,
@@ -345,12 +345,12 @@
         kids.push(el("h3", {text: "Burst test"}));
         kids.push(el("p", {class: "muted small", text: "Cameras triggering together, each sending its images a fixed time apart, three bursts per combo on a temporary worker of the serving code. Each request is timed from when it was due (queue wait included); a trigger lasts until its last answer."}));
         var brows = v.rows.map(function (r) {
-          var b = r.speed && r.speed.burst, f = BC.burstFacts(b);
+          var b = r.speed && r.speed.burst, f = BC.burstFacts(b), ms = function (v) { return b.answered ? fmt.ms(v) : "no answer"; };
           if (!b) return el("tr", {"data-best": String(r.position || 0)}, [lead(r), el("td", {colspan: "8", "data-label": "Burst", text: "not run"})]);
           if (f.error) return el("tr", {"data-best": String(r.position || 0)}, [lead(r), el("td", {"data-label": "Load", text: f.short}), el("td", {colspan: "7", "data-label": "Burst", text: "not measured: " + f.error})]);
           return el("tr", {"data-best": String(r.position || 0)}, [lead(r),
             el("td", {"data-label": "Load", text: f.short}),
-            el("td", {class: "num", "data-label": "p50", text: fmt.ms(b.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: fmt.ms(b.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: fmt.ms(b.p99Ms)}),
+            el("td", {class: "num", "data-label": "p50", text: ms(b.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: ms(b.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: ms(b.p99Ms)}),
             el("td", {class: "num", "data-label": "Last answer p50", text: fmt.ms(b.lastAnswerP50Ms)}), el("td", {class: "num", "data-label": "Last answer p95", text: fmt.ms(b.lastAnswerP95Ms)}),
             el("td", {"data-label": "Refused", text: f.refused}), el("td", {class: "num", "data-label": "Most waiting", text: fmt.int(b.maxQueueDepth)})]);
         });

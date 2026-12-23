@@ -132,7 +132,8 @@ What **Best first** means, table by table (the server decides it; the page only 
 - **Benchmark → Compare** (every model on every device on one image set): the goal's rank (rows
   within the speed budget and the target met first, by the cross-validated goal metric, rows that
   are not clearly different, or cannot be told apart, sharing a rank; then too slow, also for refusing
-  over 5% of the burst requests, then target not met; models that trained on these images last), the server's order of `GET /v1/benchmark/compare`.
+  over 5% of the burst requests, then target not met; models that trained on these images last), the
+  server's order of `GET /v1/benchmark/compare`.
 - **Benchmark → Tune & save, All models and devices**: the same Compare order of the image set the
   step shows.
 - **Benchmark → History**: newest run first.

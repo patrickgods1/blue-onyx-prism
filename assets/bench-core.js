@@ -36,7 +36,7 @@
 // - labelSize(w, h, boxW, boxH, px): the frame dialog's label size in image pixels;
 //   placeBoxLabels(items, o): where its labels go (inside the image, clear of each other).
 // - labelsText(lc) / rescoredText(r): the shell's "labels changed" banner and Re-score result;
-//   vsBestText(d): a Compare row against the best; cvText(tune) / cvFact(folds, low): how a pick
+//   vsBestText(d): a Compare row against the best; cvText(tune) / cvFact(folds, partly): how a pick
 //   was validated (cross-validated, partly in-sample, in-sample); countsLine(at, emptyFrames):
 //   Tune's misses and false alerts at one threshold; saveLine(tune, on, value): Tune's Save bar line;
 //   configState(models, name): a model's config entry (enabled, key) for a notice;
@@ -166,7 +166,7 @@
       var share = has(f.trainedOnShare) ? Math.round(f.trainedOnShare * 100) + "% of" : "some of";
       out.push({cls: "chip warn", text: "trained here", tip: "It trained or validated on " + share + " these frames: its scores here say little about new frames, so it is never ranked among the fair rows."});
     }
-    if (f.tooSlow) out.push({cls: "chip bad", text: "too slow", tip: f.tooSlowWhy ? "Too slow: " + f.tooSlowWhy + "." : "Its p95 is over the goal's speed budget, or it refused over 5% of the burst requests."});
+    if (f.tooSlow) out.push({cls: "chip bad", text: "too slow", tip: "Too slow: " + f.tooSlowWhy + "."});
     if (f.unmet) out.push({cls: "chip bad", text: "target not met", tip: "The goal's target does not hold on the 95% bound of its cross-validated counts."});
     if (f.served) out.push({cls: "chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
     if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
@@ -213,8 +213,8 @@
   }
   // b: a Compare row's speed.burst (src/benchmark/eval/compare.rs BurstSpeed). The texts of the
   // row details and the Speed tab: load ("8 cameras × 4 images, 500 ms apart"), request
-  // percentiles, time to a trigger's last answer, refusals, the queue; `error` when it measured
-  // nothing.
+  // percentiles ("no answer" when nobody was answered), time to a trigger's last answer, refusals,
+  // the queue; `error` when it measured nothing.
   function burstFacts(b) {
     if (!b) return null;
     var plural = PrismFmt.plural;
@@ -227,7 +227,7 @@
       refused: b.refused ? fmt.int(b.refused) + " of " + fmt.int(b.requests) + " (" + b.refusedBy + ")" : "none of " + fmt.int(b.requests),
       queue: "up to " + fmt.int(b.maxQueueDepth) + " waiting (queue " + fmt.int(b.queueCapacity) + ", " + fmt.int(b.inflight) + " in flight)"
     };
-    if (b.error) { out.latency = out.lastAnswer = "-"; out.refused = "-"; out.queue = "-"; }
+    if (b.error) { out.latency = out.lastAnswer = "-"; out.refused = "-"; out.queue = "-"; } else if (!b.answered) { out.latency = "no answer"; out.lastAnswer = "-"; }
     return out;
   }
   function columnValue(row, key) {
@@ -437,14 +437,16 @@
     if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
+  // `p95_ms` is one image at a time; the burst test's columns came later and stand at the end, so
+  // the others keep their places.
   function compareCsv(view) {
     var goal = (view && view.goal) || {}, rows = (view && view.rows) || [];
-    var head = ["rank", "model", "device", goal.metric || "metric", "low", "high", "recall", "precision", "f1", "f2", "f05", "fa_per_100_empty", "confidence", "ap50", "ap50_95", "roc_auc", "p50_ms", "p95_ms", "p99_ms", "flags"];
+    var head = ["rank", "model", "device", goal.metric || "metric", "low", "high", "recall", "precision", "f1", "f2", "f05", "fa_per_100_empty", "confidence", "ap50", "ap50_95", "roc_auc", "p50_ms", "p95_ms", "p99_ms", "flags", "burst_p95_ms", "burst_requests", "burst_refused"];
     var lines = [head.join(",")];
     rows.forEach(function (r) {
-      var m = r.metric || {}, s = r.speed || {};
+      var m = r.metric || {}, s = r.speed || {}, b = s.burst || {};
       var flags = rowChips(r).map(function (c) { return c.text; }).join("; ");
-      lines.push([r.block === "ok" ? r.rank : "", r.model, r.device, m.value, m.low, m.high, r.recall, r.precision, r.f1, r.f2, r.f05, r.fa100, r.confidence, r.ap50, r.ap5095, r.rocAuc, s.p50Ms, s.p95Ms, s.p99Ms, flags].map(csvCell).join(","));
+      lines.push([r.block === "ok" ? r.rank : "", r.model, r.device, m.value, m.low, m.high, r.recall, r.precision, r.f1, r.f2, r.f05, r.fa100, r.confidence, r.ap50, r.ap5095, r.rocAuc, s.p50Ms, s.p95Ms, s.p99Ms, flags, s.burstP95Ms, b.requests, b.requests - b.answered].map(csvCell).join(","));
     });
     return lines.join("\r\n") + "\r\n";
   }
@@ -553,15 +555,15 @@
     if (d.low > 0) return "clearly above the best by " + n3(d.value) + iv;
     return "not clearly different from the best: " + sg(d.value) + iv;
   }
-  // How a pick was validated: folds (0 = in-sample), low (the server's low-confidence reason,
-  // shown beside it). Partly in-sample = folds with a low-confidence reason (a fold borrowed the
-  // pick on every frame).
-  function cvKind(folds, low) { return !(folds > 0) ? "in-sample" : low ? "partly" : "validated"; }
-  // The Tune view's first line, in plain words: t {folds, groups, frames, set, lowConfidence,
+  // How a pick was validated: folds (0 = in-sample), partly (the server's `partlyInSample`: a fold
+  // borrowed the pick on every frame). Low confidence alone does not mean that: labelled objects
+  // on one camera day are too few to judge, on frames the pick never saw.
+  function cvKind(folds, partly) { return !(folds > 0) ? "in-sample" : partly ? "partly" : "validated"; }
+  // The Tune view's first line, in plain words: t {folds, groups, frames, set, partlyInSample,
   // objectiveName, suggested}. A group is a camera day on Your cameras, one image where every
   // group is one (public sets).
   function cvText(t) {
-    var k = cvKind(t.folds, t.lowConfidence), sug = t.suggested || {};
+    var k = cvKind(t.folds, t.partlyInSample), sug = t.suggested || {};
     if (k === "in-sample") return "In-sample pick: counted on the frames it was picked on.";
     var units = t.set === "cameras" ? ["camera day", "camera days"] : t.groups === t.frames ? ["image", "images"] : ["group of frames", "groups of frames"];
     var over = " (" + t.folds + " rounds over " + fmt.int(t.groups) + " " + units[t.groups === 1 ? 0 : 1] + ")";
@@ -595,27 +597,25 @@
   // combos not clearly different from it, the goal metric's range over them, the device they
   // share): {text, list}, `list` naming the ties when there are two or more (shown under "Which
   // ones"); null without parts (the server's `headline` then says why nothing meets the goal).
-  // `tooFewDays`: too few `groupUnit` ("camera days", "images") with labelled objects to tell the
-  // best from the others, none of which is listed. `notBurstTested` [n, of]: a second sentence when
+  // `among`: whom the best is the best of, when rows are left out of the ranking (`leftOut`).
+  // `tooFew` ("camera days", "images"): too few of them hold labelled objects to tell the best
+  // from the others, none of which is listed. `notBurstTested`: the server's second sentence when
   // only some rows had a burst test. Without ties the text is the server's `headline`
   // (`eval::compare::headline`).
   function headlineText(p) {
     if (!p || !p.best) return null;
-    var within = p.withinBudget ? " within budget" : "", ties = p.ties || [], k = ties.length, dev = p.sameDevice;
+    var within = p.withinBudget ? " within budget" : "", ties = p.ties || [], k = ties.length, dev = p.sameDevice, among = p.among || "";
     var range = p.range ? " (" + fmt.n2(p.range[0]) + (p.range[0] === p.range[1] ? "" : " to " + fmt.n2(p.range[1])) + ")" : "";
-    var text = dev && k ? p.best.model + " has the best " + p.metric + within + " on " + dev : p.best.model + " on " + p.best.device + " has the best " + p.metric + within;
+    var text = dev && k && !among ? p.best.model + " has the best " + p.metric + within + " on " + dev : p.best.model + " on " + p.best.device + " has the best " + p.metric + within + among;
     var list = [];
     if (k === 1) text += "; " + ties[0].model + (dev ? "" : " on " + ties[0].device) + " is not clearly different" + range;
     else if (k > 1) {
       text += "; " + k + (dev ? " other models there" : " other combos") + " are not clearly different" + range;
       list = ties.map(function (c) { return c.model + (dev ? "" : " on " + c.device) + (has(c.value) ? " " + fmt.n2(c.value) : ""); });
-    } else if (p.tooFewDays) text += " so far; too few " + p.groupUnit + " with labelled objects to tell it from the others";
-    else if (p.othersWorse) text += "; every other combo is clearly worse";
+    } else if (p.tooFew) text += " so far; too few " + p.tooFew + " with labelled objects to tell it from the others";
+    else if (p.othersWorse) text += p.leftOut ? "; every other one that meets the goal is clearly worse" : "; every other combo is clearly worse";
     if (p.lowConfidence) text += k ? "; low confidence" : " (low confidence)";
-    text += ".";
-    var nb = p.notBurstTested;
-    if (nb) text += " " + nb[0] + " of " + nb[1] + " combos " + (nb[0] === 1 ? "was" : "were") + " not burst-tested (timed one image at a time only).";
-    return {text: text, list: list};
+    return {text: text + "." + (p.notBurstTested || ""), list: list};
   }
   // History: the model the page opens on. `?model=` when it has runs, then the default model
   // (the server's `defaultModel`, null without runs), then the model with the newest run.
@@ -662,8 +662,8 @@
     return ran ? null : d.name;
   }
   // The Compare details' "Cross-validation" fact.
-  function cvFact(folds, low) {
-    var k = cvKind(folds, low);
+  function cvFact(folds, partly) {
+    var k = cvKind(folds, partly);
     return k === "in-sample" ? "in-sample (too little data)" : folds + " folds" + (k === "partly" ? ", partly in-sample" : "");
   }
 

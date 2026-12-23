@@ -1409,6 +1409,7 @@ fn the_goal_metric_changes_only_when_the_intervals_part_and_old_entries_load() {
         high: Some(high),
         confidence: Some(0.4),
         low_confidence: false,
+        object_days: None,
         frames: 500,
         objects: 400,
         classes: Vec::new(),
@@ -1535,6 +1536,7 @@ fn an_old_one_day_interval_is_no_interval() {
             high: Some(value),
             confidence: Some(0.4),
             low_confidence,
+            object_days: None,
             frames: 50,
             objects: 40,
             classes: Vec::new(),
@@ -1572,6 +1574,34 @@ fn an_old_one_day_interval_is_no_interval() {
     }
 }
 
+/// Three camera days at the same score have an interval without width that is a real one: an entry
+/// that says how many days hold objects keeps it, and a later 0.61 is worse.
+#[test]
+fn an_interval_without_width_counts_when_the_days_are_known() {
+    let entry = |value: f64, low: f64, high: f64, days: Option<usize>| {
+        let mut v = serde_json::json!({
+            "optimize_for": "f1", "tuning": "f1", "value": value, "low": low, "high": high,
+            "low_confidence": true, "frames": 30, "objects": 40
+        });
+        if let Some(d) = days {
+            v["object_days"] = d.into();
+        }
+        let mut e = HistoryEntry::from(&model(vec![dev("ort:cpu", 10.0, scene())], None));
+        e.devices[0].goal = Some(serde_json::from_value(v).unwrap());
+        // As the file gives it back.
+        serde_json::from_str::<HistoryEntry>(&serde_json::to_string(&e).unwrap()).unwrap()
+    };
+    let later = entry(0.61, 0.55, 0.70, Some(3));
+    let goal = |a: &HistoryEntry| {
+        let c = compare(a, &later);
+        c.metrics.into_iter().find(|m| m.metric == "goal").unwrap()
+    };
+    let c = goal(&entry(1.0, 1.0, 1.0, Some(3)));
+    assert_eq!(c.verdict, Verdict::Worse, "{}", c.why);
+    let c = goal(&entry(1.0, 1.0, 1.0, None));
+    assert_eq!(c.verdict, Verdict::NotComparable, "{}", c.why);
+}
+
 /// B2 in the history: refused burst requests decide before the p95 of the answered ones, under
 /// the same load only; an entry of an older version did not record them.
 #[test]
@@ -1607,25 +1637,38 @@ fn refused_burst_requests_are_compared() {
             "only the later refuses",
             run(8, 96, 96, 400.0),
             run(8, 96, 48, 200.0),
-            Some((Worse, "refused 48 of 96 burst requests")),
+            Some((
+                Worse,
+                "the later run refused 48 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
         ),
         (
             "only the earlier refuses",
             run(8, 96, 48, 200.0),
             run(8, 96, 96, 400.0),
-            Some((Better, "refused 48 of 96 burst requests")),
+            Some((
+                Better,
+                "the earlier run refused 48 of 96 burst requests (over 5%), the later 0 of 96",
+            )),
         ),
         (
             "the later answers nothing",
             run(8, 96, 96, 400.0),
             run(8, 96, 0, 0.0),
-            Some((Worse, "refused 96 of 96 burst requests")),
+            Some((
+                Worse,
+                "the later run refused 96 of 96 burst requests (over 5%), the earlier 0 of 96",
+            )),
         ),
         (
             "both refuse",
             run(8, 96, 48, 400.0),
             run(8, 96, 40, 200.0),
-            Some((NotComparable, "both runs")),
+            Some((
+                NotComparable,
+                "both runs refused over 5% of the burst requests (the earlier 48 of 96, the later \
+                 56 of 96)",
+            )),
         ),
         (
             "both answer nothing",
@@ -1636,8 +1679,17 @@ fn refused_burst_requests_are_compared() {
         (
             "neither refuses, slower",
             run(8, 96, 96, 400.0),
-            run(8, 96, 95, 800.0),
-            Some((Worse, "slower")),
+            run(8, 96, 96, 800.0),
+            Some((Worse, "100% slower (more than the 5% / 0.5 ms noise floor)")),
+        ),
+        (
+            "within 5%, but some refused",
+            run(8, 96, 96, 400.0),
+            run(8, 96, 93, 800.0),
+            Some((
+                Worse,
+                "noise floor); refused burst requests: the earlier run 0 of 96, the later 3 of 96",
+            )),
         ),
         (
             "another load",
@@ -1676,7 +1728,19 @@ fn refused_burst_requests_are_compared() {
             "no burst in the earlier run",
             nothing(),
             run(8, 96, 0, 0.0),
-            Some((Same, "no burst p95 in the earlier run")),
+            Some((NotComparable, "no burst test in the earlier run")),
+        ),
+        (
+            "no burst in the later run",
+            run(8, 96, 0, 0.0),
+            nothing(),
+            Some((NotComparable, "no burst test in the later run")),
+        ),
+        (
+            "a burst that sent nothing in the later run",
+            run(8, 96, 96, 400.0),
+            run(8, 0, 0, 0.0),
+            Some((NotComparable, "no burst test in the later run")),
         ),
         ("nothing was sent", run(8, 0, 0, 0.0), nothing(), None),
         ("no burst at all", nothing(), nothing(), None),
