@@ -78,6 +78,15 @@ pub fn staged_version(id: &str, target: &Path) -> Option<String> {
         .map(|m| m.version)
 }
 
+/// `res` is downloaded for `target`, but only a later process start puts it in place: the copy
+/// there, an older version or what is left of a damaged one, is in use. Not when the copy there is
+/// whole: what lies beside it then is left from an earlier update.
+pub(crate) fn waits_for_next_start(res: &Resource, target: &Path) -> bool {
+    staged_version(res.id, target).is_some()
+        && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id)
+        && !is_installed(res, target)
+}
+
 fn open_lock(target: &Path) -> std::io::Result<File> {
     let path = lock_path(target).ok_or_else(|| {
         std::io::Error::new(

@@ -331,8 +331,10 @@ struct WelcomeTemplate {
     /// The first line, the banner and the "Running on" value ([`super::home::view`]).
     status: super::home::View,
     force_cpu_note: Option<String>,
-    /// `openvino_dir` / bundled `./openvino` overridden by `OPENVINO_INSTALL_DIR` (BE-08).
-    openvino_note: Option<String>,
+    /// A runtime folder of the config that is not used: it lacks the library
+    /// ([`crate::resources::provision::FolderWarnings`], as at the generation's start), or
+    /// `OPENVINO_INSTALL_DIR` overrides it (BE-08).
+    runtime_notes: Vec<String>,
     uptime: String,
     port: u16,
     default_model: String,
@@ -422,7 +424,15 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 reg.runtime_info.openvino_version.clone()
             },
             onnxruntime: snap.onnxruntime_label(),
-            openvino_note: crate::backend::libs::openvino_dir_override_warning(),
+            runtime_notes: {
+                let w = provision.as_ref().map(|p| p.folder_warnings.clone());
+                let w = w.unwrap_or_default();
+                // A useless `openvino_dir` says itself what is used instead.
+                let openvino = w
+                    .openvino
+                    .or_else(crate::backend::libs::openvino_dir_override_warning);
+                openvino.into_iter().chain(w.onnxruntime).collect()
+            },
             devices: if reg.runtime_info.available_devices.is_empty() {
                 "none".to_string()
             } else {

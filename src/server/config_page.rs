@@ -2563,7 +2563,7 @@ mod tests {
 
     #[test]
     fn server_tab_badges_follow_the_merge_rules() {
-        use crate::config_merge::{flatten_all, pending};
+        use crate::config_merge::{flatten_all, pending, pending_when};
         // Process restart: exactly what `pending` reports as needing a process restart.
         let base = Config::default();
         let mut c = base.clone();
@@ -2579,7 +2579,7 @@ mod tests {
         };
         c.openvino_dir = Some("openvino-elsewhere".into());
         c.onnxruntime_dir = Some("ort-elsewhere".into());
-        let p = pending(&base, &c);
+        let p = pending_when(&base, &c, |_| true);
         assert_eq!(p.process.len(), ApplyWhen::PROCESS.len(), "{:?}", p.process);
         assert!(p.global.is_empty(), "{:?}", p.global);
         for k in ApplyWhen::PROCESS {

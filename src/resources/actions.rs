@@ -161,9 +161,18 @@ pub fn download(
     job.activate_ort = res.flavor().is_some()
         && !installed.ort_pinned
         && (installed.active_ort.is_none() || installed.active_ort == res.flavor());
+    // Downloaded already, to replace a copy that is in use.
+    let waits = manager::waits_for_next_start(res, &job.target);
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
+    if waits {
+        return Ok(format!(
+            "{} is downloaded already; restart the service or the program to use it, Restart \
+             server is not enough",
+            res.title
+        ));
+    }
     let old = update.then(|| installed.installed_version(res.id).unwrap_or("version"));
     Ok(format!(
         "downloading {} ({})",
@@ -190,10 +199,16 @@ fn after_download(kind: ResourceKind, old: Option<&str>, loaded: Loaded) -> Stri
             "replaces the installed {old}; if that one is in use now, restart the service or the \
              program to use the new one"
         ),
-        (kind, None) if loaded.rules_out(kind) => format!(
-            "this process keeps the runtime libraries it loaded first; restart the service or \
+        // OpenVINO is loaded and works, so what is missing here is a repair of the copy in use.
+        (kind, None)
+            if loaded.rules_out(kind)
+                || (loaded.openvino && kind == ResourceKind::OpenVinoRuntime) =>
+        {
+            format!(
+                "this process keeps the runtime libraries it loaded first; restart the service or \
              the program to use what was downloaded, Restart server is not enough{cuda}"
-        ),
+            )
+        }
         (kind, None) if kind.is_runtime() => format!(
             "if a model needs it, the server restarts by itself to load it; if not, it is loaded \
              when you switch a model to it or restart the server{cuda}"
@@ -1729,6 +1744,16 @@ mod download_tests {
                 )
             );
         }
+        // OpenVINO that this process has loaded is downloaded again: a repair.
+        let kind = ResourceKind::OpenVinoRuntime;
+        let openvino = Loaded {
+            openvino: true,
+            ..Default::default()
+        };
+        let text = after_download(kind, None, openvino);
+        assert!(text.contains("Restart server is not enough"), "{text}");
+        let text = after_download(kind, None, held);
+        assert!(text.contains("the server restarts by itself"), "{text}");
         for kind in [ResourceKind::BenchImages, ResourceKind::Tool] {
             let text = after_download(kind, None, held);
             assert_eq!(text, "used the next time it is needed, without a restart");

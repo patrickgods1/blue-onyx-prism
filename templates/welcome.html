@@ -28,7 +28,7 @@
 {% if let Some(p) = dataset_missing %}{% if collecting %}<p class="error" id="home-dataset-missing">Dataset collection stopped. {{ p }} No frame is saved until then; detection goes on as usual, and collecting starts again by itself once the folder is there. See the <a href="/train/collect">Collect</a> tab.</p>{% endif %}{% endif %}
 {% if !collecting %}<p class="muted">Want a model trained on your own cameras? <a href="/train/collect">Turn on collecting</a> to start gathering frames.</p>{% endif %}
 {% if let Some(n) = force_cpu_note %}<p class="warn">{{ n }} <a href="/config#inference">Change</a></p>{% endif %}
-{% if let Some(n) = openvino_note %}<p class="warn">{{ n }}</p>{% endif %}
+{% for n in runtime_notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% include "revert.html" %}
 <h2>Models</h2>
 {% if models.is_empty() %}<p class="muted" id="home-models-empty">No model is enabled: enable one on <a href="/config#tab-models">Config &gt; Models</a>.</p>{% else %}

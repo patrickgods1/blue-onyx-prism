@@ -757,6 +757,15 @@ impl User {
         tell_installed(&self.provisioner, openvino(), &self.dir);
     }
 
+    /// The open readiness answer (503 while a model is not ready).
+    fn status(&self) -> serde_json::Value {
+        let status = format!("http://127.0.0.1:{}/v1/status", self.config.port);
+        self.rt.block_on(async {
+            let r = reqwest::get(status).await.unwrap();
+            r.json().await.unwrap()
+        })
+    }
+
     fn press_restart(&self) {
         self.ask(reqwest::Method::POST, "/config/restart");
     }
@@ -938,11 +947,7 @@ fn a_runtime_that_does_not_load_ends_no_server() {
     run_loop(config, &dir, on_start, |user| {
         user.restarts_after(|| user.fetch_openvino());
         assert_eq!(user.starts(), 3, "the first, one that failed, one without");
-        let status = format!("http://127.0.0.1:{}/v1/status", user.config.port);
-        let answer = user.rt.block_on(async {
-            let r = reqwest::get(status).await.unwrap();
-            r.json::<serde_json::Value>().await.unwrap()
-        });
+        let answer = user.status();
         assert_eq!(answer["models"][0]["state"], "failed", "{answer}");
         let home = user.ask(reqwest::Method::GET, "/");
         assert!(home.contains("OpenVINO Core::new failed"), "{home}");
@@ -984,15 +989,117 @@ fn a_staged_repair_of_a_runtime_in_use_restarts_nothing() {
     assert!(matches!(placed, manager::Placed::Staged(_)), "{placed:?}");
     let on_start = |_, _: &Process, _: &Config, _| WORKING;
     run_loop(config, &dir, on_start, |user| {
-        user.ask(reqwest::Method::GET, "/v1/config");
+        let ended = || {
+            let jobs = user.provisioner.manager().map(|m| m.statuses());
+            let of_it = |s: &manager::Status| s.id == openvino().id;
+            jobs.and_then(|j| j.into_iter().find(of_it))
+                .is_some_and(|s| s.state == manager::State::Installed)
+        };
+        wait_until("told that the repair is there", ended);
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(user.starts(), 1);
+
+        // Only a restart of the process helps, and everything says so.
+        let restart = "restart the service or the program to use it";
+        let says = |what: &str, text: &str| assert!(text.contains(restart), "{what}: {text}");
+        let model = || user.status()["models"][0].to_string();
+        wait_until("the model waits for a restart", || {
+            model().contains(restart)
+        });
+        let rows = user.ask(reqwest::Method::GET, "/v1/resources");
+        let rows: serde_json::Value = serde_json::from_str(&rows).unwrap();
+        let of_it = |r: &&serde_json::Value| r["id"] == openvino().id;
+        let row = rows["resources"].as_array().unwrap().iter().find(of_it);
+        let row = row.unwrap();
+        let text = row["state_text"].as_str().unwrap();
+        says("the row", text);
+        assert!(!text.contains("Delete"), "{text}");
+        assert_eq!(row["removable"], false, "{row}");
+        let ctx = crate::resources::status::ResourcesCtx {
+            provision: Arc::new(Provision::none(&user.config)),
+            provisioner: user.provisioner.clone(),
+            openvino_loaded: true,
+            ort_loaded: None,
+        };
+        let pressed = actions::download(&ctx, &user.config, openvino().id, false).unwrap();
+        says("the Download button", &pressed);
     });
 }
 
-/// *Restart server*, or a restart for a runtime, with a mistyped `openvino_dir` in the file: the
-/// config that ran before serves again, on its own runtime and with what was saved since it
-/// started.
+/// What an earlier update left beside a runtime that is whole says nothing about it.
+#[test]
+fn a_runtime_beside_an_old_staged_copy_is_loaded() {
+    let s = Service::new(|c| {
+        c.auto_download = false;
+        c.models[0].enabled = true;
+    });
+    let g = s.start();
+    let staged = manager::pending_dir(&s.dir.join(openvino().dest)).unwrap();
+    install_as(&staged, openvino(), "2020.1");
+    s.install_by_hand();
+    s.tell_installed(openvino());
+    assert!(g.restarts_for_runtime());
+    g.retire();
+}
+
+/// A config that names a useless folder, where nothing else is installed: the server starts all the
+/// same, says what is wrong and leaves the file as it is. The runtime it downloads is loaded.
+#[test]
+fn a_config_that_names_a_useless_folder_starts() {
+    if !alone_without_openvino("a_config_that_names_a_useless_folder_starts") {
+        return;
+    }
+    for (empty, auto_download, enabled) in [
+        (true, true, true),
+        (false, true, true),
+        (true, false, true),
+        (false, false, false),
+    ] {
+        let dir = TempDir::new("runner-useless-folder");
+        // Held to the end: nothing is downloaded.
+        let _downloads = DownloadLock::try_acquire(&dir).unwrap().unwrap();
+        let named = dir.join("named");
+        if empty {
+            std::fs::create_dir(&named).unwrap();
+        }
+        let mut config = config_in(&dir);
+        config.models[0].enabled = enabled;
+        config.auto_download = auto_download;
+        config.openvino_dir = Some(named.clone());
+        config.onnxruntime_dir = Some(named.clone());
+        config.save(&dir.join("config.json")).unwrap();
+        let downloaded = dir.join(openvino().dest);
+        let on_start = move |n, _: &Process, c: &Config, _| {
+            if n == 1 {
+                return Start::Real;
+            }
+            assert_eq!(c.openvino_dir_effective().as_ref(), Some(&downloaded));
+            WORKING
+        };
+        run_loop(config, &dir, on_start, move |user| {
+            let file = user.file();
+            let home = user.ask(reqwest::Method::GET, "/");
+            for key in ["openvino_dir", "onnxruntime_dir"] {
+                let shown = home.contains(&format!("{key} names"));
+                let built = key == "openvino_dir" || cfg!(feature = "onnxruntime");
+                assert_eq!(shown, built, "{key}: {home}");
+            }
+            if enabled {
+                crate::test_dirs::put_openvino(&user.dir.join(openvino().dest));
+                user.restarts_after(|| user.fetch_openvino());
+                let home = user.ask(reqwest::Method::GET, "/");
+                assert!(home.contains("is used instead"), "{home}");
+            }
+            assert_eq!(user.starts(), if enabled { 2 } else { 1 });
+            assert_eq!(user.file(), file);
+            assert_eq!(file["openvino_dir"], named.to_str().unwrap());
+        });
+    }
+}
+
+/// *Restart server*, or a restart for a runtime, with an `openvino_dir` in the file whose library
+/// does not load: the config that ran before serves again, on its own runtime and with what was
+/// saved since it started.
 #[test]
 fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
     if !alone_without_openvino(
@@ -1006,8 +1113,9 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
         if by_hand {
             install(&dir, openvino());
         }
-        let mistyped = dir.join("mistyped");
-        let bad = mistyped.clone();
+        let broken = dir.join("broken");
+        crate::test_dirs::put_openvino(&broken);
+        let bad = broken.clone();
         let on_start = move |n, _: &Process, c: &Config, restoring| {
             assert_eq!(restoring, n == 3);
             assert_eq!(c.openvino_dir.as_ref(), (n == 2).then_some(&bad));
@@ -1020,7 +1128,7 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
             save_four(user);
             // As an editor writes it.
             let mut file = user.file();
-            file["openvino_dir"] = mistyped.to_str().unwrap().into();
+            file["openvino_dir"] = broken.to_str().unwrap().into();
             let text = serde_json::to_vec(&file).unwrap();
             std::fs::write(user.dir.join("config.json"), text).unwrap();
             // The server has read it.
@@ -1034,7 +1142,7 @@ fn a_config_whose_runtime_does_not_load_leaves_the_previous_one_serving() {
             });
             assert_eq!(user.starts(), 3, "by hand: {by_hand}");
             // After a restart for a runtime the folder still waits for *Restart server*.
-            let kept = (!by_hand).then_some(mistyped);
+            let kept = (!by_hand).then_some(broken);
             assert_eq!(user.store.snapshot().1.openvino_dir, kept);
             assert_eq!(user.store.snapshot().1.request_timeout_secs, 7);
             user.save(|c| c.save_image_max_age_days = 9);

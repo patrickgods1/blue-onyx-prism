@@ -145,6 +145,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   `openvino_dir`) or the config file was damaged, the server went back to the settings of its last start, and
   the next save wrote those over the file. Now it goes back to what ran, with everything saved and applied
   since.
+- **A deleted or mistyped `openvino_dir` or `onnxruntime_dir` no longer keeps the service from starting.** When
+  the folder was missing, empty or without the library, the service could stop at every start, or restart over
+  and over, for example after the folder of a release archive was deleted. Now it uses the runtime it downloads,
+  and Home and the log say which setting to correct. Your config is not changed.
+- **A corrected runtime folder is no longer said to need a restart of the service** when no such runtime is
+  loaded yet: *Restart server* is enough.
+- **A repaired runtime is put in place at the next start.** The repaired copy of an ONNX Runtime or of the CUDA
+  libraries that had lost a file while in use was never used, also not after a restart of the service. The model,
+  the Download button and the *Resources* row now say that a restart of the service or the program is needed.
+- **Linux packages: the service runs the package's program after a change from the release archive.** The unit
+  file of the archive's install script stayed in `/etc/systemd/system` and hid the package's. The deb and rpm
+  packages now rename it, or print a warning with the commands when it was edited.
 
 ### Security
 

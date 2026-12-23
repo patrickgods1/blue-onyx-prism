@@ -94,7 +94,8 @@ static INSTALL_DIR_SET: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Whether this process keeps the OpenVINO folder it has, so that only a process restart applies
 /// another `openvino_dir`. openvino-sys never lets go of a library, also of one that was too old
 /// or whose core failed. On Windows the folder is fixed even earlier: [`prepare_environment`]
-/// leaves an `OPENVINO_INSTALL_DIR` that is set as it is, its own as well.
+/// leaves an `OPENVINO_INSTALL_DIR` that is set as it is, its own as well (which it sets only to a
+/// folder with the library).
 pub fn openvino_folder_fixed() -> bool {
     if INSTALL_DIR_SET.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
@@ -139,7 +140,7 @@ fn install_dir_override_warning(
         return None;
     }
     let (what, dir) = match (explicit, bundled) {
-        (Some(e), _) => ("configured openvino_dir", e),
+        (Some(e), _) => ("configured OpenVINO folder", e),
         (None, Some(b)) => ("bundled OpenVINO runtime", b),
         (None, None) => return None,
     };
@@ -251,12 +252,15 @@ pub fn prepare_environment(explicit: Option<&Path>) -> Result<(), String> {
             Some((dir, Depth::Tree)),
         )?;
     }
-    // Windows: the finder reads OPENVINO_INSTALL_DIR (never set to a folder that is not there:
-    // the finder would go on to the next place). Unix: the library is loaded by explicit path
-    // below instead, because this also runs in later registry generations (after a runtime
-    // download) while other threads exist, where `setenv` is not sound.
+    // Windows: the finder reads OPENVINO_INSTALL_DIR. Never set to a folder without the library:
+    // the finder would go on to the next place, and later calls, which leave the variable alone,
+    // could name no other folder. Unix: the library is loaded by explicit path below instead,
+    // because this also runs in later registry generations (after a runtime download) while other
+    // threads exist, where `setenv` is not sound.
     #[cfg(windows)]
-    if set_env && let Some(dir) = install_dir.as_ref().filter(|d| d.is_dir()) {
+    let install_dir = install_dir.filter(|d| holds_openvino(d));
+    #[cfg(windows)]
+    if set_env && let Some(dir) = &install_dir {
         // SAFETY: the Windows environment block is protected by a lock (SetEnvironmentVariableW),
         // so this is sound even with other threads running.
         unsafe { std::env::set_var(ENV_INSTALL_DIR, dir) };
@@ -337,8 +341,14 @@ fn pin_openvino_c() -> Result<(), String> {
     Ok(())
 }
 
+/// OpenVINO can be loaded from the install folder `dir`: `openvino_c` is where the finder looks. A
+/// configured folder without it is used as if none were configured
+/// ([`crate::config::Config::usable_openvino_dir`]).
+pub(crate) fn holds_openvino(dir: &Path) -> bool {
+    lib_dir_of(dir).is_some()
+}
+
 /// Directory holding `openvino_c` inside an install dir (same probe order as the finder).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn lib_dir_of(install_dir: &Path) -> Option<PathBuf> {
     let file = openvino_c_file_name();
     KNOWN_SUBDIRS
@@ -872,11 +882,26 @@ pub(crate) fn find_ort_library_in(dir: &Path) -> Option<PathBuf> {
     pick_ort_library(&refs, ort_library_file_name()).map(|n| dir.join(n))
 }
 
+/// Which setting an ONNX Runtime library was found through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OrtSource {
+    /// The config's `onnxruntime_dir`.
+    Config,
+    /// `ORT_DYLIB_PATH`.
+    Env,
+    /// The install root, where the downloads go (also when nothing was found).
+    #[default]
+    Root,
+}
+
 /// Where the ONNX Runtime library was looked for, and what was found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrtLookup {
     /// The library to load (None = not found anywhere).
     pub library: Option<PathBuf>,
+    /// Where [`Self::library`] was found. Only a library of the user's own (the first two) is
+    /// never updated or replaced, so a named folder without one does not count.
+    pub source: OrtSource,
     /// Every place checked, in order, for error messages.
     pub checked: Vec<String>,
     /// The install root that was searched (`<download_dir>/onnxruntime`): where an install
@@ -1006,10 +1031,17 @@ pub fn find_onnxruntime_from(
     };
     let explicit = explicit.map(crate::resolve_path);
     let active = read_active_flavor(default_dir);
-    let found = explicit
+    let named = explicit
         .as_deref()
         .and_then(|p| try_path("onnxruntime_dir", p))
-        .or_else(|| env_path.and_then(|p| try_path(ENV_ORT_DYLIB_PATH, p)))
+        .map(|lib| (lib, OrtSource::Config))
+        .or_else(|| {
+            let lib = try_path(ENV_ORT_DYLIB_PATH, env_path?)?;
+            Some((lib, OrtSource::Env))
+        });
+    let source = named.as_ref().map(|(_, s)| *s).unwrap_or_default();
+    let found = named
+        .map(|(lib, _)| lib)
         .or_else(|| {
             let f = active.as_deref()?;
             try_path(
@@ -1027,6 +1059,7 @@ pub fn find_onnxruntime_from(
                 .find_map(|d| try_path("bundled flavor", &d))
         });
     out.library = found;
+    out.source = source;
     out
 }
 
@@ -1707,19 +1740,24 @@ pub(crate) fn system_cuda_present() -> bool {
 mod tests {
     use super::*;
 
-    /// Only Windows ties the process to a folder before a library is loaded from it: the finder
-    /// is told through `OPENVINO_INSTALL_DIR`, which later calls leave as it is.
+    /// A folder without the library ties the process to nothing, so another one can still be used.
+    /// Windows is tied before the library loads: the finder is told the folder through
+    /// `OPENVINO_INSTALL_DIR`, which later calls leave as it is.
     #[test]
-    fn a_folder_without_a_library_is_fixed_on_windows_only() {
+    fn only_a_folder_with_a_library_is_fixed() {
         if !crate::test_dirs::in_own_process(
-            "backend::libs::tests::a_folder_without_a_library_is_fixed_on_windows_only",
+            "backend::libs::tests::only_a_folder_with_a_library_is_fixed",
         ) {
             return;
         }
         let dir = crate::test_dirs::TempDir::new("openvino-empty");
-        assert!(!openvino_folder_fixed());
-        prepare_environment(Some(&dir.join("not-there"))).unwrap();
-        assert!(!openvino_folder_fixed());
+        for folder in [dir.join("not-there"), dir.to_path_buf()] {
+            prepare_environment(Some(&folder)).unwrap();
+            assert!(!openvino_folder_fixed(), "{}", folder.display());
+            assert_eq!(std::env::var_os(ENV_INSTALL_DIR), None);
+        }
+        // The same folder once its library is there (one that does not load).
+        crate::test_dirs::put_openvino(&dir);
         prepare_environment(Some(&dir)).unwrap();
         assert_eq!(openvino_folder_fixed(), cfg!(windows));
     }
@@ -1730,7 +1768,7 @@ mod tests {
         let cfg = Path::new("/srv/bop/openvino");
         let w = install_dir_override_warning(env, Some(cfg), None, false).unwrap();
         assert!(
-            w.contains("configured openvino_dir /srv/bop/openvino is ignored")
+            w.contains("configured OpenVINO folder /srv/bop/openvino is ignored")
                 && w.contains("OPENVINO_INSTALL_DIR is set to /opt/intel/openvino_2024")
                 && w.contains("setupvars")
                 && w.contains("unset OPENVINO_INSTALL_DIR"),
@@ -1943,6 +1981,7 @@ mod tests {
         // Explicit dir without a library falls through to the env path.
         let r = find_onnxruntime_from(Some(&a), Some(&b), &c);
         assert_eq!(r.library, Some(b.join(lib)));
+        assert_eq!(r.source, OrtSource::Env);
         assert_eq!(r.checked.len(), 2);
         assert!(r.checked[0].contains("no ONNX Runtime library inside"));
         // Explicit dir with a library wins; a file path works too.
@@ -1961,6 +2000,15 @@ mod tests {
         );
         let none = find_onnxruntime_from(Some(&root.join("missing")), None, &a);
         assert_eq!(none.library, None);
+        let source = |named, env| find_onnxruntime_from(named, env, &c).source;
+        assert_eq!(
+            source(Some(b.as_path()), Some(b.as_path())),
+            OrtSource::Config
+        );
+        assert_eq!(
+            source(Some(a.as_path()), Some(a.as_path())),
+            OrtSource::Root
+        );
         assert!(
             none.checked[0].contains("does not exist"),
             "{:?}",

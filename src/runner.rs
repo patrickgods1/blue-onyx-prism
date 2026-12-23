@@ -52,7 +52,7 @@ use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::registry::{LoadedRuntimes, ModelRegistry};
 use crate::resources::catalog::{self, Platform};
-use crate::resources::manager::Subscription;
+use crate::resources::manager::{Subscription, waits_for_next_start};
 use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
 use crate::sync::LockExt;
@@ -588,6 +588,9 @@ impl Process {
         // Before the plan is made: a download that ends right after it is heard of.
         let events = self.provisioner.subscribe();
         let provision = Arc::new(self.provisioner.prepare(config, loaded_ort));
+        for text in provision.folder_warnings.iter() {
+            warn!("{text}");
+        }
         let registry =
             Arc::new(self.start_registry(config, &workers, &provision, serving, restoring)?);
         info!(models = ?registry.names(), "models registered (compiling in the background)");
@@ -1415,7 +1418,9 @@ fn spawn_watcher(
                 info!("{text}");
                 // The installed copy is in use, so no generation of this process could load the new
                 // one: the next would need it again, hear at once that it is there, and restart too.
-                if crate::resources::manager::staged_version(id, &target).is_some() {
+                let here = Platform::current();
+                let known = catalog::find(id, here.os, here.arch);
+                if known.is_some_and(|r| waits_for_next_start(r, &target)) {
                     info!(
                         resource = id,
                         "the installed copy is in use; restart the service or the program to use \
@@ -1439,10 +1444,8 @@ fn spawn_watcher(
                 drop(applying);
                 let r = &plan.resolution;
                 let listed = r.needs.iter().chain(&r.optional).map(|n| n.resource);
-                let here = Platform::current();
-                let runtime = catalog::find(id, here.os, here.arch);
                 let Some(res) = listed
-                    .chain(runtime.filter(|r| r.kind.is_runtime()))
+                    .chain(known.filter(|r| r.kind.is_runtime()))
                     .find(|r| r.id == id)
                 else {
                     continue;
@@ -1554,7 +1557,7 @@ mod tests {
     /// folder of a runtime does so only once the process is tied to it.
     #[test]
     fn a_server_restart_keeps_what_only_a_process_restart_applies() {
-        use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending};
+        use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending_when};
         let dir = crate::test_dirs::TempDir::new("runner-in-force");
         let start = Config {
             download_dir: Some(dir.to_path_buf()),
@@ -1588,7 +1591,7 @@ mod tests {
         }
         // The keys whose old value still runs once `edited` was taken over by a restart.
         let kept = |running: &Config| {
-            let p = pending(running, &edited);
+            let p = pending_when(running, &edited, |_| true);
             assert!(p.global.is_empty() && p.models.is_empty(), "{p:?}");
             let runs = flatten_all(running);
             let kept: Vec<&str> = PROCESS_GLOBALS
@@ -1654,6 +1657,12 @@ mod tests {
             let state = process.state_for(config, &registry, &provision, &token, &token, None);
             state.running().openvino_dir.clone()
         };
+        let edited = Config {
+            openvino_dir: Some("openvino-elsewhere".into()),
+            ..start.clone()
+        };
+        let waits = || crate::config_merge::pending(&start, &edited);
+        assert!(waits().process.is_empty() && waits().server_restart_helps());
         // Any library does: what counts is that openvino-sys holds one.
         openvino_sys::load_from(
             if cfg!(windows) {
@@ -1667,11 +1676,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(runs(&start), start.openvino_dir);
-        let edited = Config {
-            openvino_dir: Some("openvino-elsewhere".into()),
-            ..start.clone()
-        };
         assert_eq!(runs(&edited), start.openvino_dir);
+        assert_eq!(waits().process.len(), 1);
+        assert!(!waits().server_restart_helps());
     }
 
     fn registry_of(models: &[(&str, crate::startup::ModelState)]) -> ModelRegistry {

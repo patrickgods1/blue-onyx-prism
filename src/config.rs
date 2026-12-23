@@ -1587,12 +1587,22 @@ impl Config {
         }
     }
 
-    /// OpenVINO install dir to use: `openvino_dir` (resolved against the exe dir), else
-    /// `<download_dir>/openvino` when `download_dir` is set and that exists. None = the exe
-    /// dir's `openvino/`, then the system.
+    /// The folder `openvino_dir` names (resolved against the exe dir), if OpenVINO is in it. One
+    /// that is gone, empty or mistyped counts as not named, so that it never keeps the service
+    /// from starting ([`crate::resources::provision::FolderWarnings`] tells of it). The ONNX
+    /// Runtime lookup has the same rule for `onnxruntime_dir`
+    /// ([`crate::backend::libs::OrtLookup::source`]).
+    pub(crate) fn usable_openvino_dir(&self) -> Option<PathBuf> {
+        let dir = self.openvino_dir.as_deref().map(crate::resolve_path);
+        dir.filter(|d| crate::backend::libs::holds_openvino(d))
+    }
+
+    /// OpenVINO install dir to use: [`Self::usable_openvino_dir`], else `<download_dir>/openvino`
+    /// when `download_dir` is set and that exists. None = the exe dir's `openvino/`, then the
+    /// system.
     pub fn openvino_dir_effective(&self) -> Option<PathBuf> {
-        if let Some(d) = &self.openvino_dir {
-            return Some(crate::resolve_path(d));
+        if let Some(d) = self.usable_openvino_dir() {
+            return Some(d);
         }
         self.download_dir.as_ref()?;
         let d = self

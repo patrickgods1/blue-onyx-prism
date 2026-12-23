@@ -44,7 +44,8 @@ expect_out() { grep -q -- "$1" "$OUT" || fail "output lacks '$1': $(cat "$OUT")"
 rewrite() {
   sed -e "s#/opt/blue-onyx-prism#$OPT#g" -e "s#/var/lib/blue-onyx-prism#$DATA#g" \
     -e "s#/usr/lib/sysusers.d#$ROOT/usr/lib/sysusers.d#g" -e "s#/run/systemd/system#$ROOT/run/systemd/system#g" \
-    -e "s#/etc/systemd/system#$ROOT/etc/systemd/system#g" -e "s#/proc#$ROOT/proc#g" \
+    -e "s#/etc/systemd/system#$ROOT/etc/systemd/system#g" -e "s#/usr/lib/systemd/system#$ROOT/usr/lib/systemd/system#g" \
+    -e "s#/proc#$ROOT/proc#g" \
     -e "s#^BOP_ACCOUNT=.*#BOP_ACCOUNT='$ME'#" -e "s#^BOP_ACCOUNT_GROUP=.*#BOP_ACCOUNT_GROUP='$MY_GROUP'#" "$1" > "$2"
   chmod +x "$2"
 }
@@ -76,11 +77,13 @@ REAL_CHOWN="$(command -v chown)"
 mkdir -p "$BIN"
 for c in usermod groupdel systemd-sysusers pkill; do stub "$c" 'exit 0'; done
 stub useradd "echo 990 > '$WORK/user'"
-# The unit's state, as `systemctl show` prints it, is in $WORK/unit ("active running").
+# The unit's state, as `systemctl show` prints it, is in $WORK/unit ("active running"), whether it is
+# enabled in $WORK/enabled.
 stub systemctl "case \"\$1\" in
   show) set -- \$(cat '$WORK/unit'); echo \"ActiveState=\$1\"; echo \"SubState=\$2\" ;;
   stop) [ -f '$WORK/will-not-stop' ] || echo 'inactive dead' > '$WORK/unit' ;;
   start) echo 'active running' > '$WORK/unit' ;;
+  is-enabled) cat '$WORK/enabled'; grep -qx enabled '$WORK/enabled' ;;
 esac"
 # Real when it names this user as the account; a name this machine does not have is only recorded.
 stub_chown() { stub chown "case \" \$* \" in *' $ME:$MY_GROUP '*) exec '$REAL_CHOWN' \"\$@\" ;; esac"; }
@@ -117,6 +120,9 @@ setup() {
   echo '{}' > "$DATA/blue_onyx_prism_config.json"
   echo 990 > "$WORK/user"
   echo "active running" > "$WORK/unit"
+  echo enabled > "$WORK/enabled"
+  mkdir -p "$ROOT/etc/systemd/system" "$ROOT/usr/lib/systemd/system"
+  rewrite "$REPO/deploy/blue-onyx-prism.service" "$ROOT/usr/lib/systemd/system/blue-onyx-prism.service"
   rm -f "$WORK/will-not-stop" "$WORK"/jobs/*
   mkdir -p "$WORK/jobs" "$ROOT/proc/self"
   printf 'Name:\tawk\nState:\tR (running)\nUid:\t0\t0\t0\t0\nNSpid:\t4242\n' > "$ROOT/proc/self/status"
@@ -252,6 +258,91 @@ expect_call 'systemctl enable blue-onyx-prism'
 expect_call 'systemctl start blue-onyx-prism'
 expect_no_call 'systemctl try-restart'
 expect_no_file "$OPT/.reinstall"
+
+# The unit file the archive's install script writes hides the package's. One that is as that script
+# wrote it goes out of the way, on an install and on an upgrade; any other is the user's.
+HIDES="$ROOT/etc/systemd/system/blue-onyx-prism.service"
+ASIDE="$HIDES.from-archive"
+archive_unit() { sed "s#$OPT#$1#g" "$ROOT/usr/lib/systemd/system/blue-onyx-prism.service" > "$HIDES"; }
+expect_hides() { # the file is as it was, and the warning says what to do
+  expect_out "Warning: $HIDES hides"
+  expect_out "sudo mv $HIDES"
+  for c in daemon-reload 'reenable blue-onyx-prism' 'restart blue-onyx-prism'; do expect_out "sudo systemctl $c"; done
+  expect_no_out 'uninstall_systemd'
+  expect_no_call 'systemctl reenable'
+  [ "$(cat "$HIDES")" = "$(cat "$WORK/before")" ] || fail "$HIDES was changed"
+  expect_no_file "$ASIDE"
+}
+for how in "deb install:debian/postinst configure" "deb upgrade:debian/postinst configure 0.2.0" \
+  "rpm install:rpm/post_install.sh 1" "rpm upgrade:rpm/post_install.sh 2"; do
+  # shellcheck disable=SC2086 # the script and its arguments
+  set -- ${how#*:}
+  script="$HERE/$1"
+  shift
+
+  setup "no other unit file (${how%%:*})"
+  run "$script" "$@"
+  expect_no_out 'hides'
+  expect_no_call 'systemctl reenable'
+
+  for dir in "$OPT" "/srv/blue onyx"; do
+    setup "the archive's unit file in the way (${how%%:*}, $dir)"
+    archive_unit "$dir"
+    mkdir "$HIDES.d"
+    cp "$HIDES" "$WORK/before"
+    run "$script" "$@"
+    expect_no_file "$HIDES"
+    [ "$(cat "$ASIDE")" = "$(cat "$WORK/before")" ] || fail "$ASIDE is not the file that was there"
+    expect_file "$HIDES.d"
+    expect_out "$ASIDE"
+    expect_no_out 'Warning'
+    expect_order 'systemctl is-enabled' 'systemctl reenable blue-onyx-prism'
+    expect_order 'systemctl daemon-reload' 'systemctl reenable blue-onyx-prism'
+    expect_order 'systemctl reenable blue-onyx-prism' 'systemctl start blue-onyx-prism'
+  done
+
+  setup "a unit file of the archive in the way that is not enabled (${how%%:*})"
+  archive_unit "$OPT"
+  echo disabled > "$WORK/enabled"
+  echo kept > "$ASIDE"
+  run "$script" "$@"
+  expect_no_file "$HIDES"
+  expect_file "$ASIDE.1"
+  [ "$(cat "$ASIDE")" = kept ] || fail "$ASIDE was overwritten"
+  expect_call 'systemctl daemon-reload'
+  expect_no_call 'systemctl reenable'
+
+  setup "an edited unit file in the way (${how%%:*})"
+  archive_unit "$OPT"
+  echo '# mine' >> "$HIDES"
+  cp "$HIDES" "$WORK/before"
+  run "$script" "$@"
+  expect_hides
+
+  setup "a link in the way (${how%%:*})"
+  archive_unit "$OPT"
+  mv "$HIDES" "$ROOT/mine.service"
+  ln -s "$ROOT/mine.service" "$HIDES"
+  cp "$HIDES" "$WORK/before"
+  run "$script" "$@"
+  expect_hides
+  [ -L "$HIDES" ] || fail "the link is gone"
+
+  setup "a link to nothing in the way (${how%%:*})"
+  ln -s "$ROOT/nothing" "$HIDES"
+  run "$script" "$@"
+  expect_out "Warning: $HIDES hides"
+  [ -L "$HIDES" ] || fail "the link is gone"
+
+  # Its enable link could not be corrected.
+  setup "the archive's unit file where systemd does not run (${how%%:*})"
+  rm -rf "$ROOT/run/systemd/system"
+  archive_unit "$OPT"
+  cp "$HIDES" "$WORK/before"
+  run "$script" "$@"
+  expect_hides
+  expect_no_call '^systemctl'
+done
 
 setup "install over data of the same user changes no owner"
 run "$HERE/rpm/post_install.sh" 1

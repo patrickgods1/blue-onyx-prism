@@ -935,10 +935,20 @@ fn download_row(
         ),
         (_, s) => s.as_str().to_string(),
     };
-    let state_text = with_pending(state_text, pending.as_ref(), on_disk, staged);
+    let repair =
+        !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
+    let state_text = if repair {
+        "downloaded, but the damaged copy it replaces is in use; restart the service or the \
+         program to use it"
+            .to_string()
+    } else {
+        with_pending(state_text, pending.as_ref(), on_disk, staged)
+    };
     // A pending update alone can be removed too (RA resources-11).
     let present = on_disk || pending.is_some();
-    let blocked = if present {
+    let blocked = if repair && (need.is_some() || optional) {
+        Some("the repaired copy is put in place at the next start".into())
+    } else if present {
         remove_blocked(ctx, r, config, status)
     } else {
         Some("not installed".into())

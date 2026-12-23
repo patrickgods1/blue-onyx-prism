@@ -99,6 +99,22 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
     }
 }
 
+/// Put a file named like OpenVINO's library into the install folder `dir`, where the loader looks
+/// for it. It is no library: loading it fails.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn put_openvino(dir: &Path) {
+    let libs = dir.join("runtime/lib/intel64");
+    std::fs::create_dir_all(&libs).unwrap();
+    std::fs::write(libs.join(crate::backend::libs::openvino_c_file_name()), b"").unwrap();
+}
+
+/// The same for ONNX Runtime.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn put_onnxruntime(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(crate::backend::libs::ort_library_file_name()), b"").unwrap();
+}
+
 /// Where the real-runtime unit tests find `openvino/`, `onnxruntime/` and `models/`:
 /// `$BLUE_ONYX_TEST_ROOT` (CI points it at `target/release`, as for `tests/common`), else the
 /// repo root.

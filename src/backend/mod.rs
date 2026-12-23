@@ -112,13 +112,34 @@ impl OrtOptions {
     /// one, it is the answer whatever the options say: no other can be loaded, and a folder that
     /// was mistyped or removed since must not end its use.
     pub fn lookup(&self) -> libs::OrtLookup {
-        let mut found = match &self.default_dir {
-            Some(d) => libs::find_onnxruntime_with(self.onnxruntime_dir.as_deref(), d),
-            None => libs::find_onnxruntime(self.onnxruntime_dir.as_deref()),
-        };
+        let mut found = self.find();
         found.library = held_onnxruntime().or(found.library);
         found
     }
+
+    /// What a process that holds no library yet would load.
+    pub(crate) fn find(&self) -> libs::OrtLookup {
+        match &self.default_dir {
+            Some(d) => libs::find_onnxruntime_with(self.onnxruntime_dir.as_deref(), d),
+            None => libs::find_onnxruntime(self.onnxruntime_dir.as_deref()),
+        }
+    }
+}
+
+/// What to tell when the options lead to another ONNX Runtime library (`found`) than the one the
+/// process keeps (`held`).
+#[cfg(any(feature = "onnxruntime", test))]
+fn unused_library(held: Option<&Path>, found: Option<&Path>) -> Option<String> {
+    let (held, found) = (held?, found?);
+    let file = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (file(held) != file(found)).then(|| {
+        format!(
+            "this process keeps the ONNX Runtime it loaded first, {}; restart the service or the \
+             program to use {}",
+            held.display(),
+            found.display()
+        )
+    })
 }
 
 /// What to load. The device comes separately as a [`DeviceSpec`] / [`Candidate`].
@@ -684,6 +705,10 @@ impl Runtimes {
 
         #[cfg(feature = "onnxruntime")]
         let (ort, ort_error, ort_probe) = {
+            let found = ort_opts.find().library;
+            if let Some(text) = unused_library(held_onnxruntime().as_deref(), found.as_deref()) {
+                tracing::info!("{text}");
+            }
             let lookup = ort_opts.lookup();
             match &lookup.library {
                 None => (
@@ -1042,6 +1067,28 @@ mod tests {
             full_name: full.into(),
             device_type: Some(ty.into()),
         }
+    }
+
+    #[test]
+    fn a_library_that_is_not_used_is_named() {
+        let dir = crate::test_dirs::TempDir::new("backend-unused");
+        let (held, found) = (dir.join("a.so"), dir.join("b.so"));
+        std::fs::write(&held, b"").unwrap();
+        let text = unused_library(Some(&held), Some(&found)).unwrap();
+        let [held_text, found_text] = [&held, &found].map(|p| p.display().to_string());
+        assert!(
+            text.contains(&held_text) && text.contains(&found_text),
+            "{text}"
+        );
+        assert!(
+            text.contains("restart the service or the program"),
+            "{text}"
+        );
+        // The same file, spelled in another way, or nothing to compare.
+        let same = dir.join(".").join("a.so");
+        assert_eq!(unused_library(Some(&held), Some(&same)), None);
+        assert_eq!(unused_library(Some(&held), None), None);
+        assert_eq!(unused_library(None, Some(&found)), None);
     }
 
     #[test]

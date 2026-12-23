@@ -85,6 +85,17 @@ recovery actions restart it:
 On Windows the release zip and the MSI ship the Visual C++ runtime next to the exe; a build of your
 own needs the Visual C++ redistributable.
 
+## Home warns that `openvino_dir` or `onnxruntime_dir` names a folder without the library
+
+**Cause.** The config names a runtime folder that was deleted, is empty or is mistyped, for example the
+`openvino` folder of a release archive you removed. The service starts all the same: it uses the runtime it
+downloads, as if the key were not set, and the warning says which one. With `auto_download` off and no other
+runtime there, no model runs until you download one (*Config*, *Resources*).
+
+**Fix.** Correct the key in the config file, or remove it to go on with the downloaded runtime. Then
+[restart the service](install.md#controlling-the-service) or the program. The service never changes the key
+itself.
+
 ## Windows: crash with an illegal instruction (`0xC000001D`) on the first CPU inference
 
 **Cause.** On Xeons with AMX but no AMX-FP16 (Sapphire / Emerald Rapids, e.g. cloud VMs with a Xeon

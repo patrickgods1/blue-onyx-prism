@@ -278,6 +278,9 @@ fn list_devices(cli: &Cli, models: &[PathBuf]) -> Result<()> {
     if cli.force_cpu {
         cfg.force_cpu = true;
     }
+    for text in resources::provision::FolderWarnings::of(&cfg).iter() {
+        tracing::warn!("{text}");
+    }
     let ort_opts: OrtOptions = cfg.ort_options();
     let mut rt = Runtimes::new_with(
         &CoreOptions {
