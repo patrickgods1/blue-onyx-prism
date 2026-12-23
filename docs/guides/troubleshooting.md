@@ -96,7 +96,7 @@ Blue Iris runs on.
 **Fix.** Check in this order:
 
 1. **Is the service running and ready?** On the server, open `http://127.0.0.1:32168/v1/status` in a browser.
-   It needs no sign-in.
+   It needs no sign-in. On a server without a screen: `curl http://127.0.0.1:32168/v1/status`.
    - No answer: the service is not running. Start it ([Controlling the
      service](install.md#controlling-the-service)); if it stops again, the log says why.
    - `"ready":true`: at least one model can detect. If Home says *Not ready* all the same, the default model
@@ -106,7 +106,9 @@ Blue Iris runs on.
    - `"status":"failed"`: no model could load. Home and the log say why.
 2. **Is the address right?** In Blue Iris, *Settings* > *AI*, the port is `32168`, the plain HTTP one. Not
    `32169`: that is the web UI over HTTPS, which Blue Iris does not speak. On the same machine the address is
-   `127.0.0.1`, else the server's IP address. Blue Iris needs no account.
+   `127.0.0.1`, else the server's IP address: the command `tls-fingerprint` lists it ([the full
+   command](#config-file-log-and-commands-on-each-system)), with Docker `hostname -I` on the host. Blue Iris
+   needs no account.
 3. **Blue Iris on another machine: does it reach the server?** On the Blue Iris machine, open
    `http://<server address>:32168/v1/status` in a browser. If the same text comes as in step 1, go on with
    step 4. If not, something between the two is closed:
@@ -119,7 +121,7 @@ Blue Iris runs on.
      only](network-and-accounts.md#local-network-only)).
    - *`bind_address`.* With `127.0.0.1` the service answers only the server itself. The default is `0.0.0.0`.
    - *Docker.* The compose file alone opens the port on the Docker host only: [Docker](install.md#docker),
-     step 3, opens it to your network.
+     "Open the ports", opens it to your network.
 4. **Is Blue Iris refused?** The detection API answers only the server itself until you add the other machine:
    see [the next entry](#blue-iris-on-another-machine-is-refused-403). Step 3 works also for a refused
    machine, because `/v1/status` answers the whole local network.
@@ -203,8 +205,8 @@ How the certificate works, when it is renewed, and how to use one of your own:
 user reset-password NAME
 ```
 
-On Linux, for example, the whole line is `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config
-/var/lib/blue-onyx-prism/blue_onyx_prism_config.json user reset-password NAME`.
+On Windows, for example, the whole line is `& "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config
+C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json user reset-password NAME`, in one line.
 
 It asks for the new password twice (at least 15 characters; nothing shows while you type), signs the account
 out everywhere and clears its wait. If you forgot the name too, `user list` shows the accounts.
@@ -281,7 +283,7 @@ once. Then change the address where it is used:
 | Blue Iris on another machine | *Settings* > *AI*: enter the new address. On the same machine it uses `127.0.0.1` and nothing changes. |
 | Bookmarks and the icon on a phone's home screen | Open `https://<new address>:32169/`, sign in and make them again. |
 | `bind_address` | Only if you set it to the old address (the default is `0.0.0.0`): enter the new one in the config file and [restart the service](install.md#controlling-the-service). |
-| Docker | The address in `docker-compose.override.yml` ([Docker](install.md#docker), step 3): change it, then `docker compose up -d`. |
+| Docker | The address in `docker-compose.override.yml` ([Docker](install.md#docker), "Open the ports"): change it, then `docker compose up -d`. |
 | `allowed_hosts` | Nothing: it holds names, and the web UI answers under any IP address. |
 | The certificate | Nothing: it stays the same. The browser may warn again, because the address is new to it: [compare the fingerprint](#the-browser-warns-about-the-certificate), which has not changed. |
 | Scripts and Prometheus that check the certificate | The certificate names the addresses the server had when it was made. Run `tls-regenerate` and give them the new `cert.pem` ([The metrics token, for Prometheus](network-and-accounts.md#the-metrics-token-for-prometheus)). Browsers ask once more then. |
@@ -419,14 +421,17 @@ The log line `CoreML loads a rewritten copy (...)` shows the CoreML graph rewrit
 Signed in to the web UI, open `https://<server address>:32169/v1/diagnostics`: the browser downloads one zip.
 
 When the web UI does not open, make the zip with the command `diagnostics`
-([the full command](#config-file-log-and-commands-on-each-system)). Only the account that ran it can read the
-file, so where to write it and the next step differ:
+([the full command](#config-file-log-and-commands-on-each-system)):
 
 | System | The command at the end of the line | Then |
 |---|---|---|
-| Windows | `diagnostics --out C:\BlueOnyxPrismReport` | Take the zip from that folder |
-| Linux, macOS | `diagnostics --out /tmp` | `sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip` makes it yours |
-| Docker | `diagnostics --out /app/config` | In `deploy`: `sudo chown "$USER" config/blue-onyx-prism-diagnostics-*.zip` makes it yours. If the container does not run, attach what `docker logs blue-onyx-prism` prints instead |
+| Windows | `diagnostics --out $HOME\bop-report` | The zip is in the folder `bop-report` of your user folder |
+| Linux, macOS | `diagnostics --out /tmp` | Only the service's account can read it: `sudo chown -h "$USER" /tmp/blue-onyx-prism-diagnostics-*.zip` makes it yours |
+| Docker | `diagnostics --out /app/config` | The same, in `deploy`: `sudo chown -h "$USER" config/blue-onyx-prism-diagnostics-*.zip` |
+
+On Linux and Docker this zip holds no log unless the config sets `log_path`. Attach the log too:
+`sudo journalctl -u blue-onyx-prism --since "2 days ago" > bop-log.txt`, or
+`docker logs blue-onyx-prism > bop-log.txt 2>&1`. When the container does not run, that log is all there is.
 
 - **It holds**: version and OS, devices, resources, the config, the newest 5 MB of the log files,
   metrics and a benchmark summary.

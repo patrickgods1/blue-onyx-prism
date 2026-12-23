@@ -56,8 +56,8 @@ needs internet access once; the web UI shows the progress.
   [Docker](docs/guides/install.md#docker).
 - Each download has a `.sha256` file and a build attestation:
   [Verifying a download](docs/RELEASE_CHECKLIST.md#verifying-a-download-for-users-link-it-from-the-release-notes).
-- To upgrade, install the new version over the old one; it keeps your data:
-  [Upgrading](docs/guides/install.md#upgrading).
+- To upgrade with an installer, install the new version over the old one; it keeps your data. Archive, Docker
+  and how to go back: [Upgrading](docs/guides/install.md#upgrading).
 - Upgrading a Windows MSI install of 0.2.0 or earlier needs one step by hand first:
   [Upgrading from 0.2.0 or earlier](#upgrading-from-020-or-earlier).
 

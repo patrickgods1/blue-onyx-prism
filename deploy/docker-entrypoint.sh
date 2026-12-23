@@ -15,7 +15,7 @@ gid=$(id -g)
 not_writable() {
     echo "blue-onyx-prism: $1 is not writable by the container user (uid $uid, gid $gid)." >&2
     echo "Most likely the host directory mounted there is owned by another user (docker creates missing bind-mount directories as root)." >&2
-    echo "Fix: on the host run 'sudo chown -R $uid:$gid <host dir>' for that mount, or set 'user: \"<uid>:<gid>\"' under blue-onyx-prism: in docker-compose.override.yml to the owner of the directory (see docs/guides/install.md, \"Docker\")." >&2
+    echo "Fix: on the host run 'sudo chown -R $uid:$gid <host dir>' for that mount (see docs/guides/install.md, \"Docker\")." >&2
     exit 1
 }
 for d in "$CONFIG_DIR" /app/cache; do

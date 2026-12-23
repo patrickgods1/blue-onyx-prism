@@ -34,10 +34,10 @@ services:
     cap_drop:
       - ALL
     # The image runs as its `openvino` user. ./cache and ./config must be writable by it: create
-    # them before the first `up` (`mkdir -p cache config`; docker creates missing ones as root)
-    # and, if your user's uid differs, either chown them to the image user's uid
-    # (`docker run --rm --entrypoint id blue-onyx-prism:latest`) or run as their owner:
-    # user: "1000:1000"
+    # them before the first `up` (`mkdir -p cache config`; docker creates missing ones as root) and
+    # chown them to that user's uid and gid (`docker run --rm --entrypoint id blue-onyx-prism:latest`;
+    # the commands are in docs/guides/install.md, "Docker"). Do not set another `user:`: the `data`
+    # volume (accounts, certificate) belongs to `openvino`, so the web UI would not start.
     ports:
       # Default: this host only. Blue Iris's detection API (plain HTTP, no login). Blue Iris on
       # another machine: publish it on a LAN address of this host too, in
