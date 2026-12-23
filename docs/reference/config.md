@@ -32,8 +32,9 @@ file with a mistake and keeps it beside the new one as `<config file>.bad-<date>
 one of a later `format`, one it cannot read, or one an editor is writing at that moment. A file with an empty
 `models` list, or without one, means the default model, IPcam-general: it starts at once in place of the
 models that ran, and the next save on a page, or the next start of the service, writes it to the file. When
-its files are missing they are downloaded first; with `auto_download` off they are not, and the Config page
-and the log say how to get them.
+its files are missing they are downloaded first. With `auto_download` off they are not, and the Config page
+and the log say how to get them; a save on a page that changes the models counts as your choice of all that
+are switched on, this one included.
 
 "Applies" says when a change takes effect: *at once* (on save, from the Config page or an edit of
 the file), *model reload* (on save, only that model is reloaded), *restart* (the Config page's

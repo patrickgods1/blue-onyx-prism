@@ -903,7 +903,11 @@ impl ConfigStore {
             // What was taken before no longer runs: put back, it is an edit too.
             w.taken = None;
         }
-        if let Restarted::Restored(failed) = how {
+        // The same config when the restart did not get to the file (one it could not use): a file
+        // that holds what runs is this store's own.
+        if let Restarted::Restored(failed) = how
+            && *failed != config
+        {
             w.failed = Some(failed);
         }
         // Whether the file has no model, when `config` is what it holds.
@@ -2232,6 +2236,26 @@ mod tests {
             assert!(s.check_disk().is_some());
             assert_eq!(s.read().nms_iou, 0.33);
         }
+    }
+
+    /// A restart that could not use the file and failed with the config that runs: the file repaired
+    /// to those settings holds no change, so a save keeps no copy of it.
+    #[test]
+    fn a_restart_that_failed_with_what_runs_leaves_nothing_to_copy() {
+        let path = tmp();
+        let s = ConfigStore::new(cfg(), path.clone());
+        s.update("test", |_| Ok(())).unwrap();
+        let running = s.read().clone();
+        let mut text = std::fs::read(&path).unwrap();
+        std::fs::write(&path, r#"{"nms_iou": 7}"#).unwrap();
+        let how = Restarted::Restored(Box::new(running.clone()));
+        s.adopt(Some((running, how)), s.revision());
+        text.push(b'\n');
+        std::fs::write(&path, &text).unwrap();
+        assert!(s.check_disk().is_none());
+        assert_eq!(s.file_error(), None);
+        let saved = s.update("config page", set_port(4002)).unwrap();
+        assert!(saved.kept.is_none());
     }
 
     /// The file from before the edit a restart failed with is put back, then that edit again: the

@@ -353,7 +353,7 @@ flowchart TD
   is without models only after a page removed the last one, until the next edit by hand or restart; what a
   failed restart goes back to is therefore seeded too. The store knows that nobody chose that model
   (`ConfigRef::seeded`, until an edit changes the models), so its start downloads nothing with `auto_download`
-  off.
+  off. `fetch` and `list-resources` count it as needed (`config_with_model` in `src/bin/blue_onyx_prism.rs`).
 
 ### Config file lock
 
@@ -382,9 +382,10 @@ flowchart TD
 - **Bytes are the store's own only when memory holds them: it took them over, or wrote them** (`Writer::taken`).
   They are not adopted again (memory may hold one-off flags such as `--force-cpu`), and a save needs no copy of
   them, even when they would be refused by now. Refused bytes are checked again every time, because
-  `validate` looks at the folders they name, but parsed once, so the parse logs its warnings once. One gap: the
-  start takes a usable file as the one it loaded just before, so an edit between the two is not adopted, and a
-  save replaces it without a copy.
+  `validate` looks at the folders they name, but parsed once, so the parse logs its warnings once. Two short
+  gaps, where a save replaces an edit without a copy: the start takes a usable file as the one it loaded just
+  before, so an edit between the two is not adopted either; and an edit between a save's last look at the file
+  and its rename.
 - After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
   adopts it, also when the restart failed. A file with the config it failed with (`Restarted::Restored`,
   `Writer::failed`) is not adopted, or that config would be back, but it is not the store's own either.

@@ -164,3 +164,17 @@ fn no_runtime_commands_never_load_a_runtime_or_start_a_tool() {
         }
     }
 }
+
+/// A config file without models means the default one for these commands too, as it does for the
+/// service: the log sends people to them when its files are missing. The file stays as it is.
+#[test]
+fn a_config_without_models_needs_the_default_one() {
+    let dir = common::temp_dir("no-models-cli");
+    let config = junk_root(&dir);
+    let before = std::fs::read(&config).unwrap();
+    let (code, text) = run(&config, &["list-resources"], &dir);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("model 'IPcam-general'"), "{text}");
+    assert!(!text.contains("Everything the config needs"), "{text}");
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+}
