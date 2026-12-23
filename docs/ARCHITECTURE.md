@@ -317,8 +317,8 @@ adopted without it); each is then applied to the running service as far as it ca
 restart, or a runtime that got installed, builds a new *generation* (one model registry plus its `AppState`)
 while the old one keeps serving.
 
-Key files: `src/config.rs`, `config_store.rs`, `config_merge.rs`, `src/config_file.rs`, `src/server/apply.rs`,
-`src/runner.rs`, `src/resources/provision.rs`.
+Key files: `src/config.rs`, `config_store.rs` (with `config_store/file_error.rs`), `config_merge.rs`,
+`src/config_file.rs`, `src/server/apply.rs`, `src/runner.rs`, `src/resources/provision.rs`.
 
 How a change reaches the running service: live settings at once, one model's reload, or a new generation:
 
@@ -365,6 +365,25 @@ flowchart TD
   waits for a save's fsync.
 - Writers serialize on `writer`, taken after `apply_lock`, never before.
 - `config_store::spawn_disk_watch` applies on-disk edits within 2 s, exactly like a Save.
+
+### A config file the service cannot use
+
+- `config_store::file_error::judge` is the one check of the file's bytes (a later format first, then the parse,
+  `normalize`, `validate`), for the disk check, the store's start, a restart (`adopt`) and a save. The running
+  config stays, and `FileError` holds the words for the log, `fileError` and the pages (`fileNotice`).
+- **The file error is there exactly while the file on disk cannot be used.** Every read of the file sets or
+  clears it, also one that finds the bytes stamped before. A deleted file has no error: the next save writes one.
+  The revision stays; the store's `serial` and the answer's `ETag` change, so polls see it come and go.
+- A file that ends too early, or cannot be read, is looked at again for `SETTLE` before it is reported: an
+  editor may be writing it. On Windows a change of the file's permissions alone shows at the next save.
+- **A save never loses a refused file.** Right before it writes, `ConfigStore::update` judges the bytes on disk
+  again (`keep_refused`) and keeps a copy beside the file, `<name>.bad-<time>`: once per content, 0600 on Unix. It
+  is a copy, not a move, because a crash before the save must not leave the service without a config. No copy, no
+  save. The log and the save's message name the copy (`Updated::kept`).
+- **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
+- The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`. The Config page asks
+  before a save that would replace the file (`PrismShell.saveQuestion`); without JavaScript a form saves as
+  always.
 
 ### A save applies live
 
@@ -1555,6 +1574,8 @@ flowchart LR
   content (antivirus or a backup can hold it for a moment; another account's file can be unreadable here).
 - Only a parse failure moves the file aside; when the rename fails it is copied once instead.
 - A benchmark save that would drop unreadable entries copies the whole file aside first.
+- The config file is only ever copied aside, by the save that replaces it
+  ([A config file the service cannot use](#a-config-file-the-service-cannot-use)).
 
 ### One label write path
 
@@ -2520,6 +2541,8 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
+- under it `#file-notice`, while the config file on disk cannot be used. It is an alert in the page's flow, never
+  sticky, and shell.js touches it only when its words change, so a poll does not announce it again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 
@@ -2531,7 +2554,8 @@ Review gets a narrow icon rail with visible labels, through `body[data-page="rev
   sooner while a count is not yet made. On a Train tab train-area.js's summary poll calls `PrismShell.show`
   instead. There are never two polls.
 - the drawer;
-- `details.row-menu` (closing on a click outside, on Esc and when another opens).
+- `details.row-menu` (closing on a click outside, on Esc and when another opens);
+- `#file-notice`, from `fileNotice` of `GET /v1/config` (`PrismLive.onConfig`).
 
 ### Shared components
 

@@ -15,6 +15,9 @@ error says what happened, the likely cause and what to do next.
 Symptoms:
 
 - [The GPU is not used, or `executionProvider` says CPU](#the-gpu-is-not-used-or-executionprovider-says-cpu)
+- [A page says the settings file cannot be used](#a-page-says-the-settings-file-cannot-be-used)
+- [The service does not start after a change to the config
+  file](#the-service-does-not-start-after-a-change-to-the-config-file)
 - [The first start is slow](#the-first-start-is-slow)
 - [Port 32168 is already in use](#port-32168-is-already-in-use)
 - [Windows error 1053 or `ServicesPipeTimeout`](#windows-error-1053-or-servicespipetimeout)
@@ -47,6 +50,68 @@ another device, usually the CPU, and reports for example `OpenVINO CPU (fallback
 5. Windows service: if GPU access fails under the service's virtual account, reinstall it with
    another `-Account`, for example `-Account LocalSystem` (the service section of
    [install.md](install.md) lists the choices).
+
+## A page says the settings file cannot be used
+
+**Cause.** The config file was edited, and the service cannot use it as it is: a comma or a quote is missing,
+or a setting has a value it does not take. The service keeps running with the settings it had. *More* in the
+red box names the reason, with the line for most mistakes, and the file.
+
+**Fix.** Correct the file and save it. The service reads it again within 2 s and the box goes away. You need
+no restart.
+
+- **Do it before the next restart.** The service does not start with such a file
+  ([below](#the-service-does-not-start-after-a-change-to-the-config-file)).
+- **A save on a page replaces the file** with the settings in use plus that change; the Config page asks
+  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`, and the log names it. Only
+  the account the service runs as can read that copy (and root; on Windows it gets the folder's permissions).
+  To get your edits back, copy them from there into the config file. Delete the copy when you no longer need
+  it: the service never does.
+- **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
+  saved. Install the later version again, or put back a copy of the file from before the upgrade.
+- **"cannot read its settings file"**: the account the service runs as has no right to read the file, or
+  another program holds it. No setting can be saved. On Linux, `sudo chown blueonyx:
+  /var/lib/blue-onyx-prism/blue_onyx_prism_config.json` gives it back to the service, on macOS
+  `sudo chown _blueonyx: /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json`; on Windows,
+  `icacls <file> /reset` in an administrator terminal gives it the folder's permissions again.
+
+## The service does not start after a change to the config file
+
+**Cause.** The service refuses to start with a config file it cannot use, rather than run with other settings
+than yours.
+
+**Fix.**
+
+1. Read the reason in the log. It names the file, what is wrong and mostly the line.
+
+   | System | Config file | Where the reason is | What the service does |
+   |---|---|---|---|
+   | Windows | `C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json` | Event Viewer, *Windows Logs*, *Application*, source `BlueOnyxPrism` (not in the files of `log_path`: that setting is in the file it cannot use) | tries again for 60 s, then stops with service-specific exit code 4; Windows starts it again |
+   | Linux | `/var/lib/blue-onyx-prism/blue_onyx_prism_config.json` | `journalctl -u blue-onyx-prism -n 50` | ends with exit code 1; systemd starts it again after 5 s |
+   | macOS | `/usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json` | `/var/log/blue-onyx-prism-launchd/stdout.log` (read it with `sudo`) | ends with exit code 1; launchd starts it again after 10 s |
+   | Docker | `deploy/config/blue_onyx_prism_config.json` | `docker compose logs` | ends with exit code 1; Docker starts it again |
+
+2. Correct the file in a text editor, as administrator or with `sudo`. Or put a working copy over it, for
+   example one from your backup: on Linux and macOS `sudo cp <copy> <config file>` (it keeps the file's owner),
+   on Windows `Copy-Item <copy> <config file>` in an administrator PowerShell. A file named
+   `<config file>.bad-<date>-<time>` is no working copy: it is an edit the service could not use, kept when a
+   page saved over it.
+3. Check the file. This command only reads it: it prints the reason and ends with exit code 1, or lists the
+   models and downloads when the file is good.
+
+   ```powershell
+   # Windows
+   & "C:\Program Files\Blue Onyx Prism\blue-onyx-prism.exe" --config C:\ProgramData\BlueOnyxPrism\blue_onyx_prism_config_service.json list-resources
+   ```
+
+   ```sh
+   # Linux
+   sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json list-resources
+   # macOS
+   sudo -u _blueonyx /usr/local/blue-onyx-prism/blue-onyx-prism --config /usr/local/var/blue-onyx-prism/blue_onyx_prism_config.json list-resources
+   ```
+4. The service starts by itself at its next try, on Windows within about 2 minutes. To start it at once:
+   [Controlling the service](install.md#controlling-the-service).
 
 ## The first start is slow
 

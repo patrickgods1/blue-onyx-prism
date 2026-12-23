@@ -14,7 +14,7 @@ use super::{AppState, ConfigView};
 use crate::benchmark::search::{FileStamp, file_stamp};
 use crate::config::{Config, validate_config};
 use crate::config_merge::{self, Pending};
-use crate::config_store::ConfigRef;
+use crate::config_store::{ConfigRef, FileError};
 use crate::registry::normalize_name;
 use crate::startup::ModelState;
 use crate::sync::{LockExt, RwLockExt};
@@ -603,13 +603,19 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         .iter()
         .filter(|w| crate::benchmark::find_model(cfg, w).is_none())
         .collect();
+    let file_error = ConfigRef::file_error(&inputs.view);
     json!({
         "success": true,
         "revision": revision,
         "epoch": state.config.epoch(),
         "generation": ConfigRef::generation(&inputs.view),
         "path": state.config_path.display().to_string(),
-        "fileError": ConfigRef::disk_error(&inputs.view),
+        "fileError": file_error.map(FileError::message),
+        "fileNotice": file_error.map(|e| json!({
+            "line": e.line(),
+            "more": e.details(),
+            "saveReplaces": e.save_replaces(),
+        })),
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),
         "restartNeeded": pending.restart_needed(),
@@ -1052,6 +1058,8 @@ pub(super) mod tests {
     use super::*;
     use crate::config::ModelConfig;
     use crate::server::test_util::*;
+    use axum::body::Body;
+    use axum::http::Request;
 
     fn cfg() -> Config {
         let mut c = Config {
@@ -1386,6 +1394,69 @@ pub(super) mod tests {
             .state
             .set_initializing("waiting for x");
         changed("a worker's state", &state).await;
+    }
+
+    /// U1: a client that polls with its ETag gets `fileError` and `fileNotice` when the config file
+    /// on disk is refused and loses them when it is repaired, though the revision stays the same.
+    /// Neither the text nor the file's path is in anything a request that is not signed in gets.
+    #[tokio::test]
+    async fn a_refused_file_comes_and_goes_for_a_poll_with_its_etag() {
+        let state = test_state();
+        super::super::save_config(&state, "test", |c| {
+            c.port = 4000;
+            Ok(())
+        })
+        .unwrap();
+        let good = std::fs::read(&state.config_path).unwrap();
+        let mut etag: Option<String> = None;
+        let mut poll = async |status: StatusCode| -> Value {
+            let (s, h, b) = call(&state, config_get(etag.as_deref())).await;
+            assert_eq!(s, status);
+            etag = Some(h[header::ETAG].to_str().unwrap().to_string());
+            serde_json::from_slice(&b).unwrap_or_default()
+        };
+        let j = poll(StatusCode::OK).await;
+        assert_eq!(
+            (&j["fileError"], &j["fileNotice"]),
+            (&Value::Null, &Value::Null)
+        );
+        let revision = j["revision"].clone();
+        poll(StatusCode::NOT_MODIFIED).await;
+
+        std::fs::write(&state.config_path, "{ not json").unwrap();
+        let j = poll(StatusCode::OK).await;
+        let path = state.config_path.display().to_string();
+        assert!(j["fileError"].as_str().unwrap().contains(&path), "{j}");
+        let notice = &j["fileNotice"];
+        let line = notice["line"].as_str().unwrap().to_string();
+        assert!(line.contains("cannot use it"), "{line}");
+        assert!(notice["more"].as_array().unwrap().len() >= 3, "{notice}");
+        assert_eq!(notice["saveReplaces"], true);
+        assert_eq!(j["revision"], revision, "no change of the config");
+        poll(StatusCode::NOT_MODIFIED).await;
+
+        // Meanwhile, for everyone else.
+        for uri in ["/v1/config", "/v1/status", "/login", "/setup"] {
+            let req = Request::get(uri).body(Body::empty()).unwrap();
+            let (_, _, b) = call(&state, anonymous(from_peer(req, REMOTE))).await;
+            let text = String::from_utf8_lossy(&b);
+            for secret in ["fileError", "fileNotice", "file-notice", &path, &line] {
+                assert!(!text.contains(secret), "{uri} holds {secret}: {text}");
+            }
+        }
+        // Every page of someone signed in has the banner's empty box.
+        let req = Request::get("/").header("accept", "text/html");
+        let (_, _, b) = call(&state, req.body(Body::empty()).unwrap()).await;
+        assert!(String::from_utf8_lossy(&b).contains("id=\"file-notice\""));
+
+        std::fs::write(&state.config_path, &good).unwrap();
+        let j = poll(StatusCode::OK).await;
+        assert_eq!(
+            (&j["fileError"], &j["fileNotice"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(j["revision"], revision);
+        poll(StatusCode::NOT_MODIFIED).await;
     }
 
     /// The minimal answer (a request that is not signed in) is cached as well, and follows the

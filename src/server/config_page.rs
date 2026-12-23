@@ -1143,6 +1143,14 @@ pub(super) fn save_config(
         (up, apply_config_locked(state, held))
     };
     if !up.changed {
+        // "Already has these values" would be untrue of a file the service cannot use.
+        if state.config.disk_error().is_some() {
+            return Ok(format!(
+                "No changes: the service already uses these values. {} was left as it is, and the \
+                 service still cannot use it.",
+                state.config_path.display()
+            ));
+        }
         return Ok(format!(
             "No changes: {} already has these values.",
             state.config_path.display()
@@ -1152,6 +1160,12 @@ pub(super) fn save_config(
     let level = (level != up.before.log_level).then_some(level);
     info!(path = %state.config_path.display(), revision = up.revision, source, "config saved from the web UI");
     let mut msg = format!("Saved to {}.", state.config_path.display());
+    if let Some(copy) = &up.kept {
+        msg.push_str(&format!(
+            " The file there could not be used; what it held is kept in {}.",
+            copy.display()
+        ));
+    }
     let live: Vec<String> = up
         .record
         .as_ref()
@@ -1190,6 +1204,16 @@ pub(super) fn save_config(
         }
     }
     Ok(msg)
+}
+
+/// The end of a refused save's message: what to correct (`which`: "value"), unless the config file
+/// itself is why nothing was saved; that error says what to do.
+fn what_to_correct(e: &anyhow::Error, which: &str) -> String {
+    if e.is::<crate::config_store::NotSaved>() || e.is::<crate::config_file::LockBusy>() {
+        ".".to_string()
+    } else {
+        format!(". Correct that {which} and save again.")
+    }
 }
 
 /// Validate and save the form, as submitted (last write wins; the change log records what
@@ -1240,7 +1264,7 @@ pub(super) async fn config_submit(
             }
             Err(e) => {
                 warn!("rejected config form: {e:#}");
-                let msg = format!("Not saved: {e:#}. Correct that value and save again.");
+                let msg = format!("Not saved: {e:#}{}", what_to_correct(&e, "value"));
                 if json {
                     return json_error(StatusCode::BAD_REQUEST, msg);
                 }
@@ -1322,7 +1346,7 @@ pub(super) async fn config_models(
             Ok(msg) => render(&config_template_at(&state, Some(msg), None, None, "models")),
             Err(e) => {
                 warn!("rejected models selection: {e:#}");
-                let msg = format!("Models not saved: {e:#}. Correct that entry and save again.");
+                let msg = format!("Models not saved: {e:#}{}", what_to_correct(&e, "entry"));
                 if json {
                     return json_error(StatusCode::BAD_REQUEST, msg);
                 }
@@ -1617,6 +1641,49 @@ mod tests {
                 .parse::<crate::clock::Zone>()
                 .unwrap_or_else(|e| panic!("{value}: {e:#}"));
         }
+    }
+
+    /// U1: what a save says when the config file on disk is one the service cannot use: a save
+    /// that changes nothing does not claim the file has these values, one that replaces the file
+    /// names the copy, and one refused because of the file does not ask to correct a value.
+    #[tokio::test]
+    async fn a_save_over_a_refused_file_says_what_became_of_it() {
+        let state = test_state();
+        let save = async |body: &str| {
+            let mut req = post_form("/config", body, false);
+            let json = "application/json".parse().unwrap();
+            req.headers_mut().insert("accept", json);
+            let (s, _, b) = call(&state, req).await;
+            let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            (s, j["message"].as_str().unwrap().to_string())
+        };
+        assert_eq!(save("port=4000").await.0, StatusCode::OK);
+        let path = state.config_path.clone();
+        std::fs::write(&path, "{ not json").unwrap();
+        let (s, m) = save("port=4000").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(m.contains("still cannot use it"), "{m}");
+        assert!(!m.contains("already has these values"), "{m}");
+        let (s, m) = save("port=4001").await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, copy) = m.split_once("what it held is kept in ").expect(&m);
+        let copy = copy.split_once(". ").map_or(copy, |(c, _)| c);
+        assert_eq!(
+            std::fs::read(copy.trim_end_matches('.')).unwrap(),
+            b"{ not json"
+        );
+        // The next one has nothing to tell.
+        let (_, m) = save("port=4002").await;
+        assert!(!m.contains("kept in"), "{m}");
+        // A file of a later format: the reason, and no value to correct.
+        std::fs::write(&path, "{\"format\": 99}").unwrap();
+        let (s, m) = save("port=4003").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(m.contains("later version"), "{m}");
+        assert!(!m.contains("Correct that value"), "{m}");
+        std::fs::remove_file(&path).unwrap();
+        let (_, m) = save("port=0").await;
+        assert!(m.contains("Correct that value"), "{m}");
     }
 
     fn snapshot(devices: &[&str]) -> DevicesSnapshot {

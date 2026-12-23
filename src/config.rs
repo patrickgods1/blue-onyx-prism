@@ -101,11 +101,10 @@ fn file_format(text: &str) -> Option<u64> {
     serde_json::from_str::<Head>(text).ok()?.format?.as_u64()
 }
 
-/// The format of the config file at `path` when a later version wrote it (above
-/// [`CONFIG_FORMAT`]); None for this format, an older one, no file, or text that is not a config.
-pub fn later_format_on_disk(path: &Path) -> Option<u64> {
-    let text = std::fs::read_to_string(path).ok()?;
-    file_format(&text).filter(|&f| f > u64::from(CONFIG_FORMAT))
+/// The format of the config text when a later version wrote it (above [`CONFIG_FORMAT`]); None
+/// for this format, an older one, or text that is not a config.
+pub fn later_format(text: &str) -> Option<u64> {
+    file_format(text).filter(|&f| f > u64::from(CONFIG_FORMAT))
 }
 
 /// Why a config of format `found` (a later one than [`CONFIG_FORMAT`]) is refused, and what to do.
@@ -1277,7 +1276,7 @@ impl Config {
         })?;
         // Before the full parse: a later format may hold a value this build cannot parse, and
         // "not valid config JSON" would send the user after a typo that is not there.
-        if let Some(found) = file_format(&text).filter(|f| *f > u64::from(CONFIG_FORMAT)) {
+        if let Some(found) = later_format(&text) {
             return Err(newer_format_error(found))
                 .with_context(|| format!("the config file {} is not loaded", path.display()));
         }

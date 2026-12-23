@@ -2,7 +2,7 @@
 //! `GET /v1/train/summary` answer shows (Review: frames to review once counted; Refine: dataset
 //! check suggestions to answer; Jobs: running, else paused, else queued jobs), with the short text
 //! a badge shows and the exact count it says to a screen reader. On a stub page: the rail's own
-//! poll (`?rail=1`, sooner while counting) and the row menus.
+//! poll (`?rail=1`, sooner while counting), the row menus and the settings file's notice.
 //!
 //! Needs `node`. Without it these tests say so and pass, unless `BOP_REQUIRE_NODE=1` (CI).
 
@@ -74,6 +74,7 @@ const ctx = vm.createContext({
   PrismPoll: {create(o) { made = o; return poll; }},
   PrismFetch: {send(url) { sent.push(url); return Promise.resolve({ok: true, status: 200, body: {success: true, summary: answer}}); }},
   PrismDom: {clear() {}, el() { return {setAttribute() {}}; }},
+  PrismLive: {onConfig() {}},
   setTimeout(f, ms) { timers.push({f, ms}); }
 });
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
@@ -147,6 +148,87 @@ console.log('ok');
 "#
     );
     run_node_ok(&driver, &[asset("shell.js").as_os_str()]);
+}
+
+/// U1: the notice that the settings file cannot be used, on a stub page: it comes and goes with the
+/// `GET /v1/config` answers, holds the server's words as text, and is left alone while they stay
+/// the same (a screen reader would say an alert that is written again). Its pure part, with the
+/// question the Config page asks only where a save replaces the file.
+const NOTICE: &str = r#"
+const assert = require('assert');
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+let writes = 0;
+class El {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.own = ''; this.hid = false; this.open = false; }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { writes++; this.children.push(c); return c; }
+  removeChild(c) { writes++; this.children = this.children.filter(x => x !== c); return c; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  set textContent(t) { writes++; this.own = t; this.children = []; }
+  get textContent() { return this.own + this.children.map(c => c.textContent).join(''); }
+  set hidden(v) { writes++; this.hid = v; }
+  get hidden() { return this.hid; }
+  set innerHTML(v) { throw new Error('markup: ' + v); }
+}
+const box = new El('div'); box.hid = true;
+let onConfig = null;
+const ctx = vm.createContext({
+  window: {addEventListener() {}},
+  document: {addEventListener() {}, createElement: t => new El(t), getElementById: id => (id === 'file-notice' ? box : null),
+    querySelectorAll: () => [], querySelector: () => null},
+  PrismPoll: {create: () => ({start() {}, kick() {}})},
+  PrismLive: {onConfig(f) { onConfig = f; }},
+});
+vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);   // dom.js
+vm.runInContext(src, ctx);
+const S = ctx.PrismShell;
+const refused = why => ({revision: 7, fileNotice: {line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveReplaces: true}});
+const later = {fileNotice: {line: 'From a later version.', more: ['Install it.'], saveReplaces: false}};
+const fine = {revision: 7, fileError: null, fileNotice: null};
+
+for (const none of [null, undefined, {}, fine]) {
+  assert.strictEqual(S.fileNotice(none), null);
+  assert.strictEqual(S.saveQuestion(none), null);
+}
+assert.strictEqual(S.fileNotice(later).line, 'From a later version.');
+assert.strictEqual(S.saveQuestion(later), null, 'that save is refused: nothing to ask');
+assert.ok(/copy of the file is kept/.test(S.saveQuestion(refused('x'))));
+
+const said = f => { writes = 0; f(); return writes; };
+assert.strictEqual(said(() => onConfig(fine)), 0, 'nothing to show, nothing touched');
+assert.ok(box.hidden);
+const bad = '<img src=x onerror=alert(1)>';
+assert.ok(said(() => onConfig(refused(bad))) > 0);
+assert.ok(!box.hidden);
+const d = box.children[0];
+assert.strictEqual(d.tag, 'details');
+assert.strictEqual(d.className, 'more-line');
+assert.strictEqual(d.children[0].tag, 'summary');
+assert.strictEqual(d.children[0].textContent, 'The service cannot use it. More');
+assert.deepStrictEqual(d.children.slice(1).map(c => [c.tag, c.textContent]),
+  [['p', 'What is wrong: ' + bad], ['p', 'File: /x']]);
+d.open = true;                                                    // the reader pressed More
+assert.strictEqual(said(() => onConfig(refused(bad))), 0, 'the same words are not said again');
+assert.ok(box.children[0] === d && d.open, 'More stays open');
+onConfig(refused('another reason'));
+assert.ok(/another reason/.test(box.textContent));
+onConfig(fine);
+assert.ok(box.hidden && box.children.length === 0, 'gone without a reload');
+onConfig(later);
+assert.ok(!box.hidden && /later version/.test(box.textContent));
+console.log('ok');
+"#;
+
+#[test]
+fn the_settings_file_notice_comes_and_goes_and_is_said_once() {
+    if !have_node() {
+        return;
+    }
+    run_node_ok(
+        NOTICE,
+        &[asset("shell.js").as_os_str(), asset("dom.js").as_os_str()],
+    );
 }
 
 #[test]

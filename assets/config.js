@@ -1,11 +1,38 @@
 // Blue Onyx Prism: Config page (served from /static/; no inline scripts under the CSP).
 // The Browse... buttons (model, classes, folders) are wired by /static/browse.js.
-// Confirmation for large downloads and removals (without JS the button label shows the size).
-// Delegated: the Resources section is re-rendered in place.
-document.addEventListener("click", function (e) {
-  var b = e.target.closest && e.target.closest("button[data-confirm]");
-  if (b && !confirm(b.dataset.confirm)) e.preventDefault();
-});
+// Confirmation for large downloads and removals (without JS the button label shows the size), and
+// for every save of this page while the settings file on disk is one the service cannot use, which
+// the save replaces (PrismShell.saveQuestion; a copy is kept). A button that asks already asks both
+// in one question. Delegated: the Resources section is re-rendered in place.
+(function () {
+  // The routes that write the config file (an export does with "Add exported models" ticked).
+  var SAVES = ["/config", "/config/models", "/v1/models/add", "/v1/models/remove", "/v1/resources/add-to-config", "/v1/resources/remove"];
+  var asked = null;
+  function fileQuestion(form, by) {
+    if (!form || (by && by.hasAttribute("data-restart"))) return null;
+    var to = ((by && by.getAttribute("formaction")) || form.getAttribute("action") || "").split(/[?#]/)[0];
+    var add = document.getElementById("export-add-to-config");
+    var saves = SAVES.indexOf(to) >= 0 || (to === "/v1/resources/export" && !!add && add.checked);
+    return saves ? PrismShell.saveQuestion(PrismLive.last()) : null;
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("button[data-confirm]");
+    if (!b) return;
+    var q = fileQuestion(b.form, b);
+    asked = null;
+    if (!confirm(b.dataset.confirm + (q ? "\n\n" + q : ""))) e.preventDefault();
+    else if (q) asked = b;
+  });
+  // Capture: before the page's own submit handlers, after live.js's session check (on window), which
+  // lets only the submit that goes on through.
+  document.addEventListener("submit", function (e) {
+    var q = fileQuestion(e.target, e.submitter), done = !!asked && asked === e.submitter;
+    asked = null;
+    if (!q || done || confirm(q)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+})();
 // Force CPU disables the Device select (a disabled select is not submitted: the saved device stays).
 (function () {
   var cb = document.getElementById("force-cpu"), sel = document.getElementById("device"), hint = document.getElementById("device-hint");

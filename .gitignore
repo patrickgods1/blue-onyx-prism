@@ -39,6 +39,7 @@ benchmark.json
 !tests/data/**/benchmark.json
 *.log
 *_config*.json
+*_config*.json.bad-*
 !blue_onyx_prism_config_example*.json
 
 # Python export environment

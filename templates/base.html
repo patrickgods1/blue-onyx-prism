@@ -45,7 +45,8 @@
   <span id="live-status" class="live-status" role="status" hidden></span>
   {% if page.signed_in() %}<span id="pending-restart" class="pending-restart" hidden><a href="/config#at-restart"></a> <button type="button" class="small danger" data-restart>Restart</button></span>{% endif %}
 </header>
-<script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>
+{% if page.signed_in() %}<div id="file-notice" class="file-notice" role="alert" hidden></div>
+{% endif %}<script src="/static/time.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/live.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/dom.js?v={{ crate::server::pages::asset_tag() }}"></script>
 <script src="/static/glossary.js?v={{ crate::server::pages::asset_tag() }}"></script>
