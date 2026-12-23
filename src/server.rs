@@ -73,7 +73,7 @@ pub(crate) use auth::{FailureLimit, Logins};
 use config_page::{
     ConfigView, MessageTemplate, config_loglevel, config_models, config_models_remove, config_page,
     config_restart, config_submit, encode_uri_component, global_device_label, save_config,
-    save_config_noted, schedule_restart,
+    schedule_restart,
 };
 pub(crate) use detect::{BODY_LIMIT, dispatch};
 use detect::{custom_list, detection_custom, detection_default};

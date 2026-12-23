@@ -346,7 +346,8 @@ flowchart TD
 - The file is JSON next to the exe. The CLI overrides only non-default values and writes them back.
 - Every UI writer goes through `save_config`; saving is last write wins.
 - "File, else default" loading is `Config::load_or_default`.
-- A config with no models is seeded with IPcam-general.
+- A config with no models is seeded with IPcam-general, at the start and at a restart
+  (`cli::seed_default_model`). While the service runs, an edit that empties `models` applies like any other.
 
 ### Config file lock
 
@@ -372,27 +373,35 @@ flowchart TD
   first, then the parse, `normalize`, `validate`), for `Config::load`, the disk check, a restart (`adopt`) and a
   save, so the start and the banner name the same reason. The running config stays, and `FileError` holds the
   words for the log, `fileError` and the pages (`fileNotice`).
-- **Only bytes the store took over or wrote are never adopted again** (`Writer::taken`: memory may hold one-off
-  flags such as `--force-cpu`). Refused bytes are judged again at every check, because `validate` looks at the
-  folders they name. Bytes in use that would be refused now are no edit: no banner, no copy.
-- After a restart that worked, a file that differs from the config it brought was edited meanwhile, and the next
-  check adopts it. After a failed one (`Restarted::Restored`) it is not adopted again.
-- A save writes the one-off flags of the last usable file, never this run's or those of a refused one.
+- **Bytes are the store's own only when memory holds them: it took them over, or wrote them** (`Writer::taken`).
+  They are not adopted again (memory may hold one-off flags such as `--force-cpu`), and a save needs no copy of
+  them, even when they would be refused by now. Refused bytes are judged again at every check, because
+  `validate` looks at the folders they name. One gap: the start takes a usable file as the one it loaded just
+  before, so an edit between the two is not adopted, and a save replaces it without a copy.
+- After a restart, a file that differs from what the restart read was edited meanwhile, and the next check
+  adopts it, also when the restart failed. The file it failed with (`Restarted::Restored`, `Writer::failed`)
+  is not adopted, or the config that failed would be back, but it is not the store's own either.
+- After a save the next check reads the file once, so an edit right after the write is seen as one.
+- A save writes the one-off flags of the bytes last taken, never this run's or those of a refused file.
 - **The file error is there exactly while the file on disk cannot be used.** Every read of the file sets or
   clears it, also one that finds the bytes stamped before. A deleted file has no error: the next save writes one.
   The revision stays; the store's `serial` and the answer's `ETag` change, so polls see it come and go.
 - A file that ends too early, or cannot be read, is looked at again for `SETTLE` before it is reported: an
-  editor may be writing it. A save that cannot read it is refused at once, without a banner. On Windows a change
-  of the file's permissions alone shows once a save cannot read it.
-- **A save never loses a refused file.** Right before it writes, `ConfigStore::update` judges the bytes on disk
-  again (`keep_refused`) and keeps a copy beside the file, `<name>.bad-<time>`: once per content, 0600 on Unix. It
-  is a copy, not a move, because a crash before the save must not leave the service without a config. No copy, no
-  save. The log and every answer to such a save name the copy (`Updated::kept_note`; a route that does not
-  show `save_config`'s message adds `Saved::kept_note`).
+  editor may be writing it. A save meanwhile is refused at once, without a banner. On Windows a change of the
+  file's permissions alone shows once a save cannot read it.
+- **Everything that is not the store's own is copied before a save replaces it.** Right before it writes,
+  `ConfigStore::update` looks at the bytes on disk again (`keep_replaced`) and keeps a copy beside the file,
+  `<name>.bad-<time>`: once per content, 0600 on Unix. That is a file the service cannot use, one a restart
+  failed with, or an edit that landed since the save's first look. It is a copy, not a move, because a crash
+  before the save must not leave the service without a config. No copy, no save.
+- Where the copy is (`Replaced`) is in the store, so no route has to pass it on: the log, `save_config`'s
+  message and, for `REPLACED_SHOWN` (10 min), every page say it. A restart of the server keeps it, a new
+  process does not.
 - **A file of a later format, or one that cannot be read, is never replaced:** the save is refused (`NotSaved`).
-- The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`. The Config page asks
-  before a save that would replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together
-  with the button's `data-confirm`); without JavaScript a form saves as always.
+- The pages show it in one place, `#file-notice` of `templates/base.html`, filled by `shell.js`: the file
+  error or, without one, the replaced file (`fileNotice.kind`). The Config page asks before a save that would
+  replace the file (`fileNotice.saveQuestion`, in config.js's one submit handler, together with the button's
+  `data-confirm`); without JavaScript a form saves as always.
 
 ### A save applies live
 
@@ -2550,8 +2559,9 @@ is neutral). A tone is painted from `--chip-bg/fg/bd` (the custom properties `--
 
 - the rail, with the theme switch and Sign out at its foot;
 - a top bar (`#live-status`, `#pending-restart`);
-- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used. It is in the page's flow,
-  never sticky, and shell.js touches it only when its words change, so a poll does not announce it again;
+- under it `#file-notice` (`role="status"`), while the config file on disk cannot be used, and for a while
+  after a save replaced such a file. It is in the page's flow, never sticky, and shell.js touches it only when
+  its words change, so a poll does not announce it again;
 - a `<dialog>` drawer under the NARROW query. style.css and shell.js share that query string; the test
   `the_drawer_and_the_rail_switch_at_one_query` checks they are equal.
 

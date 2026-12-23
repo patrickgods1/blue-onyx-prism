@@ -183,8 +183,9 @@ const ctx = vm.createContext({
 });
 vm.runInContext(fs.readFileSync(process.argv[3], 'utf8'), ctx);   // dom.js
 vm.runInContext(src, ctx);
-const refused = why => ({revision: 7, fileNotice: {line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveQuestion: 'Save anyway?'}});
-const later = {fileNotice: {line: 'From a later version.', more: ['Install it.'], saveQuestion: null}};
+const refused = why => ({revision: 7, fileNotice: {kind: 'error', line: 'The service cannot use it.', more: ['What is wrong: ' + why, 'File: /x'], saveQuestion: 'Save anyway?'}});
+const kept = {revision: 8, fileError: null, fileNotice: {kind: 'replaced', line: 'Kept as /x.bad-1.', more: ['Copy them.'], saveQuestion: null}};
+const later = {fileNotice: {kind: 'error', line: 'From a later version.', more: ['Install it.'], saveQuestion: null}};
 const fine = {revision: 7, fileError: null, fileNotice: null};
 
 const said = f => { writes = 0; f(); return writes; };
@@ -207,6 +208,12 @@ onConfig(later);
 assert.ok(box.children[0] === d && d.open && d.children[0] === summary, 'other words: still open, the same summary');
 assert.strictEqual(summary.textContent, 'From a later version. More');
 assert.deepStrictEqual(more(), [['p', 'Install it.']]);
+assert.strictEqual(box.className, 'file-notice');
+onConfig(kept);
+assert.strictEqual(box.className, 'file-notice replaced', 'no error, another colour');
+assert.strictEqual(summary.textContent, 'Kept as /x.bad-1. More');
+onConfig(later);
+assert.strictEqual(box.className, 'file-notice');
 onConfig(fine);
 assert.ok(box.hidden && box.children.length === 0, 'gone without a reload');
 onConfig(later);

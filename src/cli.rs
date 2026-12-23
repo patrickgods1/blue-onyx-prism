@@ -1216,7 +1216,7 @@ fn for_service_at_in(path: &Path, exe_dir: &Path) -> Result<Config> {
 /// format ([`crate::config::format_moves`]; [`Config::load`] logs them). 0 without a file.
 fn format_moves_at(path: &Path) -> usize {
     std::fs::read_to_string(path)
-        .map(|t| crate::config::format_moves(&t).len())
+        .map(|t| crate::config::format_moves(t.strip_prefix('\u{feff}').unwrap_or(&t)).len())
         .unwrap_or_default()
 }
 
@@ -2930,7 +2930,8 @@ mod tests {
     /// happens and is logged once; a file of the current format is not rewritten.
     #[test]
     fn a_start_writes_an_older_format_once() {
-        let old = r#"{"port": 4000, "max_image_pixels": 50000000, "models": [{"name": "m", "path": "m.onnx"}]}"#;
+        // With the byte order mark some Windows editors write first.
+        let old = "\u{feff}{\"port\": 4000, \"max_image_pixels\": 50000000, \"models\": [{\"name\": \"m\", \"path\": \"m.onnx\"}]}";
         let path = temp_cfg();
         std::fs::write(&path, old).unwrap();
         let exe_dir = path.parent().unwrap().to_path_buf();

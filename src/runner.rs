@@ -733,25 +733,19 @@ impl Process {
         }
     }
 
-    /// The config of the next generation after `POST /config/restart`: the config file again,
-    /// or `current` when it cannot be read or has no models. Applies a changed log level and
-    /// warns about the settings that wait for a process restart.
+    /// The config of the next generation after `POST /config/restart`: the config file again, or
+    /// `current` when it cannot be used; without any model it gets the default one, as at a start.
+    /// Applies a changed log level and warns about the settings that wait for a process restart.
     fn reload_config(&self, current: &Config) -> Config {
         info!(config = %self.parts.config_path.display(), "restarting: reloading the config file");
-        let next = match Config::load(&self.parts.config_path) {
-            Ok(c) if !c.models.is_empty() => c,
-            Ok(_) => {
-                warn!(
-                    "the reloaded config file has no models (removed by hand?); keeping the \
-                     running config. Add a model to the file and restart again"
-                );
-                current.clone()
-            }
+        let mut next = match Config::load(&self.parts.config_path) {
+            Ok(c) => c,
             Err(e) => {
                 warn!("{e:#}; keeping the running config until the file is fixed");
                 current.clone()
             }
         };
+        crate::cli::seed_default_model(&mut next, &self.parts.config_path);
         // Not the running config's: the disk watch may have read the file already, and it leaves the
         // level to this. So does a restart that failed.
         if next.log_level != self.log.level()
@@ -1200,10 +1194,10 @@ fn run_server_inner(
                             "with the new config"
                         };
                         error!("restart {why} failed: {e:#}; restoring the previous config");
-                        config = prev;
+                        let failed = std::mem::replace(&mut config, prev);
                         // Nobody asked a restart for a runtime to change the config, so the saved one
                         // stays: the apply below brings what it can to the generation.
-                        adopt = (!for_runtime).then_some(Restarted::Restored);
+                        adopt = (!for_runtime).then(|| Restarted::Restored(Box::new(failed)));
                         continue;
                     }
                     None => return run.finish(Err(e), &timeline),

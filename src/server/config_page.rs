@@ -1123,33 +1123,16 @@ pub(super) async fn config_page(
     .await
 }
 
-/// What a save did, for its answer.
-pub(super) struct Saved {
-    /// All of it: "Applied now: ...", "reloading x on y", "restart to apply ...".
-    pub message: String,
-    /// Empty, or where the replaced file is kept ([`crate::config_store::Updated::kept_note`]; it is
-    /// in `message`): for an answer that has its own words for the rest.
-    pub kept_note: String,
-}
-
-/// [`save_config_noted`], for an answer that holds its message.
+/// Apply `edit` to the current config through the config store (one writer for everything:
+/// it bumps the revision and logs the change under `source`), write the file and apply what
+/// can be applied now ([`apply_config`](super::apply::apply_config): live settings, per-model reloads, the log level).
+/// Returns the message for the page ("Applied now: ...", "reloading x on y", "restart to
+/// apply ...").
 pub(super) fn save_config(
     state: &AppState,
     source: &str,
     edit: impl FnOnce(&mut Config) -> anyhow::Result<()>,
 ) -> anyhow::Result<String> {
-    save_config_noted(state, source, edit).map(|s| s.message)
-}
-
-/// Apply `edit` to the current config through the config store (one writer for everything:
-/// it bumps the revision and logs the change under `source`), write the file and apply what
-/// can be applied now ([`apply_config`](super::apply::apply_config): live settings, per-model reloads, the log level).
-/// Returns the message for the page.
-pub(super) fn save_config_noted(
-    state: &AppState,
-    source: &str,
-    edit: impl FnOnce(&mut Config) -> anyhow::Result<()>,
-) -> anyhow::Result<Saved> {
     // Write and apply under the apply lock: another applier (a page's config sync, the runner
     // after a restart) could otherwise apply this edit in between, and the message below would
     // miss what it reloaded ("Saved." without "Loading x on y; stopping z.").
@@ -1160,29 +1143,23 @@ pub(super) fn save_config_noted(
         (up, apply_config_locked(state, held))
     };
     if !up.changed {
-        // "Already has these values" would be untrue of a file the service cannot use.
-        let message = if state.config.file_error().is_some() {
-            format!(
-                "No changes: the service already uses these values. The config file {} was left as \
-                 it is, and the service still cannot use it.",
+        // Not "the file has these values": it may be one the service does not use.
+        let mut msg = "No changes: the service already uses these values.".to_string();
+        if state.config.file_error().is_some() {
+            msg.push_str(&format!(
+                " The config file {} was left as it is, and the service still cannot use it.",
                 state.config_path.display()
-            )
-        } else {
-            format!(
-                "No changes: {} already has these values.",
-                state.config_path.display()
-            )
-        };
-        return Ok(Saved {
-            message,
-            kept_note: up.kept_note(),
-        });
+            ));
+        }
+        return Ok(msg);
     }
     let level = state.config_read().log_level;
     let level = (level != up.before.log_level).then_some(level);
     info!(path = %state.config_path.display(), revision = up.revision, source, "config saved from the web UI");
-    let kept_note = up.kept_note();
-    let mut msg = format!("Saved to {}.{kept_note}", state.config_path.display());
+    let mut msg = format!("Saved to {}.", state.config_path.display());
+    if let Some(r) = &up.kept {
+        msg.push_str(&format!(" {}", r.line()));
+    }
     let live: Vec<String> = up
         .record
         .as_ref()
@@ -1220,10 +1197,7 @@ pub(super) fn save_config_noted(
             Err(e) => msg.push_str(&format!(" Log level not applied: {e:#}.")),
         }
     }
-    Ok(Saved {
-        message: msg,
-        kept_note,
-    })
+    Ok(msg)
 }
 
 /// The end of a refused save's message: what to correct (`which`: "value"), unless the config file
@@ -1351,21 +1325,19 @@ pub(super) async fn config_models(
             }
         };
         let restart = form::all(&fields, "action").contains(&"restart");
-        let result = save_config_noted(&state, "config page (Models card)", |c| {
+        let result = save_config(&state, "config page (Models card)", |c| {
             live::models_card_edit(c, &fields)
         });
         match result {
-            Ok(saved) if restart => {
+            Ok(msg) if restart => {
                 if json {
                     schedule_restart(&state);
-                    return live::saved_json(&state, saved.message, true);
+                    return live::saved_json(&state, msg, true);
                 }
-                restart_response(&state, "models", &saved.kept_note)
+                restart_response(&state, "models")
             }
-            Ok(Saved { message: msg, .. }) if json => live::saved_json(&state, msg, false),
-            Ok(Saved { message: msg, .. }) => {
-                render(&config_template_at(&state, Some(msg), None, None, "models"))
-            }
+            Ok(msg) if json => live::saved_json(&state, msg, false),
+            Ok(msg) => render(&config_template_at(&state, Some(msg), None, None, "models")),
             Err(e) => {
                 warn!("rejected models selection: {e:#}");
                 let msg = format!("Models not saved: {e:#}{}", what_to_correct(&e, "entry"));
@@ -1496,13 +1468,12 @@ pub(super) async fn config_restart(
         .ok()
         .and_then(|Query(q)| q.get("back").cloned())
         .unwrap_or_default();
-    restart_response(&state, &back, "")
+    restart_response(&state, &back)
 }
 
 /// Cancel this generation's restart token shortly (so the reply gets out) and render the
-/// "Restarting" page, which returns to the Config page's section `back` (when known). `note` (""
-/// or " " and a sentence) ends its message.
-fn restart_response(state: &AppState, back: &str, note: &str) -> Response {
+/// "Restarting" page, which returns to the Config page's section `back` (when known).
+fn restart_response(state: &AppState, back: &str) -> Response {
     let mut url = "/config".to_string();
     if matches!(back, "models" | "server" | "restart" | "resources") {
         url.push_str(&format!("#at-{back}"));
@@ -1512,10 +1483,9 @@ fn restart_response(state: &AppState, back: &str, note: &str) -> Response {
     }
     restart_response_to(
         state,
-        format!(
-            "The server is reloading its config and recompiling the enabled models. This page \
-             reloads as soon as the server answers again.{note}"
-        ),
+        "The server is reloading its config and recompiling the enabled models. This page \
+         reloads as soon as the server answers again."
+            .into(),
         url,
     )
 }
@@ -1562,7 +1532,7 @@ pub(super) async fn config_loglevel(
                 let Query(q) = query.ok()?;
                 form::field_in(&q, "level").map(str::to_string)
             });
-        let result = (|| -> anyhow::Result<(LogLevel, String)> {
+        let result = (|| -> anyhow::Result<LogLevel> {
             let raw =
                 level.ok_or_else(|| anyhow::anyhow!(form::missing("level").into_parts().1))?;
             let level: LogLevel = raw.parse()?;
@@ -1574,25 +1544,22 @@ pub(super) async fn config_loglevel(
                 c.log_level = level;
                 Ok(())
             });
-            match saved {
-                Ok(up) => Ok((level, up.kept_note())),
-                Err(e) => {
-                    if let Err(back) = apply_log_level(&state, before) {
-                        tracing::warn!(
-                            "the log level could not be put back to {} after a failed save: \
-                             {back:#}",
-                            before.as_str()
-                        );
-                    }
-                    Err(e)
+            if let Err(e) = saved {
+                if let Err(back) = apply_log_level(&state, before) {
+                    tracing::warn!(
+                        "the log level could not be put back to {} after a failed save: {back:#}",
+                        before.as_str()
+                    );
                 }
+                return Err(e);
             }
+            Ok(level)
         })();
         let html = wants_html(&headers);
         match result {
-            Ok((level, kept_note)) => {
+            Ok(level) => {
                 info!(level = level.as_str(), "log level changed from the web UI");
-                let msg = format!("Log level set to {} and saved.{kept_note}", level.as_str());
+                let msg = format!("Log level set to {} and saved.", level.as_str());
                 if html {
                     render(&config_template(&state, Some(msg), None, None))
                 } else {
@@ -1670,62 +1637,6 @@ mod tests {
         }
     }
 
-    /// The copy a save's answer names.
-    fn kept_copy(message: &str) -> std::path::PathBuf {
-        let (_, rest) = message
-            .split_once("could not be used and was replaced. Your edited file is kept as ")
-            .expect(message);
-        rest.split_once(": copy your edits")
-            .expect(message)
-            .0
-            .into()
-    }
-
-    /// R2-2: so do the answers that have their own words for the rest: the log level, *Restart* of
-    /// the Models card without scripts, and the Benchmark page's settings.
-    #[tokio::test]
-    async fn every_answer_to_a_save_names_the_copy_of_a_refused_file() {
-        let mut st = Arc::try_unwrap(test_state()).ok().unwrap();
-        st.log_reload = Some(crate::cli::LogReloadHandle::detached(
-            crate::config::LogLevel::Info,
-        ));
-        let state = Arc::new(st);
-        crate::server::save_config(&state, "test", |c| {
-            c.port = 4000;
-            Ok(())
-        })
-        .unwrap();
-        for (i, (uri, body, html)) in [
-            ("/v1/logs/level", "level=debug", false),
-            (
-                "/config/models",
-                "enabled=ipcam-general&default_model=ipcam-general\
-                 &threshold.ipcam-general=0.61&action=restart",
-                true,
-            ),
-            (
-                "/v1/benchmark/settings",
-                "dataset=sample&max_images=7",
-                false,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = format!("{{ not json {i}");
-            std::fs::write(&state.config_path, &text).unwrap();
-            let (s, _, b) = call(&state, post_form(uri, body, html)).await;
-            let answer = String::from_utf8(b).unwrap();
-            assert_eq!(s, StatusCode::OK, "{uri}: {answer}");
-            let message = match serde_json::from_str::<serde_json::Value>(&answer) {
-                Ok(j) => j["message"].as_str().unwrap().to_string(),
-                Err(_) => answer,
-            };
-            let copy = std::fs::read_to_string(kept_copy(&message)).unwrap();
-            assert_eq!(copy, text, "{uri}");
-        }
-    }
-
     /// U1: what a save says when the config file on disk is one the service cannot use: a save
     /// that changes nothing does not claim the file has these values, one that replaces the file
     /// names the copy, and one refused because of the file does not ask to correct a value.
@@ -1749,7 +1660,11 @@ mod tests {
         assert!(!m.contains("already has these values"), "{m}");
         let (s, m) = save("port=4001").await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(std::fs::read(kept_copy(&m)).unwrap(), b"{ not json");
+        let (_, rest) = m.split_once("Your edited file is kept as ").expect(&m);
+        let copy = rest
+            .split_once(". ")
+            .map_or(rest.trim_end_matches('.'), |r| r.0);
+        assert_eq!(std::fs::read(copy).unwrap(), b"{ not json");
         // The next one has nothing to tell.
         let (_, m) = save("port=4002").await;
         assert!(!m.contains("is kept as"), "{m}");

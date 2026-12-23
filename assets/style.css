@@ -548,6 +548,8 @@ input.edited, select.edited, textarea.edited { border-color: var(--accent); box-
 .edited-conflict { border-color: var(--warn-fg) !important; box-shadow: 0 0 0 2px var(--warn-fg) !important; }
 .live-note { display: block; font-size: var(--fs-sm); color: var(--warn-fg); }
 .form-msg { align-self: center; font-size: var(--fs-sm); }
+/* An answer can hold a file's path: it wraps in the path, and a flex row does not grow for it. */
+.form-msg, #level-msg { min-width: 0; overflow-wrap: anywhere; }
 .ok-text { color: var(--ok-fg); }
 table.model-card td.model-thr input { width: 6rem; }
 table.model-card td.running { font-size: var(--fs-sm); max-width: 16rem; }
@@ -1352,9 +1354,11 @@ details.more-line .more-word { color: var(--accent); text-decoration: underline;
 details.more-line[open] .more-word { display: none; }
 details.more-line[open] > summary:has(.more-word)::after { content: "Less"; margin-left: 0.3em; color: var(--accent); text-decoration: underline; white-space: nowrap; }
 details.more-line > :not(summary) { margin: var(--sp-2) 0 0; }
-/* The config file cannot be used (base.html `#file-notice`, shell.js): in the page's flow under the
-   top bar, so it covers nothing and scrolls away; as wide as the page's content. */
+/* The config file cannot be used, or was replaced by a save (`.replaced`) (base.html `#file-notice`,
+   shell.js): in the page's flow under the top bar, so it covers nothing and scrolls away; as wide as
+   the page's content. */
 .file-notice { --page-w: 1200px; margin: var(--sp-3) max(var(--sp-6), calc((100% - var(--page-w)) / 2 + var(--sp-6))) 0; padding: var(--sp-2) var(--sp-4); background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-fg); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.file-notice.replaced { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--border); }
 .shell[data-page="review"] .file-notice { --page-w: 100%; }
 .file-notice > details.more-line, .file-notice > details.more-line > div { margin: 0; }
 .file-notice p { margin: var(--sp-2) 0 0; }

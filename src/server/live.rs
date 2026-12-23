@@ -611,11 +611,21 @@ fn build_payload(state: &AppState, inputs: &Inputs) -> Value {
         "generation": ConfigRef::generation(&inputs.view),
         "path": state.config_path.display().to_string(),
         "fileError": file_error.map(FileError::message),
-        "fileNotice": file_error.map(|e| json!({
-            "line": e.line(),
-            "more": e.details(),
-            "saveQuestion": e.save_question(),
-        })),
+        "fileNotice": match (file_error, ConfigRef::replaced(&inputs.view)) {
+            (Some(e), _) => json!({
+                "kind": "error",
+                "line": e.line(),
+                "more": e.details(),
+                "saveQuestion": e.save_question(),
+            }),
+            (None, Some(r)) => json!({
+                "kind": "replaced",
+                "line": r.line(),
+                "more": r.details(),
+                "saveQuestion": null,
+            }),
+            (None, None) => Value::Null,
+        },
         "config": cfg,
         "globalThreshold": thr(cfg.confidence_threshold),
         "restartNeeded": pending.restart_needed(),
@@ -1433,6 +1443,7 @@ pub(super) mod tests {
         assert!(notice["more"].as_array().unwrap().len() >= 3, "{notice}");
         let question = notice["saveQuestion"].as_str().unwrap();
         assert!(question.ends_with("Save anyway?"), "{question}");
+        assert_eq!(notice["kind"], "error");
         assert_eq!(j["revision"], revision, "no change of the config");
         poll(StatusCode::NOT_MODIFIED).await;
 
@@ -1458,6 +1469,25 @@ pub(super) mod tests {
         );
         assert_eq!(j["revision"], revision);
         poll(StatusCode::NOT_MODIFIED).await;
+
+        // A save over a refused file, by any route: every page says where the file is kept, until the
+        // next error takes its place.
+        std::fs::write(&state.config_path, "{ not json").unwrap();
+        let up = state.config.update("training page", |c| {
+            c.port = 4001;
+            Ok(())
+        });
+        let copy = up.unwrap().kept.unwrap().copy.display().to_string();
+        let j = poll(StatusCode::OK).await;
+        let notice = &j["fileNotice"];
+        assert_eq!(
+            (&notice["kind"], &notice["saveQuestion"], &j["fileError"]),
+            (&json!("replaced"), &Value::Null, &Value::Null)
+        );
+        assert!(notice["line"].as_str().unwrap().contains(&copy), "{notice}");
+        poll(StatusCode::NOT_MODIFIED).await;
+        std::fs::write(&state.config_path, "{ not json either").unwrap();
+        assert_eq!(poll(StatusCode::OK).await["fileNotice"]["kind"], "error");
     }
 
     /// The minimal answer (a request that is not signed in) is cached as well, and follows the

@@ -63,11 +63,10 @@ no restart.
 - **Do it before the service stops.** It does not start again with such a file, for example when the computer
   restarts ([below](#the-service-does-not-start-after-a-change-to-the-config-file)).
 - **A save on a page replaces the file** with the settings in use plus that change; the Config page asks
-  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`; the answer to the save
-  and the log name it. Only the account the service runs as can read that copy (and root; on Windows it gets the
-  folder's permissions).
-  To get your edits back, copy them from there into the config file. Delete the copy when you no longer need
-  it: the service never does.
+  first. Your edited file is kept beside it as `<config file>.bad-<date>-<time>`. The log names it, and
+  so does a grey box on every page for 10 minutes. Only the account the service runs as can read that copy (and
+  root; on Windows it gets the folder's permissions). To get your edits back, copy them from there into the
+  config file. Delete the copy when you no longer need it: the service never does.
 - **"comes from a later version"**: an older version is running on the newer one's file. No setting can be
   saved. Install the later version again, or put back a copy of the file from before the upgrade.
 - **"cannot read its config file"**: the account the service runs as has no right to read the file, or

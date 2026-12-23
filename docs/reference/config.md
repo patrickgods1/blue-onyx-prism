@@ -29,7 +29,8 @@ and the service does not start with that file
 ([A page says the config file cannot be
 used](../guides/troubleshooting.md#a-page-says-the-config-file-cannot-be-used)). A save on a page replaces a
 file with a mistake and keeps it beside the new one as `<config file>.bad-<date>-<time>`; it never replaces one
-of a later `format` or one it cannot read.
+of a later `format`, one it cannot read, or one an editor is writing at that moment. An empty `models` list
+applies as well; the next **Restart server** or start adds the default model to it.
 
 "Applies" says when a change takes effect: *at once* (on save, from the Config page or an edit of
 the file), *model reload* (on save, only that model is reloaded), *restart* (the Config page's

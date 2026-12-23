@@ -11,7 +11,7 @@ use crate::benchmark::search::file_stamp;
 use crate::benchmark::service::{RunRequest, SEVERAL_GPUS_WARNING, parse_devices};
 use crate::benchmark::{BenchmarkResults, results_path};
 use crate::config::DatasetRef;
-use crate::server::{AppState, form, save_config_noted};
+use crate::server::{AppState, form, save_config};
 use crate::training::service::RunRecord;
 use crate::training::task::TaskRecord;
 use axum::Json;
@@ -283,11 +283,11 @@ fn settings_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Respon
         Ok(r) => r,
         Err(e) => return json_fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     };
-    match save_config_noted(state, "benchmark settings", |c| {
+    match save_config(state, "benchmark settings", |c| {
         req.to_config(&mut c.benchmark);
         Ok(())
     }) {
-        Ok(saved) => {
+        Ok(_) => {
             let (regraded, note) = rescore_saved(state, &req);
             let mut message = format!(
                 "Benchmark defaults saved to {} (datasets: {}).",
@@ -298,7 +298,6 @@ fn settings_blocking(state: &Arc<AppState>, form: &[(String, String)]) -> Respon
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            message.push_str(&saved.kept_note);
             if regraded {
                 message.push_str(" The saved results were re-ranked for these settings.");
             }
@@ -355,15 +354,14 @@ fn remove_dataset_blocking(state: &AppState, form: &[(String, String)]) -> Respo
         );
     }
     let mut left = 0;
-    match save_config_noted(state, "benchmark dataset removed", |c| {
+    match save_config(state, "benchmark dataset removed", |c| {
         c.benchmark.datasets.retain(|d| !is_it(d));
         left = c.benchmark.datasets.len();
         Ok(())
     }) {
-        Ok(saved) => {
+        Ok(_) => {
             info!(dataset = %value, left, "benchmark folder dataset removed from the web UI");
             let mut message = format!("Removed {value} from the benchmark datasets.");
-            message.push_str(&saved.kept_note);
             if left == 0 {
                 message.push_str(" No dataset is selected; tick one before starting a run.");
             }
