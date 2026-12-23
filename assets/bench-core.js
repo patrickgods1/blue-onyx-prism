@@ -17,7 +17,9 @@
 //   met, served, stale rules, low confidence, relative, flat), each {cls, text, tip}.
 // - COLUMNS, columnsOf(stored): the Compare table's optional columns and their stored choice
 //   (localStorage `prism.bench.columns`, via store); burstFacts(b): the texts of a
-//   row's burst test (load, request p50 · p95 · p99, last answer, refused, queue).
+//   row's burst test (load, request p50 · p95 · p99, last answer, refused, queue);
+//   burstTested(row), speedOf(row), p95Text(row): whether burst requests were sent, the p95 its
+//   speed is judged on (null: none) and its text ("no answer" for a burst nobody answered).
 // - comboStates(run): the run poll's per-combo list ({model, device, state, text, now}).
 // - cpuReference(devices, dismissed): the CPU device to tick when 2+ devices and no CPU one are
 //   ticked (without a CPU reference nothing is recommended); null when none is needed.
@@ -164,7 +166,7 @@
       var share = has(f.trainedOnShare) ? Math.round(f.trainedOnShare * 100) + "% of" : "some of";
       out.push({cls: "chip warn", text: "trained here", tip: "It trained or validated on " + share + " these frames: its scores here say little about new frames, so it is never ranked among the fair rows."});
     }
-    if (f.tooSlow) out.push({cls: "chip bad", text: "too slow", tip: "Its p95 is over the goal's speed budget."});
+    if (f.tooSlow) out.push({cls: "chip bad", text: "too slow", tip: f.tooSlowWhy ? "Too slow: " + f.tooSlowWhy + "." : "Its p95 is over the goal's speed budget, or it refused over 5% of the burst requests."});
     if (f.unmet) out.push({cls: "chip bad", text: "target not met", tip: "The goal's target does not hold on the 95% bound of its cross-validated counts."});
     if (f.served) out.push({cls: "chip same", text: "served", tip: "Scored as Blue Iris gets it: night model, night threshold, filters, enhancement and verifier applied."});
     if (f.staleRules) out.push({cls: "chip warn", text: "stale rules", tip: "Its serving settings changed since this run: run it again for current numbers."});
@@ -173,6 +175,15 @@
     if (f.flat) out.push({cls: "chip same", text: "flat curve", tip: "Every threshold scores about the same here: the pick says nothing about the threshold to use."});
     return out;
   }
+
+  // ---- the judged p95 ---------------------------------------------------------------------------
+  // Burst requests were sent (a burst whose worker did not load sent none: not tested).
+  function burstTested(row) { var b = row && row.speed && row.speed.burst; return !!(b && b.requests > 0); }
+  // The p95 (ms) a row's speed is judged on: the burst's once burst requests were sent (null: no
+  // answer, never the idle time), else the one-at-a-time one. Twin: `Speed::judged_p95_ms`
+  // (src/benchmark/eval/compare.rs).
+  function speedOf(row) { var s = (row && row.speed) || {}, v = burstTested(row) ? s.burstP95Ms : s.p95Ms; return has(v) ? v : null; }
+  function p95Text(row) { var v = speedOf(row); return v === null && burstTested(row) ? "no answer" : fmt.ms(v); }
 
   // ---- Compare columns ------------------------------------------------------------------------
   var COLUMNS = [
@@ -229,7 +240,7 @@
       case "roc_auc": return fmt.n2(row.rocAuc);
       case "p50": return fmt.ms(s.p50Ms);
       case "p99": return fmt.ms(s.p99Ms);
-      case "burst": return has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : s.burst ? "no answer" : "not run";
+      case "burst": return burstTested(row) ? p95Text(row) : s.burst ? "not measured" : "not run";
       case "last_answer": return s.burst && has(s.burst.lastAnswerP95Ms) ? fmt.ms(s.burst.lastAnswerP95Ms) : s.burst ? "-" : "not run";
       case "first_load": return firstLoadText(s.firstLoad);
       case "cpu": return agreementText(row.agreement);
@@ -554,7 +565,7 @@
     if (k === "in-sample") return "In-sample pick: counted on the frames it was picked on.";
     var units = t.set === "cameras" ? ["camera day", "camera days"] : t.groups === t.frames ? ["image", "images"] : ["group of frames", "groups of frames"];
     var over = " (" + t.folds + " rounds over " + fmt.int(t.groups) + " " + units[t.groups === 1 ? 0 : 1] + ")";
-    var fig = sug.metric ? ": " + t.objectiveName + " " + fmt.n2(sug.metric.value) + " " + fmt.ci(sug.metric) : "";
+    var fig = sug.metric ? ": " + t.objectiveName + " " + (fmt.n2(sug.metric.value) + " " + fmt.ci(sug.metric)).trim() : "";
     return (k === "partly" ? "Checked partly on frames the pick saw" : "Checked on frames the pick never saw") + over + fig + ".";
   }
   // Tune's counts at one grid point, each in one unit (the server counts them from the same
@@ -584,6 +595,10 @@
   // combos not clearly different from it, the goal metric's range over them, the device they
   // share): {text, list}, `list` naming the ties when there are two or more (shown under "Which
   // ones"); null without parts (the server's `headline` then says why nothing meets the goal).
+  // `tooFewDays`: too few `groupUnit` ("camera days", "images") with labelled objects to tell the
+  // best from the others, none of which is listed. `notBurstTested` [n, of]: a second sentence when
+  // only some rows had a burst test. Without ties the text is the server's `headline`
+  // (`eval::compare::headline`).
   function headlineText(p) {
     if (!p || !p.best) return null;
     var within = p.withinBudget ? " within budget" : "", ties = p.ties || [], k = ties.length, dev = p.sameDevice;
@@ -594,9 +609,13 @@
     else if (k > 1) {
       text += "; " + k + (dev ? " other models there" : " other combos") + " are not clearly different" + range;
       list = ties.map(function (c) { return c.model + (dev ? "" : " on " + c.device) + (has(c.value) ? " " + fmt.n2(c.value) : ""); });
-    } else if (p.othersWorse) text += "; every other combo is clearly worse";
+    } else if (p.tooFewDays) text += " so far; too few " + p.groupUnit + " with labelled objects to tell it from the others";
+    else if (p.othersWorse) text += "; every other combo is clearly worse";
     if (p.lowConfidence) text += k ? "; low confidence" : " (low confidence)";
-    return {text: text + ".", list: list};
+    text += ".";
+    var nb = p.notBurstTested;
+    if (nb) text += " " + nb[0] + " of " + nb[1] + " combos " + (nb[0] === 1 ? "was" : "were") + " not burst-tested (timed one image at a time only).";
+    return {text: text, list: list};
   }
   // History: the model the page opens on. `?model=` when it has runs, then the default model
   // (the server's `defaultModel`, null without runs), then the model with the newest run.
@@ -658,7 +677,7 @@
     targetProblem: targetProblem, goalPairs: goalPairs, tryParams: tryParams, withTry: withTry,
     withoutTry: withoutTry, rowChips: rowChips, COLUMNS: COLUMNS, columnsOf: columnsOf,
     columnValue: columnValue, agreementText: agreementText, loadText: loadText, firstLoadText: firstLoadText, comboStates: comboStates,
-    sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, mapHash: mapHash, disagree: disagree,
+    sameDevice: sameDevice, cpuReference: cpuReference, estimate: estimate, pickMissing: pickMissing, burstSeconds: burstSeconds, burstFacts: burstFacts, burstTested: burstTested, speedOf: speedOf, p95Text: p95Text, mapHash: mapHash, disagree: disagree,
     compareCsv: compareCsv, rangeText: rangeText, placeLabels: placeLabels, labelSize: labelSize, placeBoxLabels: placeBoxLabels, cellTag: cellTag, labelsText: labelsText, rescoredText: rescoredText, vsBestText: vsBestText, cvText: cvText, cvFact: cvFact, countsLine: countsLine, saveLine: saveLine, configState: configState, defaultNotRun: defaultNotRun, headlineText: headlineText, historyModel: historyModel, blankColumn: blankColumn, trendEmpty: trendEmpty, runLabel: runLabel, store: store
   };
   root.BenchTags = {cellTag: cellTag};

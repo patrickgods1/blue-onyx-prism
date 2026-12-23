@@ -135,7 +135,7 @@
 
   // ---- A / B -------------------------------------------------------------------------------------
   var VERDICT = {better: ["ok", "clearly better"], worse: ["bad", "worse"], same: ["same", "within noise"], not_comparable: ["warn", "not comparable"]};
-  var NAMES = {goal: "Goal metric", p50_ms: "p50", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Saved threshold"};
+  var NAMES = {goal: "Goal metric", p50_ms: "p50", burst_p95_ms: "Burst p95", infer_p50_ms: "Inference p50", fps: "Images per second", ap50: "AP50", ap50_95: "AP50-95", roc_auc: "ROC AUC", precision: "Precision", recall: "Recall", f1: "F1", person_false_alerts: "Person false alerts", threshold: "Saved threshold"};
   function valueText(metric, v) {
     if (!BC.has(v)) return "-";
     if (/_ms$/.test(metric)) return fmt.ms(v);

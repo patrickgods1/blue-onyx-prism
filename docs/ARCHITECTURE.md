@@ -2404,6 +2404,11 @@ Key files: `src/benchmark/`, `server/benchmark/`, `benchmark/save.rs`, `benchmar
   and paired bootstrap (fixed seed), rank groups, speed budget (user view
   [Benchmark, "Goal, cross-validation and ranks"](guides/benchmark.md#goal-cross-validation-and-ranks)).
 - `compare.rs` / `tune.rs` build `GET /v1/benchmark/compare` and `/tune`.
+- No interval, and so no "clearly" anything, with labelled objects in fewer than 2 groups
+  (`assess::MIN_INTERVAL_GROUPS`; the labels alone decide it).
+- Too slow: more than 5% of the burst requests refused (`burst::refused_too_many`, budget or not), else
+  over the budget; once burst requests were sent the idle p95 never counts (`Speed::judged_p95_ms`,
+  twin `BenchCore.speedOf`).
 - `tune::suggestions` is the one rule every save uses: the page, `apply all`, `--apply-threshold`.
 
 ### Threshold picks

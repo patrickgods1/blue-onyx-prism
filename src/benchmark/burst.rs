@@ -99,6 +99,19 @@ pub fn stop_wait(config: &Config) -> Duration {
 /// The refusal reason of a failed answer no drop counter took.
 pub const ERROR_REASON: &str = "error";
 
+/// Whether `refused` of `requests` burst requests are too many: more than 5% (exactly 5% passes;
+/// no request sent proves nothing). A combo that refuses more is too slow whatever the p95 of the
+/// requests it answered, which says nothing about the refused ones.
+pub fn refused_too_many(refused: usize, requests: usize) -> bool {
+    // 20 x refused > requests, without the overflow a hand-edited file could cause.
+    refused > requests / 20
+}
+
+/// "refused 12 of 96 burst requests".
+pub fn refused_text(refused: usize, requests: usize) -> String {
+    format!("refused {refused} of {requests} burst requests")
+}
+
 /// What a burst test measured on one combo ([`RunResult::burst`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct BurstResult {
@@ -185,9 +198,23 @@ impl BurstResult {
         }
     }
 
+    /// The sent requests that were not answered.
+    pub fn unanswered(&self) -> usize {
+        self.requests.saturating_sub(self.answered)
+    }
+
     /// Refused requests in total ([`Self::errors`] included).
     pub fn refused_total(&self) -> u64 {
         self.refused.values().sum()
+    }
+
+    /// "queue_full 3, timeout 1".
+    pub fn refused_by(&self) -> String {
+        self.refused
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Failed answers that carried no refusal reason ([`ERROR_REASON`]).
@@ -209,6 +236,20 @@ impl BurstResult {
         if let Some(e) = &self.error {
             return format!("burst {}: not measured ({e})", self.load_text());
         }
+        if self.answered == 0 {
+            // No latency at all: "p95 0 ms" would read as the fastest.
+            let by = self.refused_by();
+            return format!(
+                "burst {}: no answer ({} requests, all refused{})",
+                self.load_text(),
+                self.requests,
+                if by.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {by}")
+                }
+            );
+        }
         let mut s = format!(
             "burst {}: request p50 {}, p95 {}, p99 {}; last answer per trigger p50 {}, p95 {}; \
              {} requests",
@@ -222,12 +263,7 @@ impl BurstResult {
         );
         let refused = self.refused_total();
         if refused > 0 {
-            let by: Vec<String> = self
-                .refused
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect();
-            s.push_str(&format!(", {refused} refused ({})", by.join(", ")));
+            s.push_str(&format!(", {refused} refused ({})", self.refused_by()));
         }
         s.push_str(&format!(
             "; queue up to {} (capacity {}, {} in flight)",

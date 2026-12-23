@@ -126,6 +126,18 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   again after 10 s, and each try could keep another copy of it in GPU memory. Now the model runs on the CPU
   (or another GPU) until the driver answers or the service is restarted, and Home says so. A benchmark in the
   service does not start on such a GPU, and labelling with one of your models uses the next device.
+  In a benchmark, the row of such a GPU says that saving the run replaces the model's earlier
+  results, and to benchmark it again once it answers.
+- **Compare no longer calls a model clearly worse after one camera day.** With labelled objects on a single
+  camera day (a single image on the built-in sets) every difference looked certain. Now such results show without
+  a ±, the models share a rank, and the headline says that there are too few camera days to tell them apart. From
+  two days on nothing changes. History reads such results of older runs the same way.
+- **A model that refuses requests in the burst test is no longer called fast.** Its time covered the answered
+  requests only, and with no answer at all Compare showed the time of one image at a time instead. Now more than 5%
+  refused requests is "too slow", with or without a speed budget, the chip says why, and a burst without an answer
+  reads "no answer". History compares the refused requests too; runs saved before did not record them, so their
+  burst times show without a verdict. The order of models on Compare, and *Best first* on Home and Stats, can change
+  through these two fixes without a new run.
 - **A runtime that a model waits for is loaded without a restart by hand.** When the service had started with
   nothing to download, a runtime (OpenVINO, ONNX Runtime, the CUDA libraries) fetched later for a changed
   device, or with the Download button for a model that had failed without it, was installed but not used: the

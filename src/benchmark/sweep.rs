@@ -69,6 +69,22 @@ pub(super) fn partial_summary(
     summary
 }
 
+/// Why a device's run failed, as its row says it. For a device that hangs (not for one refused
+/// only because every reaper is busy) also that the row takes the place of what an earlier run
+/// measured there: saving a run replaces the model's whole entry.
+pub(super) fn failure_text(e: &anyhow::Error) -> String {
+    let why = format!("{e:#}");
+    if e.downcast_ref::<crate::worker::Hung>()
+        .is_some_and(crate::worker::Hung::hangs)
+    {
+        return format!(
+            "{why}. Saving this run replaces this model's earlier results, so benchmark the \
+             device again once it answers."
+        );
+    }
+    why
+}
+
 /// Run `job` on every chosen device, compare detections with the CPU reference device (OpenVINO
 /// CPU, else ONNX Runtime CPU, whichever ran) and recommend a device. The reference CPU devices
 /// run first so each later result can be judged as it arrives; the result lists devices in the
@@ -179,7 +195,7 @@ pub(super) fn sweep_with(
                     Err(e) if is_cancelled(&e) => return Err(e),
                     Err(e) => {
                         tracing::warn!(model = %job.name, device = %device, "benchmark run failed: {e:#}");
-                        DeviceResult::failed(device, label, format!("{e:#}"))
+                        DeviceResult::failed(device, label, failure_text(&e))
                     }
                 }
             }

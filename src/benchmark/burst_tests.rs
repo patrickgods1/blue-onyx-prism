@@ -513,6 +513,39 @@ fn the_result_text_names_the_load_and_the_refusals() {
     assert!(t.contains("2 refused (queue_full 2)"), "{t}");
 }
 
+/// A burst nobody answered has no latency: it says so instead of "p95 0 ms". More than 5% refused
+/// is too many, exactly 5% is not, and no request sent proves nothing.
+#[test]
+fn a_burst_without_an_answer_and_the_refusal_limit() {
+    let mut r = BurstResult {
+        cameras: 8,
+        images: 4,
+        interval_ms: 500,
+        requests: 96,
+        ..BurstResult::default()
+    };
+    r.refused.insert("queue_full".into(), 96);
+    assert_eq!(
+        r.describe(),
+        "burst 8 x 4 x 500 ms: no answer (96 requests, all refused: queue_full 96)"
+    );
+    for (refused, requests, too_many) in [
+        (4, 96, false),
+        (5, 96, true),
+        (5, 100, false),
+        (6, 100, true),
+        (1, 19, true),
+        (0, 0, false),
+        (0, 96, false),
+    ] {
+        assert_eq!(
+            refused_too_many(refused, requests),
+            too_many,
+            "{refused} of {requests}"
+        );
+    }
+}
+
 /// A test fault that blocks its thread until `release` is set (at most `limit`).
 fn blocking_until(release: &Arc<AtomicBool>, limit: Duration) -> impl Fn() + Send + Sync + 'static {
     let release = release.clone();

@@ -9,8 +9,8 @@
   var TERMS = {
     // Benchmark
     oof: "Cross-validated: the threshold is picked on the other camera days (single images on public sets) and counted on the frames it never saw, so the number holds on new frames.",
-    ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in.",
-    rank: "Rows that share a rank are not clearly different: the 95% interval of their paired difference includes zero.",
+    ci: "± is the 95% interval of a cluster bootstrap over camera days: the range the true value is likely in; none with labelled objects on fewer than 2 camera days.",
+    rank: "Rows that share a rank are not clearly different (the 95% interval of their paired difference includes zero) or cannot be told apart (no interval).",
     fa100: "False alerts per 100 empty frames: frames with no labelled object of the counted classes on which the model reports one.",
     confidence: "The suggested threshold for this model on this device, the score below which its detections are dropped, picked on every frame for your goal (0.34 is a minimum confidence of 34% in Blue Iris).",
     p95: "95th percentile of the whole request (decode, prepare, inference, post) one image at a time: 19 in 20 frames are this fast or faster.",
@@ -26,7 +26,7 @@
     cpu: "Detections compared image by image with the CPU device's, at this device's served threshold: catches a broken device path.",
     burst: "p95 under a burst of cameras triggering together (the burst test): each request timed from when it was due, queue wait included.",
     last_answer: "Burst test: from a trigger's first image being due to its last answer (p95 over the triggers), what Blue Iris waits for all of a trigger's answers.",
-    low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide.",
+    low_confidence: "Too little data to cross-validate (fewer than 4 camera days or 50 labelled objects): the figures are in-sample and the interval is wide, or there is none (labelled objects on fewer than 2 camera days).",
     // Stats
     fell_back: "Yes when the model runs on another device than the one configured, because the model failed to load or warm up on that device; the Device column names the one it uses.",
     dropped: "Requests answered without detections because the model had failed, its queue was full, the request timed out or its worker stopped; answers while it was still loading are not counted.",

@@ -553,6 +553,26 @@ fn a_device_that_hangs_is_not_benchmarked() {
     );
     assert!(format!("{e:#}").contains("ort:cuda:0 still does not answer"));
     assert!(script.compiles().is_empty(), "nothing compiled on it");
+    // Its row says that saving replaces the model's earlier results (that GPU's among them).
+    let row = super::sweep::failure_text(&e);
+    assert!(row.contains("still does not answer"), "{row}");
+    assert!(
+        row.ends_with(
+            "Saving this run replaces this model's earlier results, so benchmark the device \
+             again once it answers."
+        ),
+        "{row}"
+    );
+    // Refused only because every reaper is busy: the device itself may be fine.
+    let busy = anyhow::Error::from(crate::worker::Hung {
+        device: "ort:cuda:0".into(),
+        blocked: 0,
+        longest: Duration::ZERO,
+        saturated: true,
+    })
+    .context("loading m.onnx");
+    let row = super::sweep::failure_text(&busy);
+    assert_eq!(row, format!("{busy:#}"));
 
     bench.run_exact(&rt, &job, Device::OPENVINO_CPU).unwrap();
     drop(call);

@@ -199,6 +199,7 @@ fn row_chips_columns_and_texts() {
           chips: BC.rowChips({isDefault: true, flags: {trainedHere: true, trainedOnShare: 0.25, tooSlow: true, unmet: true, served: true, staleRules: true, lowConfidence: "only 3 camera days", relative: true, flat: true}}).map(function (c) { return [c.cls, c.text]; }),
           tip: BC.rowChips({flags: {trainedHere: true, trainedOnShare: 0.25}})[0].tip,
           lowTip: BC.rowChips({flags: {lowConfidence: "only 3 camera days"}})[0].tip,
+          slowTips: [{tooSlow: true, tooSlowWhy: "refused 12 of 96 burst requests (over 5%)"}, {tooSlow: true}].map(function (f) { return BC.rowChips({flags: f})[0].tip; }),
           none: BC.rowChips({flags: {}}),
           cols: [BC.columnsOf('["p99","f1","bogus"]'), BC.columnsOf("not json"), BC.columnsOf(["burst", "cpu"]), BC.columnsOf(null)],
           values: ["f1", "ap50_95", "roc_auc", "p50", "p99", "burst", "first_load", "cpu"].map(function (k) {
@@ -208,6 +209,14 @@ fn row_chips_columns_and_texts() {
           loads: [[2100, "hit"], [24400, "miss"], [800, ""], [3000, "disabled"], [3000, "unknown"], [-5, "hit"]].map(function (a) { return BC.loadText(a[0], a[1]); }),
           firstLoad: [BC.firstLoadText(null), BC.firstLoadText({compileMs: 0, warmupMs: 0, cache: ""}), BC.firstLoadText({compileMs: 900, warmupMs: 100, cache: "miss"})]
         })"#,
+    );
+    // Why a row is too slow is the server's text (`Flags::too_slow_why`); without one, the rule.
+    assert_eq!(
+        v["slowTips"],
+        json!([
+            "Too slow: refused 12 of 96 burst requests (over 5%).",
+            "Its p95 is over the goal's speed budget, or it refused over 5% of the burst requests."
+        ])
     );
     assert_eq!(
         v["chips"],
@@ -496,12 +505,82 @@ fn the_burst_texts_and_the_burst_phase() {
     assert_eq!(v["none"], Value::Null);
     assert_eq!(
         v["cols"],
-        json!(["480 ms", "1.6 s", "not run", "not run", "no answer"])
+        json!(["480 ms", "1.6 s", "not run", "not run", "not measured"])
     );
     assert_eq!(v["hasCol"], true);
     assert_eq!(
         v["combo"],
         json!([["burst", "burst test: 40 of 96 answered"]])
+    );
+}
+
+/// The p95 a row is judged on (twin of `Speed::judged_p95_ms`): the burst's once burst requests
+/// were sent, none when nobody was answered (never the idle time), else the one-at-a-time one.
+#[test]
+fn the_judged_p95() {
+    if !have_node() {
+        return;
+    }
+    let v = eval(
+        r#"[
+          {speed: {p95Ms: 40}},
+          {speed: {p95Ms: 40, burstP95Ms: 480, burst: {requests: 96, answered: 96}}},
+          {speed: {p95Ms: 40, burstP95Ms: null, burst: {requests: 96, answered: 0}}},
+          {speed: {p95Ms: 40, burstP95Ms: null, burst: {requests: 0, error: "its worker did not load"}}},
+          {speed: {}},
+          {}
+        ].map(function (r) { return [BC.burstTested(r), BC.speedOf(r), BC.p95Text(r), BC.columnValue(r, "burst")]; })"#,
+    );
+    assert_eq!(
+        v,
+        json!([
+            [false, 40, "40 ms", "not run"],
+            [true, 480, "480 ms", "480 ms"],
+            [true, null, "no answer", "no answer"],
+            [false, 40, "40 ms", "not measured"],
+            [false, null, "-", "not run"],
+            [false, null, "-", "not run"]
+        ])
+    );
+}
+
+/// The Compare page with a burst nobody answered: its p95 cell says "no answer" and sorts as
+/// empty, its idle p95 is on neither the table nor the scatter, and the Speed tab says the same.
+#[test]
+fn compare_never_shows_the_idle_time_of_a_burst_nobody_answered() {
+    if !have_node() {
+        return;
+    }
+    run_page(
+        r##"
+(async () => {
+  const burst = (requests, answered) => ({cameras: 8, images: 4, intervalMs: 500, bursts: 3, requests, answered, refused: requests - answered, refusedBy: 'queue_full ' + (requests - answered), maxQueueDepth: 15, queueCapacity: 15, inflight: 2, notes: []});
+  const row = (model, position, speed) => ({model, device: 'ort:cpu', block: 'ok', rank: position, position, metric: {value: 0.8, low: null, high: null}, speed, flags: {}});
+  const view = {goal: {metric: 'F1', optimizeFor: 'f1', summary: 'F1'}, headline: 'v', notes: [], missing: [],
+    sets: [{id: 'a', title: 'A', frames: 10}], set: {id: 'a', scenes: []},
+    rows: [row('idle', 1, {p95Ms: 41}), row('refuses', 2, {p95Ms: 42, burstP95Ms: null, burst: burst(96, 0)}), row('broken', 3, {p95Ms: 43, burst: Object.assign(burst(0, 0), {error: 'its worker did not load'})})]};
+  let tab = null;
+  const tabs = (sel, w) => { if (sel !== '#c-tabs [role=tab]') return []; if (!tab) { tab = new w.El('button'); tab.dataset.bt = 'speed'; } return [tab]; };
+  const W = benchPage({path: '/benchmark/compare', step: 'compare', qsa: tabs, route: () => ({json: {success: true, compare: view}})}, []);
+  let points = null;
+  W.ctx.PrismBench.charts.scatter = pts => { points = pts; return new W.El('svg'); };
+  W.load('bench-compare.js');
+  await flush();
+  const cells = (rows, label) => rows.map(tr => tr.children.filter(td => (td.getAttribute('data-label') || '').indexOf(label) === 0)[0]);
+  const trs = W.$('c-table').all().filter(e => e.tagName === 'TR' && e.getAttribute('data-key'));
+  same(cells(trs, 'p95').map(c => [c.getAttribute('data-label'), c.textContent, c.getAttribute('data-v')]),
+    [['p95', '41 ms', '41'], ['p95 (burst)', 'no answer', ''], ['p95', '43 ms', '43']]);
+  const heads = W.$('c-table').all().filter(e => e.tagName === 'TH').map(e => e.textContent);
+  assert.ok(heads.indexOf('p95 (burst when run)') >= 0, 'the head names the burst: ' + heads);
+  same(points.map(p => p.x), [41, 43], 'no point for a burst without an answer');
+  assert.strictEqual(W.$('sc-title').textContent, 'F1 against burst p95');
+  assert.ok(!/±|NaN|undefined/.test(cells(trs, 'F1').map(c => c.textContent).join(' ')), 'no interval, no ±');
+  tab.click();
+  const speed = W.$('c-breakdown').all().filter(e => e.tagName === 'TR');
+  same(speed.map(tr => tr.children.filter(td => td.getAttribute('data-label') === 'Burst p95')[0]).filter(Boolean).map(c => c.textContent), ['not run', 'no answer', 'not measured']);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"##,
     );
 }
 
@@ -1494,6 +1573,9 @@ fn compare_headline_from_its_parts() {
             BC.headlineText({best: b, ties: [t("n", "openvino:gpu.0", 0.85), t("o", "openvino:gpu.0", 0.83)], metric: "F2", range: [0.83, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
             BC.headlineText({best: b, ties: [t("n", "ort:cpu", 0.85), t("o", "openvino:gpu.0", null)], metric: "F2", range: [0.85, 0.87], sameDevice: null}),
             BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: false, range: null, sameDevice: "openvino:gpu.0"}),
+            BC.headlineText({best: b, ties: [], metric: "F2", tooFewDays: true, groupUnit: "camera days", othersWorse: false, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true}),
+            BC.headlineText({best: b, ties: [], metric: "F2", withinBudget: true, tooFewDays: true, groupUnit: "images", othersWorse: false, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", lowConfidence: true, notBurstTested: [2, 5]}),
+            BC.headlineText({best: b, ties: [], metric: "F2", othersWorse: true, range: [0.87, 0.87], sameDevice: "openvino:gpu.0", notBurstTested: [1, 3]}),
             BC.headlineText(null)
           ];
         })()"#,
@@ -1506,6 +1588,9 @@ fn compare_headline_from_its_parts() {
             {"text": "m has the best F2 on openvino:gpu.0; 2 other models there are not clearly different (0.83 to 0.87); low confidence.", "list": ["n 0.85", "o 0.83"]},
             {"text": "m on openvino:gpu.0 has the best F2; 2 other combos are not clearly different (0.85 to 0.87).", "list": ["n on ort:cpu 0.85", "o on openvino:gpu.0"]},
             {"text": "m on openvino:gpu.0 has the best F2.", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2 so far; too few camera days with labelled objects to tell it from the others (low confidence).", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2 within budget so far; too few images with labelled objects to tell it from the others (low confidence). 2 of 5 combos were not burst-tested (timed one image at a time only).", "list": []},
+            {"text": "m on openvino:gpu.0 has the best F2; every other combo is clearly worse. 1 of 3 combos was not burst-tested (timed one image at a time only).", "list": []},
             null
         ])
     );
@@ -1654,7 +1739,8 @@ fn texts_of_labels_rescore_best_and_validation() {
           best: [null, {value: -0.05, low: -0.08, high: -0.02}, {value: -0.01, low: -0.04, high: 0.02}, {value: -0.03, low: null, high: null}].map(BC.vsBestText),
           cv: [{folds: 0, lowConfidence: "too little"}, {folds: 5, groups: 20, set: "cameras", lowConfidence: "low confidence: a fold borrowed", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}},
             {folds: 5, groups: 20, frames: 20, set: "coco", objectiveName: "F1", suggested: {metric: {value: 0.44, low: 0.35, high: 0.5}}}, {folds: 5, groups: 20, frames: 60, set: "own", suggested: {}},
-            {folds: 3, groups: 1, frames: 9, set: "cameras", suggested: {}}].map(BC.cvText),
+            {folds: 3, groups: 1, frames: 9, set: "cameras", suggested: {}},
+            {folds: 5, groups: 6, set: "cameras", lowConfidence: "low confidence: one day", objectiveName: "F1", suggested: {metric: {value: 0.44, low: null, high: null}}}].map(BC.cvText),
           facts: [BC.cvFact(0, null), BC.cvFact(5, "x"), BC.cvFact(5, null)]
         })"#,
     );
@@ -1694,7 +1780,8 @@ fn texts_of_labels_rescore_best_and_validation() {
             "Checked partly on frames the pick saw (5 rounds over 20 camera days): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 images): F1 0.44 ±0.09.",
             "Checked on frames the pick never saw (5 rounds over 20 groups of frames).",
-            "Checked on frames the pick never saw (3 rounds over 1 camera day)."
+            "Checked on frames the pick never saw (3 rounds over 1 camera day).",
+            "Checked partly on frames the pick saw (5 rounds over 6 camera days): F1 0.44."
         ])
     );
     assert_eq!(

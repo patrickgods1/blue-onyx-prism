@@ -880,6 +880,17 @@ pub struct GoalSnap {
     pub classes: Vec<String>,
 }
 
+impl GoalSnap {
+    /// The 95% interval; None without one, and for `low == high` with low confidence: versions
+    /// before 0.3.1 stored that for a run on one camera day, where it says nothing
+    /// ([`super::assess::Assessment::too_few_days`]).
+    pub fn interval(&self) -> Option<(f64, f64)> {
+        self.low
+            .zip(self.high)
+            .filter(|(l, h)| !(self.low_confidence && l == h))
+    }
+}
+
 /// One frame of [`run_snapshot`]: real labels, its evaluation input, its frame classes, its
 /// cross-validation group and its (set id, file).
 type SnapFrame<'a> = (bool, EvalImage, Vec<String>, String, (&'a str, &'a str));

@@ -221,10 +221,12 @@ every device on one image set for the goal.
 
 - A headline names the best combo and the ones not clearly different from it (listed under *Which ones*
   when there are two or more; a best model that is not enabled gets a note linking its Config row).
+  With labelled objects on a single camera day it says that they are too few to tell the best from the
+  others ([Intervals](#intervals)), and when only some combos had a burst test, how many had none.
 - Columns: the cross-validated goal metric with its 95% interval, recall, precision, false alerts
   per 100 empty frames (*FA/100*), the suggested threshold and p95 (short column heads, each with a
   `?`; a shade marks columns past the box's edge).
-- Chips: default, trained here, too slow, target not met, served, stale rules, low confidence.
+- Chips: default, trained here, too slow (its tip says why), target not met, served, stale rules, low confidence.
 - Optional columns (remembered in the browser), and details per row with links to Tune and Images,
   the frames left out and why.
 - Models not run on these images (folded away past three, with a button to run them).
@@ -399,7 +401,11 @@ last answer takes.
 - **Where it shows.** The speed budget then applies to the burst p95 (Compare's *p95 (burst)*,
   *Burst p95* and *Last answer* columns, its row details and the Speed tab), the CLI prints a burst
   line per device, the HTML / Markdown report has a *Burst test* table and the history records the
-  burst p95 (compared only under the same load).
+  burst p95 with the requests sent and refused ([History](#history)).
+- **Refused requests count against speed.** The p95 covers the answered requests only, so a combo that
+  refused more than 5% of the burst requests is "too slow", with or without a speed budget. When none
+  was answered, its p95 reads "no answer"; the time of one image at a time never stands in for it. A
+  burst that sent nothing (its worker did not load) counts as not run.
 
 It is off by default because it adds 10 s to a minute per combo, more when the queue backs up (the
 Run page's estimate includes it), and loads the device like a busy Blue Iris. On an iGPU that also
@@ -553,7 +559,8 @@ One goal decides how combos (a model on a device) are compared and which confide
   rank-only metric (`ap50`, `ap50_95`, `roc_auc`, `grade`; their confidence is picked for
   `tune_for`);
 - `classes` limits what counts;
-- `speed_budget_ms` marks slower combos "too slow".
+- `speed_budget_ms` marks slower combos "too slow". One that refused more than 5% of its
+  [burst test](#burst-test)'s requests is too slow without a budget too.
 
 #### Counts
 
@@ -597,26 +604,31 @@ the grade (recomputed from the resampled frames' matches); 95% percentile interv
 same frames are compared pair by pair (the same resamples): "clearly better" when the interval of
 the difference excludes 0.
 
+With labelled objects of the counted classes in fewer than 2 groups there is no interval: every
+resample would draw from the same camera day (or image), and any difference would look certain. The
+figures then show without a ±, no combo is called clearly better or worse, and the headline says so.
+
 #### Ranks
 
 Combos are ordered in four bands:
 
 1. combos within the budget with the target met, by the goal metric;
-2. the ones over the budget ("too slow");
+2. the ones over the budget, and those that refused more than 5% of the burst requests ("too slow");
 3. those whose target is not met;
 4. models that trained on these frames.
 
 The first combo is rank 1; each next one is compared with the group leaders so far, best first, and
 shares the rank of the first one it is not clearly worse than; clearly worse than all of them, it
 starts a new group at its position (so a combo with a wide interval that is not clearly worse than
-the best shares rank 1). The headline names the best combo and exactly the combos not clearly worse
+the best shares rank 1). Without an interval no combo is clearly worse than another, so a band shares
+one rank: they cannot be told apart. The headline names the best combo and exactly the combos not clearly worse
 than it (`vsBest`), or why nothing meets the goal.
 
 #### Low confidence
 
 - Under 4 groups or 50 labelled objects of the counted classes the figures are in-sample (at the
-  pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed and
-  Save asks to confirm.
+  pick on every frame), flagged `lowConfidence` with the reason; the interval is still computed
+  (from 2 groups with labelled objects on) and Save asks to confirm.
 - A fold whose other folds hold no counted object is counted at the pick on every frame: the figures
   are partly in-sample and flagged the same way.
 - A curve on which every grid value scores within 0.002 of the best (every scored frame answered by
@@ -634,9 +646,17 @@ At each combo's cross-validated picks:
 
 #### History
 
-History records per run and device the goal metric with its interval (`goal`) and the live load
-(`live_requests_per_min`); the A/B comparison calls a goal change only when the two runs' intervals
-do not overlap. `benchmark` prints the Compare view after a sweep (`--json`: `compare`);
+History records per run and device the goal metric with its interval (`goal`), the live load
+(`live_requests_per_min`) and the burst test (`burst_p95_ms`, `burst_load`, `burst_requests`,
+`burst_refused`). The A/B comparison calls a goal change only when the two runs' intervals do not
+overlap, and none when a run has no interval. Runs saved before 0.3.1 could hold one from a single
+camera day (both ends equal, with low confidence); it is read as none.
+
+Burst tests compare only under the same load. A run that refused more than 5% of the requests is worse
+than one that did not; when both did, there is no verdict. Neither is there one against a run saved
+before 0.3.1, which did not record the refused requests: both values show, with the reason.
+
+`benchmark` prints the Compare view after a sweep (`--json`: `compare`);
 `--threshold-search` adds each combo's cross-validated pick and interval.
 
 #### One rule for saving

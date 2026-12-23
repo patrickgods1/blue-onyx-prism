@@ -83,7 +83,8 @@ pub struct BenchArgs {
     #[arg(long)]
     pub goal_classes: Option<String>,
     /// The p95 latency budget in ms (e.g. 250, 1.5s; `none` = no budget): slower combos rank
-    /// after the others, "too slow". Default: benchmark.goal.speed_budget_ms.
+    /// after the others, "too slow", as do those that refused over 5% of the burst test's requests,
+    /// budget or not. Default: benchmark.goal.speed_budget_ms.
     #[arg(long, value_parser = parse_budget_arg)]
     pub speed_budget: Option<String>,
     /// Search the best confidence threshold over the predictions stored by the last benchmark

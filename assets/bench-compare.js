@@ -54,7 +54,6 @@
     if (term) h.appendChild(PB.term(text, term)); else h.textContent = text;
     return h;
   }
-  function speedOf(r) { var s = r.speed || {}; return BC.has(s.burstP95Ms) ? s.burstP95Ms : s.p95Ms; }
 
   // ---- the table ---------------------------------------------------------------------------------
   function renderTable(v) {
@@ -64,7 +63,7 @@
     var metricName = goal.metric;
     var head = el("tr", {}, [th("#", "rank", true, null, "rank"), th("Model", "model"), th("Device", "device"), th(metricName, "metric", true, "desc", goal.rankOnly ? null : "oof"),
       th("Recall", "recall", true, "desc", "recall"), th("Precision", "precision", true, "desc", "precision"), th("FA/100", "fa100", true, "asc", "fa100"),
-      th("Suggested threshold", "conf", true, null, "confidence"), th(rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "p95 (burst when run)" : "p95", "p95", true, "asc", "p95")]);
+      th("Suggested threshold", "conf", true, null, "confidence"), th(rows.some(BC.burstTested) ? "p95 (burst when run)" : "p95", "p95", true, "asc", "p95")]);
     columns.forEach(function (k) { var c = BC.COLUMNS.filter(function (x) { return x.key === k; })[0]; head.appendChild(th(c.label, "x-" + k, ["first_load", "cpu"].indexOf(k) < 0, null, ({f1: "f1", f05: "f05", ap50: "ap50", ap50_95: "ap50_95", roc_auc: "roc_auc", first_load: "first_load", cpu: "cpu", burst: "burst", last_answer: "last_answer"})[k])); });
     var det = el("th", {scope: "col", "data-sort-off": ""}); det.appendChild(el("span", {class: "sr-only", text: "Details"})); head.appendChild(det);
     var tbody = el("tbody");
@@ -81,7 +80,7 @@
       tr.appendChild(td("Precision", fmt.n2(r.precision), "num", r.precision));
       tr.appendChild(td("False alerts /100 empty", fmt.n1(r.fa100), "num", r.fa100));
       tr.appendChild(td("Suggested threshold", fmt.n2(r.confidence), "num", r.confidence));
-      tr.appendChild(td(BC.has(s.burstP95Ms) ? "p95 (burst)" : "p95", fmt.ms(speedOf(r)), "num", speedOf(r)));
+      tr.appendChild(td(BC.burstTested(r) ? "p95 (burst)" : "p95", BC.p95Text(r), "num", BC.speedOf(r)));
       columns.forEach(function (key) {
         var c = BC.COLUMNS.filter(function (x) { return x.key === key; })[0];
         var raw = {f1: r.f1, f05: r.f05, ap50: r.ap50, ap50_95: r.ap5095, roc_auc: r.rocAuc, p50: s.p50Ms, p99: s.p99Ms, burst: s.burstP95Ms, last_answer: s.burst ? s.burst.lastAnswerP95Ms : null}[key];
@@ -116,7 +115,7 @@
       fact("AP50 · AP50-95", fmt.n2(r.ap50) + " · " + fmt.n2(r.ap5095)),
       fact("ROC AUC (frames)", fmt.n2(r.rocAuc)),
       fact("p50 · p95 · p99", fmt.ms(s.p50Ms) + " · " + fmt.ms(s.p95Ms) + " · " + fmt.ms(s.p99Ms)),
-      fact("Burst p95", BC.has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : s.burst ? "no answer" : "not run"),
+      fact("Burst p95", BC.columnValue(r, "burst")),
       fact("First load", BC.firstLoadText(s.firstLoad)),
       fact("CPU check", BC.agreementText(r.agreement)),
       fact("Saved threshold", BC.has(r.servedThreshold) ? fmt.n2(r.servedThreshold) : "none"),
@@ -141,7 +140,7 @@
     if (BC.has(f.videoDecode) && f.videoDecode > 1) notes.push("The GPU's video decode was " + Math.round(f.videoDecode) + "% busy during the run (Blue Iris Quick Sync).");
     notes.push(f.served ? "As served: night model, night threshold, filters, enhancement and verifier applied." : "Bare model: serving rules not applied.");
     if (bf && bf.error) notes.push("Burst test not measured: " + bf.error + ".");
-    if (bf && !bf.error) notes.push("Burst test (" + bf.short + ", " + s.burst.bursts + " bursts): each request timed from when it was due, so queue wait counts; the speed budget applies to its p95." + (s.burst.notes.length ? " " + s.burst.notes.join("; ") + "." : ""));
+    if (bf && !bf.error) notes.push("Burst test (" + bf.short + ", " + s.burst.bursts + " bursts): each request timed from when it was due, so queue wait counts; the speed budget applies to its p95, and over 5% refused requests is too slow whatever the budget." + (s.burst.notes.length ? " " + s.burst.notes.join("; ") + "." : ""));
     if (r.leader && r.vsLeader) notes.push("Against " + r.leader + ": " + fmt.signed(r.vsLeader.value) + (BC.has(r.vsLeader.low) ? " (95% interval " + fmt.signed(r.vsLeader.low) + " to " + fmt.signed(r.vsLeader.high) + ")" : "") + ".");
     box.appendChild(el("p", {class: "small muted", text: notes.join(" ")}));
     var set = v.set ? v.set.id : "";
@@ -232,14 +231,14 @@
     var box = $("c-scatter"), legend = $("c-scatter-legend"), color = colors(v.rows), goal = v.goal;
     var pts = [], items = [];
     v.rows.forEach(function (r, i) {
-      var x = speedOf(r), y = r.metric && r.metric.value;
+      var x = BC.speedOf(r), y = r.metric && r.metric.value;
       var n = i + 1, label = r.model + " on " + r.device;
       items.push(el("li", {}, [el("span", {class: "bn-dot ser-c" + color[r.model] + (isCpu(r.device) ? " hollow" : ""), "aria-hidden": "true"}), n + ". " + r.model + " · " + r.device + (BC.has(y) && BC.has(x) ? "" : " (no point)")]));
       if (BC.has(x) && BC.has(y)) pts.push({key: keyOf(r), n: n, x: x, y: y, low: r.metric.low, high: r.metric.high, color: color[r.model], hollow: isCpu(r.device), label: label});
     });
     items.push(el("li", {class: "muted", text: "filled = GPU or accelerator, hollow = CPU; bars = 95% interval"}));
     legend.replaceChildren.apply(legend, items);
-    $("sc-title").textContent = goal.metric + " against " + (v.rows.some(function (r) { return r.speed && BC.has(r.speed.burstP95Ms); }) ? "burst p95" : "p95 latency");
+    $("sc-title").textContent = goal.metric + " against " + (v.rows.some(BC.burstTested) ? "burst p95" : "p95 latency");
     lastScatterWidth = box.clientWidth;
     box.replaceChildren(C.scatter(pts, {title: goal.metric + " against p95", desc: "One point per model and device: across, p95 latency on a log scale; up, " + goal.metric + ". The table above lists the same numbers.",
       yLabel: goal.metric, budget: goal.speedBudgetMs, avail: box.clientWidth,
@@ -337,7 +336,7 @@
           el("td", {class: "num", "data-label": "Decode", text: fmt.ms(s.decodeMs)}), el("td", {class: "num", "data-label": "Prepare", text: fmt.ms(s.preprocessMs)}),
           el("td", {class: "num", "data-label": "Inference", text: fmt.ms(s.inferMs)}), el("td", {class: "num", "data-label": "Post", text: fmt.ms(s.postprocessMs)}),
           el("td", {class: "num", "data-label": "p50", text: fmt.ms(s.p50Ms)}), el("td", {class: "num", "data-label": "p95", text: fmt.ms(s.p95Ms)}), el("td", {class: "num", "data-label": "p99", text: fmt.ms(s.p99Ms)}),
-          el("td", {class: "num", "data-label": "Burst p95", text: BC.has(s.burstP95Ms) ? fmt.ms(s.burstP95Ms) : "not run"}),
+          el("td", {class: "num", "data-label": "Burst p95", text: BC.columnValue(r, "burst")}),
           el("td", {"data-label": "First load", text: BC.firstLoadText(s.firstLoad)})]);
       });
       kids.push(bTable(["Model · device", "Decode", "Prepare", "Inference", "Post", "p50", "p95", "p99", "Burst p95", {text: "First load", num: false}], srows, "bench-speed"));
@@ -391,7 +390,7 @@
     if (!v.rows.length) {
       table.replaceChildren(el("tbody", {}, [el("tr", {}, [el("td", {text: v.headline || "Nothing to compare on these images."})])]));
     } else renderTable(v);
-    $("c-foot").textContent = (v.notes || []).join(" ") + " p95 = the whole request, one image at a time.";
+    $("c-foot").textContent = (v.notes || []).join(" ") + " p95 = the whole request, one image at a time" + (v.rows.some(BC.burstTested) ? "; p95 (burst) = the burst test's answered requests, queue wait included." : ".");
     renderMissing(v); renderScatter(v); renderBreakdown(v);
     if (focusModel) {
       var first = v.rows.filter(function (r) { return r.model.toLowerCase() === focusModel.toLowerCase(); })[0];

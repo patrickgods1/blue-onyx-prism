@@ -55,6 +55,20 @@ fn comparability(newest_first: &[&HistoryEntry]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The entries as the page gets them: a stored interval that is none
+/// ([`crate::benchmark::eval::tune::GoalSnap::interval`]) left out. The file is not changed.
+fn shown(newest_first: &[&HistoryEntry]) -> serde_json::Value {
+    let mut entries: Vec<HistoryEntry> = newest_first.iter().map(|e| (*e).clone()).collect();
+    for g in entries
+        .iter_mut()
+        .flat_map(|e| &mut e.devices)
+        .filter_map(|d| d.goal.as_mut())
+    {
+        (g.low, g.high) = g.interval().unzip();
+    }
+    serde_json::to_value(entries).unwrap_or_default()
+}
+
 /// `GET /v1/benchmark/history[?model=NAME]`: `models` = model -> entries newest first (only
 /// NAME when given), `comparability` = model -> per entry whether it is comparable with the
 /// model's newest entry, and why not; `pairs` = model -> `{a, b}`, the A / B pair the page opens
@@ -95,10 +109,7 @@ pub(in crate::server) async fn history_get(
             if let Some((a, b)) = default_pair(&newest) {
                 pairs.insert(name.clone(), serde_json::json!({"a": a, "b": b}));
             }
-            models.insert(
-                name.clone(),
-                serde_json::to_value(&newest).unwrap_or_default(),
-            );
+            models.insert(name.clone(), shown(&newest));
         }
         Json(serde_json::json!({
             "success": true,
@@ -546,6 +557,34 @@ mod tests {
             v["results"]["models"][0]["changes"]["baseline"],
             serde_json::Value::Null
         );
+    }
+
+    /// B1: an interval the rule before 0.3.1 made of one camera day (`low == high`, low
+    /// confidence) is not handed to the page; the file keeps it.
+    #[tokio::test]
+    async fn an_old_one_day_interval_is_not_shown() {
+        let st = state();
+        let hist = history_path(&results_path(&st.config_path));
+        let mut h = History::seeded(Some(&results_with(T1, 40.0)));
+        let goal = |low_confidence: bool| {
+            serde_json::from_value(serde_json::json!({
+                "optimize_for": "f1", "value": 0.8, "low": 0.8, "high": 0.8,
+                "low_confidence": low_confidence,
+            }))
+            .unwrap()
+        };
+        let e = &mut h.models.get_mut("ipcam-general").unwrap()[0];
+        e.devices[0].goal = Some(goal(true));
+        e.devices[1].goal = Some(goal(false));
+        h.save(&hist).unwrap();
+        let before = std::fs::read_to_string(&hist).unwrap();
+        let (_, v) = call(&st, get("/v1/benchmark/history")).await;
+        let devices = &v["models"]["ipcam-general"][0]["devices"];
+        assert_eq!(devices[0]["goal"]["value"], 0.8, "{v}");
+        assert!(devices[0]["goal"]["low"].is_null(), "{v}");
+        assert!(devices[0]["goal"]["high"].is_null(), "{v}");
+        assert_eq!(devices[1]["goal"]["low"], 0.8, "a real result stays");
+        assert_eq!(std::fs::read_to_string(&hist).unwrap(), before);
     }
 
     #[tokio::test]
