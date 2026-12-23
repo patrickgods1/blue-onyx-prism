@@ -501,10 +501,14 @@ Upgrade by hand:
    robocopy "<old folder>\dataset"  "<data root>\dataset"  /E /XJD /XJF
    robocopy "<old folder>\models"   "<data root>\models"   /E /XJD /XJF
    robocopy "<old folder>\training" "<data root>\training" /E /XJD /XJF /XD work
+   robocopy "<old folder>" "<data root>" benchmark*.json /XJF
    ```
 
-   A run's `work` folder holds scratch files and a failed run's checkpoint (retry the export before
-   upgrading if you want it).
+   Copy in the same way any other folder in it that the config names, such as `collect.dir`, `training.dir`
+   or `save_image_path`: step 5 deletes what you leave behind. A run's `work` folder holds scratch files and
+   a failed run's checkpoint (retry the export before upgrading if you want it). In
+   `<data root>\training\runs.json` put the data root in place of the old folder's path, with every `\`
+   written as `\\`, or the runs lose their charts.
 
    Then copy the config to `<data root>\blue_onyx_prism_config_service.json` and read it:
    - set `download_dir` to the data root (without one the service would keep its data beside the program,
@@ -727,7 +731,8 @@ ls -a /opt/blue-onyx-prism.old-<date and time>
   there. First move that data (next paragraph).
 - A file of your own that the service's config names, such as a model's `path` or a certificate (search the
   config for `/opt/blue-onyx-prism/`): copy it to `/var/lib/blue-onyx-prism`, correct the path and restart the
-  service. Leave `openvino_dir` and `onnxruntime_dir` as they are: the new program folder has those.
+  service. Leave `openvino_dir` and `onnxruntime_dir` as they are, since the new program folder has those; only
+  an `onnxruntime_dir` that ends in `cuda` you remove, and the service downloads that one.
 
 Then delete the folder by its full name:
 `sudo rm -rf /opt/blue-onyx-prism.old-<date and time>`.
@@ -756,7 +761,8 @@ of its own. If yours is in use, copy nothing and keep the old folder.
    ```
 3. With `sudo nano`, search `/opt/blue-onyx-prism/blue_onyx_prism_config.json` and
    `/var/lib/blue-onyx-prism/training/runs.json` for full paths into the folder the program ran in, by the
-   name it had then, and put `/var/lib/blue-onyx-prism` in that folder's place.
+   name it had then, and put `/var/lib/blue-onyx-prism` in that folder's place. A `save_image_path` or
+   `log_path` in the config that does not begin with `/` gets `/var/lib/blue-onyx-prism/` in front.
 4. Run `sudo /opt/blue-onyx-prism/scripts/install_systemd.sh` again. It takes over the config with the
    service's own folders in it (or prints what you must still change), gives the files to `blueonyx` and
    starts the service. Delete the old folder once Home, *Train* and *Benchmark* show your
@@ -1143,6 +1149,8 @@ In the `deploy` folder of your copy of the repository, where the install left yo
      `git restore docker-compose.yml`. Otherwise git refuses the next step
      (`would be overwritten by checkout`). A port line without an address, such as `"32168:32168"`, opens the
      port on every network: write the host's address in front, and add the line for 32169, as shown there.
+     Leave out a `user:` line, with which the web UI would not start; run the `chown` command of
+     [Docker](#docker) instead, so that the container's own user can write to `cache` and `config`.
 2. Get the new version, build it and start it:
 
    ```sh
