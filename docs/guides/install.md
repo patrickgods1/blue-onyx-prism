@@ -693,7 +693,8 @@ WARN line per log statement per 10 s, every ERROR, never a model export's child-
 
 ### Linux service (systemd)
 
-In the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
+If you started the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. Then, in
+the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
 
 ```sh
 V=0.3.2
@@ -719,22 +720,29 @@ ls -d /opt/blue-onyx-prism.old-*
 ls -a /opt/blue-onyx-prism.old-<date and time>
 ```
 
-If it holds a `dataset`, `training` or `auth` folder, or a config whose settings you miss, someone ran the
-program by hand there: first move that data (next paragraph). Then delete the folder by its full name:
+- A `dataset`, `training` or `auth` folder, or a config whose settings you miss: someone ran the program by hand
+  there. First move that data (next paragraph).
+- Something that the service's config names, such as a model's `path` or a certificate (search the config for
+  `/opt/blue-onyx-prism/`): copy it to `/var/lib/blue-onyx-prism`, correct the path and restart the service.
+
+Then delete the folder by its full name:
 `sudo rm -rf /opt/blue-onyx-prism.old-<date and time>`.
 
 **Data from running the program by hand** lies in the folder that program ran in, and the service does not see
 it: its own data is in `/var/lib/blue-onyx-prism`. These steps are only for a service that you have not used
 yet: the copy replaces files of the same name, so a service in use would lose accounts, labels or training runs
-of its own. If yours is in use, copy nothing and keep the old folder.
+of its own. If yours is in use, copy nothing and keep the old folder. A failed training run cannot be exported
+again after the move: if you want its model, do *Retry export* before, in the program you ran by hand.
 
-1. Stop the service and copy the data, with that folder as `OLD`. `cp` names the folders that are not there;
-   that does no harm:
+1. Stop the service and copy the data, with that folder as `OLD`, and in the same way any other folder in it
+   that its config names, such as `save_image_path`. An error about a file or folder that is not there does no
+   harm:
 
    ```sh
    OLD=/opt/blue-onyx-prism.old-<date and time>
    sudo systemctl stop blue-onyx-prism
    sudo cp -r $OLD/dataset $OLD/training $OLD/auth $OLD/models $OLD/.training-runs.json /var/lib/blue-onyx-prism/
+   sudo cp $OLD/benchmark*.json /var/lib/blue-onyx-prism/
    ```
 2. Put the old config where the script looks for one, and the service's new config aside, since the script
    never replaces one:
@@ -748,7 +756,8 @@ of its own. If yours is in use, copy nothing and keep the old folder.
    name it had then, and put `/var/lib/blue-onyx-prism` in that folder's place.
 4. Run `sudo /opt/blue-onyx-prism/scripts/install_systemd.sh` again. It takes over the config with the
    service's own folders in it (or prints what you must still change), gives the files to `blueonyx` and
-   starts the service. Delete the old folder once Home and *Train* show your data.
+   starts the service. Delete the old folder once Home, *Train* and *Benchmark* show your
+   data.
 
 The script creates the user `blueonyx` (in the `render` and `video` groups), and enables and starts the
 service. Its log: `journalctl -u blue-onyx-prism -f`. To remove the service:
@@ -806,7 +815,8 @@ Then restart the service.
 
 ### macOS service (launchd)
 
-In the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
+If you started the program by hand before, stop it first (Ctrl-C): it holds the port the service needs. Then, in
+the folder with the downloaded archive and its `.sha256` file, with their version in place of `0.3.2`:
 
 ```sh
 V=0.3.2
@@ -1151,8 +1161,9 @@ or earlier: it has no sign-in, so the ports you opened would show its settings t
   server, or `http://<server address>:32168/v1/status` from a PC, and look for `version`. Reload pages that
   were open during the upgrade.
 - **A newer OpenVINO or ONNX Runtime.** When a version comes with one, a service that downloads its own
-  runtimes (the installers) goes on with the one it has and downloads the new one meanwhile. It uses it after
-  one more [restart of the service](#controlling-the-service); *Config* > *Resources* says when that is due.
+  runtimes (the installers and the Windows archive service) goes on with the one it has and downloads the new
+  one meanwhile. It uses it after one more [restart of the service](#controlling-the-service); *Config* >
+  *Resources* says when that is due.
 - **A slow first start.** After a new OpenVINO each GPU model is compiled once more
   ([The first start is slow](troubleshooting.md#the-first-start-is-slow)).
 
