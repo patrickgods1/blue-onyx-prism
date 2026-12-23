@@ -389,10 +389,18 @@ flowchart TD
   takes over as failed), then retires the old one after its in-flight requests (at most `DRAIN`). If the new
   config fails to start, the previous one is restored.
 - **A restart never ends a server that was serving.** The first attempt is strict: it fails when no runtime
-  loads and nothing is missing, so a mistyped folder beside a complete install brings the previous config
-  back. The attempt that restores the previous config starts without any runtime if it must (`without_runtime`
-  of `ModelRegistry::start_replacing`): its models fail with the reason, HTTP and the pages stay up. The very
-  first start of a process is strict too.
+  loads and nothing is missing, so an `openvino_dir` whose library does not load brings the previous config
+  back. Where the server runs without a runtime there is less to lose: the new config then applies also when there
+  is no runtime anywhere, and only a library that does not load brings the previous one back. The attempt that restores the previous config starts without any runtime if it must
+  (`registry::NoRuntime`): its models fail with the reason, HTTP and the pages stay up.
+- **The first start of a process goes on without a runtime only when there is none**
+  (`Runtimes::library_found`): the next try would find nothing either, and no page would say why. A library that
+  is there but does not load, or whose folder the load guard refused, ends the process with the error, whatever
+  the config names: its service starts it again, and what kept the library from loading (a lock of antivirus
+  software, memory short at boot) may have passed. A model that waits for a missing runtime comes first
+  (`Provision::has_needs`, also with `auto_download` off): then the server starts in any case.
+- **What does not heal by itself:** a runtime that turns up later without a download, for example on a drive that
+  is mounted after the start, is loaded only by *Restart server* or a restart of the service.
 - **A failed restart takes back no applied save.** The previous config is what the leaving generation runs
   (`AppState::running`), never what it started with, plus the saved settings only the next process applies
   (`config_merge::restart_fallback`). The store adopts it, except after a restart for a runtime, and when no
@@ -833,12 +841,32 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
 
 ### OpenVINO runtime
 
-- OpenVINO is found through `openvino-finder`. On Windows `OPENVINO_INSTALL_DIR` points it at
-  `<download root>/openvino` when that folder is present; on Unix `backend/libs.rs` loads `openvino_c` by path
-  from there. Without that folder the OS library path is used.
+- **A named folder without the library counts as not named**, for `openvino_dir` and `onnxruntime_dir` alike,
+  so a deleted, empty or mistyped folder never keeps the service from starting. The downloaded runtime is planned,
+  used and updated instead. A folder with the library is the user's, never updated or replaced.
+  - Until ours is installed, the system's OpenVINO is loaded where there is one (`libs::openvino_source` is what
+    the load and the warning ask). It never counts as installed, with a useless key as without one: it may be too
+    old or not load, and ours stays planned, so the server starts all the same and says what to download.
+  - Where another OpenVINO is loaded, the system's or one from a folder the config no longer names, a model that
+    lacks only ours neither fails nor waits for it: it runs on its device or what that falls back to
+    (`registry::plan::runs_without_ours`).
+  - The rule is asked in one place per runtime: `Config::usable_openvino_dir` (`libs::holds_openvino`, the
+    loader's own search) and `OrtLookup::source`. `Config::openvino_dir_effective` builds on the first, so the
+    load, the plan and the elevated run's preflight see the same folder.
+  - The choke point admits the folder it is handed at the load: a library that appears in a named folder after
+    the preflight is judged there ([Elevated runs](#elevated-runs)).
+  - `provision::folder_warnings` says which key, which folder, what belongs there, what is used and what to do:
+    in the log at every server start, and on Home (made with the generation's plan, so a page reads no disk for
+    it). An `OPENVINO_INSTALL_DIR` set outside the process wins over the key, and the text says so; Home shows it
+    beside the warning about what the variable overrides. The config is never rewritten.
+- OpenVINO is found through `openvino-finder`. The folder is `openvino_dir`, else `<download root>/openvino`,
+  else `openvino` beside the program. When it has the library, `OPENVINO_INSTALL_DIR` points the finder at it on
+  Windows, and on Unix `backend/libs.rs` loads `openvino_c` from it by path. Without such a folder the finder
+  looks for the system's: other variables, the OS library path, the folders of Intel's packages.
 - A process keeps the first OpenVINO library it loads, also one that is too old or fails to start; on Windows it
-  keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that. From then on
-  (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart.
+  keeps the folder it put in `OPENVINO_INSTALL_DIR` even before that, which is never one without the library.
+  From then on (`libs::openvino_folder_fixed`) a changed `openvino_dir` needs a process restart; until then
+  *Restart server* applies it, and the pending changes say so (`config_merge::pending`; ONNX Runtime alike).
 - **OpenVINO pins.** A `.0` release is in Intel's `packages/<year>.<minor>/`, a patch release in
   `.../<year>.<minor>.<patch>/`.
 - Per bump, check the `rhel8` archive's `GLIBC_` / `GLIBCXX_` needs (2026.5.0: 2.27 / 3.4.22) and run the iGPU
@@ -853,7 +881,8 @@ Key files: `src/backend/libs.rs`, `src/backend/ort.rs`, `src/resources/catalog/`
   dir. The full row: [`onnxruntime_dir`](reference/config.md#the-config-file).
 - A process loads one ORT library only and keeps it: once it holds one, the lookup (`OrtOptions::lookup`) gives
   that one whatever the config says, so *Restart server* with an `onnxruntime_dir` that was changed, mistyped or
-  removed goes on with it (the change stays pending until a process restart).
+  removed goes on with it (the change stays pending until a process restart). `Runtimes::new_with` logs the
+  library that waits.
 - `onnxruntime/cuda-libs` (opt-in NVIDIA wheels, ~1.9 GB) is preloaded by path before the CUDA provider loads.
 - **Pins per flavor** live in `src/resources/catalog/`:
   - `ONNXRUNTIME_VERSION` for cpu/directml/coreml: the last release with a DirectML package;
@@ -1079,7 +1108,8 @@ root](guides/network-and-accounts.md#commands-run-as-administrator-or-root).
   - `Depth::Files` for system CUDA folders: the entries directly inside, a link judged at its target;
   - `Depth::Shallow` for the training folder, a tool's cwd and one library.
 - A missing path is judged by the folder it would be made in.
-- Only AdminOnly verdicts are cached (`forget` drops one).
+- Only AdminOnly verdicts are cached. `forget` drops those of a folder that something was put into
+  (`in_use::place`, `before_load`).
 - Refusals fail the run (`load_guard::refusals()`).
 
 #### What an elevated run pins and skips
@@ -1213,7 +1243,7 @@ From a need to an installed runtime, including an update that waits for the next
 ```mermaid
 flowchart TD
   accTitle: Downloads and staged updates
-  accDescr: The resolver computes the needs from config, hardware and what is installed. The download manager fetches each one on one thread with Range resume, checks the SHA-256 and renames it into place. A runtime folder that a process has loaded gets the new version staged beside it as .name.pending; the next process, or the next generation that loads it, swaps it in before loading. An installed runtime that a model waits for starts a new registry generation.
+  accDescr: The resolver computes the needs from config, hardware and what is installed. The download manager fetches each one on one thread with Range resume, checks the SHA-256 and renames it into place. A runtime folder that a process has loaded gets the new version staged beside it as .name.pending; the next process swaps it in, before its first plan or before it loads the runtime; so does a later generation once no process has the old one loaded. An installed runtime that a model waits for starts a new registry generation.
   needs["resolve::needed: config + hardware + installed"] -->|"auto_download: queued"| dl["manager: one download thread, .downloads.lock"]
   dl --> get["Stream to .partial, resume with Range"]
   get --> sha["Check size and SHA-256"]
@@ -1222,14 +1252,27 @@ flowchart TD
   staging --> loaded{"Runtime folder of ours loaded by a process? (.name.in-use lock held)"}
   loaded -->|"no"| inplace["Atomic rename into place (or merged)"]
   loaded -->|"yes"| pending["Staged as .name.pending"]
-  pending -->|"next process: before_load; next generation: apply_pending"| inplace
+  pending -->|"next process, or a generation once nothing has it loaded: apply_pending, before_load"| inplace
   inplace -->|"a model waits for this runtime"| gen["New registry generation loads it"]
 ```
 
-The service applies the staged update in its own process too when a new generation loads that runtime and this
-process has not loaded it yet (`manager::in_use`'s `apply_pending`, from `Provisioner::prepare`). On Windows a
-rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also catches a
-process that takes no in-use lock.
+Before every plan the service applies what waits itself (`Provisioner::prepare`): for every runtime of this
+platform in the download root, also one no model uses and one that has lost its library, when the staged copy is
+the catalog's version (`in_use::waits_for_next_start`, `apply_pending`). The in-use lock refuses one that a
+process has loaded. So a restart of the service or the program puts all of them in place, except in an elevated
+server, which [never swaps one in](#what-an-elevated-run-pins-and-skips): there the texts say to start it once
+without administrator rights (`in_use::next_start`, the one place for that advice; `in_use::to_use` for a
+download that may not replace a copy in use), and the *Resources* row
+keeps *Delete files*. When
+the whole folder is gone, with its manifest, the staged copy is left alone and the runtime is downloaded again.
+
+On Windows a rename that fails because the runtime is loaded stages the update too (`in_use::place`), which also
+catches a process that takes no in-use lock.
+
+An OpenVINO folder without its library is not marked in use, because nothing is loaded from it
+(`libs::prepare_environment`). Its repair is put in place at once, and the watcher starts the generation that
+loads it. The question is asked again just before the load: a library that came meanwhile is marked, and one that
+comes later is not loaded by this generation.
 
 ### Loading an installed runtime
 
@@ -1259,8 +1302,10 @@ these ask for that (`AppState::restart_for_runtime`):
   opened but failed stays in the process: then only a process restart uses the new copy.
 
 A download that is only staged, because a process has the installed copy in use, restarts nothing: the next
-generation could not load it either, would need it again, and would hear at once that it is there. The log
-says to restart the service or the program.
+generation could not load it either, would need it again, and would hear at once that it is there. The log, the
+model's state, the Download button's answer and the *Resources* row say what to do
+(`in_use::waits_for_next_start`, `next_start`). A staged copy left beside a whole install of the catalog's version does not
+count.
 
 None of them asks for an ONNX Runtime library while the process holds one, nor for the CUDA libraries while it
 holds a flavor other than CUDA or once it has tried to preload them (it does so once, also when none loaded):
@@ -2987,6 +3032,12 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   left instead). It also ends a process of the account that has made its own PID and user namespaces. It follows no link (`-P`, `chown -h`, each folder changed from inside it), and leaves and names a
   file that also has a name outside the folder. **Every name it hands to a command begins with `./`**: macOS' `find`
   passes `-execdir` the bare name, which `chown` would take as an option.
+- **The archive's unit file hides the package's.** `install_systemd.sh` writes
+  `/etc/systemd/system/blue-onyx-prism.service`, which systemd prefers to the package's in `/usr/lib`. The deb
+  and rpm scripts, on an install and on an upgrade, move it aside when it is what `bop_install_unit` writes for
+  its program folder, and enable the service again only if it was (`bop_unhide_unit`). Any other file, a link,
+  and every one where systemd does not run stay, with a warning. A link to `/dev/null` stays without one: the
+  admin masked the unit. Drop-ins stay.
 - Removing a package or purging ends what else runs as the account before its data and the account go.
 - **macOS `stdout.log`** is in `/var/log/blue-onyx-prism-launchd`, root's own folder, because newsyslog rotates it
   as root; the daemon only writes the file, so the installer makes it. A test compares the paths in the plist,

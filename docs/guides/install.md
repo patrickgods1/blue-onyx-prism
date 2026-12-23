@@ -696,11 +696,18 @@ only to `/var/lib/blue-onyx-prism`: the config (`blue_onyx_prism_config.json`), 
 
 - The script seeds that config with `download_dir` and `cache_dir` pointing there and with `openvino_dir` /
   `onnxruntime_dir` pointing at the bundled runtimes. Runtimes named that way are never downloaded or
-  replaced by the service.
+  replaced by the service, as long as their library is in the folder.
 - To use another ONNX Runtime flavor (CUDA), remove `onnxruntime_dir` from the config, and the service
   downloads it into `/var/lib/blue-onyx-prism`.
 - An existing `/opt/blue-onyx-prism/blue_onyx_prism_config.json` and `models/` are copied over on the first
   install.
+- To change from the archive to the deb or rpm package, install the package over it. The archive's unit file in
+  `/etc/systemd/system` would hide the package's, so the package renames it to
+  `blue-onyx-prism.service.from-archive`. One that you edited, that is a link or that is from another release
+  stays: the package prints a warning with the commands that put it aside. A masked unit stays masked. Removing
+  or purging the package leaves the `.from-archive` file; systemd does not read it, so you can delete it at any
+  time. If the config still names runtime folders of the archive that you delete later, the service downloads
+  its own; Home then warns until you remove `openvino_dir` / `onnxruntime_dir`.
 - Run other commands against that config as the service user, e.g.
   `sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config /var/lib/blue-onyx-prism/blue_onyx_prism_config.json fetch --for-config`.
 

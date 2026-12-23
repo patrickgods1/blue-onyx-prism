@@ -21,8 +21,8 @@
 //! - **ONNX Runtime flavor**: one per process. The first model (the default model first) that
 //!   settles on an ORT device fixes the flavor; later models only consider that flavor. A flavor
 //!   other than the active one is downloaded next to it and is active after a restart
-//!   ([`Need::after_restart`]). With `onnxruntime_dir` / `ORT_DYLIB_PATH` set the active flavor
-//!   is pinned and never replaced.
+//!   ([`Need::after_restart`]). A library found through `onnxruntime_dir` /
+//!   `ORT_DYLIB_PATH` pins the active flavor: it is never replaced.
 //! - **Updates**: an installed OpenVINO, `nvidia-cuda-libs` or catalog model in another version
 //!   than the catalog's (a pin changed in a new release) is a need with
 //!   [`Need::update_from`] set, so its reason ends in "(update from X)". The installed version
@@ -75,8 +75,8 @@ pub struct Installed {
     pub model_versions: BTreeMap<PathBuf, String>,
     /// ONNX Runtime flavor this process loads (or would load at startup); None = no ORT library.
     pub active_ort: Option<Flavor>,
-    /// `onnxruntime_dir` / `ORT_DYLIB_PATH` is set: the active flavor is user-managed and never
-    /// replaced.
+    /// The library was found through `onnxruntime_dir` / `ORT_DYLIB_PATH`: the active flavor is
+    /// user-managed and never replaced.
     pub ort_pinned: bool,
     /// Model-related files that exist, spelled as in the config (model paths, `<stem>.yaml`
     /// class files, `<stem>.onnx` siblings of `.xml` models).
@@ -1357,18 +1357,16 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         ..Installed::default()
     };
 
-    // OpenVINO: our install, or a user-managed `openvino_dir`.
-    let user_ov = config
-        .openvino_dir
-        .as_deref()
-        .map(crate::resolve_path)
-        .is_some_and(|d| d.exists());
+    // OpenVINO: our install, or a user-managed one in `openvino_dir`. The system's never counts: it
+    // may be too old or not load. Where it does load, models run on it while ours is missing
+    // (`registry::plan`).
     let ov_dir = root.join(crate::backend::libs::BUNDLED_DIR_NAME);
+    let user_ov = config.usable_openvino_dir().is_some();
     if user_ov || installed_in(&ov_dir, catalog::OPENVINO_RUNTIME_ID) {
         out.resources
             .insert(catalog::OPENVINO_RUNTIME_ID.to_string());
     }
-    // Its version only for our install: a user-managed `openvino_dir` is never updated. Without
+    // Its version only for our install: a user-managed one is never updated. Without
     // a manifest the `VERSION` file speaks for it; unreadable = unknown, never outdated.
     if !user_ov && out.has(catalog::OPENVINO_RUNTIME_ID) {
         record_versions(&mut out, &ov_dir, catalog::OPENVINO_RUNTIME_ID);
@@ -1379,7 +1377,6 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
     let env = std::env::var_os(crate::backend::libs::ENV_ORT_DYLIB_PATH)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    out.ort_pinned = config.onnxruntime_dir.is_some() || env.is_some();
     // A CUDA toolkit already on the library path makes the 1.8 GB download unnecessary.
     out.system_cuda = system_cuda(
         crate::backend::detect::hardware().has_vendor(GpuVendor::Nvidia),
@@ -1390,6 +1387,7 @@ pub fn detect_installed(config: &Config, root: &Path, probe: Option<RuntimeProbe
         env.as_deref(),
         &ort_root,
     );
+    out.ort_pinned = lookup.source != crate::backend::libs::OrtSource::Root;
     if let Some(lib) = &lookup.library {
         let flavor = lib
             .parent()

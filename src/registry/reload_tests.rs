@@ -424,7 +424,7 @@ fn a_replace_at_once_drains_a_worker_that_serves_after_all() {
     let plan = plan_model(
         &f.config,
         &m,
-        &plan::LockedRuntimes(&sp.runtimes),
+        &plan::LockedRuntimes(&sp.runtimes, sp.loaded),
         None,
         sp.best_cpu,
     );

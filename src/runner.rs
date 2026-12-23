@@ -2,9 +2,10 @@
 //!
 //! One *generation* is one [`ModelRegistry`] plus its [`AppState`]. `POST /config/restart` cancels
 //! the generation token: the loop reloads the config file, applies a changed log level, and starts
-//! the next generation. If the new config fails to start, the previous one is restored, then also
-//! without any runtime: a server that was serving goes on. Cancelling the `shutdown` token
-//! (Ctrl-C/SIGTERM in the CLI, Stop in the service) ends the loop.
+//! the next generation. If the new config fails to start, the previous one is restored. That one
+//! starts also when no runtime loads, and the first generation of a process when there is none at
+//! all: the pages stay up and say why no model runs. Cancelling the `shutdown` token (Ctrl-C/SIGTERM
+//! in the CLI, Stop in the service) ends the loop.
 //!
 //! On-demand resources (phase 7.3): before each generation the [`Provisioner`] (which owns the
 //! download manager for the whole run) works out what the config is missing and queues it.
@@ -50,9 +51,9 @@
 use crate::cli::LogReloadHandle;
 use crate::config::Config;
 use crate::metrics::Metrics;
-use crate::registry::{LoadedRuntimes, ModelRegistry};
+use crate::registry::{LoadedRuntimes, ModelRegistry, NoRuntime};
 use crate::resources::catalog::{self, Platform};
-use crate::resources::manager::Subscription;
+use crate::resources::manager::{Subscription, waits_for_next_start};
 use crate::resources::provision::{Provision, Provisioner};
 use crate::server::{self, AppState};
 use crate::sync::LockExt;
@@ -544,11 +545,11 @@ impl Process {
         workers: &CancellationToken,
         provision: &Arc<Provision>,
         previous: Option<std::sync::Weak<ModelRegistry>>,
-        restoring: bool,
+        no_runtime: NoRuntime,
     ) -> Result<ModelRegistry> {
         #[cfg(test)]
         if let Some(fake) =
-            runtime_tests::fake_registry(self, config, workers, provision, restoring)
+            runtime_tests::fake_registry(self, config, workers, provision, no_runtime)
         {
             return Ok(fake);
         }
@@ -559,7 +560,7 @@ impl Process {
             Some(provision),
             Some(&crate::benchmark::results_path(&self.parts.config_path)),
             previous,
-            restoring,
+            no_runtime,
         )
     }
 
@@ -568,16 +569,15 @@ impl Process {
     /// registry (models compile in the background), its `AppState`, the data-root warning, the
     /// API token, the resource watcher and the model supervisor. `serving` is the registry of
     /// the generation it replaces; `loaded_ort` the flavor an earlier generation loaded.
-    /// `restoring`: it goes back to the config that ran before, so it starts even when no runtime
-    /// loads (the server that was serving goes on). An error: the registry did not start (no
-    /// thread was spawned; the caller decides what next).
+    /// `no_runtime`: whether it starts also when no runtime loads. An error: the registry did not
+    /// start (no thread was spawned; the caller decides what next).
     fn build_generation(
         &self,
         config: &Config,
         shutdown: &CancellationToken,
         serving: Option<std::sync::Weak<ModelRegistry>>,
         loaded_ort: Option<crate::resources::catalog::Flavor>,
-        restoring: bool,
+        no_runtime: NoRuntime,
     ) -> Result<Built> {
         // The decode ceiling follows the generation's config (and every later config change,
         // see `ConfigStore`).
@@ -588,8 +588,11 @@ impl Process {
         // Before the plan is made: a download that ends right after it is heard of.
         let events = self.provisioner.subscribe();
         let provision = Arc::new(self.provisioner.prepare(config, loaded_ort));
+        for text in &provision.folder_warnings {
+            warn!("{text}");
+        }
         let registry =
-            Arc::new(self.start_registry(config, &workers, &provision, serving, restoring)?);
+            Arc::new(self.start_registry(config, &workers, &provision, serving, no_runtime)?);
         info!(models = ?registry.names(), "models registered (compiling in the background)");
         let loaded_ort = loaded_ort.or_else(|| registry.loaded_runtimes().ort);
         let state = self.state_for(
@@ -1173,10 +1176,19 @@ fn run_server_inner(
         // next generation is built while the old one keeps answering, then swapped in, and the
         // old workers stop once its requests have drained. Cancelling `shutdown` stops all.
         let serving = run.old.as_ref().map(|g| Arc::downgrade(&g.registry));
-        // It goes back to the config that ran before: every restart sets one, a failure takes it.
-        let restoring = !first && previous.is_none();
+        // Every restart sets the config to go back to, and a failure takes it: a later generation
+        // without one restores, and the server that serves must not end. The first one ends the
+        // process when a runtime is there but does not load, and who started it tries again: the
+        // cause may pass (a file that is locked, memory that is short while the machine starts).
+        // Where the server runs without a runtime, a new config without one is no step back.
+        let runs_one = |g: &Generation| g.registry.loaded_runtimes() != LoadedRuntimes::default();
+        let no_runtime = match &previous {
+            Some(_) if run.old.as_ref().is_some_and(runs_one) => NoRuntime::Fails,
+            None if !first => NoRuntime::GoesOn,
+            _ => NoRuntime::GoesOnIfNoneIsThere,
+        };
         let built = match process
-            .build_generation(&config, &shutdown, serving, loaded_ort, restoring)
+            .build_generation(&config, &shutdown, serving, loaded_ort, no_runtime)
         {
             Ok(b) => b,
             Err(e) => match previous.take() {
@@ -1203,7 +1215,9 @@ fn run_server_inner(
             next: mut current,
         } = built;
         loaded_ort = now_loaded;
-        if restoring && current.registry.loaded_runtimes() == LoadedRuntimes::default() {
+        if no_runtime == NoRuntime::GoesOn
+            && current.registry.loaded_runtimes() == LoadedRuntimes::default()
+        {
             // No runtime for the previous config either: the new one was not to blame, and stays.
             adopt = None;
         }
@@ -1415,11 +1429,13 @@ fn spawn_watcher(
                 info!("{text}");
                 // The installed copy is in use, so no generation of this process could load the new
                 // one: the next would need it again, hear at once that it is there, and restart too.
-                if crate::resources::manager::staged_version(id, &target).is_some() {
+                let here = Platform::current();
+                let known = catalog::find(id, here.os, here.arch);
+                if known.is_some_and(|r| waits_for_next_start(r, &target)) {
                     info!(
                         resource = id,
-                        "the installed copy is in use; restart the service or the program to use \
-                         the new one"
+                        "the old copy is still in place; {} to use the new one",
+                        crate::resources::manager::next_start()
                     );
                     continue;
                 }
@@ -1439,10 +1455,8 @@ fn spawn_watcher(
                 drop(applying);
                 let r = &plan.resolution;
                 let listed = r.needs.iter().chain(&r.optional).map(|n| n.resource);
-                let here = Platform::current();
-                let runtime = catalog::find(id, here.os, here.arch);
                 let Some(res) = listed
-                    .chain(runtime.filter(|r| r.kind.is_runtime()))
+                    .chain(known.filter(|r| r.kind.is_runtime()))
                     .find(|r| r.id == id)
                 else {
                     continue;
@@ -1554,7 +1568,7 @@ mod tests {
     /// folder of a runtime does so only once the process is tied to it.
     #[test]
     fn a_server_restart_keeps_what_only_a_process_restart_applies() {
-        use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending};
+        use crate::config_merge::{PROCESS_GLOBALS, flatten_all, pending_when};
         let dir = crate::test_dirs::TempDir::new("runner-in-force");
         let start = Config {
             download_dir: Some(dir.to_path_buf()),
@@ -1588,7 +1602,7 @@ mod tests {
         }
         // The keys whose old value still runs once `edited` was taken over by a restart.
         let kept = |running: &Config| {
-            let p = pending(running, &edited);
+            let p = pending_when(running, &edited, |_| true);
             assert!(p.global.is_empty() && p.models.is_empty(), "{p:?}");
             let runs = flatten_all(running);
             let kept: Vec<&str> = PROCESS_GLOBALS
@@ -1654,24 +1668,17 @@ mod tests {
             let state = process.state_for(config, &registry, &provision, &token, &token, None);
             state.running().openvino_dir.clone()
         };
-        // Any library does: what counts is that openvino-sys holds one.
-        openvino_sys::load_from(
-            if cfg!(windows) {
-                "kernel32.dll"
-            } else if cfg!(target_os = "macos") {
-                "/usr/lib/libSystem.B.dylib"
-            } else {
-                "libc.so.6"
-            }
-            .into(),
-        )
-        .unwrap();
-        assert_eq!(runs(&start), start.openvino_dir);
         let edited = Config {
             openvino_dir: Some("openvino-elsewhere".into()),
             ..start.clone()
         };
+        let waits = || crate::config_merge::pending(&start, &edited);
+        assert!(waits().process.is_empty() && waits().server_restart_helps());
+        crate::test_dirs::hold_a_library();
+        assert_eq!(runs(&start), start.openvino_dir);
         assert_eq!(runs(&edited), start.openvino_dir);
+        assert_eq!(waits().process.len(), 1);
+        assert!(!waits().server_restart_helps());
     }
 
     fn registry_of(models: &[(&str, crate::startup::ModelState)]) -> ModelRegistry {

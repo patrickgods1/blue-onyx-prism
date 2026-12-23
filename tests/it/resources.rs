@@ -1579,7 +1579,10 @@ fn openvino_versions_on_disk() {
     // A user-managed openvino_dir is never updated, whatever our folder holds.
     manifest(&ov, "2025.1.0");
     let user = root.join("my-openvino");
-    std::fs::create_dir_all(&user).unwrap();
+    let libs = user.join("runtime/lib/intel64");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    std::fs::write(libs.join(format!("{prefix}openvino_c{suffix}")), b"").unwrap();
     let mine = Config {
         openvino_dir: Some(user.clone()),
         ..cfg.clone()

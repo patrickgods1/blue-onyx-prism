@@ -204,19 +204,26 @@ impl Reply {
     }
 }
 
-/// Poll every reply until all arrived; each with the instant it was first seen.
+/// Poll every reply until all arrived; each with the instant it was first seen. The last one is asked
+/// first and a round has one instant: asked in order, two replies that come between two questions
+/// would look swapped.
 fn wait_all(mut replies: Vec<Reply>) -> Vec<(VisionDetectionResponse, Instant)> {
     let mut got: Vec<Option<(VisionDetectionResponse, Instant)>> =
         replies.iter().map(|_| None).collect();
     let t = Instant::now();
     while got.iter().any(Option::is_none) {
         assert!(t.elapsed() < SOON, "missing replies");
-        for (r, g) in replies.iter_mut().zip(got.iter_mut()) {
-            if g.is_none()
+        let mut round = Vec::new();
+        for (i, r) in replies.iter_mut().enumerate().rev() {
+            if got[i].is_none()
                 && let Some(resp) = r.poll()
             {
-                *g = Some((resp, Instant::now()));
+                round.push((i, resp));
             }
+        }
+        let seen = Instant::now();
+        for (i, resp) in round {
+            got[i] = Some((resp, seen));
         }
         std::thread::sleep(Duration::from_millis(1));
     }

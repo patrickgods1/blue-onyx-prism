@@ -50,8 +50,13 @@ impl Drop for TempDir {
 /// `false`: that process passed, and the caller has nothing left to do. `name` is the test's
 /// full path. The child knows of no ONNX Runtime and no OpenVINO of this shell's (one in the
 /// system's own folders is still found).
-#[allow(clippy::unwrap_used, reason = "test helper")]
 pub(crate) fn in_own_process(name: &str) -> bool {
+    in_own_process_with(name, &[])
+}
+
+/// [`in_own_process`] whose process has these environment variables too.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn in_own_process_with(name: &str, vars: &[(&str, &Path)]) -> bool {
     const CHILD: &str = "BOP_TEST_OWN_PROCESS";
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -73,6 +78,7 @@ pub(crate) fn in_own_process(name: &str) -> bool {
             child.env(var, std::env::join_paths(kept).unwrap());
         }
     }
+    child.envs(vars.iter().copied());
     let out = child.output().unwrap();
     // A name that fits no test passes as well: count it.
     let ran = String::from_utf8_lossy(&out.stdout).contains("1 passed");
@@ -97,6 +103,36 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
+}
+
+/// Let openvino-sys hold a library, for the life of the process ([`in_own_process`]). Any does: what
+/// counts is that it holds one.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn hold_a_library() {
+    let name = if cfg!(windows) {
+        "kernel32.dll"
+    } else if cfg!(target_os = "macos") {
+        "/usr/lib/libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    };
+    openvino_sys::load_from(name.into()).unwrap();
+}
+
+/// Put a file named like OpenVINO's library into the install folder `dir`, where the loader looks
+/// for it. It is no library: loading it fails.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn put_openvino(dir: &Path) {
+    let libs = dir.join("runtime/lib/intel64");
+    std::fs::create_dir_all(&libs).unwrap();
+    std::fs::write(libs.join(crate::backend::libs::openvino_c_file_name()), b"").unwrap();
+}
+
+/// The same for ONNX Runtime.
+#[allow(clippy::unwrap_used, reason = "test helper")]
+pub(crate) fn put_onnxruntime(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(crate::backend::libs::ort_library_file_name()), b"").unwrap();
 }
 
 /// Where the real-runtime unit tests find `openvino/`, `onnxruntime/` and `models/`:

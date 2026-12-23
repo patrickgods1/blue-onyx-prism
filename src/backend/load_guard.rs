@@ -335,8 +335,8 @@ fn cached_verdict(path: &Path, depth: Depth) -> Verdict {
     v
 }
 
-/// Forget what was found for `dir` and anything in it: a staged update was just swapped in
-/// there (`resources::manager::before_load`), so the next ask reads it again.
+/// Forget what was found for `dir` and anything in it: an install or a staged update was just put
+/// there (`resources::manager::place`, `before_load`), so the next ask reads it again.
 pub fn forget(dir: &Path) {
     ADMIN_ONLY
         .lock()
@@ -1131,4 +1131,4 @@ fn writable_by(mode: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

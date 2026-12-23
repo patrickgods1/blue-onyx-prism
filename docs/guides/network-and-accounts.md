@@ -535,6 +535,9 @@ their own code as the service.
 - To change one, edit the config file (`--onnxruntime-dir` and `--openvino-dir` work too; `download_dir`
   has no flag), then [restart the service](install.md#controlling-the-service) or the program:
   **Restart server** cannot replace a library that is already loaded, which stays in use until then.
+- A folder named by `onnxruntime_dir` that is missing or lacks the library, or one named by `openvino_dir` that
+  is no OpenVINO install folder, counts as not set: the service uses the runtime it downloads, and warns on Home
+  and in the log.
 - `onnxruntime_dir` must be a folder: a file there is refused and the search goes on, while
   `ORT_DYLIB_PATH`, which only whoever controls the service can set, may name a file.
 
@@ -612,7 +615,8 @@ Use one of these instead:
   `onnxruntime_dir` in the config (`--openvino-dir` for `list-devices`), or a config whose `download_dir`
   is such a folder. The Linux archive install (`install_systemd.sh`) points `openvino_dir` and
   `onnxruntime_dir` at the bundled runtimes under the root-owned install folder; the deb and rpm packages
-  do not (the service downloads its runtimes into the data root).
+  do not (the service downloads its runtimes into the data root). While such a folder lacks its library, the
+  command loads the downloaded runtime instead, so that one's folder is checked.
 - `cuda-libs` cannot be named: it is always `<data root>/onnxruntime/cuda-libs`. An elevated command that
   would load ONNX Runtime with it there is refused; install CUDA 12 and cuDNN 9 system-wide and remove
   `cuda-libs`, or use one of the ways above.

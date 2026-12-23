@@ -44,8 +44,8 @@ bop_copy_models "$INSTALL_DIR/models" "$DATA_DIR/models" || true
 bop_install_newsyslog
 
 # Settings that point the daemon at the data root, the log dir and the root-owned runtimes (a
-# runtime named by openvino_dir / onnxruntime_dir is user-managed: never downloaded or replaced);
-# an install-dir config is carried over (bop_seed_config, bop_migrate_config).
+# runtime named by openvino_dir / onnxruntime_dir is user-managed: never downloaded or replaced while
+# its library is there); an install-dir config is carried over (bop_seed_config, bop_migrate_config).
 runtimes=""
 if [ -d "$INSTALL_DIR/openvino" ]; then
   runtimes="  \"openvino_dir\": \"$INSTALL_DIR/openvino\","

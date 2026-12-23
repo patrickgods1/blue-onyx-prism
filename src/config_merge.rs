@@ -409,6 +409,9 @@ pub const PROCESS_GLOBALS: &[&str] = &[
     "onnxruntime_dir",
 ];
 
+/// The two of them that wait for the next process only once this one is tied to a folder.
+const RUNTIME_FOLDERS: &[&str] = &["openvino_dir", "onnxruntime_dir"];
+
 impl Pending {
     pub fn count(&self) -> usize {
         self.global.len() + self.models.values().map(Vec::len).sum::<usize>() + self.process.len()
@@ -553,10 +556,11 @@ pub fn runtime_overlay(running: &Config, current: &Config) -> Config {
 /// What a restart that fails goes back to: `running`, what the leaving generation runs (every
 /// change it applied is in it), with the settings of `saved` that wait for the next process
 /// ([`PROCESS_GLOBALS`]). No restart of the server applies those, so none of them made it fail, and
-/// taking them back would lose them. Not so the runtime folders: a wrong one makes it fail.
+/// taking them back would lose them. Not so the runtime folders: one whose library does not load
+/// makes it fail.
 pub fn restart_fallback(running: &Config, saved: &Config) -> Config {
     overlay(running, saved, |k| {
-        PROCESS_GLOBALS.contains(&k) && !matches!(k, "openvino_dir" | "onnxruntime_dir")
+        PROCESS_GLOBALS.contains(&k) && !RUNTIME_FOLDERS.contains(&k)
     })
 }
 
@@ -637,8 +641,38 @@ pub fn keep_model_from(target: &mut Config, source: &Config, name: &str) {
     }
 }
 
-/// What a restart would apply, comparing the running config with the current one.
+/// What a restart would apply, comparing the running config with the current one. A changed runtime
+/// folder waits for a process restart only when this process keeps the one it has: *Restart server*
+/// looks in the new one otherwise (`runner::Process::in_force`).
 pub fn pending(running: &Config, current: &Config) -> Pending {
+    pending_when(running, current, keeps_folder)
+}
+
+/// Whether this process keeps the runtime folder it has for `key`, one of [`RUNTIME_FOLDERS`].
+fn keeps_folder(key: &str) -> bool {
+    match key {
+        "openvino_dir" => crate::backend::libs::openvino_folder_fixed(),
+        _ => crate::backend::held_onnxruntime().is_some(),
+    }
+}
+
+/// Whether a change of the global `key` waits for a process restart in this process.
+pub(crate) fn needs_process(key: &str) -> bool {
+    needs_process_when(key, keeps_folder)
+}
+
+/// [`needs_process`], with `tied` as for [`pending_when`].
+pub(crate) fn needs_process_when(key: &str, tied: impl Fn(&str) -> bool) -> bool {
+    PROCESS_GLOBALS.contains(&key) && (!RUNTIME_FOLDERS.contains(&key) || tied(key))
+}
+
+/// [`pending`], with `tied` asked only for a runtime folder that changed: whether the process keeps
+/// the one it has.
+pub(crate) fn pending_when(
+    running: &Config,
+    current: &Config,
+    tied: impl Fn(&str) -> bool,
+) -> Pending {
     let mut out = Pending::default();
     let (a, b) = (flatten_all(running), flatten_all(current));
     let names = display_names(&[&b, &a]);
@@ -657,7 +691,7 @@ pub fn pending(running: &Config, current: &Config) -> Pending {
             value_text(k, x),
             value_text(k, y)
         );
-        if PROCESS_GLOBALS.contains(&g) {
+        if needs_process_when(g, &tied) {
             out.process
                 .push(format!("{text} (needs a process restart)"));
         } else {
@@ -1027,6 +1061,32 @@ mod tests {
         assert!(!pending(&next, &running).restart_needed());
         let (changes, _) = describe_changes(&next, &running);
         assert_eq!(changes[0].to, "none");
+    }
+
+    /// A runtime folder waits for the next process only while this one is tied to the old folder.
+    #[test]
+    fn a_runtime_folder_needs_a_process_restart_only_while_tied() {
+        let running = cfg();
+        let edited = Config {
+            openvino_dir: Some("ov".into()),
+            onnxruntime_dir: Some("ort".into()),
+            ..running.clone()
+        };
+        let folders = ["openvino_dir", "onnxruntime_dir"];
+        for tied in [&[][..], &folders[..1], &folders[1..], &folders[..]] {
+            let p = pending_when(&running, &edited, |k| tied.contains(&k));
+            assert_eq!(p.process.len(), tied.len(), "{tied:?}: {p:?}");
+            assert_eq!(p.global.len(), 2 - tied.len(), "{tied:?}: {p:?}");
+            assert!(p.process.iter().all(|t| t.contains("process restart")));
+            assert!(p.global.iter().all(|t| !t.contains("process restart")));
+        }
+        // Nothing else asks.
+        let port = Config {
+            port: 4000,
+            ..running.clone()
+        };
+        let p = pending_when(&running, &port, |k| panic!("{k}"));
+        assert_eq!(p.process.len(), 1);
     }
 
     type Edit = Box<dyn Fn(&mut Config)>;

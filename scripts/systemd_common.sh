@@ -157,7 +157,8 @@ bop_prepare_data() {
 # point at the data root.
 # WITH_RUNTIMES=1 (archive flow) also names the bundled, root-owned openvino/ and onnxruntime/
 # dirs (a runtime named by openvino_dir / onnxruntime_dir is user-managed: never downloaded or
-# replaced); 0 (packages) leaves them out so the service downloads runtimes into download_dir.
+# replaced while its library is there); 0 (packages) leaves them out so the service downloads
+# runtimes into download_dir.
 bop_seed_config() {
   _inst="$1"; _data="$2"; _cfg="$3"; _rt="$4"
   keys="  \"download_dir\": \"$_data\",
@@ -189,6 +190,55 @@ bop_remove_legacy_unit() {
     systemctl disable --now blue-onyx-openvino 2>/dev/null || true
     rm -f /etc/systemd/system/blue-onyx-openvino.service
   fi
+}
+
+# bop_unhide_unit PACKAGE_UNIT: for the packages. A unit file in /etc/systemd/system, where the
+# archive's install script puts its own, hides PACKAGE_UNIT, so the service would go on with the
+# archive's program. One that is as that script wrote it goes out of the way, under a name systemd
+# does not read; any other (edited, a link, of a release with another template) is the user's: a
+# warning says what to do. The link that enables the service names the file, so it is made again,
+# only when it was there. Where systemd does not run that cannot be done, so nothing is moved. A
+# masked unit stays as it is, without a warning. Never fails.
+bop_unhide_unit() {
+  _bop_etc=/etc/systemd/system/blue-onyx-prism.service
+  [ -e "$_bop_etc" ] || [ -L "$_bop_etc" ] || return 0
+  # Masked by the admin (systemctl mask), so that nothing starts it.
+  [ "$(readlink "$_bop_etc" 2>/dev/null)" != /dev/null ] || return 0
+  if bop_have_systemd && bop_is_archive_unit "$1" "$_bop_etc"; then
+    _bop_aside="$_bop_etc.from-archive"
+    _bop_n=0
+    while [ -e "$_bop_aside" ] || [ -L "$_bop_aside" ]; do
+      _bop_n=$((_bop_n + 1))
+      _bop_aside="$_bop_etc.from-archive.$_bop_n"
+    done
+    _bop_enabled="$(systemctl is-enabled blue-onyx-prism 2>/dev/null || true)"
+    if mv "$_bop_etc" "$_bop_aside"; then
+      echo "Moved $_bop_etc of an earlier archive install to $_bop_aside: it hid the unit of this package."
+      systemctl daemon-reload || true
+      if [ "$_bop_enabled" = enabled ]; then
+        systemctl reenable blue-onyx-prism || echo "Could not enable the service again: sudo systemctl reenable blue-onyx-prism" >&2
+      fi
+      return 0
+    fi
+  fi
+  cat >&2 <<EOF
+Warning: $_bop_etc hides the unit of this package, so the service may run another program than the package's. Unless you want that, put the file aside:
+  sudo mv $_bop_etc $_bop_etc.old
+  sudo systemctl daemon-reload
+  sudo systemctl reenable blue-onyx-prism
+  sudo systemctl restart blue-onyx-prism
+Settings of your own belong in a drop-in: sudo systemctl edit blue-onyx-prism
+EOF
+}
+
+# bop_is_archive_unit PACKAGE_UNIT FILE: FILE is a plain file and what bop_install_unit writes from
+# the same template for the program folder it names.
+bop_is_archive_unit() {
+  [ -f "$2" ] && [ ! -L "$2" ] && [ -f "$1" ] || return 1
+  _bop_dir="$(sed -n 's#^ExecStart=\(/.*\)/blue-onyx-prism --config .*#\1#p' "$2")" || return 1
+  [ -n "$_bop_dir" ] && bop_check_paths "$_bop_dir" 2>/dev/null || return 1
+  _bop_made="$(sed "s#/opt/blue-onyx-prism#$_bop_dir#g" "$1" 2>/dev/null)" || return 1
+  [ "$_bop_made" = "$(cat "$2")" ]
 }
 
 # bop_install_unit UNIT_SRC UNIT_DEST INSTALL_DIR: the unit template names /opt/blue-onyx-prism.

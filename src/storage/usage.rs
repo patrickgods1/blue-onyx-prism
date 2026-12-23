@@ -857,9 +857,8 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
     ));
     tools_items(config, &mut data);
     let ort_root = config.data_root().join(crate::backend::libs::ORT_DIR_NAME);
-    let library =
-        crate::backend::libs::find_onnxruntime_with(config.onnxruntime_dir.as_deref(), &ort_root)
-            .library;
+    // The one in use, whatever the config names since.
+    let library = config.ort_options().lookup().library;
     data.extend(runtime_items(&ort_root, library.as_deref()));
     let kept = sweep::kept_all(s);
     if !kept.is_empty() {

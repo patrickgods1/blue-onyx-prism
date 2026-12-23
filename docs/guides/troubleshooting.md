@@ -19,6 +19,8 @@ Symptoms:
 - [Port 32168 is already in use](#port-32168-is-already-in-use)
 - [Windows error 1053 or `ServicesPipeTimeout`](#windows-error-1053-or-servicespipetimeout)
 - [`Unable to find the openvino_c library`](#unable-to-find-the-openvino_c-library)
+- [Home warns that `openvino_dir` or `onnxruntime_dir` names a folder without the
+  library](#home-warns-that-openvino_dir-or-onnxruntime_dir-names-a-folder-without-the-library)
 - [Windows: crash with an illegal instruction (`0xC000001D`) on the first CPU
   inference](#windows-crash-with-an-illegal-instruction-0xc000001d-on-the-first-cpu-inference)
 - [An `ort:*` device shows as unavailable](#an-ort-device-shows-as-unavailable)
@@ -79,11 +81,30 @@ recovery actions restart it:
 
 ## `Unable to find the openvino_c library`
 
-**Cause.** The OpenVINO runtime is not where the service looks for it.
+**Cause.** The OpenVINO runtime is not where the service looks for it. The service starts all the same, so
+Home and the log say this, and no model runs on OpenVINO until it is found. When the message also says
+`loading ... failed`, the library is there but does not load: with no other runtime the service then does not
+start, and tries again.
 
-**Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`.
+**Fix.** Run `blue-onyx-prism setup-openvino`, or set `openvino_dir` / `OPENVINO_INSTALL_DIR`. Then
+[restart the service](install.md#controlling-the-service) or the program.
 On Windows the release zip and the MSI ship the Visual C++ runtime next to the exe; a build of your
 own needs the Visual C++ redistributable.
+
+## Home warns that `openvino_dir` or `onnxruntime_dir` names a folder without the library
+
+**Cause.** The config names a runtime folder that was deleted, is empty or is mistyped, for example the
+`openvino` folder of a release archive you removed. The service starts all the same: it uses the runtime it
+downloads, or until that is there an OpenVINO that is installed on the system, and the warning says which one.
+With `auto_download` off and no other runtime there, no model runs until you download one (*Config*,
+*Resources*).
+
+**Fix.** Correct the key in the config file, or remove it. `openvino_dir` must name the install folder, the one
+that contains `runtime`, not the folder with the library itself (such as `/usr/lib/x86_64-linux-gnu`);
+`onnxruntime_dir` the folder that directly holds the library. Then
+[restart the service](install.md#controlling-the-service) or the program. The service never changes the key
+itself. When the warning names the environment variable `OPENVINO_INSTALL_DIR`, that variable decides: correct
+or unset it too.
 
 ## Windows: crash with an illegal instruction (`0xC000001D`) on the first CPU inference
 

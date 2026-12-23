@@ -632,7 +632,7 @@ pub struct Cli {
     /// Compiled-model cache folder; "" turns the cache off (config `cache_dir`).
     #[arg(long)]
     pub cache_dir: Option<String>,
-    /// Directory with the OpenVINO runtime libraries (default: <exe_dir>/openvino, else the
+    /// Directory with the OpenVINO runtime libraries (default: openvino in the data root, else the
     /// system install; config `openvino_dir`).
     #[arg(long)]
     pub openvino_dir: Option<PathBuf>,

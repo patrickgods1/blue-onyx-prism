@@ -148,7 +148,7 @@ fn is_refusal(e: &str, command: &str) -> bool {
 /// write would be: Windows grants Everyone modify (inherited by what is made inside), Unix sets
 /// mode 0777. False on a volume that keeps no permissions (FAT, exFAT): every folder there is
 /// open already, so the test proves nothing.
-fn open_up(dir: &Path) -> bool {
+pub(crate) fn open_up(dir: &Path) -> bool {
     #[cfg(windows)]
     {
         if !crate::backend::acl::keeps_acls(dir).unwrap() {
@@ -180,7 +180,7 @@ fn open_up(dir: &Path) -> bool {
 /// administrators, SYSTEM and this account may change; a machine whose temp folder is elsewhere
 /// (a shared volume) skips them with a note rather than failing on a folder above it. Under `CI`
 /// it fails instead: there a skip could hide a rule that refuses every private folder.
-fn private_here(path: &Path, depth: Depth) -> bool {
+pub(crate) fn private_here(path: &Path, depth: Depth) -> bool {
     let want = if path.exists() {
         Verdict::AdminOnly
     } else {
@@ -1000,4 +1000,74 @@ fn usr_passes_on_unix() {
         verdict(Path::new("/usr"), Depth::Shallow),
         Verdict::AdminOnly
     );
+}
+
+/// The preflight and the load judge the folder OpenVINO really comes from: the downloaded one while
+/// `openvino_dir` names a folder without the library, the named one as soon as it has it.
+#[test]
+fn the_folder_openvino_really_comes_from_is_judged() {
+    if !crate::test_dirs::in_own_process(
+        "backend::load_guard::tests::the_folder_openvino_really_comes_from_is_judged",
+    ) {
+        return;
+    }
+    const LIST: &str = "blue-onyx-prism list-devices";
+    let root = TempDir::new("guard-fallback");
+    let (named, downloaded) = (root.join("named"), root.join("openvino"));
+    std::fs::create_dir_all(&named).unwrap();
+    crate::test_dirs::put_openvino(&downloaded);
+    if !private_here(&root, Depth::Tree) || !open_up(&named) {
+        return;
+    }
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        openvino_dir: Some(named.clone()),
+        ..Default::default()
+    };
+    let preflight = || crate::cli::guard_preflight(&config, Class::LoadsRuntime, false);
+    let load = || {
+        let dir = config.openvino_dir_effective();
+        crate::backend::libs::prepare_environment(dir.as_deref())
+    };
+    with_test_policy(LIST, Class::LoadsRuntime, Elevation::Administrator, || {
+        preflight().unwrap();
+        // The library lands in the open folder after the preflight.
+        crate::test_dirs::put_openvino(&named);
+        let e = load().unwrap_err();
+        assert!(is_refusal(&e, LIST) && e.contains("named"), "{e}");
+        std::fs::remove_dir_all(named.join("runtime")).unwrap();
+        load().unwrap();
+    });
+}
+
+/// `openvino_dir` names a private folder, but one without the library: the downloaded OpenVINO that
+/// is used instead lies in an open one, and is refused.
+#[test]
+fn an_open_downloaded_openvino_is_refused_whatever_folder_is_named() {
+    // In a process of its own: a folder another test had chosen would be judged instead (Windows).
+    if !crate::test_dirs::in_own_process(
+        "backend::load_guard::tests::an_open_downloaded_openvino_is_refused_whatever_folder_is_named",
+    ) {
+        return;
+    }
+    const LIST: &str = "blue-onyx-prism list-devices";
+    let root = TempDir::new("guard-fallback-open");
+    let (named, downloaded) = (root.join("named"), root.join("openvino"));
+    std::fs::create_dir_all(&named).unwrap();
+    crate::test_dirs::put_openvino(&downloaded);
+    if !private_here(&root, Depth::Tree) || !open_up(&downloaded) {
+        return;
+    }
+    let config = crate::config::Config {
+        download_dir: Some(root.to_path_buf()),
+        openvino_dir: Some(named),
+        ..Default::default()
+    };
+    with_test_policy(LIST, Class::LoadsRuntime, Elevation::Administrator, || {
+        let e = crate::cli::guard_preflight(&config, Class::LoadsRuntime, false).unwrap_err();
+        assert!(is_refusal(&e, LIST), "{e}");
+        let dir = config.openvino_dir_effective();
+        let e = crate::backend::libs::prepare_environment(dir.as_deref()).unwrap_err();
+        assert!(is_refusal(&e, LIST), "{e}");
+    });
 }

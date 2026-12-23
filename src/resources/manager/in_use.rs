@@ -7,11 +7,11 @@
 //! while it can take that lock exclusively ([`place`]); otherwise the new version is kept, complete
 //! and with its manifest, as `<parent>/.<name>.pending`, and the next process that loads the
 //! runtime swaps it in before loading ([`before_load`]): an update of a loaded runtime is used
-//! after a restart. The service also applies it when it plans a generation that loads the runtime
-//! ([`apply_pending`]); a staged update of a runtime the config no longer loads is left as it is
-//! (shown with its size on the Resources card, where Remove deletes it, also when the install it
-//! was meant for is gone). A swap that a crash cut between its two renames is put back before a
-//! load ([`before_load`], `super::leftovers`).
+//! after a restart. The service also applies the catalog's version when it plans a generation, for
+//! every runtime, also one the config does not load ([`waits_for_next_start`], [`apply_pending`]).
+//! What waits for an install that is gone, or is of an older pin, is left as it is (shown with its
+//! size on the Resources card, where Remove deletes it). A swap that a crash cut between its two
+//! renames is put back before a load ([`before_load`], `super::leftovers`).
 //!
 //! Why not swap in place: on Windows the directory of a loaded DLL cannot be renamed, so the swap
 //! failed and was retried for the whole backoff series; on Unix the rename works, but libraries a
@@ -78,6 +78,36 @@ pub fn staged_version(id: &str, target: &Path) -> Option<String> {
         .map(|m| m.version)
 }
 
+/// `res`, in this version, is downloaded for `target`, but only a later start puts it in place: the
+/// copy there, an older version or what is left of a damaged one, is in use. Not when the copy there
+/// is whole: what lies beside it then is left from an earlier update.
+pub(crate) fn waits_for_next_start(res: &Resource, target: &Path) -> bool {
+    staged_version(res.id, target).is_some_and(|v| v == res.version)
+        && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id)
+        && !is_installed(res, target)
+}
+
+/// What a person has to do so that a downloaded copy that waits ([`waits_for_next_start`]) is put in
+/// place, for every text that says so. An elevated server never does that itself ([`before_load`]).
+pub(crate) fn next_start() -> &'static str {
+    if crate::backend::load_guard::checks_folders() {
+        "start the service or the program once without administrator rights"
+    } else {
+        "restart the service or the program"
+    }
+}
+
+/// What makes a copy downloaded to `target` the one that is used. When this process has loaded what is
+/// in `target`, the copy is staged beside it ([`next_start`]); else any start of the service does (also
+/// for an elevated command beside a service that is not).
+pub(crate) fn to_use(target: &Path) -> &'static str {
+    if loaded_here(target) {
+        next_start()
+    } else {
+        "restart the service or the program"
+    }
+}
+
 fn open_lock(target: &Path) -> std::io::Result<File> {
     let path = lock_path(target).ok_or_else(|| {
         std::io::Error::new(
@@ -130,6 +160,14 @@ pub(crate) enum Placed {
 /// replaced as a whole or merged into is [`put_in_place`]'s rule, here and when the staged update
 /// is applied.
 pub(crate) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
+    let placed = put_or_stage(res, staging, target);
+    // S1d: what was found for that folder no longer speaks for it, also when a merge failed halfway.
+    crate::backend::load_guard::forget(target);
+    placed
+}
+
+/// The work of [`place`].
+fn put_or_stage(res: &Resource, staging: &Path, target: &Path) -> Result<Placed> {
     let ours = res.kind.is_runtime()
         && read_manifest(&target.join(MANIFEST_FILE)).is_some_and(|m| m.id == res.id);
     let Some(pending) = pending_dir(target).filter(|_| ours) else {
@@ -173,10 +211,11 @@ pub(crate) fn place(res: &Resource, staging: &Path, target: &Path) -> Result<Pla
         .with_context(|| format!("moving {} to {}", staging.display(), pending.display()))?;
     tracing::info!(
         "{} {} downloaded; {} is in use by a running process, so the new version replaces it the \
-         next time Blue Onyx Prism starts (restart the service to use it now)",
+         next time Blue Onyx Prism starts ({} to use it now)",
         res.title,
         res.version,
-        target.display()
+        target.display(),
+        to_use(target)
     );
     Ok(Placed::Staged(pending))
 }
@@ -228,9 +267,9 @@ pub fn before_load(dir: &Path) {
     }
 }
 
-/// Before a generation loads the runtime in `dir` (`Provisioner::prepare`, RA resources-11): swap
-/// in a staged update now, as [`before_load`] would right after, while no process has it loaded.
-/// Nothing when this process loaded it already or it is no install of ours. True when applied.
+/// Before a generation is planned (`Provisioner::prepare`, RA resources-11), or before the load when
+/// what is in `dir` lacks its library: swap in a staged update now, as [`before_load`] would, while no
+/// process has it loaded. Nothing when this process loaded it already or it is no install of ours. True when applied.
 pub(crate) fn apply_pending(dir: &Path) -> bool {
     let Some(id) = read_manifest(&dir.join(MANIFEST_FILE)).map(|m| m.id) else {
         return false;
@@ -600,6 +639,26 @@ mod tests {
         assert!(!apply_pending(&target), "nothing staged any more");
     }
 
+    /// A copy of another version than the catalog's, left by an older release, says nothing.
+    #[test]
+    fn only_the_catalogs_version_waits_for_the_next_start() {
+        let root = tmp("waits");
+        let res = openvino();
+        let target = root.join("openvino");
+        let pending = pending_dir(&target).unwrap();
+        install(&pending, res.id, res.version, b"v2");
+        assert!(!waits_for_next_start(res, &target), "nothing to replace");
+        install(&target, res.id, "old", b"v1");
+        assert!(waits_for_next_start(res, &target));
+        std::fs::remove_file(target.join("lib.bin")).unwrap();
+        assert!(waits_for_next_start(res, &target), "a damaged one");
+        install(&pending, res.id, "older", b"v0");
+        assert!(!waits_for_next_start(res, &target));
+        install(&pending, res.id, res.version, b"v2");
+        install(&target, res.id, res.version, b"v2");
+        assert!(!waits_for_next_start(res, &target), "whole");
+    }
+
     /// RA resources-10: a runtime missing after a swap that a crash cut between its renames is
     /// put back by the next load.
     #[test]
@@ -664,6 +723,44 @@ mod tests {
         assert_eq!(content(&target), b"v2");
         before_load(&missing);
         assert_eq!(content(&missing), b"v1");
+    }
+
+    /// An elevated run asks once per folder. What it found does not speak for the install that was put
+    /// there since: over an older one, or where there was none.
+    #[test]
+    fn an_install_put_in_place_is_judged_again() {
+        use crate::backend::load_guard::{
+            Class, Depth, Elevation, Use, admit, tests as guard, with_test_policy,
+        };
+        let root = tmp("judged");
+        let res = openvino();
+        for fresh in [false, true] {
+            let target = root.join(if fresh { "fresh" } else { "ours" });
+            install(&target, res.id, "old", b"v1");
+            if fresh {
+                std::fs::remove_file(target.join(MANIFEST_FILE)).unwrap();
+            }
+            let staging = root.join("staging");
+            install(&staging, res.id, res.version, b"v2");
+            if !guard::private_here(&target, Depth::Tree) || !guard::open_up(&staging) {
+                return;
+            }
+            let command = "blue-onyx-prism";
+            with_test_policy(
+                command,
+                Class::LoadsRuntime,
+                Elevation::Administrator,
+                || {
+                    let ask = || admit(Use::Runtime, "OpenVINO", Some((&target, Depth::Tree)));
+                    ask().unwrap();
+                    if fresh {
+                        std::fs::remove_dir_all(&target).unwrap();
+                    }
+                    assert_eq!(place(res, &staging, &target).unwrap(), Placed::InPlace);
+                    assert!(ask().unwrap_err().contains("refused"));
+                },
+            );
+        }
     }
 
     /// Plain files (models) and a fresh install are placed directly.

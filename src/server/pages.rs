@@ -8,6 +8,7 @@ use super::{AppState, blocking, default_name, form, render, state_view, state_vi
 use crate::config::LogLevel;
 use crate::metrics::{DropReason, Histogram};
 use crate::registry::ModelRegistry;
+use crate::resources::catalog::ResourceKind;
 use crate::server::page::Page;
 use crate::startup::ModelState;
 use crate::sync::RwLockExt;
@@ -287,16 +288,19 @@ fn devices_in_use(reg: &ModelRegistry) -> Vec<String> {
 
 /// What Home's first lines need of a served model: its [`super::status::Kind`]; if it failed, why
 /// ([`super::home::Why`]: from what this generation's provision lists it waiting for, never from
-/// its message); if it is Ready, whether it left a device that hangs.
+/// its message); if it is Ready, whether it left a device that hangs. Where another OpenVINO runs
+/// (`openvino_runs`), a model did not fail for want of ours.
 fn home_facts(
     w: &WorkerHandle,
     provision: Option<&crate::resources::provision::Provision>,
+    openvino_runs: bool,
 ) -> super::home::Facts {
     let kind = super::status::kind_of(w);
     let why = (kind == super::status::Kind::Failed).then(|| {
         let waits: Vec<super::home::Waiting> = provision.map_or_else(Vec::new, |p| {
             p.blocks(&w.name)
                 .iter()
+                .filter(|b| !openvino_runs || b.resource.kind != ResourceKind::OpenVinoRuntime)
                 .map(|b| super::home::Waiting {
                     id: b.resource.id.to_string(),
                     title: b.resource.title.to_string(),
@@ -331,8 +335,10 @@ struct WelcomeTemplate {
     /// The first line, the banner and the "Running on" value ([`super::home::view`]).
     status: super::home::View,
     force_cpu_note: Option<String>,
-    /// `openvino_dir` / bundled `./openvino` overridden by `OPENVINO_INSTALL_DIR` (BE-08).
-    openvino_note: Option<String>,
+    /// A runtime folder of the config that is not used: it lacks the library
+    /// ([`crate::resources::provision::folder_warnings`], as at the generation's start), or
+    /// `OPENVINO_INSTALL_DIR` overrides it (BE-08).
+    runtime_notes: Vec<String>,
     uptime: String,
     port: u16,
     default_model: String,
@@ -369,9 +375,10 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
         let ranks = super::benchmark::model_ranks(&state);
         let provision = state.resources.as_ref().map(|r| r.provision.clone());
         let workers = reg.workers();
+        let openvino_runs = !reg.runtime_info.available_devices.is_empty();
         let facts: Vec<super::home::Facts> = workers
             .iter()
-            .map(|w| home_facts(w, provision.as_deref()))
+            .map(|w| home_facts(w, provision.as_deref(), openvino_runs))
             .collect();
         let models = workers
             .iter()
@@ -422,7 +429,12 @@ pub(super) async fn welcome(State(state): State<Arc<AppState>>) -> Response {
                 reg.runtime_info.openvino_version.clone()
             },
             onnxruntime: snap.onnxruntime_label(),
-            openvino_note: crate::backend::libs::openvino_dir_override_warning(),
+            runtime_notes: {
+                let notes = provision.as_ref().map(|p| p.folder_warnings.clone());
+                let mut notes = notes.unwrap_or_default();
+                notes.extend(crate::backend::libs::openvino_dir_override_warning());
+                notes
+            },
             devices: if reg.runtime_info.available_devices.is_empty() {
                 "none".to_string()
             } else {

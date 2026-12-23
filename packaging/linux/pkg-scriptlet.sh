@@ -29,6 +29,7 @@ case "${1:-}" in
     bop_prepare_data "$DATA_DIR" || true
     bop_seed_config "$INSTALL_DIR" "$DATA_DIR" "$CONFIG" 0
     bop_remove_legacy_unit
+    bop_unhide_unit /usr/lib/systemd/system/blue-onyx-prism.service
     urls="$(bop_print_urls "$CONFIG" "$INSTALL_DIR/blue-onyx-prism")"
 
     if bop_have_systemd; then

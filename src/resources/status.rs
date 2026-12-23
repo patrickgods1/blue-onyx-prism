@@ -927,18 +927,31 @@ fn download_row(
             update_note(r, need, loaded)
         ),
         (_, RowState::Installed) if staged => format!(
-            "installed {}; {} is downloaded ({}) and replaces it at the next start that \
-             loads it (restart the service to use it; Delete files… deletes both)",
+            "installed {}; {} is downloaded ({}); {} to use it (Delete files… deletes both)",
             installed.installed_version(r.id).unwrap_or("?"),
             r.version,
-            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b))
+            catalog::format_size(pending.as_ref().map_or(0, |(_, b)| *b)),
+            manager::next_start()
         ),
         (_, s) => s.as_str().to_string(),
     };
-    let state_text = with_pending(state_text, pending.as_ref(), on_disk, staged);
+    let waits =
+        !on_disk && pending.is_some() && manager::waits_for_next_start(r, &target_dir(config, r));
+    // Not in an elevated server: it never puts one in place, so there it can still be deleted.
+    let repair = waits && !crate::backend::load_guard::checks_folders();
+    let state_text = if waits {
+        format!(
+            "downloaded, but the old, damaged copy is still in place; {} to use it",
+            manager::next_start()
+        )
+    } else {
+        with_pending(state_text, pending.as_ref(), on_disk, staged)
+    };
     // A pending update alone can be removed too (RA resources-11).
     let present = on_disk || pending.is_some();
-    let blocked = if present {
+    let blocked = if repair {
+        Some("the repaired copy is put in place at the next start".into())
+    } else if present {
         remove_blocked(ctx, r, config, status)
     } else {
         Some("not installed".into())
@@ -1360,6 +1373,57 @@ mod tests {
         assert_eq!(
             with_pending("available".into(), None, false, false),
             "available"
+        );
+    }
+
+    /// A repair that waits beside a damaged runtime is put in place by the next start, so its row
+    /// does not offer to delete it. An elevated server never does that: there it can be deleted.
+    #[test]
+    fn a_waiting_repair_is_not_offered_for_deletion() {
+        use crate::backend::load_guard::{Class, Elevation, with_test_policy};
+        let root = crate::test_dirs::TempDir::new("status-repair");
+        let c = Config {
+            download_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        let here = Platform::current();
+        let res = catalog::openvino_runtime(here.os, here.arch).unwrap();
+        let target = target_dir(&c, res);
+        // The damaged copy lacks the file it lists.
+        for (dir, whole) in [
+            (target.clone(), false),
+            (manager::pending_dir(&target).unwrap(), true),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            let m = manager::Manifest {
+                id: res.id.into(),
+                version: res.version.into(),
+                sha256: Vec::new(),
+                files: vec!["lib".into()],
+            };
+            let text = serde_json::to_vec(&m).unwrap();
+            std::fs::write(dir.join(manager::MANIFEST_FILE), text).unwrap();
+            if whole {
+                std::fs::write(dir.join("lib"), b"new").unwrap();
+            }
+        }
+        let row = || rows(None, &c).into_iter().find(|r| r.id == res.id).unwrap();
+        let r = row();
+        assert!(r.state_text.contains("restart the service"), "{r:?}");
+        assert!(!r.removable && r.remove_blocked.is_some(), "{r:?}");
+        let command = "blue-onyx-prism";
+        with_test_policy(
+            command,
+            Class::LoadsRuntime,
+            Elevation::Administrator,
+            || {
+                let r = row();
+                assert!(!r.state_text.contains("restart the service"), "{r:?}");
+                assert!(r.state_text.contains("damaged copy"), "{r:?}");
+                let once = "once without administrator rights to use it";
+                assert!(r.state_text.contains(once), "{r:?}");
+                assert!(r.removable, "{r:?}");
+            },
         );
     }
 
