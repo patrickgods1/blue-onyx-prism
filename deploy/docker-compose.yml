@@ -56,8 +56,11 @@ services:
       - "127.0.0.1:32169:32169"
     devices:
       - /dev/dri:/dev/dri
-    # Numeric GID of the host's `render` group (`getent group render | cut -d: -f3`); group names
-    # do not resolve inside the container.
+    # Numeric GID of the host's `render` group; group names do not resolve inside the container.
+    # Write it once to the file .env in this folder, which compose reads at every `up` (given on
+    # the command line it is lost at the next one); git and the image build ignore that file:
+    #   echo "RENDER_GID=$(getent group render | cut -d: -f3)" > .env
+    # A host without a `render` group or without /dev/dri: docs/guides/install.md, "The GPU".
     group_add:
       - "${RENDER_GID:-109}"
       - "${VIDEO_GID:-44}"

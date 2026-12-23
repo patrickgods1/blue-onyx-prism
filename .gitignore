@@ -53,6 +53,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 /.export_work/
+# This host's values for deploy/docker-compose.yml (RENDER_GID)
+/deploy/.env
 /.claude/worktrees/
 kernel.errors.txt
 benchmark-preds.json

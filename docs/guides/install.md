@@ -15,8 +15,9 @@ Windows, Linux, macOS or Docker. For anyone setting up the service, and for agen
 4. [Connect Blue Iris](#blue-iris-setup) to port `32168`.
 5. With the archive: [run it as a service](#running-as-a-service).
 
-Upgrading a Windows MSI install of 0.2.0 or earlier needs one step by hand first: see
-[Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) in the README.
+Already installed, and a new version is out: [Upgrading](#upgrading). A Windows MSI install of 0.2.0 or
+earlier needs one step by hand first: [Upgrading from 0.2.0 or
+earlier](../../README.md#upgrading-from-020-or-earlier) in the README.
 
 ## Install with an installer
 
@@ -45,8 +46,7 @@ installers also add a tray / menu bar icon ([Tray / menu bar icon](#tray--menu-b
 
 Every installer has a `.sha256` file and a build attestation (`gh attestation verify <file> --repo
 patrickgods1/blue-onyx-prism`). The archives ([Quick start (archive)](#quick-start-archive)) remain the
-portable option. Upgrading a Windows MSI install of 0.2.0 or earlier: follow
-[Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) first.
+portable option. To install a newer version over the one you have: [Upgrading](#upgrading).
 
 ### Windows installer (MSI)
 
@@ -677,8 +677,9 @@ sudo /opt/blue-onyx-prism/scripts/uninstall_systemd.sh    # stop and remove the 
 The archive's files belong to root when root copies or unpacks them. To unpack straight into `/opt`:
 `sudo tar -xzf blue-onyx-prism-<version>-linux-x86_64.tar.gz -C /opt`, then rename the folder.
 
-Re-running `install_systemd.sh` after copying a new release over `/opt/blue-onyx-prism` restarts the
-service on the new binary. The script, like the deb and rpm packages:
+Re-running `install_systemd.sh` after putting a new release in `/opt/blue-onyx-prism` ([Upgrade an
+archive](#upgrade-an-archive)) restarts the service on the new binary. The script, like the deb and rpm
+packages:
 
 - stops the service first and ends anything else that runs as `blueonyx`, such as a command you started with
   `sudo -u blueonyx` (those are not started again). A package upgrade starts the service again only if it was running;
@@ -744,26 +745,60 @@ sudo /usr/local/blue-onyx-prism/scripts/uninstall_launchd.sh # unload, remove th
 
 ### Docker
 
-On a Linux host, with an Intel GPU through `/dev/dri`; the image is based on `openvino/ubuntu24_runtime`.
+On a Linux host (x86_64) with Docker and its Compose plugin, `git`, and an Intel GPU through `/dev/dri`.
+Without a GPU it runs on the CPU ("The GPU" below). There is no ready-made image: you build it once from the
+source of a release; it is based on `openvino/ubuntu24_runtime`.
 
-1. Create the `cache` and `config` folders yourself and start the stack:
+1. Get the files of the newest release. Its number is on the [releases
+   page](https://github.com/patrickgods1/blue-onyx-prism/releases); put it in place of `<version>`, such as
+   `0.3.0`. Do not leave `--branch` out: you would get `main`, which holds work that is not released yet.
 
    ```sh
-   cd deploy && mkdir -p cache config
-   RENDER_GID=$(getent group render | cut -d: -f3) docker compose up -d --build
+   git clone --branch <version> https://github.com/patrickgods1/blue-onyx-prism.git
+   cd blue-onyx-prism/deploy
+   ```
+
+   git says that you are in "detached HEAD" state. That is expected.
+2. Write the number of the host's `render` group, which may use the GPU, to the file `.env`. Docker Compose
+   reads that file at every start, so you do this once:
+
+   ```sh
+   echo "RENDER_GID=$(getent group render | cut -d: -f3)" > .env
+   cat .env      # RENDER_GID= and a number; without a number see "The GPU" below
+   ```
+3. Create the `cache` and `config` folders yourself, then build and start:
+
+   ```sh
+   mkdir -p cache config
+   docker compose up -d --build
    ```
 
    The container runs as the image's non-root `openvino` user, and a directory docker creates for a missing
    bind mount is owned by root. If your user's uid differs from the image user's
    (`docker run --rm --entrypoint id blue-onyx-prism:latest` prints it), either
-   `sudo chown -R <uid>:<gid> deploy/cache deploy/config` or set `user: "<uid>:<gid>"` (the directories'
-   owner) in `deploy/docker-compose.yml`. The entrypoint checks this and exits with the uid in the message
+   `sudo chown -R <uid>:<gid> cache config` or set `user: "<uid>:<gid>"` (the directories'
+   owner) in `docker-compose.yml`. The entrypoint checks this and exits with the uid in the message
    instead of starting with a config it cannot save.
-2. Create the first account. On the first start the log says no account exists yet; get the setup code with
+4. Create the first account. On the first start the log says no account exists yet; get the setup code with
    `docker exec blue-onyx-prism /app/blue-onyx-prism --config /app/config/blue_onyx_prism_config.json setup-code`
    and open `https://127.0.0.1:32169/setup` on the host.
-3. Check it: the container's health check polls `/v1/status`; `docker ps` shows `healthy` once a model can
+5. Check it: the container's health check polls `/v1/status`; `docker ps` shows `healthy` once a model can
    serve (a second model still downloading or compiling does not make it unhealthy).
+
+A newer release: [Upgrade a Docker install](#upgrade-a-docker-install).
+
+**The GPU.** The compose file hands `/dev/dri`, the folder of the host's GPU devices, to the container, and
+`RENDER_GID` lets the service open them.
+
+- **The host has no `render` group** (`.env` has no number after `RENDER_GID=`). Run `ls -ln /dev/dri`: the
+  fourth column of the line that ends in `renderD128` is the number of the group that owns the GPU. Write it
+  to `.env` (`RENDER_GID=<number>`). Without a number Compose takes 109. If that is the wrong group, the
+  service cannot open the GPU and runs on the CPU.
+- **The host has no `/dev/dri`** (no GPU, or a virtual machine without one). The container does not start:
+  `error gathering device information while adding custom device "/dev/dri": no such file or directory`.
+  Delete the lines `devices:` and `- /dev/dri:/dev/dri` in `docker-compose.yml` and run `docker compose up -d`
+  again. The service then runs on the CPU.
+- After a change to `.env`, run `docker compose up -d` again: `docker compose restart` does not read it.
 
 **Volumes.** The compose file runs the container with a read-only root filesystem (`read_only: true`, a
 tmpfs at `/tmp`, `no-new-privileges`, all capabilities dropped). The service writes only to its volumes:
@@ -803,6 +838,114 @@ network, so the web UI is behind sign-in like everywhere (*Signing in* in
 cancelled export or training leaves, and the compose file gives a stop 75 s (`stop_grace_period`). With
 plain `docker run` / `docker stop`, pass `--stop-timeout 75` / `-t 75`, since Docker's default 10 s cuts the
 service's own stop short.
+
+## Upgrading
+
+An upgrade replaces the program and keeps your data: the config, the accounts, the certificate, the models,
+the dataset with its labels, and the training runs. Do not uninstall first. Blue Iris gets no answers while
+the service restarts.
+
+1. Read the new version's entry in the [CHANGELOG](../../CHANGELOG.md). When a version needs more than the
+   steps here, it has a part named *Upgrading*. From a Windows MSI install of 0.2.0 or earlier, follow
+   [Upgrading from 0.2.0 or earlier](../../README.md#upgrading-from-020-or-earlier) first.
+2. Let a running training, auto-label or model export finish: the upgrade stops it ([Stopping](#stopping)).
+3. Follow the part for your kind of install: [installer](#upgrade-with-an-installer),
+   [archive](#upgrade-an-archive) or [Docker](#upgrade-a-docker-install).
+4. Check that the new version runs ([After an upgrade](#after-an-upgrade)).
+
+### Upgrade with an installer
+
+Download the new file from the [releases page](https://github.com/patrickgods1/blue-onyx-prism/releases) and
+install it over the old version:
+
+| System | What to do | Does the service start again? |
+|---|---|---|
+| Windows | Run the new `.msi`, as at the first install ([Windows installer (MSI)](#windows-installer-msi)) | Yes, always. The tray icon closes; it comes back when you next sign in to Windows, or open *Blue Onyx Prism* from the Start Menu |
+| macOS | Open the new `.pkg`, as at the first install ([macOS package](#macos-package)) | Yes, always, and the menu bar icon too |
+| Debian / Ubuntu | `sudo apt install ./blue-onyx-prism_<version>-1_amd64.deb` | Only if it was running before |
+| Fedora / RHEL | `sudo dnf install ./blue-onyx-prism-<version>-1.x86_64.rpm` | Only if it was running before |
+
+If the Windows setup ends with an error, it has changed nothing and the version you had keeps running. One
+cause is a service that needs more than 30 s to stop, for example while it compiles a model: wait until Home
+says *Ready*, then run setup again.
+
+### Upgrade an archive
+
+**A Linux service.** Stop the service, put the new program folder in the old one's place and run the script
+again. Your data is in `/var/lib/blue-onyx-prism` and is not touched:
+
+```sh
+sudo systemctl stop blue-onyx-prism
+sudo mv /opt/blue-onyx-prism /opt/blue-onyx-prism.old
+sudo cp -r blue-onyx-prism-<version>-linux-x86_64 /opt/blue-onyx-prism
+sudo /opt/blue-onyx-prism/scripts/install_systemd.sh     # starts the service
+sudo rm -rf /opt/blue-onyx-prism.old                     # once the new version runs
+```
+
+**A macOS service.** The same, with its own folders and script:
+
+```sh
+sudo /usr/local/blue-onyx-prism/blue-onyx-prism service stop
+sudo mv /usr/local/blue-onyx-prism /usr/local/blue-onyx-prism.old
+sudo cp -r blue-onyx-prism-<version>-macos-aarch64 /usr/local/blue-onyx-prism
+sudo /usr/local/blue-onyx-prism/scripts/install_launchd.sh     # starts the service
+sudo rm -rf /usr/local/blue-onyx-prism.old                     # once the new version runs
+```
+
+**A Windows service.** In PowerShell started with *Run as administrator*, in the folder with the new `.zip`:
+
+```powershell
+net stop BlueOnyxPrismService
+Expand-Archive blue-onyx-prism-<version>-windows-x86_64.zip "C:\Program Files"
+& "C:\Program Files\blue-onyx-prism-<version>-windows-x86_64\scripts\install_service.ps1"
+```
+
+The script points the service at the new folder and starts it. Give it the same options as the first time, if
+you used any (`-DataRoot`, `-Account`, `-Port`, `-HttpsPort`): it does not remember them. Then delete the old
+program folder. If the script stops because the old folder holds a config or data, that install comes from an
+older version of the script: follow [Upgrading an archive install](#upgrading-an-archive-install).
+
+**An archive you start by hand**, without a service, keeps its config and data beside the program. Stop it,
+extract the new archive to a new folder, and copy these from the old folder, as far as they are there:
+`blue_onyx_prism_config.json`, `benchmark*.json`, and the folders `models`, `dataset`, `training` and `auth`.
+If the config names the old folder anywhere, change it to the new one. Everything else is downloaded or made
+again; a saved Hugging Face token you enter again with `hf-login`. Keep the old folder until the new version
+runs with your data.
+
+### Upgrade a Docker install
+
+Upgrade in the folder you cloned at the first install: the config and the cache are in its `deploy` folder.
+
+```sh
+cd blue-onyx-prism
+git fetch --tags
+git stash                         # only if you changed docker-compose.yml: puts your changes aside
+git checkout <version>            # the new release, such as 0.3.0
+git stash pop                     # only after git stash: brings your changes back
+cd deploy
+docker compose up -d --build
+```
+
+- If `git stash pop` reports a conflict, open `deploy/docker-compose.yml`, make your change again in the new
+  text and delete the lines git added (`<<<<<<<`, `=======`, `>>>>>>>`).
+- If you gave `RENDER_GID` on the command line until now, write it to `deploy/.env` first
+  ([Docker](#docker), step 2).
+- `docker compose up` replaces the container and starts the new one. What it keeps: `deploy/config` (the
+  config), `deploy/cache`, and the volumes `data` (accounts, certificate, downloads, dataset, training runs)
+  and `models`. **Never run `docker compose down -v`**: the `-v` deletes the two volumes.
+- The new image brings its own OpenVINO and ONNX Runtime. The models in the `models` volume stay as they are.
+- The previous image stays on the disk. `docker image prune` deletes every image on the host that has lost its
+  name this way.
+
+### After an upgrade
+
+- **The version** is in Home's title. Without signing in: open `http://127.0.0.1:32168/v1/status` on the
+  server and look for `version`. Reload pages that were open during the upgrade.
+- **A newer OpenVINO or ONNX Runtime.** When a version comes with one, a service that downloads its own
+  runtimes (the installers) goes on with the one it has and downloads the new one meanwhile. It uses it after
+  one more [restart of the service](#controlling-the-service); *Config* > *Resources* says when that is due.
+- **A slow first start.** After a new OpenVINO each GPU model is compiled once more
+  ([The first start is slow](troubleshooting.md#the-first-start-is-slow)).
 
 ## Coming from Blue Onyx OpenVINO
 

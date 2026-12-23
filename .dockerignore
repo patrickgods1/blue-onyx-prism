@@ -1,5 +1,9 @@
 target
 .git
+deploy/.env
+deploy/cache
+deploy/config
+deploy/models
 models
 cache
 openvino
