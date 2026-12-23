@@ -298,6 +298,42 @@ fn a_runtime_downloaded_after_a_healthy_start_is_loaded() {
     }
 }
 
+/// Nobody picked the default model of a file without models: it is downloaded with `auto_download`
+/// only. The same model switched on by someone is downloaded in any case.
+#[test]
+fn a_default_model_nobody_picked_is_downloaded_only_with_auto_download() {
+    let on_openvino = |c: &mut Config, auto_download| {
+        c.auto_download = auto_download;
+        c.device = "openvino:cpu".into();
+    };
+    for auto_download in [true, false] {
+        let s = Service::new(|c| on_openvino(c, auto_download));
+        let g = s.start();
+        let store = &s.process.parts.config;
+        let mut file = store.snapshot().1;
+        file.models.clear();
+        file.save(store.path()).unwrap();
+        assert!(store.check_disk().is_some());
+        let applied = server::apply_config(&g.next.state);
+        assert_eq!(names(&g.next.state.running()), ["IPcam-general"]);
+        assert_eq!(applied.queued.is_empty(), !auto_download, "{applied:?}");
+        assert_eq!(s.process.provisioner.manager().is_some(), auto_download);
+        g.retire();
+    }
+
+    let s = Service::new(|c| {
+        on_openvino(c, false);
+        c.models.clear();
+        c.seed_default_model();
+        c.models[0].enabled = false;
+    });
+    let g = s.start();
+    s.save(|m| m.enabled = true);
+    let applied = server::apply_config(&g.next.state);
+    assert!(!applied.queued.is_empty(), "{applied:?}");
+    g.retire();
+}
+
 #[test]
 fn a_missing_runtime_fetched_with_the_download_button_is_loaded() {
     let mut s = Service::new(|c| {
@@ -1464,6 +1500,14 @@ fn names(config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// Put files for the default model into the data root `dir`, so that nothing is missing.
+fn put_default_model(dir: &Path) {
+    let models = dir.join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(models.join("IPcam-general.onnx"), b"fake").unwrap();
+    std::fs::write(models.join("IPcam-general.yaml"), "names: [person]\n").unwrap();
+}
+
 /// Write the config file by hand, without models and with this timeout, and return its text once the
 /// server has read it.
 fn write_without_models(user: &User, timeout: u64) -> Vec<u8> {
@@ -1492,6 +1536,7 @@ fn a_file_without_models_runs_the_default_one() {
         let mut config = waiting_for_openvino(&dir);
         config.device = "openvino:cpu".into();
         install(&dir, openvino());
+        put_default_model(&dir);
         let on_start = |n, _: &Process, c: &Config, _| {
             let expected = if n == 1 { "m" } else { "IPcam-general" };
             assert_eq!(names(c), [expected], "start {n}");
@@ -1535,11 +1580,8 @@ fn a_failed_restart_goes_back_also_where_no_model_ran() {
     let mut config = waiting_for_openvino(&dir);
     config.device = "openvino:cpu".into();
     install(&dir, openvino());
-    // The default model is there: with something missing, a restart goes on without a runtime.
-    let models = dir.join("models");
-    std::fs::create_dir(&models).unwrap();
-    std::fs::write(models.join("IPcam-general.onnx"), b"fake").unwrap();
-    std::fs::write(models.join("IPcam-general.yaml"), "names: [person]\n").unwrap();
+    // With something missing, a restart goes on without a runtime.
+    put_default_model(&dir);
     crate::test_dirs::put_openvino(&dir.join(openvino().dest));
     let on_start = |n, _: &Process, c: &Config, _| {
         let expected = if n == 1 { "m" } else { "IPcam-general" };

@@ -107,7 +107,17 @@ pub(crate) fn apply_config_locked(
                 };
                 dev(&next).is_some() && dev(&running) != dev(&next)
             });
-            if device_changed {
+            // Nobody picked the default model of a file without models (`config_store`).
+            let nobody_picked = || {
+                let mut unset = Config {
+                    models: Vec::new(),
+                    ..current.clone()
+                };
+                unset.seed_default_model();
+                running.model(crate::config::DEFAULT_MODEL_NAME).is_none()
+                    && unset.models == current.models
+            };
+            if device_changed && (next.auto_download || !nobody_picked()) {
                 out.queued = crate::resources::actions::queue_needs(ctx, &next);
                 if !out.queued.is_empty() {
                     info!("device change needs downloads: {}", out.queued.join(", "));

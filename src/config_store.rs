@@ -782,14 +782,13 @@ impl ConfigStore {
             let file = Self::for_the_file(&w, &before, &new);
             file.save(&self.path)?;
             self.run_write_hook(1);
-            // What was written, not what is there by now: that may be an edit already, and the next
-            // check reads it.
+            // What was written, not what is there by now: that may be an edit already. Without a
+            // `stat` the next check reads the file.
             w.disk = Some(DiskStamp {
                 stat: None,
                 hash: hash_bytes(file.saved_text()?.as_bytes()),
             });
             w.take(file.one_off_flags());
-            w.look_again = true;
         }
         let told = cur.file_error.is_some() || kept.is_some();
         let (revision, record) = if changed || (wrote && told) {
