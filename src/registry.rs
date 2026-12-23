@@ -1019,12 +1019,15 @@ impl ModelRegistry {
         provision: Option<&Provision>,
         benchmark: Option<&Path>,
     ) -> Result<Self> {
-        Self::start_replacing(config, metrics, shutdown, provision, benchmark, None)
+        Self::start_replacing(config, metrics, shutdown, provision, benchmark, None, false)
     }
 
     /// [`Self::start_with_benchmark`] for a generation that replaces `previous`, which keeps
     /// serving while this one loads: a model's first candidate that has no memory beside the
     /// old copy asks `previous` to give it up ([`Self::yield_model`]).
+    ///
+    /// `without_runtime`: start also when no runtime loads (every model then fails with the reason),
+    /// for a server that would end otherwise.
     pub fn start_replacing(
         config: &Config,
         metrics: &Arc<Metrics>,
@@ -1032,6 +1035,7 @@ impl ModelRegistry {
         provision: Option<&Provision>,
         benchmark: Option<&Path>,
         previous: Option<Weak<ModelRegistry>>,
+        without_runtime: bool,
     ) -> Result<Self> {
         if config.models.is_empty() {
             bail!(
@@ -1070,11 +1074,14 @@ impl ModelRegistry {
             runtimes.set_measured_orders(orders);
         }
         if let Err(e) = runtimes.require_any() {
-            match provision.filter(|p| p.has_needs()) {
+            if provision.is_some_and(Provision::has_needs) {
                 // Fresh install: the runtimes are being downloaded (or must be fetched); serve
                 // HTTP with the models waiting / failed instead of exiting.
-                Some(_) => warn!("{e:#} (the missing runtime is being provisioned)"),
-                None => return Err(e),
+                warn!("{e:#} (the missing runtime is being provisioned)");
+            } else if without_runtime {
+                warn!("{e:#}; going on without a runtime: no model runs until one loads");
+            } else {
+                return Err(e);
             }
         }
         let runtime_info = runtimes.info();
@@ -1270,10 +1277,41 @@ impl ModelRegistry {
     #[cfg(test)]
     pub(crate) fn idle_for_test(runtimes: Runtimes, startup: StartupDevices) -> Self {
         let config = Config::default();
+        let spawner = Self::spawner_for_test(&config, runtimes, startup, CancellationToken::new());
+        Self::with_spawner(&config, spawner, Vec::new(), RuntimeInfo::default())
+    }
+
+    /// The registry of `config` as [`Self::start_with`] plans it, on the fake runtime, where every
+    /// model loads as `openvino:cpu`; it reports `loaded` as its runtimes (tests of what starts and
+    /// replaces whole generations).
+    #[cfg(test)]
+    pub(crate) fn fake_for_test(
+        config: &Config,
+        provision: Option<&Provision>,
+        shutdown: CancellationToken,
+        loaded: LoadedRuntimes,
+    ) -> Self {
+        let runtimes = Runtimes::fake(crate::backend::fake::FakeScript::new(1, (64, 64)));
+        let plans = plan_models(config, &runtimes, provision, DeviceSpec::OPENVINO_CPU).unwrap();
+        let startup = StartupDevices::of(&runtimes);
         let spawner = Spawner {
+            loaded,
+            ..Self::spawner_for_test(config, runtimes, startup, shutdown)
+        };
+        Self::with_spawner(config, spawner, plans, RuntimeInfo::default())
+    }
+
+    #[cfg(test)]
+    fn spawner_for_test(
+        config: &Config,
+        runtimes: Runtimes,
+        startup: StartupDevices,
+        shutdown: CancellationToken,
+    ) -> Spawner {
+        Spawner {
             runtimes: Arc::new(Mutex::new(runtimes)),
             metrics: Arc::new(Metrics::new("0")),
-            shutdown: CancellationToken::new(),
+            shutdown,
             profile: config.profile(),
             prep: crate::prep::PrepPool::new(1),
             peers: Peers::new(),
@@ -1286,8 +1324,7 @@ impl ModelRegistry {
             loaded: LoadedRuntimes::default(),
             startup,
             faults: crate::worker::TestFaults::default(),
-        };
-        Self::with_spawner(&config, spawner, Vec::new(), RuntimeInfo::default())
+        }
     }
 
     /// The hardware profile of this generation and its decode + preprocess thread count (None

@@ -448,14 +448,7 @@ pub(crate) fn recover_missing(root: &Path, target: &Path) -> bool {
 /// Runtime flavor, the CUDA libraries).
 pub(crate) fn runtime_targets(root: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = resources()
-        .filter(|r| {
-            matches!(
-                r.kind,
-                ResourceKind::OpenVinoRuntime
-                    | ResourceKind::OnnxRuntime(_)
-                    | ResourceKind::CudaLibs
-            )
-        })
+        .filter(|r| r.kind.is_runtime())
         .map(|r| root.join(r.dest))
         .collect();
     v.sort();

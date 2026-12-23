@@ -116,6 +116,11 @@ pub struct AppState {
     /// This generation's token, cancelled by `POST /config/restart`: the run loop
     /// (`runner`) then builds the next generation and swaps it in ([`Shared::swap`]).
     pub(crate) restart: CancellationToken,
+    /// The restart is for a runtime that got installed ([`AppState::restart_for_runtime`]).
+    pub(crate) runtime_restart: std::sync::atomic::AtomicBool,
+    /// What a download put in place since this generation started, written by its watcher under
+    /// `apply_lock`. Not an update that waits for the next process.
+    pub(crate) landed: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
     /// The run's stop request (Ctrl-C, SIGTERM, the service's Stop): cancelled once when the
     /// process is going away, never by a generation restart. Long jobs that a restart must not
     /// cut off (a dataset export, an X-AnyLabeling import) stop on this one.
@@ -204,6 +209,8 @@ impl AppState {
             config_path: parts.config_path.clone(),
             log_reload: parts.log_reload.clone(),
             restart,
+            runtime_restart: std::sync::atomic::AtomicBool::new(false),
+            landed: std::sync::Mutex::default(),
             shutdown,
             resources,
             benchmark: parts.benchmark.clone(),
@@ -262,6 +269,16 @@ impl AppState {
     /// What this generation runs now (see [`AppState::running`](field@AppState::running)).
     pub(crate) fn running(&self) -> Arc<Config> {
         self.running.load_full()
+    }
+
+    /// End this generation for one that loads a runtime installed since it started. Like `POST
+    /// /config/restart`, but the next one starts from the live config, not from the file: nobody
+    /// asked for the file to be read again. The flag comes first, because the runner reads it as
+    /// soon as the token is cancelled.
+    pub(crate) fn restart_for_runtime(&self) {
+        self.runtime_restart
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.restart.cancel();
     }
 
     /// The current config: one atomic load that never waits, also not while a save writes the

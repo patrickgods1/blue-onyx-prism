@@ -231,6 +231,7 @@ download progress, e.g. `downloading OpenVINO runtime 42% (18/44 MB)`.
   Device selection is explained in [Devices](devices.md).
 - **When:** models load on a CPU option as soon as one is installed, then the server restarts its
   registry (in the same process, a few seconds) to switch to the better runtime when that arrives.
+  The same happens when you switch a model to a runtime that is already downloaded.
   A second ONNX Runtime flavor (a process can load only one) is downloaded next to the first and
   used after the process restarts.
 - **Where:** next to the executable (`openvino/`, `onnxruntime/<flavor>/` with `active.txt` naming
@@ -295,7 +296,8 @@ blue-onyx-prism fetch --all-for-platform  # everything for this OS/arch (large o
   installed, the `nvidia-cuda-libs` resource (about 1.9 GB on Windows, 1.7 GB on Linux: cudart,
   cuBLAS, cuDNN 9.10 (the last with kernels for GTX 10-series cards), cuFFT, cuRAND, nvJitLink, NVRTC
   from NVIDIA's PyPI wheels) provides them. It is only downloaded with `allow_large_downloads`,
-  `fetch --allow-large` or `fetch --resource nvidia-cuda-libs`, and the libraries are covered by the
+  `fetch --allow-large`, `fetch --resource nvidia-cuda-libs` or its Download button on the Config page, and
+  the libraries are covered by the
   [NVIDIA Software License Agreement](https://docs.nvidia.com/cuda/eula/) (CUDA, cuDNN
   redistributables). TensorRT is never downloaded.
 

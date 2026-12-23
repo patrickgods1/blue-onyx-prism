@@ -6,6 +6,7 @@
 use super::catalog::{self, Platform, Resource, ResourceKind};
 use super::export;
 use super::manager::{self, Job, Status};
+use super::provision::Loaded;
 use super::resolve;
 use super::status::{
     LOCAL_ID_PREFIX, ResourcesCtx, config_entries_using, find, installed_snapshot, is_installed,
@@ -163,26 +164,42 @@ pub fn download(
     let manager = ctx.provisioner.manager_for(config);
     manager.forget(&job.key());
     manager.enqueue(job);
+    let old = update.then(|| installed.installed_version(res.id).unwrap_or("version"));
     Ok(format!(
         "downloading {} ({})",
         res.describe(),
-        match (res.kind, update) {
-            (ResourceKind::Model, true) => format!(
-                "replaces the installed {}; a model using it loads the new file the next time it \
-                 loads (a restart, or a change to its device or family)",
-                installed.installed_version(res.id).unwrap_or("version")
-            ),
-            (ResourceKind::Model, false) => {
-                "add it to the config when it is installed".to_string()
-            }
-            (_, true) => format!(
-                "replaces the installed {}; if that one is in use now, restart the service or the \
-                 program to use the new one",
-                installed.installed_version(res.id).unwrap_or("version")
-            ),
-            (_, false) => "used after the next restart".to_string(),
-        }
+        after_download(res.kind, old, ctx.loaded())
     ))
+}
+
+/// What becomes of a download of `kind` when it is done. `old`: the installed version it replaces.
+fn after_download(kind: ResourceKind, old: Option<&str>, loaded: Loaded) -> String {
+    let cuda = match kind {
+        ResourceKind::CudaLibs | ResourceKind::OnnxRuntime(catalog::Flavor::Cuda) => {
+            "; CUDA needs both ONNX Runtime CUDA and the NVIDIA libraries"
+        }
+        _ => "",
+    };
+    match (kind, old) {
+        (ResourceKind::Model, Some(old)) => format!(
+            "replaces the installed {old}; a model using it loads the new file the next time it \
+             loads (a restart, or a change to its device or family)"
+        ),
+        (ResourceKind::Model, None) => "add it to the config when it is installed".to_string(),
+        (_, Some(old)) => format!(
+            "replaces the installed {old}; if that one is in use now, restart the service or the \
+             program to use the new one"
+        ),
+        (kind, None) if loaded.rules_out(kind) => format!(
+            "this process keeps the runtime libraries it loaded first; restart the service or \
+             the program to use what was downloaded, Restart server is not enough{cuda}"
+        ),
+        (kind, None) if kind.is_runtime() => format!(
+            "if a model needs it, the server restarts by itself to load it; if not, it is loaded \
+             when you switch a model to it or restart the server{cuda}"
+        ),
+        (_, None) => "used the next time it is needed, without a restart".to_string(),
+    }
 }
 
 /// What [`remove`] did.
@@ -1675,5 +1692,46 @@ mod remove_tests {
         );
         assert!(!root.0.join("models/kept.onnx").exists());
         assert_eq!(names(&c), ["a"]);
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use crate::resources::catalog::Flavor;
+
+    /// CUDA is of no use with one of its two downloads, also while another library is held.
+    #[test]
+    fn a_download_says_what_becomes_of_it() {
+        let cuda = "; CUDA needs both ONNX Runtime CUDA and the NVIDIA libraries";
+        let held = Loaded {
+            ort_held: true,
+            ..Default::default()
+        };
+        for (kind, note) in [
+            (ResourceKind::OnnxRuntime(Flavor::Cuda), cuda),
+            (ResourceKind::CudaLibs, cuda),
+            (ResourceKind::OnnxRuntime(Flavor::Cpu), ""),
+        ] {
+            assert_eq!(
+                after_download(kind, None, Loaded::default()),
+                format!(
+                    "if a model needs it, the server restarts by itself to load it; if not, it is \
+                     loaded when you switch a model to it or restart the server{note}"
+                )
+            );
+            assert_eq!(
+                after_download(kind, None, held),
+                format!(
+                    "this process keeps the runtime libraries it loaded first; restart the \
+                     service or the program to use what was downloaded, Restart server is not \
+                     enough{note}"
+                )
+            );
+        }
+        for kind in [ResourceKind::BenchImages, ResourceKind::Tool] {
+            let text = after_download(kind, None, held);
+            assert_eq!(text, "used the next time it is needed, without a restart");
+        }
     }
 }

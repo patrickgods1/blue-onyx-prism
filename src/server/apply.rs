@@ -2,6 +2,8 @@
 
 use super::AppState;
 use crate::config::Config;
+use crate::resources::catalog::{self, Platform};
+use crate::resources::provision::runtime_to_load;
 use crate::sync::LockExt;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -16,6 +18,9 @@ pub(crate) struct Applied {
     pub queued: Vec<String>,
     /// Models whose change could not be applied (they stay pending).
     pub errors: Vec<String>,
+    /// Id of a runtime a model needs that only a new generation loads: one was asked for
+    /// ([`crate::resources::provision::runtime_to_load`]).
+    pub to_load: Option<&'static str>,
 }
 
 impl Applied {
@@ -38,9 +43,17 @@ impl Applied {
         if !self.queued.is_empty() {
             parts.push(format!(
                 "Downloading {} for the new device setting; the model serves on what it can \
-                 meanwhile and switches when the download is installed (progress on the home \
+                 meanwhile and switches when the download is installed; a second build of ONNX \
+                 Runtime only after the service or the program is restarted (progress on the home \
                  and Config pages).",
                 self.queued.join(", ")
+            ));
+        }
+        if let Some(id) = self.to_load {
+            let here = Platform::current();
+            let title = catalog::find(id, here.os, here.arch).map_or(id, |r| r.title);
+            parts.push(format!(
+                "The server restarts to load {title} (already installed)."
             ));
         }
         if !self.errors.is_empty() {
@@ -60,19 +73,19 @@ impl Applied {
 ///   default model swap at once ([`ModelRegistry::apply_live`]).
 ///
 /// Runtime-level globals keep their running values until a restart. Idempotent; one at a
-/// time.
+/// time. It may end this generation: when a model needs a runtime that got installed since the
+/// generation started, a new one is asked for ([`AppState::restart_for_runtime`]).
 pub(crate) fn apply_config(state: &AppState) -> Applied {
-    let held = state.apply_lock.lock_recover();
-    apply_config_locked(state, &held)
+    apply_config_locked(state, state.apply_lock.lock_recover())
 }
 
-/// [`apply_config`] for a caller that holds `state.apply_lock` (the guard proves it): a save
+/// [`apply_config`] for a caller that holds `state.apply_lock` (`held`, released here): a save
 /// writes and applies under one lock, so no other applier (a page's config sync, the runner
 /// after a restart) applies its edit in between and leaves its message without what it
 /// reloaded.
 pub(crate) fn apply_config_locked(
     state: &AppState,
-    _held: &std::sync::MutexGuard<'_, ()>,
+    held: std::sync::MutexGuard<'_, ()>,
 ) -> Applied {
     let (revision, current) = state.config.snapshot();
     let running = state.running();
@@ -117,6 +130,14 @@ pub(crate) fn apply_config_locked(
                 }
             }
         }
+        // Not after a refused change (two models of one name): the new generation would refuse the
+        // whole config for it, and go back to the one that ran.
+        if let (Some(ctx), Some(plan)) = (&state.resources, &provision)
+            && out.errors.is_empty()
+        {
+            let landed = state.landed.lock_recover();
+            out.to_load = runtime_to_load(&ctx.provision, plan, &landed, ctx.loaded());
+        }
     } else {
         // Registries built from handles cannot spawn workers: the changes stay pending.
         for name in &names {
@@ -134,6 +155,14 @@ pub(crate) fn apply_config_locked(
     state
         .applied_revision
         .store(revision, std::sync::atomic::Ordering::Release);
+    drop(held);
+    if let Some(id) = out.to_load {
+        info!(
+            resource = id,
+            "a model needs a runtime installed since the last start; the server restarts to load it"
+        );
+        state.restart_for_runtime();
+    }
     out
 }
 
@@ -530,5 +559,158 @@ mod tests {
         .await;
         let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(j["restartNeeded"], false);
+    }
+
+    /// A state on the fake runtime whose generation started without OpenVINO, which was put in
+    /// place since; its model is switched off.
+    fn state_with_a_new_runtime(dir: &std::path::Path) -> Arc<AppState> {
+        use crate::resources::provision::Provisioner;
+        use crate::resources::status::ResourcesCtx;
+        let model = dir.join("m.onnx");
+        std::fs::write(&model, b"fake").unwrap();
+        // Any ONNX Runtime will do: the model's CPU fallback must not be missing.
+        let ort = dir.join("onnxruntime").join("cpu");
+        std::fs::create_dir_all(&ort).unwrap();
+        std::fs::write(
+            ort.join(crate::backend::libs::ort_library_file_name()),
+            b"x",
+        )
+        .unwrap();
+        let config = Config {
+            download_dir: Some(dir.to_path_buf()),
+            onnxruntime_dir: Some(ort),
+            models: vec![crate::config::ModelConfig {
+                name: Some("m".into()),
+                path: model,
+                device: Some("openvino:cpu".into()),
+                enabled: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let provisioner = Arc::new(Provisioner::new());
+        let provision = Arc::new(provisioner.prepare(&config, None));
+        assert!(!provision.has_needs());
+        let registry = crate::registry::ModelRegistry::fake_for_test(
+            &config,
+            Some(&provision),
+            Default::default(),
+            Default::default(),
+        );
+        let mut state = AppState::new(
+            Arc::new(registry),
+            Arc::new(crate::metrics::Metrics::new("0")),
+            config,
+            dir.join("cfg.json"),
+        );
+        state.resources = Some(ResourcesCtx {
+            provisioner,
+            provision,
+            openvino_loaded: false,
+            ort_loaded: None,
+        });
+        let openvino = dir.join("openvino");
+        std::fs::create_dir_all(&openvino).unwrap();
+        // This version: an older one would be updated, by a real download.
+        let here = Platform::current();
+        let version = catalog::openvino_runtime(here.os, here.arch)
+            .unwrap()
+            .version;
+        std::fs::write(openvino.join("VERSION"), version).unwrap();
+        Arc::new(state)
+    }
+
+    /// Whoever applies the change asks for the generation that loads the runtime: a save, which
+    /// says so, and a page's poll that finds the file edited.
+    #[test]
+    fn a_change_to_a_runtime_installed_since_the_start_restarts_the_server() {
+        use std::sync::atomic::Ordering;
+        let asked = |s: &AppState| {
+            assert_eq!(
+                s.restart.is_cancelled(),
+                s.runtime_restart.load(Ordering::SeqCst)
+            );
+            s.restart.is_cancelled()
+        };
+        let on = |c: &mut Config| {
+            c.models[0].enabled = true;
+            Ok(())
+        };
+        let dir = crate::test_dirs::TempDir::new("apply-runtime");
+        let state = state_with_a_new_runtime(&dir);
+        let text = "The server restarts to load OpenVINO runtime (already installed).";
+        let msg = crate::server::save_config(&state, "test", |c| {
+            c.confidence_threshold = 0.61;
+            Ok(())
+        });
+        assert!(!msg.unwrap().contains(text));
+        assert!(!asked(&state), "no model was reloaded");
+        let msg = crate::server::save_config(&state, "test", on).unwrap();
+        assert!(msg.contains(text), "{msg}");
+        assert!(asked(&state));
+        state.registry.shutdown();
+
+        let dir = crate::test_dirs::TempDir::new("apply-runtime");
+        let state = state_with_a_new_runtime(&dir);
+        state.config.update("test", on).unwrap();
+        assert!(!asked(&state));
+        crate::server::live::payload(&state);
+        assert!(asked(&state));
+        state.registry.shutdown();
+    }
+
+    /// That restart applies what waited for one, so the message asks for none by hand; only a
+    /// setting for the next process still waits.
+    #[test]
+    fn the_message_of_a_restart_for_a_runtime_asks_for_no_other() {
+        for (port, rest) in [
+            (None, ""),
+            (Some(4321), "Restart the service or the program to apply"),
+        ] {
+            let dir = crate::test_dirs::TempDir::new("apply-runtime-message");
+            let state = state_with_a_new_runtime(&dir);
+            let msg = crate::server::save_config(&state, "test", |c| {
+                c.models[0].enabled = true;
+                c.intra_threads = 3;
+                c.port = port.unwrap_or(c.port);
+                Ok(())
+            });
+            let msg = msg.unwrap();
+            assert!(!msg.contains("Downloading"), "{msg}");
+            assert!(msg.contains("The server restarts to load"), "{msg}");
+            assert!(msg.contains(rest), "{msg}");
+            assert!(!msg.contains("Restart the server"), "{msg}");
+            assert_eq!(msg.contains("still waits"), port.is_some(), "{msg}");
+            state.registry.shutdown();
+        }
+    }
+
+    /// A device applied from the benchmark page: its answer tells of the restart the save asked
+    /// for. (Without the feature `ort:cpu` runs on OpenVINO, so the first save asks already.)
+    #[cfg(feature = "onnxruntime")]
+    #[tokio::test]
+    async fn a_benchmark_device_on_an_installed_runtime_says_the_server_restarts() {
+        let dir = crate::test_dirs::TempDir::new("apply-runtime-benchmark");
+        let state = state_with_a_new_runtime(&dir);
+        let on = |c: &mut Config| {
+            c.models[0].enabled = true;
+            c.models[0].device = Some("ort:cpu".into());
+            Ok(())
+        };
+        let msg = crate::server::save_config(&state, "test", on).unwrap();
+        assert!(!state.restart.is_cancelled(), "{msg}");
+        assert!(!msg.contains("Downloading"), "a real download: {msg}");
+        let form = "model=m&device=openvino:cpu";
+        let (s, _, b) = call(&state, post_form("/v1/benchmark/apply", form, false)).await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let j: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert!(state.restart.is_cancelled(), "{j}");
+        let msg = j["message"].as_str().unwrap();
+        let text =
+            " The server restarts by itself to load a runtime a model needs (already installed).";
+        assert!(msg.ends_with(text), "{msg}");
+        assert_eq!(j["restarting"], true);
+        assert_eq!(j["needsRestart"], false);
+        state.registry.shutdown();
     }
 }

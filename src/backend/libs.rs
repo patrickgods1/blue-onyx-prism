@@ -1137,6 +1137,12 @@ pub(crate) fn cuda_libs_preloaded() -> Option<PathBuf> {
         .map(|(d, _)| d.clone())
 }
 
+/// This process has tried to preload the CUDA libraries. It keeps the result, also one where nothing
+/// loaded, and does not preload them again.
+pub(crate) fn cuda_libs_tried() -> bool {
+    CUDA_PRELOADED.lock_recover().is_some()
+}
+
 /// Preload every CUDA library in `dir` by absolute path (see the section comment), in
 /// [`cuda_preload_order`], retrying failures until no pass makes progress. Runs once per
 /// process; later calls return the first result. The libraries stay loaded for the process.
@@ -2142,9 +2148,17 @@ mod tests {
 
     #[test]
     fn cuda_preload_of_an_empty_dir_reports_nothing() {
+        // The process keeps the result.
+        if !crate::test_dirs::in_own_process(
+            "backend::libs::tests::cuda_preload_of_an_empty_dir_reports_nothing",
+        ) {
+            return;
+        }
         let dir = crate::test_dirs::TempDir::new("cudalibs");
+        assert!(!cuda_libs_tried());
         let r = preload_cuda_libs(&dir).unwrap();
         assert!(r.loaded.is_empty() && r.failed.is_empty(), "{r:?}");
+        assert!(cuda_libs_tried() && cuda_libs_preloaded().is_none());
     }
 
     #[test]

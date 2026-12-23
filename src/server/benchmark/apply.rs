@@ -176,6 +176,16 @@ fn device_outcome(
     if state.config_read().force_cpu {
         message.push_str(" Note: Force CPU is on and overrides per-model devices.");
     }
+    if state
+        .runtime_restart
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        // `save_config` asked for it. It applies all that was saved.
+        message.push_str(
+            " The server restarts by itself to load a runtime a model needs (already installed).",
+        );
+        return (message, true, false);
+    }
     // `save_config` reloaded the changed models (per-model reload); a change that could not
     // be applied that way stays pending and needs a restart (`restart=1` does it now).
     let pending = crate::config_merge::pending(&state.running(), &state.config_read());

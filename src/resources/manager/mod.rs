@@ -635,6 +635,60 @@ pub enum Event {
     },
 }
 
+/// Who hears of terminal events: a list of its own, so that a listener can be on it before there
+/// is a manager (`provision::Provisioner` owns the service's).
+#[derive(Debug, Clone, Default)]
+pub struct Subscribers(Arc<Mutex<Vec<Sender<Event>>>>);
+
+impl Subscribers {
+    /// Terminal events from now on (installed / failed), until the [`Subscription`] is dropped.
+    pub fn subscribe(&self) -> Subscription {
+        let (tx, events) = crossbeam_channel::unbounded();
+        self.0.lock_recover().push(tx.clone());
+        Subscription {
+            events,
+            tx,
+            list: self.clone(),
+        }
+    }
+
+    pub(crate) fn emit(&self, ev: &Event) {
+        for s in self.0.lock_recover().iter() {
+            // Cannot fail: a listener keeps its receiver until it has left the list.
+            let _ = s.send(ev.clone());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock_recover().len()
+    }
+}
+
+/// A place on a list of [`Subscribers`], given up on drop: a download may be far off, so nothing
+/// else would take the listeners of past generations off the list.
+#[derive(Debug)]
+pub struct Subscription {
+    events: Receiver<Event>,
+    tx: Sender<Event>,
+    list: Subscribers,
+}
+
+impl std::ops::Deref for Subscription {
+    type Target = Receiver<Event>;
+
+    fn deref(&self) -> &Receiver<Event> {
+        &self.events
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut listeners = self.list.0.lock_recover();
+        listeners.retain(|s| !s.same_channel(&self.tx));
+    }
+}
+
 /// Progress hook: called on every state change (downloads at most every 100 ms).
 pub(crate) type ProgressFn = Arc<dyn Fn(&Status) + Send + Sync>;
 
@@ -682,6 +736,8 @@ pub struct ManagerOptions {
     pub max_attempts: Option<u32>,
     /// Sign-in of gated resources.
     pub hf: HfAuth,
+    /// Who hears of terminal events (a list of this manager's own unless given one).
+    pub subscribers: Subscribers,
 }
 
 impl ManagerOptions {
@@ -695,6 +751,7 @@ impl ManagerOptions {
             on_progress: None,
             backoff,
             max_attempts: None,
+            subscribers: Subscribers::default(),
         }
     }
 }
@@ -714,7 +771,6 @@ struct Shared {
     opts: ManagerOptions,
     statuses: Mutex<BTreeMap<String, Status>>,
     changed: Condvar,
-    subscribers: Mutex<Vec<Sender<Event>>>,
     stop: AtomicBool,
     /// Set by [`Manager::shutdown`] and by a [`Manager::cancel`] of the running job; the running
     /// job's download, hash and extraction loops check it (reset when the next job starts).
@@ -836,8 +892,7 @@ impl Shared {
     }
 
     fn emit(&self, ev: Event) {
-        let mut subs = self.subscribers.lock_recover();
-        subs.retain(|s| s.send(ev.clone()).is_ok());
+        self.opts.subscribers.emit(&ev);
     }
 
     /// Mark `job` failed for good (no retry) and tell the subscribers.
@@ -986,7 +1041,6 @@ impl Manager {
             opts,
             statuses: Mutex::new(BTreeMap::new()),
             changed: Condvar::new(),
-            subscribers: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             abort: AtomicBool::new(false),
             cancels: Mutex::new(Cancels::default()),
@@ -1098,11 +1152,8 @@ impl Manager {
     }
 
     /// Terminal events from now on (installed / failed).
-    pub fn subscribe(&self) -> Receiver<Event> {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut subs = self.shared.subscribers.lock_recover();
-        subs.push(tx);
-        rx
+    pub fn subscribe(&self) -> Subscription {
+        self.shared.opts.subscribers.subscribe()
     }
 
     /// Block until every key is final ([`State::is_final`]) or `timeout` passes. Returns the
@@ -1328,6 +1379,8 @@ mod progress;
 mod worker;
 
 pub(crate) use in_use::apply_pending;
+#[cfg(test)]
+pub(crate) use in_use::{Placed, place};
 pub use in_use::{before_load, pending_dir, staged_version};
 pub(crate) use leftovers::{recover_missing, runtime_targets, set_aside_name, sweep_stale};
 pub use progress::*;
