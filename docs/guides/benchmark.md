@@ -10,9 +10,9 @@ cameras. Then, for those who want to check a figure, how each result is computed
    ([Command line](#command-line)), or **Benchmark** in the web UI, step **1 Run**
    ([Web UI](#web-ui)).
 2. Read the ranking on **2 Compare** ([Read the results](#read-the-results)).
-3. Save each model's device (**Use <device>**, **Apply recommended devices to all models** or
-   `--apply`) and its threshold on **3 Tune & save** or with `--apply-threshold`
-   ([Confidence profiles](#confidence-profiles)).
+3. Save each model's device and its threshold on **3 Tune & save**
+   ([Save the device and the threshold](#save-the-device-and-the-threshold)), or on the command line with
+   `--apply` (each model's recommended device) and `--apply-threshold`.
 4. Benchmark on your own reviewed frames, *Your cameras*, once you have some
    ([Your cameras](#your-cameras)).
 
@@ -86,14 +86,16 @@ the FP32 path is active.
 ### Web UI
 
 1. Open **Benchmark** and choose datasets, models, devices and settings on **1 Run**.
-2. **Start**: the run goes in the background, one run at a time, cancelable, with live progress and
+2. **Start benchmark**: the run goes in the background, one run at a time, cancelable, with live progress and
    ETA.
-3. Then **Use <device>** per row, or **Apply recommended devices to all models** (offers a restart).
+3. Read the ranking on **2 Compare** ([Read the results](#read-the-results)).
+4. Save what suits you on **3 Tune & save**
+   ([Save the device and the threshold](#save-the-device-and-the-threshold)).
 
 Benchmarking while serving competes for the CPU/GPU with live requests (each device result records
 them, see *What is timed*).
 
-**Advanced > Save report** writes the same standalone HTML report as `--report` into a folder you
+**Save report** on **2 Compare** writes the same standalone HTML report as `--report` into a folder you
 choose (Browse...) as `benchmark-report-<YYYYMMDD-HHMMSS>.html` (wall time in `timezone`); a folder
 added as a dataset must also be browsable or picked.
 
@@ -282,6 +284,27 @@ blue-onyx-prism benchmark --threshold-search --threshold-objective recall_at_fa:
 The server threshold is what a model reports: Blue Iris may send its own `min_confidence` per
 request (when it does, it replaces the server threshold for that request), and each camera's
 minimum confidence filters the returned objects again on top.
+
+### Save the device and the threshold
+
+One model:
+
+1. On **3 Tune & save**, choose the *Model*, the device to tune (*on*) and the *Images*.
+2. Move the *Threshold* slider, or leave it at the suggested value.
+3. Under *Run <model> on*, pick the device the model shall run on. The one marked *in use* is the current one.
+   A threshold counts only on the device it was saved for, so pick the device you tune.
+4. Press **Save <threshold> for <model> on <device>**.
+
+All models at once, in the table *All models and devices* below it:
+
+1. Pick each model's device under *Run on*. It starts at the device the model runs on now, not at the
+   benchmark's recommendation. That one is on the Config page, in the model's row ("benchmark recommends
+   ...").
+2. Press **Save all suggested and use chosen devices**, or **Save thresholds only** to leave the devices
+   alone.
+
+A new device applies at once where it can; else the answer says that it waits for a restart and shows
+**Restart now**. **Undo** beside the answer puts the previous values back.
 
 ### Confidence search
 

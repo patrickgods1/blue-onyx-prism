@@ -8,6 +8,7 @@ Where to read about each part of Blue Onyx Prism, by what you want to do. The
 | To | Read |
 |---|---|
 | Install it (installer, archive, service, Docker) and connect Blue Iris | [Installing and running](guides/install.md) |
+| Upgrade to a new version | [Upgrading](guides/install.md#upgrading) |
 | Choose the GPU or CPU a model runs on | [Devices and hardware](guides/devices.md) |
 | Serve several models, add your own, export more | [Models](guides/models.md) |
 | Sign in, HTTPS, who may connect | [HTTPS, network access and accounts](guides/network-and-accounts.md) |
