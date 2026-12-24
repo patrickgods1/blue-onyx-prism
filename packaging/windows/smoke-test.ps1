@@ -449,13 +449,16 @@ function Assert-DeleteRace([string]$Log) {
     }
 
     Reset-Canary
+    # How often rd is caught depends on the machine: mostly at try 1 or 2, on some not in 10 tries. So
+    # the control has a time limit instead of a number of tries (about 2 s each).
     $caught = $false
-    for ($try = 1; $try -le 10 -and -not $caught; $try++) {
+    $deadline = (Get-Date).AddMinutes(5)
+    for ($try = 1; -not $caught -and (Get-Date) -lt $deadline; $try++) {
         $r = Invoke-Race { param($root) & cmd.exe /d /c rd /s /q "$root" 2>&1 }
         $caught = -not (Test-CanaryWhole)
         Write-Host "rd /s /q raced ($try): racer $($r.Racer), canary whole $(-not $caught)"
     }
-    if (-not $caught) { Fail "rd /s /q was never caught following a mount point the racer made: the race proves nothing about the MSI's delete" @($Log) }
+    if (-not $caught) { Fail "rd /s /q was never caught following a mount point the racer made, in $($try - 1) tries: the race proves nothing about the MSI's delete" @($Log) }
     Reset-Canary
 
     for ($try = 1; $try -le 5; $try++) {
