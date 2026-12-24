@@ -663,10 +663,99 @@ fn an_unchecked_file_is_left_alone_where_a_box_waits_for_a_decision() {
     says(&r, 2, 2);
 }
 
-/// The boxes left out are gone from the label file, so the log keeps them, also of an import that was
-/// stopped and gives no report.
+/// A box the file showed and that was removed there, with another box on the object kept: a duplicate.
 #[test]
-fn the_boxes_left_out_are_in_the_log() {
+fn one_of_two_stacked_boxes_removed_from_the_file_is_a_duplicate() {
+    let t = Trip::new();
+    let person = auto_box("person", 0.9, Triage::Accept);
+    let twin = at(person.clone(), [5.0, 2.0, 33.0, 40.0]);
+    t.frame("a", vec![twin, person]);
+    t.export();
+    remove_first(&t, "a");
+    let r = t.import();
+    assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
+    assert_eq!(t.labels("a").rejected().count(), 1);
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// Two people side by side, one of them not known to have been in the file: the other's rectangle does
+/// not cover that up.
+#[test]
+fn a_box_beside_another_boxs_rectangle_is_left_out_and_told() {
+    let t = Trip::new();
+    let beside = at(
+        auto_box("person", 0.4, Triage::Review),
+        [16.0, 2.0, 44.0, 40.0],
+    );
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), beside]);
+    t.export();
+    std::fs::remove_file(t.record()).unwrap();
+    let before = t.labels("a");
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), UNCHECKED, "{r:?}");
+    assert_eq!(t.labels("a"), before);
+    t.edit("a", check);
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    says(&r, 1, 1);
+    assert_eq!(t.labels("a").boxes.len(), 1);
+}
+
+/// A flagged object the person drew in the file is a label now: nothing is missing.
+#[test]
+fn a_flagged_box_drawn_anew_in_the_file_is_a_duplicate() {
+    let t = Trip::new();
+    let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), flagged]);
+    t.export();
+    t.edit("a", |v| {
+        let mut dog = v["shapes"][0].clone();
+        dog["label"] = "dog".into();
+        dog["points"] = serde_json::json!([[40.0, 10.0], [60.0, 26.0]]);
+        v["shapes"].as_array_mut().unwrap().push(dog);
+    });
+    let r = t.import_unchecked_too();
+    assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
+    let l = t.labels("a");
+    assert_eq!(labelled(&l), ["dog", "person"]);
+    assert_eq!(l.rejected().count(), 1);
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// A box drawn in Review after the export goes with the labels Import anyway replaces; that is told.
+#[test]
+fn a_box_drawn_after_the_export_is_told_when_it_is_replaced() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.review("a", add_dog);
+    t.edit("a", relabel);
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    says(&r, 1, 1);
+}
+
+/// A frame reviewed since is a question also for an unchecked file: a person saved it with the box a
+/// run accepted at a parked spot.
+#[test]
+fn an_unchecked_file_of_a_reviewed_frame_is_a_clash() {
+    let t = Trip::new();
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.export();
+    let mut car = at(auto_box("car", 0.9, Triage::Accept), CAR);
+    car.state = BoxState::Accepted;
+    car.reason = Some(super::super::spots::PARKED_REASON.into());
+    t.review("a", |f| f.boxes.push(car));
+    t.edit("a", relabel);
+    let r = t.import_unchecked_too();
+    assert_eq!(clash(&r).why, ClashWhy::ChangedSinceExport);
+}
+
+/// The log names each frame with a box left out, also of an import that was stopped and gives no
+/// report. It holds no label: the diagnostics zip takes the log.
+#[test]
+fn a_frame_with_boxes_left_out_is_in_the_log() {
     use tracing_subscriber::layer::SubscriberExt as _;
     let t = Trip::new();
     for stem in ["a", "b"] {
@@ -687,17 +776,16 @@ fn the_boxes_left_out_are_in_the_log() {
         looked.get() >= 1
     });
     assert!(export::is_stopped(&stopped.unwrap_err()));
-    let lines: Vec<String> = logged
-        .since(0, None, 1000)
-        .entries
-        .into_iter()
-        .map(|e| e.message)
-        .filter(|m| m.contains("left out"))
-        .collect();
+    let mut lines = logged.since(0, None, 1000).entries;
+    lines.retain(|e| e.message.contains("left out"));
     assert_eq!(lines.len(), 1, "{lines:?}");
-    for says in ["ir/cam/2026-10-21/a.jpg", "dog [40.0, 10.0, 60.0, 30.0]"] {
-        assert!(lines[0].contains(says), "{lines:?}");
-    }
+    let (level, text) = (lines[0].level, &lines[0].message);
+    assert_eq!(level, "WARN");
+    assert!(
+        text.contains("ir/cam/2026-10-21/a.jpg: 1 box(es)"),
+        "{text}"
+    );
+    assert!(!text.contains("dog") && !text.contains("40"), "{text}");
 }
 
 #[test]

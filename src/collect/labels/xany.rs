@@ -24,7 +24,7 @@
 //!
 //! A model or auto box the file does not hold was rejected there, unless the file never showed it: such a
 //! box is left out of the labels, no rejection ([`leave_out_unseen`]). An unchecked file does not import
-//! where that would lose a box nobody decided on.
+//! where that would lose a box nobody decided on, unless the frame was reviewed.
 //!
 //! A frame has one file: `<flat name>.json`, else the first that names it. Any other is an error.
 //!
@@ -39,8 +39,8 @@ use super::export::{flat_name, parse_flat_name};
 use super::repeats::same_object;
 use super::spots::PARKED_REASON;
 use super::{
-    BoxState, Frame, LabelBox, LabelFile, RejectReason, Source, Status, covers, iou, normalize,
-    resolve_pending,
+    BoxState, Frame, LabelBox, LabelFile, Source, Status, covers, iou, normalize, resolve_pending,
+    stacks,
 };
 use crate::collect::layout::Rel;
 use crate::collect::record::Record;
@@ -280,7 +280,7 @@ fn brings_back_a_reject(saved: Option<&LabelFile>, rects: &[Rect]) -> bool {
 }
 
 /// Whether nobody decided on `b`: it is pending, or a run accepted it at a parked spot.
-fn is_undecided(b: &LabelBox) -> bool {
+fn awaits_decision(b: &LabelBox) -> bool {
     b.state == BoxState::Pending
         || (b.state == BoxState::Accepted && b.reason.as_deref() == Some(PARKED_REASON))
 }
@@ -288,17 +288,21 @@ fn is_undecided(b: &LabelBox) -> bool {
 /// Whether one of `rects` is a box of the object of `b` ([`same_object`], [`covers`]), so that `b` was
 /// adjusted there or is a second box on it. [`covers`] and not the tighter stack rule of the Review
 /// tab: a box drawn anew over a loose one still says that the object is real.
-fn is_covered(b: &LabelBox, rects: &[Rect]) -> bool {
+fn is_covered<'a>(b: &LabelBox, rects: impl IntoIterator<Item = &'a Rect>) -> bool {
     rects
-        .iter()
+        .into_iter()
         .any(|(label, bbox, ..)| same_object(label, &b.label) && covers(bbox, &b.bbox))
 }
 
-/// Take out of `base` the model and auto boxes that no rectangle is and that the file did not show by
-/// its entry in the record, `exported`: found by a run or accepted in Review after the export, or left
-/// out of the export for a decision. [`apply_import`] would make each a rejection by a person who never
-/// saw it, and so a hard negative. When the record does not say what the file showed, those nobody
-/// decided on are taken out, but for one a rectangle covers.
+/// Take out of `base` the boxes that no rectangle is and that the file did not show by its entry in
+/// the record, `exported`: found by a run, accepted or drawn in Review after the export, or left out of
+/// the export for a decision. [`apply_import`] would make a model or auto box among them a rejection by
+/// a person who never saw it, and so a hard negative. When the record does not say what the file
+/// showed, those nobody decided on are taken out.
+///
+/// A box covered by a rectangle that is no existing box stays: a person drew that object, so
+/// [`apply_import`] makes it a duplicate. A rectangle that is another box says nothing of this one,
+/// which may be a second object nobody saw.
 ///
 /// They are not kept as dismissed ([`super::bulk::is_dismissal`]): each of those marks names a rule that
 /// set the box aside, which none did here. Returns those that a save would have made labels, so
@@ -308,14 +312,19 @@ fn leave_out_unseen(
     rects: &[Rect],
     exported: Option<&Entry>,
 ) -> Result<Vec<LabelBox>> {
-    let matched: BTreeSet<usize> = matches(&base.boxes, rects).into_iter().flatten().collect();
+    let matches = matches(&base.boxes, rects);
+    let drawn: Vec<&Rect> = rects
+        .iter()
+        .zip(&matches)
+        .filter_map(|(r, i)| i.is_none().then_some(r))
+        .collect();
     let mut left_out = Vec::new();
     let mut kept = Vec::with_capacity(base.boxes.len());
     for (i, b) in std::mem::take(&mut base.boxes).into_iter().enumerate() {
-        let settled =
-            matched.contains(&i) || b.source == Source::Human || b.state == BoxState::Rejected;
+        let settled = matches.contains(&Some(i)) || b.state == BoxState::Rejected;
         let shown = exported.map_or(Ok(None), |e| e.showed(&b))?;
-        if settled || shown.unwrap_or_else(|| !is_undecided(&b) || is_covered(&b, rects)) {
+        let seen = shown.unwrap_or_else(|| !awaits_decision(&b));
+        if settled || seen || is_covered(&b, drawn.iter().copied()) {
             kept.push(b);
         } else if resolve_pending(&b) != BoxState::Rejected {
             left_out.push(b);
@@ -333,7 +342,7 @@ fn leave_out_unseen(
 /// - any other rectangle is a new human box (`added`);
 /// - every box of `base` no rectangle matched is dropped (a human box) or rejected (a model or auto
 ///   box: hard-negative evidence, unless a rectangle covers it ([`is_covered`]): then the object is
-///   real and the box a [`RejectReason::Duplicate`]);
+///   real and the box a duplicate, [`stacks::mark`]);
 /// - `empty_confirmed` = no rectangle;
 /// - what the jobs and the page keep on the frame (`overlaps_checked`, the overlap and refine
 ///   suggestions, `review_pick`, the `auto_run` marker) carried over from `base`.
@@ -389,7 +398,9 @@ pub fn apply_import(base: LabelFile, rects: &[Rect]) -> LabelFile {
             }
             if b.state != BoxState::Rejected {
                 b.state = BoxState::Rejected;
-                b.reject_reason = is_covered(&b, rects).then_some(RejectReason::Duplicate);
+                if is_covered(&b, rects) {
+                    stacks::mark(&mut b);
+                }
             }
             Some(b)
         })
@@ -598,8 +609,8 @@ fn json_files(src: &Path) -> Result<BTreeSet<String>> {
 
 /// What [`Importer::decide`] made of a file; an [`Entry`] is the frame's new one in the record.
 enum Outcome {
-    /// With the boxes left out ([`leave_out_unseen`]).
-    Imported(Entry, Vec<LabelBox>),
+    /// With the number of boxes left out ([`leave_out_unseen`]).
+    Imported(Entry, usize),
     Same(Entry),
     Untouched,
     /// An unchecked file: an import would leave out boxes nobody decided on.
@@ -708,19 +719,14 @@ impl Importer<'_> {
         match outcome {
             Some(Outcome::Imported(e, left_out)) => {
                 self.report.imported += 1;
-                if !left_out.is_empty() {
+                if left_out > 0 {
                     let frame = frame.rel.jpg();
-                    let boxes: Vec<String> = left_out
-                        .iter()
-                        .map(|b| format!("{} {:?}", b.label, b.bbox))
-                        .collect();
-                    tracing::info!(
-                        "X-AnyLabeling import: {frame}: {} box(es) left out, not known to have been \
-                         in the file: {}",
-                        boxes.len(),
-                        boxes.join(", ")
+                    // No class and no place: the diagnostics zip takes the log and holds no labels.
+                    tracing::warn!(
+                        "X-AnyLabeling import: {frame}: {left_out} box(es) left out, not known to \
+                         have been in the file"
                     );
-                    self.left_out += boxes.len();
+                    self.left_out += left_out;
                     self.left_out_on.push(frame);
                 }
                 self.record.set(flat, e);
@@ -784,7 +790,8 @@ impl Importer<'_> {
         {
             return Ok((Outcome::Untouched, None));
         }
-        if !checked && left_out.iter().any(is_undecided) {
+        let reviewed = saved.as_ref().is_some_and(|f| f.status == Status::Reviewed);
+        if !checked && !reviewed && left_out.iter().any(awaits_decision) {
             return Ok((Outcome::Unseen, None));
         }
         // Only now: a file nobody touched is no error when its class went since the export.
@@ -809,7 +816,7 @@ impl Importer<'_> {
             return Ok((Outcome::Clash(clash), None));
         }
         let entry = Entry::of(Some(&new), rects, checked)?;
-        Ok((Outcome::Imported(entry, left_out), Some(new)))
+        Ok((Outcome::Imported(entry, left_out.len()), Some(new)))
     }
 
     /// The report, with the notes that count files.
@@ -841,9 +848,9 @@ impl Importer<'_> {
             r.notes.push(format!(
                 "{} box(es) that a save in Review would have made labels were left out on {} \
                  frame(s), not counted as rejected, because the files are not known to have shown \
-                 them: they were found or accepted after the export, they waited for a decision, or \
+                 them: they were found, accepted or drawn after the export, they waited for a decision, or \
                  the folder has no record of what its files showed (an export of an older version). \
-                 The log lists each box. Look at these frames in Review if they may lack a label: {}.",
+                 The log names each of these frames. Look at them in Review if they may lack a label: {}.",
                 self.left_out,
                 self.left_out_on.len(),
                 first_names(&self.left_out_on)
