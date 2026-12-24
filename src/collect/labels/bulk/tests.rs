@@ -10,19 +10,19 @@ use super::*;
 // first LISTED of them.
 #[test]
 fn listed_counts_all_and_a_dry_run_names_the_first() {
-    let found: Vec<(String, ())> = (0..LISTED + 3).map(|i| (format!("f{i}"), ())).collect();
+    let names: Vec<String> = (0..LISTED + 3).map(|i| format!("f{i}")).collect();
+    let found: Vec<(String, ())> = names.iter().map(|n| (n.clone(), ())).collect();
     let dry = listed(&found, true);
     assert_eq!(dry.eligible, LISTED + 3);
-    let first: Vec<String> = (0..LISTED).map(|i| format!("f{i}")).collect();
-    assert_eq!(dry.done, first);
+    assert_eq!(dry.done, names[..LISTED].to_vec());
     assert_eq!(dry.done_count, 0);
     let real = listed(&found, false);
     assert_eq!(real.eligible, LISTED + 3);
     assert!(real.done.is_empty() && real.failed.is_empty());
     let none = listed::<()>(&[], true);
     assert_eq!((none.eligible, none.done.len()), (0, 0));
-    assert!(first_names(&eligible).ends_with("f18, f19 and 3 more"));
-    assert_eq!(first_names(&eligible[..2]), "f0, f1");
+    assert!(first_names(&names).ends_with("f18, f19 and 3 more"));
+    assert_eq!(first_names(&names[..2]), "f0, f1");
 }
 
 #[test]
