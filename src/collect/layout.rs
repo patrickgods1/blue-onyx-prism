@@ -6,11 +6,12 @@
 //! alike ([`crate::clock::parse_frame_stamp`]).
 //!
 //! Its parts:
-//! - `names`: the folder and file names, and the check every path from outside goes through;
+//! - `names`: the folder and file names, the listing of the day folders, and the check every path from
+//!   outside goes through;
 //! - `lines`: reading, appending to and replacing the JSONL files;
 //! - `summary`: what the folder holds, rebuilt from the index files;
 //! - `index`: a day folder's `index.jsonl` and the dataset's index lock;
-//! - `frame`: writing one frame;
+//! - `frame`: making the dataset's folders and writing one frame;
 //! - `review_queue`: `review-queue.jsonl`.
 //!
 //! This file holds what they share: the lock on a file of the dataset folder (`folder_lock`), when a
