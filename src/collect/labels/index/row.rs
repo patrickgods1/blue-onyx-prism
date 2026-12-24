@@ -185,12 +185,12 @@ pub(super) struct Names {
     /// Bucket lists as their line holds them: the order is shown, and a bucket can repeat.
     buckets: Table<[Bucket]>,
     /// Sets of class names ([`queue::frame_labels`]), sorted, each with how sure the frame is of
-    /// it in hundredths ([`queue::frame_confidence`]).
+    /// it in hundredths (`queue::frame_classes::frame_confidence`).
     classes: Table<[(Name, u8)]>,
     /// The training boxes of a frame, per class with their count.
     training: Table<[(Name, u32)]>,
     /// What `auto=refine` reads of a frame: per entry of [`REFINE_KINDS`], its live suggestions and
-    /// the strongest one's strength ([`queue::refine_open`]). Empty: none live, the common case.
+    /// the strongest one's strength (`queue::filters::refine_open`). Empty: none live, the common case.
     refine: Table<[(u16, u16)]>,
     /// The labels models and auto-labelers proposed on a frame and a reviewer decided on
     /// ([`queue::proposed_labels`]), in label order: what `balance=` weighs a camera's class by.
