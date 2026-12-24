@@ -3,8 +3,9 @@
 Releases are built by `.github/workflows/release.yml` (Windows, Linux, macOS archives plus the
 native installers: MSI, deb, rpm and pkg, with a `.sha256` each) and published by hand from the
 draft it creates. Each build job installs, checks and uninstalls its installers on the runner
-(`packaging/smoke-test-installers.sh`), then the service from its archive
-(`packaging/release/archive-smoke-test.sh`, on Windows `packaging/windows/zip-smoke-test.ps1`); a failed
+(`packaging/smoke-test-installers.sh`). On Linux and macOS it then does the same with the service from the
+archive it uploads (`packaging/release/archive-smoke-test.sh`). On Windows it tests the archive's install
+scripts with this build's programs, not the `.zip` itself (`packaging/windows/zip-smoke-test.ps1`). A failed
 smoke test fails the release.
 
 ## Keeping dependencies current

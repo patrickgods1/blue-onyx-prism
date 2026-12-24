@@ -16,7 +16,6 @@ fi
 DEB="$(realpath "$1")"
 RPM="$(realpath "$2")"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# DATA, CONFIG, RETRY, FEDORA, check_service, leftovers, orphans.
 # shellcheck source=packaging/unix-test-lib.sh
 . "$REPO/packaging/unix-test-lib.sh"
 UNIT=blue-onyx-prism
@@ -69,9 +68,9 @@ id -u blueonyx >/dev/null 2>&1 || fail "user blueonyx missing"
 [ -f /opt/blue-onyx-prism/scripts/train_model.py ] || fail "train_model.py missing"
 [ -f /usr/lib/systemd/system/$UNIT.service ] || fail "unit missing"
 
-check_service
+check_service "after the install"
+check_leftovers_scan "${DEB%/*}" "${RPM%/*}"
 
-sudo test -f "$CONFIG" || fail "config $CONFIG missing"
 [ "$(sudo stat -c %U:%G "$CONFIG")" = blueonyx:blueonyx ] || fail "config not owned by blueonyx"
 sudo grep -Eq '"download_dir"[[:space:]]*:[[:space:]]*"' "$CONFIG" || fail "config lacks download_dir"
 # The service rewrites the config on first start with every key ("openvino_dir": null): only a
@@ -109,7 +108,7 @@ sudo useradd --system --uid "$NEW_UID" --user-group --no-create-home --home-dir 
 as_root make_targets
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
 # dpkg calls this like an upgrade, but the removal disabled the unit.
-check_service
+check_service "after the reinstall"
 [ "$(sudo stat -c %u "$SEED")" = "$NEW_UID" ] || fail "$SEED was not given to the new uid"
 [ "$(sudo cat "$SEED")" = "reviewed labels" ] || fail "$SEED changed over the reinstall"
 for f in "$FRAME" "$EXPORTED"; do
@@ -143,14 +142,14 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y blue-onyx-prism
 [ ! -e "$DATA" ] || fail "$DATA left behind"
 as_root check_targets || fail "the purge changed a file of root's outside the data"
 sudo rm -rf /var/lib/bop-smoke-targets
-if id -u blueonyx >/dev/null 2>&1; then fail "user blueonyx left behind"; fi
-if getent group blueonyx >/dev/null 2>&1; then fail "group blueonyx left behind"; fi
+if account_exists; then fail "user or group blueonyx left behind"; fi
 if dpkg -s blue-onyx-prism >/dev/null 2>&1; then fail "dpkg still knows blue-onyx-prism after purge"; fi
 [ ! -e /usr/lib/sysusers.d/blue-onyx-prism.conf ] || fail "sysusers file left behind"
 [ ! -e "/etc/systemd/system/multi-user.target.wants/$UNIT.service" ] || fail "enable symlink left behind"
 left="$(leftovers "${DEB%/*}" "${RPM%/*}")"
 [ -z "$left" ] || fail "left behind after purge: $left"
-new_orphans="$(comm -13 <(echo "$orphans_before") <(orphans))"
+orphans_after="$(orphans)"
+new_orphans="$(comm -13 <(echo "$orphans_before") <(echo "$orphans_after"))"
 [ -z "$new_orphans" ] || fail "files owned by the deleted user left behind: $new_orphans"
 
 echo "== rpm sanity"

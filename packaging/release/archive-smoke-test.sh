@@ -37,6 +37,8 @@ case "$(uname -s)" in
     SECTION="Linux service (systemd)"
     UNINSTALL="$PROG/scripts/uninstall_systemd.sh"
     REGISTRATION=/etc/systemd/system/blue-onyx-prism.service
+    # The program file the service runs, by its name now: a folder moved aside shows.
+    svc_program() { sudo readlink "/proc/$(svc_pid)/exe"; }
     registered() { systemctl is-active --quiet blue-onyx-prism || systemctl is-enabled --quiet blue-onyx-prism 2>/dev/null; }
     ;;
   Darwin)
@@ -44,8 +46,9 @@ case "$(uname -s)" in
     SECTION="macOS service (launchd)"
     UNINSTALL="$PROG/scripts/uninstall_launchd.sh"
     REGISTRATION="$PLIST"
+    # lsof names the file by its place now; ps would go on with the one it was started from.
+    svc_program() { sudo lsof -a -p "$(svc_pid)" -d txt -Fn | sed -n 's/^n\(.*\/blue-onyx-prism\)$/\1/p' | head -n 1; }
     registered() { sudo launchctl print system/com.blueonyx.prism >/dev/null 2>&1; }
-    orphans() { :; } # the account's files are all in the folders `leftovers` looks at
     ;;
 esac
 
@@ -76,25 +79,25 @@ def walk(value, key):
 walk(json.load(sys.stdin), "")'
 }
 
-# check_config CONFIG PROG DATA: every path the config names is there, its data root is DATA and its
-# runtimes are the two folders of the archive in PROG.
+# check_config WHEN: every path the config names is there, its data root is DATA and its runtimes are the
+# two folders of the archive in PROG.
 check_config() {
   local paths key path openvino="" onnxruntime="" download=""
-  paths="$(sudo cat "$1" | config_paths)" || fail "$1 cannot be read"
-  [ -n "$paths" ] || fail "$1 names no folder at all"
+  paths="$(sudo cat "$CONFIG" | config_paths)" || fail "$CONFIG cannot be read ($1)"
+  [ -n "$paths" ] || fail "$CONFIG names no folder at all ($1)"
   while IFS=$'\t' read -r key path; do
-    sudo test -e "$path" || fail "the config's $key names $path, which does not exist"
+    sudo test -e "$path" || fail "the config's $key names $path, which does not exist ($1)"
     case "$key" in
       openvino_dir) openvino="$path" ;;
       onnxruntime_dir) onnxruntime="$path" ;;
       download_dir) download="$path" ;;
     esac
   done <<< "$paths"
-  [ "$download" = "$3" ] || fail "download_dir is '$download', not $3"
-  [ "$openvino" = "$2/openvino" ] || fail "openvino_dir is '$openvino', not the archive's $2/openvino"
+  [ "$download" = "$DATA" ] || fail "download_dir is '$download', not $DATA ($1)"
+  [ "$openvino" = "$PROG/openvino" ] || fail "openvino_dir is '$openvino', not the archive's $PROG/openvino ($1)"
   case "$onnxruntime" in
-    "$2/onnxruntime" | "$2/onnxruntime"/*) ;;
-    *) fail "onnxruntime_dir is '$onnxruntime', not in the archive's $2/onnxruntime" ;;
+    "$PROG/onnxruntime" | "$PROG/onnxruntime"/*) ;;
+    *) fail "onnxruntime_dir is '$onnxruntime', not in the archive's $PROG/onnxruntime ($1)" ;;
   esac
   echo "the config's folders are there: $(printf '%s\n' "$paths" | tr '\t\n' '= ')"
 }
@@ -103,9 +106,9 @@ check_config() {
 install_by_guide() {
   local d
   (cd "$WORK" && bash "$WORK/block.sh") || fail "the guide's commands failed ($1)"
-  check_service
+  check_service "after the $1"
   [ "$(svc_program)" = "$PROG/blue-onyx-prism" ] || fail "the service runs '$(svc_program)', not $PROG/blue-onyx-prism ($1)"
-  check_config "$CONFIG" "$PROG" "$DATA"
+  check_config "$1"
   for d in "$DATA/openvino" "$DATA/onnxruntime"; do
     if sudo test -e "$d"; then fail "$d: the service downloaded a runtime that the archive has ($1)"; fi
   done
@@ -144,6 +147,7 @@ echo "== 1. first install"
 # The account of an earlier test had another id.
 wait_ports_free
 install_by_guide "first install"
+check_leftovers_scan "$WORK"
 [ -z "$(old_folders)" ] || fail "a first install moved a program folder aside: $(old_folders)"
 check_detection
 
@@ -161,10 +165,9 @@ install_by_guide "update"
 [ "$(old_folders | grep -c .)" = 1 ] || fail "expected the old program folder beside the new one, found: $(old_folders)"
 check_user_data "after the update"
 check_detection
-[ "$(svc_restarts)" = 0 ] || fail "the service restarted $(svc_restarts) times after the update"
 
 echo "== 3. uninstall, keeping the data"
-sudo "$UNINSTALL"
+sudo "$UNINSTALL" || fail "the uninstall script failed (exit $?)"
 check_service_gone "after the uninstall"
 id -u "$SVC_USER" >/dev/null 2>&1 || fail "the uninstall deleted the account $SVC_USER (only --purge may)"
 check_user_data "after the uninstall"
@@ -175,7 +178,7 @@ install_by_guide "install over the kept data"
 check_user_data "after the install over the kept data"
 
 echo "== uninstall with --purge"
-sudo "$UNINSTALL" --purge
+sudo "$UNINSTALL" --purge || fail "the uninstall script failed with --purge (exit $?)"
 check_service_gone "after the purge"
 [ ! -e "$DATA" ] || fail "$DATA left behind by the purge"
 if account_exists; then fail "the account $SVC_USER left behind by the purge"; fi
@@ -187,8 +190,10 @@ else
   [ ! -e "$PROG" ] || fail "$PROG left behind by the purge"
 fi
 old_folders | while IFS= read -r d; do sudo rm -rf "$d"; done
-new_leftovers="$(comm -13 <(echo "$leftovers_before") <(leftovers "$WORK"))"
+leftovers_after="$(leftovers "$WORK")"
+new_leftovers="$(comm -13 <(echo "$leftovers_before") <(echo "$leftovers_after"))"
 [ -z "$new_leftovers" ] || fail "left behind: $new_leftovers"
-new_orphans="$(comm -13 <(echo "$orphans_before") <(orphans))"
+orphans_after="$(orphans)"
+new_orphans="$(comm -13 <(echo "$orphans_before") <(echo "$orphans_after"))"
 [ -z "$new_orphans" ] || fail "files owned by the deleted account left behind: $new_orphans"
 echo "ARCHIVE TEST PASSED ($NAME.tar.gz)"

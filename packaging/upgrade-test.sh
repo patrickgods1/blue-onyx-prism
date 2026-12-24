@@ -42,7 +42,6 @@ gh release view "$TAG" --repo "$REPO" --json tagName >/dev/null \
   || { echo "::error::$REPO has no release $TAG to upgrade from (see above)." >&2; exit 1; }
 echo "Upgrading from release $TAG to this build ($VERSION)"
 
-OLD_RPM=""
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*) pattern='*-windows-x86_64.msi' ;;
   Linux) pattern='*_amd64.deb' ;;

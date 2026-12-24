@@ -1,7 +1,8 @@
 # Builds the native installers (packaging/) and installs, checks and uninstalls them on each runner,
 # then upgrades from the latest published release and from 0.2.0 to them (packaging/upgrade-test.sh),
-# and installs the service from the release archive, without releasing anything. release.yml runs the
-# same stage, build and smoke-test scripts for a release.
+# and tests the release archive's service install (Linux and macOS: from the packed archive; Windows:
+# its scripts, with this build's programs), without releasing anything. release.yml runs the same
+# stage, build and smoke-test scripts for a release.
 # Also on source changes (src/**, Cargo.lock), on PRs and on main, so a change that breaks an
 # installer or the upgrade is caught before a release, not by it. Up to about 35 min per runner
 # (slowest green jobs: Linux 20, macOS 32, Windows 36), in parallel with CI; a newer push to the
@@ -113,10 +114,9 @@ jobs:
           packaging/linux/check-glibc.sh target/${{ matrix.target }}/release/blue-onyx-prism \
             target/${{ matrix.target }}/release/blue-onyx-prism-benchmark \
             target/${{ matrix.target }}/release/test-blue-onyx-prism
-      # The release archive's folder, by the script release.yml uses. Linux and macOS: with the
-      # runtimes, for the install test below runs on them (without them the service would download as
-      # much). Windows, where nothing installs this folder: without, to run the script under Git Bash,
-      # where the Python may be named differently.
+      # The release archive's folder, by the script release.yml uses, on Windows under Git Bash. The
+      # install test below runs the Linux and macOS ones; nothing installs the Windows one
+      # (zip-smoke-test.ps1 takes this build's programs and the repository's scripts).
       - name: Stage the archive as release.yml does
         shell: bash
         timeout-minutes: 15
@@ -126,11 +126,7 @@ jobs:
           NAME="blue-onyx-prism-$VERSION-${{ matrix.label }}"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           STAGE="dist/archive/$NAME"
-          if [ "$RUNNER_OS" = Windows ]; then
-            packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE" --no-runtimes
-          else
-            packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE"
-          fi
+          packaging/release/stage-archive.sh ${{ matrix.target }} "$STAGE"
           if ! grep -qF "blob/$VERSION/" "$STAGE/README.md"; then
             echo "::error::The pinned README has no link to blob/$VERSION/." >&2
             exit 1
@@ -140,7 +136,7 @@ jobs:
             exit 1
           fi
       # release.yml's "Archive" step: the files must belong to root, whoever packed them. First the
-      # check itself, on an archive packed plainly.
+      # check itself, on a folder packed plainly; pack-archive.sh then checks what it packed.
       - name: Pack the archive as release.yml does, owned by root
         if: runner.os != 'Windows'
         shell: bash
@@ -149,21 +145,14 @@ jobs:
         run: |
           set -euo pipefail
           PACK=../../packaging/release/pack-archive.sh
-          tar -czf plain.tar.gz "$NAME"
+          tar -czf plain.tar.gz "$NAME/scripts"
           if "$PACK" --check plain.tar.gz; then
             echo "::error::The owner check passed an archive with this runner's owner." >&2
             exit 1
           fi
+          rm plain.tar.gz
           "$PACK" "$NAME"
           shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
-          # Unpacked by root, every file is root's.
-          mkdir unpacked
-          sudo tar -xzf "$NAME.tar.gz" -C unpacked
-          if [ -n "$(sudo find "unpacked/$NAME" \( ! -uid 0 -o ! -gid 0 \) -print)" ]; then
-            echo "::error::Files unpacked by root do not belong to root." >&2
-            exit 1
-          fi
-          sudo rm -rf unpacked plain.tar.gz
       - name: Build installers
         shell: bash
         timeout-minutes: 15

@@ -3134,17 +3134,17 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
 - **macOS `stdout.log`** is in `/var/log/blue-onyx-prism-launchd`, root's own folder, because newsyslog rotates it
   as root; the daemon only writes the file, so the installer makes it. A test compares the paths in the plist,
   the scripts and `service_ctl/macos.rs`.
-- **Release archives** are staged by `packaging/release/stage-archive.sh` (the one list of what an
-  archive holds; `--no-runtimes` is for tests), and the Linux and macOS ones packed by
-  `packaging/release/pack-archive.sh` with every entry owned by 0:0 and writable by root only, and checked.
-  `release.yml` and `packaging.yml` run the same scripts, so they do not first run at the tag; only the
-  Windows archive's runtime downloads and its `.zip` do.
+- **Release archives** are staged by `packaging/release/stage-archive.sh`, the one list of what an archive
+  holds. The Linux and macOS ones are packed by `packaging/release/pack-archive.sh` with every entry owned by
+  0:0 and writable by root only, and checked. `release.yml` and `packaging.yml` run the same scripts, so they
+  do not first run at the tag; only packing the Windows `.zip` does.
 - **The archive's service install is tested as the guide tells it.** `packaging/release/archive-smoke-test.sh`
-  (Linux, macOS; both workflows) reads the command block from [Linux service
-  (systemd)](guides/install.md#linux-service-systemd) or [macOS service
-  (launchd)](guides/install.md#macos-service-launchd) and runs it: install, update, uninstall with the data
-  kept, purge. A section without one `sh` block with one `V=` line fails the test. Windows has
-  `packaging/windows/zip-smoke-test.ps1`.
+  (Linux, macOS; both workflows) runs the commands of `docs/guides/install.md` as they are there: the first
+  `sh` block under [Linux service (systemd)](guides/install.md#linux-service-systemd) or
+  [macOS service (launchd)](guides/install.md#macos-service-launchd), which must be the install block and have
+  exactly one `V=` line. It installs, updates, uninstalls with the data kept, installs again and purges. On
+  Windows, `packaging/windows/zip-smoke-test.ps1` runs the archive's install scripts with the build's
+  programs, not the `.zip`.
 - The Docker image starts through `deploy/docker-entrypoint.sh`, which checks the volumes are writable.
 - `.dockerignore` lists what the image build may read; everything else in the checkout (your config, accounts,
   dataset, logs) stays out of it.

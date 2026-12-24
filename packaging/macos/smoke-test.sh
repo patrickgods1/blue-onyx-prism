@@ -8,7 +8,6 @@ set -euo pipefail
 
 PKG="${1:?Usage: $0 <pkg>}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# DATA, CONFIG, PROG, LOGS, check_service, wait_ports_free, leftovers.
 # shellcheck source=packaging/unix-test-lib.sh
 . "$REPO/packaging/unix-test-lib.sh"
 # Stands for what no download brings back (dataset frames, reviewed labels, training runs). In a
@@ -24,7 +23,8 @@ APP="/Applications/Uninstall Blue Onyx Prism.app"
 fail() { echo "SMOKE TEST FAILED: $*" >&2; service_logs >&2; exit 1; }
 
 sudo installer -pkg "$PKG" -target / -verbose
-check_service
+check_service "after the install"
+check_leftovers_scan
 
 [ -d "$APP" ] || fail "$APP missing"
 codesign --verify --strict "$APP" || fail "$APP has an invalid signature"
@@ -62,7 +62,7 @@ dscl . -read /Users/_blueonyx >/dev/null 2>&1 || fail "account _blueonyx deleted
 
 # A reinstall picks the data up, at once.
 sudo installer -pkg "$PKG" -target / -verbose
-check_service
+check_service "after the reinstall"
 sudo test -f "$SEED" || fail "$SEED lost over the reinstall"
 sudo "$PROG/scripts/uninstall_launchd.sh"
 sudo test -f "$SEED" || fail "$SEED deleted by the second uninstall"
@@ -97,7 +97,7 @@ check_targets() { # check_targets WHAT
 }
 sudo chown root:wheel "$TARGETS"/*
 sudo installer -pkg "$PKG" -target / -verbose
-check_service
+check_service "after the reinstall with another account id"
 [ "$(sudo stat -f %u "$SEED")" = "$new_uid" ] || fail "$SEED was not given to the new id $new_uid"
 [ "$(sudo cat "$SEED")" = "reviewed labels" ] || fail "$SEED changed over the reinstall"
 for f in "$FRAME" "$EXPORTED"; do
@@ -129,7 +129,7 @@ sudo rm -rf /usr/local/bop-smoke-targets
 
 if sudo launchctl print system/com.blueonyx.prism >/dev/null 2>&1; then fail "daemon still loaded"; fi
 [ ! -e /Library/LaunchDaemons/com.blueonyx.prism.plist ] || fail "plist still present"
-if dscl . -read /Users/_blueonyx >/dev/null 2>&1; then fail "account _blueonyx still present"; fi
+if account_exists; then fail "account or group _blueonyx still present"; fi
 if pkgutil --pkg-info com.blueonyx.prism >/dev/null 2>&1; then fail "receipt still present"; fi
 left="$(leftovers)"
 [ -z "$left" ] || fail "left behind after the purge: $left"
