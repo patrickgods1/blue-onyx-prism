@@ -72,8 +72,9 @@ them:
 - any image directly in the folder, a scene folder or a camera folder.
 
 Other subfolders (an export's `images/`, `refine/`, `spots/`) are not looked in, symlinks are not followed,
-and a folder that cannot be listed is counted as unreadable. The answer names up to five of them (sorted), the
-page the count and the first. **Import** is how outside images enter the layout.
+and a folder that cannot be listed is counted as unreadable. So is an `index.jsonl` or the `review-queue.jsonl`
+that cannot be read: the `.jpg` files whose line may be in it are then not called strays or unlisted. The answer
+names up to five strays (sorted), the page the count and the first. **Import** is how outside images enter the layout.
 
 **Unlisted frames.** A `<stem>.jpg` with its `<stem>.json` sidecar beside it and no line is not a stray but an
 **unlisted frame**: the collector wrote it whole, and a copy or restore of the folder left its index line
@@ -91,7 +92,8 @@ Either writes each missing line from the sidecar: the one `IndexLine` the collec
 - Each day folder is done under the dataset's index lock, so the collector, an import and retention never lose
   a line to it.
 - A frame whose sidecar does not parse, or names another frame, gets no line and is listed with the reason. A
-  day folder whose index cannot be read is left as it is.
+  day folder whose index cannot be read is left as it is, and while the review queue cannot be read no line is
+  added at all; both count as failed.
 - Run it again after a copy that was running; a frame with a line is skipped.
 - A frame whose line has a damaged byte gets a good line too; the damaged one stays. When the line may be a newer
   version's, the frame stays unlisted and the log names it; the newer version lists it.
@@ -683,6 +685,9 @@ With or without `revision`, a save never loses a label file it could not use (`l
 - A damaged file is kept beside the new one as `<stem>.labels.json.corrupt-<time>`, and the answer's `message`
   names it. When that copy cannot be made, the save answers 500 and changes nothing.
 - A save whose labels are refused (422) changes nothing on the disk.
+
+A box under 1 pixel inside the frame, as a model can leave at the picture's edge, is left out of a save: nobody can
+see it to decide it. One you drew, moved or gave another class is refused.
 
 **Bulk accept.** `POST /v1/review/accept-auto` (JSON
 `{bucket?, scene?, camera?, label?, source?, dry_run, limit?}`, empty = any, `limit` 1..20000, default 500)

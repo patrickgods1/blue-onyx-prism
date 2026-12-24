@@ -30,6 +30,7 @@ use super::source::{self, ImportSource};
 use super::write::{self, ImportLine};
 use super::{ImportRequest, MAX_CANDIDATES_TOTAL, MAX_URL_BYTES, Selection};
 use crate::collect::config::{Absent, dataset_folder_problem};
+use crate::collect::layout::{Queued, append_review};
 use crate::collect::record::Provenance;
 use crate::image_stats::ImageStats;
 use crate::resources::catalog::{self, Platform, Resource};
@@ -545,7 +546,8 @@ impl ImportJob {
 
     /// Queue the written frames `rels` for review and list the import in `imports.jsonl`;
     /// returns the frames per scene and the cameras ([`written_tally`] of `frames` at `written`,
-    /// the indices [`write::Step::Written`] reported).
+    /// the indices [`write::Step::Written`] reported) and what was queued: a frame deleted since it
+    /// was written is not, and is told, not an error.
     fn record_written(
         &self,
         frames: &[write::Frame],
@@ -554,8 +556,8 @@ impl ImportJob {
         license: &str,
         kind: &str,
         attribution: Option<String>,
-    ) -> Result<(BTreeMap<String, usize>, Vec<String>)> {
-        crate::collect::layout::append_review(&self.dataset_dir, rels)
+    ) -> Result<(BTreeMap<String, usize>, Vec<String>, Queued)> {
+        let queued = append_review(&self.dataset_dir, rels)
             .context("queueing the imported frames for review")?;
         let (scenes, cameras) = written_tally(frames, written);
         write::append_import(
@@ -572,7 +574,7 @@ impl ImportJob {
                 scenes: scenes.clone(),
             },
         )?;
-        Ok((scenes, cameras))
+        Ok((scenes, cameras, queued))
     }
 
     /// The kept video frames `chosen` (indices into `cands`) that are downscaled candidates,
@@ -1647,10 +1649,14 @@ impl ImportJob {
                         "{} frame(s) were written to {} before it stopped{}",
                         p.rels.len(),
                         self.dataset_dir.display(),
-                        if queued.is_ok() {
-                            " (queued for review)"
-                        } else {
-                            ""
+                        match queued {
+                            Ok((_, _, q)) => match q.gone_text() {
+                                None => " (queued for review)".to_string(),
+                                Some(gone) => {
+                                    format!(" ({} queued for review; {gone})", q.queued())
+                                }
+                            },
+                            Err(_) => String::new(),
                         }
                     ));
                 }
@@ -1663,9 +1669,11 @@ impl ImportJob {
                  skipped"
             ));
         }
-        let (scenes, cameras) =
+        let (scenes, cameras, queued) =
             self.record_written(&frames, &written_at, &rels, &license, kind, attribution)?;
         crate::collect::global().rescan_if_running(&self.dataset_dir);
+        let gone = queued.gone_text();
+        warnings.extend(gone.clone());
         // The work folder goes in `run_guarded`, with the hold on it.
         self.step(report, 7, 100, &format!("{} frames", rels.len()));
         let rep = ImportReport {
@@ -1689,7 +1697,7 @@ impl ImportJob {
             warnings,
         };
         let summary = format!(
-            "{} frames from {} ({} candidates, {} unique; {}) in {}; queued for review",
+            "{} frames from {} ({} candidates, {} unique; {}) in {}; {}queued for review{}",
             rep.frames,
             rep.source,
             rep.candidates,
@@ -1699,7 +1707,13 @@ impl ImportJob {
                 .map(|(k, v)| format!("{v} {k}"))
                 .collect::<Vec<_>>()
                 .join(", "),
-            self.dataset_dir.display()
+            self.dataset_dir.display(),
+            if gone.is_some() {
+                format!("{} ", queued.queued())
+            } else {
+                String::new()
+            },
+            gone.map(|g| format!("; {g}")).unwrap_or_default()
         );
         Ok(TaskOutcome {
             summary,

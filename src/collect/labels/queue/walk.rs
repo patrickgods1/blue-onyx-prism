@@ -135,9 +135,10 @@ pub struct Queue {
     /// Classes ([`frame_labels`]) of the readable frames the source, bucket, scene and camera
     /// filters keep, before the class and time filters (for the filter list).
     pub labels: Vec<String>,
-    /// Frames left out: unreadable sidecar or label file. Not narrowed by a time range (a frame's
-    /// time is in the sidecar that does not read), but [`build`] does not read the day folders a
-    /// range cannot hold ([`super::TimeRange::may_hold_folder`]).
+    /// Frames left out: unreadable sidecar or label file; and 1 for each file or folder that could
+    /// not be read and may list more ([`candidates_checked`]). Not narrowed by a time range (a
+    /// frame's time is in the sidecar that does not read), but [`build`] does not read the day
+    /// folders a range cannot hold ([`super::TimeRange::may_hold_folder`]).
     pub unreadable: u64,
     /// With [`Filters::balance`]: the reviewed frames the order weighed against.
     pub balance: Option<BalanceTally>,
@@ -188,27 +189,40 @@ pub(in crate::collect::labels) fn index_candidates(
 }
 
 /// The candidates of `dir`: the review queue's frames first, then (with `All`) every indexed
-/// frame, each once.
+/// frame, each once. Frames of a file or folder that could not be read are left out without a word but
+/// the log's: a caller with a place to say so asks [`candidates_checked`].
 pub fn candidates(dir: &Path, source: QueueSource) -> Vec<Candidate> {
+    candidates_checked(dir, source).0
+}
+
+/// [`candidates`], and what could not be read and may list more of them: the review queue, and (with
+/// `All`) index files and the scene and camera folders they are in, each with the reason.
+pub fn candidates_checked(dir: &Path, source: QueueSource) -> (Vec<Candidate>, Vec<String>) {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    review_candidates(
-        layout::read_review(&dir.join(REVIEW_QUEUE_FILE)),
-        &mut seen,
-        &mut out,
-    );
+    let mut unread = Vec::new();
+    let queue = layout::queue_lines(&dir.join(REVIEW_QUEUE_FILE));
+    unread.extend(queue.failed);
+    review_candidates(queue.lines, &mut seen, &mut out);
     if source == QueueSource::All {
-        for day in layout::day_dirs(dir) {
+        let (days, unlisted) = layout::day_dirs_checked(dir);
+        unread.extend(
+            unlisted
+                .iter()
+                .map(|p| format!("{}: the folder could not be listed", p.display())),
+        );
+        for day in days {
             let date = day
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
                 .to_string();
-            let lines = layout::read_index(&day.join(layout::INDEX_FILE));
-            index_candidates(lines, &date, &mut seen, &mut out);
+            let index = layout::index_lines(&day.join(layout::INDEX_FILE));
+            unread.extend(index.failed);
+            index_candidates(index.lines, &date, &mut seen, &mut out);
         }
     }
-    out
+    (out, unread)
 }
 
 /// The day folder of a frame's `rel` (from the path: a review line's own `camera` and `scene` may
@@ -454,7 +468,8 @@ fn weigh_need(items: &mut [Item], facts: &[ItemFacts], n: &Need<'_>, tally: &Cel
 }
 
 /// Build the queue of `dir` for `f`. Frames whose image or sidecar is gone (retention) are
-/// left out silently; a sidecar or label file that does not parse counts as `unreadable`.
+/// left out silently; a sidecar or label file that does not parse counts as `unreadable`, as does a
+/// review queue or index that cannot be read ([`Queue::unreadable`]).
 ///
 /// Under a time range, day folders that cannot hold a frame of it are not read
 /// ([`super::TimeRange::may_hold_folder`]): the items, counts, balance and need are those of
@@ -572,7 +587,9 @@ fn build_as(
     let mut q = Queue::default();
     let mut cameras = BTreeSet::new();
     let mut kept = Vec::new();
-    for c in candidates(dir, f.source) {
+    let (all, unread) = candidates_checked(dir, f.source);
+    q.unreadable = unread.len() as u64;
+    for c in all {
         cameras.insert(c.camera.clone());
         if f.scene.as_ref().is_some_and(|s| *s != c.scene)
             || f.camera.as_ref().is_some_and(|s| *s != c.camera)

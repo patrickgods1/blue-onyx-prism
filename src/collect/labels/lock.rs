@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Serializes label writes within the process (a save, an import and an auto-label run of the
-/// same frame). Not reentrant: only [`write_lock`] takes it.
+/// same frame). Not reentrant: only [`write_lock`] and [`unless_protected`] take it.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The folder lock of a dataset, a zero-byte file never deleted: at the dataset's root, so day

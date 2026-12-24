@@ -74,7 +74,7 @@
       }
       if (st.unreadable > 0) {
         var u = document.createElement('div');
-        u.textContent = st.unreadable + (st.unreadable === 1 ? ' folder' : ' folders') + ' could not be read.';
+        u.textContent = st.unreadable + (st.unreadable === 1 ? ' folder or file' : ' folders or files') + ' could not be read.';
         box.appendChild(u);
       }
     }

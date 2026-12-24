@@ -25,24 +25,27 @@ pub struct Uncertainty {
     pub relabel: Option<String>,
     /// Pending auto-labeler boxes triaged `review`.
     pub auto_review: usize,
-    /// Pending boxes likely real ([`super::super::AutoInfo::likely`]). These frames come first, most such
-    /// boxes first, so the queue opens on frames worth a look rather than on the most false boxes.
+    /// Pending boxes likely real ([`super::super::AutoInfo::likely`]). These frames come first,
+    /// most such boxes first, so the queue opens on frames worth a look rather than on the most
+    /// false boxes.
     #[serde(skip_serializing_if = "is_zero")]
     pub likely_boxes: u32,
-    /// Spot edits settled every box ([`super::super::repeats::repeats_only`]): these frames come last.
+    /// Spot edits settled every box ([`super::super::repeats::repeats_only`]): these frames come
+    /// last.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repeats_only: bool,
     /// `auto=overlaps` only: the strongest suggestion on the frame
-    /// ([`super::super::overlaps::frame_strength`], 0 = none). These frames come first, strongest first.
+    /// ([`super::super::overlaps::frame_strength`], 0 = none). These frames come first, strongest
+    /// first.
     #[serde(skip_serializing_if = "is_zero")]
     pub overlap_strength: u32,
-    /// `auto=both` only: the frame's pending boxes `super::filters::AGREED_LABELERS` or more labelers found. These
-    /// frames come first, most agreed boxes first.
+    /// `auto=both` only: the frame's pending boxes `super::filters::AGREED_LABELERS` or more
+    /// labelers found. These frames come first, most agreed boxes first.
     #[serde(skip_serializing_if = "is_zero")]
     pub agreed_boxes: u32,
     /// `auto=refine` only: the strongest live suggestion of the dataset check on the frame
-    /// ([`super::super::refine::strength`], of `refine_kind` when given; 0 = none). These frames come
-    /// first, strongest first.
+    /// ([`super::super::refine::strength`], of `refine_kind` when given; 0 = none). These frames
+    /// come first, strongest first.
     #[serde(skip_serializing_if = "is_zero")]
     pub refine_strength: u32,
     /// `auto=refine` only: how many suggestions of the dataset check on the frame are live (of
@@ -50,12 +53,13 @@ pub struct Uncertainty {
     #[serde(skip_serializing_if = "is_zero")]
     pub refine_open: u32,
     /// `balance=` only: how much the frame's class, scene and camera lack reviewed frames
-    /// ([`super::BalanceTally::need`]). Higher scores come first, after the auto filters' own orders and
-    /// before everything else but repeat-only frames, which stay last.
+    /// ([`super::BalanceTally::need`]). Higher scores come first, after the auto filters' own
+    /// orders and before everything else but repeat-only frames, which stay last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<BalanceNeed>,
-    /// [`super::Order::Recommended`] only: the frame's recall need ([`super::super::need::RecallNeed`]), what the order
-    /// sorts by after reopened and before repeat-only frames.
+    /// [`super::Order::Recommended`] only: the frame's recall need
+    /// ([`super::super::need::RecallNeed`]), what the order sorts by after reopened and before
+    /// repeat-only frames.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub need: Option<RecallNeed>,
 }
@@ -137,9 +141,10 @@ impl Uncertainty {
     /// Sort key, most uncertain first: the strongest overlap suggestion (`auto=overlaps` only), the
     /// most agreed boxes (`auto=both` only), the strongest suggestion of the dataset check
     /// (`auto=refine` only), repeat-only frames last of all, then the highest balance need
-    /// (`balance=` only), then a re-label disagreement, then the most likely boxes, fewer flagged boxes (17 flagged boxes on a frame
-    /// with no likely one are mostly false: an empty yard must not open the queue), then the margin
-    /// in hundredths (no box last), verifier disagreement, more suppressed boxes.
+    /// (`balance=` only), then a re-label disagreement, then the most likely boxes, fewer flagged
+    /// boxes (17 flagged boxes on a frame with no likely one are mostly false: an empty yard must
+    /// not open the queue), then the margin in hundredths (no box last), verifier disagreement,
+    /// more suppressed boxes.
     pub(in crate::collect::labels) fn key(&self) -> SortKey {
         let m = self.margin_hundredths();
         (
@@ -186,13 +191,13 @@ pub struct Item {
     pub queued: bool,
     #[serde(flatten)]
     pub uncertainty: Uncertainty,
-    /// [`super::Order::Recommended`] only: the frame's place in its event, 0 = the first frame of the
-    /// event to review ([`super::super::recommend`]).
+    /// [`super::Order::Recommended`] only: the frame's place in its event, 0 = the first frame of
+    /// the event to review ([`super::super::recommend`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_rank: Option<u32>,
-    /// A random pick ([`super::super::recommend::random_slots`]: the Review tab's default view only): a
-    /// frame of the fixed pool, served in its slot whatever it shows. The page saves it with
-    /// `review_pick: random` ([`super::super::ReviewPick`]).
+    /// A random pick ([`super::super::recommend::random_slots`]: the Review tab's default view
+    /// only): a frame of the fixed pool, served in its slot whatever it shows. The page saves it
+    /// with `review_pick: random` ([`super::super::ReviewPick`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub random_pick: bool,
 }

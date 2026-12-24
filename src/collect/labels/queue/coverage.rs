@@ -5,7 +5,7 @@
 use super::super::super::layout::Walker;
 use super::super::{BoxState, Frame, LabelFile, Status};
 use super::filters::{AutoFilter, QueueSource};
-use super::walk::{Candidate, by_day, candidates};
+use super::walk::{Candidate, by_day, candidates_checked};
 use crate::parallel;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +50,8 @@ pub struct Tally {
     /// added boxes, unsure ones left out, [`super::super::LabelBox::is_ignore`]); a page maps the labels through
     /// the wanted classes before it shows them (aliases merged, unwanted classes out).
     pub coverage: BTreeMap<String, ClassCoverage>,
-    /// Frames left out: unreadable label file.
+    /// Frames left out: unreadable label file; and 1 for each file or folder that could not be read
+    /// and may list more ([`candidates_checked`]).
     pub unreadable: u64,
     /// The (camera, date) of every reviewed frame, from its path (`<scene>/<camera>/<date>/...`,
     /// as the exports and the dataset check group frames): one camera's day in two scene folders
@@ -179,7 +180,7 @@ pub fn tally(dir: &Path) -> Tally {
 
 /// [`tally`] on `threads` threads (None: as many as a walk of that size takes).
 pub(super) fn tally_on(dir: &Path, threads: Option<usize>) -> Tally {
-    let all = candidates(dir, QueueSource::All);
+    let (all, unread) = candidates_checked(dir, QueueSource::All);
     let threads = threads.unwrap_or_else(|| parallel::walk_threads_over(all.len()));
     let days = by_day(all);
     let walker = Walker::new(dir);
@@ -197,7 +198,10 @@ pub(super) fn tally_on(dir: &Path, threads: Option<usize>) -> Tally {
         }
         t
     });
-    let mut t = Tally::default();
+    let mut t = Tally {
+        unreadable: unread.len() as u64,
+        ..Tally::default()
+    };
     for part in parts {
         t.merge(part);
     }

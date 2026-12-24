@@ -775,10 +775,10 @@ pub(in crate::server) async fn reject_other_class(
 }
 
 /// What [`reject_unwanted_reviewed`] did: `boxes` boxes rejected on `frames` frames, `drawn` of them
-/// drawn by hand. Those go at the frame's next save ([`labels::normalize`]), so the message says so
+/// drawn by hand. Those go at the frame's next save ([`labels::normalize()`]), so the message says so
 /// in the words of the page's question (`TrainArea.unwantedQuestion`).
 ///
-/// [`labels::normalize`]: crate::collect::labels::normalize
+/// [`labels::normalize()`]: crate::collect::labels::normalize()
 fn reviewed_reject_message(boxes: usize, drawn: usize, frames: usize) -> String {
     use crate::text::count_of;
     let mut m = format!(

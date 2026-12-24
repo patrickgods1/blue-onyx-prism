@@ -614,7 +614,7 @@ struct Saved {
 
 /// A review save of the frame whose label file is `path` (`rel` its image): `file` as sent,
 /// completed from the stored file ([`SentLists::keep_from`], [`drop_foreign_pick`]) and checked
-/// ([`labels::normalize`] for a `width` x `height` frame at `now`), all under the write lock
+/// ([`labels::normalize()`] for a `width` x `height` frame at `now`), all under the write lock
 /// ([`labels::write_checked`]): a job's suggestions written since the client read the frame are
 /// kept, never replaced by an older copy (QA-090). With `expected` (the revision the client read)
 /// it is written only when the stored file is still at that revision. `before_write` runs just
@@ -703,7 +703,7 @@ fn not_saved(rel: &str, why: labels::NotWritten) -> Response {
 }
 
 /// `POST /v1/review/labels?frame=...[&revision=<rev>]` with a label file as JSON: checked
-/// ([`labels::normalize`]) and saved atomically; answers like the GET. With `revision` (the one
+/// ([`labels::normalize()`]) and saved atomically; answers like the GET. With `revision` (the one
 /// the GET answered; empty = not saved then) the save is refused with 409 and `conflict: true`
 /// when the file changed meanwhile; without it, it overwrites whatever was saved meanwhile
 /// (scripts and other clients). Neither replaces a stored file that cannot be read or is of

@@ -1,5 +1,5 @@
-//! Tests of the retention ([`super`]): the saved-image folder's limits, and what a dataset prune
-//! deletes and keeps.
+//! Tests of the retention ([`super`]): the planner, the saved-image folder's limits, what a dataset
+//! prune deletes and keeps, the sweeper's stop, `join_within` and the free space of a disk.
 
 use super::*;
 use std::path::Path;
@@ -1123,4 +1123,28 @@ fn lock_files_that_lead_nowhere_do_not_stop_the_clean_up() {
     let r = prune_dataset(p, 10, 0).unwrap();
     assert_eq!((r.deleted, r.failed, r.busy), (1, 0, None), "{r:?}");
     assert_eq!(index_ids(&p.join("ir/cam/2026-01-01")), ["b"]);
+}
+
+/// N91: a prune that could not list a folder to its end deletes no frame it would keep otherwise: it
+/// works on fewer days.
+#[test]
+fn a_folder_not_listed_to_its_end_never_leads_to_more_deletions() {
+    let d = Tmp::new();
+    let p = d.path();
+    let dates = ["2026-01-01", "2026-01-02", "2026-10-01"];
+    for (date, age) in dates.iter().zip([200, 199, 1]) {
+        dataset_frame(p, &format!("ir/cam/{date}"), "a", 100, age);
+    }
+    let there = |date: &str| p.join("ir/cam").join(date).join("a.jpg").exists();
+    for (folder, after) in [("ir", 0), ("ir/cam", 0), ("ir/cam", 1), ("ir/cam", 2)] {
+        let broken = crate::collect::layout::break_off(&p.join(folder), after);
+        let r = prune_dataset(p, 90, 0).unwrap();
+        drop(broken);
+        assert_eq!(r.failed, 0, "{r:?}");
+        assert!(r.deleted <= after, "{r:?}");
+        assert!(there("2026-10-01"), "young");
+    }
+    // Listed whole, the pass does what is left.
+    prune_dataset(p, 90, 0).unwrap();
+    assert_eq!(dates.map(there), [false, false, true]);
 }

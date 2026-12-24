@@ -3,8 +3,9 @@
 //! writer's [`append_index`], retention's [`rewrite_index`] and its removal of emptied folders) holds
 //! the dataset's cross-process [`INDEX_LOCK_FILE`].
 
-use super::lines::{append_line, read_lines, write_atomic};
+use super::lines::{append_line, write_atomic};
 use super::names::{is_os_metadata, stem_ok};
+use super::unread::index_lines;
 use super::{FolderLock, file_gone, folder_lock, index_root};
 use crate::collect::record::IndexLine;
 use crate::fsx::FileLock;
@@ -17,9 +18,10 @@ use std::time::Duration;
 /// Index file of a day folder.
 pub const INDEX_FILE: &str = "index.jsonl";
 
-/// The parsable lines of an index file (none when it is missing or cannot be read).
+/// The parsable lines of an index file (none when it is missing or cannot be read: a caller to whom
+/// that is not the same asks [`index_lines`]).
 pub fn read_index(path: &Path) -> Vec<IndexLine> {
-    read_lines(path).lines
+    index_lines(path).lines
 }
 
 /// The frame stem the index line `line` names: its `id`, read alone, so a line of a newer version
@@ -30,7 +32,7 @@ pub(crate) fn line_frame(line: &[u8]) -> Option<String> {
     struct Named {
         id: String,
     }
-    // Decoded as [`read_lines`] does, so both take the same lines for damaged.
+    // Decoded as [`super::read_lines`] does, so both take the same lines for damaged.
     let named: Named = serde_json::from_str(&String::from_utf8_lossy(line)).ok()?;
     stem_ok(&named.id).then_some(named.id)
 }

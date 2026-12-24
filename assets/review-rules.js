@@ -148,8 +148,9 @@
   // A saved box that is no verdict on an object, left out of the session's box count and
   // acceptance: a duplicate or a too-small box, a dismissal nobody judged, a parked spot's
   // automatic accept, and a box of a "don't want" class the save rejected unseen (`other_class`).
-  // Neither this nor the balance's kept share (labels/queue.rs `proposed_label`, which also leaves
-  // out the rejects nobody judged) counts a parked spot's accept as a reviewer's decision.
+  // Neither this nor the balance's kept share (labels/queue/frame_classes.rs `proposed_label`,
+  // which also leaves out the rejects nobody judged) counts a parked spot's accept as a reviewer's
+  // decision.
   function noVerdict(b) {
     return b.reject_reason === 'duplicate' || b.reject_reason === 'too_small' ||
       isDismissal(b.reason) || b.reason === 'parked_spot' || b.reason === 'other_class';
@@ -331,7 +332,7 @@
   // `classes` means every label is wanted, compared as written.
 
   var f32 = Math.fround;
-  var MATCH_IOU = 0.5, COVER_IOU = 0.3, COVER_INSIDE = 0.5;   // labels/mod.rs
+  var MATCH_IOU = 0.5, COVER_IOU = 0.3, COVER_INSIDE = 0.5;   // labels/model.rs
   var MAX_BOXES = 500, MAX_LABEL_LEN = 64, REFINE_REASON = 'refine';
   var MATCH32 = f32(MATCH_IOU), COVER_IOU32 = f32(COVER_IOU), COVER_INSIDE32 = f32(COVER_INSIDE);
   var OVERLAP32 = f32(OVERLAP_IOU), NESTED32 = f32(NESTED_SHARE);

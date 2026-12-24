@@ -3,10 +3,11 @@
 //! [`QUEUE_LOCK_FILE`].
 
 use super::index::INDEX_FILE;
-use super::lines::{append_line, read_lines, write_atomic};
+use super::lines::{append_line, write_atomic};
 use super::names::{day_dirs, parse_rel, resolve};
+use super::unread::{index_lines, queue_lines};
 use super::{FolderLock, file_gone, folder_lock};
-use crate::collect::record::{Bucket, IndexLine, Record};
+use crate::collect::record::{Bucket, Record};
 use crate::fsx::FileLock;
 use crate::sync::LockExt as _;
 use anyhow::{Context, Result, bail};
@@ -58,21 +59,111 @@ fn queue_lock(dir: &Path, wait: Duration) -> FolderLock {
     folder_lock(&dir.join(QUEUE_LOCK_FILE), process, wait, || true)
 }
 
-/// Queue the frames `rels` (image paths relative to `dir`) for review: every one must parse
-/// and exist with its sidecar; frames already queued are skipped. Returns how many were added.
-pub fn append_review(dir: &Path, rels: &[String]) -> Result<usize> {
-    let mut lines = Vec::new();
+/// What [`append_review`] did with the frames it was given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queued {
+    /// Frames added to the queue.
+    pub added: usize,
+    /// Frames it had already, and those named twice.
+    pub already: usize,
+    /// Frames that are gone (image or sidecar deleted meanwhile, by retention or a person), as named.
+    pub gone: Vec<String>,
+}
+
+impl Queued {
+    /// Frames of the batch that are in the queue now.
+    pub fn queued(&self) -> usize {
+        self.added + self.already
+    }
+
+    /// Most names [`Self::gone_text`] gives.
+    const NAMED: usize = 5;
+
+    /// The gone frames for a person, the first few by name; None when none is.
+    pub fn gone_text(&self) -> Option<String> {
+        let n = self.gone.len();
+        (n > 0).then(|| {
+            let named: Vec<&str> = self
+                .gone
+                .iter()
+                .take(Self::NAMED)
+                .map(String::as_str)
+                .collect();
+            format!(
+                "{n} frame(s) are gone (deleted meanwhile, by retention or by hand) and were not \
+                 queued: {}{}",
+                named.join(", "),
+                if n > Self::NAMED {
+                    format!(" and {} more", n - Self::NAMED)
+                } else {
+                    String::new()
+                }
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`before_queueing`].
+    static BEFORE_QUEUEING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `hook` at this thread's next [`append_review`], before it looks at a frame (a frame deleted
+/// since a job wrote it). Tests only.
+#[cfg(test)]
+pub(crate) fn before_queueing(hook: impl FnOnce() + 'static) {
+    BEFORE_QUEUEING.set(Some(Box::new(hook)));
+}
+
+/// Queue the frames `rels` (image paths relative to `dir`) for review; those already queued are
+/// skipped, and those that are gone ([`file_gone`]) skipped and named, so one frame deleted meanwhile
+/// does not keep the others out. An error, with nothing queued: a path that is no frame's, and a frame
+/// that is there or may be there but cannot be used (its file cannot be looked at, a damaged sidecar).
+/// With the dataset folder away nothing counts as gone, so that is an error too.
+pub fn append_review(dir: &Path, rels: &[String]) -> Result<Queued> {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_QUEUEING.take() {
+        hook();
+    }
+    let mut parsed = Vec::with_capacity(rels.len());
     for rel in rels {
         let Some(r) = parse_rel(rel).filter(|_| rel.ends_with(".jpg")) else {
             bail!("'{rel}' is not a frame of the dataset");
         };
+        parsed.push(r);
+    }
+    let mut out = Queued::default();
+    let mut lines = Vec::new();
+    for r in parsed {
+        let gone = |ext: &str| file_gone(&r.to_path(dir, ext), dir);
         if resolve(dir, &r.jpg(), "jpg").is_none() {
-            bail!("{}: the frame is gone (deleted by retention?)", r.jpg());
+            if gone("jpg") {
+                out.gone.push(r.jpg());
+                continue;
+            }
+            bail!(
+                "{}: the image cannot be used (it cannot be looked at, or is no regular file)",
+                r.jpg()
+            );
         }
-        let Some(sidecar) = resolve(dir, &r.json(), "json") else {
-            bail!("{}: the sidecar is missing", r.json());
+        let sidecar = r.to_path(dir, "json");
+        let read = match resolve(dir, &r.json(), "json") {
+            Some(path) => std::fs::read(path),
+            None => Err(std::io::Error::other(
+                "it cannot be looked at, or is no regular file",
+            )),
         };
-        let rec: Record = serde_json::from_slice(&std::fs::read(&sidecar)?)
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(_) if gone("json") => {
+                out.gone.push(r.jpg());
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {}", sidecar.display())),
+        };
+        let rec: Record = serde_json::from_slice(&bytes)
             .with_context(|| format!("reading {}", sidecar.display()))?;
         lines.push(ReviewLine {
             version: REVIEW_VERSION,
@@ -86,7 +177,7 @@ pub fn append_review(dir: &Path, rels: &[String]) -> Result<usize> {
         });
     }
     if lines.is_empty() {
-        return Ok(0);
+        return Ok(out);
     }
     let lock = queue_lock(dir, QUEUE_LOCK_WAIT);
     if !matches!(lock.file, FileLock::Held(_)) {
@@ -95,15 +186,19 @@ pub fn append_review(dir: &Path, rels: &[String]) -> Result<usize> {
             dir.join(QUEUE_LOCK_FILE).display()
         );
     }
-    let added = append_review_lines(dir, lines)?;
+    let of = lines.len();
+    out.added = append_review_lines(dir, lines)?;
+    out.already = of - out.added;
     drop(lock);
-    if added > 0 {
+    if out.added > 0 {
         super::super::labels::index::queue_written(dir);
     }
-    Ok(added)
+    Ok(out)
 }
 
-/// The append of [`append_review`], under the caller's [`queue_lock`].
+/// The append of [`append_review`], under the caller's [`queue_lock`]. A queue that cannot be read
+/// gets the lines all the same: a frame it had is then in it twice, which [`compact_review`] puts
+/// right, while a frame left out would never be reviewed.
 fn append_review_lines(dir: &Path, lines: Vec<ReviewLine>) -> Result<usize> {
     let path = dir.join(REVIEW_QUEUE_FILE);
     let queued: BTreeSet<String> = read_review(&path).into_iter().map(|l| l.frame).collect();
@@ -194,21 +289,24 @@ fn compact_locked(dir: &Path) -> Result<Option<Compacted>> {
     Ok(Some(out))
 }
 
-/// The parsable lines of the review queue.
+/// The parsable lines of the review queue (none when it is missing or cannot be read: a caller to
+/// whom that is not the same asks [`queue_lines`]).
 pub fn read_review(path: &Path) -> Vec<ReviewLine> {
-    read_lines(path).lines
+    queue_lines(path).lines
 }
 
 /// Lines of `dir`'s review queue that could not be read (with `all_days`, of its index files too):
 /// frames the queue cannot list. Lines that parse but name no place a frame can be in are not among
-/// them ([`super::Summary::scan`] counts those too).
+/// them ([`super::Summary::scan`] counts those too). A file or folder that cannot be read at all is
+/// counted by the walk that wanted its frames ([`super::super::labels::queue::candidates_checked`],
+/// [`super::super::labels::queue::Queue::unreadable`]), so not here as well.
 pub fn damaged_lines(dir: &Path, all_days: bool) -> u64 {
-    let queue = read_lines::<ReviewLine>(&dir.join(REVIEW_QUEUE_FILE)).damaged as u64;
+    let queue = queue_lines(&dir.join(REVIEW_QUEUE_FILE)).damaged as u64;
     if !all_days {
         return queue;
     }
     day_dirs(dir).iter().fold(queue, |n, day| {
-        n + read_lines::<IndexLine>(&day.join(INDEX_FILE)).damaged as u64
+        n + index_lines(&day.join(INDEX_FILE)).damaged as u64
     })
 }
 

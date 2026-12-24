@@ -1915,3 +1915,45 @@ fn an_import_whose_volume_goes_says_so_and_what_it_wrote() {
     assert!(e.contains(&volume.display().to_string()), "{e}");
     assert!(e.ends_with("1 frame was written before"), "{e}");
 }
+
+/// N84: a frame deleted between its write and the queueing (retention over its limit) fails no import:
+/// the others are queued, and the result names it.
+#[test]
+fn a_frame_deleted_before_it_is_queued_does_not_fail_the_import() {
+    let t = tmp("gone-before-queue");
+    let images = t.0.join("photos");
+    std::fs::create_dir_all(&images).unwrap();
+    for i in 0..3 {
+        std::fs::write(images.join(format!("p{i}.jpg")), jpeg(i, false)).unwrap();
+    }
+    let mut req = path_request(images);
+    req.frames = 3;
+    let job = plan_import(&config(&t.0), req, &host()).unwrap();
+    let dir = t.0.join("dataset");
+    let first = dir.clone();
+    crate::collect::layout::before_queueing(move || {
+        let image = crate::collect::layout::day_dirs(&first)
+            .iter()
+            .flat_map(|day| std::fs::read_dir(day).unwrap())
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "jpg"))
+            .unwrap();
+        std::fs::remove_file(image).unwrap();
+    });
+    let out = run(&job, &ImportFake::new(0, 0)).0.unwrap();
+    assert!(
+        out.summary
+            .contains("; 2 queued for review; 1 frame(s) are gone"),
+        "{}",
+        out.summary
+    );
+    assert!(
+        warnings(&out.result)
+            .iter()
+            .any(|w| w.starts_with("1 frame(s) are gone")),
+        "{}",
+        out.result
+    );
+    assert_eq!(records(&dir).len(), 2);
+    assert_eq!(write::read_imports(&dir).len(), 1, "the import is listed");
+}

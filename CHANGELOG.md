@@ -258,6 +258,19 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   the dataset folder is no longer counted twice.
 - **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
   instead of 0 B.
+- **A deleted frame no longer keeps the others out of the review queue.** When one frame of an import, an auto-label
+  run or a selection on the Collect tab was deleted meanwhile, none was queued and the import or run failed. Now the
+  others are queued and the message names the deleted ones. An auto-label that crashed is also no longer
+  written to the label files again at every clean-up because of such a frame.
+- **Collect says at once that collecting goes on after you changed its settings.** After a stop for a full disk it
+  could show the old reason until the next frame was saved.
+- **Frames whose list cannot be read are no longer taken for none.** While another program or a missing right keeps a
+  day's `index.jsonl`, the review queue or a folder from being read, Review and the counts show it as unreadable, the
+  log names it once, and it is read again as soon as that works. *Rescan folder* and
+  `blue-onyx-prism repair-index` no longer call such frames unlisted, and an export says that frames are missing.
+- **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
+  edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
+  frames at once does the same, and leaves a frame to you when such a box is all it has.
 
 ### Security
 

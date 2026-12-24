@@ -241,22 +241,19 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// Subfolders of `p` that are real directories (symlinks skipped), sorted; `p` itself in
-/// `unreadable` when it exists and cannot be listed.
-fn subdirs(p: &Path, unreadable: &mut Vec<PathBuf>) -> Vec<PathBuf> {
-    let rd = match std::fs::read_dir(p) {
-        Ok(rd) => rd,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                unreadable.push(p.to_path_buf());
-            }
-            return Vec::new();
-        }
-    };
-    let mut out: Vec<PathBuf> = rd
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
+/// Subfolders of `p`, a folder of the dataset `dir`, that are real directories (symlinks skipped),
+/// sorted; `p` itself in `unreadable` when it exists and cannot be listed, or not to its end
+/// ([`super::list`]: then those read so far are in the answer).
+fn subdirs(p: &Path, dir: &Path, unreadable: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    let listing = super::list(p, dir);
+    if listing.failed {
+        unreadable.push(p.to_path_buf());
+    }
+    let mut out: Vec<PathBuf> = listing
+        .entries
+        .into_iter()
+        .filter(|(_, t)| t.is_dir())
+        .map(|(name, _)| p.join(name))
         .collect();
     out.sort();
     out
@@ -267,8 +264,8 @@ pub fn day_dirs(dir: &Path) -> Vec<PathBuf> {
     day_dirs_checked(dir).0
 }
 
-/// [`day_dirs`], and the scene and camera folders it could not list, so a caller that must not
-/// shrink silently can say so.
+/// [`day_dirs`], and the scene and camera folders it could not list, or not to their end, so a caller
+/// that must not shrink silently can say so. A `dir` that is not there is an empty dataset.
 pub fn day_dirs_checked(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     days_of(dir, None)
 }
@@ -283,8 +280,11 @@ pub fn camera_day_dirs(dir: &Path, camera: &str) -> (Vec<PathBuf>, Vec<PathBuf>)
 fn days_of(dir: &Path, only: Option<&str>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
+    if super::super::config::nothing_at(dir) {
+        return (out, unreadable);
+    }
     for scene in SCENES {
-        for cam in subdirs(&dir.join(scene), &mut unreadable) {
+        for cam in subdirs(&dir.join(scene), dir, &mut unreadable) {
             let cam_ok = cam
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -292,7 +292,7 @@ fn days_of(dir: &Path, only: Option<&str>) -> (Vec<PathBuf>, Vec<PathBuf>) {
             if !cam_ok {
                 continue;
             }
-            for day in subdirs(&cam, &mut unreadable) {
+            for day in subdirs(&cam, dir, &mut unreadable) {
                 if day
                     .file_name()
                     .and_then(|n| n.to_str())

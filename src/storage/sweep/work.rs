@@ -263,10 +263,11 @@ fn recover_autolabel(work: &Path, config: &Config) -> Result<(), String> {
         Ok(r) if r.frames_failed == 0 => {
             tracing::info!(
                 "storage: {}: wrote the {} finished frame(s) of a crashed auto-label to their \
-                 label files ({} queued for review)",
+                 label files ({} queued for review, {} gone since)",
                 work.display(),
                 r.frames_saved,
-                r.queued
+                r.queued,
+                r.gone
             );
             Ok(())
         }

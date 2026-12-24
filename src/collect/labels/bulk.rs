@@ -782,6 +782,31 @@ fn edit_unreviewed(
     })
 }
 
+/// Take out of `f` the boxes a save would leave out ([`super::normalize::is_model_sliver`]), so none is
+/// counted as accepted. An error when they are all there was to train on: saved as reviewed, the frame
+/// would say that nothing is in the picture, which nobody looked at.
+fn drop_slivers(f: &mut LabelFile, (w, h): Size) -> anyhow::Result<()> {
+    let labels = |f: &LabelFile| {
+        let kept = |b: &&super::LabelBox| {
+            matches!(
+                super::resolve_pending(b),
+                BoxState::Accepted | BoxState::Added
+            )
+        };
+        f.boxes.iter().filter(kept).count()
+    };
+    let before = labels(f);
+    f.boxes
+        .retain(|b| !super::normalize::is_model_sliver(b, w, h));
+    if before > 0 && labels(f) == 0 {
+        anyhow::bail!(
+            "the only boxes to accept are smaller than {} px inside the {w}x{h} frame; review it by hand",
+            super::MIN_BOX_PX
+        );
+    }
+    Ok(())
+}
+
 /// Accept the label file `cur` of a frame of `size`: its pending boxes of unwanted classes rejected
 /// first ([`reject_other_class`]: a bulk accept must not turn them into labels), then saved as
 /// reviewed ([`super::normalize()`]) with `bulk_accepted`; a pending box stacked on a better one is
@@ -799,6 +824,7 @@ fn accept_edit(cur: Option<LabelFile>, (w, h): Size, wanted: &Wanted<'_>, now: &
         return Ok(None);
     }
     rejected += stacks::reject_pending_stacked(&mut f, wanted);
+    drop_slivers(&mut f, (w, h))?;
     let becomes = |state: BoxState| {
         f.boxes
             .iter()
@@ -988,6 +1014,7 @@ pub fn bulk_accept_repeats(
             // A repeat-only frame holds no box a reviewer did not settle, so a check from before a
             // rerun reopened it still stands; `normalize` ends the memory.
             let checked = l.checked_before_reopen;
+            drop_slivers(&mut l, (w, h))?;
             let mut file = super::normalize(l, classes, w, h, now)?;
             file.bulk_accepted = true;
             file.overlaps_checked |= checked;

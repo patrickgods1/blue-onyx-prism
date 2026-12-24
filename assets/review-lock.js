@@ -17,8 +17,8 @@
 
   var SHOW_MS = 1000;
   // Save and next frame together. The server can take longer (it waits up to 30 s for another
-  // program's lock on the labels, labels::LOCK_WAIT) and does not stop when the request is aborted:
-  // a save given up on may still land.
+  // program's lock on the labels, labels::lock::LOCK_WAIT) and does not stop when the request is
+  // aborted: a save given up on may still land.
   var MAX_MS = 20000;
 
   // `c`: `root` (the Review root), `doc` (the document), `holds(ev)` (whether the key only sets a

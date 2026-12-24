@@ -4770,3 +4770,91 @@ fn labeler_times_are_median_and_p90_per_labeler() {
         serde_json::from_value(serde_json::to_value(get("vlm")).unwrap()).unwrap();
     assert_eq!(back, get("vlm"));
 }
+
+/// The frame `rel` of `dir` deleted by hand, all its files, just before a run queues its frames; the
+/// queue starts empty then.
+fn deleted_before_queueing(dir: &Path, rel: &str) {
+    let frame = Frame::resolve(dir, rel).unwrap();
+    let queue = dir.join(crate::collect::layout::REVIEW_QUEUE_FILE);
+    crate::collect::layout::before_queueing(move || {
+        let _ = std::fs::remove_file(&queue);
+        for p in [&frame.jpg, &frame.sidecar, &frame.labels] {
+            std::fs::remove_file(p).unwrap();
+        }
+    });
+}
+
+/// N84: a frame deleted between its write and the queueing fails no run: the others are queued, and
+/// the result names it.
+#[test]
+fn a_frame_deleted_before_it_is_queued_does_not_fail_the_run() {
+    let t = tmp("gone-before-queue");
+    let rels = frames(&t.0, 3, false);
+    let dir = t.0.join("dataset");
+    let cfg = config(&t.0);
+    let job = plan_autolabel(&cfg, AutolabelRequest::new(FrameFilter::default()), &host()).unwrap();
+    deleted_before_queueing(&dir, &rels[1]);
+    let out = run_job(&job, &LabelFake::default()).unwrap();
+    assert!(
+        out.summary.contains("1 frame(s) are gone") && out.summary.contains(&rels[1]),
+        "{}",
+        out.summary
+    );
+    assert_eq!(out.result["frames_saved"], 3, "{}", out.result);
+    let sample = out.result["sample"].as_array().unwrap();
+    assert_eq!(
+        sample.len(),
+        2,
+        "nothing to open for a gone frame: {sample:?}"
+    );
+    assert_eq!(review_queue(&dir).len(), 2);
+    assert!(!job.work.exists());
+}
+
+/// N84: the same for a run that fails after some frames: its message names the frame.
+#[test]
+fn a_failed_run_names_a_frame_deleted_before_it_is_queued() {
+    let t = tmp("gone-failed-run");
+    let rels = frames(&t.0, 4, false);
+    let dir = t.0.join("dataset");
+    let cfg = config(&t.0);
+    let job = plan_autolabel(&cfg, AutolabelRequest::new(FrameFilter::default()), &host()).unwrap();
+    let fake = LabelFake {
+        fail_after: Some(2),
+        ..LabelFake::default()
+    };
+    // Newest first: the last frame is one of the two that finish.
+    deleted_before_queueing(&dir, &rels[3]);
+    let text = format!("{:#}", run_job(&job, &fake).unwrap_err());
+    assert!(text.contains("(1 queued for review)"), "{text}");
+    assert!(text.contains(&rels[3]), "{text}");
+    assert!(!text.contains("queueing them for review failed"), "{text}");
+    assert_eq!(review_queue(&dir).len(), 1);
+}
+
+/// N84: a crash recovery whose frame is deleted between its write and the queueing ends well: the
+/// proposals are marked written, so no later sweep writes them again.
+#[test]
+fn a_recovery_with_a_frame_gone_before_the_queue_is_never_written_twice() {
+    let t = tmp("crash-gone");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let cfg = config(&t.0);
+    deleted_before_queueing(&dir, &rels[0]);
+    let first = recover_crashed(&job.work, &cfg).unwrap();
+    assert_eq!(
+        (first.frames_saved, first.frames_failed),
+        (3, 0),
+        "{first:?}"
+    );
+    assert_eq!((first.queued, first.gone), (2, 1), "{first:?}");
+    assert!(!job.work.join(PROPOSALS_FILE).exists());
+    assert!(job.work.join(APPLIED_FILE).is_file());
+    let of = |r: &String| std::fs::read(&Frame::resolve(&dir, r).unwrap().labels).unwrap();
+    let before = [of(&rels[1]), of(&rels[2])];
+    assert_eq!(
+        recover_crashed(&job.work, &cfg).unwrap(),
+        Recovered::default()
+    );
+    assert_eq!([of(&rels[1]), of(&rels[2])], before);
+    assert_eq!(review_queue(&dir).len(), 2);
+}
