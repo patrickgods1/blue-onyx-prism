@@ -457,10 +457,10 @@ fn a_lock_file_is_made_held_and_released() {
 fn a_lock_file_that_cannot_work_says_why() {
     let s = scratch();
     let none = take(&s.0.join("none").join(".lock"), SHORT);
-    let FileLock::Broken(LockError::Open(e)) = none else {
+    let FileLock::Broken(why) = none else {
         panic!("{none:?}");
     };
-    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert!(why.no_folder(), "{why}");
     assert!(!s.0.join("none").exists(), "its folder is never made");
     // A folder in its place.
     std::fs::create_dir(s.0.join(".lock")).unwrap();
@@ -468,6 +468,21 @@ fn a_lock_file_that_cannot_work_says_why() {
         panic!("a folder was locked");
     };
     assert!(why.to_string().starts_with("cannot be "), "{why}");
+    assert!(!why.no_folder(), "{why}");
+}
+
+/// "Not found" in a folder that is there (a link to a drive that is gone; a share that hides lock files)
+/// means that locks do not work there.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_not_found_in_a_folder_that_is_there_cannot_work() {
+    let s = scratch();
+    let path = s.0.join(".lock");
+    std::os::unix::fs::symlink(s.0.join("none").join(".lock"), &path).unwrap();
+    let FileLock::Broken(why) = take(&path, SHORT) else {
+        panic!("a link to nowhere was locked");
+    };
+    assert!(!why.no_folder(), "{why}");
 }
 
 /// Another account's lock file (root made it) can only be read: that handle locks as well.

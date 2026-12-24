@@ -1479,3 +1479,20 @@ fn a_dataset_folder_that_goes_during_a_pass_repairs_nothing_and_blames_no_lock()
     assert_eq!((r.deleted, r.failed), (0, 2), "{r:?}");
     assert_eq!((r.repaired_days, r.busy), (0, None), "{r:?}");
 }
+
+/// Lock files that lead nowhere (links to a drive that is gone) cannot work, but the dataset folder is
+/// there: it is still cleaned, and its indexes are put in step.
+#[cfg(unix)]
+#[test]
+fn lock_files_that_lead_nowhere_do_not_stop_the_clean_up() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 30);
+    dataset_frame(p, "ir/cam/2026-01-01", "b", 100, 1);
+    for lock in [".labels.lock", crate::collect::layout::INDEX_LOCK_FILE] {
+        std::os::unix::fs::symlink(p.join("none").join(lock), p.join(lock)).unwrap();
+    }
+    let r = prune_dataset(p, 10, 0).unwrap();
+    assert_eq!((r.deleted, r.failed, r.busy), (1, 0, None), "{r:?}");
+    assert_eq!(index_ids(&p.join("ir/cam/2026-01-01")), ["b"]);
+}

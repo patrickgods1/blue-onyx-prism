@@ -1237,7 +1237,8 @@ pub fn read_review(path: &Path) -> Vec<ReviewLine> {
 }
 
 /// Lines of `dir`'s review queue that could not be read (with `all_days`, of its index files too):
-/// frames the queue cannot list.
+/// frames the queue cannot list. Lines that parse but name no place a frame can be in are not among
+/// them ([`Summary::scan`] counts those too).
 pub fn damaged_lines(dir: &Path, all_days: bool) -> u64 {
     let queue = read_lines::<ReviewLine>(&dir.join(REVIEW_QUEUE_FILE)).damaged as u64;
     if !all_days {

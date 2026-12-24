@@ -1662,7 +1662,7 @@ flowchart LR
   an error in saving frames (`collect::Status::busy`): the Collect tab shows it where the last error stands while
   there is none, and `health::note` never gives it as the reason that no frame was saved. It is over with a pass
   that meets no held lock, with another dataset folder, once nothing is cleaned up any more, and when the collector
-  thread is stopped.
+  thread ends.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:

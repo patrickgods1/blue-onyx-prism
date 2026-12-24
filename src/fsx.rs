@@ -404,6 +404,9 @@ pub enum FileLock {
 pub enum LockError {
     #[error("cannot be opened ({0})")]
     Open(std::io::Error),
+    /// Its folder is not there.
+    #[error("cannot be opened ({0})")]
+    NoFolder(std::io::Error),
     #[error("cannot be locked ({0})")]
     Lock(std::io::Error),
 }
@@ -412,7 +415,7 @@ impl LockError {
     /// Whether the lock file could not be made because its folder is not there: that says nothing of
     /// locks in that folder.
     pub fn no_folder(&self) -> bool {
-        matches!(self, Self::Open(e) if e.kind() == std::io::ErrorKind::NotFound)
+        matches!(self, Self::NoFolder(_))
     }
 }
 
@@ -440,12 +443,26 @@ pub fn take_lock(
     pauses: Pauses,
     keep_waiting: impl FnMut() -> bool,
 ) -> FileLock {
-    let opened = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path);
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    };
+    let opened = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let folder = path.parent().unwrap_or(Path::new(""));
+            if !(folder.as_os_str().is_empty() || folder.is_dir()) {
+                return FileLock::Broken(LockError::NoFolder(e));
+            }
+            // Again, now that the folder answered: a share may have come back in between. Not found in
+            // a folder that is there (a link to nowhere, a share that hides lock files) is final.
+            open()
+        }
+        r => r,
+    };
     let file = match opened {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             std::fs::File::open(path).map_err(|_| e)

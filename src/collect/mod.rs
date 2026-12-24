@@ -346,7 +346,7 @@ impl Collector {
     /// The process is stopping (audit 2026-11 phase 1): the thread finishes the message in hand
     /// (a frame's save, or a prune up to the frame it is deleting: [`stop_requested`]), drops what
     /// is still queued, and is joined by `deadline`; past it, it is left to finish and a warning
-    /// says so. Idempotent. What it last said of a clean-up that waits ([`Status::busy`]) ends with it.
+    /// says so. Idempotent.
     ///
     /// The collector is process-wide, so this is a pause, not an end: a frame (or prune, resume)
     /// that arrives afterwards starts a fresh thread, which is how an in-process restart (Windows
@@ -367,15 +367,13 @@ impl Collector {
         stop.store(true, Ordering::SeqCst);
         // Its sender: an idle thread wakes once the clone a submit may hold for a moment is gone.
         drop(tx);
-        if let Some(join) = join
-            && crate::retention::join_within(join, deadline, "dataset collector").is_err()
-        {
+        let Some(join) = join else { return };
+        if crate::retention::join_within(join, deadline, "dataset collector").is_err() {
             warn!(
                 "the dataset collector did not stop in time (a slow disk or a long write); it is \
                  left to finish the frame in hand, and the files it writes are atomic"
             );
         }
-        self.status.lock_recover().busy = None;
     }
 
     /// The running thread's sender, starting the thread when there is none.
@@ -403,7 +401,7 @@ impl Collector {
 
     fn spawn(&self) -> Option<Running> {
         let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
-        let status = self.status.clone();
+        let (status, ended) = (self.status.clone(), self.status.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         match std::thread::Builder::new()
@@ -413,6 +411,8 @@ impl Collector {
                     crate::backend::priority::ThreadRole::Background,
                 );
                 run(&rx, status, flag);
+                // No thread may start again to end it (collection off, no caps).
+                ended.lock_recover().busy = None;
             }) {
             Ok(join) => Some(Running {
                 tx,
