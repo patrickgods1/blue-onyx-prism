@@ -1,0 +1,163 @@
+//! What the dataset folder holds, for the Collect tab: the summary rebuilt from the index files
+//! ([`Summary::scan`]) and kept current by the collector ([`Summary::add`]).
+
+use super::index::INDEX_FILE;
+use super::lines::read_lines;
+use super::names::{day_dirs, parse_rel, resolve};
+use crate::collect::record::{Bucket, IndexLine};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
+
+/// Newest frames per bucket kept in the [`Summary`] (thumbnails).
+pub const NEWEST_PER_BUCKET: usize = 8;
+/// Key of [`Summary::by_label`] for a frame whose reply had no detection.
+pub const NO_DETECTION: &str = "(none)";
+
+/// A frame the Collect tab shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FrameRef {
+    /// `<scene>/<camera>/<date>/<stem>.jpg`.
+    pub rel: String,
+    pub timestamp: String,
+    pub scene: String,
+    pub camera: String,
+    pub model: String,
+    pub labels: Vec<String>,
+    pub buckets: Vec<Bucket>,
+}
+
+impl FrameRef {
+    pub fn of(line: &IndexLine, date: &str) -> Self {
+        Self {
+            rel: line.rel(date),
+            timestamp: line.timestamp.clone(),
+            scene: line.scene.clone(),
+            camera: line.camera.clone(),
+            model: line.model.clone(),
+            labels: line.labels.clone(),
+            buckets: line.buckets.clone(),
+        }
+    }
+}
+
+/// Per-camera totals.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CameraTotals {
+    pub frames: u64,
+    pub bytes: u64,
+    /// Timestamp of the newest frame.
+    pub newest: String,
+}
+
+/// What the dataset folder holds (from the index files; the collector keeps it current).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Summary {
+    pub frames: u64,
+    /// Image + sidecar bytes of every indexed frame.
+    pub bytes: u64,
+    /// scene -> bucket -> frames (a frame counts once in each of its buckets).
+    pub by_scene: BTreeMap<String, BTreeMap<Bucket, u64>>,
+    pub by_camera: BTreeMap<String, CameraTotals>,
+    /// label -> scene -> frames: the reply's prediction labels at collection time (a frame
+    /// counts once per distinct label; a frame with none under [`NO_DETECTION`]).
+    pub by_label: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Newest frames per bucket, newest first.
+    pub newest: BTreeMap<Bucket, VecDeque<FrameRef>>,
+    /// Index lines a scan could not read ([`read_lines`]): frames it does not count.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub damaged_lines: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Summary {
+    /// Count one indexed frame of day folder `date`.
+    pub fn add(&mut self, line: &IndexLine, date: &str) {
+        self.frames += 1;
+        self.bytes = self.bytes.saturating_add(line.bytes);
+        let scene = self.by_scene.entry(line.scene.clone()).or_default();
+        for b in &line.buckets {
+            *scene.entry(*b).or_default() += 1;
+        }
+        let cam = self.by_camera.entry(line.camera.clone()).or_default();
+        cam.frames += 1;
+        cam.bytes = cam.bytes.saturating_add(line.bytes);
+        if line.timestamp > cam.newest {
+            cam.newest = line.timestamp.clone();
+        }
+        let labels: BTreeSet<&str> = line.labels.iter().map(String::as_str).collect();
+        let labels = if labels.is_empty() {
+            BTreeSet::from([NO_DETECTION])
+        } else {
+            labels
+        };
+        for l in labels {
+            *self
+                .by_label
+                .entry(l.to_string())
+                .or_default()
+                .entry(line.scene.clone())
+                .or_default() += 1;
+        }
+        let f = FrameRef::of(line, date);
+        for b in &line.buckets {
+            let list = self.newest.entry(*b).or_default();
+            let at = list
+                .iter()
+                .position(|x| x.timestamp < f.timestamp)
+                .unwrap_or(list.len());
+            if at < NEWEST_PER_BUCKET {
+                list.insert(at, f.clone());
+                list.truncate(NEWEST_PER_BUCKET);
+            }
+        }
+    }
+
+    /// Frames of `scene` in `bucket`.
+    pub fn count(&self, scene: &str, bucket: Bucket) -> u64 {
+        self.by_scene
+            .get(scene)
+            .and_then(|m| m.get(&bucket))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Rebuild from every `<scene>/<camera>/<date>/index.jsonl` under `dir` (a missing folder
+    /// is an empty dataset). Lines that do not parse, or name no place a frame can be in (a damaged
+    /// camera or scene), are skipped and counted ([`Self::damaged_lines`]); the newest frames listed
+    /// must still have their image.
+    pub fn scan(dir: &Path) -> Self {
+        let mut s = Self::default();
+        for day in day_dirs(dir) {
+            let date = day
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let index = read_lines::<IndexLine>(&day.join(INDEX_FILE));
+            s.damaged_lines += index.damaged as u64;
+            for line in index.lines {
+                if parse_rel(&line.rel(&date)).is_some() {
+                    s.add(&line, &date);
+                } else {
+                    s.damaged_lines += 1;
+                }
+            }
+        }
+        for list in s.newest.values_mut() {
+            list.retain(|f| resolve(dir, &f.rel, "jpg").is_some());
+        }
+        if s.damaged_lines > 0 {
+            tracing::warn!(
+                "{}: {} index line(s) could not be read (a crash or a full disk while writing?) \
+                 and are skipped; those frames stay on disk but are not counted",
+                dir.display(),
+                s.damaged_lines
+            );
+        }
+        s
+    }
+}
