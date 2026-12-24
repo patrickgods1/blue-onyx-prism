@@ -488,7 +488,29 @@ fn the_status_of_a_missing_folder_has_its_reason_and_no_figures() {
     assert_eq!((st.folder_problem, st.summary.frames), (None, 7));
 }
 
-/// RA-111: with collection off and both caps 0 the sweeper's request starts no thread.
+/// A clean-up that waits for a lock is told of its own folder, never of one just chosen.
+#[test]
+fn a_clean_up_that_waits_is_told_of_its_own_folder_only() {
+    let (tmp, other) = (Tmp::new(), Tmp::new());
+    let c = Collector::new();
+    {
+        let mut st = c.status.lock().unwrap();
+        st.dir = Some(tmp.0.clone());
+        st.busy = Some(health::LastError {
+            message: "waits".into(),
+            at: "t".into(),
+        });
+    }
+    let shown = |dir: &std::path::Path| {
+        let st = c.brief_for(&settings_for(dir));
+        health::Health::of(true, &st, health::Counts::default()).last_error
+    };
+    assert_eq!(shown(&tmp.0).as_deref(), Some("waits"));
+    assert_eq!(shown(&other.0), None);
+}
+
+/// RA-111: with collection off and both caps 0 the sweeper's request starts no thread. A running one
+/// hears of it: a clean-up that waited for a lock is then over.
 #[test]
 fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
     let tmp = Tmp::new();
@@ -497,6 +519,52 @@ fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
     s.enabled = false;
     s.max_bytes = 0;
     s.max_age_days = 0;
-    c.request_prune(s);
+    c.request_prune(s.clone());
     assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+    let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+    collector(tx, "x").request_prune(s);
+    assert!(matches!(rx.try_recv(), Ok(Msg::Prune(_))));
+}
+
+static HELD: AtomicBool = AtomicBool::new(false);
+static LET_GO: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the collector thread until [`LET_GO`], also past its stop (a slow disk).
+fn outlasts_the_stop(_: &std::path::Path) {
+    HELD.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !LET_GO.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// What waits for a lock ends with the thread, also with one that outlasts its stop and tells of it
+/// late: after an in-process restart with collection off and no caps no thread would start to end it.
+#[test]
+fn a_clean_up_that_waits_ends_with_the_thread() {
+    let within = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    let _hook = HookGuard::set(&tmp.0, outlasts_the_stop);
+    let mut off = settings_for(&tmp.0);
+    (off.enabled, off.max_bytes, off.max_age_days) = (false, 0, 0);
+    c.request_prune(off);
+    within("the thread is held", &|| HELD.load(Ordering::SeqCst));
+    c.stop_for_exit(Instant::now());
+    c.status.lock().unwrap().busy = Some(health::LastError {
+        message: "waits".into(),
+        at: "t".into(),
+    });
+    LET_GO.store(true, Ordering::SeqCst);
+    within("it is told of for ever", &|| {
+        c.status.lock().unwrap().busy.is_none()
+    });
 }

@@ -751,7 +751,7 @@ static ASKED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Asked>> =
 
 /// Whether nothing at all is at `path`; a link whose target is gone is something. Asked without the `/`
 /// or `/.` at its end, which would ask for the link's target.
-fn nothing_at(path: &Path) -> bool {
+pub(crate) fn nothing_at(path: &Path) -> bool {
     let path: PathBuf = path.components().collect();
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }

@@ -264,6 +264,9 @@ pub struct Store {
     folder_checked: Option<(PathBuf, Instant)>,
     /// When the last retention pass walked the folder.
     last_prune: Option<Instant>,
+    /// The folder whose last clean-up ended at a held lock, and what is told of it
+    /// ([`Self::note_busy`]).
+    busy: Option<(PathBuf, LastError)>,
     last_warn: Option<Instant>,
     free_probe: FreeProbe,
     /// Least size-cap overshoot that starts a pass ([`PRUNE_SLACK_FLOOR`]; tests lower it).
@@ -498,6 +501,7 @@ impl Store {
             missing: None,
             folder_checked: None,
             last_prune: None,
+            busy: None,
             last_warn: None,
             free_probe,
             slack_floor: PRUNE_SLACK_FLOOR,
@@ -529,6 +533,7 @@ impl Store {
         self.summary = Summary::scan(dir);
         self.usage = usage;
         self.dir = Some(dir.to_path_buf());
+        self.busy.take_if(|(of, _)| of != dir);
         self.publish();
     }
 
@@ -566,6 +571,7 @@ impl Store {
         s.disabled = self.disabled.as_ref().map(|d| d.reason.clone());
         s.last_saved_at = self.last_saved.map(super::utc_rfc3339);
         s.last_error = self.last_error.clone();
+        s.busy = self.busy.as_ref().map(|(_, e)| e.clone());
     }
 
     /// Remember `message` as the last error, for the Collect tab, and warn (throttled).
@@ -575,6 +581,34 @@ impl Store {
             message: message.to_string(),
             at: super::utc_rfc3339(SystemTime::now()),
         });
+        self.publish();
+    }
+
+    /// Whether the last clean-up of `dir` ended at the lock file `held` of another process
+    /// ([`PruneReport::busy`](crate::retention::PruneReport)). The Collect tab tells of it when there
+    /// is no error to show ([`Status::busy`]), the log at the first in a row only (one can come every
+    /// [`PRUNE_MIN_INTERVAL`]). It is over with a pass that meets no held lock, with another folder
+    /// ([`Self::adopt`]), once no pass can come ([`never_prunes`]), and with the thread
+    /// (`Collector::spawn`).
+    fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
+        let before = self.busy.take();
+        if let Some(lock) = held {
+            let message = format!(
+                "the clean-up of {} ended early: another process holds {lock} (a \
+                 `blue-onyx-prism train` command writing there, or one that hangs). The next pass \
+                 goes on",
+                dir.display()
+            );
+            if before.is_none() {
+                warn!("{message}");
+            } else {
+                debug!("{message}");
+            }
+            let at = super::utc_rfc3339(SystemTime::now());
+            self.busy = Some((dir.to_path_buf(), LastError { message, at }));
+        } else if before.is_none() {
+            return;
+        }
         self.publish();
     }
 
@@ -1122,6 +1156,9 @@ impl Store {
         } else {
             self.off_and_missing(settings)
         };
+        if never_prunes(settings) {
+            self.note_busy(&settings.dir, None);
+        }
         if missing {
             return false;
         }
@@ -1168,7 +1205,7 @@ impl Store {
         if missing {
             return;
         }
-        match pass {
+        match &pass {
             Ok(r)
                 if r.deleted > 0
                     || r.failed > 0
@@ -1187,6 +1224,12 @@ impl Store {
                 "could not apply the size and age caps to {}: {e:#}",
                 settings.dir.display()
             )),
+        }
+        // A pass a stop cut short says nothing of the locks.
+        if let Ok(r) = pass
+            && !r.stopped
+        {
+            self.note_busy(&settings.dir, r.busy);
         }
     }
 }

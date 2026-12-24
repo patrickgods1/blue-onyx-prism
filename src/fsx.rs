@@ -1,6 +1,6 @@
 //! File-system helpers shared by every writer of the data root (audit 2026-11, Phase 0):
 //! the one atomic write, the one file-lock wait and the one rule for on-disk names built from
-//! user input. Std + fs4 + uuid only (a leaf: nothing else of the crate).
+//! user input. A leaf: std and small crates only, nothing else of this one.
 //!
 //! - [`write_atomic`] / [`write_atomic_with`] write `<dir>/.<name>.<uuid>.tmp` (the shape
 //!   [`is_temp_name`] recognises, so a sweep can remove one a crash left; [`temp_path`] makes
@@ -23,7 +23,9 @@
 //!   renames.
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
 //!   doubling pauses, [`Pauses`]), optionally stopped early by the caller (a cancel flag).
-//!   Callers keep their own lock-file names, open flags, error texts and policies.
+//!   [`take_lock`] does it for a lock file: opens or creates it, waits, and says whether the lock is
+//!   held, busy or cannot work ([`FileLock`]). Callers keep their own lock-file names, waits,
+//!   process mutexes, error texts and policies.
 //! - [`is_windows_reserved`] tells a Windows reserved device name (`CON`, `NUL`, `COM1`, ...),
 //!   which opens the device instead of a file when used as a file or folder name.
 
@@ -521,6 +523,100 @@ pub fn lock_wait_with(
             return Ok(Waited::TimedOut);
         }
         std::thread::sleep(pauses.take());
+    }
+}
+
+/// What [`take_lock`] got.
+#[derive(Debug)]
+pub enum FileLock {
+    /// Held until the guard is dropped.
+    Held(LockGuard),
+    /// Another holder kept it for the whole wait, or `keep_waiting` said stop.
+    Busy,
+    /// It cannot work here: a network share without locks, a read-only folder, no folder at all.
+    Broken(LockError),
+}
+
+/// Why a lock file cannot work ([`FileLock::Broken`]). Reads as `cannot be opened (<error>)` or
+/// `cannot be locked (<error>)`, to follow the file's name.
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error("cannot be opened ({0})")]
+    Open(std::io::Error),
+    /// Its folder is not there.
+    #[error("cannot be opened ({0})")]
+    NoFolder(std::io::Error),
+    #[error("cannot be locked ({0})")]
+    Lock(std::io::Error),
+}
+
+impl LockError {
+    /// Whether the lock file could not be made because its folder is not there: that says nothing of
+    /// locks in that folder.
+    pub fn no_folder(&self) -> bool {
+        matches!(self, Self::NoFolder(_))
+    }
+}
+
+/// An exclusive lock on a lock file, released on drop. A caller that takes a process mutex first
+/// declares the guard before it, so that the file goes first.
+#[derive(Debug)]
+pub struct LockGuard(std::fs::File);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        // Explicitly: a child spawned right now shares this open file until it execs, and closing
+        // alone would leave the lock held for that moment. An unlock acts on the shared open file.
+        if let Err(e) = fs4::FileExt::unlock(&self.0) {
+            tracing::debug!("releasing a file lock: {e}");
+        }
+    }
+}
+
+/// Take the zero-byte lock file `path` exclusively (created when missing, never deleted, its folder
+/// never made). A held lock is waited for at most `wait` with `pauses` between the tries, and while
+/// `keep_waiting` says yes. A lock file another account made is locked through a read handle.
+pub fn take_lock(
+    path: &Path,
+    wait: Duration,
+    pauses: Pauses,
+    keep_waiting: impl FnMut() -> bool,
+) -> FileLock {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    };
+    let opened = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let folder = path.parent().unwrap_or(Path::new(""));
+            if !(folder.as_os_str().is_empty() || folder.is_dir()) {
+                return FileLock::Broken(LockError::NoFolder(e));
+            }
+            // Again, now that the folder answered: a share may have come back in between. Not found in
+            // a folder that is there (a link to nowhere, a share that hides lock files) is final.
+            open()
+        }
+        r => r,
+    };
+    let file = match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::File::open(path).map_err(|_| e)
+        }
+        r => r,
+    };
+    let file = match file {
+        Ok(f) => f,
+        Err(e) => return FileLock::Broken(LockError::Open(e)),
+    };
+    let deadline = deadline_after(wait);
+    match lock_wait_with(&file, LockKind::Exclusive, deadline, pauses, keep_waiting) {
+        Ok(Waited::Held) => FileLock::Held(LockGuard(file)),
+        Ok(Waited::TimedOut | Waited::Stopped) => FileLock::Busy,
+        Err(e) => FileLock::Broken(LockError::Lock(e)),
     }
 }
 

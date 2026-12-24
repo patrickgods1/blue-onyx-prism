@@ -245,6 +245,9 @@ pub struct Status {
     /// When this process last saved a frame (UTC, RFC 3339).
     pub last_saved_at: Option<String>,
     pub last_error: Option<health::LastError>,
+    /// Told in the place of [`Self::last_error`] while there is none: the last clean-up of [`Self::dir`]
+    /// ended at a lock another process holds. No error of saving frames.
+    pub busy: Option<health::LastError>,
 }
 
 enum Msg {
@@ -398,7 +401,7 @@ impl Collector {
 
     fn spawn(&self) -> Option<Running> {
         let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
-        let status = self.status.clone();
+        let (status, ended) = (self.status.clone(), self.status.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         match std::thread::Builder::new()
@@ -408,6 +411,8 @@ impl Collector {
                     crate::backend::priority::ThreadRole::Background,
                 );
                 run(&rx, status, flag);
+                // No thread may start again to end it (collection off, no caps).
+                ended.lock_recover().busy = None;
             }) {
             Ok(join) => Some(Running {
                 tx,
@@ -469,18 +474,19 @@ impl Collector {
 
     /// Apply the caps to `settings.dir` on the collector thread (the retention sweeper's tick; the
     /// thread walks the folder only when a cap may have work, [`store::Store::prune_if_due`]).
-    /// Sent only when the folder exists and something could ever be deleted in it
+    /// Sent when the folder exists and something could ever be deleted in it
     /// ([`store::never_prunes`]), or when the folder is not available: with collection on the
-    /// thread then says so before a frame asks; with it off a running thread forgets the folder's
-    /// figures (none is started for that).
+    /// thread then says so before a frame asks. With collection off, only a running thread hears that
+    /// the folder is not available (it forgets the figures) or that nothing is deleted any more (it
+    /// forgets a clean-up that waits, and its own timer the caps it had); none is started for that.
     pub fn request_prune(&self, settings: CollectSettings) {
         let gone = settings.folder_problem().is_some();
-        let tx = if gone && !settings.enabled {
+        let tx = if store::never_prunes(&settings) || (gone && !settings.enabled) {
             self.running()
-        } else if store::never_prunes(&settings) || !(gone || settings.dir.is_dir()) {
-            None
-        } else {
+        } else if gone || settings.dir.is_dir() {
             self.sender()
+        } else {
+            None
         };
         if let Some(tx) = tx
             && let Err(TrySendError::Disconnected(_)) = tx.try_send(Msg::Prune(Arc::new(settings)))
@@ -587,6 +593,7 @@ impl Collector {
             summary: summary(),
             usage: crate::retention::DatasetUsage::default(),
             last_saved_at: None,
+            busy: None,
             ..s
         }
     }

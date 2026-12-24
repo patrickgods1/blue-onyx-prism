@@ -208,6 +208,11 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - A write that takes the folder past the cap by that margin starts a pass at once (at most every
     30 s).
   - A pass still trims to exactly the cap and never deletes a frame earlier than the limits say.
+  - A pass ends early while another process, such as a `train autolabel` command, holds the dataset's label or
+    index lock for more than a moment. The Collect tab shows it under *Last error* until a pass gets through,
+    unless a real error stands there; the log has it either way. The next pass deletes the rest; it comes by the
+    rules above, so a folder over the cap by less than that margin, or with only leftovers of an interrupted write,
+    can wait for the daily one.
   - A pass re-reads only the day folders that changed since the last one (the folder's time and its
     `index.jsonl`'s size and time); every day folder is read again at least hourly while passes run.
   - It deletes only frames in the [dataset layout](../reference/file-formats.md#layout): the image,
@@ -295,7 +300,9 @@ does not look like a quiet camera. Counts start from zero when the service start
 - **Frames not saved:** drops by reason in plain words (`dropped`: `reason`, `plain`, `count`), plus
   images that matched no bucket that is on (`no_bucket`).
 - **Last frame:** the time of the last saved frame, or the newest in the folder after a restart.
-- **Last error:** the last failure with its time. It stays after later frames save, so check the time.
+- **Last error:** the last failure with its time. It stays after later frames save, so check the time. A
+  missing folder goes from here once it is back. With no error, a clean-up that waits for another program is told
+  here ([Disk](#disk)); it does not stop frames from being saved.
 - **A sentence** (`note`) when collection is on and nothing was saved: "Blue Iris has not sent any images
   since this service started" with no requests at all; otherwise how many images arrived and the likely
   reason.
