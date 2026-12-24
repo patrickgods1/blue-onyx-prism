@@ -799,6 +799,24 @@ fn the_index_lock_lives_at_the_dataset_root() {
     assert_eq!(index_root(Path::new("x")), Path::new("x"));
 }
 
+/// Frames of every camera day of a dataset that refuses count together.
+#[test]
+fn a_write_counts_its_waits_with_the_whole_dataset() {
+    let root = Path::new("data");
+    let place = |path: PathBuf| write_options(&path).place.map(Path::to_path_buf);
+    let label = root.join("ir/cam/2026-10-22/a.labels.json");
+    assert_eq!(place(label), Some(root.to_path_buf()));
+    assert_eq!(
+        place(root.join(REVIEW_QUEUE_FILE)),
+        Some(root.to_path_buf())
+    );
+    // Not in the layout: the file's own folder.
+    assert_eq!(
+        place(root.join("run/history.jsonl")),
+        Some(root.join("run"))
+    );
+}
+
 #[test]
 fn a_day_folder_removed_before_the_first_write_is_made_again() {
     let dir = tmp("write-in-day");

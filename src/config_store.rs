@@ -749,8 +749,6 @@ impl ConfigStore {
         }
         let opts = crate::fsx::Options {
             private: true,
-            rename_attempts: crate::fsx::RENAME_ATTEMPTS,
-            rename_pause: crate::fsx::RENAME_PAUSE,
             ..crate::fsx::Options::default()
         };
         match crate::json_aside::keep_copy_with(&self.path, &bytes, ASIDE_TAG, &opts) {

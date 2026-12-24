@@ -1377,7 +1377,7 @@ impl Config {
     }
 
     /// Write the config as pretty JSON ([`Self::saved_text`]), atomically
-    /// ([`crate::fsx::write_atomic_with`]): the text goes to a temporary file of its own in the
+    /// ([`crate::fsx::write_atomic`]): the text goes to a temporary file of its own in the
     /// same directory (`.<name>.<uuid>.tmp`, so two processes saving at once never write into
     /// one file), keeps the existing file's permissions (an installer's `chmod 0640` stays), is
     /// flushed to disk, then renamed over `path`, retried for up to a second while Windows
@@ -1385,15 +1385,8 @@ impl Config {
     /// previous file intact; on failure the temp file is removed.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = self.saved_text()?;
-        let opts = crate::fsx::Options {
-            rename_attempts: crate::fsx::RENAME_ATTEMPTS,
-            rename_pause: crate::fsx::RENAME_PAUSE,
-            ..crate::fsx::Options::default()
-        };
-        crate::fsx::write_atomic_with(path, text.as_bytes(), &opts).map_err(|e| {
-            anyhow::Error::new(std::io::Error::from(e))
-                .context(format!("writing config {}", path.display()))
-        })
+        crate::fsx::write_atomic(path, text.as_bytes())
+            .with_context(|| format!("writing config {}", path.display()))
     }
 
     /// `<exe_dir>/blue_onyx_prism_config.json`, adopting a pre-rename config file if present.

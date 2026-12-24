@@ -647,7 +647,16 @@ pub fn rewrite_index_locked(day: &Path, _lock: &IndexLock) -> Result<usize> {
 /// reader never sees a half-written file ([`crate::fsx::write_atomic`]: `.<name>.<uuid>.tmp`,
 /// synced, the target's permissions kept). The folder must exist.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::fsx::write_atomic(path, bytes)
+    crate::fsx::write_atomic_with(path, bytes, &write_options(path)).map_err(std::io::Error::from)
+}
+
+/// The options of [`write_atomic`]: a file of a day folder counts its waits in vain with its whole
+/// dataset, since a job goes through the days in any order.
+fn write_options(path: &Path) -> crate::fsx::Options<'_> {
+    crate::fsx::Options {
+        place: path.parent().map(index_root),
+        ..crate::fsx::Options::default()
+    }
 }
 
 /// Whether the file `f` is empty or ends in a newline (a crash or a full disk mid-append leaves
