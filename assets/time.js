@@ -1,4 +1,4 @@
-// Blue Onyx Prism: every time shown to the user, in the configured time zone (`timezone` in the
+// Blue Onyx Prism: each time shown to the user, in the configured time zone (`timezone` in the
 // config; the server writes it on the root element as `data-tz`: an IANA name, `UTC`, a fixed
 // offset such as `+08:00`, or empty = the browser's zone). Same style as the server's
 // `Zone::display` (src/clock.rs): `2026-11-16 14:02 PST`; letters come from `data-tz-abbr`. Pure: no DOM beyond a lazy read of

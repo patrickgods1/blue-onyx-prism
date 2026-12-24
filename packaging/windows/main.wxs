@@ -443,9 +443,6 @@
       <Component Id="LicenseComponent" Bitness="always64">
         <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" KeyPath="yes" />
       </Component>
-      <Component Id="ThirdPartyComponent" Bitness="always64">
-        <File Id="ThirdPartyFile" Source="$(var.RepoRoot)\THIRD_PARTY_LICENSES.md" KeyPath="yes" />
-      </Component>
       <Component Id="ReadmeComponent" Bitness="always64">
         <File Id="ReadmeFile" Source="$(var.ReadmePinned)" KeyPath="yes" />
       </Component>

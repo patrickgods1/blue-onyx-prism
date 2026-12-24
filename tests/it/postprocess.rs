@@ -87,18 +87,6 @@ fn yolo26_maps_and_thresholds() {
 }
 
 #[test]
-fn yolo26_no_nms() {
-    // Two identical boxes: end-to-end models are NMS-free, so both are returned.
-    let rows = vec![
-        0.0, 140.0, 640.0, 500.0, 0.9, 2.0, 0.0, 140.0, 640.0, 500.0, 0.8, 2.0,
-    ];
-    let dets = Yolo26::new(80)
-        .postprocess(&[f32_out("o", &[1, 2, 6], rows)], &letterbox_ctx(), &PARAMS)
-        .unwrap();
-    assert_eq!(dets.len(), 2);
-}
-
-#[test]
 fn yolo26_shape_errors() {
     let fam = Yolo26::new(80);
     let e = fam

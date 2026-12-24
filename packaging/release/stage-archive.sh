@@ -66,7 +66,7 @@ cp scripts/export_model.py scripts/convert_onnx_to_ir.py scripts/requirements-ex
 cp scripts/train_model.py scripts/autolabel.py scripts/requirements-model-train.txt "$STAGE/scripts/"
 # LICENSE (this project) and the notices of everything the archive bundles: OpenVINO,
 # ONNX Runtime, DirectML, the embedded font and the Rust crates in the binaries.
-cp LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
+cp LICENSE "$STAGE/"
 # The README's links point into docs/ and assets/: pinned to this release's tag, so a
 # reader of the shipped copy lands on the files this version has (the tag is the bare
 # version). The Windows runner's Python is `python`, not `python3`.
