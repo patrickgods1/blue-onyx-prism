@@ -243,10 +243,9 @@ def git_files() -> list[str]:
 
 def git_knew(path: str) -> list[str]:
     """What the last commit that touched ``path`` names there: the file itself, or a folder's files."""
-    cmd = ["git", "log", "-1", "--no-merges", "--format=", "--name-only", "--", path]
-    return subprocess.run(
-        cmd, cwd=ROOT, check=True, capture_output=True, encoding="utf-8"
-    ).stdout.splitlines()
+    cmd = ["git", "log", "-1", "--full-history", "--no-merges", "--format=", "--name-only", "-z", "--"]
+    out = subprocess.run([*cmd, f":(literal){path}"], cwd=ROOT, capture_output=True, encoding="utf-8").stdout
+    return [f.strip("\n") for f in out.split("\0") if f and path]
 
 
 def map_problem(entries: list[dict], tree: Tree) -> str:
@@ -258,12 +257,13 @@ def map_problem(entries: list[dict], tree: Tree) -> str:
             return f"git lists no {new}: move the files and stage them first"
         names = [old] if old in tree.files else git_knew(old)
         if not names and old not in tree.folders:
-            return f"git never had a {old}"
-        if old in names and new in tree.folders:
-            return f"{old} is a file and {new} a folder: name the file it became"
-        if old in seen and not old.endswith(".md"):
-            return f"{old} is in the map twice: name the file that keeps the main part"
-        seen.add(old)
+            return f"git log shows no {old!r} here (shallow clone, or never committed?)"
+        if (old in names) != (new in tree.files):
+            return f"{old} and {new} are not both files or both folders"
+        if "section" not in e:
+            if old in seen:
+                return f"{old} is in the map twice: name the file that keeps the main part"
+            seen.add(old)
     return ""
 
 
@@ -595,6 +595,8 @@ def left_over(
 ) -> list[str]:
     """The lines a person has to look at: they hold the name of a moved file, or of a moved folder
     with a ``/``, that was not rewritten, whatever stands around it, or a pattern that fits one."""
+    if not moved:
+        return []
     names = []
     for old, new in moved.items():
         above, _, name = old.rpartition("/")
@@ -612,8 +614,8 @@ def left_over(
         for no, line in enumerate(text.replace("\\", "/").split("\n"), 1):
             for m in name_re.finditer(line):
                 word = re.search(r"[\w./-]*$", line[: m.end()])[0] + re.match(r"[\w./-]*", line[m.end() :])[0]
-                word = word.strip("./")
-                other = "/" in word and tree.exists(word) and word not in moved  # another file's path
+                full = {word.strip("./"), beside(rel, word).rstrip("/")}
+                other = "/" in word and any(tree.exists(f) and f not in moved for f in full)
                 if (rel, no, m.start()) not in done and not other:
                     lines[rel, no] = m[0]
     return [f"{rel}:{no}: {name}: {texts[rel].split(chr(10))[no - 1].strip()[:120]}"
@@ -676,7 +678,7 @@ def apply(refs: list[Ref], entries: list[dict], texts: dict[str, list[str]]) -> 
                 return e
         return None
 
-    edits: dict[str, list[tuple[int, str, str]]] = {}
+    edits: dict[str, list[tuple[int, str, str, str]]] = {}
     for r in refs:
         if r.kind == "mention" or not r.target:
             continue
@@ -696,7 +698,7 @@ def apply(refs: list[Ref], entries: list[dict], texts: dict[str, list[str]]) -> 
             elif anchor and renamed:
                 anchor = slug(e["to_section"])
             new = rel_to + (f"#{anchor}" if anchor else "")
-            edits.setdefault(r.src, []).append((r.line, r.text, new))
+            edits.setdefault(r.src, []).append((r.line, r.kind, r.text, new))
         else:
             old_name = re.match(FILE_RE, r.text).group("file")
             if whole_page:
@@ -707,15 +709,14 @@ def apply(refs: list[Ref], entries: list[dict], texts: dict[str, list[str]]) -> 
                     new_text = new_text.replace(r.section, e["to_section"], 1)
                 if r.anchor and renamed:
                     new_text = new_text.replace("#" + r.anchor, "#" + slug(e["to_section"]), 1)
-            edits.setdefault(r.src, []).append((r.line, r.text, new_text))
-    links = {(r.src, r.line, r.text) for r in refs if r.kind == "link"}
+            edits.setdefault(r.src, []).append((r.line, r.kind, r.text, new_text))
     changed = 0
     for rel, items in edits.items():
         lines = lines_of(rel, texts)
-        for line_no, old, new in items:
+        for line_no, kind, old, new in items:
             i = 2 * (line_no - 1)
-            # A link's target, not the same text in front of it.
-            at = r"(?<=\]\()%s(?=[)\s])" if (rel, line_no, old) in links else "%s"
+            # A link's target, not the same text in front of it. A line's links come before its pointers.
+            at = r"(?<=\]\()%s(?=[)\s])" if kind == "link" else "%s"
             line = re.sub(at % re.escape(old), lambda _: new, lines[i], count=1)
             changed += line != lines[i]
             lines[i] = line
@@ -820,7 +821,7 @@ def self_test() -> int:
            {"src/server/train/": "src/train/"},  # `mod.rs` stayed behind
            "`src/server/train/`\nsrc/server/train/mod.rs\nsrc/server/train/sub/ src/server/train/a.rs\n"
            "server/train/mod.rs server/train/a.rs\n`sub/b.rs`\n`a.rs`\n`server/train/`\nsrc/server/train",
-           ["src/train/sub/", "src/train/a.rs", "src/train/a.rs"], "1 4 5 6 7 8")
+           ["src/train/sub/", "src/train/a.rs", "src/train/a.rs"], "1 5 6 7 8")
     moving(["src/backend/a.rs", "src/web/a.rs", "src/web/b.rs", "src/server/b.rs", "src/c.rs"],
            {"src/server/a.rs": "src/web/a.rs", "src/backend/b.rs": "src/web/b.rs"},
            "server/a.rs\na.rs\nb.rs\nc.rs\nsrc/backend/a.rs", ["web/a.rs"], "2 3")
@@ -878,15 +879,17 @@ def self_test_files() -> list[str]:
 
         try:
             ROOT, PATH_EXCEPTIONS = tmp, {}
-            before = ["docs/a.md", "docs/old.md", "src/a.rs", "scripts/a.ps1", "docs/b/longer.rs",
+            before = ["docs/a.md", "R.md", "docs/old.md", "src/a.rs", "scripts/a.ps1", "docs/b/longer.rs",
                       "docs/b/s.rs"]
-            after = ["docs/a.md", "docs/n/new.md", "src/n/b.rs", "scripts/n/a.ps1", "docs/c.rs",
+            after = ["docs/a.md", "R.md", "docs/n/new.md", "src/n/b.rs", "scripts/n/a.ps1", "docs/c.rs",
                      "docs/b/much_longer.rs"]
             for f in {*before, *after} - {"docs/a.md"}:
                 put(f, "# B\n")
+            # A pointer beside a link with the same text, and the old name as a link's label.
+            root_page = put("R.md", "[`docs/old.md`](docs/old.md#b) docs/old.md#b")
             page = put("docs/a.md", doc)
             moves = put("map.json", json.dumps(
-                [{"from": a, "to": b} for a, b in zip(before[1:], after[1:])]))
+                [{"from": a, "to": b} for a, b in zip(before[2:], after[2:])]))
             git_files = lambda: before  # noqa: E731
             if run("--apply", moves)[0] != 1:
                 failures.append("--apply runs before the move")
@@ -897,7 +900,9 @@ def self_test_files() -> list[str]:
                 failures.append("--check passes with stale paths")
             git_knew = lambda path: [path] if path in before else []  # noqa: E731
             for why, *bad in (("twice", ("src/a.rs", "src/n/b.rs"), ("src/a.rs", "docs/c.rs")),
-                              ("a folder", ("src/a.rs", "src/n")), ("never", ("src/aa.rs", "src/n/b.rs"))):
+                              ("not both", ("src/a.rs", "src/n")), ("not both", ("src", "src/n/b.rs")),
+                              ("twice", ("docs/old.md", "docs/n/new.md"), ("docs/old.md", "docs/a.md")),
+                              ("shows no", ("src/aa.rs", "src/n/b.rs"))):
                 code, out = run("--apply", put("bad.json", json.dumps(
                     [{"from": a, "to": b} for a, b in bad])))
                 if code != 1 or why not in out:
@@ -916,11 +921,15 @@ def self_test_files() -> list[str]:
                     if fh.read() != doc:
                         failures.append("half written when --apply stops")
             git_files = lambda: after  # noqa: E731
-            run("--apply", moves)
+            out = run("--apply", moves)[1]
             with open(page, encoding="utf-8", newline="") as fh:
                 got = fh.read()
             if got != want:
                 failures.append(f"--apply wrote {got!r}")
+            with open(root_page, encoding="utf-8") as fh:
+                got = fh.read()
+            if got != "[`docs/old.md`](docs/n/new.md#b) docs/n/new.md#b" or "R.md:1: old.md" not in out:
+                failures.append(f"--apply wrote {got!r} and printed {out}")
             if run("--check")[0] != 0:
                 failures.append(f"--check fails after --apply: {run('--check')}")
             os.remove(os.path.join(tmp, "src", "n", "b.rs"))
@@ -978,11 +987,11 @@ def main(argv: list[str] | None = None) -> int:
         paths = [p for f in files if f not in SKIP_PATHS_IN for p in find_paths(f, texts[f])]
         moved = what_moved(tree, moves)
         edits = move_paths(paths, tree, moved)
-        left = left_over(texts, paths, edits, tree, moved) if moved else []
-        pages = {e["from"] for e in docs if "section" not in e}
-        left += [f"{r.src}:{r.line}: {r.text}" for r in refs if r.kind == "mention" and r.target in pages]
+        left = left_over(texts, paths, edits, tree, moved)
         changed: dict[str, list[str]] = {}
         n = apply_paths(edits, changed) + apply(refs, docs, changed)
+        texts.update((f, "\n".join(lines[::2])) for f, lines in changed.items())
+        left += left_over(texts, [], [], tree, {e["from"]: e["to"] for e in docs if "section" not in e})
         for f, lines in changed.items():
             with open(os.path.join(ROOT, f), "w", encoding="utf-8", newline="") as fh:
                 fh.write("".join(lines))
