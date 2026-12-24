@@ -566,8 +566,8 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `runner.rs` (its "
 - It sets the mode only when the new file does not have it already, because some mounts refuse every chmod. One
   that is needed and refused fails the write: a file never gets other rights without a word.
 - Every such write waits up to 1 s (`fsx::RENAME_ATTEMPTS` x `RENAME_PAUSE`) for a file another program holds
-  on Windows (an antivirus, the search indexer). Other renames bring their own wait through
-  `fsx::rename_retrying`, as the publish of an export folder does (`PUBLISH_ATTEMPTS`).
+  on Windows (an antivirus, the search indexer). A rename that needs a wait of its
+  own takes `fsx::rename_retrying`, as the publish of an export folder does (`PUBLISH_ATTEMPTS`).
 - Windows answers "Access is denied" for a real refusal too, and many writes happen under a lock. So after 3
   waits in vain at one place within 60 s, writes there try once until 60 s after the last of them
   (`fsx::UsedUp`). The place is the file's folder; for the files of a dataset's day folders it is the dataset
