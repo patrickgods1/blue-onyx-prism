@@ -2672,8 +2672,8 @@
   // following) and the frame at the stylesheet's sizes, at most STAGE_CAP of the small viewport
   // height. Two columns: the stylesheet sizes the box (the stage between the HUD and the tool row),
   // and with no width kept the side panel takes the width that leaves the frame that height
-  // (`--rv-side-auto`, at least what its rows need, sideNeed, and SIDE_AUTO_MIN, review-panel-
-  // width.js's narrowest; at most SIDE_AUTO_MAX, its default, or what they need).
+  // (`--rv-side-auto`, at least what its rows need, sideNeed, and SIDE_AUTO_MIN, the narrowest of
+  // review-panel-width.js; at most SIDE_AUTO_MAX, its default, or what they need).
   var STAGE_CAP = 0.6, MIN_STAGE = 0.4, MIN_ROWS = 0.3, OV_SHARE = 0.26, FRAME_SHARE_OV = 0.48, FRAME_SHARE = 0.6, OV_GAP = 4.8;
   var SIDE_AUTO_MIN = 280, SIDE_AUTO_MAX = 400, SIDE_NEED_MAX = 520;
   // CSS px before anything is laid out to measure: the card's line and its row (style.css

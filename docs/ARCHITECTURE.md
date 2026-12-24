@@ -294,6 +294,10 @@ Key files: `src/registry.rs`, `src/worker/` (`mod.rs` handles and `LiveSettings`
 - Each request logs one debug line (`model/device/request_id/inference_ms/process_ms/round_trip_ms`) and its
   answer carries an `X-Request-Id` header ([guides/monitoring.md](guides/monitoring.md#logs)).
 - `log_format: text|json` applies to the file appender only.
+- A line's target is the path of the module that logs it, so it changes when the module moves: no code
+  may filter by it. A target that must stay the same is a constant that its writers and readers share
+  (`resources::export::CHILD_LOG_TARGET`, `training::service::CHILD_LOG_TARGET`, `cli::log_files::TARGET`,
+  `panic::TARGET`, `worker::ORDER_TARGET`); `logbuf::tests::named_targets_keep_their_text` pins their text.
 - `cli::log_files` caps size and age; today's file is never deleted. Errors pass a capped day up to a reserve
   (`fileLogCapped` reports the cap); the day a lasting fault began is kept first.
 - A line a lasting fault repeats per request / frame / connection goes through its own
@@ -1976,9 +1980,10 @@ Key files: `collect/labels/overlaps.rs` (pure rules), `training/overlaps/` (the 
 
 ### Frozen parity fixture
 
-- The rules are ported from `scripts/research/eval_overlaps.py`, which was never committed.
-- `tests/data/overlaps_parity.json` is frozen and cannot be regenerated, so a difference is a change in the
-  code, never a reason to edit the fixture.
+- The rules (`src/collect/labels/overlaps.rs`) are ported from a research script that is not in the repository
+  or its history.
+- `tests/data/overlaps_parity.json` holds that script's answers on synthetic pairs. It is frozen and cannot be
+  regenerated, so a difference is a change in the code, never a reason to edit the fixture.
 
 ## Dataset check (Refine)
 

@@ -76,7 +76,7 @@ cargo build --no-default-features           # OpenVINO-only build without ONNX R
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all                             # CI checks with: cargo fmt --check
 npm ci --ignore-scripts; node node_modules/eslint/bin/eslint.js assets   # ESLint (CI job lint-js; eslint.config.js)
-python3 -I scripts/docs/check_refs.py --check   # doc links and section pointers (CI job supply-chain)
+python3 -I scripts/docs/check_refs.py --check   # doc links, section pointers, source paths (CI job supply-chain)
 python3 -I scripts/docs/gen_readme_charts.py --check   # README charts match docs/images/charts/data.json (supply-chain)
 ```
 
@@ -86,7 +86,7 @@ The CI jobs:
 |---|---|
 | `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `packaging.yml` and `release.yml` build what ships, with thin LTO), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
-| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
+| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links and source paths (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
 
 `packaging.yml` builds and smoke-tests the native installers, upgrades published ones to them and tests the
 service install of the release archive (on Windows its scripts with this build's programs, not the `.zip`), on
@@ -161,8 +161,9 @@ base install, because tests use `-I`) and runs `scripts/ci/python_self_tests.sh`
   [`reference/cli.md`](reference/cli.md).
 - A changed `assets/glossary.js`: `node scripts/docs/gen_glossary.mjs` regenerates
   [`reference/glossary.md`](reference/glossary.md).
-- A moved or renamed doc heading: run `python3 -I scripts/docs/check_refs.py --check` (CI runs it) and keep
-  the pointers to it working. The formats are in [WRITING_DOCS.md](WRITING_DOCS.md).
+- A moved or renamed doc heading or source file: run `python3 -I scripts/docs/check_refs.py --check` (CI runs
+  it) and keep the pointers to it and the docs and comments that name it working. `--apply` rewrites them from
+  a list of moves. The formats are in [WRITING_DOCS.md](WRITING_DOCS.md).
 
 ### Twins and fixtures
 

@@ -124,6 +124,11 @@ pub const TOOLS_DIR: &str = "tools";
 /// Marker written into the environment once every package is installed.
 pub(crate) const ENV_MARKER: &str = ".blue-onyx-prism-env.json";
 
+/// Log target of the export's child-process output lines (debug level): a uv install and the Python
+/// export print hundreds, each `\r` redraw of a progress bar counting as one. The Windows event log
+/// leaves this target out. The text is fixed, wherever the module lives: people search logs for it.
+pub const CHILD_LOG_TARGET: &str = "blue_onyx_prism::resources::export::child";
+
 /// How long an export waits for another process's export to finish (see [`Timeouts::lock_wait`]).
 pub(crate) const EXPORT_LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
 
