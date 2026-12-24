@@ -16,10 +16,9 @@ fi
 DEB="$(realpath "$1")"
 RPM="$(realpath "$2")"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-RETRY="$REPO/scripts/ci/retry.sh"
+# shellcheck source=packaging/unix-test-lib.sh
+. "$REPO/packaging/unix-test-lib.sh"
 UNIT=blue-onyx-prism
-DATA=/var/lib/blue-onyx-prism
-CONFIG="$DATA/blue_onyx_prism_config.json"
 # Stands for what no download brings back (dataset frames, reviewed labels, training runs). In a
 # folder of its own: nothing the service prunes walks it.
 SEED="$DATA/dataset/smoke-test/frame.labels.json"
@@ -52,7 +51,7 @@ as_root() { # as_root FUNCTION: one of the two above, under sudo
   sudo env DATA="$DATA" TARGETS="$TARGETS" bash -euc "$(declare -f make_targets check_targets); $1"
 }
 
-fail() { echo "SMOKE TEST FAILED: $*" >&2; sudo journalctl -u "$UNIT" --no-pager -n 50 || true; exit 1; }
+fail() { echo "SMOKE TEST FAILED: $*" >&2; service_logs >&2; exit 1; }
 
 echo "== deb install"
 # Only the network is retried. The install itself runs once: a second try would finish a failed
@@ -69,65 +68,16 @@ id -u blueonyx >/dev/null 2>&1 || fail "user blueonyx missing"
 [ -f /opt/blue-onyx-prism/scripts/train_model.py ] || fail "train_model.py missing"
 [ -f /usr/lib/systemd/system/$UNIT.service ] || fail "unit missing"
 
-# The unit is enabled and comes up ready without a restart.
-check_service() {
-  systemctl is-enabled "$UNIT" >/dev/null || fail "unit not enabled"
+check_service "after the install"
+check_leftovers_scan "${DEB%/*}" "${RPM%/*}"
 
-  local state=""
-  for _ in $(seq 1 60); do
-    state="$(systemctl is-active "$UNIT" || true)"
-    [ "$state" = active ] && break
-    [ "$state" = activating ] || [ "$state" = active ] || break
-    sleep 1
-  done
-  [ "$state" = active ] || fail "unit state is '$state', expected active"
-
-  local code=""
-  for _ in $(seq 1 120); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:32168/v1/status || true)"
-    case "$code" in 200 | 503) break ;; esac
-    sleep 1
-  done
-  case "$code" in 200 | 503) echo "status endpoint answered $code" ;; *) fail "/v1/status answered '$code'" ;; esac
-
-  # Answering is not enough: the service must load the runtime it downloads and serve. A runtime
-  # that cannot load (e.g. one built for a newer glibc) makes it exit and restart at every start,
-  # while HTTP still answers between restarts.
-  echo "== waiting until the service is ready (runtime + model downloaded, model compiled)"
-  for _ in $(seq 1 180); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:32168/v1/status || true)"
-    [ "$code" = 200 ] && break
-    sleep 2
-  done
-  [ "$code" = 200 ] || fail "/v1/status not ready (200) within 6 min, last answer '$code'"
-  local restarts
-  restarts="$(systemctl show -p NRestarts --value "$UNIT")"
-  [ "$restarts" = 0 ] || fail "the service restarted $restarts times"
-  echo "service ready, no restarts"
-
-  # The web UI: HTTPS on 32169 behind a sign-in, the plain port sends browsers there.
-  "$REPO/scripts/ci/check_https.sh" 32168 32169 || fail "the HTTPS port"
-  # No account yet: the service made the one-time setup code in its private auth folder, and
-  # `setup-code` (as the service's account, with its config) prints it.
-  [ "$(sudo stat -c '%a %U' "$DATA/auth")" = "700 blueonyx" ] || fail "$DATA/auth is not 0700 blueonyx"
-  [ "$(sudo stat -c '%a %U' "$DATA/auth/setup-code")" = "600 blueonyx" ] || fail "no 0600 setup-code file in $DATA/auth"
-  local out
-  out="$(cd / && sudo -u blueonyx /opt/blue-onyx-prism/blue-onyx-prism --config "$CONFIG" setup-code)" || fail "setup-code failed"
-  echo "$out" | grep -Eq '^Setup code: [A-Z2-7-]{20,}' || fail "setup-code printed no code"
-  echo "setup-code prints a code"
-}
-check_service
-
-sudo test -f "$CONFIG" || fail "config $CONFIG missing"
 [ "$(sudo stat -c %U:%G "$CONFIG")" = blueonyx:blueonyx ] || fail "config not owned by blueonyx"
 sudo grep -Eq '"download_dir"[[:space:]]*:[[:space:]]*"' "$CONFIG" || fail "config lacks download_dir"
 # The service rewrites the config on first start with every key ("openvino_dir": null): only a
 # path value names a runtime.
 if sudo grep -Eq '"(openvino_dir|onnxruntime_dir)": *"' "$CONFIG"; then fail "config names bundled runtimes"; fi
 
-# Files owned by no user/group before the install: after the purge there must be no new ones
-# (files the deleted blueonyx user still owned somewhere).
-orphans() { sudo find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | sort; }
+# Files owned by no user or group before the install: after the purge there must be no new ones.
 orphans_before="$(orphans)"
 # What the CLI creates when run from the program dir (config, downloads): not package files.
 add_cli_files() {
@@ -158,7 +108,7 @@ sudo useradd --system --uid "$NEW_UID" --user-group --no-create-home --home-dir 
 as_root make_targets
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$DEB"
 # dpkg calls this like an upgrade, but the removal disabled the unit.
-check_service
+check_service "after the reinstall"
 [ "$(sudo stat -c %u "$SEED")" = "$NEW_UID" ] || fail "$SEED was not given to the new uid"
 [ "$(sudo cat "$SEED")" = "reviewed labels" ] || fail "$SEED changed over the reinstall"
 for f in "$FRAME" "$EXPORTED"; do
@@ -192,15 +142,14 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y blue-onyx-prism
 [ ! -e "$DATA" ] || fail "$DATA left behind"
 as_root check_targets || fail "the purge changed a file of root's outside the data"
 sudo rm -rf /var/lib/bop-smoke-targets
-if id -u blueonyx >/dev/null 2>&1; then fail "user blueonyx left behind"; fi
-if getent group blueonyx >/dev/null 2>&1; then fail "group blueonyx left behind"; fi
+if account_exists; then fail "user or group blueonyx left behind"; fi
 if dpkg -s blue-onyx-prism >/dev/null 2>&1; then fail "dpkg still knows blue-onyx-prism after purge"; fi
 [ ! -e /usr/lib/sysusers.d/blue-onyx-prism.conf ] || fail "sysusers file left behind"
 [ ! -e "/etc/systemd/system/multi-user.target.wants/$UNIT.service" ] || fail "enable symlink left behind"
-left="$(sudo find / -xdev \( -iname '*blue-onyx-prism*' -o -iname '*blueonyx*' \) \
-  -not -path '/proc/*' -not -path '/home/runner/*' -not -path "${DEB%/*}/*" -not -path "${RPM%/*}/*" 2>/dev/null || true)"
+left="$(leftovers "${DEB%/*}" "${RPM%/*}")"
 [ -z "$left" ] || fail "left behind after purge: $left"
-new_orphans="$(comm -13 <(echo "$orphans_before") <(orphans))"
+orphans_after="$(orphans)"
+new_orphans="$(comm -13 <(echo "$orphans_before") <(echo "$orphans_after"))"
 [ -z "$new_orphans" ] || fail "files owned by the deleted user left behind: $new_orphans"
 
 echo "== rpm sanity"
@@ -220,7 +169,6 @@ case "$(dpkg-deb -f "$DEB" Depends)" in *util-linux*) ;; *) fail "deb does not d
 
 echo "== rpm install + dnf remove + reinstall in Fedora"
 # No systemd in the container: the scriptlets skip systemctl, the files and the user are real.
-FEDORA=fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814
 docker run --rm -v "${RPM%/*}:/pkg:ro" "$FEDORA" bash -euo pipefail -c '
   rpm=/pkg/'"${RPM##*/}"'
   # Named here so the first dnf remove keeps them (they could go as unused dependencies otherwise).
