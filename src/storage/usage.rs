@@ -22,8 +22,8 @@
 //! the checkpoints row (in Training runs) and a row whose folders lie inside another row's (noted
 //! "included in ..."). The one rule for what counts where, files with a name in several rows
 //! included, is [`count`]'s: `data_bytes` counts each byte once, the dataset's row holds an exported
-//! image, the export's row says what removing it frees. A dataset or review folder that is not
-//! available (its drive is gone) has no size ([`Item::bytes`] is None), and is in no total.
+//! image, the export's row says what removing it frees. A dataset, review, training or models folder
+//! that is not available (its drive is gone) has no size ([`Item::bytes`] is None), and is in no total.
 //!
 //! A safe row's size is what clearing it frees ([`crate::training::retry::disk_use`]), and is in no
 //! data row. Measuring walks every file, so [`measure`] runs off the request thread and its result is
@@ -31,6 +31,7 @@
 
 use super::sweep::{self, Settings};
 use super::{caches, size_of};
+use crate::collect::config::{Absent, CollectSettings, folder_problem};
 use crate::collect::labels::export::export_when;
 use crate::resources::catalog::format_size;
 use crate::sync::LockExt;
@@ -65,7 +66,7 @@ pub struct Item {
     pub parts: Vec<Part>,
     /// A "your data" row the service builds or downloads again when it needs it (the export
     /// toolchain, the training environment, runtimes this config does not load:
-    /// [`rebuilt_row`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
+    /// [`rebuilt_item`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rebuilt: bool,
     /// The folders a "your data" row counts, as [`count::real`] writes them ([`note_nested`]).
@@ -73,10 +74,18 @@ pub struct Item {
     dirs: Vec<PathBuf>,
 }
 
-/// Whether the "your data" row `id` is rebuilt or downloaded again when needed: a tools row
-/// (`tools-export`, `tools-train`) or a runtime this config does not load (`runtime:*`).
-fn rebuilt_row(id: &str) -> bool {
-    id.starts_with("tools-") || id.starts_with("runtime:")
+/// A "your data" row of what is rebuilt or downloaded again when needed ([`Item::rebuilt`]), with
+/// what `dirs` hold.
+fn rebuilt_item(
+    disk: &mut Disk,
+    (id, title): (String, String),
+    path: &Path,
+    dirs: &[PathBuf],
+) -> (Item, Used) {
+    let used = disk.read(dirs, Kind::Rebuilt);
+    let mut item = Item::new(id, title, path, used.held).dirs(dirs);
+    item.rebuilt = true;
+    (item, used)
 }
 
 /// One entry listed under a row ([`Item::parts`]).
@@ -227,7 +236,7 @@ fn run_items(runs: &[RunRecord], disk: &mut Disk, out: &mut Vec<Item>, training_
     let ended: Vec<&RunRecord> = runs.iter().filter(|r| !r.state.is_busy()).collect();
     let dirs: Vec<PathBuf> = ended.iter().map(|r| r.run_dir.clone()).collect();
     let used = disk.read(&dirs, Kind::Data);
-    let counted = used.per_dir.iter().filter(|b| **b > 0).count();
+    let counted = used.dirs.iter().filter(|d| d.held > 0).count();
     out.push(
         Item::new("runs", "Training runs", training_dir, used.freed)
             .note(format!(
@@ -554,19 +563,14 @@ fn tools_items(config: &crate::config::Config, disk: &mut Disk, out: &mut Vec<It
         if dirs.is_empty() {
             return None;
         }
-        let used = disk.read(&dirs, Kind::Rebuilt);
+        let (item, used) = rebuilt_item(disk, (id.into(), title.into()), &e.tools, &dirs);
         let parts = titles
             .into_iter()
             .zip(&dirs)
-            .zip(&used.per_dir)
-            .map(|((t, p), bytes)| Part::new(t, p, *bytes))
+            .zip(&used.dirs)
+            .map(|((t, p), bytes)| Part::new(t, p, bytes.held))
             .collect();
-        Some(
-            Item::new(id, title, &e.tools, used.held)
-                .note(note)
-                .parts(parts)
-                .dirs(&dirs),
-        )
+        Some(item.note(note).parts(parts))
     };
     out.extend(row(
         "tools-export",
@@ -593,18 +597,16 @@ fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> O
     if dirs.is_empty() {
         return None;
     }
+    let used = disk.read(&dirs, Kind::Data);
     let parts: Vec<Part> = dirs
         .iter()
-        .map(|d| {
+        .zip(&used.dirs)
+        .map(|(d, bytes)| {
             let name = d
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Part::new(
-                name,
-                d,
-                disk.read(std::slice::from_ref(d), Kind::Data).freed,
-            )
+            Part::new(name, d, bytes.freed)
         })
         .collect();
     Some(
@@ -612,14 +614,15 @@ fn unlisted_runs_item(training: &Path, runs: &[RunRecord], disk: &mut Disk) -> O
             "unlisted-runs",
             "Run folders no record names",
             training,
-            parts.iter().map(|p| p.bytes).sum(),
+            used.freed,
         )
         .note(format!(
             "{} folder(s) with a run's log or history that runs.json does not list (an earlier \
              version lost their record); the Train area does not show them and nothing deletes \
              them: delete them by hand if you do not need them (`blue-onyx-prism train list` \
-             lists them too)",
-            dirs.len()
+             lists them too){}",
+            dirs.len(),
+            shared_note(&used)
         ))
         .parts(parts)
         .dirs(&dirs),
@@ -682,7 +685,7 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>, disk: &mut Disk) -> Ve
     let remove = "kept so switching back needs no download; Remove it on the Resources card \
                   (runtimes), refused while a running process has it loaded";
     let mut held = |id: String, title: String, at: &Path, dirs: &[PathBuf]| {
-        Item::new(id, title, at, disk.read(dirs, Kind::Rebuilt).held).dirs(dirs)
+        rebuilt_item(disk, (id, title), at, dirs).0
     };
     let mut out = Vec::new();
     for flavor in libs::ORT_FLAVOR_DIRS {
@@ -761,7 +764,7 @@ fn runtime_items(ort_root: &Path, library: Option<&Path>, disk: &mut Disk) -> Ve
 }
 
 /// The rows of the dataset folder and of the folder under review ([`Settings::dataset_dirs`]). One
-/// that is not available ([`crate::collect::config::folder_problem`]) is not measured: 0 B would say
+/// that is not available ([`folder_problem`]) is not measured: 0 B would say
 /// that the frames are gone.
 fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
     let config = s.config();
@@ -771,7 +774,7 @@ fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
             (
                 "dataset",
                 "Dataset folder (frames, their details files, labels, indexes, review files)",
-                crate::collect::config::CollectSettings::for_config(config).folder_problem(),
+                CollectSettings::for_config(config).folder_problem(),
             )
         } else {
             (
@@ -789,6 +792,17 @@ fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
         });
     }
     out
+}
+
+/// [`folder_problem`] of the folder the setting `chosen` names (`dir`): one with a full path may be
+/// on a drive that is gone; any other is in the data folder, and not made yet when it is not there.
+fn chosen_folder_problem(what: &str, chosen: Option<&Path>, dir: &Path) -> Option<String> {
+    let absent = if chosen.is_some_and(Path::is_absolute) {
+        Absent::MakeInParent
+    } else {
+        Absent::Make
+    };
+    folder_problem(what, dir, absent)
 }
 
 /// Measure the card for `s`, with the training runs `runs` (their folders are skipped while
@@ -946,11 +960,29 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             .action("remove"),
         );
     }
-    run_items(runs, &mut disk, &mut data, &training);
-    data.extend(unlisted_runs_item(&training, runs, &mut disk));
-    let used = disk.read(std::slice::from_ref(&models), Kind::Data);
+    let chosen = config.training.dir.as_deref();
+    match chosen_folder_problem("The training folder", chosen, &training) {
+        Some(why) => data.push(Item::unknown("runs", "Training runs", &training, &why)),
+        None => {
+            run_items(runs, &mut disk, &mut data, &training);
+            data.extend(unlisted_runs_item(&training, runs, &mut disk));
+        }
+    }
+    let chosen = Some(config.models_dir.as_path());
     data.push(
-        Item::new("models", "Models", &models, used.held).dirs(std::slice::from_ref(&models)),
+        match chosen_folder_problem("The models folder", chosen, &models) {
+            Some(why) => Item::unknown("models", "Models", &models, &why),
+            None => {
+                let dirs = std::slice::from_ref(&models);
+                Item::new(
+                    "models",
+                    "Models",
+                    &models,
+                    disk.read(dirs, Kind::Data).held,
+                )
+                .dirs(dirs)
+            }
+        },
     );
     tools_items(config, &mut disk, &mut data);
     let ort_root = config.data_root().join(crate::backend::libs::ORT_DIR_NAME);
@@ -976,9 +1008,6 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
                 ))
                 .dirs(&dirs),
         );
-    }
-    for i in &mut data {
-        i.rebuilt = rebuilt_row(&i.id);
     }
     note_nested(&mut data);
     Report {

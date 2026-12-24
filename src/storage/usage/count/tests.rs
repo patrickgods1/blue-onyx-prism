@@ -35,7 +35,10 @@ fn a_row_holds_frees_and_shares() {
             freed: 57,
             in_dataset: 1000,
             elsewhere: 300,
-            per_dir: vec![1357],
+            dirs: vec![DirBytes {
+                held: 1357,
+                freed: 57,
+            }],
         }
     );
     assert_eq!((disk.total(), disk.rebuilt()), (1357, 0));
@@ -54,7 +57,12 @@ fn the_folders_of_a_row_add_up() {
     let dirs = [d.join("r1"), d.join("r2"), d.join("missing")];
     let u = disk.read(&dirs, Kind::Rebuilt);
     assert_eq!((u.held, u.freed), (105, 105));
-    assert_eq!(u.per_dir, [100, 5, 0]);
+    let held: Vec<u64> = u.dirs.iter().map(|d| d.held).collect();
+    let freed: Vec<u64> = u.dirs.iter().map(|d| d.freed).collect();
+    assert_eq!(
+        (held.as_slice(), freed.as_slice()),
+        (&[100, 5, 0][..], &[100, 5, 0][..])
+    );
     assert_eq!((disk.total(), disk.rebuilt()), (105, 105));
     // A single file is a row's folder too.
     let u = disk.read(&[d.join("r2/b")], Kind::Data);

@@ -280,7 +280,8 @@ The rectangles of an imported file become the frame's complete set of training b
   inside the browse roots or a picked folder. An `out_dir` inside the data root's `auth`, `tools`, `openvino`
   or `onnxruntime` is refused (403, `config::check_output_folder`).
 - **Build and report:** an export is built in a hidden folder and appears under its name only once complete
-  and written to the disk, so a failed one, or one a power cut hit, is never offered to training.
+  and written to the disk, so a failed one, or one a power cut hit, is never offered to training. Writing it
+  to the disk is the last step: it takes longer the more frames there are, on a hard disk clearly so.
   - The answer's `lost_frames` and `unreadable_folders` count reviewed frames left out because their image or
     sidecar is gone or a folder could not be read, and warnings name up to 20 of them.
   - The hidden folder is held busy while it is built: one a kill or crash cut off is removed by the next

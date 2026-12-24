@@ -421,8 +421,7 @@ fn tools_rows_and_export_leftovers_are_counted_once() {
     };
     assert_eq!(row("tools-train")["rebuilt"], true);
     assert!(row("models").get("rebuilt").is_none(), "false is left out");
-    assert!(rebuilt_row("runtime:onnxruntime-cuda") && rebuilt_row("runtime:cuda-libs"));
-    assert!(!rebuilt_row("dataset") && !rebuilt_row("runs") && !rebuilt_row("export:x"));
+    assert!(row("dataset").get("rebuilt").is_none() && row("runs").get("rebuilt").is_none());
 
     // A running export (its staging held, the export lock held) is no leftover.
     let held = super::super::busy::Busy::hold(&crashed);
@@ -482,7 +481,7 @@ fn runtimes_this_config_does_not_load_are_listed() {
     );
     assert_eq!(items[0].bytes, Some(20));
     assert_eq!(items[1].bytes, Some(30));
-    assert!(items.iter().all(|i| i.action.is_none()));
+    assert!(items.iter().all(|i| i.action.is_none() && i.rebuilt));
     assert!(
         items[0].note.contains("Resources card"),
         "{}",
@@ -740,4 +739,63 @@ fn a_file_two_environments_share_is_rebuilt_data_once() {
     assert_eq!(size_of_row(&r, "tools-export"), Some(400));
     assert_eq!(size_of_row(&r, "tools-train"), Some(430));
     assert_eq!((r.data_bytes, r.rebuilt_bytes), (430, 430));
+}
+
+/// Run folders no record names are one row: a file two of them share is freed with both, and the
+/// note says what they share with the dataset, as on the other rows.
+#[test]
+fn run_folders_no_record_names_count_together() {
+    let root = crate::test_dirs::TempDir::new("usage-unlisted-shared");
+    let mut c = settings_at(&root).config().clone();
+    c.collect.dir = Some(root.join("ds"));
+    let s = Settings::for_config(&c);
+    let t = s.training_dir();
+    let (a, b) = (t.join("20261101-a"), t.join("20261102-b"));
+    put(&a.join("train.log"), 1);
+    put(&b.join("train.log"), 2);
+    put(&a.join("data/copy.jpg"), 300);
+    link(&a.join("data/copy.jpg"), &b.join("data/copy.jpg"));
+    put(&root.join("ds/day/cam/a.jpg"), 1000);
+    link(&root.join("ds/day/cam/a.jpg"), &a.join("data/a.jpg"));
+    let r = measure(&s, &[]);
+    assert_eq!(size_of_row(&r, "unlisted-runs"), Some(303), "{r:?}");
+    let lost = row(&r, "unlisted-runs");
+    let parts: Vec<u64> = lost.parts.iter().map(|p| p.bytes).collect();
+    assert_eq!(parts, [301, 2], "the parts add up to the row");
+    assert!(
+        lost.note
+            .contains(&format!("{} more is images", format_size(1000))),
+        "{}",
+        lost.note
+    );
+    assert_eq!(r.data_bytes, 1303);
+}
+
+/// A chosen training or models folder whose drive is gone is not empty either.
+#[test]
+fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
+    let root = crate::test_dirs::TempDir::new("usage-gone-dirs");
+    let mut c = settings_at(&root).config().clone();
+    // Not made yet, in the data folder.
+    c.training.dir = Some("new/training".into());
+    c.models_dir = "new/models".into();
+    let r = measure(&Settings::for_config(&c), &[]);
+    for id in ["runs", "models"] {
+        assert_eq!(size_of_row(&r, id), Some(0), "{id}");
+    }
+    c.training.dir = Some(root.join("drive/training"));
+    c.models_dir = root.join("drive/models");
+    let r = measure(&Settings::for_config(&c), &[]);
+    for (id, what) in [
+        ("runs", "The training folder"),
+        ("models", "The models folder"),
+    ] {
+        assert_eq!(size_of_row(&r, id), None, "{id}");
+        assert!(row(&r, id).note.starts_with(what), "{}", row(&r, id).note);
+    }
+    put(&root.join("drive/training/20261101-a/train.log"), 5);
+    put(&root.join("drive/models/m.onnx"), 7);
+    let r = measure(&Settings::for_config(&c), &[]);
+    assert_eq!(size_of_row(&r, "unlisted-runs"), Some(5));
+    assert_eq!(size_of_row(&r, "models"), Some(7));
 }

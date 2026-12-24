@@ -1711,7 +1711,8 @@ flowchart LR
   can reach the disk before the files' bytes, and after a power cut an empty label file would read as "nothing
   here". Each file the export wrote is synced, several at once, then the folders, the innermost first, then
   after the rename the folder it is in. A file the disk refuses fails the export; a file system that cannot sync
-  only logs a warning. Hard-linked images are left alone: the frame writer synced them.
+  only logs a warning. Hard-linked images are left alone: the frame writer synced them. The dataset check's
+  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash.
 - On macOS the files get a plain `fsync` and the folders the full one, which empties the drive's cache for all
   of them: `sync_all` on each file took from a quarter to four fifths of the export's own time.
 - Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
@@ -2435,8 +2436,9 @@ exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data"
   size, and its note says what it shares.
 - What is safe to clear is in no data row (`Disk::without`), wherever it lies.
 - A row inside another row's folder is noted "included in ..." (`note_nested`).
-- A dataset or review folder with a `collect::config::folder_problem` is not measured: its `bytes` is null and
-  its size "unknown", because 0 B would say that the frames are gone. A default folder never made is 0 B.
+- A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
+  `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A folder in the data
+  folder that was never made is 0 B.
 - `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
 
 ### Saved-image retention

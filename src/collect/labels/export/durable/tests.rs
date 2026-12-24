@@ -2,7 +2,10 @@
 //! export does when it fails or is stopped meanwhile.
 
 use super::super::tests::{all_formats, classes, lb, put_reviewed, tree};
-use super::super::{ClassFilter, ExportReport, ExportStep, is_stopped, run, run_filtered_until};
+use super::super::{
+    ClassFilter, ExportReport, ExportStep, SplitConfig, is_stopped, reviewed_frames_filtered, run,
+    run_filtered_until, run_selected,
+};
 use super::*;
 use crate::collect::labels::BoxState;
 use crate::sync::LockExt as _;
@@ -169,6 +172,42 @@ fn a_failed_sync_fails_the_export_and_a_missing_one_does_not() {
     assert!(!root.join("exports/full").exists());
     let r: ExportReport = export("share", io::ErrorKind::Unsupported).unwrap();
     assert!(r.out_dir.join("data.yaml").is_file());
+}
+
+/// The dataset check exports each fold into a folder it throws away: a sync would only cost time.
+#[test]
+fn an_export_of_selected_frames_is_not_synced() {
+    let root = TempDir::new("export-sync-fold");
+    let dir = dataset(&root);
+    let all = ClassFilter::default();
+    let selected = reviewed_frames_filtered(&dir, &classes(), &SplitConfig::default(), &all);
+    let watch = Watch::new(&root.join("folds"), None);
+    let req = all_formats(root.join("folds/fold1"));
+    let r = run_selected(&dir, &classes(), &req, &all, selected).unwrap();
+    assert!(r.out_dir.join("data.yaml").is_file());
+    assert_eq!(watch.seen(), Vec::<PathBuf>::new());
+}
+
+/// What a file system without a sync answers, by each system's number; a full disk and a failed
+/// write are no such answer.
+#[test]
+fn a_file_system_without_a_sync_is_told_by_its_error() {
+    let cannot = |code| cannot_sync(&io::Error::from_raw_os_error(code));
+    let (missing, failed): (&[i32], &[i32]) = if cfg!(windows) {
+        (&[1, 50], &[5, 112, 1117])
+    } else if cfg!(target_os = "macos") {
+        // ENOTSUP, EOPNOTSUPP, EINVAL; EIO, EACCES, ENOSPC, EDQUOT.
+        (&[45, 102, 22], &[5, 13, 28, 69])
+    } else {
+        // EOPNOTSUPP (ENOTSUP is the same number), ENOSYS, EINVAL; as above.
+        (&[95, 38, 22], &[5, 13, 28, 122])
+    };
+    for code in missing {
+        assert!(cannot(*code), "{code}");
+    }
+    for code in failed {
+        assert!(!cannot(*code), "{code}");
+    }
 }
 
 #[test]

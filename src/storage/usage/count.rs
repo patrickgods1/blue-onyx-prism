@@ -34,7 +34,7 @@ pub(super) enum Kind {
     /// The dataset folder or the folder under review.
     Dataset,
     Data,
-    /// Rebuilt or downloaded again when needed ([`super::Item::rebuilt`]).
+    /// Rebuilt or downloaded again when needed: the rows of [`super::rebuilt_item`] only.
     Rebuilt,
 }
 
@@ -49,8 +49,25 @@ pub(super) struct Used {
     pub in_dataset: u64,
     /// Of the rest, the others: also in another row, or in a folder that is none.
     pub elsewhere: u64,
-    /// [`Self::held`] by folder, a file with names in two counted in the first.
-    pub per_dir: Vec<u64>,
+    /// Both by folder, a file with names in two counted in the first: they add up to the row's.
+    pub dirs: Vec<DirBytes>,
+}
+
+/// One folder's part of [`Used::held`] and [`Used::freed`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DirBytes {
+    pub held: u64,
+    pub freed: u64,
+}
+
+/// A file with several names, met in a row.
+struct Linked {
+    len: u64,
+    /// How many names it has, and how many of them are in the row.
+    names: u64,
+    here: u64,
+    /// The folder of [`Used::dirs`] it was met in first.
+    dir: usize,
 }
 
 /// Bytes over several folders, each file once.
@@ -111,21 +128,22 @@ impl Disk {
     /// [`Used::in_dataset`] knows only what was read before.
     pub(super) fn read(&mut self, dirs: &[PathBuf], kind: Kind) -> Used {
         let mut used = Used::default();
-        // File -> its length, how many names it has, how many of them are here.
-        let mut linked: HashMap<FileKey, (u64, u64, u64)> = HashMap::new();
-        for dir in dirs {
+        let mut linked: HashMap<FileKey, Linked> = HashMap::new();
+        for (at, dir) in dirs.iter().enumerate() {
             let dir = real(dir);
-            // Bytes of the files with one name, and of the others not met before in this row.
-            let (mut single, mut first) = (0u64, 0u64);
+            // Bytes of the files with one name.
+            let mut single = 0u64;
             let mut each = |id: Option<LinkId>, len: u64| match id.filter(|id| id.links > 1) {
                 Some(id) => {
-                    let names = linked
+                    linked
                         .entry((id.volume, id.index))
-                        .or_insert((len, id.links, 0));
-                    if names.2 == 0 {
-                        first = first.saturating_add(len);
-                    }
-                    names.2 += 1;
+                        .or_insert(Linked {
+                            len,
+                            names: id.links,
+                            here: 0,
+                            dir: at,
+                        })
+                        .here += 1;
                 }
                 None => single = single.saturating_add(len),
             };
@@ -135,20 +153,31 @@ impl Disk {
                 Ok(md) if md.is_file() => each(link_id(&dir, &md), md.len()),
                 _ => files_in(&dir, &skip, &mut each),
             }
-            used.per_dir.push(single.saturating_add(first));
-            used.freed = used.freed.saturating_add(single);
+            used.dirs.push(DirBytes {
+                held: single,
+                freed: single,
+            });
             if kind == Kind::Rebuilt {
                 self.rebuilt.dirs.push((dir.clone(), single));
             }
             self.all.dirs.push((dir, single));
         }
-        for (key, (len, names, here)) in linked {
-            if here >= names {
-                used.freed = used.freed.saturating_add(len);
-            } else if self.dataset.contains(&key) {
-                used.in_dataset = used.in_dataset.saturating_add(len);
-            } else {
-                used.elsewhere = used.elsewhere.saturating_add(len);
+        for (key, file) in linked {
+            let len = file.len;
+            let frees = file.here >= file.names;
+            if let Some(d) = used.dirs.get_mut(file.dir) {
+                d.held = d.held.saturating_add(len);
+                if frees {
+                    d.freed = d.freed.saturating_add(len);
+                }
+            }
+            if !frees {
+                let shared = if self.dataset.contains(&key) {
+                    &mut used.in_dataset
+                } else {
+                    &mut used.elsewhere
+                };
+                *shared = shared.saturating_add(len);
             }
             if kind == Kind::Dataset {
                 self.dataset.insert(key);
@@ -158,7 +187,8 @@ impl Disk {
                 self.rebuilt.add_linked(key, len);
             }
         }
-        used.held = used.per_dir.iter().sum();
+        used.held = used.dirs.iter().map(|d| d.held).sum();
+        used.freed = used.dirs.iter().map(|d| d.freed).sum();
         used
     }
 

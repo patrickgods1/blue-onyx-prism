@@ -19,12 +19,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Whether `e` says that this file or file system cannot be synced, not that a write failed: some
 /// network shares and FUSE mounts. The export is then as good as the folder allows.
 fn cannot_sync(e: &io::Error) -> bool {
+    /// "Not supported" by its two names; std has a kind for one of them only.
+    #[cfg(unix)]
+    const CODES: [i32; 2] = [libc::ENOTSUP, libc::EOPNOTSUPP];
     /// `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, a share's answers to a flush.
-    const WINDOWS: [i32; 2] = [1, 50];
+    #[cfg(windows)]
+    const CODES: [i32; 2] = [1, 50];
     matches!(
         e.kind(),
         io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-    ) || (cfg!(windows) && e.raw_os_error().is_some_and(|c| WINDOWS.contains(&c)))
+    ) || e.raw_os_error().is_some_and(|c| CODES.contains(&c))
 }
 
 /// The file's bytes to the disk. macOS: to the drive, whose own cache the folders' sync empties

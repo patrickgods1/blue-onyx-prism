@@ -236,6 +236,14 @@ impl Staging {
         Ok(())
     }
 
+    /// The folder a publish puts new names in: the target when it was there before, else its parent.
+    pub(super) fn published_in(&self) -> &Path {
+        match self.target.parent() {
+            Some(parent) if !self.inside => parent,
+            _ => &self.target,
+        }
+    }
+
     /// The finished export, synced before ([`super::durable::sync_tree`]), takes its place. A failure
     /// keeps what was built (it is complete, and its `data.yaml` already names the target) and says
     /// where.
@@ -260,10 +268,6 @@ impl Staging {
                 self.target.display()
             )
         })?;
-        match self.target.parent() {
-            Some(parent) if !self.inside => sync_dir(parent),
-            _ => sync_dir(&self.target),
-        }
         let gone = match std::fs::remove_dir_all(&self.scratch) {
             Ok(()) => true,
             Err(e) => {

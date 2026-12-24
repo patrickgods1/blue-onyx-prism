@@ -114,7 +114,7 @@ a training run's are the export's: they take the space once. So the card counts:
   more they share with the dataset or with another export or run.
 - A folder inside another row's folder, such as a training folder inside the dataset folder, says
   *included in ...*. What is *Safe to clear* counts only there, wherever it lies.
-- A dataset or review folder that is not available, for example because its drive is unplugged, shows
+- A dataset, review, training or models folder that is not available, for example because its drive is unplugged, shows
   *unknown* and why. The total then says that it is without it (`bytes` is `null` in `/v1/storage`).
 
 After a crash or `kill -9` the next start ends the export or training processes the old one left
