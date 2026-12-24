@@ -97,9 +97,9 @@ struct DayWalk {
     repair: bool,
     /// Walked with `clean` (only then is `repair` known).
     cleaned: bool,
-    /// The day's index was needed and could not be read: not kept in the cache, so the next walk
-    /// asks it again.
-    index_unread: bool,
+    /// Something of the day could not be read, its index or its listing to the end: not kept in the
+    /// cache, so the next walk asks again.
+    unread: bool,
 }
 
 /// What earlier walks found in each day folder of one dataset folder, reused while the day looks
@@ -205,7 +205,7 @@ fn walk_dataset(
             None => {
                 cache.walked = cache.walked.saturating_add(1);
                 let w = walk_day(&day, now, &mut out.cleaning);
-                match key.filter(|_| !w.index_unread) {
+                match key.filter(|_| !w.unread) {
                     Some(k) => {
                         cache.days.insert(day.clone(), (k, w.clone()));
                     }
@@ -230,6 +230,12 @@ fn walk_dataset(
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many entries of a day folder the walks of this thread list before the listing fails.
+    static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
 /// [`walk_dataset`]'s reading of one day folder.
 ///
 /// Every frame the collector or an import writes has a frame's name ([`layout::is_frame_stem`]), a
@@ -251,17 +257,41 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         ..DayWalk::default()
     };
     let Ok(rd) = std::fs::read_dir(day) else {
+        out.unread = true;
         return out;
     };
+    // Not listed to its end, or an entry could not be asked about; one deleted meanwhile has moved the
+    // folder's time.
+    let mut cut = false;
+    let failed = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
     let gone = |stem: &str| layout::file_gone(&day.join(format!("{stem}.jpg")), day);
     // What is still in the folder, and the stems of its images.
     let mut left = 0usize;
     let mut has_index = false;
     let mut images: HashSet<String> = HashSet::new();
     let mut index: Option<DayIndex> = None;
-    for ent in rd.flatten() {
+    #[cfg(test)]
+    let rd = rd.enumerate().map(|(i, e)| {
+        if i < LISTED.with(std::cell::Cell::get) {
+            e
+        } else {
+            Err(std::io::Error::other("a test broke it off"))
+        }
+    });
+    for ent in rd {
+        // What comes after an error is not known, and Windows can answer the same one for ever.
+        let Ok(ent) = ent else {
+            cut = true;
+            break;
+        };
         left += 1;
-        let Ok(ft) = ent.file_type() else { continue };
+        let ft = match ent.file_type() {
+            Ok(ft) => ft,
+            Err(e) => {
+                cut |= failed(&e);
+                continue;
+            }
+        };
         if !ft.is_file() {
             continue;
         }
@@ -272,7 +302,13 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             continue;
         }
         has_index |= name == layout::INDEX_FILE;
-        let Ok(meta) = ent.metadata() else { continue };
+        let meta = match ent.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                cut |= failed(&e);
+                continue;
+            }
+        };
         let modified = meta.modified().unwrap_or(now);
         if crate::fsx::is_temp_name(&name) {
             if cleaning.on && is_stale(now, modified) && std::fs::remove_file(&path).is_ok() {
@@ -332,7 +368,9 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     }
     // Ended by a held lock part way: the next cleaning walk reads the day again.
     out.cleaned = cleaning.on;
+    // What was not listed may be there: nothing to put right on the word of a cut listing.
     out.repair = cleaning.on
+        && !cut
         && (left == 0 || {
             let index = index.get_or_insert_with(|| DayIndex::read(day));
             // Only its index left: lines that name no frame, which the rewrite then deletes. Else
@@ -341,7 +379,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             (left == 1 && has_index && !index.unread)
                 || index.ids.iter().any(|id| !images.contains(id) && gone(id))
         });
-    out.index_unread = index.is_some_and(|i| i.unread);
+    out.unread = cut || index.is_some_and(|i| i.unread);
     out
 }
 
@@ -384,9 +422,10 @@ pub struct Survey {
 }
 
 /// [`dataset_usage`] and the oldest deletable frame, days that look unchanged taken from `cache`
-/// (nothing is cleaned or deleted).
+/// (nothing is cleaned or deleted). Ends early when the collector thread it runs on is asked to stop.
 pub fn dataset_survey(dir: &Path, cache: &mut DayCache) -> Survey {
-    let w = walk_dataset(dir, SystemTime::now(), false, &|| false, cache);
+    let stop = &crate::collect::stop_requested;
+    let w = walk_dataset(dir, SystemTime::now(), false, stop, cache);
     Survey {
         usage: w.usage,
         oldest_prunable: w.entries.iter().map(|e| e.1).min(),

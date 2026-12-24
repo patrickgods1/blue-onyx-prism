@@ -31,7 +31,7 @@
 //! for one.
 //!
 //! Frames another process writes (`train import` on the command line): a page that reads the
-//! collector's figures asks for a look ([`Collector::ask_look`]), and the thread then compares the
+//! collector's figures (every open page does, for the rail) asks for a look ([`Collector::ask_look`]), and the thread then compares the
 //! length of every index file with what it counted ([`store::Store::look_for_others`]). The page
 //! never waits for it: it shows the new figures the next time it asks. What is asked of the thread
 //! this way ([`Asks`]) stands beside the channel, so a full queue loses none of it.

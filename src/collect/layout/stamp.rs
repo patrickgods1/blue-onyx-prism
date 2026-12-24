@@ -2,10 +2,12 @@
 //! ([`DayStamp`]: retention's [`crate::retention::DayCache`] and the review index), and the lengths of
 //! the index files ([`IndexLengths`]), by which the collector notices frames another process added.
 
+use super::file_gone;
 use super::index::INDEX_FILE;
-use super::names::day_dirs_checked;
+use super::names::day_dirs;
+use super::summary::Scan;
 use crate::collect::record::IndexLine;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -92,10 +94,10 @@ impl DayStamp {
 /// change. An index that is not there and an empty one are alike: no frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IndexLengths {
+    /// The day folders whose index can be looked at.
     days: HashMap<PathBuf, u64>,
-    /// Folders or files that could not be looked at are not in `days`, or the look was cut short:
-    /// one that is not there may still be on disk.
-    partial: bool,
+    /// Days whose index the scan could not read: their length says nothing ([`Self::only_read`]).
+    unread: BTreeSet<PathBuf>,
 }
 
 impl IndexLengths {
@@ -103,28 +105,25 @@ impl IndexLengths {
     /// files read. Take them before the indexes are read, so that a line written in between shows
     /// later. Ends early when the collector thread it runs on is asked to stop.
     pub(crate) fn of(dir: &Path) -> Self {
-        let (days, unreadable) = day_dirs_checked(dir);
-        let mut out = Self {
-            partial: !unreadable.is_empty(),
-            ..Self::default()
-        };
-        for day in days {
+        let mut out = Self::default();
+        for day in day_dirs(dir) {
             if super::super::stop_requested() {
-                out.partial = true;
-                return out;
+                break;
             }
-            match std::fs::metadata(day.join(INDEX_FILE)) {
-                Ok(m) if m.len() > 0 => {
-                    out.days.insert(day, m.len());
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => out.partial = true,
+            if let Some(index) = FileStat::of(&day.join(INDEX_FILE)) {
+                out.days.insert(day, index.len);
             }
         }
-        // Windows answers "not found" for everything on a share that is itself gone.
-        out.partial |= !dir.is_dir();
         out
+    }
+
+    /// What is known after `scan`, these being the lengths from before it: those of the index files it
+    /// read. A day it did not get to (its camera folder could not be listed) is not known, so the next
+    /// look finds it.
+    pub(crate) fn only_read(mut self, scan: &Scan) -> Self {
+        self.days.retain(|day, _| scan.read.contains(day));
+        self.unread = scan.unread.clone();
+        self
     }
 
     /// The collector appended `line` to the index of `day`: that much longer it is, whatever another
@@ -135,13 +134,30 @@ impl IndexLengths {
         *self.days.entry(day.to_path_buf()).or_default() += len;
     }
 
-    /// Whether an index changed by another hand, these being the lengths now and `known` those the
-    /// summary stands for. A day that could not be looked at says nothing.
-    pub(crate) fn changed_from(&self, known: &Self) -> bool {
+    /// Whether the dataset folder `dir` must be read again, these being the lengths now and `known`
+    /// those the summary stands for: an index changed by another hand, or one the scan could not read
+    /// can be read by now (only those files are opened here, so one that never can be costs no scan).
+    ///
+    /// A known day that is not listed is gone only when its index certainly is ([`file_gone`]): its
+    /// camera folder may be a link, which is written to but never listed, or fail to list. When nothing
+    /// is listed at all, the folder may be an empty mount point or a share coming up: no change.
+    pub(crate) fn changed_from(&self, known: &Self, dir: &Path) -> bool {
+        if self.days.is_empty() {
+            return false;
+        }
+        let gone = |day: &Path| file_gone(&day.join(INDEX_FILE), dir);
         self.days
             .iter()
-            .any(|(day, len)| known.days.get(day) != Some(len))
-            || (!self.partial && known.days.keys().any(|day| !self.days.contains_key(day)))
+            .filter(|(day, _)| !known.unread.contains(*day))
+            .any(|(day, len)| known.days.get(day).copied().unwrap_or(0) != *len)
+            || known
+                .days
+                .keys()
+                .any(|day| !self.days.contains_key(day) && gone(day))
+            || known
+                .unread
+                .iter()
+                .any(|day| std::fs::read(day.join(INDEX_FILE)).is_ok() || gone(day))
     }
 }
 

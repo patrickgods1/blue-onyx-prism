@@ -58,7 +58,7 @@ fn the_lengths_tell_another_writers_lines_from_ones_own() {
     let (a, b) = (day(&root, "a"), day(&root, "b"));
     let line = |id: &str| index_line(id, "ir", &["person", "D\u{fc}ne"]);
     let mut known = IndexLengths::of(&root);
-    let changed = |known: &IndexLengths| IndexLengths::of(&root).changed_from(known);
+    let changed = |known: &IndexLengths| IndexLengths::of(&root).changed_from(known, &root);
     for (day, id) in [(&a, "1"), (&a, "2"), (&b, "3")] {
         append_index(day, &line(id)).unwrap();
         known.appended(day, &line(id));
@@ -84,10 +84,11 @@ fn the_lengths_tell_another_writers_lines_from_ones_own() {
     assert!(changed(&known));
 }
 
-/// What could not be looked at is no change: a share that is gone, a folder without rights.
+/// A day that is not listed any more is a change only when it is certainly gone; none listed at all
+/// never is one.
 #[test]
-fn a_look_that_could_not_see_all_days_says_nothing_of_the_others() {
-    let root = TempDir::new("index-lengths-partial");
+fn a_day_that_is_not_listed_is_not_gone_for_that() {
+    let root = TempDir::new("index-lengths-unlisted");
     let (a, b) = (day(&root, "a"), day(&root, "b"));
     for day in [&a, &b] {
         append_index(day, &index_line("1", "ir", &[])).unwrap();
@@ -95,18 +96,10 @@ fn a_look_that_could_not_see_all_days_says_nothing_of_the_others() {
     let known = IndexLengths::of(&root);
     let mut now = IndexLengths::of(&root);
     now.days.remove(&b);
-    assert!(now.changed_from(&known));
-    now.partial = true;
-    assert!(!now.changed_from(&known));
-    append_index(&a, &index_line("2", "ir", &[])).unwrap();
-    let mut now = IndexLengths::of(&root);
-    now.days.remove(&b);
-    now.partial = true;
-    assert!(now.changed_from(&known), "the day it saw did change");
-
-    let away = root.join("away");
-    std::fs::rename(root.join("ir"), &away).unwrap();
-    assert!(IndexLengths::of(&root).changed_from(&known), "deleted");
-    let gone = IndexLengths::of(&root.join("no-such-share"));
-    assert!(gone.partial && !gone.changed_from(&known));
+    assert!(!now.changed_from(&known, &root), "still there");
+    std::fs::remove_dir_all(&b).unwrap();
+    assert!(now.changed_from(&known, &root), "deleted");
+    assert!(!now.changed_from(&known, &root.join("no-such-share")));
+    std::fs::remove_dir_all(&a).unwrap();
+    assert!(!IndexLengths::of(&root).changed_from(&known, &root));
 }

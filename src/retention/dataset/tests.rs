@@ -226,3 +226,42 @@ fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
         assert!(!day.exists(), "{}", day.display());
     }
 }
+
+/// A day whose listing broke off is counted as far as it was read and read again at the next walk:
+/// kept, its missing frames would stay out of the figures. It is not taken for one to repair either.
+#[test]
+fn a_day_not_listed_to_its_end_is_not_kept() {
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    for stem in ["a", "b", "c"] {
+        dataset_frame(p, rel, stem, 100, 5);
+    }
+    let whole = dataset_usage(p);
+    let mut cache = DayCache::default();
+    for listed in [0, 1, 4] {
+        LISTED.with(|n| n.set(listed));
+        let cut = walk_dataset(p, later(), true, &|| false, &mut cache);
+        LISTED.with(|n| n.set(usize::MAX));
+        assert!(cut.usage.prunable_bytes < whole.prunable_bytes, "{listed}");
+        assert!(cut.repair.is_empty(), "{listed}");
+        assert!(cache.is_empty(), "{listed}: kept");
+        let now = walk_dataset(p, later(), true, &|| false, &mut cache);
+        assert_eq!(now.usage, whole, "{listed}");
+        cache.clear();
+    }
+}
+
+/// B5: the sizes are not read to the end either once the collector thread is asked to stop.
+#[test]
+fn a_survey_ends_at_a_stop() {
+    let d = Tmp::new();
+    dataset_frame(d.path(), "ir/cam/2026-01-01", "a", 100, 5);
+    let mut cache = DayCache::default();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::collect::bind_stop(Some(stop));
+    let stopped = dataset_survey(d.path(), &mut cache);
+    crate::collect::bind_stop(None);
+    assert_eq!((stopped, cache.days_walked()), (Survey::default(), 0));
+    assert!(dataset_survey(d.path(), &mut cache).usage.prunable_bytes > 0);
+}
