@@ -251,8 +251,8 @@ def snapshot(workflow, out, dist):
 # --- compare -----------------------------------------------------------------------------------------------
 
 
-def allowed_changes(text):
-    """The lines of the `move-allow` block in the pull request's text, none without one. A block that the page
+def allow_block(text):
+    """The lines of the `move-allow` block in the pull request's text, None without one. A block that the page
     does not show as one (in an HTML comment, in another fence) does not count."""
     blocks, fence, inside, comment = [], None, None, False
     for line in text.splitlines():
@@ -269,7 +269,11 @@ def allowed_changes(text):
             comment = line.rfind("-->") <= line.rfind("<!--")
     if inside is not None or len(blocks) > 1:
         raise Fail("the pull request's text must have one closed `move-allow` block, or none")
-    lines = {line for block in blocks for line in block if line}
+    return [line for line in blocks[0] if line] if blocks else None
+
+
+def allowed_changes(text):
+    lines = set(allow_block(text) or [])
     for line in lines:
         if not re.fullmatch(r"changed /static/[\w.-]+\.(js|css)|(added|removed) /static/[\w.-]+\.js", line):
             raise Fail(
@@ -330,6 +334,22 @@ def compare(workflow, old, new, commits, allow_text=""):
     return lines, bad
 
 
+def advice(workflow, bad, allow_text):
+    """What the author can do about `bad` differences."""
+    text = f"{bad} difference{'s' * (bad > 1)} that a move must not have. Put back what is gone, and take other changes out of this pull request."
+    if workflow == "ci" and "move-allow" in allow_text and allow_block(allow_text) is None:
+        text += (
+            " No move-allow block found: the pull request's text names it, but not as a code block of its own that starts "
+            "with the line ```move-allow, outside comments and other code blocks."
+        )
+    elif workflow == "ci":
+        text += (
+            " If a script was split, or only a path in a comment changed, name the served file in the pull request's "
+            "`move-allow` block and run this job again."
+        )
+    return text + ' See docs/DEVELOPMENT.md "Move pull requests".'
+
+
 def compare_checkout(workflow, old, new, allow_text):
     """`compare` in a checkout of the merge commit GitHub tested: its first parent is the main it was tested with."""
     head, *parents = run_text(["git", "rev-list", "--parents", "-n1", "HEAD"]).split()
@@ -344,12 +364,7 @@ def compare_checkout(workflow, old, new, allow_text):
     if not bad:
         print("Nothing lost.")
         return 0
-    print(
-        f"{bad} difference{'s' * (bad > 1)} that a move must not have. Put back what is gone, and take other changes out "
-        "of this pull request. If a script was split, or only a path in a comment changed, name the served file in the "
-        "pull request's `move-allow` block and run this job again (docs/DEVELOPMENT.md \"Move pull requests\").",
-        file=sys.stderr,
-    )
+    print(advice(workflow, bad, allow_text), file=sys.stderr)
     return 1
 
 
@@ -494,6 +509,19 @@ def self_test():
     fails("two blocks", "one closed", allowed_changes, block + block)
     fails("an open block", "one closed", allowed_changes, "```move-allow\nadded /static/a.js\n")
     fails("allowing in packaging", "nothing can be allowed", case, "packaging", None, block)
+
+    hint, lost = "`move-allow` block and run this job again", "No move-allow block found"
+    for what, workflow, body, says, not_says in [
+        ("no block", "ci", "Moves a.", hint, lost),
+        ("a block that lacks a line", "ci", block, hint, lost),
+        ("an empty block", "ci", "```move-allow\n```\n", hint, lost),
+        ("a block in a comment", "ci", f"<!--\n{block}-->\n", lost, hint),
+        ("a block without its fence", "ci", "move-allow\nchanged /static/a.js\n", lost, hint),
+        ("a block that starts in a line", "ci", "Text ```move-allow\nchanged /static/a.js\n", lost, hint),
+        ("packaging", "packaging", "", "take other changes out", "move-allow"),
+    ]:
+        text = advice(workflow, 1, body)
+        check(f"advice, {what}: {text}", says in text and not_says not in text)
 
     # Packages.
     def tar(names, mode="w:xz"):

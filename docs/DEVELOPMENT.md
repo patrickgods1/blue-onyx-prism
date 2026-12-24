@@ -118,10 +118,11 @@ on every difference in:
 
 `build-test` and `installers` make both lists in their last steps, first the pull request's, then, with the
 parent checked out in place, main's. Each list names its commit, and lists of any other two commits are
-refused. The package lists use the pull request's programs with each commit's scripts, so
-`packaging/release/stage-archive.sh`, `packaging/release/pack-archive.sh` and `packaging/build-installers.sh`
-must stay where they are, with the same arguments. When `packaging.yml` does not run on the pull request, no
-file it packs from changed, and there is nothing to compare.
+refused. The package lists are made by each commit's scripts with the pull request's programs. Only the CLI,
+which writes the runtimes into the archive, is built for main too, when `src/resources/`, `src/setup_*` or a
+dependency differs. `packaging/release/stage-archive.sh`, `packaging/release/pack-archive.sh` and
+`packaging/build-installers.sh` must stay where they are, with the same arguments. When `packaging.yml` does
+not run on the pull request, no file it packs from changed, and there is nothing to compare.
 
 A served file changes only because a page script is split, or because a comment in it names a file that moved.
 Name each in one block in the pull request's text, then run `move-check` again; the other jobs need not run:
@@ -142,6 +143,11 @@ pull request that drops, adds or renames a test, or changes what a package holds
 What the check does not see, so a reviewer must (`git diff --color-moved`):
 
 - behaviour, and the content of a test whose name stays;
+- a lost test, when the same pull request adds one with the same last name;
+- the checks that `scripts/ci/python_self_tests.sh` runs;
+- pages (`templates/`) and routes outside `/static/`, but for the root icons;
+- a runtime file missing from the archive because of code outside `src/resources/` and `src/setup_*`, such as
+  the options `src/bin/blue_onyx_prism.rs` passes on: then both lists come from the pull request's CLI;
 - code behind a `cfg` for a system without a runner (Linux on ARM, for example), and the OpenVINO-only tests
   of Windows and macOS;
 - the scripts a release build embeds: the served files are those of the debug build, which reads `assets/`;

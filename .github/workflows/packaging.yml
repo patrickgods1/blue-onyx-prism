@@ -305,20 +305,32 @@ jobs:
           if-no-files-found: ignore
       # A branch named move/... (docs/DEVELOPMENT.md "Move pull requests"): the files in the archive and the
       # installers made above, then in those the scripts of the parent on main make, for the job `move-check`.
-      # Last, because the parent is checked out in place. The programs stay this commit's: the lists hold no
-      # contents, and no script here builds them. packaging/ is cleaned of what this commit's scripts generated.
+      # Last, because the parent is checked out in place. packaging/ is cleaned of what this commit's scripts
+      # generated. The lists hold no contents, so this commit's programs do for both, except the CLI, which
+      # writes openvino/, onnxruntime/ and the Visual C++ files itself: the parent's is built when the code that
+      # decides which files (src/resources, src/setup_*) or a dependency differs. Limit: twice that
+      # build (up to 21 minutes, 28 without a cache); with it the job takes up to about 70 of its 90.
       - name: List the package files of both commits
         if: startsWith(github.head_ref, 'move/')
         shell: bash
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           PY="$(command -v python3 || command -v python)"
           mkdir -p dist/move-tools
           cp scripts/ci/check_move.py packaging/windows/msi-files.ps1 packaging/windows/msi-edit.ps1 dist/move-tools/
           "$PY" -I dist/move-tools/check_move.py snapshot packaging dist/move/new dist
+          MERGE="$(git rev-parse HEAD)"
           git checkout --detach HEAD^1
           git clean -fdXq packaging
+          # 0: nothing differs, 1: something does, any other: git failed.
+          RC=0
+          git diff --quiet HEAD "$MERGE" -- src/resources 'src/setup_*' Cargo.toml Cargo.lock || RC=$?
+          case "$RC" in
+            0) echo "The parent's CLI writes the same files: not built." ;;
+            1) cargo build --release --locked --bin blue-onyx-prism --target ${{ matrix.target }} ;;
+            *) echo "::error::git diff failed ($RC)" >&2; exit 1 ;;
+          esac
           packaging/release/stage-archive.sh ${{ matrix.target }} "dist/base/archive/$NAME"
           if [ "$RUNNER_OS" != Windows ]; then
             packaging/release/pack-archive.sh "dist/base/archive/$NAME"
