@@ -25,7 +25,7 @@ use crate::sync::LockExt as _;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -539,22 +539,32 @@ fn line_frame(line: &[u8]) -> Option<String> {
     }
     // Decoded as [`read_lines`] does, so both take the same lines for damaged.
     let named: Named = serde_json::from_str(&String::from_utf8_lossy(line)).ok()?;
-    names_a_frame(&named.id).then_some(named.id)
+    stem_ok(&named.id).then_some(named.id)
 }
 
-/// Whether the `id` of an index line can name a frame at all: a damaged one names none, so nothing
-/// tells whether its frame is gone.
-pub(crate) fn names_a_frame(id: &str) -> bool {
-    stem_ok(id)
-}
-
-/// Whether the image `jpg` is not there (or no regular file is). An image the system would not
-/// look at (a share that timed out, a folder without rights) is not gone.
-pub(crate) fn image_gone(jpg: &Path) -> bool {
-    match std::fs::metadata(jpg) {
-        Ok(m) => !m.is_file(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+/// The frame stems the index of `day` names ([`line_frame`]), none when it has no index. Err: it
+/// could not be read, so nothing is known of its frames.
+pub(crate) fn index_stems(day: &Path) -> std::io::Result<HashSet<String>> {
+    match std::fs::read(day.join(INDEX_FILE)) {
+        Ok(bytes) => Ok(bytes
+            .split(|b| *b == b'\n')
+            .filter_map(line_frame)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(e),
     }
+}
+
+/// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, and
+/// `folder`, which it is in at some depth, can be looked at. "Not found" alone does not say so:
+/// Windows answers that for every file of a share or drive that is itself gone. Any other error (a
+/// share that timed out, a folder without rights) never does.
+///
+/// `folder` is the day folder where that must be there. A frame of the review queue may have lost
+/// its day folder too, so there it is the dataset folder.
+pub(crate) fn file_gone(path: &Path, folder: &Path) -> bool {
+    // The folder last: when the share goes between the two, the file is not gone.
+    super::config::nothing_at(path) && folder.is_dir()
 }
 
 /// Whether `day` holds an image, whoever put it there; yes when its listing fails.
@@ -565,9 +575,9 @@ fn holds_an_image(day: &Path) -> bool {
     })
 }
 
-/// Take the lines of frames whose image is gone out of `day`'s index (after retention),
-/// atomically, under [`INDEX_LOCK_FILE`] ([`lock_index`]: an error when another holds it too long).
-/// Returns how many of the lines left name a frame.
+/// Take the lines of frames whose image is gone ([`file_gone`]) out of `day`'s index (after
+/// retention), atomically, under [`INDEX_LOCK_FILE`] ([`lock_index`]: an error when another holds
+/// it too long). Returns how many of the lines left name a frame.
 ///
 /// Every other line is kept byte for byte: fields this build does not know, a newer version's line,
 /// and a damaged one, also one cut off by a crash. Once the next append has ended it with a newline,
@@ -587,7 +597,11 @@ pub fn rewrite_index_locked(day: &Path, _lock: &IndexLock) -> Result<usize> {
     let path = day.join(INDEX_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // Nothing to take out, and nothing to delete: a share that is back by now has its index.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            super::labels::index::day_written(day);
+            return Ok(0);
+        }
         // Rewriting from an index that could not be read would drop every frame's line.
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
@@ -598,7 +612,7 @@ pub fn rewrite_index_locked(day: &Path, _lock: &IndexLock) -> Result<usize> {
             continue;
         }
         if let Some(stem) = line_frame(line) {
-            if image_gone(&day.join(format!("{stem}.jpg"))) {
+            if file_gone(&day.join(format!("{stem}.jpg")), day) {
                 gone += 1;
                 continue;
             }
@@ -700,8 +714,9 @@ static REVIEW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `blue-onyx-prism train` command and the service append to the same queue, and a compaction
 /// rewrites it.
 pub const QUEUE_LOCK_FILE: &str = ".review-queue.lock";
-/// Longest wait of an append for the queue lock. Writers hold it for milliseconds; running out
-/// means a stopped process, and the append goes on (queueing wins over waiting).
+/// Longest wait of an append for the queue lock. Writers hold it for milliseconds, on Windows up to
+/// a second (a rewrite retries while another program holds the file); running out means a stopped
+/// process, and the append goes on (queueing wins over waiting).
 const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// Longest wait of a compaction for the queue lock: it is a chore, tried again at the next sweep.
 const COMPACT_LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -756,11 +771,13 @@ static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// hiding the frame from the Collect tab and the review walk.
 pub const INDEX_LOCK_FILE: &str = ".index.lock";
 /// Longest wait for [`INDEX_LOCK_FILE`]. Holders keep it for one append or one day's rewrite
-/// (milliseconds); running out means a stopped process. An append then goes on without it
-/// (saving a frame wins over waiting), a rewrite is left for the next retention pass.
+/// (milliseconds, on Windows up to a second: a rewrite retries while another program holds the
+/// file); running out means a stopped process. An append then goes on without it (saving a frame
+/// wins over waiting), a rewrite is left for the next retention pass.
 pub const INDEX_LOCK_WAIT: Duration = Duration::from_secs(10);
-/// An append's wait for a lock that outlasted [`INDEX_LOCK_WAIT`], until it is next taken: appends
-/// still respect it the moment it frees, and the collector's queue does not fill up behind them.
+/// The wait for a lock that outlasted an append's [`INDEX_LOCK_WAIT`], until it is next taken:
+/// everyone still respects it the moment it frees, and the collector's queue does not fill up
+/// behind an append or a retention pass.
 const INDEX_HELD_WAIT: Duration = Duration::from_secs(1);
 
 /// Index locks that outlasted an append's wait, until they are next taken: see [`INDEX_HELD_WAIT`].
@@ -780,8 +797,12 @@ pub(crate) fn wait_for_index(wait: Duration) {
     INDEX_WAIT.with(|w| w.set(wait));
 }
 
-/// [`INDEX_LOCK_WAIT`], or what a test asked for.
-fn index_wait() -> Duration {
+/// The wait for the index lock `path`: [`INDEX_LOCK_WAIT`] (or what a test asked for), or
+/// [`INDEX_HELD_WAIT`] while it is in [`INDEX_LONG_HELD`].
+fn index_wait(path: &Path) -> Duration {
+    if INDEX_LONG_HELD.lock_recover().contains(path) {
+        return INDEX_HELD_WAIT;
+    }
     #[cfg(test)]
     return INDEX_WAIT.with(std::cell::Cell::get);
     #[cfg(not(test))]
@@ -808,13 +829,16 @@ pub struct IndexLock {
 
 /// The index lock of the dataset holding the day folder `day`, for a writer that must not go on
 /// while another holds it ([`rewrite_index`], and retention around its folder removal). Waits at
-/// most [`INDEX_LOCK_WAIT`], and stops waiting when the collector thread running it is asked to
+/// most [`INDEX_LOCK_WAIT`] ([`INDEX_HELD_WAIT`] once an append waited that long in vain; this one
+/// leaves no such mark), and stops waiting when the collector thread running it is asked to
 /// stop ([`super::stop_requested`]); either is an error (try again later). Where a lock cannot
 /// work at all (some network shares) it goes on under this process's own lock.
 pub fn lock_index(day: &Path) -> Result<IndexLock> {
     let path = index_root(day).join(INDEX_LOCK_FILE);
     let process = INDEX_LOCK.lock_recover();
-    let held = folder_lock(&path, process, index_wait(), || !super::stop_requested());
+    let held = folder_lock(&path, process, index_wait(&path), || {
+        !super::stop_requested()
+    });
     if matches!(held.file, FileLock::Held(_)) {
         INDEX_LONG_HELD.lock_recover().remove(&path);
     }
@@ -839,11 +863,7 @@ pub fn append_index(day: &Path, line: &IndexLine) -> std::io::Result<()> {
     let path = index_root(day).join(INDEX_LOCK_FILE);
     let process = INDEX_LOCK.lock_recover();
     let long_held = || INDEX_LONG_HELD.lock_recover();
-    let wait = if long_held().contains(&path) {
-        INDEX_HELD_WAIT
-    } else {
-        index_wait()
-    };
+    let wait = index_wait(&path);
     let held = folder_lock(&path, process, wait, || true);
     match &held.file {
         FileLock::Held(_) => {
@@ -1172,11 +1192,8 @@ fn compact_locked(dir: &Path) -> Result<Option<Compacted>> {
                 out.duplicates += 1;
                 continue;
             }
-            let gone = parse_rel(&l.frame).is_some_and(|r| {
-                std::fs::symlink_metadata(r.to_path(dir, "jpg"))
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            });
-            if gone {
+            // An emptied day folder goes with its last frame, so the dataset folder is asked.
+            if parse_rel(&l.frame).is_some_and(|r| file_gone(&r.to_path(dir, "jpg"), dir)) {
                 out.gone += 1;
                 continue;
             }

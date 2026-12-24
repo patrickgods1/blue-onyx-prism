@@ -264,6 +264,8 @@ pub struct Store {
     folder_checked: Option<(PathBuf, Instant)>,
     /// When the last retention pass walked the folder.
     last_prune: Option<Instant>,
+    /// What the last pass said when it ended at a held lock ([`Self::note_busy`]).
+    busy: Option<String>,
     last_warn: Option<Instant>,
     free_probe: FreeProbe,
     /// Least size-cap overshoot that starts a pass ([`PRUNE_SLACK_FLOOR`]; tests lower it).
@@ -498,6 +500,7 @@ impl Store {
             missing: None,
             folder_checked: None,
             last_prune: None,
+            busy: None,
             last_warn: None,
             free_probe,
             slack_floor: PRUNE_SLACK_FLOOR,
@@ -571,11 +574,52 @@ impl Store {
     /// Remember `message` as the last error, for the Collect tab, and warn (throttled).
     pub fn note_error(&mut self, message: &str) {
         self.warn_throttled(message);
+        self.show_error(message);
+    }
+
+    /// Show `message` as the last error on the Collect tab.
+    fn show_error(&mut self, message: &str) {
         self.last_error = Some(LastError {
             message: message.to_string(),
             at: super::utc_rfc3339(SystemTime::now()),
         });
         self.publish();
+    }
+
+    /// Take `message` off the Collect tab when it is still the last error there.
+    fn clear_error(&mut self, message: &str) {
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|e| e.message == message)
+        {
+            self.last_error = None;
+        }
+    }
+
+    /// Tell of a clean-up of `dir` that ended at the lock file `held` of another process
+    /// ([`PruneReport::busy`](crate::retention::PruneReport)): on the Collect tab until a pass meets
+    /// none, in the log at the first in a row only (one can come every [`PRUNE_MIN_INTERVAL`]).
+    fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
+        let before = self.busy.take();
+        if let Some(lock) = held {
+            let message = format!(
+                "the clean-up of {} ended early: another process holds {lock} (a \
+                 `blue-onyx-prism train` command writing there, or one that hangs). The next pass \
+                 goes on",
+                dir.display()
+            );
+            if before.is_none() {
+                warn!("{message}");
+            } else {
+                debug!("{message}");
+            }
+            self.show_error(&message);
+            self.busy = Some(message);
+        } else if let Some(message) = before {
+            self.clear_error(&message);
+            self.publish();
+        }
     }
 
     fn disable(&mut self, reason: String, settings: &CollectSettings) {
@@ -679,13 +723,7 @@ impl Store {
     /// The folder is there, or another one is in use: its error is over.
     fn found(&mut self) {
         let Some(m) = self.missing.take() else { return };
-        if self
-            .last_error
-            .as_ref()
-            .is_some_and(|e| e.message == m.problem)
-        {
-            self.last_error = None;
-        }
+        self.clear_error(&m.problem);
         self.publish();
     }
 
@@ -1168,7 +1206,7 @@ impl Store {
         if missing {
             return;
         }
-        match pass {
+        match &pass {
             Ok(r)
                 if r.deleted > 0
                     || r.failed > 0
@@ -1187,6 +1225,12 @@ impl Store {
                 "could not apply the size and age caps to {}: {e:#}",
                 settings.dir.display()
             )),
+        }
+        // A pass a stop cut short says nothing of the locks.
+        if let Ok(r) = pass
+            && !r.stopped
+        {
+            self.note_busy(&settings.dir, r.busy);
         }
     }
 }

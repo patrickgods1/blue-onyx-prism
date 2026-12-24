@@ -197,3 +197,25 @@ fn a_frame_a_queue_line_names_is_not_touched() {
     // Known to the queue: not unlisted, so no line is written for it.
     assert_eq!(repair(&d.0, false), Report::default());
 }
+
+/// A newer version's line this build cannot read in full names its frame all the same: a second
+/// line would count the frame twice once that version runs again.
+#[test]
+fn a_newer_versions_line_gets_no_second_one() {
+    let d = Dir::new();
+    d.frame(A);
+    d.frame(B);
+    d.lose_line(B);
+    let index = d.day().join(INDEX_FILE);
+    let newer = format!("{{\"id\":\"{A}\",\"v\":2}}\n");
+    std::fs::write(&index, &newer).unwrap();
+    assert_eq!(
+        repair(&d.0, true).added,
+        1,
+        "a dry run says what a run does"
+    );
+    assert_eq!(repair(&d.0, false).added, 1);
+    let text = std::fs::read_to_string(&index).unwrap();
+    assert!(text.starts_with(&newer), "{text}");
+    assert_eq!(d.ids(), [B]);
+}

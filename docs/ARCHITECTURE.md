@@ -1581,12 +1581,9 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   also one with a LabelMe `<stem>.json` beside it: it is kept with the files beside it, and counted on its own
   (`DatasetUsage::hand_placed_bytes`). A LabelMe file saved over the sidecar of a frame the index lists goes with
   that frame. A day whose index cannot be read keeps such images too.
-- The first label or index lock another process keeps ends the pass (`PruneReport::busy`), with one warning: no
-  frame is deleted without the label lock, and no second day waits for the index lock. The day in hand gets its
-  index in step first. The walk before the deletions stops cleaning at such a lock but counts on, because
-  `Store::prune` goes by the report's figures. The next pass comes when a cap is due again: with the 10-minute
-  check, or after a saved frame, at most every 30 s (`store::PRUNE_MIN_INTERVAL`). Leftovers and index repairs
-  start no pass of their own: with no cap due they wait for the daily one.
+- The first dataset lock another process keeps ends the pass ([Data safety](#data-safety)). The walk before the
+  deletions stops cleaning there but counts on, because `Store::prune` goes by the report's figures. When the next
+  pass comes: [Disk](training/collect.md#disk).
 
 ### Index repair
 
@@ -1649,12 +1646,16 @@ flowchart LR
   that write goes on under the process mutex alone, with a warning (saving wins over waiting). While the lock
   stays held, each later write waits only 1 s (`HELD_WAIT`) and then does the same, with a warning each time.
 - Only a lock that cannot work (it will not open or lock: a network share, a read-only folder) is left
-  untried: the folder uses the process lock alone for 60 s (`LOCK_RETRY`) before it is tried again, with one
-  warning per folder.
+  untried by saves: the folder uses the process lock alone for 60 s (`LOCK_RETRY`) before it is tried again, with
+  one warning per folder.
 - A delete does not go on without a held lock: the holder may be writing a person's work on that very frame. So
-  `labels::unless_protected`, which only retention uses, waits 2 s (`DELETE_LOCK_WAIT`) and then deletes nothing
-  (`labels::Removal::Busy`). It does not shorten the next save's wait. Where locks cannot work it deletes under the
-  process mutex, or such a dataset would never be cleaned.
+  `labels::unless_protected`, which only retention uses, tries the lock each time, waits 2 s (`DELETE_LOCK_WAIT`)
+  and then deletes nothing (`labels::Removal::Busy`). It does not shorten the next save's wait. Where locks cannot
+  work it deletes under the process mutex, or such a dataset would never be cleaned. A frame without a label file
+  is deleted only while its day folder can be looked at ("gone" in [Index lock](#index-lock) says why).
+- The first held lock, this one or the index's, ends the whole retention pass, or each frame and day would wait
+  again (`PruneReport::busy`); the day in hand gets its index in step first. The Collect tab shows it until a pass
+  gets through.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
@@ -1737,12 +1738,16 @@ flowchart LR
   (`layout::append_index`, `rewrite_index`), so a retention rewrite never drops the line of a frame an import
   appended meanwhile.
 - Both wait up to 10 s (`INDEX_LOCK_WAIT`). Then an append goes on without the lock, because saving a frame wins,
-  with one warning; until the lock is taken again, each append waits only 1 s, so the collector's queue does not
-  fill up behind a stopped process. A rewrite, a folder removal and the index repair leave the day as it is.
-- A rewrite takes out only lines of frames whose image is gone. "Gone" is the system's "not found" (or something
-  there that is no file), never another error. Every other line stays byte for byte: fields this build does not
-  know, a newer version's line, a damaged one.
-- A line that names no frame (`layout::names_a_frame`) stays while its folder holds any image, since it may be
+  with one warning; until the lock is taken again, appends and rewrites wait only 1 s, so the collector's queue
+  does not fill up behind a stopped process. A rewrite, a folder removal and the index repair leave the day as it
+  is.
+- A rewrite takes out only lines of frames whose image is gone. Every other line stays byte for byte: fields this
+  build does not know, a newer version's line, a damaged one.
+- "Gone" is one rule (`layout::file_gone`), for index lines, for label files and sidecars without an image and
+  for the review queue's lines: nothing is at the path, and its folder can be looked at. Windows answers "not
+  found" for every file of a share or drive that is itself gone, so that answer alone proves nothing; any other
+  error never does. A deleted frame's day folder may be gone too, so the queue's lines ask for the dataset folder.
+- A line that names no frame (`layout::line_frame`) stays while its folder holds any image, since it may be
   about that one. It goes, with the index, once there is none, so that the emptied day folder can go. Until then
   it counts as damaged.
 
@@ -1829,8 +1834,7 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - Frames with a human decision or boxes awaiting review are never pruned (`labels::is_protected`; an
   unreadable label file counts as protected too).
 - Retention deletes through `labels::unless_protected`, which checks under the label write lock, so a save
-  cannot land between the check and the delete. While another process holds that lock, nothing is deleted
-  ([One label write path](#one-label-write-path)).
+  cannot land between the check and the delete ([One label write path](#one-label-write-path)).
 - Reopened frames (`disagreement` + `reviewed_at`) stay out of exports until saved or restored.
 
 ### Ignore regions

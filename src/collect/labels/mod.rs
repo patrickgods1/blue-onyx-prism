@@ -1502,14 +1502,16 @@ static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The folder lock of a dataset, a zero-byte file never deleted: at the dataset's root, so day
 /// folders keep emptying for retention.
 pub(crate) const LOCK_FILE: &str = ".labels.lock";
-/// Longest wait for the folder lock. A write holds it for milliseconds, but a bulk job in another
-/// process takes it again at once, and a flush can take tens of milliseconds, so a waiter can miss
-/// many turns. Running out means a stopped process: that one write goes on, saving winning over
-/// waiting, and the next one waits again.
+/// Longest wait for the folder lock. A write holds it for milliseconds, on Windows up to a second (it
+/// retries while another program holds the file), but a bulk job in another process takes it again at
+/// once, and a flush can take tens of milliseconds, so a waiter can miss many turns. Running out
+/// means a stopped process: that one write goes on, saving winning over waiting, and the next one
+/// waits again.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How long a folder whose lock cannot work (it will not open or lock) goes without one before it
-/// is tried again. A lock that is merely held never gets this pause: every write tries it again,
-/// or the next write would race the holder, with its work lost.
+/// is tried again by a save. A lock that is merely held never gets this pause: every write tries it
+/// again, or the next write would race the holder, with its work lost. Nor does a delete, which must
+/// not go past a holder on the word of an earlier failure ([`unless_protected`]).
 const LOCK_RETRY: Duration = Duration::from_secs(60);
 /// Wait for a lock that outlasted [`LOCK_WAIT`] until it is next taken: writes still respect it
 /// the moment it frees, without each costing the long wait while a process stays stopped.
@@ -1580,12 +1582,8 @@ enum FolderLock {
 }
 
 /// The folder lock `lock`, waiting at most `wait` and while `keep_waiting` says yes. One that
-/// cannot work is remembered and left untried for [`LOCK_RETRY`]; one that is held never is.
+/// cannot work is remembered ([`NO_FOLDER_LOCK`]).
 fn take_folder_lock(lock: &Path, wait: Duration, keep_waiting: impl FnMut() -> bool) -> FolderLock {
-    let failed = NO_FOLDER_LOCK.lock_recover().get(lock).copied();
-    if failed.is_some_and(|t| t.elapsed() < LOCK_RETRY) {
-        return FolderLock::Without;
-    }
     let pauses = Pauses::doubling(Duration::from_micros(100), LOCK_POLL);
     match take_lock(lock, wait, pauses, keep_waiting) {
         FileLock::Held(guard) => {
@@ -1606,9 +1604,14 @@ fn take_folder_lock(lock: &Path, wait: Duration, keep_waiting: impl FnMut() -> b
 
 /// The lock of the folder of the label file at `path` for a write, waiting at most `wait`, or None
 /// to go on without it: another process writes the same files (`train autolabel` from the command
-/// line), but a lock that fails or never comes must not stop a save.
+/// line), but a lock that fails or never comes must not stop a save. One that failed is left untried
+/// for [`LOCK_RETRY`].
 fn folder_lock(path: &Path, wait: Duration) -> Option<LockGuard> {
     let lock = lock_path(path);
+    let failed = NO_FOLDER_LOCK.lock_recover().get(&lock).copied();
+    if failed.is_some_and(|t| t.elapsed() < LOCK_RETRY) {
+        return None;
+    }
     let long_held = || LONG_HELD.lock_recover();
     let wait = if long_held().contains(&lock) {
         wait.min(HELD_WAIT)
@@ -1808,27 +1811,29 @@ pub enum Removal<T> {
 }
 
 /// Run `delete` under the write lock unless the label file at `path` is protected
-/// ([`is_protected`]), so a save cannot land between the check and the delete.
+/// ([`is_protected`]), so a save cannot land between the check and the delete. "No label file"
+/// counts only while its folder can be looked at: Windows gives the same answer for every file of a
+/// share that is gone, and the labels may be there again before the delete.
 ///
 /// A held folder lock is waited for up to [`DELETE_LOCK_WAIT`] (less when the collector thread
 /// running this is asked to stop, [`super::stop_requested`]), then nothing is deleted. A save goes
 /// on without it, a delete must not: the holder may be writing a person's work on this very frame.
 /// It leaves no mark in [`LONG_HELD`]: so short a wait says nothing about a stopped holder, and
 /// would cut the next save's own wait down to [`HELD_WAIT`]. Where locks cannot work, the write lock
-/// of this process is enough, or such a dataset would never be cleaned.
+/// of this process is enough, or such a dataset would never be cleaned; each delete finds that out
+/// for itself, never from an earlier failure ([`LOCK_RETRY`]).
 pub fn unless_protected<T>(path: &Path, delete: impl FnOnce() -> T) -> Removal<T> {
-    let process = WRITE_LOCK.lock_recover();
+    // Dropped in reverse: the folder lock goes first.
+    let _process = WRITE_LOCK.lock_recover();
     let keep_waiting = || !super::stop_requested();
-    let folder = match take_folder_lock(&lock_path(path), DELETE_LOCK_WAIT, keep_waiting) {
+    let _folder = match take_folder_lock(&lock_path(path), DELETE_LOCK_WAIT, keep_waiting) {
         FolderLock::Held(guard) => Some(guard),
         FolderLock::Without => None,
         FolderLock::Busy => return Removal::Busy,
     };
-    let _held = WriteGuard {
-        _folder: folder,
-        _process: process,
-    };
-    if is_protected(path) {
+    // The folder first: asked after the label file, a share that came back in between would vouch
+    // for a "not found" from while it was away.
+    if !path.parent().is_some_and(Path::is_dir) || is_protected(path) {
         return Removal::Protected;
     }
     let out = delete();

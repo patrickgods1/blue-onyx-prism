@@ -1803,6 +1803,32 @@ fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A save that found no lock to be had leaves the lock untried for a while. A delete tries it all
+/// the same: by now another process may hold it.
+#[test]
+fn a_delete_tries_the_lock_a_save_gave_up_on() {
+    let (dir, path) = laid_out_label_file("retry-delete");
+    let lock = lock_path(&path);
+    assert!(folder_lock_failed(&lock));
+    let held = std::fs::File::create(&lock).unwrap();
+    fs4::FileExt::try_lock(&held).unwrap();
+    assert_eq!(unless_protected(&path, || 7), Removal::Busy);
+    fs4::FileExt::unlock(&held).unwrap();
+    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Windows says "not found" for every file of a share that is gone. That is no word on the label
+/// file, so nothing is deleted while its folder cannot be looked at.
+#[test]
+fn a_label_file_in_a_folder_that_is_gone_protects_its_frame() {
+    let (dir, path) = laid_out_label_file("gone-folder");
+    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    assert_eq!(unless_protected(&path, || 7), Removal::Protected);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `TrainLock`'s history: a child spawned at that moment shares the lock's open file until it
 /// execs, so a lock released by closing alone can look held. Run without the guard's unlock,
 /// this fails.

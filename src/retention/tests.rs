@@ -1257,7 +1257,7 @@ fn a_held_label_lock_ends_the_pass_with_the_days_index_in_step() {
     };
     let r = prune_dataset_until(p, 0, 1, &take).unwrap();
     assert_eq!((r.deleted, r.remaining, r.failed), (1, 3, 0), "{r:?}");
-    assert!(r.busy && !r.stopped);
+    assert_eq!((r.busy, r.stopped), (Some(".labels.lock"), false));
     assert_eq!(r.usage.prunable_bytes, 600);
     assert!(r.oldest_prunable.is_some());
     assert_eq!(index_ids(&day1), ["b", "c"]);
@@ -1266,7 +1266,7 @@ fn a_held_label_lock_ends_the_pass_with_the_days_index_in_step() {
     }
     drop(held);
     let r = prune_dataset(p, 0, 1).unwrap();
-    assert_eq!((r.deleted, r.remaining, r.busy), (3, 0, false));
+    assert_eq!((r.deleted, r.remaining, r.busy), (3, 0, None));
 }
 
 /// The cleaning walk removes nothing either while the label lock is held, but counts on: the
@@ -1298,7 +1298,7 @@ fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
     );
     assert_eq!((r.deleted, r.remaining, r.failed), (0, 2, 0), "{r:?}");
     assert_eq!((r.repaired_days, r.orphan_sidecars), (0, 0), "{r:?}");
-    assert!(r.busy && !r.stopped);
+    assert_eq!((r.busy, r.stopped), (Some(".labels.lock"), false));
     assert_eq!(r.usage, dataset_usage(p));
     assert_eq!(r.usage.prunable_bytes, 400);
     assert!(r.oldest_prunable.is_some());
@@ -1340,13 +1340,15 @@ fn a_held_index_lock_ends_the_pass_at_the_first_day() {
     let held = hold(p, crate::collect::layout::INDEX_LOCK_FILE);
     crate::collect::layout::wait_for_index(Duration::from_millis(100));
     let r = prune_dataset(p, 0, 1).unwrap();
-    assert_eq!((r.deleted, r.remaining, r.busy), (1, 1, true), "{r:?}");
+    assert_eq!((r.deleted, r.remaining), (1, 1), "{r:?}");
+    assert_eq!(r.busy, Some(".index.lock"));
     assert!(!p.join(days[0]).join("a.jpg").exists());
     assert!(p.join(days[1]).join("a.jpg").is_file());
     // Days to repair: the same.
     std::fs::remove_file(p.join(days[1]).join("a.jpg")).unwrap();
     let r = prune_dataset(p, 0, 0).unwrap();
-    assert_eq!((r.deleted, r.repaired_days, r.busy), (0, 0, true), "{r:?}");
+    assert_eq!((r.deleted, r.repaired_days), (0, 0), "{r:?}");
+    assert_eq!(r.busy, Some(".index.lock"));
     drop(held);
     crate::collect::layout::wait_for_index(crate::collect::layout::INDEX_LOCK_WAIT);
     assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 2);
@@ -1398,4 +1400,32 @@ fn a_damaged_index_line_is_not_repaired_again_and_again() {
     }
     assert_eq!(prune_dataset(p, 0, 0).unwrap().repaired_days, 1);
     assert!(!p.join("ir").exists());
+}
+
+/// A day the pass set out to put in step is put in step before it ends at a held label lock, also
+/// when none of its frames went yet.
+#[test]
+fn a_held_label_lock_still_leaves_the_day_in_hand_in_step() {
+    let d = Tmp::new();
+    let p = d.path();
+    let day = p.join("ir/cam/2026-01-01");
+    for stem in ["a", "b"] {
+        dataset_frame(p, "ir/cam/2026-01-01", stem, 100, 30);
+    }
+    std::fs::remove_file(day.join("b.jpg")).unwrap();
+    // Asked once for the day of the walk, once after it, then for each frame.
+    let (asked, held) = (std::cell::Cell::new(0), std::cell::RefCell::new(None));
+    let take = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            *held.borrow_mut() = Some(hold(p, ".labels.lock"));
+        }
+        false
+    };
+    let r = prune_dataset_until(p, 0, 1, &take).unwrap();
+    assert!(held.borrow().is_some());
+    assert_eq!((r.deleted, r.repaired_days), (0, 1), "{r:?}");
+    assert_eq!(r.busy, Some(".labels.lock"));
+    assert_eq!(index_ids(&day), ["a"]);
+    assert!(day.join("a.jpg").is_file());
 }

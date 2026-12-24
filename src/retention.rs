@@ -138,10 +138,10 @@ pub struct PruneReport {
     /// The pass ended early for a stop ([`prune_dataset_until`], [`prune_saved_images`]); the
     /// rest goes at the next one.
     pub stopped: bool,
-    /// The pass ended early because another process held the dataset's label or index lock
-    /// ([`prune_dataset`]); the rest goes at the next one. [`Self::usage`] and
+    /// The pass ended early because another process held this lock file of the dataset, the labels'
+    /// or the index's ([`prune_dataset`]); the rest goes at the next one. [`Self::usage`] and
     /// [`Self::oldest_prunable`] still tell of the whole folder.
-    pub busy: bool,
+    pub busy: Option<&'static str>,
     /// Day folders an interrupted prune or write had left out of step, put right
     /// ([`prune_dataset`]: index lines of deleted frames dropped, emptied folders removed).
     pub repaired_days: usize,
@@ -364,11 +364,9 @@ struct Walked {
 /// The cleaning of a walk ([`walk_dataset`]).
 #[derive(Debug, Default)]
 struct Cleaning {
-    /// Leftovers are removed. Off for a walk that only counts, and for the rest of one that met a
-    /// held label lock.
+    /// Leftovers are removed. Off for a walk that only counts, and from the moment another process
+    /// held the label lock ([`Removal::Busy`](crate::collect::labels::Removal)).
     on: bool,
-    /// Another process held the label lock ([`Removal::Busy`](crate::collect::labels::Removal)).
-    busy: bool,
     /// Orphan sidecars removed.
     orphan_sidecars: usize,
 }
@@ -383,7 +381,6 @@ impl Cleaning {
             Removal::Protected => false,
             Removal::Busy => {
                 self.on = false;
-                self.busy = true;
                 false
             }
         }
@@ -500,7 +497,7 @@ impl DayCache {
 ///   part way leaves one;
 /// - the day folders to repair ([`Walked::repair`]) are listed, by reading their index.
 ///
-/// A label lock another process holds ends the cleaning ([`Cleaning::busy`]), not the walk: the rest
+/// A label lock another process holds ends the cleaning ([`Cleaning::on`]), not the walk: the rest
 /// is only counted, as the collector goes by these figures until its next pass.
 ///
 /// A day taken from the cache is not cleaned this time (its leftovers wait for the walk that
@@ -587,6 +584,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     let Ok(rd) = std::fs::read_dir(day) else {
         return out;
     };
+    let gone = |stem: &str| layout::file_gone(&day.join(format!("{stem}.jpg")), day);
     // What is still in the folder, and the stems of its images.
     let mut left = 0usize;
     let mut has_index = false;
@@ -615,7 +613,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         }
         // A run that was labelling a frame as it went leaves a label file behind.
         if let Some(stem) = name.strip_suffix(labels::LABELS_SUFFIX) {
-            if cleaning.on && image_gone(day, stem) && cleaning.remove(&path, &path) {
+            if cleaning.on && gone(stem) && cleaning.remove(&path, &path) {
                 left -= 1;
             }
             continue;
@@ -625,7 +623,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             if cleaning.on
                 && layout::is_frame_stem(stem)
                 && is_stale(now, modified)
-                && image_gone(day, stem)
+                && gone(stem)
                 && !labels::is_protected(&label_file)
                 && is_sidecar(day, stem)
                 && cleaning.remove(&label_file, &path)
@@ -668,50 +666,30 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     out.repair = cleaning.on
         && (left == 0 || {
             let index = index.get_or_insert_with(|| DayIndex::read(day));
-            // Only its index left: lines that name no frame, which the rewrite then deletes.
-            (left == 1 && has_index && !index.unread) || index.names_a_missing_image(day, &images)
+            // Only its index left: lines that name no frame, which the rewrite then deletes. Else
+            // lines of missing frames, by the rewrite's own rule, or the day would be taken for
+            // repaired at every pass.
+            (left == 1 && has_index && !index.unread)
+                || index.ids.iter().any(|id| !images.contains(id) && gone(id))
         });
     out.index_unread = index.is_some_and(|i| i.unread);
     out
 }
 
-/// The frame stems a day folder's `index.jsonl` lists (none when it is missing).
+/// The frame stems a day folder's `index.jsonl` names ([`crate::collect::layout::index_stems`]).
 struct DayIndex {
     ids: std::collections::HashSet<String>,
-    /// It exists and could not be read.
+    /// It could not be read, so it names none here.
     unread: bool,
 }
 
 impl DayIndex {
     fn read(day: &Path) -> Self {
-        use crate::collect::{layout, record::IndexLine};
-        let index = layout::read_lines::<IndexLine>(&day.join(layout::INDEX_FILE));
+        let stems = crate::collect::layout::index_stems(day);
         Self {
-            unread: index.failed.is_some(),
-            // As the rewrite sees them: an id with a damaged byte names no frame, so its line
-            // stays and is nothing to repair.
-            ids: index
-                .lines
-                .into_iter()
-                .map(|l| l.id)
-                .filter(|id| layout::names_a_frame(id))
-                .collect(),
+            unread: stems.is_err(),
+            ids: stems.unwrap_or_default(),
         }
-    }
-
-    /// Whether it lists a frame whose image is gone from `day`: not among `images` (the folder's
-    /// listing), and gone for the rewrite too ([`layout::image_gone`]), or the day would be taken for
-    /// repaired at every pass. An index that cannot be read names nothing here (the rewrite would
-    /// refuse it anyway).
-    ///
-    /// [`layout::image_gone`]: crate::collect::layout::image_gone
-    fn names_a_missing_image(
-        &self,
-        day: &Path,
-        images: &std::collections::HashSet<String>,
-    ) -> bool {
-        let gone = |id: &str| crate::collect::layout::image_gone(&day.join(format!("{id}.jpg")));
-        self.ids.iter().any(|id| !images.contains(id) && gone(id))
     }
 }
 
@@ -719,13 +697,6 @@ impl DayIndex {
 /// ([`crate::collect::reindex::sidecar_of`]).
 fn is_sidecar(day: &Path, stem: &str) -> bool {
     crate::collect::reindex::sidecar_of(day, stem).is_ok()
-}
-
-/// Whether the image `<day>/<stem>.jpg` is gone: nothing of that name, not even a symlink. One the
-/// system would not look at (a share that timed out) is not.
-fn image_gone(day: &Path, stem: &str) -> bool {
-    std::fs::symlink_metadata(day.join(format!("{stem}.jpg")))
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// How the frames of the dataset folder `dir` divide up (reads every label file; call it off the
@@ -781,8 +752,9 @@ pub fn dataset_survey(dir: &Path, cache: &mut DayCache) -> Survey {
 /// ([`PruneReport::busy`]): nothing is deleted without the label lock
 /// ([`crate::collect::labels::unless_protected`], a short wait), since the holder may be writing the
 /// labels of that very frame, and no second day waits for the index lock. The day in hand still gets
-/// its index in step when the index lock is free. Stops between two frames when the collector
-/// thread running it is asked to stop ([`crate::collect::stop_requested`]; never elsewhere).
+/// its index in step, also when it lost no frame yet, if the index lock is free. Stops between two
+/// frames when the collector thread running it is asked to stop
+/// ([`crate::collect::stop_requested`]; never elsewhere).
 pub fn prune_dataset(dir: &Path, max_age_days: u32, max_bytes: u64) -> Result<PruneReport> {
     prune_dataset_until(
         dir,
@@ -830,6 +802,7 @@ fn prune_dataset_at(
     now: SystemTime,
 ) -> Result<PruneReport> {
     use crate::collect::labels::{self, Removal};
+    use crate::collect::layout::INDEX_LOCK_FILE;
     use std::collections::HashMap;
     if !dir.is_dir() {
         cache.clear();
@@ -838,7 +811,7 @@ fn prune_dataset_at(
     let Walked {
         entries,
         mut usage,
-        mut repair,
+        repair,
         cleaning,
     } = walk_dataset(dir, now, true, stop, cache);
     if stop() {
@@ -859,19 +832,14 @@ fn prune_dataset_at(
     let age =
         (max_age_days > 0).then(|| Duration::from_secs(u64::from(max_age_days) * SECS_PER_DAY));
     let cap = (max_bytes > 0).then_some(max_bytes);
-    let mut doomed = plan(&entries, now, age, cap);
+    let doomed = plan(&entries, now, age, cap);
     let mut report = PruneReport {
         remaining: entries.len(),
         orphan_sidecars: cleaning.orphan_sidecars,
         ..PruneReport::default()
     };
     // The lock file another process holds: the pass ends there.
-    let mut held: Option<&str> = None;
-    if cleaning.busy {
-        held = Some(labels::LOCK_FILE);
-        doomed.clear();
-        repair.clear();
-    }
+    let mut held = (!cleaning.on).then_some(labels::LOCK_FILE);
     // Entries no longer deletable after this pass: deleted, or protected meanwhile.
     let mut gone = vec![false; entries.len()];
     let mut to_repair: std::collections::HashSet<&Path> =
@@ -890,6 +858,9 @@ fn prune_dataset_at(
         }
     }
     for (day, frames) in &days {
+        if report.stopped || held.is_some() {
+            break;
+        }
         let mut deleted_here = false;
         // Its files change now: the next walk reads it again.
         cache.days.remove(*day);
@@ -937,27 +908,18 @@ fn prune_dataset_at(
                     tracing::debug!("retention: removing {}: {e}", path.display());
                 }
                 Removal::Busy => {
-                    if stop() {
-                        report.stopped = true;
-                    } else {
-                        held = Some(labels::LOCK_FILE);
-                    }
+                    held = Some(labels::LOCK_FILE);
                     break;
                 }
             }
         }
-        let repairing = to_repair.remove(*day) && held.is_none();
+        let repairing = to_repair.remove(*day);
         if deleted_here || repairing {
             if finish_day(day) {
                 report.repaired_days += usize::from(repairing);
-            } else if stop() {
-                report.stopped = true;
             } else {
-                held = held.or(Some(crate::collect::layout::INDEX_LOCK_FILE));
+                held = held.or(Some(INDEX_LOCK_FILE));
             }
-        }
-        if report.stopped || held.is_some() {
-            break;
         }
     }
     // The days left out of step that lost no frame in this pass, in walk order.
@@ -975,13 +937,16 @@ fn prune_dataset_at(
         cache.days.remove(day);
         if finish_day(day) {
             report.repaired_days += 1;
-        } else if stop() {
-            report.stopped = true;
         } else {
-            held = Some(crate::collect::layout::INDEX_LOCK_FILE);
+            held = Some(INDEX_LOCK_FILE);
         }
     }
-    report.busy = held.is_some();
+    if held.is_some() && stop() {
+        // The stop cut the wait short, so nothing says the lock stayed held.
+        report.stopped = true;
+        held = None;
+    }
+    report.busy = held;
     if report.repaired_days > 0 || report.orphan_sidecars > 0 {
         tracing::info!(
             "dataset in {}: repaired {} day folder(s) and removed {} orphan sidecar(s) left by an \
@@ -999,30 +964,24 @@ fn prune_dataset_at(
         .filter(|(_, gone)| !**gone)
         .map(|(e, _)| e.1)
         .min();
-    if let Some(lock) = held {
-        tracing::warn!(
-            "dataset in {}: the clean-up ended early because another process holds {lock} (a \
-             `blue-onyx-prism train` command writing here, or one that hangs): deleted {} \
-             frame(s) ({} MB), {} failed, {} left. The next pass goes on",
+    // A pass that met a held lock and did nothing is the caller's to tell of.
+    if report.deleted > 0 || report.failed > 0 || report.stopped {
+        let ending = match held {
+            _ if report.stopped => {
+                "; stopped early because the service is stopping, the next pass goes on".to_string()
+            }
+            Some(lock) => {
+                format!("; ended early at {lock}, held by another process, the next pass goes on")
+            }
+            None => String::new(),
+        };
+        tracing::info!(
+            "dataset in {}: deleted {} frame(s) ({} MB), {} failed, {} left{ending}",
             dir.display(),
             report.deleted,
             report.freed_bytes / BYTES_PER_MB,
             report.failed,
             report.remaining
-        );
-    } else if report.deleted > 0 || report.failed > 0 || report.stopped {
-        tracing::info!(
-            "dataset in {}: deleted {} frame(s) ({} MB), {} failed, {} left{}",
-            dir.display(),
-            report.deleted,
-            report.freed_bytes / BYTES_PER_MB,
-            report.failed,
-            report.remaining,
-            if report.stopped {
-                "; stopped early because the service is stopping, the next pass goes on"
-            } else {
-                ""
-            }
         );
     }
     Ok(report)
@@ -1039,7 +998,7 @@ fn finish_day(day: &Path) -> bool {
     let lock = match layout::lock_index(day) {
         Ok(lock) => lock,
         Err(e) => {
-            // The pass says so in its one line.
+            // The pass reports it once ([`PruneReport::busy`]).
             tracing::debug!("dataset retention: {e:#}");
             return false;
         }

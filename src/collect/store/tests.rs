@@ -1869,3 +1869,34 @@ fn the_default_folder_is_made_and_a_new_choice_ends_a_missing_one() {
     assert_eq!(st.summary.frames, 1);
     assert!(!tmp.0.join("drive").exists());
 }
+
+/// D6: a clean-up that ends at a lock another process holds is told where the Collect tab shows
+/// errors, with the lock's name, until a pass gets through.
+#[test]
+fn a_clean_up_that_meets_a_held_lock_is_told_until_one_gets_through() {
+    let tmp = Tmp::new();
+    let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+    let Handled::Saved { rel, .. } = out else {
+        panic!("{out:?}")
+    };
+    let mut tight = (*s).clone();
+    tight.max_bytes = 1;
+    let error = || shared.lock().unwrap().last_error.clone().map(|e| e.message);
+    let held = std::fs::File::create(tmp.0.join(".labels.lock")).unwrap();
+    fs4::FileExt::try_lock(&held).unwrap();
+    for _ in 0..2 {
+        st.prune(&tight);
+        let e = error().unwrap();
+        assert!(e.contains(".labels.lock"), "{e}");
+        assert!(e.contains(&tmp.0.display().to_string()), "{e}");
+    }
+    assert!(tmp.0.join(&rel).is_file());
+    assert_eq!(shared.lock().unwrap().summary.frames, 1);
+    fs4::FileExt::unlock(&held).unwrap();
+    st.prune(&tight);
+    assert_eq!(error(), None, "it is over");
+    assert!(!tmp.0.join(&rel).exists());
+}

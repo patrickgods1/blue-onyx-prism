@@ -972,13 +972,35 @@ fn an_image_that_cannot_be_looked_at_keeps_its_line() {
     for id in ["loop", "a", "gone", "folder"] {
         append_line(&day.join(INDEX_FILE), &line_text(id)).unwrap();
     }
-    assert_eq!(rewrite_index(&day).unwrap(), 2);
+    assert_eq!(rewrite_index(&day).unwrap(), 3);
     let ids: Vec<String> = read_index(&day.join(INDEX_FILE))
         .into_iter()
         .map(|l| l.id)
         .collect();
-    assert_eq!(ids, ["loop", "a"]);
+    assert_eq!(ids, ["loop", "a", "folder"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows says "not found" for every file of a share that is gone. A file counts as gone only in a
+/// folder that can be looked at.
+#[test]
+fn a_file_is_gone_only_from_a_folder_that_is_there() {
+    let dir = tmp("file-gone");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a"]);
+    let image = |stem: &str| day.join(format!("{stem}.jpg"));
+    assert!(!file_gone(&image("a"), &day));
+    assert!(file_gone(&image("b"), &day));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere.jpg", image("link")).unwrap();
+        assert!(!file_gone(&image("link"), &day), "a dangling link");
+    }
+    std::fs::remove_dir_all(&day).unwrap();
+    assert!(!file_gone(&image("b"), &day));
+    assert!(file_gone(&image("b"), &dir), "asked of the dataset folder");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!file_gone(&image("b"), &dir));
 }
 
 /// D8: with the index lock held by a stopped process only the first frame waits for long.
@@ -1005,10 +1027,34 @@ fn only_the_first_append_waits_long_for_a_lock_that_stays_held() {
         "{short:?}: it still tries the lock"
     );
     assert!(short < INDEX_LOCK_WAIT / 2, "{short:?}");
+    // A rewrite knows of it too: a clean-up must not hold up the collector for the long wait.
+    let started = std::time::Instant::now();
+    assert!(rewrite_index(&day).is_err());
+    let short = started.elapsed();
+    assert!(
+        short >= INDEX_HELD_WAIT && short < INDEX_LOCK_WAIT / 2,
+        "{short:?}"
+    );
     // The holder gone, the lock is taken again and the next long wait is a full one.
     fs4::FileExt::unlock(&held).unwrap();
     append_index(&day, &index_line("c", "ir", &[])).unwrap();
     assert!(!marked());
     assert_eq!(read_index(&day.join(INDEX_FILE)).len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Retention removes an emptied day folder with its camera and scene folders: the queue lines of its
+/// frames go all the same.
+#[test]
+fn compaction_drops_the_frames_of_a_removed_day_folder() {
+    let dir = tmp("compact-day");
+    let (kept, gone) = (frame(1), "day/other/2026-10-23/20261023T000000000Z_g.jpg");
+    images(&dir, std::slice::from_ref(&kept));
+    let queue = dir.join(REVIEW_QUEUE_FILE);
+    for f in [gone, &kept] {
+        append_line(&queue, &serde_json::to_string(&review_line(f)).unwrap()).unwrap();
+    }
+    let c = compact_review(&dir).unwrap().unwrap();
+    assert_eq!((c.kept, c.gone), (1, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }

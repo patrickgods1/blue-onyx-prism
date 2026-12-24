@@ -13,7 +13,8 @@
 //! never changed or removed. Each day folder is done on its own, under the dataset's index lock
 //! ([`super::layout::lock_index`], shared with the collector's append, an import and retention's
 //! rewrite, in any process), so a frame the collector writes meanwhile is not lost or listed twice:
-//! the index is read again under the lock and a frame it names now is left alone. One day's lines go in
+//! the index is read again under the lock and a frame it names now is left alone, also when only a
+//! newer version can read that line in full ([`super::layout::index_stems`]). One day's lines go in
 //! one synced write ([`super::layout::append_lines`]). A day whose index cannot be read is left as
 //! it is (a rewrite from it would drop its lines); one whose lock is not had in time is counted
 //! and left for the next run.
@@ -66,7 +67,8 @@ pub fn repair(dir: &Path, dry_run: bool) -> Report {
     for (key, stems) in by_day {
         let day = dir.join(&key);
         if dry_run {
-            let (lines, skipped) = lines_for(&day, &key, &stems, &HashSet::new());
+            let known = layout::index_stems(&day).unwrap_or_default();
+            let (lines, skipped) = lines_for(&day, &key, &stems, &known);
             report.added += lines.len() as u64;
             note_skipped(&mut report, skipped);
             report.days += u64::from(!lines.is_empty());
@@ -149,11 +151,12 @@ fn note_skipped(report: &mut Report, skipped: Vec<String>) {
 fn repair_day(day: &Path, key: &str, stems: &[String]) -> Result<(u64, Vec<String>), String> {
     let lock = layout::lock_index(day).map_err(|e| format!("{e:#}"))?;
     let path = day.join(INDEX_FILE);
-    let index = layout::read_lines::<IndexLine>(&path);
-    if let Some(e) = index.failed {
-        return Err(format!("reading {e}; its index is left as it is"));
-    }
-    let known: HashSet<String> = index.lines.into_iter().map(|l| l.id).collect();
+    let known = layout::index_stems(day).map_err(|e| {
+        format!(
+            "reading {}: {e}; its index is left as it is",
+            path.display()
+        )
+    })?;
     let (lines, skipped) = lines_for(day, key, stems, &known);
     if lines.is_empty() {
         return Ok((0, skipped));

@@ -113,12 +113,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   with a LabelMe file beside them, do not count toward the limit, and the Collect tab shows them on their own.
 - **The dataset's clean-up no longer deletes past a program that is writing labels.** When a command such as
   `blue-onyx-prism train autolabel` held the dataset's lock for more than 30 s, the clean-up went on without it,
-  and could delete a frame whose labels were being saved. Now it stops, says so in the log, and deletes the rest at
-  its next pass. While such a program hangs, saving frames is no longer held up for 10 s each either.
+  and could delete a frame whose labels were being saved. Now it stops, says so on the Collect tab and in the log,
+  and deletes the rest at its next pass. While such a program hangs, saving frames is no longer held up for 10 s
+  each either.
 - **The clean-up takes only the deleted frames out of the dataset's list.** The other frames of that day lost what a
   newer version had noted about them, and damaged entries were thrown away. On a network share, a frame whose image
-  could not be looked at just then lost its entry, and Collect and Review no longer showed it. Now every other entry
-  stays as it is. `blue-onyx-prism repair-index` brings back frames that were lost this way.
+  could not be looked at just then, or whose share was gone for a moment, lost its entry, and Collect and Review
+  no longer showed it. Now every other entry stays as it is. `blue-onyx-prism repair-index` brings back frames that
+  were lost this way.
 - **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
   said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
   the message after it now give that number.
