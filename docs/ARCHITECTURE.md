@@ -1705,11 +1705,12 @@ flowchart LR
   reason names a rule that set the box aside).
 - A box that would have become a label is never left out silently: the report counts it, and the log names its
   frame. The log gives no class and no place, because the diagnostics zip takes the log and holds no labels.
-- A box that a rectangle of the same object covers (`xany::is_covered`: `labels::covers`) becomes a
-  `duplicate`, which is no negative. That holds for the boxes the file showed, and for accepted ones in a folder
-  without a record. Any other box is kept as a duplicate only when a drawn rectangle speaks for it
-  (`xany::spoken_for`): one that matches no box, and it speaks for one box only, the one it covers with the
-  highest IoU. A neighbour it covers too may be a second object nobody saw, so that one is left out and told.
+- A model or auto box that a rectangle of the same object covers (`xany::is_covered`: `labels::covers`) becomes
+  a `duplicate`, which is no negative; a box a person drew is replaced by the rectangle. That holds for the boxes
+  the file showed, and for accepted ones in a folder without a record. For any other box, only a rectangle that
+  matches no box counts, and only for the box of the frame it overlaps best, whatever that one's state or class
+  (`xany::spoken_for`): a neighbour it covers too may be a second object nobody saw, so that one is left out and
+  told.
 - An unchecked file is never imported where that would leave out a box nobody decided on, unless the frame is
   reviewed: it would count as complete although a run found something on it.
 - One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that

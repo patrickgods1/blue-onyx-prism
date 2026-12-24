@@ -742,6 +742,68 @@ fn an_adjusted_rectangle_does_not_hide_the_box_beside_it() {
     assert!(negatives(&t, "a").is_empty());
 }
 
+/// The same two people, where the box the rectangle was drawn on is no live box of its class: it is that
+/// one's rectangle all the same.
+#[test]
+fn a_rectangle_on_any_other_box_does_not_hide_the_box_beside_it() {
+    use super::super::bulk::{DISMISSED_REASON, LOW_SCORE_REASON};
+    const DRAWN: [f64; 4] = [5.0, 2.0, 30.0, 40.0];
+    let hint = LabelBox {
+        source: Source::Model,
+        origin: Some(super::super::Origin::BelowThreshold),
+        state: BoxState::Pending,
+        ..human("person", PERSON)
+    };
+    let rejected = |why: &str| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(why.into()),
+        ..auto_box("person", 0.1, Triage::Review)
+    };
+    let shown = auto_box("dog", 0.9, Triage::Accept);
+    let mut got = Vec::new();
+    for (case, on) in [
+        ("hint", hint),
+        ("dismissed by a run", rejected(DISMISSED_REASON)),
+        ("rejected in bulk", rejected(LOW_SCORE_REASON)),
+        ("shown with another class", shown),
+    ] {
+        for checked in [false, true] {
+            let t = Trip::new();
+            let beside = at(
+                auto_box("person", 0.4, Triage::Review),
+                [16.0, 2.0, 44.0, 40.0],
+            );
+            let cat = at(auto_box("cat", 0.9, Triage::Accept), CAR);
+            let boxes = vec![on.clone(), beside, cat];
+            t.frame("a", boxes.clone());
+            t.export();
+            t.edit("a", |v| {
+                if on.label == "dog" {
+                    v["shapes"].as_array_mut().unwrap().remove(0);
+                }
+                draw(v, "person", DRAWN);
+                v["checked"] = checked.into();
+            });
+            let r = t.import_unchecked_too();
+            let l = t.labels("a");
+            let untouched = l.boxes == boxes;
+            got.push((case, checked, counts(&r), r.notes.len(), untouched));
+            if checked && !r.notes.is_empty() {
+                says(&r, 1, 1);
+                assert_eq!(labelled(&l), ["cat", "person"], "{case}");
+            }
+        }
+    }
+    let want: Vec<_> = got
+        .iter()
+        .map(|&(case, checked, ..)| {
+            let counts = if checked { IMPORTED } else { UNCHECKED };
+            (case, checked, counts, 1, !checked)
+        })
+        .collect();
+    assert_eq!(got, want);
+}
+
 /// Two people drawn in Review since the export, one rectangle over both: it speaks for one of them.
 #[test]
 fn one_rectangle_over_two_drawn_boxes_replaces_one_and_the_other_is_told() {

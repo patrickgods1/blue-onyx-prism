@@ -295,9 +295,10 @@ fn is_covered(b: &LabelBox, rects: &[Rect]) -> bool {
 }
 
 /// The boxes of `boxes` (their indices) that a drawn rectangle of `rects` speaks for, one that is no
-/// box by `matches` ([`matches`]). Each speaks for one box only: of those no rectangle is, neither
-/// rejected nor a hint a save would reject, the one it covers ([`is_covered`]) with the highest IoU,
-/// the first of equals. Any other box it covers may be a second object beside it.
+/// box by `matches` ([`matches`]). It belongs to the box it overlaps best (the highest IoU, the first of
+/// equals) of all, whatever their state, class or match, and speaks for that one if it covers it
+/// ([`is_covered`]). No box is left out of the choice: the rectangle would fall to the next one, which
+/// may be a second object nobody saw.
 fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> BTreeSet<usize> {
     let drawn = rects.iter().zip(matches).filter(|(_, m)| m.is_none());
     drawn
@@ -306,12 +307,8 @@ fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> 
                 .iter()
                 .enumerate()
                 .rev() // `max_by` takes the last of equals
-                .filter(|(i, b)| {
-                    !matches.contains(&Some(*i))
-                        && resolve_pending(b) != BoxState::Rejected
-                        && is_covered(b, std::slice::from_ref(r))
-                })
                 .max_by(|(_, a), (_, b)| iou(&a.bbox, &r.1).total_cmp(&iou(&b.bbox, &r.1)))
+                .filter(|(_, b)| is_covered(b, std::slice::from_ref(r)))
                 .map(|(i, _)| i)
         })
         .collect()
@@ -324,8 +321,9 @@ fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> 
 /// showed, those nobody decided on are taken out.
 ///
 /// A box that a drawn rectangle speaks for ([`spoken_for`]) stays: a person labelled that object, so
-/// [`apply_import`] makes it a duplicate. Any other may be an object nobody saw. Of two such boxes on
-/// one object the second is left out too, although the object has its label.
+/// [`apply_import`] makes it a duplicate, or drops it for the rectangle when a person drew it too. Any
+/// other may be an object nobody saw. So a box is left out once too often when something else fits the
+/// rectangle on its object better.
 ///
 /// They are not kept as dismissed ([`super::bulk::is_dismissal`]): each of those marks names a rule that
 /// set the box aside, which none did here. Returns those that a save would have made labels, so
