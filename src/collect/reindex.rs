@@ -13,16 +13,21 @@
 //! never changed or removed. Each day folder is done on its own, under the dataset's index lock
 //! ([`super::layout::lock_index`], shared with the collector's append, an import and retention's
 //! rewrite, in any process), so a frame the collector writes meanwhile is not lost or listed twice:
-//! the index is read again under the lock and a frame it names now is left alone. One day's lines go in
-//! one synced write ([`super::layout::append_lines`]). A day whose index cannot be read is left as
-//! it is (a rewrite from it would drop its lines); one whose lock is not had in time is counted
-//! and left for the next run.
+//! the index is read again under the lock and a frame it names now is left alone ([`named_frames`]).
+//! One day's lines go in one synced write ([`super::layout::append_lines`]). A day whose index cannot
+//! be read is left as it is (a rewrite from it would drop its lines); one whose lock is not had in
+//! time is counted and left for the next run.
 //!
 //! The line is [`super::record::IndexLine::of`] the sidecar, with `bytes` the image's and the
 //! sidecar's size on disk, and `scene` and `camera` the day folder's, so the line names the frame
 //! it sits beside whatever spelling the sidecar has. A sidecar that does not parse, or names
 //! another frame than its file does, makes no line: the frame is counted as skipped, with the
 //! reason of the first few.
+//!
+//! A frame can have a line and be unlisted all the same, because this version cannot use the line. One
+//! with a damaged byte does not count, so the frame gets a good one beside it. One of whole text may be a
+//! newer version's, where a second line would count the frame twice: the frame stays as it is, and the
+//! log says so.
 
 use super::labels::strays;
 use super::layout::{self, INDEX_FILE};
@@ -66,7 +71,8 @@ pub fn repair(dir: &Path, dry_run: bool) -> Report {
     for (key, stems) in by_day {
         let day = dir.join(&key);
         if dry_run {
-            let (lines, skipped) = lines_for(&day, &key, &stems, &HashSet::new());
+            let known = named_frames(&day, &key, &stems).unwrap_or_default();
+            let (lines, skipped) = lines_for(&day, &key, &stems, &known);
             report.added += lines.len() as u64;
             note_skipped(&mut report, skipped);
             report.days += u64::from(!lines.is_empty());
@@ -149,11 +155,12 @@ fn note_skipped(report: &mut Report, skipped: Vec<String>) {
 fn repair_day(day: &Path, key: &str, stems: &[String]) -> Result<(u64, Vec<String>), String> {
     let lock = layout::lock_index(day).map_err(|e| format!("{e:#}"))?;
     let path = day.join(INDEX_FILE);
-    let index = layout::read_lines::<IndexLine>(&path);
-    if let Some(e) = index.failed {
-        return Err(format!("reading {e}; its index is left as it is"));
-    }
-    let known: HashSet<String> = index.lines.into_iter().map(|l| l.id).collect();
+    let known = named_frames(day, key, stems).map_err(|e| {
+        format!(
+            "reading {}: {e}; its index is left as it is",
+            path.display()
+        )
+    })?;
     let (lines, skipped) = lines_for(day, key, stems, &known);
     if lines.is_empty() {
         return Ok((0, skipped));
@@ -167,6 +174,53 @@ fn repair_day(day: &Path, key: &str, stems: &[String]) -> Result<(u64, Vec<Strin
     drop(lock);
     super::labels::index::day_written(day);
     Ok((texts.len() as u64, skipped))
+}
+
+/// The frames the index of `day` names in a line of whole text (UTF-8): they get no other line. Warns
+/// of those of `stems` whose line this version cannot use, as it cannot help them.
+fn named_frames(day: &Path, key: &str, stems: &[String]) -> std::io::Result<HashSet<String>> {
+    let bytes = match std::fs::read(day.join(INDEX_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) => return Err(e),
+    };
+    let date = key.rsplit('/').next().unwrap_or_default();
+    let mut named = HashSet::new();
+    // Those a line lists here, as [`strays`] sees it: another program can have added one meanwhile.
+    let mut listed = HashSet::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        let Some((stem, text)) = layout::line_frame(line).zip(std::str::from_utf8(line).ok())
+        else {
+            continue;
+        };
+        if serde_json::from_str::<IndexLine>(text)
+            .is_ok_and(|l| l.rel(date) == format!("{key}/{stem}.jpg"))
+        {
+            listed.insert(stem.clone());
+        }
+        named.insert(stem);
+    }
+    let unread: Vec<&str> = stems
+        .iter()
+        .filter(|s| named.contains(*s) && !listed.contains(*s))
+        .map(String::as_str)
+        .collect();
+    if !unread.is_empty() {
+        tracing::warn!(
+            "{}: {} frame(s) stay unlisted: their index line cannot be read by this version, or names \
+             another camera (a newer version's, or a damaged one): {}{}",
+            day.display(),
+            unread.len(),
+            unread
+                .iter()
+                .take(SAMPLE)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", "),
+            if unread.len() > SAMPLE { ", ..." } else { "" }
+        );
+    }
+    Ok(named)
 }
 
 /// The lines for `stems` of `day` (`key` = `scene/camera/date`) that `known` does not name, and the

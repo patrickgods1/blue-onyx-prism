@@ -820,7 +820,8 @@
 // Storage card (Resources tab): sizes from /v1/storage ("safe to clear" with Clear, "your data"
 // with Remove for exports only); asked again while the server is still measuring. Your data's
 // total leaves out the rows rebuilt or downloaded again when needed (`rebuilt`, the toolchains and
-// runtimes not loaded), named apart beside it (`rebuilt_bytes`). Rows sort by size, largest first.
+// runtimes not loaded), named apart beside it (`rebuilt_bytes`), and says when a row is not in it: one
+// whose folder is not available has no size (`bytes` null). Rows sort by size, largest first, those last.
 (function () {
   var body = document.getElementById("storage-body"), msg = document.getElementById("storage-msg"), free = document.getElementById("storage-free");
   if (!body || !window.fetch) return;
@@ -830,6 +831,7 @@
     var h = el("h3", null, title + " ");
     h.appendChild(el("span", "muted small", fmt(total - (rebuilt || 0))));
     if (rebuilt) h.appendChild(el("span", "muted small", " \u00b7 plus " + fmt(rebuilt) + " rebuilt or downloaded again when needed"));
+    if (items.some(function (i) { return i.bytes === null; })) h.appendChild(el("span", "muted small", " \u00b7 without what is not available"));
     wrap.appendChild(h);
     if (!items.length) { wrap.appendChild(el("p", "muted", "Nothing here.")); return wrap; }
     var scroll = el("div", "scroll"), t = el("table", "storage rcards");

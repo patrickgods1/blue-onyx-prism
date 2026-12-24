@@ -93,6 +93,8 @@ Either writes each missing line from the sidecar: the one `IndexLine` the collec
 - A frame whose sidecar does not parse, or names another frame, gets no line and is listed with the reason. A
   day folder whose index cannot be read is left as it is.
 - Run it again after a copy that was running; a frame with a line is skipped.
+- A frame whose line has a damaged byte gets a good line too; the damaged one stays. When the line may be a newer
+  version's, the frame stays unlisted and the log names it; the newer version lists it.
 
 ## Deciding a frame
 

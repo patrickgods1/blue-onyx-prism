@@ -18,14 +18,16 @@
 //!   not parse refuses it as "damaged" and is never moved aside or replaced: a shorter list would
 //!   let held-out days flip to training.
 //! - I/O ([`load`], [`update`], [`apply`]): one cross-process lock, [`LOCK_FILE`] at the review
-//!   folder's root (fs4, after this process's mutex, like the review queue's), waited for up to
-//!   [`LOCK_WAIT`], held from the read to the rename of one update (the decision only, never a walk
-//!   of the frames), never taken under the label lock. A lock that cannot work (a read-only share)
-//!   refuses only an update that has days to add; a lock still held after the wait refuses.
+//!   folder's root ([`crate::fsx::take_lock`], after this process's mutex, like the review
+//!   queue's), waited for up to [`LOCK_WAIT`], held from the read to the rename of one update (the
+//!   decision only, never a walk of the frames), never taken under the label lock. A lock that
+//!   cannot work (a read-only share) refuses only an update that has days to add; a lock still held
+//!   after the wait refuses.
 
 use super::export::{
     DEFAULT_HOLDOUT_FRACTION, Group, Split, SplitConfig, assign_splits, group_hash,
 };
+use crate::fsx::{FileLock, Pauses, take_lock};
 use crate::sync::LockExt as _;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -42,7 +44,7 @@ pub const VERSION: u32 = 1;
 /// Fewest held-out camera days wanted per camera of an export: one day of a camera says little
 /// (a single day's weather and light), two give its score a second, unrelated look.
 pub const MIN_HELDOUT_DAYS_PER_CAMERA: usize = 2;
-/// Longest wait for [`LOCK_FILE`]. An update holds it for milliseconds; running out means a
+/// Longest wait for [`LOCK_FILE`]. An update holds it for a moment; running out means a
 /// stopped process, and the export is refused rather than decided on a list that may be changing.
 pub const LOCK_WAIT: Duration = Duration::from_secs(30);
 
@@ -302,49 +304,6 @@ pub fn load(dir: &Path) -> Result<HeldoutFile> {
 /// Serializes this process's updates. Taken before [`LOCK_FILE`].
 static HELDOUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// What [`folder_lock`] got.
-enum FolderLock {
-    Held(std::fs::File),
-    /// Held by another holder for the whole wait.
-    Busy,
-    /// It cannot work here (will not open or lock): why.
-    Broken(String),
-}
-
-impl Drop for FolderLock {
-    fn drop(&mut self) {
-        if let FolderLock::Held(f) = self {
-            let _ = fs4::FileExt::unlock(f);
-        }
-    }
-}
-
-fn folder_lock(dir: &Path, wait: Duration) -> FolderLock {
-    let path = dir.join(LOCK_FILE);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path);
-    let file = match file {
-        Ok(f) => f,
-        Err(e) => return FolderLock::Broken(format!("{} cannot be opened ({e})", path.display())),
-    };
-    let waited = crate::fsx::lock_wait_with(
-        &file,
-        crate::fsx::LockKind::Exclusive,
-        crate::fsx::deadline_after(wait),
-        crate::fsx::Pauses::fixed(Duration::from_millis(2)),
-        || true,
-    );
-    match waited {
-        Ok(crate::fsx::Waited::Held) => FolderLock::Held(file),
-        Ok(crate::fsx::Waited::TimedOut | crate::fsx::Waited::Stopped) => FolderLock::Busy,
-        Err(e) => FolderLock::Broken(format!("{} cannot be locked ({e})", path.display())),
-    }
-}
-
 /// Read-modify-write of the list of the review folder `dir` under its lock: `f` gets the list and
 /// returns the days to add (any already listed are skipped) and its answer. Writes only when a day
 /// is new (temporary file + rename). Returns the list as written (or read) and `f`'s answer.
@@ -361,12 +320,14 @@ fn update_with<T>(
     f: impl FnOnce(&HeldoutFile) -> Result<(Vec<HeldoutDay>, T)>,
 ) -> Result<(HeldoutFile, T)> {
     let _process = HELDOUT_LOCK.lock_recover();
-    let lock = folder_lock(dir, wait);
-    if matches!(lock, FolderLock::Busy) {
+    let lock_file = dir.join(LOCK_FILE);
+    let pauses = Pauses::fixed(Duration::from_millis(2));
+    let lock = take_lock(&lock_file, wait, pauses, || true);
+    if matches!(lock, FileLock::Busy) {
         bail!(
             "{} stayed locked for {}s: another export (or a stopped process) is updating the \
              camera days held out for good; export again in a moment",
-            dir.join(LOCK_FILE).display(),
+            lock_file.display(),
             wait.as_secs()
         );
     }
@@ -382,11 +343,12 @@ fn update_with<T>(
     if new.is_empty() {
         return Ok((file, answer));
     }
-    if let FolderLock::Broken(why) = &lock {
+    if let FileLock::Broken(why) = &lock {
         bail!(
-            "{why}: the camera days held out for good cannot be added to safely (a read-only or \
+            "{} {why}: the camera days held out for good cannot be added to safely (a read-only or \
              network folder?); nothing was exported. Export with other split settings, or make \
-             the review folder writable"
+             the review folder writable",
+            lock_file.display()
         );
     }
     file.version = VERSION;

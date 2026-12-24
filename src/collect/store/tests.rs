@@ -1869,3 +1869,125 @@ fn the_default_folder_is_made_and_a_new_choice_ends_a_missing_one() {
     assert_eq!(st.summary.frames, 1);
     assert!(!tmp.0.join("drive").exists());
 }
+
+/// A store with one saved frame, the caps a pass deletes it under, and the dataset's label lock held
+/// by another program.
+struct Held {
+    tmp: Tmp,
+    shared: Arc<Mutex<Status>>,
+    st: Store,
+    tight: CollectSettings,
+    rel: String,
+    lock: std::fs::File,
+}
+
+impl Held {
+    fn new() -> Self {
+        let tmp = Tmp::new();
+        let s = settings(&tmp.0, |c| c.buckets.positive.per_camera_min_interval_s = 0);
+        let shared = Arc::new(Mutex::new(Status::default()));
+        let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+        let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+        let Handled::Saved { rel, .. } = out else {
+            panic!("{out:?}")
+        };
+        let mut tight = (*s).clone();
+        tight.max_bytes = 1;
+        let lock = std::fs::File::create(tmp.0.join(".labels.lock")).unwrap();
+        fs4::FileExt::try_lock(&lock).unwrap();
+        Self {
+            tmp,
+            shared,
+            st,
+            tight,
+            rel,
+            lock,
+        }
+    }
+
+    /// What the Collect tab shows, of a service that got a frame and saved none.
+    fn health(&self) -> crate::collect::health::Health {
+        let counts = crate::collect::health::Counts {
+            requests_seen: 1,
+            frames_offered: 1,
+            ..Default::default()
+        };
+        crate::collect::health::Health::of(true, &self.shared.lock().unwrap(), counts)
+    }
+
+    fn shown(&self) -> Option<String> {
+        self.health().last_error
+    }
+
+    fn assert_shown(&self) {
+        let e = self.shown().unwrap();
+        assert!(e.contains(".labels.lock"), "{e}");
+        assert!(e.contains(&self.tmp.0.display().to_string()), "{e}");
+    }
+}
+
+/// D6: a clean-up that ends at a lock another process holds is told where the Collect tab shows
+/// errors, with the lock's name, until a pass gets through. It never explains why no frame was saved.
+#[test]
+fn a_clean_up_that_meets_a_held_lock_is_told_until_one_gets_through() {
+    let mut h = Held::new();
+    for _ in 0..2 {
+        h.st.prune(&h.tight);
+        h.assert_shown();
+        assert!(h.health().last_error_when.is_some());
+        let note = h.health().note.unwrap();
+        assert!(!note.contains(".labels.lock"), "{note}");
+    }
+    assert!(h.tmp.0.join(&h.rel).is_file());
+    assert_eq!(h.shared.lock().unwrap().summary.frames, 1);
+    // An import that reads the folder again does not end it.
+    h.st.rescan(&h.tmp.0);
+    h.assert_shown();
+    fs4::FileExt::unlock(&h.lock).unwrap();
+    h.st.prune(&h.tight);
+    assert_eq!(h.shown(), None, "it is over");
+    assert!(!h.tmp.0.join(&h.rel).exists());
+}
+
+/// An error in saving frames is worth more than a clean-up that waits: neither hides nor ends the other.
+#[test]
+fn a_held_lock_neither_hides_nor_ends_a_real_error() {
+    let mut h = Held::new();
+    h.st.note_error("could not save a frame");
+    h.st.prune(&h.tight);
+    assert_eq!(h.shown().as_deref(), Some("could not save a frame"));
+    fs4::FileExt::unlock(&h.lock).unwrap();
+    h.st.prune(&h.tight);
+    assert_eq!(h.shown().as_deref(), Some("could not save a frame"));
+}
+
+/// The clean-up that waits is over with its folder: when frames go to another, and when nothing is
+/// left to clean up.
+#[test]
+fn a_held_lock_is_not_told_of_a_folder_no_longer_cleaned() {
+    let mut h = Held::new();
+    h.st.prune(&h.tight);
+    h.assert_shown();
+    let other = Tmp::new();
+    let out = h.st.handle(frame(
+        &settings(&other.0, |c| {
+            c.buckets.positive.per_camera_min_interval_s = 0
+        }),
+        positive("a", "r2", t(1)),
+        2,
+    ));
+    assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+    assert_eq!(h.shown(), None);
+
+    let mut h = Held::new();
+    h.st.prune(&h.tight);
+    h.assert_shown();
+    let mut off = h.tight.clone();
+    off.enabled = false;
+    // Collection off alone still has the cap to apply.
+    h.st.prune_if_due(&off);
+    h.assert_shown();
+    (off.max_bytes, off.max_age_days) = (0, 0);
+    assert!(!h.st.prune_if_due(&off));
+    assert_eq!(h.shown(), None);
+}

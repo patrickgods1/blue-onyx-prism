@@ -197,3 +197,96 @@ fn a_frame_a_queue_line_names_is_not_touched() {
     // Known to the queue: not unlisted, so no line is written for it.
     assert_eq!(repair(&d.0, false), Report::default());
 }
+
+/// A newer version's line this build cannot read in full names its frame all the same: a second
+/// line would count the frame twice once that version runs again.
+#[test]
+fn a_newer_versions_line_gets_no_second_one() {
+    let d = Dir::new();
+    d.frame(A);
+    d.frame(B);
+    d.lose_line(B);
+    let index = d.day().join(INDEX_FILE);
+    let newer = format!("{{\"id\":\"{A}\",\"v\":2}}\n");
+    std::fs::write(&index, &newer).unwrap();
+    assert_eq!(
+        repair(&d.0, true).added,
+        1,
+        "a dry run says what a run does"
+    );
+    assert_eq!(repair(&d.0, false).added, 1);
+    let text = std::fs::read_to_string(&index).unwrap();
+    assert!(text.starts_with(&newer), "{text}");
+    assert_eq!(d.ids(), [B]);
+}
+
+/// Collect and Review do not list a frame whose line has a damaged byte outside its `id`, so it gets a
+/// good line; the damaged one stays.
+#[test]
+fn a_frame_whose_line_is_damaged_gets_a_good_one() {
+    let damage: [(&str, &[u8]); 2] = [
+        ("\"buckets\":[]", b"\"buckets\":[\"posi\xFFive\"]"),
+        ("\"camera\":\"drive\"", b"\"camera\":\"dri\xFFe\""),
+    ];
+    for (good, bad) in damage {
+        let d = Dir::new();
+        d.frame(A);
+        d.frame(B);
+        let index = d.day().join(INDEX_FILE);
+        let text = std::fs::read_to_string(&index).unwrap();
+        let (before, after) = text.split_once(good).unwrap();
+        let damaged = [before.as_bytes(), bad, after.as_bytes()].concat();
+        std::fs::write(&index, &damaged).unwrap();
+        assert_eq!(repair(&d.0, true).added, 1, "{good}: a dry run");
+        assert_eq!(repair(&d.0, false).added, 1, "{good}");
+        let now = std::fs::read(&index).unwrap();
+        assert!(now.starts_with(&damaged), "{good}");
+        assert_eq!(d.ids().last().map(String::as_str), Some(A), "{good}");
+        assert_eq!(repair(&d.0, false), Report::default(), "{good}: once");
+        // Collect counts the frame once, by its good line.
+        let s = layout::Summary::scan(&d.0);
+        assert_eq!((s.frames, s.damaged_lines), (2, 1), "{good}");
+        assert_eq!(s.by_camera.keys().collect::<Vec<_>>(), ["drive"], "{good}");
+    }
+}
+
+/// A line of whole text this version cannot use may be a newer version's, so its frame gets no other
+/// one. The log says so, or the answer would be a silent 0.
+#[test]
+fn the_log_names_frames_whose_line_stays_unread() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let run = || {
+        let d = Dir::new();
+        for stem in [A, B, C] {
+            d.frame(stem);
+        }
+        let index = d.day().join(INDEX_FILE);
+        let text = std::fs::read_to_string(&index).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // A newer version's, one whose camera reads as another, and a good one.
+        let newer = format!("{{\"id\":\"{A}\",\"v\":2}}");
+        let moved = lines[1].replace("\"drive\"", "\"drixe\"");
+        std::fs::write(&index, format!("{newer}\n{moved}\n{}\n", lines[2])).unwrap();
+        for dry_run in [true, false] {
+            assert_eq!(repair(&d.0, dry_run), Report::default());
+        }
+    };
+    // As in `config_store`'s test of the log: met here first, and with two subscribers.
+    run();
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let logged = crate::logbuf::LogBuffer::new(100);
+    let _here =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    run();
+    let entries = logged.since(0, None, 100).entries;
+    let told: Vec<&str> = entries
+        .iter()
+        .map(|e| e.message.as_str())
+        .filter(|m| m.contains("cannot be read by this version"))
+        .collect();
+    assert_eq!(told.len(), 2, "one a run: {told:?}");
+    for m in told {
+        assert!(m.contains(DAY) && m.contains("2 frame(s)"), "{m}");
+        assert!(m.contains(A) && m.contains(B) && !m.contains(C), "{m}");
+    }
+}

@@ -659,3 +659,34 @@ fn a_day_listed_twice_counts_once() {
     assert_eq!(read.days, [day("2026-11-01T00:00:00.000Z")]);
     assert_eq!(read.keys(), BTreeSet::from(["back/2026-11-01".to_string()]));
 }
+
+/// A lock file root made (`sudo blue-onyx-prism train ...`) is one the service may only read: it
+/// locks through a read handle, against other holders too.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_it_may_only_read_still_locks() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new("read-only-lock");
+    let dir = t.0.clone();
+    let lock = dir.join(LOCK_FILE);
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let days = set(&val_days("back", 1));
+    let update = |wait: Duration| {
+        apply_with(
+            &dir,
+            &days,
+            &SplitConfig::default(),
+            &HeldoutPolicy::default(),
+            SystemTime::now(),
+            wait,
+        )
+    };
+    let held = std::fs::File::open(&lock).unwrap();
+    fs4::FileExt::try_lock(&held).unwrap();
+    let e = update(Duration::from_millis(50)).unwrap_err();
+    assert!(e.to_string().contains("stayed locked"), "{e}");
+    fs4::FileExt::unlock(&held).unwrap();
+    assert_eq!(update(LOCK_WAIT).unwrap().1.added.len(), 1);
+    assert_eq!(load(&dir).unwrap().days.len(), 1);
+}

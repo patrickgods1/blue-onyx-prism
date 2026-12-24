@@ -103,6 +103,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the
   file's version. Folders exported by an older version hold no record of the export, so their files are listed
   too wherever they differ from Review.
+- **An X-AnyLabeling import no longer rejects boxes you never saw there.** A box that was found or accepted after
+  the export, or left out of the export because it was flagged for a decision, was missing from the file and so
+  counted as rejected: training then took a real object for a false alarm. Such boxes are now left out of the
+  labels; the result says how many and on which frames, and the log names those frames. A box you removed in
+  X-AnyLabeling is still a rejection, unless an older version made the folder: then only boxes that were accepted
+  count as rejected, since it is not known what the files showed.
+- **A box you only adjusted in X-AnyLabeling is no longer a false alarm.** Its old place counted as rejected
+  although the object is there. It is now a duplicate.
+- ***Import unchecked files too* leaves a file alone when boxes on its frame still wait for your decision.** The
+  frame used to become reviewed without anybody having seen them.
 - **An X-AnyLabeling import says which files it cannot use.** A second file for the same frame (a backup copy)
   and a damaged file of an exported frame are now errors in the result. Before, the backup could overwrite the
   other file's labels, and the damaged file was skipped without a word.
@@ -111,6 +121,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **The dataset's clean-up never deletes images you put into a day folder yourself.** They were taken for
   collected frames and went with the oldest once the folder passed its size or age limit. They stay now, also
   with a LabelMe file beside them, do not count toward the limit, and the Collect tab shows them on their own.
+- **The dataset's clean-up no longer deletes past a program that is writing labels.** When a command such as
+  `blue-onyx-prism train autolabel` held the dataset's lock for more than 30 s, the clean-up went on without it,
+  and could delete a frame whose labels were being saved. Now it stops and deletes the rest at its next pass. The
+  log says so, and the Collect tab under *Last error* when no error stands there. While such a program hangs,
+  saving frames is no longer held up for 10 s each either.
+- **The clean-up takes only the deleted frames out of the dataset's list.** The other frames of that day lost what a
+  newer version had noted about them, and damaged entries were thrown away. On a network share, a frame whose image
+  could not be looked at just then, or whose share was gone for a moment, lost its entry, and Collect and Review
+  no longer showed it. Now every other entry stays as it is. `blue-onyx-prism repair-index` brings back frames that
+  were lost this way.
 - **Rejecting boxes of unwanted classes on reviewed frames says what happens to boxes you drew.** The question
   said that all of them are kept; a box drawn by hand is removed when its frame is next saved. The question and
   the message after it now give that number.
@@ -220,6 +240,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Linux, macOS: importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the
   system's temp folder.** One could stay when a version of the video broke off after its first part, for example
   because its key was missing. You can delete old ones.
+- **Windows: saving no longer fails because an antivirus or the search indexer has the file open for a moment.**
+  Labels, records and benchmark results are now tried again for up to a second, as the config file already was.
+- **Files can be saved again on drives that refuse a change of file rights** (some network shares and other
+  mounts on Linux and macOS). The first save of a file worked there and every later one failed.
+- **A review export is on the disk before it appears.** After a power cut just after an export, its folder could
+  be there with empty files. An empty label file means "nothing here", so a training run would have learned the
+  objects of those frames as background. A large export takes longer for it,
+  on a hard disk clearly so.
+- **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
+  counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
+  the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
+  the dataset folder is no longer counted twice.
+- **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
+  instead of 0 B.
 
 ### Security
 

@@ -35,6 +35,16 @@ use std::path::Path;
 /// Most frame names listed in a [`BulkOutcome`].
 pub const LISTED: usize = 20;
 
+/// The first [`LISTED`] of `names`, then how many more there are: `a, b and 3 more`.
+pub(super) fn first_names(names: &[String]) -> String {
+    let listed: Vec<&str> = names.iter().take(LISTED).map(String::as_str).collect();
+    let tail = match names.len().saturating_sub(LISTED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{tail}", listed.join(", "))
+}
+
 /// The reason a box rejected by [`reject_low`] carries.
 pub const LOW_SCORE_REASON: &str = "low_score";
 

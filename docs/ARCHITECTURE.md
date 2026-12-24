@@ -563,7 +563,18 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `runner.rs` (its "
 
 - `fsx::write_atomic`: unique `.<name>.<hex>.tmp`, fsync, keeps the mode; the sweep removes crash temps after
   1 h.
-- `fsx::lock_wait` takes a file lock with a deadline.
+- It sets the mode only when the new file does not have it already, because some mounts refuse every chmod. One
+  that is needed and refused fails the write: a file never gets other rights without a word.
+- Every such write waits up to 1 s (`fsx::RENAME_ATTEMPTS` x `RENAME_PAUSE`) for a file another program holds
+  on Windows (an antivirus, the search indexer). A rename that needs a wait of its own takes
+  `fsx::rename_retrying`, as the publish of an export folder does (`PUBLISH_ATTEMPTS`).
+- Windows answers "Access is denied" for a real refusal too, and many writes happen under a lock. So after 3
+  waits in vain at one place within 60 s, writes there try once until 60 s after the last of them
+  (`fsx::UsedUp`). The place is the file's folder; for the files of a dataset's day folders it is the dataset
+  (`layout::write_atomic`).
+- `fsx::lock_wait` takes a file lock with a deadline. `fsx::take_lock` opens a lock file (through a read handle
+  when another account made it), waits, and answers held, busy or broken; the waits and what an answer means stay
+  with each caller ([Data safety](#data-safety)).
 - `fsx::is_windows_reserved` checks on-disk names built from user input.
 
 ## Network, TLS and sign-in
@@ -1579,11 +1590,18 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
   also one with a LabelMe `<stem>.json` beside it: it is kept with the files beside it, and counted on its own
   (`DatasetUsage::hand_placed_bytes`). A LabelMe file saved over the sidecar of a frame the index lists goes with
   that frame. A day whose index cannot be read keeps such images too.
+- The first dataset lock another process keeps ends the pass ([Data safety](#data-safety)). The walk before the
+  deletions stops cleaning there but counts on, because `Store::prune` goes by the report's figures. When the next
+  pass comes: [Disk](training/collect.md#disk).
 
 ### Index repair
 
 - `collect/reindex.rs` (the `repair-index` command, and the Review tab's Rescan with `repair_index`) only adds
-  index lines: for frames that have a sidecar and no line, the frames `labels::strays` calls "unlisted".
+  index lines, for the frames `labels::strays` calls "unlisted": a sidecar is there, and neither an index line
+  this version can read (of its day or another) nor a line of the review queue names the frame.
+- A line it cannot use does not count when a byte of it is damaged (it is no UTF-8): the frame gets a good line
+  beside it. A line of whole text may be a newer version's, and a second one would count the frame twice there. So
+  that frame stays unlisted, and the log names it (`reindex::named_frames`).
 - It writes under the index lock and never changes or removes a line already there, nor touches an image,
   sidecar or label file.
 
@@ -1604,7 +1622,8 @@ Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), 
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
 `src/training/service.rs`.
 
-Each dataset writer takes its process mutex first, then its zero-byte lock file (fs4, never deleted):
+Each dataset writer takes its process mutex first, then its zero-byte lock file (`fsx::take_lock`, never
+deleted):
 
 ```mermaid
 flowchart LR
@@ -1640,8 +1659,19 @@ flowchart LR
   that write goes on under the process mutex alone, with a warning (saving wins over waiting). While the lock
   stays held, each later write waits only 1 s (`HELD_WAIT`) and then does the same, with a warning each time.
 - Only a lock that cannot work (it will not open or lock: a network share, a read-only folder) is left
-  untried: the folder uses the process lock alone for 60 s (`LOCK_RETRY`) before it is tried again, with one
-  warning per folder.
+  untried by saves: the folder uses the process lock alone for 60 s (`LOCK_RETRY`) before it is tried again, with
+  one warning per folder.
+- A delete does not go on without a held lock: the holder may be writing a person's work on that very frame. So
+  `labels::unless_protected`, which only retention uses, tries the lock each time, waits 2 s (`DELETE_LOCK_WAIT`)
+  and then deletes nothing (`labels::Removal::Busy`). It does not shorten the next save's wait. Where locks cannot
+  work it deletes under the process mutex, or such a dataset would never be cleaned. A frame without a label file
+  is deleted only while its day folder can be looked at ("gone" in [Index lock](#index-lock) says why).
+- The first held lock, this one or the index's, ends the whole retention pass, or each frame and day would wait
+  again (`PruneReport::busy`); the day in hand gets its index in step first. This is a state of the collector, not
+  an error in saving frames (`collect::Status::busy`): the Collect tab shows it where the last error stands while
+  there is none, and `health::note` never gives it as the reason that no frame was saved. It is over with a pass
+  that meets no held lock, with another dataset folder, once nothing is cleaned up any more, and when the collector
+  thread ends.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
@@ -1677,6 +1707,7 @@ flowchart LR
 - `heldout-days.json` (in the review folder) only grows, because a shorter list would let held-out days flip
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
+  When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
 - A newer or damaged file refuses the export and is never moved aside.
 
 ### X-AnyLabeling imports
@@ -1698,6 +1729,23 @@ flowchart LR
 - Rejects by score, class or stacked duplicate on an unreviewed frame are not in it, since a run makes them
   too. The labels count as changed when a shape of the file would bring such a box back
   (`xany::brings_back_a_reject`, with the match the import itself uses; a dismissal does not count).
+- A missing model or auto box is a person's rejection only when the file showed it (`record::Entry::showed`).
+  Any other box, accepted and drawn ones too, is taken out before the import rejects what is left
+  (`xany::leave_out_unseen`), because a wrong hard negative does more harm than a missing one. When the record
+  does not say, only boxes nobody decided on are taken out. They are dropped, not dismissed (each dismissal
+  reason names a rule that set the box aside).
+- A box that would have become a label is never left out silently: the report counts it, and the log names its
+  frame. The log gives no class and no place, because the diagnostics zip takes the log and holds no labels.
+- A model or auto box that a rectangle of the same object covers (`xany::is_covered`: `labels::covers`) becomes
+  a `duplicate`, which is no negative; a box a person drew is replaced by the rectangle. That holds for the boxes
+  the file showed, and for accepted ones in a folder without a record. For any other box, only a rectangle that
+  matches no box counts, and only for the box of the frame it overlaps best, whatever that one's state or class,
+  at IoU 0.5 or more (`xany::spoken_for`): any other box it covers may be a second object nobody saw, so that one
+  is left out and told.
+- A rectangle that matches a box (IoU 0.9) is that box with the rectangle's label, also when the file had not
+  shown the box: it is taken for a corrected class, not for a second object in the same place.
+- An unchecked file is never imported where that would leave out a box nobody decided on, unless the frame is
+  reviewed: it would count as complete although a run found something on it.
 - One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that
   file, or two files would overwrite each other's import.
 - *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
@@ -1707,7 +1755,15 @@ flowchart LR
 
 ### Exports and crash recovery
 
-- Exports are built hidden, then renamed.
+- Exports are built hidden, synced to the disk, then renamed (`export::durable`, `Staging::publish`). A rename
+  can reach the disk before the files' bytes, and after a power cut an empty label file would read as "nothing
+  here". Each file the export wrote is synced, several at once, then the folders, the innermost first, then
+  after the rename the folder it is in. A file the disk refuses fails the export; a file system that cannot sync
+  only logs a warning, and so does, on Windows, a file that is read-only or that another program keeps open.
+  Hard-linked images are left alone: the frame writer synced them. The dataset check's
+  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash.
+- On macOS the files get a plain `fsync` and the folders the full one, which empties the drive's cache for all
+  of them: `sync_all` on each file took from a quarter to four fifths of the export's own time.
 - Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
   name writes the dataset's own image. `fsx::link_or_copy` and `fsx::copy_new` therefore refuse a name that
   exists. Never rewrite an exported image in place.
@@ -1722,6 +1778,23 @@ flowchart LR
 - Every `index.jsonl` writer and retention's folder removals take `<dataset root>/.index.lock`
   (`layout::append_index`, `rewrite_index`), so a retention rewrite never drops the line of a frame an import
   appended meanwhile.
+- Both wait up to 10 s (`INDEX_LOCK_WAIT`). Then an append goes on without the lock, because saving a frame wins,
+  with one warning; until the lock is taken again, appends and rewrites wait only 1 s, so the collector's queue
+  does not fill up behind a stopped process. A rewrite, a folder removal and the index repair leave the day as it
+  is.
+- When the dataset folder is not there, the lock file cannot be made. That does not mean that locks cannot work
+  there: a rewrite, a folder removal and a delete (`labels::Removal::Away`) then change nothing. Saves and appends
+  go on without it.
+- A rewrite takes out only lines of frames whose image is gone. Every other line stays byte for byte: fields this
+  build does not know, a newer version's line, a damaged one.
+- "Gone" is one rule (`layout::file_gone`), for index lines, for label files and sidecars without an image and
+  for the review queue's lines: nothing is at the path, its folder can be looked at, and then still nothing is
+  there. Windows answers "not found" for every file of a share or drive that is itself gone, so that answer alone
+  proves nothing; any other error never does. A deleted frame's day folder may be gone too, so the queue's lines
+  ask for the dataset folder.
+- A line that names no frame (`layout::line_frame`) stays while its folder holds any image, since it may be
+  about that one. It goes, with the index, once there is none, so that the emptied day folder can go. Until then
+  it counts as damaged.
 
 ### Unavailable folders and uninstall
 
@@ -1807,7 +1880,7 @@ frame it was made on, never lands on the next one, and an error always belongs t
 - Frames with a human decision or boxes awaiting review are never pruned (`labels::is_protected`; an
   unreadable label file counts as protected too).
 - Retention deletes through `labels::unless_protected`, which checks under the label write lock, so a save
-  cannot land between the check and the delete.
+  cannot land between the check and the delete ([One label write path](#one-label-write-path)).
 - Reopened frames (`disagreement` + `reviewed_at`) stay out of exports until saved or restored.
 
 ### Ignore regions
@@ -2404,8 +2477,9 @@ freed host memory goes back to the OS in coalesced trims, and Linux binaries bou
 The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
-Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs`, `usage.rs`), `retention.rs`,
-`private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
+`usage.rs`, `usage/count.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`,
+`prep.rs`.
 
 ### What the sweeper deletes
 
@@ -2429,6 +2503,23 @@ The sweeper deletes only rebuildable files:
 - Never labels, datasets, exports, models, runs, a failed run's `work` (the retry checkpoint) or logs.
 - The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
   into a day folder.
+
+### What the Storage card counts
+
+One file can have names in several rows, because exports hard-link the dataset's images and training runs the
+exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data" rows:
+
+- The total (`data_bytes`, and `rebuilt_bytes` of it) counts each byte once over all rows. It is not the sum of
+  the rows: an image only two exports still have is in the total and in neither row.
+- A folder things live in (dataset, folder under review, models, tools, runtimes) shows all it holds. A folder
+  made from the dataset (exports, runs, work folders) shows what deleting it frees, since Remove names that
+  size, and its note says what it shares.
+- What is safe to clear is in no data row (`Disk::without`), wherever it lies.
+- A row inside another row's folder is noted "included in ..." (`note_nested`).
+- A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
+  `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
+  models folder in the data folder that was never made is 0 B.
+- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
 
 ### Saved-image retention
 
@@ -2692,7 +2783,8 @@ API token; `#accounts` and `#admin-token` open it.
 **Buttons.** Buttons name what they save ("Save models", "Save server settings").
 
 **Storage card.** It marks what is rebuilt when needed: `/v1/storage` items carry `rebuilt`, the report
-`rebuilt_bytes`; `data_bytes` is unchanged. The user's view:
+`rebuilt_bytes`, which `data_bytes` includes. What each size counts:
+[What the Storage card counts](#what-the-storage-card-counts). The user's view:
 [Disk use: the Storage card](guides/web-ui.md#disk-use-the-storage-card).
 
 ### Page glossary
@@ -2796,7 +2888,7 @@ reads live page state through getters (`current()`):
 - `review-filters.js`: the filter form, query and URL (`js_review_filters.rs`);
 - `review-view.js`: the view-only image setting;
 - `review-spots.js`: the repeats history and spots caches (`js_review_spots.rs`). `REPEAT_*` and
-  `ACCEPT_SPOT_IOU` are pinned by `repeats.rs`. The spot actions that edit boxes stay in review.js;
+  `ACCEPT_SPOT_IOU` are pinned by `repeats/tests.rs`. The spot actions that edit boxes stay in review.js;
 - `review-panel-width.js`;
 - `review-rescan.js`;
 - `review-lock.js`: the lock of a save (`js_review_lock.rs`;

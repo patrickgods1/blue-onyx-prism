@@ -410,6 +410,12 @@ fn frame(i: usize) -> String {
     format!("ir/c/2026-10-22/20261022T000000000Z_f{i}.jpg")
 }
 
+/// [`queue_lock`] as another process takes it: the lock file only, never this process's mutex.
+fn other_queue_lock(dir: &Path, wait: Duration) -> FileLock {
+    let pauses = Pauses::fixed(Duration::from_millis(2));
+    take_lock(&dir.join(QUEUE_LOCK_FILE), wait, pauses, || true)
+}
+
 #[test]
 fn compaction_drops_duplicates_and_gone_frames_and_keeps_the_rest_in_order() {
     let dir = tmp("compact");
@@ -457,8 +463,8 @@ fn compaction_drops_duplicates_and_gone_frames_and_keeps_the_rest_in_order() {
     // No queue: nothing to do. A queue whose lock another process holds: left alone.
     assert_eq!(compact_review(&tmp("none")).unwrap(), None);
     std::fs::write(&queue, format!("{}\n{}\n", line(&a), line(&a))).unwrap();
-    let other = queue_lock(&dir, std::time::Duration::ZERO, false);
-    assert!(other.folder.is_some());
+    let other = other_queue_lock(&dir, Duration::ZERO);
+    assert!(matches!(other, FileLock::Held(_)));
     let started = std::time::Instant::now();
     assert_eq!(compact_review(&dir).unwrap(), None);
     assert!(started.elapsed() >= COMPACT_LOCK_WAIT);
@@ -495,12 +501,11 @@ fn an_append_of_another_process_during_compaction_is_never_lost() {
             let _ended = Ended(&ended);
             for (i, f) in frames.iter().enumerate() {
                 let started = std::time::Instant::now();
-                let lock = queue_lock(&dir, QUEUE_LOCK_WAIT, false);
+                let lock = other_queue_lock(&dir, QUEUE_LOCK_WAIT);
                 assert!(
-                    lock.folder.is_some(),
-                    "append {i}: no lock after {:?} (busy: {})",
-                    started.elapsed(),
-                    lock.busy
+                    matches!(lock, FileLock::Held(_)),
+                    "append {i}: no lock after {:?}: {lock:?}",
+                    started.elapsed()
                 );
                 append_review_lines(&dir, vec![review_line(f)]).unwrap();
                 appended.fetch_add(1, Ordering::SeqCst);
@@ -510,7 +515,7 @@ fn an_append_of_another_process_during_compaction_is_never_lost() {
             for i in 0..N {
                 // A line of a frame that is gone, so every compaction rewrites the file.
                 {
-                    let _l = queue_lock(&dir, QUEUE_LOCK_WAIT, true);
+                    let _l = queue_lock(&dir, QUEUE_LOCK_WAIT);
                     let gone = format!("ir/c/2026-10-23/20261023T000000000Z_g{i}.jpg");
                     append_line(&queue, &serde_json::to_string(&review_line(&gone)).unwrap())
                         .unwrap();
@@ -597,7 +602,7 @@ fn one_invalid_byte_costs_only_its_line() {
     let folder = read_lines::<ReviewLine>(&dir);
     assert!(folder.failed.is_some());
     assert!(
-        rewrite_index(&dir.join("x")).is_ok(),
+        rewrite_index(&dir.join("ir/cam/2026-10-22")).is_ok(),
         "no index, nothing to do"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -794,6 +799,24 @@ fn the_index_lock_lives_at_the_dataset_root() {
     assert_eq!(index_root(Path::new("x")), Path::new("x"));
 }
 
+/// Frames of every camera day of a dataset that refuses count together.
+#[test]
+fn a_write_counts_its_waits_with_the_whole_dataset() {
+    let root = Path::new("data");
+    let place = |path: PathBuf| write_options(&path).place.map(Path::to_path_buf);
+    let label = root.join("ir/cam/2026-10-22/a.labels.json");
+    assert_eq!(place(label), Some(root.to_path_buf()));
+    assert_eq!(
+        place(root.join(REVIEW_QUEUE_FILE)),
+        Some(root.to_path_buf())
+    );
+    // Not in the layout: the file's own folder.
+    assert_eq!(
+        place(root.join("run/history.jsonl")),
+        Some(root.join("run"))
+    );
+}
+
 #[test]
 fn a_day_folder_removed_before_the_first_write_is_made_again() {
     let dir = tmp("write-in-day");
@@ -865,4 +888,205 @@ fn frame_stems_are_the_written_ones() {
     ] {
         assert!(!is_frame_stem(no), "{no}");
     }
+}
+
+/// The images `<id>.jpg` in `day`, made with it.
+fn day_of(day: &Path, ids: &[&str]) {
+    std::fs::create_dir_all(day).unwrap();
+    for id in ids {
+        std::fs::write(day.join(format!("{id}.jpg")), b"x").unwrap();
+    }
+}
+
+fn line_text(id: &str) -> String {
+    serde_json::to_string(&index_line(id, "ir", &[])).unwrap()
+}
+
+/// D7: retention's rewrite takes out the lines of gone frames and nothing else. What this build
+/// cannot read (a newer version's line, a damaged byte) is kept byte for byte, as are the fields
+/// it does not know.
+#[test]
+fn a_rewrite_takes_out_only_the_lines_of_gone_frames() {
+    let dir = tmp("rewrite-raw");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a", "b", "c", "d"]);
+    // A field of a newer version, and spacing of someone's own.
+    let unknown = line_text("a").replace("\"bytes\":10}", "\"bytes\": 10, \"weather\":\"rain\"}");
+    assert!(unknown.contains("weather"));
+    // A newer version's line this build does not parse, for a frame that is there and one that is not.
+    let newer = |id: &str| format!("{{\"id\":\"{id}\",\"v\":2,\"timestamp\":7}}").into_bytes();
+    // One damaged byte: in the id (whose image is there) and in another string.
+    let at = |line: String, from: &str| {
+        let i = line.find(from).unwrap();
+        let mut bytes = line.into_bytes();
+        bytes[i] = 0xff;
+        bytes
+    };
+    let bad_id = at(line_text("c"), "c\",\"timestamp");
+    let kept: Vec<Vec<u8>> = vec![
+        unknown.into_bytes(),
+        newer("b"),
+        bad_id,
+        at(line_text("d"), "2026"),
+        b"{\"id\":\"a\", \"times".to_vec(),
+    ];
+    let mut text = Vec::new();
+    for (i, line) in kept.iter().enumerate() {
+        let gone = match i {
+            0 => line_text("gone").into_bytes(),
+            1 => newer("gone"),
+            _ => at(line_text("gone"), "2026"),
+        };
+        for l in [&gone, line] {
+            text.extend_from_slice(l);
+            text.push(b'\n');
+        }
+    }
+    // The last line was cut off before its newline.
+    text.pop();
+    std::fs::write(day.join(INDEX_FILE), &text).unwrap();
+    // Three of the kept lines name a frame.
+    assert_eq!(rewrite_index(&day).unwrap(), 3);
+    let mut want = kept.join(&b'\n');
+    want.push(b'\n');
+    let got = std::fs::read(day.join(INDEX_FILE)).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        String::from_utf8_lossy(&want)
+    );
+    assert_eq!(got, want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lines that name no frame stay while the folder holds an image they may be about, and go with
+/// the last one: the emptied day folder must not stay for them.
+#[test]
+fn damaged_lines_go_with_the_last_image_of_their_day() {
+    let dir = tmp("rewrite-damaged");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["unlisted"]);
+    let index = day.join(INDEX_FILE);
+    std::fs::write(&index, format!("{}\n{{\"id\":\"unl\n", line_text("gone"))).unwrap();
+    assert_eq!(rewrite_index(&day).unwrap(), 0);
+    assert_eq!(std::fs::read(&index).unwrap(), b"{\"id\":\"unl\n");
+    std::fs::remove_file(day.join("unlisted.jpg")).unwrap();
+    // Another system's metadata file is no image.
+    std::fs::write(day.join("._unlisted.jpg"), b"x").unwrap();
+    assert_eq!(rewrite_index(&day).unwrap(), 0);
+    assert!(!index.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// N85: only an image that is not there takes its line with it, never one the system would not
+/// look at (a share that timed out, a folder without rights; here a symlink loop).
+#[cfg(unix)]
+#[test]
+fn an_image_that_cannot_be_looked_at_keeps_its_line() {
+    let dir = tmp("rewrite-stat");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a"]);
+    std::os::unix::fs::symlink("loop.jpg", day.join("loop.jpg")).unwrap();
+    std::fs::create_dir(day.join("folder.jpg")).unwrap();
+    for id in ["loop", "a", "gone", "folder"] {
+        append_line(&day.join(INDEX_FILE), &line_text(id)).unwrap();
+    }
+    assert_eq!(rewrite_index(&day).unwrap(), 3);
+    let ids: Vec<String> = read_index(&day.join(INDEX_FILE))
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(ids, ["loop", "a", "folder"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows says "not found" for every file of a share that is gone. A file counts as gone only in a
+/// folder that can be looked at.
+#[test]
+fn a_file_is_gone_only_from_a_folder_that_is_there() {
+    let dir = tmp("file-gone");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a"]);
+    let image = |stem: &str| day.join(format!("{stem}.jpg"));
+    assert!(!file_gone(&image("a"), &day));
+    assert!(file_gone(&image("b"), &day));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere.jpg", image("link")).unwrap();
+        assert!(!file_gone(&image("link"), &day), "a dangling link");
+    }
+    std::fs::remove_dir_all(&day).unwrap();
+    assert!(!file_gone(&image("b"), &day));
+    assert!(file_gone(&image("b"), &dir), "asked of the dataset folder");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!file_gone(&image("b"), &dir));
+}
+
+/// D8: with the index lock held by a stopped process only the first frame waits for long.
+#[test]
+fn only_the_first_append_waits_long_for_a_lock_that_stays_held() {
+    let dir = tmp("index-lock-held");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &[]);
+    let lock = dir.join(INDEX_LOCK_FILE);
+    let marked = || INDEX_LONG_HELD.lock_recover().contains(&lock);
+    let held = hold_index_lock(&dir);
+    // A rewrite gives up, and says nothing to the appends.
+    wait_for_index(Duration::from_millis(30));
+    assert!(rewrite_index(&day).is_err());
+    assert!(!marked());
+    append_index(&day, &index_line("a", "ir", &[])).unwrap();
+    assert!(marked());
+    wait_for_index(INDEX_LOCK_WAIT);
+    let started = std::time::Instant::now();
+    append_index(&day, &index_line("b", "ir", &[])).unwrap();
+    let short = started.elapsed();
+    assert!(
+        short >= INDEX_HELD_WAIT,
+        "{short:?}: it still tries the lock"
+    );
+    assert!(short < INDEX_LOCK_WAIT / 2, "{short:?}");
+    // A rewrite knows of it too: a clean-up must not hold up the collector for the long wait.
+    let started = std::time::Instant::now();
+    assert!(rewrite_index(&day).is_err());
+    let short = started.elapsed();
+    assert!(
+        short >= INDEX_HELD_WAIT && short < INDEX_LOCK_WAIT / 2,
+        "{short:?}"
+    );
+    // The holder gone, the lock is taken again and the next long wait is a full one.
+    fs4::FileExt::unlock(&held).unwrap();
+    append_index(&day, &index_line("c", "ir", &[])).unwrap();
+    assert!(!marked());
+    assert_eq!(read_index(&day.join(INDEX_FILE)).len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Retention removes an emptied day folder with its camera and scene folders: the queue lines of its
+/// frames go all the same.
+#[test]
+fn compaction_drops_the_frames_of_a_removed_day_folder() {
+    let dir = tmp("compact-day");
+    let (kept, gone) = (frame(1), "day/other/2026-10-23/20261023T000000000Z_g.jpg");
+    images(&dir, std::slice::from_ref(&kept));
+    let queue = dir.join(REVIEW_QUEUE_FILE);
+    for f in [gone, &kept] {
+        append_line(&queue, &serde_json::to_string(&review_line(f)).unwrap()).unwrap();
+    }
+    let c = compact_review(&dir).unwrap().unwrap();
+    assert_eq!((c.kept, c.gone), (1, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lock file that cannot be made because the dataset folder is not there (a share that went) is not a
+/// lock that cannot work: the index is left alone.
+#[test]
+fn a_rewrite_leaves_the_index_alone_when_the_dataset_folder_is_gone() {
+    let dir = tmp("index-lock-away");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a"]);
+    std::fs::create_dir(dir.join(INDEX_LOCK_FILE)).unwrap();
+    assert_eq!(rewrite_index(&day).unwrap(), 0, "locks cannot work");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(rewrite_index(&day).is_err());
+    assert!(!dir.exists(), "and nothing is made there");
 }

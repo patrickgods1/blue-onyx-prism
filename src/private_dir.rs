@@ -41,11 +41,6 @@ pub(crate) mod nofollow;
 /// Folder name under the data root.
 pub const DIR_NAME: &str = "auth";
 
-/// How many times a rename that hit a sharing violation is tried, [`RENAME_PAUSE`] apart.
-const RENAME_ATTEMPTS: u32 = 20;
-/// Pause between rename attempts (20 x 50 ms: one second at most).
-const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// `<data_root>/auth`.
 pub fn path(data_root: &Path) -> PathBuf {
     data_root.join(DIR_NAME)
@@ -461,8 +456,6 @@ pub fn write_file(dir: &Path, name: &str, text: &str) -> Result<()> {
     };
     let opts = crate::fsx::Options {
         private: true,
-        rename_attempts: RENAME_ATTEMPTS,
-        rename_pause: RENAME_PAUSE,
         #[cfg(unix)]
         before_rename: Some(&hand_over),
         ..crate::fsx::Options::default()
@@ -501,18 +494,6 @@ fn give_to_folder_owner(made: &Path, dir: &Path) -> Result<()> {
     nofollow::open_read(made)
         .and_then(|f| nofollow::hand_over(&f, owner))
         .with_context(|| format!("giving {} to uid {}", made.display(), owner.0))
-}
-
-/// `rename(from, to)`, retried while Windows reports a sharing violation
-/// ([`crate::fsx::rename_retrying`], [`crate::fsx::is_sharing_violation`]; kept here for its
-/// callers). Also used for folders.
-pub(crate) fn rename_retrying(
-    from: &Path,
-    to: &Path,
-    attempts: u32,
-    pause: std::time::Duration,
-) -> std::io::Result<()> {
-    crate::fsx::rename_retrying(from, to, attempts, pause)
 }
 
 #[cfg(test)]
@@ -846,28 +827,6 @@ mod tests {
         assert_eq!(mode(&tls), 0o700);
         write_file(&tls, "key.pem", "secret").unwrap();
         assert_eq!(mode(&tls.join("key.pem")), 0o600);
-    }
-
-    #[test]
-    fn only_windows_sharing_violations_are_retried() {
-        let err = |code| std::io::Error::from_raw_os_error(code);
-        assert_eq!(crate::fsx::is_sharing_violation(&err(32)), cfg!(windows));
-        assert_eq!(crate::fsx::is_sharing_violation(&err(5)), cfg!(windows));
-        assert!(!crate::fsx::is_sharing_violation(&std::io::Error::other(
-            "x"
-        )));
-        // A missing source fails at once, with its own error.
-        let root = scratch();
-        let started = std::time::Instant::now();
-        let e = rename_retrying(
-            &root.0.join("missing"),
-            &root.0.join("to"),
-            50,
-            std::time::Duration::from_millis(100),
-        )
-        .unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     /// RA-044 on the real OS: an `auth` folder left with the inherited DACL (a crash before
