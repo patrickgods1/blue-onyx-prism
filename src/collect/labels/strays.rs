@@ -71,9 +71,9 @@ pub struct Found {
     pub unlisted: Vec<String>,
     /// As [`Strays::unreadable`].
     pub unreadable: u64,
-    /// Of them, the scene and camera folders that could not be listed, the day folders whose index
-    /// could not be read and the review queue, each as `<what>: <why>`: their unlisted frames are not
-    /// known.
+    /// All of them but the dataset folder itself: the scene, camera and day folders that could not be
+    /// listed, the day folders whose index could not be read and the review queue, each as
+    /// `<what>: <why>`: their unlisted frames are not known.
     pub unread: Vec<String>,
 }
 
@@ -99,14 +99,13 @@ pub fn scan(dir: &Path) -> Found {
         .map_err(|why| unread.push(format!("{REVIEW_QUEUE_FILE}: reading {why}")))
         .ok();
     let (days, unlisted) = layout::day_dirs_checked(dir);
-    unread.extend(unlisted.iter().map(|folder| {
-        let name = folder.strip_prefix(dir).unwrap_or(folder);
-        let parts: Vec<_> = name.iter().map(|p| p.to_string_lossy()).collect();
-        format!("{}: the folder could not be listed", parts.join("/"))
-    }));
-    let mut unreadable = unread.len() as u64;
+    unread.extend(
+        unlisted
+            .iter()
+            .map(|folder| not_listed(&key_of(dir, folder))),
+    );
     let mut strays: Vec<String> = Vec::new();
-    unreadable += wrong_depth(dir, &mut strays);
+    let top_unreadable = wrong_depth(dir, &mut strays);
     let threads = crate::parallel::walk_threads_over(days.len());
     // A UI walk like the review index's: its spawned threads run below normal priority.
     let spawned = crate::parallel::Spawned::Background;
@@ -118,7 +117,6 @@ pub fn scan(dir: &Path) -> Found {
     let mut unlisted: Vec<String> = Vec::new();
     let mut foreign: HashSet<String> = HashSet::new();
     for day in found {
-        unreadable += u64::from(day.unreadable);
         strays.extend(day.strays);
         unlisted.extend(day.unlisted);
         foreign.extend(day.foreign);
@@ -133,7 +131,7 @@ pub fn scan(dir: &Path) -> Found {
     Found {
         strays,
         unlisted,
-        unreadable,
+        unreadable: unread.len() as u64 + top_unreadable,
         unread,
     }
 }
@@ -231,8 +229,7 @@ struct DayFound {
     unlisted: Vec<String>,
     /// Frames its index lines name in other day folders.
     foreign: Vec<String>,
-    unreadable: bool,
-    /// Why its index could not be read ([`Found::unread`]).
+    /// Why it could not be listed or its index not read ([`Found::unread`]).
     unread: Option<String>,
 }
 
@@ -246,18 +243,24 @@ fn has_sidecar(day: &Path, name: &str) -> bool {
     })
 }
 
+/// The path of `folder` relative to `dir`, `/`-separated.
+fn key_of(dir: &Path, folder: &Path) -> String {
+    let rel = folder.strip_prefix(dir).unwrap_or(folder);
+    let parts: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
+    parts.join("/")
+}
+
+/// The entry of [`Found::unread`] for the folder `key`.
+fn not_listed(key: &str) -> String {
+    format!("{key}: the folder could not be listed")
+}
+
 /// The strays of the day folder `day` of `dir`; `queued` None: the review queue could not be read.
 fn in_day(dir: &Path, day: &Path, queued: Option<&HashMap<String, HashSet<String>>>) -> DayFound {
-    let key = day
-        .strip_prefix(dir)
-        .unwrap_or(day)
-        .iter()
-        .map(|p| p.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
+    let key = key_of(dir, day);
     let Some(images) = images_in(day, dir) else {
         return DayFound {
-            unreadable: true,
+            unread: Some(not_listed(&key)),
             ..DayFound::default()
         };
     };
@@ -317,7 +320,6 @@ fn in_day(dir: &Path, day: &Path, queued: Option<&HashMap<String, HashSet<String
         strays: strays.iter().map(rel).collect(),
         unlisted: with_sidecar.iter().map(rel).collect(),
         foreign,
-        unreadable: unread.is_some(),
         unread,
     }
 }

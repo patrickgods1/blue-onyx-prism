@@ -51,6 +51,10 @@ struct Walked {
     /// The frames retention may delete, as (path, modified, bytes).
     entries: Vec<(PathBuf, SystemTime, u64)>,
     usage: DatasetUsage,
+    /// Frames may be missing in the figures: a scene or camera folder could not be listed, a day not
+    /// be read, or no day is there at all where some were ([`DayCache::had_days`]). A stop is not
+    /// among these.
+    incomplete: bool,
     /// Day folders an interrupted prune or write left out of step (cleaning walks only): an
     /// `index.jsonl` naming a frame whose image is not in the folder, or nothing in the folder at
     /// all but perhaps an index. [`prune_dataset`] rewrites their index and removes the emptied folders.
@@ -114,6 +118,9 @@ struct DayWalk {
 pub struct DayCache {
     root: Option<PathBuf>,
     days: std::collections::HashMap<PathBuf, (DayStamp, DayWalk)>,
+    /// A walk of `root` found days, and no prune emptied the folder since: with none there now it is
+    /// more likely an empty mount point than an emptied dataset. [`Self::clear`] keeps it.
+    had_days: bool,
     /// Days walked (not taken from the cache), for tests.
     walked: usize,
 }
@@ -121,7 +128,6 @@ pub struct DayCache {
 impl DayCache {
     /// Forget every day: the next walk reads them all.
     pub fn clear(&mut self) {
-        self.root = None;
         self.days.clear();
     }
 
@@ -144,6 +150,7 @@ impl DayCache {
     fn root_at(&mut self, dir: &Path) {
         if self.root.as_deref() != Some(dir) {
             self.days.clear();
+            self.had_days = false;
             self.root = Some(dir.to_path_buf());
         }
     }
@@ -189,7 +196,10 @@ fn walk_dataset(
     out.cleaning.on = clean;
     let mut seen = std::collections::HashSet::new();
     let mut complete = true;
-    for day in layout::day_dirs(dir) {
+    let (days, unlisted) = layout::day_dirs_checked(dir);
+    cache.had_days |= !days.is_empty();
+    out.incomplete = !unlisted.is_empty() || (days.is_empty() && cache.had_days);
+    for day in days {
         if stop() {
             complete = false;
             break;
@@ -216,6 +226,7 @@ fn walk_dataset(
                 w
             }
         };
+        out.incomplete |= walk.unread;
         out.usage.add(&walk.usage);
         out.entries.extend(walk.entries);
         if out.cleaning.on && walk.repair {
@@ -228,12 +239,6 @@ fn walk_dataset(
         cache.days.retain(|d, _| seen.contains(d));
     }
     out
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many entries of a day folder the walks of this thread list before the listing fails.
-    static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 /// [`walk_dataset`]'s reading of one day folder.
@@ -270,14 +275,11 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     let mut has_index = false;
     let mut images: HashSet<String> = HashSet::new();
     let mut index: Option<DayIndex> = None;
+    // Ends where a test broke the listing off ([`layout::break_off`]).
     #[cfg(test)]
-    let rd = rd.enumerate().map(|(i, e)| {
-        if i < LISTED.with(std::cell::Cell::get) {
-            e
-        } else {
-            Err(std::io::Error::other("a test broke it off"))
-        }
-    });
+    let rd = rd
+        .enumerate()
+        .map(|(i, e)| layout::broken_at(day, i).map_or(e, Err));
     for ent in rd {
         // What comes after an error is not known, and Windows can answer the same one for ever.
         let Ok(ent) = ent else {
@@ -419,6 +421,8 @@ pub struct Survey {
     /// The modified time of the oldest frame retention may delete, None when there is none: the
     /// age cap has nothing to do before this frame is `max_age_days` old.
     pub oldest_prunable: Option<SystemTime>,
+    /// The figures may be too low: something of the folder could not be read ([`PruneReport::incomplete`]).
+    pub incomplete: bool,
 }
 
 /// [`dataset_usage`] and the oldest deletable frame, days that look unchanged taken from `cache`
@@ -429,6 +433,7 @@ pub fn dataset_survey(dir: &Path, cache: &mut DayCache) -> Survey {
     Survey {
         usage: w.usage,
         oldest_prunable: w.entries.iter().map(|e| e.1).min(),
+        incomplete: w.incomplete,
     }
 }
 
@@ -513,12 +518,17 @@ fn prune_dataset_at(
     use crate::collect::layout::{INDEX_LOCK_FILE, NoIndexLock};
     use std::collections::HashMap;
     if !dir.is_dir() {
+        cache.root_at(dir);
         cache.clear();
-        return Ok(PruneReport::default());
+        return Ok(PruneReport {
+            incomplete: cache.had_days,
+            ..PruneReport::default()
+        });
     }
     let Walked {
         entries,
         mut usage,
+        incomplete,
         repair,
         cleaning,
     } = walk_dataset(dir, now, true, stop, cache);
@@ -532,6 +542,7 @@ fn prune_dataset_at(
         return Ok(PruneReport {
             remaining: entries.len(),
             usage,
+            incomplete,
             stopped: true,
             orphan_sidecars: cleaning.orphan_sidecars,
             ..PruneReport::default()
@@ -543,6 +554,7 @@ fn prune_dataset_at(
     let doomed = plan(&entries, now, age, cap);
     let mut report = PruneReport {
         remaining: entries.len(),
+        incomplete,
         orphan_sidecars: cleaning.orphan_sidecars,
         ..PruneReport::default()
     };
@@ -659,6 +671,10 @@ fn prune_dataset_at(
         held = None;
     }
     report.busy = held;
+    if report.remaining == 0 && report.deleted + report.repaired_days > 0 {
+        // No day left may be this pass's own doing.
+        cache.had_days = false;
+    }
     if report.repaired_days > 0 || report.orphan_sidecars > 0 {
         tracing::info!(
             "dataset in {}: repaired {} day folder(s) and removed {} orphan sidecar(s) left by an \

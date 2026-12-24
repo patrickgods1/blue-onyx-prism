@@ -9,11 +9,8 @@
 //! coordinates in hundredths of a pixel (what the export writes). A change to what goes into them
 //! needs a new [`RECORD_VERSION`], since an old record then compares with nothing.
 
-use super::super::{
-    BoxState, LabelBox, LabelFile, Source, Status, read_regular_retrying, revision_of,
-};
+use super::super::{BoxState, LabelBox, LabelFile, Status, read_regular_retrying, revision_of};
 use super::{Rect, place_of};
-use crate::model::coco::same_class;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,22 +100,6 @@ fn box_key<'a>(label: &'a str, bbox: &[f32; 4], difficult: bool) -> BoxKey<'a> {
     (label, hundredths, difficult)
 }
 
-/// Whether a person decided `b` ([`LabelBox::has_human_decision`]). A class name the pre-fill or an
-/// auto-label run only brought to the class list's spelling (`motorbike` to `motorcycle`) is no
-/// decision here, though retention keeps such a frame.
-fn is_decided(b: &LabelBox) -> bool {
-    let respelled = b.source == Source::Model
-        && b.model_label
-            .as_deref()
-            .is_some_and(|m| same_class(m.trim(), &b.label));
-    if respelled {
-        let mut b = b.clone();
-        b.model_label = None;
-        return b.has_human_decision();
-    }
-    b.has_human_decision()
-}
-
 /// The fingerprint of a person's work on a frame: its status, `empty_confirmed`, the training boxes
 /// of a reviewed frame and every box a person decided. No label file is the same as an unreviewed
 /// one nobody worked on, so what an auto-label run writes there (pending boxes, its own dismissals
@@ -130,7 +111,7 @@ fn labels_print(f: Option<&LabelFile>) -> Result<String> {
     let mut boxes: Vec<(BoxKey<'_>, &str)> = f
         .boxes
         .iter()
-        .filter(|b| (reviewed && b.is_training()) || is_decided(b))
+        .filter(|b| (reviewed && b.is_training()) || b.is_decided())
         .map(|b| {
             let state = match b.state {
                 BoxState::Accepted | BoxState::Added => "label",

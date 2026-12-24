@@ -247,7 +247,7 @@ fn a_frame_whose_line_is_damaged_gets_a_good_one() {
 fn folders_that_could_not_be_listed_are_named() {
     let d = Dir::new();
     d.frame(A);
-    for folder in ["day", "day/drive"] {
+    for folder in ["day", "day/drive", DAY] {
         let broken = layout::break_off(&d.0.join(folder), 0);
         let r = repair(&d.0, false);
         drop(broken);

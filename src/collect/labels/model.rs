@@ -8,6 +8,7 @@
 
 use super::{area, inside_share, iou};
 use super::{bulk, overlaps, refine, repeats, spots, stacks};
+use crate::model::coco::same_class;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -434,6 +435,23 @@ impl LabelBox {
                     )
             }
         }
+    }
+
+    /// Whether a person decided the box ([`Self::has_human_decision`]). A class name the pre-fill or an
+    /// auto-label run only brought to the class list's spelling (`motorbike` to `motorcycle`) is no
+    /// decision here, though retention keeps such a frame.
+    pub(crate) fn is_decided(&self) -> bool {
+        let respelled = self.source == Source::Model
+            && self
+                .model_label
+                .as_deref()
+                .is_some_and(|m| same_class(m.trim(), &self.label));
+        if respelled {
+            let mut b = self.clone();
+            b.model_label = None;
+            return b.has_human_decision();
+        }
+        self.has_human_decision()
     }
 
     /// A dismissal ([`Self::is_dismissed`]) by the size floor rule ([`bulk::resolve_small`],

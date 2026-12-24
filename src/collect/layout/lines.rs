@@ -12,6 +12,8 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonLines<T> {
     pub lines: Vec<T>,
+    /// How many bytes of it were read; 0 for a file that is not there.
+    pub bytes: u64,
     /// Lines that do not parse (torn by a crash, a damaged byte, an unknown format).
     pub damaged: usize,
     /// Why the file could not be read at all (a missing file is no failure: nothing in it).
@@ -23,6 +25,7 @@ impl<T> Default for JsonLines<T> {
     fn default() -> Self {
         Self {
             lines: Vec::new(),
+            bytes: 0,
             damaged: 0,
             failed: None,
         }
@@ -58,7 +61,10 @@ pub fn read_lines<T: DeserializeOwned>(path: &Path) -> JsonLines<T> {
 /// [`read_lines`], a file that is not found an error too: the caller asks whether it is gone.
 pub(super) fn try_lines<T: DeserializeOwned>(path: &Path) -> std::io::Result<JsonLines<T>> {
     let bytes = std::fs::read(path)?;
-    let mut out = JsonLines::default();
+    let mut out = JsonLines {
+        bytes: bytes.len() as u64,
+        ..JsonLines::default()
+    };
     for line in bytes.split(|b| *b == b'\n') {
         let text = String::from_utf8_lossy(line);
         if text.trim().is_empty() {

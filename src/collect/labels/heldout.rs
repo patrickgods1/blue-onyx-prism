@@ -122,9 +122,10 @@ pub enum Growth<'a> {
     Unseen(&'a BTreeSet<Group>),
     /// The default split's picks only: the lists of past training runs did not all read.
     RunsUnread,
-    /// None: folders of the dataset could not be listed. A camera with its held-out days in them looks
-    /// like one without, and the split of the days that were read is not that of the whole dataset.
-    FoldersUnread,
+    /// None, and why, for [`Short::why`]: the caller only reads the list, or it could not list every
+    /// folder of the dataset. A camera with its held-out days in one looks like a camera without, and
+    /// the split of the days that were read is not that of the whole dataset.
+    Nothing(&'a str),
 }
 
 /// A camera of the export still under [`MIN_HELDOUT_DAYS_PER_CAMERA`].
@@ -228,10 +229,7 @@ pub fn decide(
         }
         let left: Vec<&&Group> = train.iter().filter(|g| !topped.contains(**g)).collect();
         let why = match growth {
-            Growth::FoldersUnread => format!(
-                "folders of the dataset could not be listed and may hold {camera} days that are held \
-                 out, so no day was added; export again once they can be read"
-            ),
+            Growth::Nothing(why) => why.to_string(),
             Growth::RunsUnread => {
                 "the frame lists of past training runs could not all be read, so no day was \
                      added (one may have been trained on); check the training folder and export \
@@ -260,7 +258,7 @@ pub fn decide(
     }
     let added = splits
         .iter()
-        .filter(|_| growth != Growth::FoldersUnread)
+        .filter(|_| !matches!(growth, Growth::Nothing(_)))
         .filter(|(g, s)| **s == Split::Val && !listed.contains(*g))
         .map(|(g, _)| {
             let reason = if topped.contains(g) {

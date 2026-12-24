@@ -574,7 +574,7 @@ pub(in crate::server) async fn rescan(
         if let Some(r) = &repaired {
             tracing::info!(
                 "review: index repair of {}: {} line(s) added in {} day folder(s), {} frame(s) \
-                 skipped (sidecar unusable), {} day folder(s) left for the next run",
+                 skipped (sidecar unusable), {} folder(s) or file(s) left for the next run",
                 dir.display(),
                 r.added,
                 r.days,
@@ -593,7 +593,7 @@ pub(in crate::server) async fn rescan(
         let strays = labels::strays::find(&dir);
         tracing::info!(
             "review: rescan of {} asked ({}); {} image(s) no frame of the layout names, {} \
-             folder(s) not listable; {} ms",
+             folder(s) or file(s) unreadable; {} ms",
             dir.display(),
             if indexed {
                 "the index reads everything again"

@@ -127,7 +127,7 @@ static BROKEN: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 
 /// The error a test wants from the listing of `folder` once `read` entries are in.
 #[cfg(test)]
-fn broken_at(folder: &Path, read: usize) -> Option<std::io::Error> {
+pub(crate) fn broken_at(folder: &Path, read: usize) -> Option<std::io::Error> {
     let broken = BROKEN.lock_recover();
     let here = broken
         .iter()

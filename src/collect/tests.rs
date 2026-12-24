@@ -739,3 +739,68 @@ fn a_saved_settings_change_ends_a_disk_stop_with_no_frame() {
     off.enabled = false;
     assert_eq!(stopped(&off), [false; 2]);
 }
+
+/// With the thread gone nobody keeps its figures current, so the pages read the folder themselves: after
+/// a stop, whatever it cut short.
+#[test]
+fn a_stopped_collector_describes_no_folder() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    assert_eq!(c.status.lock().unwrap().dir.as_deref(), Some(&*tmp.0));
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    assert_eq!(c.status.lock().unwrap().dir, None);
+    foreign_frame(&tmp.0);
+    let shown = c.status_of(&tmp.0);
+    assert_eq!(shown.summary.frames, 2);
+    assert_eq!(shown.usage, crate::retention::dataset_usage(&tmp.0));
+}
+
+/// The collector takes the folder over while a page reads it itself: the page still gets sizes. The
+/// second day's index is a pipe, so the page's scan waits there until the test lets it go on.
+#[cfg(unix)]
+#[test]
+fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
+    let tmp = Tmp::new();
+    foreign_frame(&tmp.0);
+    let day = tmp.0.join("ir/gate/2026-01-02");
+    std::fs::create_dir(&day).unwrap();
+    let pipe = day.join(layout::INDEX_FILE);
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let c = Arc::new(Collector::new());
+    let (page, dir) = (c.clone(), tmp.0.clone());
+    let (answer, answered) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = answer.send(page.status_of(&dir));
+    });
+    let (opened, scanning) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        // Opens once the scan reads it.
+        let _ = opened.send(std::fs::File::options().write(true).open(&pipe).unwrap());
+    });
+    let hold = scanning.recv_timeout(Duration::from_secs(10)).unwrap();
+    c.status.lock().unwrap().dir = Some(tmp.0.clone());
+    drop(hold);
+    // Not for ever: a page that opened the pipe twice would wait for a writer that is gone.
+    let shown = answered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(shown.summary.frames, 1);
+    assert!(shown.usage.prunable_bytes > 0, "{:?}", shown.usage);
+}
+
+/// Whatever way the thread ends, a panic too.
+#[test]
+fn a_thread_that_panics_describes_no_folder_either() {
+    let status = Arc::new(Mutex::new(Status {
+        dir: Some(PathBuf::from("dataset")),
+        ..Status::default()
+    }));
+    let ended = Ended(status.clone());
+    let thread = std::thread::spawn(move || {
+        let _ended = ended;
+        panic!("a test");
+    });
+    assert!(thread.join().is_err());
+    assert_eq!(status.lock_recover().dir, None);
+}

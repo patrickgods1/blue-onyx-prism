@@ -7,7 +7,7 @@ use super::index::INDEX_FILE;
 use super::names::day_dirs;
 use super::summary::Scan;
 use crate::collect::record::IndexLine;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -56,7 +56,7 @@ pub(crate) struct DayStamp {
     folder: Option<SystemTime>,
     index: Option<FileStat>,
     /// Changed so close to the look that a later change may not show.
-    pub racy: bool,
+    racy: bool,
 }
 
 impl DayStamp {
@@ -94,10 +94,9 @@ impl DayStamp {
 /// change. An index that is not there and an empty one are alike: no frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IndexLengths {
-    /// The day folders whose index can be looked at.
-    days: HashMap<PathBuf, u64>,
-    /// Days whose index the scan could not read: their length says nothing ([`Self::only_read`]).
-    unread: BTreeSet<PathBuf>,
+    /// The day folders whose index can be looked at. None is one the scan could not read: its length
+    /// says nothing ([`Self::only_read`]).
+    days: HashMap<PathBuf, Option<u64>>,
 }
 
 impl IndexLengths {
@@ -111,19 +110,30 @@ impl IndexLengths {
                 break;
             }
             if let Some(index) = FileStat::of(&day.join(INDEX_FILE)) {
-                out.days.insert(day, index.len);
+                out.days.insert(day, Some(index.len));
             }
         }
         out
     }
 
     /// What is known after `scan`, these being the lengths from before it: those of the index files it
-    /// read. A day it did not get to (its camera folder could not be listed) is not known, so the next
-    /// look finds it.
-    pub(crate) fn only_read(mut self, scan: &Scan) -> Self {
-        self.days.retain(|day, _| scan.read.contains(day));
-        self.unread = scan.unread.clone();
-        self
+    /// read to that length at least. A day it did not get to (its camera folder could not be listed),
+    /// or whose index was not found for a moment (a share that dropped, a drive that was unmounted), is
+    /// not known, so the next look finds it.
+    pub(crate) fn only_read(self, scan: &Scan) -> Self {
+        let known = |day: &Path, read: u64| self.days.get(day)?.filter(|len| read >= *len);
+        let days = scan
+            .days
+            .iter()
+            .filter_map(|(day, read)| {
+                let len = match read {
+                    Some(read) => Some(known(day, *read)?),
+                    None => None,
+                };
+                Some((day.clone(), len))
+            })
+            .collect();
+        Self { days }
     }
 
     /// The collector appended `line` to the index of `day`: that much longer it is, whatever another
@@ -131,7 +141,8 @@ impl IndexLengths {
     pub(crate) fn appended(&mut self, day: &Path, line: &IndexLine) {
         // As `append_index` writes it, with its newline.
         let len = serde_json::to_string(line).map_or(0, |s| s.len() as u64 + 1);
-        *self.days.entry(day.to_path_buf()).or_default() += len;
+        let known = self.days.entry(day.to_path_buf()).or_insert(Some(0));
+        *known = known.map(|n| n + len);
     }
 
     /// Whether the dataset folder `dir` must be read again, these being the lengths now and `known`
@@ -146,18 +157,17 @@ impl IndexLengths {
             return false;
         }
         let gone = |day: &Path| file_gone(&day.join(INDEX_FILE), dir);
-        self.days
-            .iter()
-            .filter(|(day, _)| !known.unread.contains(*day))
-            .any(|(day, len)| known.days.get(day).copied().unwrap_or(0) != *len)
-            || known
-                .days
-                .keys()
-                .any(|day| !self.days.contains_key(day) && gone(day))
-            || known
-                .unread
-                .iter()
-                .any(|day| std::fs::read(day.join(INDEX_FILE)).is_ok() || gone(day))
+        let other_length = |(day, len): (&PathBuf, &Option<u64>)| match known.days.get(day) {
+            // Asked below.
+            Some(None) => false,
+            Some(was) => was != len,
+            None => *len != Some(0),
+        };
+        self.days.iter().any(other_length)
+            || known.days.iter().any(|(day, was)| match was {
+                Some(_) => !self.days.contains_key(day) && gone(day),
+                None => std::fs::read(day.join(INDEX_FILE)).is_ok() || gone(day),
+            })
     }
 }
 

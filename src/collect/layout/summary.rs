@@ -72,21 +72,21 @@ pub struct Summary {
     pub damaged_lines: u64,
 }
 
-/// A [`Summary`] and which day folders it was read from.
+/// A [`Summary`] and what it was read from.
 #[derive(Debug, Default)]
 pub(crate) struct Scan {
     pub summary: Summary,
-    /// The day folders whose index was read (or is not there).
-    pub read: BTreeSet<PathBuf>,
-    /// Those whose index could not be read.
-    pub unread: BTreeSet<PathBuf>,
+    /// The day folders it got to, and how many bytes of each index it read: 0 when that was not
+    /// found, None when it could not be read.
+    pub days: BTreeMap<PathBuf, Option<u64>>,
 }
 
 /// The number of damaged index lines the log last told of, per dataset folder.
 static DAMAGED: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 /// A scan of `dir` found `lines` damaged lines: whether the log should say so, which is when their
-/// number changed. Scans come every few seconds while a page is open and another process writes.
+/// number changed. The same folder is scanned again and again: while another process writes there, and
+/// for each page that asks of a folder the collector does not have in use.
 fn tell_damaged(dir: &Path, lines: u64) -> bool {
     let mut told = DAMAGED.lock_recover();
     if lines == 0 {
@@ -160,12 +160,17 @@ impl Summary {
         Self::scan_checked(dir).summary
     }
 
-    /// [`Self::scan`], and which days it read. It ends between two days when the collector thread it
-    /// runs on is asked to stop ([`crate::collect::stop_requested`]); its half answer is of no use then.
+    /// [`Self::scan`], and what it read of each day. It ends between two days when the collector
+    /// thread it runs on is asked to stop ([`crate::collect::stop_requested`]); its half answer is of
+    /// no use then.
     pub(crate) fn scan_checked(dir: &Path) -> Scan {
+        Self::scan_days(dir, day_dirs_checked(dir))
+    }
+
+    /// [`Self::scan_checked`] of the `(day folders, folders not listed)` of [`day_dirs_checked`].
+    pub(super) fn scan_days(dir: &Path, (days, unlisted): (Vec<PathBuf>, Vec<PathBuf>)) -> Scan {
         let mut out = Scan::default();
         let s = &mut out.summary;
-        let (days, unlisted) = day_dirs_checked(dir);
         for day in days {
             if crate::collect::stop_requested() {
                 return out;
@@ -184,11 +189,8 @@ impl Summary {
                     s.damaged_lines += 1;
                 }
             }
-            if index.failed.is_some() {
-                out.unread.insert(day);
-            } else {
-                out.read.insert(day);
-            }
+            out.days
+                .insert(day, index.failed.is_none().then_some(index.bytes));
         }
         for list in s.newest.values_mut() {
             list.retain(|f| resolve(dir, &f.rel, "jpg").is_some());
@@ -202,7 +204,8 @@ impl Summary {
             );
         }
         // The log names these itself ([`index_lines`], [`super::list`]).
-        s.damaged_lines += (unlisted.len() + out.unread.len()) as u64;
+        let unread = out.days.values().filter(|read| read.is_none()).count();
+        s.damaged_lines += (unlisted.len() + unread) as u64;
         out
     }
 }

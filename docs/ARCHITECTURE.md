@@ -1609,18 +1609,26 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   file's time is not reliable on every share.
 - A frame the collector saves moves the known length along by its own line (`IndexLengths::appended`), and the
   file is not looked at: a line another process wrote in between would be taken for known. So the collector's own
-  frames never bring a scan on, and a foreign line on the same day always does.
+  frames bring no scan on (but one after a torn last line), and a foreign line on the same day always does.
 - Lengths are taken first, then the sizes and the index files are read (`Store::read`), also after a clean-up
   that deleted or repaired something. So a frame written meanwhile shows at the next look, in the sizes too.
-- Only an index the scan really read has a known length (`IndexLengths::only_read`). One that could not be
-  read is tried again at each look, that file alone, and the folder is read again once it opens. A file that
-  never can be read costs no scan.
+- Only an index the scan read to the length taken before has a known length (`IndexLengths::only_read`). So
+  one that was not found for a moment (a share that dropped, a drive that was unmounted) is read at the next
+  look. One that could not be read is tried again at each look, that file alone, and the folder is read again
+  once it opens. A file that never can be read costs no scan.
 - A known day that is not listed is gone only when its index certainly is (`layout::file_gone`): a camera
   folder that is a link is written to but never listed. When no day is listed at all, that is no change (an
-  empty mount point, a share coming up). So a dataset emptied by hand keeps its figures until a frame is in it
-  again or the service restarts.
-- A reading that a stop or the loss of the folder cut short is not kept, and what was known before is dropped
-  with it: the pages then read the folder themselves.
+  empty mount point, a share coming up). So a dataset emptied by hand keeps its frame counts until a frame is
+  in it again or the service restarts; its sizes go to 0 at the daily pass.
+- Sizes that may be too low say so (`Survey::incomplete`, `PruneReport::incomplete`): a scene or camera folder
+  could not be listed, a day not be read, or no day is there where some were (unless a clean-up deleted the
+  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day; a day that
+  never can be read so costs a whole walk every hour. A pass over an incomplete folder deletes no more than
+  one over the whole: what it did not see counts toward no cap.
+- A reading that did not get to its end is not kept. When the folder went, what was known before is dropped
+  with it, and the next frame asks for the folder at once. At a stop nothing half is shown, and when the
+  thread ends, by a stop or a panic, the status describes no folder any more (`collect::Ended`). The pages
+  then read the folder themselves.
 - Every signed-in page in a visible tab asks for a look (`Collector::ask_look`): the rail asks for the Train
   area's counts once a minute, the strip every 30 s. No page waits for it: it shows the new figures the next
   time it asks (Home and the strip by themselves, the Collect tab when it is loaded again). While nobody asks,
@@ -1643,8 +1651,8 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   beside it. A line of whole text may be a newer version's, and a second one would count the frame twice there. So
   that frame stays unlisted, and the log names it (`reindex::named_frames`).
 - A day whose index cannot be read has no unlisted frames, and with the review queue unreadable no day has. The
-  report counts each such file as failed (`failed_days`) and names the first ones, scene and camera folders that
-  could not be listed among them.
+  report counts each such file as failed (`failed_days`) and names the first ones, folders that could not be
+  listed among them.
 - It writes under the index lock and never changes or removes a line already there, nor touches an image,
   sidecar or label file.
 
@@ -1769,7 +1777,7 @@ flowchart LR
   to training ([Camera days held out for good](training/export.md#camera-days-held-out-for-good)).
 - It has one writer, `labels::heldout::update`, under `.heldout-days.lock` (fs4), never under `.labels.lock`.
   When the lock stays held for 30 s, or cannot work while there are days to add, the export is refused.
-- An export that could not list every folder adds nothing (`heldout::Growth::FoldersUnread`): a camera whose
+- An export that could not list every folder adds nothing (`heldout::Growth::Nothing`): a camera whose
   held-out days are in them looks like one without, and a day once added is held out for good.
 - A newer or damaged file refuses the export and is never moved aside.
 
@@ -1834,11 +1842,15 @@ flowchart LR
   (`autolabel::job::recover_crashed`):
   - refused while the review folder is unavailable, or holds no scene folder though frames of the run are missing
     (an unmounted drive or its empty mount point would read as every frame gone);
-  - a frame is gone only when `layout::file_gone` proves it; any other frame that cannot be used is a failed one;
-  - every frame written that is unreviewed and has a pending box is queued, not only those this recovery changed:
-    the run may have died, or its queueing failed, after the write;
-  - renamed `.applied` once all are written and queued, so it is never applied twice;
-  - kept on failure, for the next sweep.
+  - refused while the run's list of frames (`frames.jsonl`) is missing or has no readable line;
+  - a frame is gone only when `layout::frame_gone` proves it; any other frame that cannot be used is a failed one,
+    and so is one a damaged list lost: its proposals are kept, never dropped;
+  - queued is every frame written that is unreviewed and has a box a labeler found or confirmed and no person
+    decided (`has_undecided_find`), not only those this recovery changed: the run may have died, or its queueing
+    failed, after the write. A box a rule accepted or dismissed counts, as in a run that ends well;
+  - renamed `.applied` once all are written and queued, so it is never applied twice. While some frames failed, it
+    is replaced by the lines of those, so a later sweep writes nothing on the others;
+  - kept on failure, for the next sweep, or until a person deletes the folder.
 
 ### Index lock
 
@@ -1897,7 +1909,6 @@ Key files: `src/collect/labels/` (`mod.rs` with its parts `model.rs`, `prefill.r
   [One label write path](#one-label-write-path)).
 - A save whose body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value
   (`server::review::SentLists`); a present key, `[]` included, is the client's.
-
 - A box under `MIN_BOX_PX` inside the frame that no person drew, moved or relabelled is left out of a save
   (`labels::normalize`): nobody can see it to decide it. A person's is refused. A bulk accept fails a frame
   whose only boxes to accept are such slivers (`bulk::drop_slivers`): without a box it would train as background.
