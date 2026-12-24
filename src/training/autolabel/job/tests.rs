@@ -110,6 +110,8 @@ struct LabelFake {
     no_summary_after: Option<usize>,
     /// The boxes of every frame, in place of the default car, raccoon and unicorn.
     boxes: Option<serde_json::Value>,
+    /// The boxes of single frames, in place of [`Self::boxes`].
+    boxes_of: BTreeMap<String, serde_json::Value>,
     /// Label files a reviewer saves while the script runs (path, new content).
     saved_during_run: Vec<(PathBuf, LabelFile)>,
     /// Label files that cannot be written from the moment the script runs ([`unwritable`]).
@@ -177,7 +179,8 @@ impl CommandRunner for LabelFake {
             } else {
                 "gdino"
             };
-            let boxes = self.boxes.clone().unwrap_or_else(|| serde_json::json!([
+            let own = f["frame"].as_str().and_then(|f| self.boxes_of.get(f));
+            let boxes = own.or(self.boxes.as_ref()).cloned().unwrap_or_else(|| serde_json::json!([
                 {"label": "car", "bbox": [1, 1, 30, 20], "score": 0.82, "agree": true,
                  "sources": {(seat): 0.7, "rfdetr": 0.94}},
                 {"label": "raccoon", "bbox": [35, 20, 60, 46], "score": 0.31, "agree": false,
@@ -4503,7 +4506,7 @@ fn a_crashed_runs_proposals_are_written_by_the_sweep_before_its_folder_goes() {
         assert!(f.auto_run.is_some(), "{r}: the run's marker");
         assert_eq!(f.boxes.len(), first.boxes.len(), "{r}");
     }
-    // Written twice, merged once.
+    // Written by the first sweep; the second left it alone.
     assert_eq!(labels_of(&dir, &rels[1]).boxes, first.boxes);
     assert_eq!(review_queue(&dir).len(), 3);
 }
@@ -4513,8 +4516,13 @@ fn a_crashed_runs_proposals_are_written_by_the_sweep_before_its_folder_goes() {
 /// left behind, unlocked); the label files are writable again and the review queue is empty. The
 /// job, the frames and their dataset folder.
 fn crashed_run(root: &Path) -> (AutolabelJob, Vec<String>, PathBuf) {
+    crashed_run_of(root, 3)
+}
+
+/// [`crashed_run`] over `n` frames.
+fn crashed_run_of(root: &Path, n: usize) -> (AutolabelJob, Vec<String>, PathBuf) {
     use crate::storage::busy::marker_of;
-    let rels = frames(root, 3, false);
+    let rels = frames(root, n, false);
     let dir = root.join("dataset");
     let cfg = config(root);
     let job = plan_autolabel(&cfg, AutolabelRequest::new(FrameFilter::default()), &host()).unwrap();
@@ -4984,8 +4992,11 @@ fn a_recovery_whose_queueing_failed_is_queued_by_the_next() {
             }
             want.drain(..2);
         }
+        let boxes = || -> Vec<_> { rels.iter().map(|r| labels_of(&dir, r).boxes).collect() };
+        let before = boxes();
         let r = recover_crashed(&job.work, &cfg).unwrap();
         assert_eq!((r.frames_failed, r.queued), (0, want.len()), "{r:?}");
+        assert_eq!(boxes(), before, "the second pass adds and decides nothing");
         let mut queued = review_queue(&dir);
         queued.sort();
         assert_eq!(queued, want);
@@ -5058,49 +5069,80 @@ fn a_later_recovery_writes_only_the_frames_that_failed() {
     assert!(job.work.join(APPLIED_FILE).is_file());
 }
 
-/// A box a rule accepted or dismissed is still for a person to see, as after a run that did not crash.
-/// A box the model alone found, where the labelers found nothing, is not this run's to queue.
+/// A box a rule accepted or dismissed is still for a person to see, and so is a model box whose class
+/// was only respelled for the class list. A box the model alone found, where the labelers found nothing,
+/// is not this run's to queue. A run that ends well on the same frames queues the same ones.
 #[test]
 fn a_recovery_queues_what_a_run_would_have_queued() {
+    // The spot, the label file and the sidecar each frame starts with; nothing queued.
+    let prepare = |dir: &Path, rels: &[String]| {
+        let at = labels::spots::Place {
+            camera: "cam",
+            width: 64,
+            height: 48,
+            label: "car",
+            bbox: [4.0, 4.0, 40.0, 40.0],
+        };
+        labels::spots::add_parked(dir, &at, "2026-10-01").unwrap();
+        let model_box = labels::LabelBox {
+            source: Source::Model,
+            auto: Default::default(),
+            ..labels::tests_support::auto_box("car")
+        };
+        assert_eq!(model_box.state, BoxState::Pending);
+        let prefilled = LabelFile {
+            boxes: vec![model_box],
+            ..LabelFile::default()
+        };
+        labels::write(&Frame::resolve(dir, &rels[2]).unwrap().labels, &prefilled).unwrap();
+        let frame = Frame::resolve(dir, &rels[3]).unwrap();
+        let mut rec = frame.record().unwrap();
+        rec.predictions = vec![crate::collect::record::Det {
+            label: "motorbike".into(),
+            score: 0.8,
+            bbox: [10.0, 10.0, 40.0, 40.0],
+        }];
+        std::fs::write(&frame.sidecar, serde_json::to_vec(&rec).unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.join(crate::collect::layout::REVIEW_QUEUE_FILE));
+    };
+    let queued = |dir: &Path| {
+        let mut queued = review_queue(dir);
+        queued.sort();
+        queued
+    };
     let t = tmp("crash-rules");
-    let (job, rels, dir) = crashed_run(&t.0);
-    let at = labels::spots::Place {
-        camera: "cam",
-        width: 64,
-        height: 48,
-        label: "car",
-        bbox: [4.0, 4.0, 40.0, 40.0],
-    };
-    labels::spots::add_parked(&dir, &at, "2026-10-01").unwrap();
-    let labels_at = |rel: &String| Frame::resolve(&dir, rel).unwrap().labels;
-    let model_box = labels::LabelBox {
-        source: Source::Model,
-        auto: Default::default(),
-        ..labels::tests_support::auto_box("car")
-    };
-    assert_eq!(model_box.state, BoxState::Pending);
-    let prefilled = LabelFile {
-        boxes: vec![model_box],
-        ..LabelFile::default()
-    };
-    labels::write(&labels_at(&rels[2]), &prefilled).unwrap();
+    let (job, rels, dir) = crashed_run_of(&t.0, 4);
+    prepare(&dir, &rels);
     // Not one of the boxes kept back from dismissal to check the filter.
     let x = (2..20)
         .find(|x| !triage::audit_sample(&rels[1], "dog", &[*x as f32, 20.0, 60.0, 46.0]))
         .unwrap();
-    let lines = [
-        serde_json::json!({"frame": rels[0], "boxes": car_at_spot(0.4)}),
-        serde_json::json!({"frame": rels[1], "boxes": [
-            {"label": "dog", "bbox": [x, 20, 60, 46], "score": 0.1, "agree": false,
-             "sources": {"gdino": 0.1}}]}),
-        serde_json::json!({"frame": rels[2], "boxes": []}),
-    ];
-    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let boxes_of: BTreeMap<String, serde_json::Value> = [
+        car_at_spot(0.4),
+        serde_json::json!([{"label": "dog", "bbox": [x, 20, 60, 46], "score": 0.1, "agree": false,
+                            "sources": {"gdino": 0.1}}]),
+        serde_json::json!([]),
+        serde_json::json!([{"label": "motorcycle", "bbox": [10, 10, 40, 40], "score": 0.6,
+                            "agree": false, "sources": {"gdino": 0.6}}]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, boxes)| (rels[i].clone(), boxes))
+    .collect();
+    let text: String = boxes_of
+        .iter()
+        .map(|(rel, boxes)| format!("{}\n", serde_json::json!({"frame": rel, "boxes": boxes})))
+        .collect();
     std::fs::write(job.work.join(PROPOSALS_FILE), text).unwrap();
 
     let r = recover_crashed(&job.work, &config(&t.0)).unwrap();
-    assert_eq!((r.frames_saved, r.frames_failed), (3, 0), "{r:?}");
-    let reason = |rel: &String| labels_of(&dir, rel).boxes[0].reason.clone();
+    assert_eq!((r.frames_saved, r.frames_failed), (4, 0), "{r:?}");
+    let only = |rel: &String| {
+        let boxes = labels_of(&dir, rel).boxes;
+        assert_eq!(boxes.len(), 1, "{rel}");
+        boxes[0].clone()
+    };
+    let reason = |rel: &String| only(rel).reason;
     assert_eq!(
         reason(&rels[0]).as_deref(),
         Some(labels::spots::PARKED_REASON)
@@ -5109,14 +5151,30 @@ fn a_recovery_queues_what_a_run_would_have_queued() {
         reason(&rels[1]).as_deref(),
         Some(labels::bulk::DISMISSED_REASON)
     );
-    assert_eq!(labels_of(&dir, &rels[2]).boxes[0].state, BoxState::Pending);
-    let mut queued = review_queue(&dir);
-    queued.sort();
-    assert_eq!(queued, rels[..2]);
+    assert_eq!(only(&rels[2]).state, BoxState::Pending);
+    let respelled = only(&rels[3]);
+    assert_eq!(respelled.label, "motorcycle");
+    assert_eq!(respelled.model_label.as_deref(), Some("motorbike"));
+    assert!(respelled.source == Source::Model && !respelled.auto.is_empty());
+    let want = [rels[0].clone(), rels[1].clone(), rels[3].clone()];
+    assert_eq!(queued(&dir), want);
+
+    let t = tmp("crash-rules-run");
+    assert_eq!(frames(&t.0, 4, false), rels);
+    let dir = t.0.join("dataset");
+    prepare(&dir, &rels);
+    let req = AutolabelRequest::new(FrameFilter::default());
+    let job = plan_autolabel(&config(&t.0), req, &host()).unwrap();
+    let fake = LabelFake {
+        boxes_of,
+        ..LabelFake::default()
+    };
+    run_job(&job, &fake).unwrap();
+    assert_eq!(queued(&dir), want, "a run that ends well");
 }
 
-/// Without the whole list of its frames a crashed run's proposals would read as frames nobody chose,
-/// and go with the folder.
+/// A proposal whose frame the crashed run's list lost cannot be written (its size and scene are not
+/// known): it is kept and named, and the others are written. Without any list everything is kept.
 #[test]
 fn a_recovery_without_its_whole_frame_list_keeps_the_proposals() {
     use crate::storage::sweep;
@@ -5124,25 +5182,44 @@ fn a_recovery_without_its_whole_frame_list_keeps_the_proposals() {
     let (job, rels, dir) = crashed_run(&t.0);
     let s = crate::storage::Settings::for_config(&config(&t.0));
     let list = job.work.join(FRAMES_FILE);
-    let whole = std::fs::read(&list).unwrap();
-    let cut = whole[..whole.len() - 20].to_vec();
-    for (bytes, why) in [
-        (Some(cut), "damaged"),
-        (Some(Vec::new()), "missing or empty"),
-        (None, "missing or empty"),
-    ] {
-        match bytes {
-            Some(b) => std::fs::write(&list, b).unwrap(),
-            None => std::fs::remove_file(&list).unwrap(),
-        }
+    let proposals = job.work.join(PROPOSALS_FILE);
+    let whole = std::fs::read_to_string(&list).unwrap();
+    let all = std::fs::read_to_string(&proposals).unwrap();
+    let kept = |parts: &[&str]| {
         let mut rep = sweep::Report::default();
         sweep::sweep_work(&s, &mut rep);
-        assert!(job.work.join(PROPOSALS_FILE).is_file(), "{rep:?}");
         assert_eq!(rep.kept.len(), 1, "{rep:?}");
-        for part in [FRAMES_FILE, why, "delete the folder by hand"] {
+        for part in parts
+            .iter()
+            .chain(&[FRAMES_FILE, "delete the folder by hand"])
+        {
             assert!(rep.kept[0].contains(part), "{part}: {}", rep.kept[0]);
         }
+    };
+    for text in [Some(""), Some("{\n"), None] {
+        match text {
+            Some(text) => std::fs::write(&list, text).unwrap(),
+            None => std::fs::remove_file(&list).unwrap(),
+        }
+        kept(&["missing or empty"]);
+        assert_eq!(std::fs::read_to_string(&proposals).unwrap(), all);
         assert!(rels.iter().all(|r| labels_of_opt(&dir, r).is_none()));
+    }
+    // Its last line cut off.
+    std::fs::write(&list, &whole[..whole.len() - 20]).unwrap();
+    let last: serde_json::Value = serde_json::from_str(whole.lines().last().unwrap()).unwrap();
+    let lost = last["frame"].as_str().unwrap();
+    for _ in 0..2 {
+        kept(&[lost, "is not in"]);
+        assert_eq!(
+            std::fs::read_to_string(&proposals).unwrap().lines().count(),
+            1
+        );
+        assert!(labels_of_opt(&dir, lost).is_none());
+        let mut queued = review_queue(&dir);
+        queued.sort();
+        let others: Vec<String> = rels.iter().filter(|r| *r != lost).cloned().collect();
+        assert_eq!(queued, others);
     }
     std::fs::write(&list, whole).unwrap();
     let mut rep = sweep::Report::default();
