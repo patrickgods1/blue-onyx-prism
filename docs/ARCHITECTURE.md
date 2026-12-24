@@ -1618,7 +1618,7 @@ held-out list, the training records and the benchmark stores. Each dataset file 
 lock, and a file that cannot be read is never treated as empty. The user view of what an export protects is
 [Safety](training/export.md#safety).
 
-Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout.rs`,
+Key files: `src/json_aside.rs`, `src/collect/labels/store.rs` (`labels::update`) and `lock.rs`, `src/collect/layout.rs`,
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
 `src/training/service.rs`.
 
@@ -1790,8 +1790,9 @@ folders) and saves through the one label write path. Formats are in
 [Label file (version 1)](reference/file-formats.md#label-file-version-1); the reviewer's rules in
 [Review labels](training/review.md); tiers and labelers in [Auto-label](training/autolabel.md).
 
-Key files: `src/collect/labels/` (`mod.rs`, `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`,
-`bulk.rs`, `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
+Key files: `src/collect/labels/` (`mod.rs` with its parts `model.rs`, `prefill.rs`, `normalize.rs`, `store.rs`,
+`lock.rs`, `scan.rs`; `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`, `bulk.rs`, `stacks.rs`,
+`repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
 `src/server/review/`, `assets/review.js`, `assets/review-rules.js`, `assets/review-lock.js`.
 
 ### Label files and saves

@@ -426,7 +426,7 @@ pub struct ImportRequest<'a> {
     pub src: &'a Path,
     /// The class list; a label outside it is an error for that file.
     pub classes: &'a [String],
-    /// Classes left out of the pre-fill of a frame without a label file ([`super::prefill`]).
+    /// Classes left out of the pre-fill of a frame without a label file ([`super::prefill()`]).
     pub hidden: &'a [String],
     pub treat_unchecked_as_reviewed: bool,
     /// Import only these files (names in `src`), also where they clash, as long as the frame's

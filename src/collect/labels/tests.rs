@@ -1,8 +1,12 @@
-//! Tests of the label files ([`super`]): the pre-fill, what a save and a merge keep, and the one
-//! write path with its folder lock.
+//! Tests of the label files ([`super`]): the pre-fill, what a save and a merge keep, the walks over a
+//! dataset, and the writes of two processes. Those that use what one part keeps to itself are beside it
+//! (`lock/tests.rs`, `store/tests.rs`).
 
-use super::super::record::{Det, Suppressed, VerifyInfo, empty_record};
+use super::super::layout;
+use super::super::record::{Det, Record, Suppressed, VerifyInfo, empty_record};
 use super::*;
+use anyhow::{Result, bail};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn review_pick_round_trips_and_is_absent_by_default() {
@@ -91,7 +95,7 @@ pub(super) fn record() -> Record {
     r
 }
 
-fn classes() -> Vec<String> {
+pub(super) fn classes() -> Vec<String> {
     super::super::config::default_classes()
 }
 
@@ -1403,158 +1407,6 @@ fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// What a save sends in the tests below.
-fn skipped() -> LabelFile {
-    LabelFile {
-        status: Status::Skipped,
-        ..LabelFile::default()
-    }
-}
-
-/// The file names beside `path`, sorted, the lock file aside.
-fn beside(path: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(path.parent().unwrap())
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != LOCK_FILE)
-        .collect();
-    v.sort();
-    v
-}
-
-/// A stored file of `bytes` that a save must leave alone, with and without its revision:
-/// `refused` is the answer, and nothing beside it is made.
-fn never_replaced(tag: &str, bytes: &[u8], refused: fn(&NotWritten) -> bool) {
-    let dir = crate::test_dirs::TempDir::new(tag);
-    let p = dir.join("a.labels.json");
-    std::fs::write(&p, bytes).unwrap();
-    let revision = revision_of(Some(bytes));
-    for expected in [None, Some(revision.as_str())] {
-        let e = write_checked(&p, expected, |stored| {
-            assert!(stored.is_none());
-            Ok(skipped())
-        })
-        .expect_err("saved over it");
-        assert!(refused(&e), "{expected:?}: {e:?}");
-        assert_eq!(std::fs::read(&p).unwrap(), bytes, "{expected:?}");
-        assert_eq!(beside(&p), ["a.labels.json"], "{expected:?}");
-    }
-}
-
-/// D1: a file that cannot be read is never replaced or moved. One over the size a label file
-/// is read to fails the same way on every system.
-#[test]
-fn a_save_leaves_a_label_file_it_cannot_read() {
-    let big = vec![b' '; usize::try_from(MAX_LABEL_FILE_BYTES).unwrap() + 1];
-    never_replaced("labels-unreadable", &big, |e| {
-        matches!(e, NotWritten::Unreadable(_))
-    });
-}
-
-/// The same for one the system refuses to open.
-#[cfg(unix)]
-#[test]
-fn a_save_leaves_a_label_file_it_may_not_open() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = |p: &Path, m: u32| {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
-    };
-    let dir = crate::test_dirs::TempDir::new("labels-denied");
-    let p = dir.join("a.labels.json");
-    write(&p, &LabelFile::default()).unwrap();
-    let (before, rev) = (std::fs::read(&p).unwrap(), revision(&p).unwrap());
-    mode(&p, 0o000);
-    if std::fs::read(&p).is_ok() {
-        return; // root reads it anyway
-    }
-    for expected in [None, Some(rev.as_str())] {
-        let e = write_checked(&p, expected, |_| Ok(skipped())).expect_err("saved over it");
-        assert!(matches!(e, NotWritten::Unreadable(_)), "{e:?}");
-    }
-    mode(&p, 0o600);
-    assert_eq!(std::fs::read(&p).unwrap(), before);
-    assert_eq!(beside(&p), ["a.labels.json"]);
-}
-
-/// D1: a newer build's file is whole, not damaged: whether this build can parse the rest or
-/// not, it is neither replaced nor set aside, and every reader says it is newer.
-#[test]
-fn a_save_leaves_a_label_file_of_a_newer_version() {
-    for text in [
-        r#"{"version": 2, "status": "reviewed", "boxes": []}"#,
-        r#"{"version": 2, "status": {"by": "ann"}, "boxes": {"0": "car"}}"#,
-        r#"{"boxes": "packed", "version": 4294967296}"#,
-    ] {
-        never_replaced("labels-newer", text.as_bytes(), |e| {
-            matches!(e, NotWritten::Newer(_))
-        });
-        let e = parse(Path::new("a"), text.as_bytes()).unwrap_err();
-        assert!(e.to_string().contains("is newer than this build"), "{e}");
-    }
-    // No newer version: a damaged file, whatever else is wrong with it.
-    for text in [
-        "",
-        "{",
-        r#"{"version": 1, "boxes": 3}"#,
-        r#"{"version": "2"}"#,
-        r#"{"version": 2, "boxes": ["#,
-        "[]x",
-    ] {
-        let r = parse_bytes(text.as_bytes());
-        assert!(matches!(r, Err(Unparsed::Damaged(_))), "{text}: {r:?}");
-    }
-}
-
-/// D1: a file that does not parse is kept beside the new one, byte for byte, once per content.
-#[test]
-fn a_save_sets_a_damaged_label_file_aside_first() {
-    let dir = crate::test_dirs::TempDir::new("labels-damaged");
-    let p = dir.join("a.labels.json");
-    let damaged = br#"{"version": 1, "status": "reviewed", "boxes": [{"la"#;
-    let rev = revision_of(Some(damaged));
-    for expected in [None, Some(rev.as_str())] {
-        std::fs::write(&p, damaged).unwrap();
-        let done = write_checked(&p, expected, |stored| {
-            assert!(stored.is_none());
-            Ok(skipped())
-        })
-        .unwrap();
-        let aside = done.aside.expect("set aside");
-        assert_eq!(std::fs::read(&aside).unwrap(), damaged);
-        assert_eq!(read(&p).unwrap(), Some(skipped()));
-        let names = beside(&p);
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names[1].starts_with("a.labels.json.corrupt-"), "{names:?}");
-    }
-    // A stale revision stays a conflict: nothing is written or set aside.
-    std::fs::write(&p, b"other damage").unwrap();
-    let e = write_checked(&p, Some(&rev), |_| Ok(skipped())).unwrap_err();
-    assert!(matches!(e, NotWritten::Conflict(_)), "{e:?}");
-    assert_eq!(std::fs::read(&p).unwrap(), b"other damage");
-    assert_eq!(beside(&p).len(), 2);
-}
-
-/// D1: when no copy can be kept, or the sent file is refused, the damaged file stays and
-/// nothing is made beside it.
-#[test]
-fn a_damaged_label_file_stays_when_the_save_does_not_go_ahead() {
-    let dir = crate::test_dirs::TempDir::new("labels-damaged-kept");
-    let p = dir.join("a.labels.json");
-    std::fs::write(&p, b"damaged").unwrap();
-    let rev = revision(&p).unwrap();
-    for expected in [None, Some(rev.as_str())] {
-        let full = |_: &Path, _: &[u8]| Err(std::io::Error::other("disk full"));
-        let e =
-            write_checked_with(&p, expected, |_| Ok(skipped()), &full).expect_err("saved over it");
-        assert!(matches!(e, NotWritten::NotSetAside(_)), "{e:?}");
-        let e = write_checked(&p, expected, |_| bail!("no")).unwrap_err();
-        assert!(matches!(e, NotWritten::Invalid(_)), "{e:?}");
-        assert_eq!(std::fs::read(&p).unwrap(), b"damaged");
-        assert_eq!(beside(&p), ["a.labels.json"]);
-    }
-}
-
 /// D1: an aside is no label file, no stray image and nothing retention deletes, and the
 /// frame it lies beside still ages out.
 #[test]
@@ -1577,52 +1429,15 @@ fn a_damaged_file_set_aside_is_taken_for_nothing_else() {
     assert_eq!(std::fs::read(aside).unwrap(), b"damaged");
 }
 
-/// D2: an overlap suggestion stored with too long a reason reads shortened, so its frame
-/// saves; the revision is of the bytes as they are.
-#[test]
-fn a_stored_reason_that_is_too_long_no_longer_blocks_the_save() {
-    let dir = crate::test_dirs::TempDir::new("labels-long-why");
-    let p = dir.join("a.labels.json");
-    let long = overlaps::Suggestion {
-        a: [0.0, 0.0, 40.0, 40.0],
-        b: [5.0, 5.0, 25.0, 25.0],
-        verdict: overlaps::Verdict::Unclear,
-        why: "detecteur_\u{e9} ".repeat(60),
-        kept_score: None,
-        other_score: None,
-        low_confidence: false,
-        weak: false,
-    };
-    let stored = LabelFile {
-        overlap_suggestions: vec![long.clone()],
-        ..LabelFile::default()
-    };
-    write(&p, &stored).unwrap();
-    let bytes = std::fs::read(&p).unwrap();
-    let (served, rev) = read_with_revision(&p).unwrap();
-    let served = served.unwrap();
-    assert_eq!(rev, revision_of(Some(&bytes)));
-    let why = &served.overlap_suggestions[0].why;
-    assert!(why.chars().count() <= overlaps::MAX_WHY_LEN, "{why}");
-    assert!(long.why.starts_with(why.trim_end_matches('\u{2026}')));
-    let done = write_checked(&p, Some(&rev), |_| {
-        normalize(served.clone(), &classes(), 64, 48, "now")
-    });
-    assert_eq!(
-        done.unwrap().file.overlap_suggestions,
-        served.overlap_suggestions
-    );
-}
-
 /// A label file in the dataset layout under a new folder: (dataset folder, its path).
-fn laid_out_label_file(tag: &str) -> (PathBuf, PathBuf) {
+pub(super) fn laid_out_label_file(tag: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("bop-labels-{tag}-{}", uuid::Uuid::new_v4()));
     let day = dir.join("ir/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     (dir, day.join(format!("x{LABELS_SUFFIX}")))
 }
 
-fn add_a_box(path: &Path) {
+pub(super) fn add_a_box(path: &Path) {
     update(path, |cur| {
         let mut f = cur.unwrap_or_default();
         f.boxes.push(tests_support::auto_box("person"));
@@ -1687,196 +1502,6 @@ fn a_write_waits_for_the_lock_another_handle_holds() {
     fs4::FileExt::unlock(&held).unwrap();
     rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     assert_eq!(read(&path).unwrap().unwrap().boxes.len(), 1);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A lock another process holds for long is busy, not broken: the next write must wait for it
-/// again. Treating a timeout as a failure ran every write of the next minute with no lock, and
-/// lost writes on a slow disk.
-#[test]
-fn a_lock_that_stayed_held_is_not_given_up_on() {
-    let (dir, path) = laid_out_label_file("busy-lock");
-    std::fs::create_dir_all(&dir).unwrap();
-    let held = std::fs::File::create(dir.join(".labels.lock")).unwrap();
-    fs4::FileExt::try_lock(&held).unwrap();
-    assert!(folder_lock(&path, Duration::from_millis(20)).is_none());
-    let listed = |p: &Path| NO_FOLDER_LOCK.lock_recover().contains_key(&lock_path(p));
-    assert!(!listed(&path), "a busy lock was given up on");
-    fs4::FileExt::unlock(&held).unwrap();
-    assert!(folder_lock(&path, Duration::from_secs(5)).is_some());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn the_lock_sits_at_the_dataset_root_whatever_the_day() {
-    let root = Path::new("data").join("dataset");
-    let label = root.join("ir/cam/2026-10-22/x.labels.json");
-    assert_eq!(lock_path(&label), root.join(LOCK_FILE));
-    let label = root.join("day/ir/2026-10-22/x.labels.json");
-    assert_eq!(lock_path(&label), root.join(LOCK_FILE), "a camera named ir");
-    // Outside the layout: beside the file.
-    let flat = Path::new("some").join("where").join("x.labels.json");
-    assert_eq!(
-        lock_path(&flat),
-        Path::new("some").join("where").join(LOCK_FILE)
-    );
-}
-
-#[test]
-fn a_save_goes_on_where_locks_fail_and_warns_once() {
-    let (dir, path) = laid_out_label_file("no-lock");
-    // Something at the lock's path that cannot be opened as a file.
-    std::fs::create_dir(dir.join(LOCK_FILE)).unwrap();
-    add_a_box(&path);
-    add_a_box(&path);
-    assert_eq!(read(&path).unwrap().unwrap().boxes.len(), 2);
-    // The folder is remembered, so the warning above was the only one.
-    assert!(!folder_lock_failed(&lock_path(&path)));
-    let revision = revision(&path).unwrap();
-    write_checked(&path, Some(&revision), |_| Ok(LabelFile::default())).unwrap();
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_read_only_dataset_root_still_saves_in_a_writable_day_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    let (dir, path) = laid_out_label_file("read-only-root");
-    let mode = |m: u32| std::fs::Permissions::from_mode(m);
-    std::fs::set_permissions(&dir, mode(0o555)).unwrap();
-    let denied = std::fs::File::create(dir.join("probe")).is_err();
-    add_a_box(&path);
-    std::fs::set_permissions(&dir, mode(0o755)).unwrap();
-    assert_eq!(read(&path).unwrap().unwrap().boxes.len(), 1);
-    // Root writes anywhere: then the lock simply worked.
-    if denied {
-        assert!(!folder_lock_failed(&lock_path(&path)), "remembered");
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn a_lock_held_too_long_gives_way_to_the_save_and_comes_back() {
-    let (dir, path) = laid_out_label_file("held");
-    let lock = lock_path(&path);
-    let held = std::fs::File::create(&lock).unwrap();
-    fs4::FileExt::try_lock(&held).unwrap();
-    let wait = Duration::from_millis(30);
-    let start = Instant::now();
-    assert!(folder_lock(&path, wait).is_none());
-    assert!(start.elapsed() >= wait);
-    // Only one long wait: the next write still tries the lock, for a moment.
-    let start = Instant::now();
-    assert!(folder_lock(&path, 2 * HELD_WAIT).is_none());
-    assert!(start.elapsed() >= HELD_WAIT);
-    assert!(start.elapsed() < 2 * HELD_WAIT);
-    add_a_box(&path);
-    // The holder gone, the lock works again, and the next long wait is a full one.
-    fs4::FileExt::unlock(&held).unwrap();
-    assert!(folder_lock(&path, wait).is_some());
-    assert!(!LONG_HELD.lock().unwrap().contains(&lock));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// D6: a delete whose lock stays held does not happen, and tells the saves nothing: their next wait
-/// is still the long one.
-#[test]
-fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
-    let (dir, path) = laid_out_label_file("held-delete");
-    let lock = lock_path(&path);
-    let held = std::fs::File::create(&lock).unwrap();
-    fs4::FileExt::try_lock(&held).unwrap();
-    let mut ran = false;
-    assert_eq!(unless_protected(&path, || ran = true), Removal::Busy);
-    assert!(!ran);
-    assert!(!LONG_HELD.lock().unwrap().contains(&lock));
-    assert!(!NO_FOLDER_LOCK.lock().unwrap().contains_key(&lock));
-    // A thread asked to stop does not wait. It may wait behind another test ([`WRITE_LOCK`]), but not
-    // every time.
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::collect::bind_stop(Some(stop));
-    let at_once = || {
-        let start = Instant::now();
-        assert_eq!(unless_protected(&path, || ()), Removal::Busy);
-        start.elapsed() < DELETE_LOCK_WAIT
-    };
-    assert!((0..50).any(|_| at_once()));
-    crate::collect::bind_stop(None);
-    fs4::FileExt::unlock(&held).unwrap();
-    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A save that found no lock to be had leaves the lock untried for a while. A delete tries it all
-/// the same: by now another process may hold it.
-#[test]
-fn a_delete_tries_the_lock_a_save_gave_up_on() {
-    let (dir, path) = laid_out_label_file("retry-delete");
-    let lock = lock_path(&path);
-    assert!(folder_lock_failed(&lock));
-    let held = std::fs::File::create(&lock).unwrap();
-    fs4::FileExt::try_lock(&held).unwrap();
-    assert_eq!(unless_protected(&path, || 7), Removal::Busy);
-    fs4::FileExt::unlock(&held).unwrap();
-    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// Windows says "not found" for every file of a share that is gone. That is no word on the label
-/// file, so nothing is deleted while its folder cannot be looked at.
-#[test]
-fn nothing_is_deleted_in_a_folder_that_is_gone() {
-    let (dir, path) = laid_out_label_file("gone-folder");
-    assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
-    std::fs::remove_dir(path.parent().unwrap()).unwrap();
-    assert_eq!(unless_protected(&path, || 7), Removal::Away);
-    // The dataset folder too: no lock can be had, which says nothing of locks in that folder.
-    std::fs::remove_dir_all(&dir).unwrap();
-    let lock = lock_path(&path);
-    let got = take_folder_lock(&lock, Duration::ZERO, || true);
-    assert!(matches!(got, FolderLock::Away));
-    assert_eq!(unless_protected(&path, || 7), Removal::Away);
-    assert!(!NO_FOLDER_LOCK.lock_recover().contains_key(&lock));
-}
-
-/// `TrainLock`'s history: a child spawned at that moment shares the lock's open file until it
-/// execs, so a lock released by closing alone can look held. Run without the guard's unlock,
-/// this fails.
-#[cfg(unix)]
-#[test]
-fn a_child_spawned_at_the_wrong_moment_does_not_keep_the_lock() {
-    let (dir, path) = laid_out_label_file("fork");
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut held = 0;
-    std::thread::scope(|s| {
-        for _ in 0..3 {
-            s.spawn(|| {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = std::process::Command::new("/bin/sh")
-                        .args(["-c", "true"])
-                        .status();
-                }
-            });
-        }
-        for _ in 0..5000 {
-            let folder = folder_lock(&path, Duration::ZERO);
-            let missed = folder.is_none();
-            let _guard = WriteGuard {
-                _folder: folder,
-                _process: WRITE_LOCK.lock_recover(),
-            };
-            if missed {
-                held += 1;
-                // Back on the lock for the next round.
-                NO_FOLDER_LOCK.lock().unwrap().remove(&lock_path(&path));
-            }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
-    assert_eq!(
-        held, 0,
-        "of 5000 locks taken at once, this many looked held"
-    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
