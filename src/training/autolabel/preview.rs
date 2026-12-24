@@ -377,12 +377,15 @@ impl AutolabelPreview {
             ));
         }
         if self.unreadable > 0 {
-            w.push(format!(
-                "{} frame{} could not be read and {} left out.",
-                self.unreadable,
-                if self.unreadable == 1 { "" } else { "s" },
-                if self.unreadable == 1 { "is" } else { "are" }
-            ));
+            // A sidecar or label file, but also a day's index, the review queue or a folder.
+            w.push(if self.unreadable == 1 {
+                "1 file or folder could not be read, so its frames are left out.".to_string()
+            } else {
+                format!(
+                    "{} files or folders could not be read, so their frames are left out.",
+                    self.unreadable
+                )
+            });
         }
         w
     }
@@ -606,7 +609,7 @@ mod tests {
         assert!(!p.summary.contains("Time:"), "{}", p.summary);
         assert!(p.warnings[0].contains("again=1"), "{p:?}");
         assert!(
-            p.warnings[1].contains("2 frames could not be read"),
+            p.warnings[1].contains("2 files or folders could not be read"),
             "{p:?}"
         );
 

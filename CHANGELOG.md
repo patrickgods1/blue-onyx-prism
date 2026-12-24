@@ -258,12 +258,20 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   run or a selection on the Collect tab was deleted meanwhile, none was queued and the import or run failed. Now the
   others are queued and the message names the deleted ones. An auto-label that crashed is also no longer
   written to the label files again at every clean-up because of such a frame.
+- **What an auto-label had finished when it crashed is no longer lost or left out of the review queue.** A frame that
+  could not be looked at was taken for a deleted one, and so was every frame while the dataset's drive was not
+  mounted; the finished boxes were then thrown away. Now they are kept and tried again at the next clean-up. Frames
+  the run had written before it crashed are now queued for review too.
+- **Folders that cannot be read no longer change the camera days held out for good.** An export could take a camera
+  whose held-out days were in such a folder for one without any, and hold out more of its days for good. Now it adds
+  none and says why.
 - **Collect says at once that collecting goes on after you changed its settings.** After a stop for a full disk it
   could show the old reason until the next frame was saved.
 - **Frames whose list cannot be read are no longer taken for none.** While another program or a missing right keeps a
-  day's `index.jsonl`, the review queue or a folder from being read, Review and the counts show it as unreadable, the
-  log names it once, and it is read again as soon as that works. *Rescan folder* and
-  `blue-onyx-prism repair-index` no longer call such frames unlisted, and an export says that frames are missing.
+  day's `index.jsonl`, the review queue or a folder from being read, Review counts it as unreadable, the log names it
+  once, and it is read again as soon as that works. *Rescan folder* and `blue-onyx-prism repair-index` no longer call
+  such frames unlisted and name what they could not read, an export says that frames are missing, and an auto-label
+  over a queue it cannot read says that instead of "no frame matches".
 - **A box too thin to see no longer keeps a frame from being saved.** A model can leave one under 1 pixel at the
   edge of the picture. It is now left out; one you drew, moved or gave another class is still refused. Accepting many
   frames at once does the same, and leaves a frame to you when such a box is all it has.

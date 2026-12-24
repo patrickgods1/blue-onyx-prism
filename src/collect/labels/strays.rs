@@ -71,8 +71,9 @@ pub struct Found {
     pub unlisted: Vec<String>,
     /// As [`Strays::unreadable`].
     pub unreadable: u64,
-    /// Of them, the day folders whose index could not be read and the review queue, each as
-    /// `<what>: <why>`: their unlisted frames are not known.
+    /// Of them, the scene and camera folders that could not be listed, the day folders whose index
+    /// could not be read and the review queue, each as `<what>: <why>`: their unlisted frames are not
+    /// known.
     pub unread: Vec<String>,
 }
 
@@ -98,7 +99,12 @@ pub fn scan(dir: &Path) -> Found {
         .map_err(|why| unread.push(format!("{REVIEW_QUEUE_FILE}: reading {why}")))
         .ok();
     let (days, unlisted) = layout::day_dirs_checked(dir);
-    let mut unreadable = unlisted.len() as u64 + unread.len() as u64;
+    unread.extend(unlisted.iter().map(|folder| {
+        let name = folder.strip_prefix(dir).unwrap_or(folder);
+        let parts: Vec<_> = name.iter().map(|p| p.to_string_lossy()).collect();
+        format!("{}: the folder could not be listed", parts.join("/"))
+    }));
+    let mut unreadable = unread.len() as u64;
     let mut strays: Vec<String> = Vec::new();
     unreadable += wrong_depth(dir, &mut strays);
     let threads = crate::parallel::walk_threads_over(days.len());

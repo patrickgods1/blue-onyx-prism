@@ -157,6 +157,9 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
     (any `<training dir>/<run>/data/train.txt` or `valid.txt`; when one of those lists does not read, nothing
     is topped up and the export warns), and never the camera's last training day of the export.
 
+  When a folder of the dataset could not be listed, no day is added at all and the export warns: a camera's
+  held-out days may be in it.
+
   An export of other settings uses its own split plus the listed days and writes nothing.
 - **The list only grows.** A file of a later `version` refuses the export as newer, one that does not parse as
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it

@@ -196,8 +196,12 @@ pub fn candidates(dir: &Path, source: QueueSource) -> Vec<Candidate> {
 }
 
 /// [`candidates`], and what could not be read and may list more of them: the review queue, and (with
-/// `All`) index files and the scene and camera folders they are in, each with the reason.
+/// `All`) index files and the scene and camera folders they are in, each with the reason. A `dir` that
+/// is not there is an empty dataset ([`layout::day_dirs_checked`]).
 pub fn candidates_checked(dir: &Path, source: QueueSource) -> (Vec<Candidate>, Vec<String>) {
+    if crate::collect::config::nothing_at(dir) {
+        return (Vec::new(), Vec::new());
+    }
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut unread = Vec::new();

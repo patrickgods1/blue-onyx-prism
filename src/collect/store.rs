@@ -569,6 +569,7 @@ impl Store {
         s.summary = self.summary.clone();
         s.usage = self.usage;
         s.disabled = self.disabled.as_ref().map(|d| d.reason.clone());
+        s.stopped_under = self.disabled.as_ref().map(|d| d.settings.clone());
         s.last_saved_at = self.last_saved.map(super::utc_rfc3339);
         s.last_error = self.last_error.clone();
         s.busy = self.busy.as_ref().map(|(_, e)| e.clone());

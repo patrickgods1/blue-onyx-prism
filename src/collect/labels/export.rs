@@ -486,7 +486,8 @@ fn check_request(req: &ExportRequest, filter: &ClassFilter, classes: &[String]) 
 }
 
 /// The split of `selected` by [`heldout::apply`] (the listed days held out, the list grown by an
-/// export of the default split): after the walk, under the list's lock for the decision only.
+/// export of the default split that could list every folder): after the walk, under the list's lock for
+/// the decision only.
 fn frozen_split(
     dir: &Path,
     selected: &mut Selection,
@@ -494,9 +495,21 @@ fn frozen_split(
     policy: &HeldoutPolicy,
 ) -> Result<HeldoutReport> {
     let groups = groups_of(&selected.frames);
+    let growth = match &policy.seen {
+        _ if selected.unreadable_folders > 0 => heldout::Growth::FoldersUnread,
+        Some(seen) => heldout::Growth::Unseen(seen),
+        None => heldout::Growth::RunsUnread,
+    };
     let (splits, report) =
-        heldout::apply(dir, &groups, split, policy, std::time::SystemTime::now())?;
+        heldout::apply(dir, &groups, split, growth, std::time::SystemTime::now())?;
     set_splits(&mut selected.frames, &splits);
+    if selected.unreadable_folders > 0 && heldout::is_default_split(split) {
+        selected.warnings.push(format!(
+            "{} folder(s) of the dataset could not be listed, so no camera day was added to those held \
+             out for good: days held out already may be in them. Export again once they can be read",
+            selected.unreadable_folders
+        ));
+    }
     if policy.seen.is_none() && heldout::is_default_split(split) {
         selected.warnings.push(
             "the frame lists of past training runs (<training dir>/<run>/data/train.txt, \
