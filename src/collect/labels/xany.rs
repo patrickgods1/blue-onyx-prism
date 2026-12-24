@@ -288,10 +288,33 @@ fn awaits_decision(b: &LabelBox) -> bool {
 /// Whether one of `rects` is a box of the object of `b` ([`same_object`], [`covers`]), so that `b` was
 /// adjusted there or is a second box on it. [`covers`] and not the tighter stack rule of the Review
 /// tab: a box drawn anew over a loose one still says that the object is real.
-fn is_covered<'a>(b: &LabelBox, rects: impl IntoIterator<Item = &'a Rect>) -> bool {
+fn is_covered(b: &LabelBox, rects: &[Rect]) -> bool {
     rects
-        .into_iter()
+        .iter()
         .any(|(label, bbox, ..)| same_object(label, &b.label) && covers(bbox, &b.bbox))
+}
+
+/// The boxes of `boxes` (their indices) that a drawn rectangle of `rects` speaks for, one that is no
+/// box by `matches` ([`matches`]). Each speaks for one box only: of those no rectangle is, neither
+/// rejected nor a hint a save would reject, the one it covers ([`is_covered`]) with the highest IoU,
+/// the first of equals. Any other box it covers may be a second object beside it.
+fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> BTreeSet<usize> {
+    let drawn = rects.iter().zip(matches).filter(|(_, m)| m.is_none());
+    drawn
+        .filter_map(|(r, _)| {
+            boxes
+                .iter()
+                .enumerate()
+                .rev() // `max_by` takes the last of equals
+                .filter(|(i, b)| {
+                    !matches.contains(&Some(*i))
+                        && resolve_pending(b) != BoxState::Rejected
+                        && is_covered(b, std::slice::from_ref(r))
+                })
+                .max_by(|(_, a), (_, b)| iou(&a.bbox, &r.1).total_cmp(&iou(&b.bbox, &r.1)))
+                .map(|(i, _)| i)
+        })
+        .collect()
 }
 
 /// Take out of `base` the boxes that no rectangle is and that the file did not show by its entry in
@@ -300,9 +323,9 @@ fn is_covered<'a>(b: &LabelBox, rects: impl IntoIterator<Item = &'a Rect>) -> bo
 /// a person who never saw it, and so a hard negative. When the record does not say what the file
 /// showed, those nobody decided on are taken out.
 ///
-/// A box covered by a rectangle that is no existing box stays: a person drew that object, so
-/// [`apply_import`] makes it a duplicate. A rectangle that is another box says nothing of this one,
-/// which may be a second object nobody saw.
+/// A box that a drawn rectangle speaks for ([`spoken_for`]) stays: a person labelled that object, so
+/// [`apply_import`] makes it a duplicate. Any other may be an object nobody saw. Of two such boxes on
+/// one object the second is left out too, although the object has its label.
 ///
 /// They are not kept as dismissed ([`super::bulk::is_dismissal`]): each of those marks names a rule that
 /// set the box aside, which none did here. Returns those that a save would have made labels, so
@@ -313,18 +336,14 @@ fn leave_out_unseen(
     exported: Option<&Entry>,
 ) -> Result<Vec<LabelBox>> {
     let matches = matches(&base.boxes, rects);
-    let drawn: Vec<&Rect> = rects
-        .iter()
-        .zip(&matches)
-        .filter_map(|(r, i)| i.is_none().then_some(r))
-        .collect();
+    let spoken_for = spoken_for(&base.boxes, rects, &matches);
     let mut left_out = Vec::new();
     let mut kept = Vec::with_capacity(base.boxes.len());
     for (i, b) in std::mem::take(&mut base.boxes).into_iter().enumerate() {
         let settled = matches.contains(&Some(i)) || b.state == BoxState::Rejected;
         let shown = exported.map_or(Ok(None), |e| e.showed(&b))?;
         let seen = shown.unwrap_or_else(|| !awaits_decision(&b));
-        if settled || seen || is_covered(&b, drawn.iter().copied()) {
+        if settled || seen || spoken_for.contains(&i) {
             kept.push(b);
         } else if resolve_pending(&b) != BoxState::Rejected {
             left_out.push(b);

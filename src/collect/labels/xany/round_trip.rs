@@ -701,6 +701,88 @@ fn a_box_beside_another_boxs_rectangle_is_left_out_and_told() {
     assert_eq!(t.labels("a").boxes.len(), 1);
 }
 
+/// Add a shape `label` at `[x0, y0, x1, y1]` to a file.
+fn draw(v: &mut serde_json::Value, label: &str, [x0, y0, x1, y1]: [f64; 4]) {
+    let mut shape = v["shapes"][0].clone();
+    shape["label"] = label.into();
+    shape["points"] = serde_json::json!([[x0, y0], [x1, y1]]);
+    v["shapes"].as_array_mut().unwrap().push(shape);
+}
+
+/// The same two people, the one in the file adjusted there: that rectangle speaks for the box it
+/// replaces, not for the neighbour it covers too.
+#[test]
+fn an_adjusted_rectangle_does_not_hide_the_box_beside_it() {
+    let beside = at(
+        auto_box("person", 0.4, Triage::Review),
+        [16.0, 2.0, 44.0, 40.0],
+    );
+    let boxes = vec![auto_box("person", 0.9, Triage::Accept), beside];
+    let run = |checked: bool| {
+        let t = Trip::new();
+        t.frame("a", boxes.clone());
+        t.export();
+        t.edit("a", |v| {
+            v["shapes"][0]["points"] = serde_json::json!([[5.0, 2.0], [30.0, 40.0]]);
+            v["checked"] = checked.into();
+        });
+        let r = t.import_unchecked_too();
+        (t, r)
+    };
+    let ((left, unchecked), (t, r)) = (run(false), run(true));
+    let notes = [&unchecked, &r].map(|r| r.notes.len());
+    assert_eq!(
+        (counts(&unchecked), counts(&r), notes),
+        (UNCHECKED, IMPORTED, [1, 1])
+    );
+    assert_eq!(left.labels("a").boxes, boxes);
+    says(&r, 1, 1);
+    let l = t.labels("a");
+    assert_eq!((labelled(&l), l.rejected().count()), (vec!["person"], 1));
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// Two people drawn in Review since the export, one rectangle over both: it speaks for one of them.
+#[test]
+fn one_rectangle_over_two_drawn_boxes_replaces_one_and_the_other_is_told() {
+    let t = Trip::new();
+    t.frame("a", vec![]);
+    t.review("a", add_dog);
+    t.export();
+    t.review("a", |f| {
+        for x in [2.0, 12.0] {
+            f.boxes.push(human("person", [x, 2.0, x + 18.0, 40.0]));
+        }
+    });
+    t.edit("a", |v| draw(v, "person", [4.0, 2.0, 26.0, 40.0]));
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["dog", "person"]);
+    says(&r, 1, 1);
+}
+
+/// Of two boxes a drawn rectangle covers equally, it speaks for the first.
+#[test]
+fn a_rectangle_between_two_boxes_speaks_for_the_first() {
+    let t = Trip::new();
+    let flagged = |label, x| {
+        let b = [x, 2.0, x + 18.0, 40.0];
+        at(auto_box(label, 0.4, Triage::Review), b)
+    };
+    let dog = at(auto_box("dog", 0.9, Triage::Accept), DOG);
+    t.frame("a", vec![flagged("car", 2.0), flagged("truck", 8.0), dog]);
+    t.export();
+    t.edit("a", |v| {
+        draw(v, "truck", [5.0, 2.0, 23.0, 40.0]);
+        check(v);
+    });
+    let r = t.import();
+    says(&r, 1, 1);
+    let l = t.labels("a");
+    let old: Vec<&str> = l.rejected().map(|b| b.label.as_str()).collect();
+    assert_eq!((labelled(&l), old), (vec!["dog", "truck"], vec!["car"]));
+}
+
 /// A flagged object the person drew in the file is a label now: nothing is missing.
 #[test]
 fn a_flagged_box_drawn_anew_in_the_file_is_a_duplicate() {
@@ -708,12 +790,7 @@ fn a_flagged_box_drawn_anew_in_the_file_is_a_duplicate() {
     let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
     t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), flagged]);
     t.export();
-    t.edit("a", |v| {
-        let mut dog = v["shapes"][0].clone();
-        dog["label"] = "dog".into();
-        dog["points"] = serde_json::json!([[40.0, 10.0], [60.0, 26.0]]);
-        v["shapes"].as_array_mut().unwrap().push(dog);
-    });
+    t.edit("a", |v| draw(v, "dog", [40.0, 10.0, 60.0, 26.0]));
     let r = t.import_unchecked_too();
     assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
     let l = t.labels("a");
