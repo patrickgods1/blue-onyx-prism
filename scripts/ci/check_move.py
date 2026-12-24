@@ -1,103 +1,97 @@
 #!/usr/bin/env python3
 """Check that a pull request that only moves code loses nothing: no test, no served file, no file of a package.
 
-Usage:
-  check_move.py snapshot tests OUT [cargo options]     # after `cargo test` with the same options
-  check_move.py snapshot files OUT --archive STAGE DIST # STAGE: the staged archive folder; DIST: the installers
-  check_move.py fetch ci|packaging OLD NEW              # in a pull request's run: its base's and its own snapshots
+Usage (at the root of a checkout):
+  check_move.py snapshot ci OUT               # lists what the checked-out commit has, into OUT/<system>/
+  check_move.py snapshot packaging OUT DIST   # the same for the installers in DIST and the archive in DIST/archive
   check_move.py compare ci|packaging OLD NEW [--allow FILE]
   check_move.py --self-test
 
-ci.yml and packaging.yml take the snapshots on every run and compare them in their job `move-check`, for
-branches named `move/...` (docs/DEVELOPMENT.md "Move pull requests").
+For a branch named `move/...` ci.yml and packaging.yml make both lists in one job, the pull request's and then,
+with the parent on main checked out in the same place, the base's; their job `move-check` compares them
+(docs/DEVELOPMENT.md "Move pull requests"). The steps run a copy of this script, msi-files.ps1 and
+msi-edit.ps1 in one folder, so that both commits are listed by the same code.
 
-A snapshot is `<system>/<part>.txt` (PARTS), sorted lines of `<name><TAB><what it is>`:
+A list is `<system>/<part>.txt` (PARTS), sorted lines `<name><TAB><what it is>`, and `<system>/commit.txt`, the
+commit it was made from:
 - tests.txt, tests-openvino-only.txt: the last part of every test's name (a move changes the modules before
-  it) and whether it is ignored. Two tests with one name are two lines.
-- served.txt: each file served under /static/ and the root icons, with its type and SHA-256, asked through the
-  router by the unit test `served_files_snapshot` (src/server/pages.rs), which writes it.
+  it), whether it is ignored, and the full name, which is only printed. Two tests with one name are two lines.
+- served.txt: each file served under /static/ and the root icons, with its type and SHA-256, written by the unit
+  test `served_files_snapshot` (src/server/pages.rs). Linux only: the tables have no entry for one system.
 - archive.txt, deb.txt, rpm.txt, pkg.txt, msi.txt: paths, modes and owners where the format has them, and the
   install scripts. No sizes or dates: they differ between two builds of one commit.
 
-`compare` prints every difference and fails on each, except those FILE (the pull request's text) names in one
-block fenced as ```move-allow, a line for each script: `added|removed|changed /static/<name>.js`. Every named
-difference must be there, in every system's served.txt. Nothing else can be allowed.
+`compare` runs in a checkout of the tested merge commit, and fails unless NEW was made from it and OLD from its
+first parent. It prints every difference and fails on each, except those the pull request's text (FILE) names in
+one block fenced as ```move-allow: `changed /static/<name>.js|css`, `added|removed /static/<name>.js`. Every
+named difference must be there. Nothing else can be allowed.
 
 Exit codes: 0 nothing lost, 1 differences, 2 the check could not do its work (a missing or empty part too).
 """
 import argparse
-import hashlib
 import io
-import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
-import zipfile
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-
-# What each workflow's snapshots must hold. Never read from the files found: a part missing on both sides
-# would count as equal.
+# What the lists must hold. Never read from the files found: a part missing on both sides would count as equal.
 PARTS = {
-    "ci": {
-        "Linux": ["served", "tests", "tests-openvino-only"],
-        "macOS": ["served", "tests"],
-        "Windows": ["served", "tests"],
-    },
-    "packaging": {
-        "Linux": ["archive", "deb", "rpm"],
-        "macOS": ["archive", "pkg"],
-        "Windows": ["archive", "msi"],
-    },
+    "ci": {"Linux": ["served", "tests", "tests-openvino-only"], "macOS": ["tests"], "Windows": ["tests"]},
+    "packaging": {"Linux": ["archive", "deb", "rpm"], "macOS": ["archive", "pkg"], "Windows": ["archive", "msi"]},
 }
-# How long `fetch` waits for the base's snapshots: its run on main may have started minutes ago, and its macOS
-# job may wait for a machine.
-BASE_WAIT = 60 * 60
-# The pull request's own ones are uploaded before `fetch` starts; only GitHub's list may lag.
-OWN_WAIT = 2 * 60
-POLL = 60
-# How far back `base_run` looks for a commit packaging.yml ran on.
-MAX_ANCESTORS = 100
 
 
 class Fail(Exception):
     """The check could not do its work."""
 
 
+def run_bytes(cmd, env=None):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, env=env)
+    if p.returncode:
+        sys.stderr.write(p.stdout.decode("utf-8", "replace"))
+        raise Fail(f"`{' '.join(map(str, cmd[:6]))}` failed ({p.returncode})")
+    return p.stdout
+
+
+def run_text(cmd):
+    return run_bytes(cmd).decode("utf-8").replace("\r\n", "\n")
+
+
 def write_part(out, part, rows):
-    """`rows`: (name, what) pairs."""
+    """`rows`: (name, what) or, for tests, (name, what, full name)."""
     if not rows:
         raise Fail(f"{part}: nothing found")
-    for row in rows:
-        if any(c in field for field in row for c in "\t\r\n"):
-            raise Fail(f"{part}: a tab or line break in {row!r}")
-    Path(out).mkdir(parents=True, exist_ok=True)
-    text = "".join(f"{name}\t{what}\n" for name, what in sorted(rows))
-    (Path(out) / f"{part}.txt").write_bytes(text.encode("utf-8"))
+    if bad := [row for row in rows if any(c in field for field in row for c in "\t\r\n")]:
+        raise Fail(f"{part}: a tab or line break in {bad[0]!r}")
+    (out / f"{part}.txt").write_bytes("".join("\t".join(row) + "\n" for row in sorted(rows)).encode("utf-8"))
     print(f"{part}.txt: {len(rows)} lines")
 
 
-def read_part(path):
-    """Counter of (name, what)."""
+def read_file(path):
     try:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         raise Fail(f"{path} is missing") from None
-    if not text:
+    if not text.strip():
         raise Fail(f"{path} is empty")
-    rows = [tuple(line.split("\t")) for line in text.split("\n")[:-1]]
-    if not text.endswith("\n") or any(len(r) != 2 or not r[0] for r in rows):
+    if not text.endswith("\n"):
+        raise Fail(f"{path} is cut short")
+    return text
+
+
+def read_part(path):
+    rows = [line.split("\t") for line in read_file(path).split("\n")[:-1]]
+    if any(len(row) not in (2, 3) or not row[0] for row in rows):
         raise Fail(f"{path} is damaged")
-    return Counter(rows)
+    return rows
 
 
-# --- snapshot: tests ---------------------------------------------------------------------------------------
+# --- snapshot ci -------------------------------------------------------------------------------------------
 
 
 def listed_tests(text):
@@ -114,9 +108,11 @@ def listed_tests(text):
 
 
 def leaf(name):
-    """The name without its modules; a doc example's without its file and line too."""
-    if m := re.fullmatch(r"\S+ - (.*?) ?\(line \d+\).*", name):
-        return f"{m[1].rsplit('::', 1)[-1]} (doc example)".strip()
+    """The name without its modules. A doc example's is `<file> - <item> (line N)`; that of a module's own text
+    has the module as its item, which a move renames."""
+    if m := re.fullmatch(r"(\S+)\.rs - (.*?) ?\(line \d+\).*", name):
+        module = "::".join(p for p in re.split(r"[/\\]", m[1])[1:] if p not in ("mod", "lib"))
+        return "(doc example of a module)" if m[2] == module else f"{m[2].rsplit('::', 1)[-1]} (doc example)"
     return name.rsplit("::", 1)[-1]
 
 
@@ -124,29 +120,23 @@ def test_rows(every, ignored):
     every, ignored = listed_tests(every), listed_tests(ignored)
     if ignored - every:
         raise Fail(f"listed as ignored only: {sorted(ignored - every)[:5]}")
-    return [(leaf(n), "runs") for n in (every - ignored).elements()] + [(leaf(n), "ignored") for n in ignored.elements()]
+    # ci.yml runs the ignored tests with `--skip measure_`, which looks at the full name, modules too.
+    what = {n: "ignored, CI skips it (measure_)" if "measure_" in n else "ignored" for n in ignored}
+    return [(leaf(n), what.get(n, "runs"), n) for n in every.elements()]
 
 
-def snapshot_tests(out, options):
-    if unknown := set(options) - {"--no-default-features"}:
-        raise Fail(f"unknown options {sorted(unknown)}")
-    part = "tests-openvino-only" if options else "tests"
-    cargo = ["cargo", "test", "--locked", *options, "--", "--list"]
-    write_part(out, part, test_rows(run_text(cargo), run_text([*cargo, "--ignored"])))
+def snapshot_ci(out):
+    for part, options in (("tests", []), ("tests-openvino-only", ["--no-default-features"])):
+        if part in PARTS["ci"][out.name]:
+            cargo = ["cargo", "test", "--locked", *options, "--", "--list"]
+            write_part(out, part, test_rows(run_text(cargo), run_text([*cargo, "--ignored"])))
+    if "served" in PARTS["ci"][out.name]:
+        served = out.resolve() / "served.txt"
+        run_bytes(["cargo", "test", "--locked", "--lib", "served_files_snapshot"], {**os.environ, "BOP_SERVED_SNAPSHOT": str(served)})
+        print(f"served.txt: {len(read_part(served))} lines")
 
 
-# --- snapshot: archive and installers ----------------------------------------------------------------------
-
-
-def run_bytes(cmd):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, cwd=ROOT)
-    if p.returncode:
-        raise Fail(f"`{' '.join(map(str, cmd[:6]))}` failed ({p.returncode})")
-    return p.stdout
-
-
-def run_text(cmd):
-    return run_bytes(cmd).decode("utf-8").replace("\r\n", "\n")
+# --- snapshot packaging ------------------------------------------------------------------------------------
 
 
 def tar_rows(tar, prefix=""):
@@ -223,203 +213,144 @@ def folder_rows(top):
 
 
 def one(dist, pattern):
-    found = sorted(Path(dist).glob(pattern))
+    found = sorted(dist.glob(pattern))
     if len(found) != 1:
         raise Fail(f"{len(found)} files {pattern} in {dist}, expected one")
     return found[0].resolve()
 
 
-def snapshot_files(out, stage, dist):
-    stage = Path(stage)
-    if sys.platform == "win32":
+def snapshot_packaging(out, dist):
+    if out.name == "Windows":
         # The .zip is made by release.yml alone, from this folder.
-        write_part(out, "archive", folder_rows(stage))
-        script = ROOT / "packaging/windows/msi-files.ps1"
+        write_part(out, "archive", folder_rows(one(dist / "archive", "*")))
+        script = Path(__file__).with_name("msi-files.ps1")
         write_part(out, "msi", msi_rows(run_text(["pwsh", "-NoProfile", "-File", script, "-Path", one(dist, "*.msi")])))
         return
-    with tarfile.open(one(stage.parent, f"{stage.name}.tar.gz")) as tar:
+    with tarfile.open(one(dist / "archive", "*.tar.gz")) as tar:
         write_part(out, "archive", tar_rows(tar))
-    if sys.platform == "darwin":
+    if out.name == "macOS":
         write_part(out, "pkg", pkg_rows(one(dist, "*.pkg")))
     else:
         write_part(out, "deb", deb_rows(one(dist, "*.deb").read_bytes()))
         write_part(out, "rpm", rpm_rows(one(dist, "*.rpm")))
 
 
-# --- fetch -------------------------------------------------------------------------------------------------
-
-
-def git(*args):
-    return run_text(["git", *args]).splitlines()
-
-
-def gh(path):
-    """The answer to a GET, as bytes. Tries again: one dropped connection must not cost the wait."""
-    for left in (3, 2, 1, 0):
-        try:
-            return run_bytes(["gh", "api", path])
-        except Fail:
-            if not left:
-                raise
-            time.sleep(20)
-
-
-def filter_paths(workflow_text):
-    """The `paths:` list of packaging.yml (`paths: &paths`), as git pathspecs with GitHub's `*`."""
-    block = re.search(r"^ +paths: &paths\n((?: +- .*\n)+)", workflow_text, re.M)
-    paths = re.findall(r'^ +- "(.*)"$', block[1], re.M) if block else []
-    if not paths or len(paths) != block[1].count("\n") or any(p.startswith("!") for p in paths):
-        raise Fail("cannot read the `paths:` list of packaging.yml")
-    return [f":(glob){p}" for p in paths]
-
-
-def base_run(workflow, commits, run_on, changed):
-    """The run on main to compare with: (commit, run). `commits`: the base and its first parents, newest
-    first; `run_on(commit)`: the push run or None; `changed(commit, base)`: files packaging.yml's filter names
-    that differ between the two."""
-    base = commits[0]
-    if workflow != "packaging":
-        commits = commits[:1]
-    for commit in commits:
-        if commit != base and (files := changed(commit, base)):
-            raise Fail(
-                f"packaging.yml did not run on {base}, although these of its files changed since {commit}: "
-                f"{', '.join(files[:5])}. Merge main into this branch once a later commit of main has a run."
-            )
-        if run := run_on(commit):
-            return commit, run
-    raise Fail(f"{workflow}.yml has no push run on {base}" + (f" or the {len(commits) - 1} commits before it" if commits[1:] else ""))
-
-
-def wait_for(run_id, workflow, whose, limit, api, sleep=time.sleep, now=time.monotonic):
-    """The newest artifact of every system, once all are there: {system: artifact}."""
-    end = now() + limit
-    while True:
-        # The run first: once it has ended, the list read after it is complete.
-        run = json.loads(api(f"actions/runs/{run_id}"))
-        listed = json.loads(api(f"actions/runs/{run_id}/artifacts?per_page=100"))["artifacts"]
-        newest = {a["name"]: a for a in sorted(listed, key=lambda a: a["id"])}
-        found = {s: newest.get(f"move-{workflow}-{s}") for s in PARTS[workflow]}
-        missing = [s for s, a in found.items() if a is None]
-        url = run.get("html_url")
-        if any(a and a["expired"] for a in found.values()):
-            raise Fail(f"{whose} snapshots have expired ({url}). Merge main into this branch: the base is then a newer commit.")
-        if not missing:
-            return found
-        if run["status"] == "completed":
-            raise Fail(
-                f"{whose} run has ended without a snapshot of {', '.join(missing)} ({url}): the job failed before it, "
-                f"or found no machine. Run its failed jobs again (`gh run rerun {run_id} --failed`), then this job."
-            )
-        if now() >= end:
-            raise Fail(
-                f"{whose} run has no snapshot of {', '.join(missing)} yet ({url}) after {limit // 60} minutes. "
-                "Run this job again once it has."
-            )
-        print(f"waiting for {whose} snapshot of {', '.join(missing)} ({url})", flush=True)
-        sleep(POLL)
-
-
-def save_snapshot(data, wanted, folder):
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        if sorted(z.namelist()) != sorted(f"{p}.txt" for p in wanted):
-            raise Fail(f"{folder.name}: the snapshot holds {sorted(z.namelist())}, expected {wanted}")
-        folder.mkdir(parents=True)
-        for name in z.namelist():
-            (folder / name).write_bytes(z.read(name))
-
-
-def fetch(workflow, old, new):
-    repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
-    if (target := os.environ["GITHUB_BASE_REF"]) != "main":
-        raise Fail(f"this pull request goes into {target}: only commits of main have a snapshot to compare with")
-    # A pull request's run tests the merge of the branch into main. Its first parent is the main it was tested
-    # with; the merge base would be older, and what others merged since would count as this branch's change.
-    commit, *parents = git("rev-list", "--parents", "-n1", "HEAD")[0].split()
-    if len(parents) != 2 or commit != os.environ["GITHUB_SHA"]:
-        raise Fail(f"HEAD ({commit}) is not the merge commit of this run")
-    commits = git("rev-list", "--first-parent", f"--max-count={MAX_ANCESTORS}", parents[0])
-
-    def run_on(sha):
-        query = f"actions/workflows/{workflow}.yml/runs?head_sha={sha}&event=push&branch=main&per_page=1"
-        return next(iter(json.loads(gh(f"{repo}/{query}"))["workflow_runs"]), None)
-
-    # The list holds packaging.yml itself, so it is the same at every commit without a run since.
-    specs = filter_paths(run_text(["git", "show", f"{parents[0]}:.github/workflows/packaging.yml"]))
-    base, run = base_run(workflow, commits, run_on, lambda a, b: git("diff", "--no-renames", "--name-only", a, b, "--", *specs))
-    # Flushed, so that the log keeps the order with the error texts.
-    print(f"base: {base} ({run['html_url']})" + ("" if base == parents[0] else f", the same packages as {parents[0]}"), flush=True)
-    for run_id, whose, limit, folder in (
-        (run["id"], "the base's", BASE_WAIT, old),
-        (os.environ["GITHUB_RUN_ID"], "this pull request's", OWN_WAIT, new),
-    ):
-        for system, a in wait_for(run_id, workflow, whose, limit, lambda path: gh(f"{repo}/{path}")).items():
-            save_snapshot(gh(f"{repo}/actions/artifacts/{a['id']}/zip"), PARTS[workflow][system], Path(folder) / system)
+def snapshot(workflow, out, dist):
+    if changed := run_text(["git", "status", "--porcelain"]).splitlines():
+        raise Fail(f"the checkout is not the commit it names: {changed[:5]}")
+    out = Path(out) / {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}[sys.platform]
+    # A folder of its own: what an earlier run left would count as this commit's.
+    out.mkdir(parents=True)
+    (out / "commit.txt").write_bytes(run_bytes(["git", "rev-parse", "HEAD"]))
+    if workflow == "ci":
+        snapshot_ci(out)
+    else:
+        snapshot_packaging(out, Path(dist))
 
 
 # --- compare -----------------------------------------------------------------------------------------------
 
 
 def allowed_changes(text):
-    """The lines of the pull request's `move-allow` block, {} without one."""
-    blocks, inside = [], None
+    """The lines of the `move-allow` block in the pull request's text, none without one. A block that the page
+    does not show as one (in an HTML comment, in another fence) does not count."""
+    blocks, fence, inside, comment = [], None, None, False
     for line in text.splitlines():
-        if inside is None:
-            if re.fullmatch(r"\s*```+\s*move-allow\s*", line):
-                inside = []
-        elif re.fullmatch(r"\s*```+\s*", line):
-            blocks.append(inside)
-            inside = None
-        else:
-            inside.append(" ".join(line.split()))
+        if fence:
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
+                fence = inside = None
+            elif inside is not None:
+                inside.append(" ".join(line.split()))
+        elif not comment and (m := re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)):
+            fence = m[1]
+            if m[2].strip() == "move-allow":
+                blocks.append(inside := [])
+        elif "<!--" in line or comment:
+            comment = line.rfind("-->") <= line.rfind("<!--")
     if inside is not None or len(blocks) > 1:
         raise Fail("the pull request's text must have one closed `move-allow` block, or none")
-    lines = [line for block in blocks for line in block if line]
+    lines = {line for block in blocks for line in block if line}
     for line in lines:
-        if not re.fullmatch(r"(added|removed|changed) /static/[\w.-]+\.js", line):
-            raise Fail(f"move-allow: {line!r} is not `added|removed|changed /static/<name>.js`; nothing else can be allowed")
-    return set(lines)
+        if not re.fullmatch(r"changed /static/[\w.-]+\.(js|css)|(added|removed) /static/[\w.-]+\.js", line):
+            raise Fail(
+                f"move-allow: {line!r} is not `changed /static/<name>.js|css` or `added|removed /static/<name>.js`; "
+                "nothing else can be allowed"
+            )
+    return lines
 
 
 def differences(old, new):
     """(line, detail) for each: the line as `move-allow` has it."""
-    sides = {}  # name -> (what it was, what it is)
+    names = {}
     for side, rows in enumerate((old, new)):
-        for (name, what), count in rows.items():
-            sides.setdefault(name, (Counter(), Counter()))[side][what] = count
+        for name, *rest in rows:
+            names.setdefault(name, ([], []))[side].append(rest)
     out = []
-    for name, (was, now) in sorted(sides.items()):
+    for name, sides in sorted(names.items()):
+        was, now = (Counter(rest[0] for rest in side) for side in sides)
         gone, come = sorted((was - now).elements()), sorted((now - was).elements())
         both = min(len(gone), len(come))
-        out += [(f"changed {name}", f"{a} -> {b}") for a, b in zip(gone, come)]
-        for word, rest, before in (("removed", gone[both:], was), ("added", come[both:], now)):
-            total = sum(before.values())
-            of = f", {len(rest)} of {total} with this name" if total > 1 else ""
-            out += [(f"{word} {name}", what + of) for what in rest]
+        # Which of several tests with one name it is, only the reader can tell.
+        full = ""
+        if max(map(len, sides)) > 1:
+            before, after = (", ".join(sorted(rest[-1] for rest in side)) or "none" for side in sides)
+            full = f"; before: {before}; now: {after}"
+        out += [(f"changed {name}", f"{a} -> {b}{full}") for a, b in zip(gone, come)]
+        out += [(f"removed {name}", what + full) for what in gone[both:]]
+        out += [(f"added {name}", what + full) for what in come[both:]]
     return out
 
 
-def compare(workflow, old, new, allow_text=""):
-    """(lines to print, number of differences that are not allowed)."""
-    allowed, lines, bad = allowed_changes(allow_text), [], 0
+def compare(workflow, old, new, commits, allow_text=""):
+    """(lines to print, number of differences that are not allowed). `commits`: what OLD and NEW must be."""
+    allowed, lines, found = allowed_changes(allow_text), [], {}
+    if allowed and workflow != "ci":
+        raise Fail(f"{workflow} compares no served files, so nothing can be allowed")
     for system, parts in PARTS[workflow].items():
-        for side in (old, new):
-            if extra := {p.name for p in (Path(side) / system).glob("*")} - {f"{p}.txt" for p in parts}:
-                raise Fail(f"{side}/{system}: unknown parts {sorted(extra)}")
+        for side, commit in zip((old, new), commits):
+            folder = Path(side) / system
+            if (made_from := read_file(folder / "commit.txt").strip()) != commit:
+                raise Fail(f"{folder} was made from {made_from}, not from {commit}")
+            if extra := {p.stem for p in folder.iterdir()} - {"commit", *parts}:
+                raise Fail(f"{folder}: unknown parts {sorted(extra)}")
         for part in parts:
             was, now = (read_part(Path(side) / system / f"{part}.txt") for side in (old, new))
-            found = differences(was, now)
-            may = allowed if part == "served" else set()
-            lines.append(f"{system} {part}: {sum(was.values())} before, {sum(now.values())} now, {len(found)} differences")
-            for line, detail in found:
-                bad += line not in may
-                lines.append(f"  {'(allowed) ' if line in may else ''}{line} ({detail})")
-            for line in sorted(may - {line for line, _ in found}):
-                bad += 1
-                lines.append(f"  allowed in the pull request's text, but it did not happen: {line}")
-    if allowed and not any("served" in parts for parts in PARTS[workflow].values()):
-        raise Fail(f"{workflow} compares no served files, so nothing can be allowed")
+            lines.append(f"{system} {part}: {len(was)} before, {len(now)} now")
+            for difference in differences(was, now):
+                found.setdefault(difference, []).append(f"{system} {part}")
+    bad = 0
+    for (line, detail), where in found.items():
+        # Only a served file can have such a name.
+        bad += line not in allowed
+        detail = re.sub(r"\b([0-9a-f]{12})[0-9a-f]{52}\b", r"\1", detail)
+        lines.append(f"{'allowed: ' if line in allowed else ''}{line} ({detail}) [{', '.join(dict.fromkeys(where))}]")
+    for line in sorted(allowed - {line for line, _ in found}):
+        bad += 1
+        lines.append(f"allowed in the pull request's text, but it did not happen: {line}")
     return lines, bad
+
+
+def compare_checkout(workflow, old, new, allow_text):
+    """`compare` in a checkout of the merge commit GitHub tested: its first parent is the main it was tested with."""
+    head, *parents = run_text(["git", "rev-list", "--parents", "-n1", "HEAD"]).split()
+    if len(parents) != 2:
+        raise Fail(f"{head} is not a merge commit")
+    lines, bad = compare(workflow, old, new, (parents[0], head), allow_text)
+    print("\n".join(lines))
+    for name in sorted(line.split("/")[-1] for line in allowed_changes(allow_text) if line.startswith("changed ")):
+        print(f"\n--- {name}, allowed to change:")
+        print(run_text(["git", "diff", parents[0], head, "--", f":(glob)assets/**/{name}"]) or "(no file of this name in assets/ changed)")
+    sys.stdout.flush()
+    if not bad:
+        print("Nothing lost.")
+        return 0
+    print(
+        f"{bad} difference{'s' * (bad > 1)} that a move must not have. Put back what is gone, and take other changes out "
+        "of this pull request. If a script was split, or only a path in a comment changed, name the served file in the "
+        "pull request's `move-allow` block and run this job again (docs/DEVELOPMENT.md \"Move pull requests\").",
+        file=sys.stderr,
+    )
+    return 1
 
 
 # --- self-test ---------------------------------------------------------------------------------------------
@@ -433,75 +364,93 @@ def self_test():
             failed.append(what)
             print(f"FAIL {what}", file=sys.stderr)
 
-    def fails(what, want, f, *args, **kw):
+    def fails(what, want, f, *args):
         try:
-            got = f(*args, **kw)
+            got = f(*args)
         except Fail as e:
             check(f"{what}: {e}", want in str(e))
         else:
             check(f"{what}: no error, {got!r}", False)
 
     # Tests: what cargo prints, two programs and the doc examples.
-    listing = (
-        "a::tests::off: test\na::tests::same: test\nb::tests::same: test\n\n3 tests, 0 benchmarks\n"
-        "\n0 tests, 0 benchmarks\nsrc/lib.rs - (line 2): test\nsrc/a.rs - a::Z::show (line 7): test\n\n2 tests, 0 benchmarks\n"
-        "all doctests ran in 0.38s\n"
-    )
-    ignored = "a::tests::off: test\n\n1 test, 0 benchmarks\n"
-    rows = test_rows(listing, ignored)
-    check("test names", sorted(rows) == [("(doc example)", "runs"), ("off", "ignored"), ("same", "runs"), ("same", "runs"), ("show (doc example)", "runs")])
+    def names(*tests):
+        return "".join(f"{t}: test\n" for t in tests) + f"\n{len(tests)} test{'s' * (len(tests) != 1)}, 0 benchmarks\n"
+
+    docs = ("src/lib.rs - (line 2)", "src/a/mod.rs - a (line 1)", "src/a/z.rs - a::z::Z::show (line 7)")
+    listing = names("a::tests::off", "a::tests::same", "b::tests::same") + names() + names(*docs) + "all doctests ran in 0.38s\n"
+    rows = test_rows(listing, names("a::tests::off"))
+    module = "(doc example of a module)"
+    want = [(module, "runs"), (module, "runs"), ("off", "ignored"), ("same", "runs"), ("same", "runs"), ("show (doc example)", "runs")]
+    check(f"test names {rows}", sorted(r[:2] for r in rows) == want)
     fails("a line it cannot read", "where the test programs count", listed_tests, listing.replace("off: test", "off - test"))
     fails("no tests", "read 0 tests", listed_tests, "")
-    fails("ignored but not listed", "ignored only", test_rows, listing, "x::y: test\n\n1 test, 0 benchmarks\n")
+    fails("ignored but not listed", "ignored only", test_rows, listing, names("x::y"))
 
-    sha = {n: hashlib.sha256(n.encode()).hexdigest() for n in ("live", "old", "new")}
-    served = [("/static/review.js", f"text/javascript {sha['old']}"), ("/static/live.js", f"text/javascript {sha['live']}")]
+    def moved(old, new, ignored="a::tests::off"):
+        """What the tests differ in after a move that renames `old` to `new` everywhere."""
+        return [d[0] for d in differences(rows, test_rows(listing.replace(old, new), names(ignored.replace(old, new))))]
+
+    check("a renamed module", moved("a::", "c::d::") == [])
+    check("a renamed module with an example of its own", moved("src/a/mod.rs - a (line 1)", "src/c.rs - c (line 9)") == [])
+    check("the same on Windows", moved("src/a/mod.rs - a (line 1)", "src\\c\\mod.rs - c (line 9)") == [])
+    check("a renamed item with an example", moved("Z::show", "Z::display") == ["added display (doc example)", "removed show (doc example)"])
+    check("an ignored test under measure_", moved("a::tests::off", "measure_walk::off") == ["changed off"])
+    check("a test that runs, under measure_", moved("b::tests::same", "measure_walk::same") == [])
+
+    sha = {n: c * 64 for n, c in (("live", "1"), ("old", "2"), ("new", "3"))}
+    served = [("/static/live.css", f"text/css {sha['live']}"), ("/static/review.js", f"text/javascript {sha['old']}")]
     deb = [("opt/p/prism", "file 755 0:0"), ("control: postinst", "file 755 0:0")]
+    commits = ("base", "merge")
 
     def case(workflow, change=None, allow=""):
-        """`change(NEW, OLD)` edits a snapshot that starts out the same on both sides."""
+        """`change(NEW, OLD)` edits lists that start out the same on both sides."""
         with tempfile.TemporaryDirectory() as tmp:
             sides = [Path(tmp) / "old", Path(tmp) / "new"]
-            for side in sides:
-                for system, parts in PARTS[workflow].items():
-                    for part in parts:
-                        part_rows = rows if part.startswith("tests") else served if part == "served" else deb
-                        text = "".join(f"{n}\t{w}\n" for n, w in sorted(part_rows))
-                        (side / system).mkdir(parents=True, exist_ok=True)
-                        (side / system / f"{part}.txt").write_bytes(text.encode())
+            quiet, sys.stdout = sys.stdout, io.StringIO()
+            try:
+                for side, commit in zip(sides, commits):
+                    for system, parts in PARTS[workflow].items():
+                        (side / system).mkdir(parents=True)
+                        (side / system / "commit.txt").write_text(commit + "\n")
+                        for part in parts:
+                            write_part(side / system, part, rows if part.startswith("tests") else served if part == "served" else deb)
+            finally:
+                sys.stdout = quiet
             if change:
                 change(sides[1], sides[0])
-            lines, bad = compare(workflow, *sides, allow)
+            lines, bad = compare(workflow, *sides, commits, allow)
             return "\n".join(lines), bad
 
-    def sub(name, a, b, systems=("Linux", "macOS", "Windows")):
+    def sub(part, a, b, systems=("Linux", "macOS", "Windows")):
         def change(new, _old):
             for system in systems:
-                f = new / system / f"{name}.txt"
+                f = new / system / f"{part}.txt"
                 text = f.read_bytes().decode()
-                assert a in text, (name, a)
+                assert a in text, (part, a)
                 f.write_bytes(text.replace(a, b, 1).encode())
 
         return change
 
+    linux, same = ["Linux"], "same\truns\ta::tests::same\n"
     check("equal", case("ci")[1] == 0 and case("packaging")[1] == 0)
-    moved = test_rows(listing.replace("a::", "c::d::").replace("src/a.rs", "src/c/d.rs").replace("line 7", "line 70"), ignored.replace("a::", "c::d::"))
-    check("a renamed module", sorted(moved) == sorted(rows))
-    for what, workflow, change, says, count in [
-        ("a dropped test", "ci", sub("tests", "off\tignored\n", ""), "removed off (ignored)", 3),
-        ("one of two tests with one name", "ci", sub("tests", "same\truns\n", ""), "removed same (runs, 1 of 2 with this name)", 3),
-        ("a test that is now ignored", "ci", sub("tests", "same\truns", "same\tignored"), "changed same (runs -> ignored)", 3),
-        ("a test lost on one system", "ci", sub("tests", "same\truns\n", "", ["Windows"]), "removed same", 1),
-        ("a test lost without ONNX Runtime", "ci", sub("tests-openvino-only", "same\truns\n", "", ["Linux"]), "removed same", 1),
-        ("a new test", "ci", sub("tests", "same\t", "more\truns\nsame\t"), "added more (runs)", 3),
-        ("a dropped route", "ci", sub("served", f"{served[0][0]}\t{served[0][1]}\n", ""), "removed /static/review.js", 3),
-        ("a changed byte", "ci", sub("served", sha["old"], sha["new"]), "changed /static/review.js", 3),
-        ("a file missing from the .deb", "packaging", sub("deb", "opt/p/prism\tfile 755 0:0\n", "", ["Linux"]), "removed opt/p/prism", 1),
-        ("a missing install script", "packaging", sub("deb", "control: postinst\tfile 755 0:0\n", "", ["Linux"]), "removed control: postinst", 1),
-        ("a changed mode", "packaging", sub("deb", "prism\tfile 755", "prism\tfile 644", ["Linux"]), "changed opt/p/prism (file 755 0:0 -> file 644 0:0)", 1),
+    for what, workflow, change, says in [
+        ("a dropped test", "ci", sub("tests", "off\tignored\ta::tests::off\n", ""), "removed off (ignored) [Linux tests, macOS tests, Windows tests]"),
+        ("one of two tests with one name", "ci", sub("tests", same, ""), "removed same (runs; before: a::tests::same, b::tests::same; now: b::tests::same)"),
+        ("a test that is now ignored", "ci", sub("tests", "same\truns", "same\tignored"), "changed same (runs -> ignored; before: a::"),
+        ("a test lost on one system", "ci", sub("tests", same, "", ["Windows"]), "[Windows tests]"),
+        ("a test lost without ONNX Runtime", "ci", sub("tests-openvino-only", same, "", linux), "[Linux tests-openvino-only]"),
+        ("a new test", "ci", sub("tests", "same\t", "more\truns\tx::more\nsame\t"), "added more (runs)"),
+        ("a dropped route", "ci", sub("served", "/static/review.js\t" + served[1][1] + "\n", "", linux), "removed /static/review.js"),
+        ("a changed byte", "ci", sub("served", sha["old"], sha["new"], linux), "(text/javascript 222222222222 -> text/javascript 333333333333)"),
+        ("a file missing from the .deb", "packaging", sub("deb", "opt/p/prism\tfile 755 0:0\n", "", linux), "removed opt/p/prism"),
+        ("a missing install script", "packaging", sub("deb", "control: postinst\tfile 755 0:0\n", "", linux), "removed control: postinst"),
+        ("a changed mode", "packaging", sub("deb", "prism\tfile 755", "prism\tfile 644", linux), "changed opt/p/prism (file 755 0:0 -> file 644 0:0)"),
     ]:
         text, bad = case(workflow, change)
-        check(f"{what}: {bad}\n{text}", bad == count and says in text)
+        check(f"{what}: {bad}\n{text}", bad == 1 and says in text)
+
+    def put(name, text, *systems):
+        return lambda new, old: [(new / s / name).write_bytes(text) for s in systems]
 
     def drop(*sides):
         for side in sides:
@@ -509,27 +458,38 @@ def self_test():
 
     fails("a missing part", "is missing", case, "ci", lambda new, old: drop(new))
     fails("a part missing on both sides", "is missing", case, "ci", drop)
-    fails("an empty part", "is empty", case, "ci", lambda new, old: (new / "Linux/served.txt").write_bytes(b""))
-    fails("a part cut short", "is damaged", case, "ci", lambda new, old: (new / "Linux/tests.txt").write_bytes(b"same\tru"))
-    fails("an unknown part", "unknown parts", case, "ci", lambda new, old: (new / "Linux/more.txt").write_bytes(b"a\tb\n"))
+    fails("an empty part", "is empty", case, "ci", put("served.txt", b"", "Linux"))
+    fails("a part cut short", "is cut short", case, "ci", put("tests.txt", b"same\tru", "Linux"))
+    fails("an unknown part", "unknown parts", case, "ci", put("more.txt", b"a\tb\n", "Linux"))
+    fails("lists of another commit", "not from merge", case, "ci", put("commit.txt", b"base\n", "Windows"))
+    fails("the base's lists made from the pull request", "not from base", case, "packaging", lambda new, old: put("commit.txt", b"merge\n", "Linux")(old, new))
+    fails("lists without their commit", "is missing", case, "ci", lambda new, old: (new / "Linux/commit.txt").unlink())
 
-    # Allowed changes: a script split, as GitHub's editor sends it.
-    block = "Splits review.\r\n\r\n```move-allow\r\nchanged /static/review.js\r\nadded /static/review-save.js\r\n```\r\nMore.\r\n"
+    # Allowed changes: a script split and a path in a comment, as GitHub's editor sends the text.
+    body = "changed /static/review.js\r\nadded /static/review-save.js\r\nchanged /static/live.css\r\n"
+    block = f"Splits review.\r\n\r\n```move-allow\r\n{body}```\r\nMore.\r\n"
 
     def split(new, old):
-        sub("served", served[0][1], f"text/javascript {sha['new']}\n/static/review-save.js\ttext/javascript {sha['new']}")(new, old)
-
-    def split_and(more):
-        return lambda new, old: (split(new, old), more(new, old))
+        sub("served", served[1][1], f"text/javascript {sha['new']}\n/static/review-save.js\ttext/javascript {sha['new']}", linux)(new, old)
+        sub("served", sha["live"], sha["new"], linux)(new, old)
 
     check("an allowed split", case("ci", split, block)[1] == 0)
-    check("a split nobody allowed", case("ci", split)[1] == 6)
-    check("one more changed script", case("ci", split_and(sub("served", sha["live"], sha["new"])), block)[1] == 3)
-    check("a split on one system", case("ci", split_and(lambda new, old: (new / "macOS/served.txt").write_bytes((old / "macOS/served.txt").read_bytes())), block)[1] == 2)
+    check("a split nobody allowed", case("ci", split)[1] == 3)
+    check("one more changed file", case("ci", split, block.replace("changed /static/live.css\r\n", ""))[1] == 1)
     text, bad = case("ci", None, block)
-    check("allowed, but did not happen", bad == 6 and "did not happen: added /static/review-save.js" in text)
-    check("a lost test beside an allowed split", case("ci", split_and(sub("tests", "same\truns\n", "")), block)[1] == 3)
-    for line in ("removed same", "removed opt/p/prism", "changed /static/style.css", "changed /static/a.js twice", "lost /static/a.js"):
+    check("allowed, but did not happen", bad == 3 and "did not happen: added /static/review-save.js" in text)
+    check("a lost test beside an allowed split", case("ci", lambda *sides: (split(*sides), sub("tests", same, "")(*sides)), block)[1] == 1)
+    for what, hidden in [
+        ("a comment", f"<!--\r\n{block}-->\r\n"),
+        ("a comment after text", f"Text <!-- more\r\n{block}--> text\r\n"),
+        ("a comment after another", f"<!-- a --> <!-- b\r\n{block}-->\r\n"),
+        ("another fence", f"~~~text\r\n{block}~~~\r\n"),
+        ("a longer fence", f"````text\r\n{block}````\r\n"),
+    ]:
+        check(f"a block in {what}", allowed_changes(hidden) == set() and case("ci", split, hidden)[1] == 3)
+        check(f"a block after {what}", len(allowed_changes(hidden + block)) == 3)
+    check("a block after a closed comment", len(allowed_changes("<!-- a -->\n" + block)) == 3)
+    for line in ("removed same", "removed opt/p/prism", "removed /static/style.css", "changed /static/a.png", "changed /static/a.js twice", "lost /static/a.js"):
         fails(f"allowing {line!r}", "nothing else can be allowed", allowed_changes, f"```move-allow\n{line}\n```\n")
     fails("two blocks", "one closed", allowed_changes, block + block)
     fails("an open block", "one closed", allowed_changes, "```move-allow\nadded /static/a.js\n")
@@ -562,44 +522,6 @@ def self_test():
     top = "TARGETDIR/ProgramFiles64Folder/Blue Onyx Prism"
     check("an .msi", msi_rows(msi) == [(f"{top}/blue onyx.exe", "file"), (f"{top}/scripts/t.py", "file")])
 
-    # The base.
-    def look(workflow, runs, changed=()):
-        return base_run(workflow, ["c3", "c2", "c1"], runs.get, lambda a, b: list(changed))
-
-    check("the base itself", look("ci", {"c3": 3, "c2": 2}) == ("c3", 3))
-    check("an older run with the same packages", look("packaging", {"c1": 1}) == ("c1", 1))
-    fails("tests never compare with an older commit", "no push run on c3", look, "ci", {"c2": 2})
-    fails("an older run with other packages", "src/a.rs", look, "packaging", {"c2": 2}, ["src/a.rs"])
-    fails("no run at all", "or the 2 commits before it", look, "packaging", {})
-    specs = filter_paths((ROOT / ".github/workflows/packaging.yml").read_text(encoding="utf-8"))
-    needed = {"src/**", "assets/**", "packaging/**", "scripts/*.sh", "scripts/*.ps1", "scripts/ci/check_move.py", ".github/workflows/packaging.yml"}
-    check("packaging.yml's paths", needed <= {s[len(":(glob)") :] for s in specs})
-    fails("no paths", "cannot read", filter_paths, "on:\n  push:\n    branches: [main]\n")
-
-    # Waiting: each poll gets the next (status, systems that have an artifact).
-    def wait(polls, limit=180):
-        clock, polls = [0], iter(polls)
-
-        def api(path):
-            if path.endswith("/7"):
-                api.status, api.systems = next(polls)
-                return json.dumps({"status": api.status, "html_url": "URL"})
-            named = [{"name": f"move-ci-{s}", "id": i, "expired": s == "gone"} for i, s in enumerate(api.systems)]
-            return json.dumps({"artifacts": named})
-
-        found = wait_for(7, "ci", "the base's", limit, api, lambda s: clock.__setitem__(0, clock[0] + s), lambda: clock[0])
-        return {s: a["id"] for s, a in found.items()}
-
-    every = ["Linux", "macOS", "Windows"]
-    quiet, sys.stdout = sys.stdout, io.StringIO()
-    try:
-        check("ready while the run goes on, the newest of two", wait([("in_progress", [*every, "Linux"])]) == {"Linux": 3, "macOS": 1, "Windows": 2})
-        check("macOS late", len(wait([("queued", ["Linux"]), ("queued", every)])) == 3)
-        fails("macOS never", "without a snapshot of macOS", wait, [("completed", ["Linux", "Windows"])])
-        fails("macOS too late", "Run this job again", wait, [("queued", ["Linux", "Windows"])] * 9)
-    finally:
-        sys.stdout = quiet
-
     print("check_move self-test " + (f"FAILED: {len(failed)}" if failed else "ok"))
     return 1 if failed else 0
 
@@ -608,40 +530,25 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--self-test", action="store_true")
     commands = p.add_subparsers(dest="command")
-    kinds = commands.add_parser("snapshot").add_subparsers(dest="kind", required=True)
-    tests = kinds.add_parser("tests")
-    tests.add_argument("out")
-    tests.add_argument("--no-default-features", action="store_const", const=["--no-default-features"], default=[])
-    files = kinds.add_parser("files")
-    files.add_argument("out")
-    files.add_argument("dist")
-    files.add_argument("--archive", required=True)
-    for name in ("fetch", "compare"):
-        c = commands.add_parser(name)
-        c.add_argument("workflow", choices=sorted(PARTS))
-        c.add_argument("old")
-        c.add_argument("new")
-    c.add_argument("--allow", type=Path)
+    lists = commands.add_parser("snapshot")
+    lists.add_argument("workflow", choices=sorted(PARTS))
+    lists.add_argument("out")
+    lists.add_argument("dist", nargs="?")
+    both = commands.add_parser("compare")
+    both.add_argument("workflow", choices=sorted(PARTS))
+    both.add_argument("old")
+    both.add_argument("new")
+    both.add_argument("--allow", type=Path)
     a = p.parse_args()
     if a.self_test:
         return self_test()
+    if not a.command or a.command == "snapshot" and (a.workflow == "packaging") != bool(a.dist):
+        p.error("a command, or --self-test, is needed; DIST goes with `snapshot packaging` only")
     try:
-        if a.command == "fetch":
-            fetch(a.workflow, a.old, a.new)
-        elif a.command == "compare":
-            lines, bad = compare(a.workflow, a.old, a.new, a.allow.read_text(encoding="utf-8") if a.allow else "")
-            print("\n".join(lines), flush=True)
-            if bad:
-                print(f"{bad} differences that a move must not have (docs/DEVELOPMENT.md \"Move pull requests\").", file=sys.stderr)
-                return 1
-            print("Nothing lost.")
-        elif a.command == "snapshot" and a.kind == "tests":
-            snapshot_tests(a.out, a.no_default_features)
-        elif a.command == "snapshot":
-            snapshot_files(a.out, a.archive, a.dist)
-        else:
-            p.error("a command or --self-test is needed")
-    except (Fail, OSError, KeyError, ValueError, tarfile.TarError, zipfile.BadZipFile) as e:
+        if a.command == "compare":
+            return compare_checkout(a.workflow, a.old, a.new, a.allow.read_text(encoding="utf-8") if a.allow else "")
+        snapshot(a.workflow, a.out, a.dist)
+    except (Fail, OSError, KeyError, ValueError, tarfile.TarError) as e:
         print(f"check_move: {e if isinstance(e, Fail) else repr(e)}", file=sys.stderr)
         return 2
     return 0

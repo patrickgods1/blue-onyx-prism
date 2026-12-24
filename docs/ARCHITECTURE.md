@@ -3176,9 +3176,9 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py` (CI runs it with `--check`).
 - **Moves lose nothing.** For a branch named `move/...`, `scripts/ci/check_move.py` (job `move-check` of
   `ci.yml` and `packaging.yml`) compares the tests, the served files and the files in every package with those
-  of the commit of main the branch was tested with
+  of its parent on main, listed in the same job
   ([Move pull requests](DEVELOPMENT.md#move-pull-requests)). `packaging.yml`'s `paths:` filter must name every
-  file the archive and the installers are made from: the job takes a commit without a run as unchanged.
+  file the archive and the installers are made from: without a run nothing is compared.
 - **No build cache in a release.** `.github/workflows/release.yml` restores no build cache (no
   `Swatinem/rust-cache`), so the files it attests and releases are built from the checked-out commit, never
   from stored output.

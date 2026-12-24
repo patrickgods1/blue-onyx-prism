@@ -103,40 +103,40 @@ push never cancels runs on main.
 
 ### Move pull requests
 
-A pull request that only moves code (files, modules, tests) comes from a branch named `move/...` and changes
-nothing else. For such a branch the job `move-check` compares the pull request with the commit of main it was
-tested with (`scripts/ci/check_move.py`) and fails on every difference:
+A pull request that only moves code comes from a branch named `move/...`. Beside the move it changes only what
+names the moved files (docs, module maps, workflow `paths:`), never behaviour. For such a branch the job
+`move-check` (`scripts/ci/check_move.py`) compares the merge that CI tests with its parent on main, and fails
+on every difference in:
 
-- the tests on each system, and on Linux also those of the OpenVINO-only build: the last part of each name and
-  whether it is ignored. A renamed module is no difference; one of two tests with the same name lost is;
-- the files served under `/static/` and the root icons: type and SHA-256;
+- the tests on each system, and on Linux also those of the OpenVINO-only build: the last part of each name,
+  whether it is ignored, and whether CI skips it (`measure_` anywhere in its full name). A renamed module is
+  no difference; one of two tests with the same name lost is;
+- the files served under `/static/` and the root icons (Linux): type and SHA-256;
 - the files in the release archive and in the deb, rpm, pkg and MSI: paths, install scripts, and modes and
   owners where the format has them.
 
-`build-test` and `packaging.yml` store these lists on every run, for 30 days. What the job does when there is
-something it cannot compare:
+`build-test` and `installers` make both lists in their last steps, first the pull request's, then, with the
+parent checked out in place, main's. Each list names its commit, and lists of any other two commits are
+refused. The package lists use the pull request's programs with each commit's scripts, so
+`packaging/release/stage-archive.sh`, `packaging/release/pack-archive.sh` and `packaging/build-installers.sh`
+must stay where they are, with the same arguments. When `packaging.yml` does not run on the pull request, no
+file it packs from changed, and there is nothing to compare.
 
-- **Main's run is not finished** (its macOS job can wait long for a machine): it waits up to an hour, then
-  fails. Run the job again once main has the list.
-- **Main's run ended without the list of one system**: it fails at once and names the system. Run main's
-  failed jobs again, then this job.
-- **`packaging.yml` did not run on that commit of main**, because no file of its `paths:` filter changed: it
-  takes the nearest earlier commit with a run, after checking that none of those files differ between the two.
-- **`packaging.yml` did not run on the pull request**: no file it packs from changed, so nothing is compared.
-
-Only the split of a page script may change served files. Name each script in one block in
-the pull request's text, then run the job again:
+A served file changes only because a page script is split, or because a comment in it names a file that moved.
+Name each in one block in the pull request's text, then run `move-check` again; the other jobs need not run:
 
 ````text
 ```move-allow
 changed /static/review.js
 added /static/review-save.js
+changed /static/style.css
 ```
 ````
 
-The words are `added`, `removed` and `changed`; the names end in `.js`. The block must match what happened
-exactly: a line for something that did not happen fails too. Nothing else can be allowed: a pull request that
-drops or renames a test, or adds a file to a package, is no move.
+`changed` is for `.js` and `.css`, `added` and `removed` for `.js` only. The block must match what happened
+exactly: a line for something that did not happen fails too. A block inside a comment or another code block
+does not count. The job's log shows the diff of every file allowed to change. Nothing else can be allowed: a
+pull request that drops, adds or renames a test, or changes what a package holds, is no move.
 
 What the check does not see, so a reviewer must (`git diff --color-moved`):
 
@@ -145,6 +145,16 @@ What the check does not see, so a reviewer must (`git diff --color-moved`):
   of Windows and macOS;
 - the scripts a release build embeds: the served files are those of the debug build, which reads `assets/`;
 - the content of the packed files.
+
+The check is there for the split of the large files and is removed once that is done. Then these go:
+
+- `scripts/ci/check_move.py`, its line in `scripts/ci/python_self_tests.sh`, and
+  `packaging/windows/msi-files.ps1`;
+- the test `served_files_snapshot` (`src/server/pages.rs`);
+- in `ci.yml` and `packaging.yml`: the job `move-check`, the two steps for `move/` branches that end the job
+  before it, and `fetch-depth: 2`;
+- this section with its row in the jobs table, and the lines about it in `CLAUDE.md` and
+  [ARCHITECTURE.md](ARCHITECTURE.md#packaging-and-services).
 
 ## Tests
 

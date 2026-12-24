@@ -1710,9 +1710,9 @@ mod tests {
     }
 
     /// Every file served under `/static/` and the root icons, with its type and SHA-256, one line each
-    /// (`scripts/ci/check_move.py`, part `served`). Asks the router for every name in the tables and of
-    /// every file below `assets/`, so neither a lost route nor a lost table entry goes unseen. CI sets
-    /// `BOP_SERVED_SNAPSHOT` to keep the list; without it the test only checks that it can be made.
+    /// (`scripts/ci/check_move.py`, part `served`, which sets `BOP_SERVED_SNAPSHOT` to keep the list).
+    /// The router must answer every name in the tables and the icons. It is also asked for the name of
+    /// every file below `assets/`, which may be no served file: so a lost table entry shows in the list.
     #[tokio::test]
     async fn served_files_snapshot() {
         use sha2::{Digest as _, Sha256};
@@ -1729,6 +1729,7 @@ mod tests {
         let tables = STATIC_FILES.iter().map(|(name, _, _)| *name);
         let tables = tables.chain(STATIC_BINARY.iter().map(|(name, _, _)| *name));
         uris.extend(tables.map(|name| format!("/static/{name}")));
+        let must_answer = uris.clone();
         let mut folders = vec![root.join("assets")];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
@@ -1744,13 +1745,16 @@ mod tests {
         let mut lines = String::new();
         for uri in uris {
             let (s, h, b) = call(&state, Request::get(&uri).body(Body::empty()).unwrap()).await;
+            assert!(
+                s == StatusCode::OK || !must_answer.contains(&uri),
+                "{uri}: {s}"
+            );
             if s == StatusCode::OK {
                 let content_type = h[header::CONTENT_TYPE].to_str().unwrap();
                 let hash = crate::secret::hex(&Sha256::digest(&b));
                 lines.push_str(&format!("{uri}\t{content_type} {hash}\n"));
             }
         }
-        assert!(lines.contains("/static/style.css\ttext/css"), "{lines}");
         if let Some(out) = std::env::var_os("BOP_SERVED_SNAPSHOT").filter(|v| !v.is_empty()) {
             let out = root.join(out);
             std::fs::create_dir_all(out.parent().unwrap()).unwrap();
