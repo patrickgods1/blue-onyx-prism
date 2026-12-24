@@ -35,18 +35,10 @@ fn a_link_or_copy_never_writes_over_what_is_there() {
     assert!(!dir.join("new").exists());
 }
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct Scratch(crate::test_dirs::TempDir);
 
 fn scratch() -> Scratch {
-    let d = std::env::temp_dir().join(format!("bop_fsx_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&d).unwrap();
-    Scratch(d)
+    Scratch(crate::test_dirs::TempDir::new("fsx"))
 }
 
 fn names(dir: &Path) -> Vec<String> {

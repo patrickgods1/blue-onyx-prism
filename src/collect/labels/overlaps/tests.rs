@@ -720,7 +720,7 @@ fn suggestions_survive_every_bulk_edit() {
     use super::super::queue::Filters;
     use super::super::repeats::{self, Spot};
     use super::super::{Frame, write};
-    let dir = std::env::temp_dir().join(format!("bop-sug-bulk-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("sug-bulk");
     let c = classes();
     let hidden = ["truck".to_string()];
     let w = Wanted {
@@ -799,7 +799,6 @@ fn suggestions_survive_every_bulk_edit() {
     check_kept(&rel, "reject-spot", o.boxes == 1);
     let o = bulk::bulk_accept_repeats(&dir, &filters, &c, 500, "now", false, &|r| r == rel);
     check_kept(&rel, "accept-repeats", o.done_count == 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One case of `tests/data/overlaps_parity.json`: what the research script answers.

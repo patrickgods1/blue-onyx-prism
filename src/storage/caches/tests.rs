@@ -3,10 +3,8 @@
 
 use super::*;
 
-fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-caches-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(tag: &str) -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new(&format!("caches-{tag}"))
 }
 
 #[test]
@@ -127,7 +125,6 @@ fn the_sweep_deletes_only_old_cache_folders_it_made() {
         "an unmarked folder gets a marker, starting its clock"
     );
     assert!(unmarked.join("blob").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -148,7 +145,6 @@ fn a_folder_this_process_uses_is_never_swept() {
     sweep_unused(&root, SystemTime::now(), &mut out);
     assert!(out.is_empty(), "{out:?}");
     assert!(dir.is_dir());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -193,7 +189,6 @@ fn coreml_orphans_are_swept_and_live_entries_kept() {
     assert!(rewrite_live.is_file() && c_live.is_dir());
     assert!(unknown.is_dir(), "no model.txt: not judged");
     assert!(live.is_file(), "a model file is never touched");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -307,7 +302,6 @@ fn a_model_gets_its_own_subfolder_with_its_path() {
     let again = model_cache_dir(&folder, &model).unwrap();
     assert_ne!(again, sub);
     assert!(model_cache_dir(&folder, &root.join("missing.onnx")).is_err());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A subfolder as an older process left it: `model.txt` naming `model`, a blob, a fresh
@@ -437,7 +431,6 @@ fn the_compiled_sweep_removes_what_is_superseded_inside_folders_in_use() {
     want.sort();
     assert_eq!(removed(&out), want, "{out:?}");
     assert!(c_mine.is_dir() && unknown.is_dir() && gpu.is_dir());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -469,5 +462,4 @@ fn compiled_entries_report_each_model_and_what_is_superseded() {
     assert!(got.iter().any(|u| u.path == c_gone && u.superseded));
     assert!(got.iter().any(|u| u.path == c_live && !u.superseded));
     assert!(compiled_entries(&root.join("none")).is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }

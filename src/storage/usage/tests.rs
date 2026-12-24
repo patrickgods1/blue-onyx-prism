@@ -23,18 +23,18 @@ fn ages_read_as_days() {
 #[test]
 fn a_report_counts_only_for_the_folders_it_measured() {
     let settings = |tag: &str| {
-        let root = std::env::temp_dir().join(format!("bop-usage-{tag}-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dirs::TempDir::unmade(&format!("usage-{tag}"));
         std::fs::create_dir_all(&root).unwrap();
         let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
+            download_dir: Some(root.to_path_buf()),
             cache_dir: root.join("cache").display().to_string(),
             ..Default::default()
         };
         c.models.clear();
         (root, Settings::for_config(&c))
     };
-    let (ra, a) = settings("a");
-    let (rb, b) = settings("b");
+    let (_ra, a) = settings("a");
+    let (_rb, b) = settings("b");
     assert_ne!(key_of(&a), key_of(&b));
     let long = Duration::from_secs(60);
     // Other tests share the process-wide cache: wait for each answer to be complete.
@@ -48,9 +48,6 @@ fn a_report_counts_only_for_the_folders_it_measured() {
     // a measures again rather than reusing b's report.
     let (again, _) = current(a, Vec::new(), long);
     assert!(!Arc::ptr_eq(&again.unwrap(), &other));
-    for r in [ra, rb] {
-        std::fs::remove_dir_all(r).ok();
-    }
 }
 
 /// A caller that keeps measuring other folders never starves ours: each set of folders keeps
@@ -59,10 +56,10 @@ fn a_report_counts_only_for_the_folders_it_measured() {
 #[test]
 fn a_look_gets_its_report_while_others_measure() {
     let settings = |tag: &str| {
-        let root = std::env::temp_dir().join(format!("bop-usage-{tag}-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dirs::TempDir::unmade(&format!("usage-{tag}"));
         std::fs::create_dir_all(&root).unwrap();
         let mut c = crate::config::Config {
-            download_dir: Some(root.clone()),
+            download_dir: Some(root.to_path_buf()),
             cache_dir: root.join("cache").display().to_string(),
             ..Default::default()
         };
@@ -70,7 +67,7 @@ fn a_look_gets_its_report_while_others_measure() {
         (root, Settings::for_config(&c))
     };
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (other_root, other) = settings("other");
+    let (_other_root, other) = settings("other");
     let st = stop.clone();
     let t = std::thread::spawn(move || {
         while !st.load(std::sync::atomic::Ordering::SeqCst) {
@@ -79,7 +76,7 @@ fn a_look_gets_its_report_while_others_measure() {
         }
     });
     std::thread::sleep(Duration::from_millis(50));
-    let (mine_root, mine) = settings("mine");
+    let (_mine_root, mine) = settings("mine");
     let (r, running) = current(mine, Vec::new(), Duration::from_secs(30));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     t.join().unwrap();
@@ -87,19 +84,16 @@ fn a_look_gets_its_report_while_others_measure() {
         r.is_some() && !running,
         "starved (still running: {running})"
     );
-    for root in [other_root, mine_root] {
-        std::fs::remove_dir_all(root).ok();
-    }
 }
 
 /// Audit 2026-11 phase 1: a panic while measuring must not leave the card "measuring" for
 /// good; the next look measures again.
 #[test]
 fn a_panic_while_measuring_lets_the_next_look_measure_again() {
-    let root = std::env::temp_dir().join(format!("bop-usage-panic-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-panic");
     std::fs::create_dir_all(&root).unwrap();
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         cache_dir: root.join("cache").display().to_string(),
         ..Default::default()
     };
@@ -124,14 +118,13 @@ fn a_panic_while_measuring_lets_the_next_look_measure_again() {
     *PANIC_FOR.lock().unwrap() = None;
     let (r, running) = current(s, Vec::new(), Duration::from_secs(60));
     assert!(r.is_some() && !running);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// QA-076: a measurement that was running when a Clear forgot the cache stores nothing, so
 /// the next look measures again rather than showing the cleared sizes as fresh.
 #[test]
 fn a_measurement_running_across_a_clear_is_not_kept() {
-    let root = std::env::temp_dir().join(format!("bop-usage-epoch-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-epoch");
     std::fs::create_dir_all(&root).unwrap();
     let s = settings_at(&root);
     let (entered_tx, entered) = std::sync::mpsc::channel();
@@ -165,18 +158,17 @@ fn a_measurement_running_across_a_clear_is_not_kept() {
     // The next look measures again.
     let (r, running) = current(s, Vec::new(), step);
     assert!(r.is_some() && !running);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn the_card_splits_safe_from_data() {
-    let root = std::env::temp_dir().join(format!("bop-usage-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage");
     let put = |p: &Path, n: usize| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, vec![0u8; n]).unwrap();
     };
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         cache_dir: root.join("cache").display().to_string(),
         ..Default::default()
     };
@@ -215,20 +207,19 @@ fn the_card_splits_safe_from_data() {
             .iter()
             .all(|i| i.action.is_none() || i.id.starts_with("export:"))
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// QA-079: a review folder inside the dataset folder (or the reverse) keeps its row, noted
 /// as included in the other, and its bytes count once in `data_bytes`.
 #[test]
 fn a_nested_review_folder_is_counted_once() {
-    let root = std::env::temp_dir().join(format!("bop-usage-nest-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-nest");
     let put = |p: &Path, n: usize| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, vec![0u8; n]).unwrap();
     };
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         cache_dir: root.join("cache").display().to_string(),
         ..Default::default()
     };
@@ -277,20 +268,19 @@ fn a_nested_review_folder_is_counted_once() {
     c.collect.review_dir = Some(root.join("ds/review"));
     let r = measure(&Settings::for_config(&c), &[]);
     assert!(r.data.iter().all(|i| !i.note.starts_with("included in")));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2: a crashed review export's scratch folder is safe to clear (in the
 /// staging row); one without a marker is the user's to look at, listed with its size.
 #[test]
 fn export_scratch_rows_split_crashed_from_kept() {
-    let root = std::env::temp_dir().join(format!("bop-usage-scratch-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-scratch");
     let put = |p: &Path, n: usize| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, vec![0u8; n]).unwrap();
     };
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         cache_dir: String::new(),
         ..Default::default()
     };
@@ -327,7 +317,6 @@ fn export_scratch_rows_split_crashed_from_kept() {
         r.data_bytes,
         r.data.iter().filter_map(|i| i.bytes).sum::<u64>()
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn put(p: &Path, n: usize) {
@@ -351,7 +340,7 @@ fn settings_at(root: &Path) -> Settings {
 /// work folders in neither.
 #[test]
 fn tools_rows_and_export_leftovers_are_counted_once() {
-    let root = std::env::temp_dir().join(format!("bop-usage-tools-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-tools");
     let s = settings_at(&root);
     let e = crate::resources::export::Paths::for_config(s.config());
     let t = crate::resources::export::train::TrainPaths::for_config(s.config());
@@ -436,14 +425,13 @@ fn tools_rows_and_export_leftovers_are_counted_once() {
     assert!(export_leftovers(&e).is_empty());
     fs4::FileExt::unlock(&lock).unwrap();
     drop(held);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Run folders no record names are listed (report only) with their sizes; a recorded run is
 /// not.
 #[test]
 fn run_folders_no_record_names_are_listed() {
-    let root = std::env::temp_dir().join(format!("bop-usage-unlisted-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-unlisted");
     let s = settings_at(&root);
     let training = s.training_dir();
     put(&training.join("20261101-lost/train.log"), 11);
@@ -456,7 +444,6 @@ fn run_folders_no_record_names_are_listed() {
     assert_eq!(row.parts[0].title, "20261101-lost");
     assert!(row.note.contains("train list"), "{}", row.note);
     assert!(unlisted_runs_item(&root.join("nope"), &[], &mut Disk::default()).is_none());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// ONNX Runtime builds this config does not load are listed, report only, and the loaded one
@@ -464,7 +451,7 @@ fn run_folders_no_record_names_are_listed() {
 /// when the library is not loaded from there.
 #[test]
 fn runtimes_this_config_does_not_load_are_listed() {
-    let root = std::env::temp_dir().join(format!("bop-usage-ort-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("usage-ort");
     let ort = root.join("onnxruntime");
     let lib = crate::backend::libs::ort_library_file_name();
     put(&ort.join("cpu").join(lib), 10);
@@ -517,7 +504,6 @@ fn runtimes_this_config_does_not_load_are_listed() {
     // Loaded from the root itself: nothing of the flat layout is listed.
     let items = runtime_items(&ort, Some(&ort.join(lib)), &mut Disk::default());
     assert!(!ids(&items).contains(&"runtime:onnxruntime-flat".to_string()));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The compiled models of an OpenVINO or TensorRT cache are parts of its row (from

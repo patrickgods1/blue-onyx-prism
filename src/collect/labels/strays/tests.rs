@@ -4,16 +4,13 @@
 use super::*;
 use crate::collect::layout::ReviewLine;
 use crate::collect::record::IndexLine;
-use std::path::PathBuf;
 
 /// A folder of its own, removed when the test ends.
-struct Dir(PathBuf);
+struct Dir(crate::test_dirs::TempDir);
 
 impl Dir {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("bop-strays-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(crate::test_dirs::TempDir::new("strays"))
     }
 
     fn put(&self, rel: &str) {
@@ -63,17 +60,14 @@ impl Dir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Dir {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            // A test may have made a folder unlistable.
-            for day in layout::day_dirs(&self.0) {
-                let _ = std::fs::set_permissions(day, std::fs::Permissions::from_mode(0o755));
-            }
+        use std::os::unix::fs::PermissionsExt as _;
+        // A test may have made a folder unlistable.
+        for day in layout::day_dirs(&self.0) {
+            let _ = std::fs::set_permissions(day, std::fs::Permissions::from_mode(0o755));
         }
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

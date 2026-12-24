@@ -5,13 +5,11 @@ use super::*;
 use crate::collect::labels::strays::Strays;
 use std::path::PathBuf;
 
-struct Dir(PathBuf);
+struct Dir(crate::test_dirs::TempDir);
 
 impl Dir {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("bop-reindex-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(crate::test_dirs::TempDir::new("reindex"))
     }
 
     fn day(&self) -> PathBuf {
@@ -44,12 +42,6 @@ impl Dir {
             .into_iter()
             .map(|l| l.id)
             .collect()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

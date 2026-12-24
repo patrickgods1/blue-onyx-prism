@@ -2,10 +2,8 @@
 
 use super::*;
 
-fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-busy-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(tag: &str) -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new(&format!("busy-{tag}"))
 }
 
 /// A held lock is waited for, then a `WouldBlock` error naming the wait; a free one at once.
@@ -23,7 +21,6 @@ fn lock_waiting_waits_then_gives_up() {
     assert!(e.to_string().starts_with("still held after"), "{e}");
     fs4::FileExt::unlock(&held).unwrap();
     lock_waiting(&f, std::time::Duration::ZERO).unwrap();
-    std::fs::remove_dir_all(&d).ok();
 }
 
 #[test]
@@ -67,7 +64,6 @@ fn a_held_marker_is_live_an_ended_one_is_gone_a_crashed_one_is_claimed() {
     };
     claim.finish();
     assert!(!marker_of(&work).exists());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A job that panics keeps its marker (unlocked) and its folder, even a staging one: the
@@ -96,7 +92,6 @@ fn a_hold_dropped_by_a_panic_reads_as_crashed() {
         };
         claim.finish();
     }
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// `sub` made unwritable, so removing the folder above it fails; None when it still can be
@@ -149,7 +144,6 @@ fn finish_removing_removes_the_folder_or_leaves_it_to_the_sweep() {
         }
         unlock_down(&sub);
     }
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A staging folder that cannot be removed when its hold drops keeps its marker, unlocked.
@@ -169,7 +163,6 @@ fn a_staging_folder_that_cannot_be_removed_reads_as_crashed() {
         claim.finish();
     }
     unlock_down(&sub);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -182,5 +175,4 @@ fn a_staging_hold_removes_its_folder() {
     drop(held);
     assert!(!staging.exists());
     assert!(!marker_of(&staging).exists());
-    let _ = std::fs::remove_dir_all(&d);
 }

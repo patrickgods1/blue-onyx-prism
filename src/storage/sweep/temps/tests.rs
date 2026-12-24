@@ -62,7 +62,6 @@ fn crash_left_temp_files_go_once_old_and_nothing_else_does() {
         assert!(p.exists(), "{} should stay", p.display());
     }
     assert_eq!(out.len(), old_temps.len());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Audit 2026-11 phase 2 (RA-074): hard-link probes a crash left go once old, in the folders
@@ -116,7 +115,6 @@ fn hard_link_probes_a_crash_left_go_once_old() {
     for p in [&young, &elsewhere, &bare, &folder] {
         assert!(p.exists(), "{} stays", p.display());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The age is the newest top-level entry's (or the folder's own): a cache whose folder and
@@ -152,5 +150,4 @@ fn the_uv_caches_age_is_its_newest_top_level_entry() {
     set(&p.uv_cache, days(3));
     sweep_uv_cache(&s, SystemTime::now(), &mut out);
     assert!(!p.uv_cache.exists(), "every entry a day old: gone");
-    let _ = std::fs::remove_dir_all(&root);
 }

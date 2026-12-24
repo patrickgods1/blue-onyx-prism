@@ -22,17 +22,10 @@ fn probed_store(free: &Arc<AtomicU64>, shared: &Arc<Mutex<Status>>) -> Store {
     )
 }
 
-pub(crate) struct Tmp(pub PathBuf);
+pub(crate) struct Tmp(pub crate::test_dirs::TempDir);
 impl Tmp {
     pub(crate) fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("bop-collect-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Self(crate::test_dirs::TempDir::new("collect"))
     }
 }
 
@@ -968,7 +961,7 @@ fn a_failed_index_append_leaves_no_image_or_sidecar() {
         Handled::Dropped(Dropped::Disk)
     );
     let mut left = Vec::new();
-    let mut todo = vec![tmp.0.clone()];
+    let mut todo = vec![tmp.0.to_path_buf()];
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
@@ -1873,12 +1866,13 @@ fn the_default_folder_is_made_and_a_new_choice_ends_a_missing_one() {
 /// A store with one saved frame, the caps a pass deletes it under, and the dataset's label lock held
 /// by another program.
 struct Held {
-    tmp: Tmp,
     shared: Arc<Mutex<Status>>,
     st: Store,
     tight: CollectSettings,
     rel: String,
     lock: std::fs::File,
+    /// Last: the files above are closed when it goes.
+    tmp: Tmp,
 }
 
 impl Held {
@@ -2265,7 +2259,7 @@ fn a_frame_written_right_after_a_clean_up_is_in_the_sizes_too() {
         }
         let mut tight = (*s).clone();
         tight.max_bytes = 1;
-        let dir = tmp.0.clone();
+        let dir = tmp.0.to_path_buf();
         st.hook = Some((
             moment,
             Box::new(move || foreign(&dir, "ir/gate/2026-01-01", &format!("{STEM}1"))),

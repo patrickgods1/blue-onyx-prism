@@ -6,10 +6,8 @@ use super::*;
 use crate::config::Config;
 use std::path::Path;
 
-pub(super) fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-sweep-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+pub(super) fn tmp(tag: &str) -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new(&format!("sweep-{tag}"))
 }
 
 pub(super) fn put(p: &Path, n: usize) {
@@ -77,7 +75,6 @@ fn staging_goes_unless_a_run_holds_it() {
     assert!(!busy::marker_of(&models.join(".gone.train-staging")).exists());
     assert!(models.join("keep.onnx").is_file());
     drop(held);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -111,7 +108,6 @@ fn crashed_import_and_overlap_work_goes_kept_and_running_work_stays() {
         [&kept]
     );
     drop(hold);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -128,7 +124,10 @@ fn the_near_dataset_folder_lies_beside_the_review_folder_never_inside_a_dataset(
         None
     );
     // A dataset folder that holds the parent (a drive root): none either.
-    assert_eq!(near_dataset_base(&ds, &[root.clone(), ds.clone()]), None);
+    assert_eq!(
+        near_dataset_base(&ds, &[root.to_path_buf(), ds.clone()]),
+        None
+    );
     let s = settings(&root);
     let dirs = s.dataset_dirs();
     assert_eq!(
@@ -137,7 +136,6 @@ fn the_near_dataset_folder_lies_beside_the_review_folder_never_inside_a_dataset(
             .filter_map(|d| near_dataset_base(d, &dirs))
             .collect::<Vec<_>>()
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -191,7 +189,6 @@ fn a_crashed_dataset_checks_fold_folder_near_the_dataset_goes_like_its_work_fold
             .iter()
             .any(|w| w.dir == base.join("refine/20261118-5"))
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -217,7 +214,6 @@ fn an_export_is_removed_by_name_only() {
     assert_eq!(r.bytes, 8);
     assert!(!t.join("exports/e1").exists());
     assert!(t.join("exports/notes/readme.txt").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -239,7 +235,6 @@ fn old_logs_keep_the_newest_and_todays() {
         old_logs(&root, SystemTime::now()).is_empty(),
         "written today"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 1: a stop between two items ends the sweep there; what it did not
@@ -284,7 +279,6 @@ fn a_stopped_sweep_ends_between_items_and_the_next_one_goes_on() {
     assert!(!rep.stopped);
     assert_eq!(rep.removed.len(), 2);
     assert!(crashed.iter().all(|d| !d.exists()));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -328,7 +322,6 @@ fn a_full_sweep_never_touches_data() {
     for p in &data {
         assert!(p.is_file(), "{} must stay", p.display());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 32 lowercase hex digits, as a scratch folder's id.
@@ -428,7 +421,6 @@ fn a_crashed_exports_scratch_goes_a_running_or_kept_one_stays() {
     assert_eq!(rep.removed.len(), 1, "{rep:?}");
     assert!(!again.exists());
     drop(hold);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// An export into a folder of the user's choice is found through its record: a crashed one
@@ -506,7 +498,6 @@ fn an_export_elsewhere_is_found_through_its_record() {
     );
     assert!(rec_other.is_file(), "young");
     drop(hold);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2 (RA-071, RA-056c): a crashed run's staging in an install folder a run
@@ -581,7 +572,6 @@ fn staging_in_an_install_folder_a_run_names_goes_too() {
         .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
         .count();
     assert_eq!(aside, 0, "never moved aside");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2 (RA-045): once the last crashed fold folder near the dataset is
@@ -621,7 +611,6 @@ fn the_empty_near_folders_go_with_the_last_crashed_fold_folder() {
     sweep_work(&s, &mut rep);
     assert!(!base.join("refine").exists());
     assert!(base.join("notes.txt").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2 (RA-066, RA-065): temporary files in the dataset and review folders'
@@ -665,7 +654,6 @@ fn temps_in_spots_refine_and_a_separate_review_folders_days_go() {
     for p in &kept {
         assert!(p.exists(), "{} should stay", p.display());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 4: annotated image saves go through `fsx::write_atomic`, so a crash
@@ -694,7 +682,6 @@ fn temps_in_the_saved_image_folder_go_once_old() {
     let empty = Settings::for_config(&c).temp_dirs();
     c.save_image_path = None;
     assert_eq!(empty, Settings::for_config(&c).temp_dirs());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Hold `tools/.model-export.lock` as an export or a training setup does.
@@ -766,5 +753,4 @@ fn a_left_uv_cache_goes_once_old_while_the_export_lock_is_free() {
     assert_eq!(super::super::total(&rep.removed), 7);
     assert!(!p.uv_cache.exists());
     assert!(p.lock_file().is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }

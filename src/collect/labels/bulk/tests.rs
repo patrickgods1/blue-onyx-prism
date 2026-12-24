@@ -28,7 +28,7 @@ fn listed_counts_all_and_a_dry_run_names_the_first() {
 #[test]
 fn a_spot_everywhere_takes_only_that_cameras_unreviewed_frames_of_its_size() {
     use super::super::repeats::{ACCEPT_SPOT_IOU, REJECT_SPOT_IOU, Spot, Verdict};
-    let dir = std::env::temp_dir().join(format!("bop-spot-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("spot");
     let car = || auto_box("car", 0.4, Triage::Review); // at [2, 2, 30, 40]
     let mut shifted = car();
     shifted.bbox = [3.0, 2.0, 31.0, 40.0];
@@ -143,13 +143,12 @@ fn a_spot_everywhere_takes_only_that_cameras_unreviewed_frames_of_its_size() {
         (lg.boxes[0].state, lg.boxes[1].state),
         (BoxState::Accepted, BoxState::Pending)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_spot_everywhere_takes_frames_never_opened_as_the_page_shows_them() {
     use super::super::repeats::{REJECT_SPOT_IOU, Spot, Verdict};
-    let dir = std::env::temp_dir().join(format!("bop-spot-new-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("spot-new");
     // A frame with only its sidecar (no label file): the model's car at the spot.
     let rel = put_frame(&dir, "fresh", None, vec![]);
     let frame = Frame::resolve(&dir, &rel).unwrap();
@@ -185,12 +184,11 @@ fn a_spot_everywhere_takes_frames_never_opened_as_the_page_shows_them() {
     assert_eq!(l.status, Status::Unreviewed);
     assert_eq!(l.boxes[0].state, BoxState::Rejected);
     assert!(l.repeat_spot);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn pending_boxes_under_the_size_floor_are_dismissed_by_the_rule() {
-    let dir = std::env::temp_dir().join(format!("bop-floor-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("floor");
     // 64 x 48 frames; at input 384 a box 1 px wide is 6 px, the floor 10.
     let floor = super::super::SizeFloor {
         px: 10.0,
@@ -335,12 +333,11 @@ fn pending_boxes_under_the_size_floor_are_dismissed_by_the_rule() {
         labels_of(&dir, &g).boxes[0].is_size_floor_dismissal()
             != labels_of(&dir, &h2).boxes[0].is_size_floor_dismissal()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn size_floor_dismissals_the_floor_no_longer_covers_come_back_pending() {
-    let dir = std::env::temp_dir().join(format!("bop-floor-back-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("floor-back");
     // 64 x 48 frames at input 384: 1 px wide is 6 px, 2 px wide 12 px.
     let floor = |px: f32| super::super::SizeFloor { px, input: 384 };
     let at = |label: &str, w: f32| {
@@ -390,7 +387,6 @@ fn size_floor_dismissals_the_floor_no_longer_covers_come_back_pending() {
     assert_eq!(labels_of(&dir, &a).boxes[0].state, BoxState::Pending);
     assert!(labels_of(&dir, &s).boxes[0].is_dismissed());
     assert_eq!(labels_of(&dir, &r), lr);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -721,8 +717,8 @@ fn reopened(dir: &Path, stem: &str, boxes: Vec<super::super::LabelBox>) -> Strin
 
 #[test]
 fn restore_takes_only_reopened_frames_with_nothing_pending() {
-    let root = std::env::temp_dir().join(format!("bop-restore-{}", uuid::Uuid::new_v4()));
-    let dir = root.as_path();
+    let root = crate::test_dirs::TempDir::unmade("restore");
+    let dir = &*root;
     let any = Filters {
         status: StatusFilter::Any,
         ..Filters::default()
@@ -779,7 +775,6 @@ fn restore_takes_only_reopened_frames_with_nothing_pending() {
         bulk_restore_reopened(dir, &any, 500, false, &|_| true).eligible,
         0
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -801,8 +796,8 @@ fn restore_checks_again_under_the_lock_and_honours_the_scope() {
     assert!(!f.repeat_spot, "as a save clears it");
     assert_eq!(restore_reopened(&mut f), 0, "reviewed already");
 
-    let root = std::env::temp_dir().join(format!("bop-restore-{}", uuid::Uuid::new_v4()));
-    let dir = root.as_path();
+    let root = crate::test_dirs::TempDir::unmade("restore");
+    let dir = &*root;
     let any = Filters::default();
     let a = reopened(dir, "a", vec![]);
     let b = reopened(dir, "b", vec![]);
@@ -817,12 +812,11 @@ fn restore_checks_again_under_the_lock_and_honours_the_scope() {
             .count(),
         1
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn overlaps_left_reviewed_leaves_out_unreviewed_frames() {
-    let dir = std::env::temp_dir().join(format!("bop-stacked-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("stacked");
     let (a, small) = ([0.0, 0.0, 40.0, 40.0], [5.0, 5.0, 25.0, 25.0]);
     let reviewed = put_frame(&dir, "r", None, vec![car_at(a, 0.9), car_at(small, 0.3)]);
     put_frame(&dir, "u", None, vec![car_at(a, 0.9), car_at(small, 0.3)]);
@@ -831,14 +825,13 @@ fn overlaps_left_reviewed_leaves_out_unreviewed_frames() {
     let w = wanted(&cl, &[]);
     let o = bulk_reject_stacked(&dir, &Filters::default(), &w, 100, true, &|_| true);
     assert_eq!((o.overlaps_left, o.overlaps_left_reviewed), (2, 1));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn stacked_duplicates_go_on_reviewed_frames_which_stay_reviewed() {
     use super::super::RejectReason;
     use super::super::stacks::DUPLICATE_REASON;
-    let dir = std::env::temp_dir().join(format!("bop-stacked-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("stacked");
     let (a, near, small) = (
         [0.0, 0.0, 40.0, 40.0],
         [0.0, 0.0, 40.0, 38.0],
@@ -965,13 +958,12 @@ fn stacked_duplicates_go_on_reviewed_frames_which_stay_reviewed() {
         .map(|f| labels_of(&dir, f))
         .collect();
     assert_eq!(now, settled);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_restored_frame_is_checked_again_only_if_it_was_before() {
-    let root = std::env::temp_dir().join(format!("bop-restore-{}", uuid::Uuid::new_v4()));
-    let dir = root.as_path();
+    let root = crate::test_dirs::TempDir::unmade("restore");
+    let dir = &*root;
     let (a, near) = ([0.0, 0.0, 40.0, 40.0], [0.0, 0.0, 40.0, 38.0]);
     let cars = || vec![car_at(a, 0.9), car_at(near, 0.4)];
     let kept = reopened(dir, "a", cars());
@@ -1000,13 +992,12 @@ fn a_restored_frame_is_checked_again_only_if_it_was_before() {
     assert_eq!(o.outcome.done_count, 1, "only the frame nobody checked");
     assert_eq!(labels_of(dir, &kept).boxes[1].state, BoxState::Accepted);
     assert_eq!(labels_of(dir, &open).boxes[1].state, BoxState::Rejected);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn accepting_a_repeat_only_frame_keeps_a_check_from_before_the_reopen() {
-    let root = std::env::temp_dir().join(format!("bop-repeat-check-{}", uuid::Uuid::new_v4()));
-    let dir = root.as_path();
+    let root = crate::test_dirs::TempDir::unmade("repeat-check");
+    let dir = &*root;
     let (a, near) = ([0.0, 0.0, 40.0, 40.0], [0.0, 0.0, 40.0, 38.0]);
     let cars = || vec![car_at(a, 0.9), car_at(near, 0.4)];
     let kept = reopened(dir, "a", cars());
@@ -1027,12 +1018,11 @@ fn accepting_a_repeat_only_frame_keeps_a_check_from_before_the_reopen() {
     let l = labels_of(dir, &open);
     assert_eq!(l.status, Status::Reviewed);
     assert!(!l.overlaps_checked && !l.checked_before_reopen, "{l:?}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn the_limit_and_a_reviewers_check_hold_the_stacked_reject_back() {
-    let dir = std::env::temp_dir().join(format!("bop-stacked-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("stacked");
     let (a, near) = ([0.0, 0.0, 40.0, 40.0], [0.0, 0.0, 40.0, 38.0]);
     let first = put_frame(&dir, "a", None, vec![car_at(a, 0.9), car_at(near, 0.4)]);
     let second = put_frame(&dir, "b", None, vec![car_at(a, 0.9), car_at(near, 0.4)]);
@@ -1060,13 +1050,12 @@ fn the_limit_and_a_reviewers_check_hold_the_stacked_reject_back() {
     assert_eq!(labels_of(&dir, &second).boxes[1].state, BoxState::Accepted);
     assert_eq!(labels_of(&dir, &kept).boxes[1].state, BoxState::Accepted);
     assert_eq!(labels_of(&dir, &skipped).boxes[1].state, BoxState::Accepted);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_stacked_reject_invalidates_the_cameras_history() {
     use super::super::repeats::history;
-    let dir = std::env::temp_dir().join(format!("bop-stacked-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("stacked");
     let (a, near) = ([0.0, 0.0, 40.0, 40.0], [0.0, 0.0, 40.0, 38.0]);
     put_frame(&dir, "a", None, vec![car_at(a, 0.9), car_at(near, 0.4)]);
     assert_eq!(history(&dir, "cam").decisions.len(), 2);
@@ -1082,13 +1071,12 @@ fn a_stacked_reject_invalidates_the_cameras_history() {
     assert_eq!(o.outcome.done_count, 1);
     // Seen at once, and the duplicate is no decision on the spot.
     assert_eq!(history(&dir, "cam").decisions.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_bulk_accept_rejects_pending_duplicates_and_keeps_explicit_accepts() {
     use super::super::RejectReason;
-    let dir = std::env::temp_dir().join(format!("bop-stacked-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("stacked");
     let (a, near) = ([0.0, 0.0, 40.0, 40.0], [0.0, 0.0, 40.0, 38.0]);
     let pending = |bbox: [f32; 4], score: f32| {
         let mut b = auto_box("car", score, Triage::Accept);
@@ -1140,7 +1128,6 @@ fn the_bulk_accept_rejects_pending_duplicates_and_keeps_explicit_accepts() {
         f.boxes.iter().map(|b| b.state).collect::<Vec<_>>(),
         [BoxState::Accepted, BoxState::Accepted, BoxState::Rejected]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1157,7 +1144,7 @@ fn outcome_lists_are_capped_and_counts_exact() {
 
 #[test]
 fn bulk_reject_and_accept_on_disk_with_a_scope() {
-    let dir = std::env::temp_dir().join(format!("bop-bulk-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk");
     let a = put_frame(
         &dir,
         "a",
@@ -1233,12 +1220,11 @@ fn bulk_reject_and_accept_on_disk_with_a_scope() {
         (1, 1),
         "a is reviewed: left alone"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn bulk_unwanted_rejects_on_disk_and_counts_reviewed_frames() {
-    let dir = std::env::temp_dir().join(format!("bop-bulk-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk");
     let u = put_frame(
         &dir,
         "u",
@@ -1308,7 +1294,6 @@ fn bulk_unwanted_rejects_on_disk_and_counts_reviewed_frames() {
         reviewed_with_unwanted(&dir, &w),
         ReviewedUnwanted::default()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn dismissed(label: &str) -> super::super::LabelBox {
@@ -1340,7 +1325,7 @@ fn the_bulk_edits_leave_dismissed_boxes_as_they_are() {
 
 #[test]
 fn no_bulk_save_passes_over_a_dismissed_box() {
-    let dir = std::env::temp_dir().join(format!("bop-dismissed-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("dismissed");
     let sure = auto_box("car", 0.9, Triage::Accept);
     let clean = put_frame(&dir, "a", None, vec![sure.clone()]);
     let held = put_frame(&dir, "b", None, vec![sure, dismissed("dog")]);
@@ -1367,12 +1352,11 @@ fn no_bulk_save_passes_over_a_dismissed_box() {
     super::super::write(&frame.labels, &l).unwrap();
     let o = bulk_accept_repeats(&dir, &f, &classes, 500, "t", false, &|_| true);
     assert_eq!(o.done_count, 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_bulk_accept_never_accepts_a_hidden_or_unlisted_box() {
-    let dir = std::env::temp_dir().join(format!("bop-bulk-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk");
     let classes = vec!["person".to_string(), "car".to_string(), "cat".to_string()];
     let hidden = vec!["cat".to_string()];
     // Far apart so that no box is a duplicate of another.
@@ -1416,7 +1400,6 @@ fn a_bulk_accept_never_accepts_a_hidden_or_unlisted_box() {
             (BoxState::Rejected, Some(OTHER_CLASS_REASON)),
         ]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn drawn_box(label: &str) -> super::super::LabelBox {
@@ -1455,7 +1438,7 @@ fn the_reviewed_reject_counts_the_boxes_drawn_by_hand() {
         (vec![drawn_box("car"), drawn_box("car")], 2, 2),
         (vec![accepted("car")], 1, 0),
     ] {
-        let dir = std::env::temp_dir().join(format!("bop-drawn-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dirs::TempDir::unmade("drawn");
         let rel = put_frame(&dir, "r", None, vec![]);
         let frame = Frame::resolve(&dir, &rel).unwrap();
         let kept = boxes.len();
@@ -1482,7 +1465,6 @@ fn the_reviewed_reject_counts_the_boxes_drawn_by_hand() {
         // Past the limit nothing is counted as done.
         let o = bulk_reject_unwanted(&dir, &w, Scope::Reviewed, 0, false);
         assert_eq!((o.boxes, o.drawn), (0, 0));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1490,7 +1472,7 @@ fn the_reviewed_reject_counts_the_boxes_drawn_by_hand() {
 /// says: nothing on it is counted, and its label file is not written.
 #[test]
 fn a_frame_with_only_unwanted_boxes_is_left_untouched_by_the_accept() {
-    let dir = std::env::temp_dir().join(format!("bop-accept-left-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("accept-left");
     let classes = vec!["car".to_string(), "cat".into()];
     let auto = |label: &str| vec![auto_box(label, 0.9, Triage::Accept)];
     put_frame(&dir, "a", None, auto("car"));
@@ -1520,14 +1502,13 @@ fn a_frame_with_only_unwanted_boxes_is_left_untouched_by_the_accept() {
     for (file, bytes) in &left {
         assert_eq!(&std::fs::read(file).unwrap(), bytes, "{}", file.display());
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// D3: the accept's dry run counts the boxes by the code that accepts: frames within the limit
 /// only, a frame that would fail not among the accepted.
 #[test]
 fn the_accepts_dry_run_counts_what_the_run_then_does() {
-    let dir = std::env::temp_dir().join(format!("bop-accept-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("accept");
     let classes = vec!["person".to_string(), "car".into(), "cat".into()];
     let at = |label: &str, x: f32| {
         let mut b = auto_box(label, 0.9, Triage::Accept);
@@ -1583,7 +1564,6 @@ fn the_accepts_dry_run_counts_what_the_run_then_does() {
             o.failed
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Task 3 of D3: a frame the accept leaves does not use up the limit, so such frames at the head
@@ -1591,7 +1571,7 @@ fn the_accepts_dry_run_counts_what_the_run_then_does() {
 /// accept one.
 #[test]
 fn frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit() {
-    let dir = std::env::temp_dir().join(format!("bop-accept-limit-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("accept-limit");
     let classes = vec!["car".to_string(), "cat".into()];
     let filters = Filters {
         source: queue::QueueSource::All,
@@ -1870,7 +1850,7 @@ fn varied_folder(dir: &Path, n: usize) {
 #[test]
 fn the_box_edits_do_what_their_dry_run_counts_in_the_order_they_list() {
     use super::super::repeats::{REJECT_SPOT_IOU, Spot, Verdict};
-    let dir = std::env::temp_dir().join(format!("bop-bulk-all-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk-all");
     varied_folder(&dir, KINDS * 14);
     let classes = ["person", "car", "cat", "potted plant"].map(String::from);
     let hidden = ["cat".to_string()];
@@ -1894,7 +1874,7 @@ fn the_box_edits_do_what_their_dry_run_counts_in_the_order_they_list() {
     };
     let any = |_: &str| true;
     let no = Verdict::Reject(None);
-    let (dir, all, any) = (dir.as_path(), &all, &any);
+    let (dir, all, any) = (&*dir, &all, &any);
     type Act<'a> = Box<dyn Fn(usize, bool) -> BulkOutcome + 'a>;
     let queued: [(&str, Act<'_>); 6] = [
         (
@@ -1973,13 +1953,12 @@ fn the_box_edits_do_what_their_dry_run_counts_in_the_order_they_list() {
             files.into_iter().map(|(rel, _)| rel).collect()
         });
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The accept of repeat-only frames saves the first `limit` of the queue's order and leaves the rest.
 #[test]
 fn accepting_repeats_takes_the_first_frames_of_the_queue_up_to_the_limit() {
-    let dir = std::env::temp_dir().join(format!("bop-bulk-repeats-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk-repeats");
     varied_folder(&dir, KINDS * 14);
     let filters = Filters {
         source: queue::QueueSource::All,
@@ -2003,14 +1982,13 @@ fn accepting_repeats_takes_the_first_frames_of_the_queue_up_to_the_limit() {
     assert_eq!((o.eligible, o.failed_count), (order.len(), 0));
     assert_eq!((o.done_count, &o.done[..]), (3, &order[..3]));
     assert_eq!(waiting(), order[3..], "the rest waits, in its order");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The find only says where to look: a frame a person decided after it is edited as it is now, under
 /// the write lock. `keep` runs between the find and the edits.
 #[test]
 fn a_frame_decided_after_the_find_is_left_as_it_is() {
-    let dir = std::env::temp_dir().join(format!("bop-bulk-late-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("bulk-late");
     let low = || auto_box("car", 0.1, Triage::Review);
     let yes = || auto_box("car", 0.9, Triage::Accept);
     let [a, b] = ["a", "b"].map(|s| put_frame(&dir, s, None, vec![low(), low()]));
@@ -2065,5 +2043,4 @@ fn a_frame_decided_after_the_find_is_left_as_it_is() {
     let why = "it changed since the list was built and needs a look; review it by hand";
     assert_eq!(o.failed, [format!("{e}: {why}")]);
     assert_eq!(labels_of(&dir, &e), new_box);
-    std::fs::remove_dir_all(&dir).unwrap();
 }

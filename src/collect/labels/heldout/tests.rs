@@ -280,19 +280,11 @@ fn the_guard_never_moves_a_listed_day_to_train() {
 // ---------------------------------------------------------------------------------------------
 
 /// A temporary folder, removed on drop.
-struct Tmp(PathBuf);
+struct Tmp(crate::test_dirs::TempDir);
 
 impl Tmp {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("bop-heldout-{tag}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Self(crate::test_dirs::TempDir::new(&format!("heldout-{tag}")))
     }
 }
 
@@ -614,7 +606,7 @@ fn a_newer_or_damaged_list_refuses_the_export_and_stays_as_it_is() {
 #[test]
 fn an_update_waits_for_a_lock_another_holder_has() {
     let t = Tmp::new("lock");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     let held = std::fs::File::create(dir.join(LOCK_FILE)).unwrap();
     fs4::FileExt::try_lock(&held).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -648,7 +640,7 @@ fn an_update_waits_for_a_lock_another_holder_has() {
 #[test]
 fn a_lock_held_past_the_wait_refuses_and_writes_nothing() {
     let t = Tmp::new("busy");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     let held = std::fs::File::create(dir.join(LOCK_FILE)).unwrap();
     fs4::FileExt::try_lock(&held).unwrap();
     let groups = set(&val_days("back", 1));
@@ -669,7 +661,7 @@ fn a_lock_held_past_the_wait_refuses_and_writes_nothing() {
 #[test]
 fn a_lock_that_cannot_work_refuses_only_days_to_add() {
     let t = Tmp::new("broken");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     // Something at the lock's path that cannot be opened as a file.
     std::fs::create_dir(dir.join(LOCK_FILE)).unwrap();
     let back = val_days("back", 1);
@@ -724,7 +716,7 @@ fn a_day_listed_twice_counts_once() {
 fn a_lock_file_it_may_only_read_still_locks() {
     use std::os::unix::fs::PermissionsExt;
     let t = Tmp::new("read-only-lock");
-    let dir = t.0.clone();
+    let dir = t.0.to_path_buf();
     let lock = dir.join(LOCK_FILE);
     std::fs::write(&lock, b"").unwrap();
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();

@@ -477,7 +477,7 @@ fn a_frame_sent_back_during_an_export_is_exported_once_and_keeps_its_image() {
 
 #[test]
 fn a_filtered_export_keeps_other_class_boxes_and_records_the_filter() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     put_reviewed(
         &dir,
@@ -593,7 +593,6 @@ fn a_filtered_export_keeps_other_class_boxes_and_records_the_filter() {
         .is_err()
     );
     assert!(!root.join("four").exists() && !root.join("five").exists());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -803,7 +802,7 @@ fn a_box_under_the_size_floor_is_exported_as_an_unsure_box_is() {
 
 #[test]
 fn an_export_with_a_size_floor_changes_no_label_file_and_says_what_it_did() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     // 64 x 48 frames at 384: 1 px wide is 6 px, under the floor of 10.
     let tiny = |label: &str| lb(label, [1.0, 1.0, 2.0, 9.0], BoxState::Accepted);
@@ -920,12 +919,11 @@ fn an_export_with_a_size_floor_changes_no_label_file_and_says_what_it_did() {
         .find(|f| f.image.ends_with("day.drive.2026-10-21.a.jpg"))
         .unwrap();
     assert_eq!((a.boxes.len(), a.ignore.len()), (1, 1));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn floor_counts_name_the_boxes_an_export_would_turn_into_ignore_regions() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     let tiny = |label: &str| lb(label, [1.0, 1.0, 2.0, 9.0], BoxState::Accepted);
     let big = |label: &str| lb(label, [30.0, 4.0, 60.0, 40.0], BoxState::Accepted);
@@ -959,12 +957,11 @@ fn floor_counts_name_the_boxes_an_export_would_turn_into_ignore_regions() {
     );
     assert_eq!(c.under, BTreeMap::from([("person".to_string(), 2)]));
     assert_eq!((c.frames_with, c.frames_only), (2, 1));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn hard_negatives_carry_the_reject_reason() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     put_reviewed(
         &dir,
@@ -1039,7 +1036,6 @@ fn hard_negatives_carry_the_reject_reason() {
         reasons,
         [&serde_json::json!("insect_web"), &serde_json::Value::Null]
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1099,7 +1095,7 @@ pub(super) fn names_in(p: &Path) -> Vec<String> {
 #[test]
 fn a_failed_export_leaves_nothing_that_looks_valid() {
     for name in [IGNORE_FILE, FRAMES_FILE, "export.json", "classes.txt"] {
-        let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dirs::TempDir::unmade("export");
         let dir = root.join("dataset");
         put_reviewed(
             &dir,
@@ -1129,7 +1125,6 @@ fn a_failed_export_leaves_nothing_that_looks_valid() {
         run(&dir, &classes(), &all_formats(chosen.clone())).unwrap_err();
         fail_write(None);
         assert_eq!(names_in(&chosen), Vec::<String>::new(), "{name}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -1137,7 +1132,7 @@ fn a_failed_export_leaves_nothing_that_looks_valid() {
 // before the walk and before the held-out list is read or grown.
 #[test]
 fn a_refused_request_walks_nothing_and_leaves_the_list_alone() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     for (date, stem) in [("2026-10-21", "a"), ("2026-10-22", "b")] {
         put_reviewed(
@@ -1186,14 +1181,13 @@ fn a_refused_request_walks_nothing_and_leaves_the_list_alone() {
     );
     assert!(!dir.join(heldout::FILE).exists(), "the list is left alone");
     assert!(!root.join("out").exists());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 1: an export stopped by the service, or cut by a panic, leaves no
 /// `.building-*` folder (and a stop during the walk leaves the held-out list alone).
 #[test]
 fn a_stopped_or_panicking_export_leaves_no_staging_behind() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     for stem in ["a", "b", "c"] {
         put_reviewed(
@@ -1261,12 +1255,11 @@ fn a_stopped_or_panicking_export_leaves_no_staging_behind() {
     )
     .unwrap();
     assert!(exports.join("walk/export.json").is_file());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_reviewed_frame_that_lost_a_file_is_counted_and_warned_about() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     let reviewed = |stem: &str| {
         put_reviewed(
@@ -1297,14 +1290,13 @@ fn a_reviewed_frame_that_lost_a_file_is_counted_and_warned_about() {
     let e = run(&dir, &classes(), &all_formats(empty.clone())).unwrap_err();
     assert!(format!("{e:#}").contains("keep"), "{e:#}");
     assert!(!empty.exists());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[test]
 fn an_unreadable_day_folder_is_warned_about() {
     use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     for date in ["2026-10-21", "2026-10-22"] {
         put_reviewed(
@@ -1322,7 +1314,6 @@ fn an_unreadable_day_folder_is_warned_about() {
     if std::fs::read_dir(&day).is_ok() {
         // Root reads everything: nothing to show here.
         std::fs::set_permissions(&day, mode(0o755)).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
         return;
     }
     let r = run(&dir, &classes(), &all_formats(root.join("out")));
@@ -1332,7 +1323,6 @@ fn an_unreadable_day_folder_is_warned_about() {
     let text = r.warnings.join("\n");
     assert!(text.contains("2026-10-22"), "{text}");
     assert_eq!((r.lost_frames, r.unreadable_folders), (0, 1));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// N91: a day folder whose listing breaks off part way is said, not exported as if it were whole.
@@ -1393,7 +1383,7 @@ fn an_unreadable_review_queue_is_warned_about() {
 
 #[test]
 fn an_export_into_an_empty_folder_keeps_the_folder_and_publishes_everything() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     put_reviewed(
         &dir,
@@ -1449,7 +1439,6 @@ fn an_export_into_an_empty_folder_keeps_the_folder_and_publishes_everything() {
         let report = std::fs::read_to_string(out.join("export.json")).unwrap();
         assert!(!report.contains("building"), "{report}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Every file under `dir`, relative, `/`-separated, sorted.

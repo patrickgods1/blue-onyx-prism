@@ -340,7 +340,7 @@ fn unsure_and_reject_reason_round_trip_and_normalize_keeps_them_where_they_belon
 
 #[test]
 fn label_file_round_trips_and_atomic_write() {
-    let dir = std::env::temp_dir().join(format!("bop-labels-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("labels");
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("a.labels.json");
     assert_eq!(read(&p).unwrap(), None);
@@ -375,7 +375,6 @@ fn label_file_round_trips_and_atomic_write() {
         (m.version, m.status, m.boxes.len()),
         (1, Status::Skipped, 0)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn auto(label: &str, b: [f32; 4]) -> LabelBox {
@@ -497,7 +496,7 @@ fn the_reject_the_rest_mark_stays_only_on_a_rejected_box() {
 
 #[test]
 fn frames_waiting_for_review_are_not_pruned() {
-    let dir = std::env::temp_dir().join(format!("bop-awaits-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("awaits");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.labels.json");
     let pending = tests_support::auto_box("person");
@@ -518,7 +517,6 @@ fn frames_waiting_for_review_are_not_pruned() {
     };
     write(&path, &done).unwrap();
     assert!(!is_protected(&path));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -814,7 +812,7 @@ fn iou_and_clamp() {
 
 #[test]
 fn frames_resolve_only_inside_the_dataset() {
-    let dir = std::env::temp_dir().join(format!("bop-frame-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("frame");
     let day = dir.join("ir/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     let stem = "20261022T010203004Z_abcd";
@@ -849,7 +847,6 @@ fn frames_resolve_only_inside_the_dataset() {
         std::os::unix::fs::symlink("/etc/hosts", &f.labels).unwrap();
         assert!(Frame::resolve(&dir, &rel).is_none(), "symlinked label file");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A pending model box of `origin` with `triage` (and a class suggestion when given).
@@ -1081,7 +1078,7 @@ fn auto_run_classes_cover_a_later_run() {
 
 #[test]
 fn revisions_update_and_checked_writes() {
-    let dir = std::env::temp_dir().join(format!("bop-labels-rev-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("labels-rev");
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("a.labels.json");
     assert_eq!(revision(&p).unwrap(), "");
@@ -1134,7 +1131,6 @@ fn revisions_update_and_checked_writes() {
         })
         .unwrap()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A box a labelers run dismissed.
@@ -1382,7 +1378,7 @@ fn retention_keeps_a_persons_work_and_nothing_else() {
 
 #[test]
 fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
-    let dir = std::env::temp_dir().join(format!("bop-prot-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("prot");
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("a.labels.json");
     assert!(!is_protected(&p), "no label file");
@@ -1404,7 +1400,6 @@ fn a_frame_is_never_deleted_past_a_save_and_unreadable_labels_protect_it() {
         path_of_frame(Path::new("d/x_1.jpg")),
         Path::new("d/x_1.labels.json")
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// D1: an aside is no label file, no stray image and nothing retention deletes, and the
@@ -1430,8 +1425,8 @@ fn a_damaged_file_set_aside_is_taken_for_nothing_else() {
 }
 
 /// A label file in the dataset layout under a new folder: (dataset folder, its path).
-pub(super) fn laid_out_label_file(tag: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("bop-labels-{tag}-{}", uuid::Uuid::new_v4()));
+pub(super) fn laid_out_label_file(tag: &str) -> (crate::test_dirs::TempDir, PathBuf) {
+    let dir = crate::test_dirs::TempDir::unmade(&format!("labels-{tag}"));
     let day = dir.join("ir/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     (dir, day.join(format!("x{LABELS_SUFFIX}")))
@@ -1462,7 +1457,7 @@ fn label_lock_child() {
 #[test]
 fn two_processes_never_lose_each_others_writes() {
     const WRITES: usize = 150;
-    let (dir, path) = laid_out_label_file("two-processes");
+    let (_dir, path) = laid_out_label_file("two-processes");
     let children: Vec<_> = (0..2)
         .map(|_| {
             std::process::Command::new(std::env::current_exe().unwrap())
@@ -1474,12 +1469,13 @@ fn two_processes_never_lose_each_others_writes() {
                 .unwrap()
         })
         .collect();
-    for mut c in children {
-        assert!(c.wait().unwrap().success());
+    // All of them first: none may still write when a failed one ends the test.
+    let ended: Vec<_> = children.into_iter().map(|mut c| c.wait()).collect();
+    for c in ended {
+        assert!(c.unwrap().success());
     }
     let boxes = read(&path).unwrap().unwrap().boxes.len();
     assert_eq!(boxes, 2 * WRITES, "writes of the other process were lost");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1502,7 +1498,6 @@ fn a_write_waits_for_the_lock_another_handle_holds() {
     fs4::FileExt::unlock(&held).unwrap();
     rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     assert_eq!(read(&path).unwrap().unwrap().boxes.len(), 1);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// EACCES on the folder must not read as a camera with no spot memory: the next write would
@@ -1522,7 +1517,6 @@ fn a_spots_store_that_cannot_be_reached_is_an_error_not_an_empty_store() {
     std::fs::set_permissions(&folder, mode(0o755)).unwrap();
     // Root reads everything: nothing to show then.
     assert!(!denied || read.is_err(), "{read:?}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// `<stem>.jpg` and `<stem>.json` in `day`.
@@ -1556,7 +1550,7 @@ fn agree(dir: &Path, walker: &mut layout::Walker<'_>, rel: &str) -> bool {
 
 #[test]
 fn a_walker_answers_what_resolve_answers() {
-    let tmp = std::env::temp_dir().join(format!("bop-walker-{}", uuid::Uuid::new_v4()));
+    let tmp = crate::test_dirs::TempDir::unmade("walker");
     let dir = tmp.join("data");
     let day = dir.join("ir/cam/2026-10-22");
     frame_files(&day, "plain");
@@ -1678,12 +1672,11 @@ fn a_walker_answers_what_resolve_answers() {
         &mut walker,
         &at("ir/cam/2026-10-22", "plain")
     ));
-    let _ = std::fs::remove_dir_all(tmp);
 }
 
 #[test]
 fn one_cameras_label_files_are_what_filtering_all_of_them_gives() {
-    let tmp = std::env::temp_dir().join(format!("bop-camera-{}", uuid::Uuid::new_v4()));
+    let tmp = crate::test_dirs::TempDir::unmade("camera");
     let dir = tmp.join("data");
     for (scene, camera, date, stem) in [
         ("ir", "cam", "2026-10-21", "a"),
@@ -1732,12 +1725,11 @@ fn one_cameras_label_files_are_what_filtering_all_of_them_gives() {
         assert!(camera_label_files(&dir, bad).is_empty(), "{bad}");
     }
     assert!(camera_label_files(&tmp.join("no-such-folder"), "cam").is_empty());
-    let _ = std::fs::remove_dir_all(tmp);
 }
 
 #[test]
 fn a_label_file_keeps_its_frame_by_the_listing_or_by_a_look() {
-    let dir = std::env::temp_dir().join(format!("bop-listing-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("listing");
     let day = dir.join("ir/cam/2026-10-22");
     frame_files(&day, "kept");
     frame_files(&day, "orphan");
@@ -1774,7 +1766,6 @@ fn a_label_file_keeps_its_frame_by_the_listing_or_by_a_look() {
     orphans.sort_unstable();
     assert_eq!(rels(&scan.files), files);
     assert_eq!(rels(&scan.orphans), orphans);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// N91: a day folder whose listing breaks off is named; the label files read so far are listed, and

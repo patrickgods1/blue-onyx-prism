@@ -40,8 +40,29 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         if std::env::var_os("BOP_KEEP_TEST_DIRS").is_none() {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let gone = std::fs::remove_dir_all(&self.0);
+            // A test that failed before it gave a folder its rights back.
+            #[cfg(unix)]
+            if gone.is_err() {
+                give_rights_back(&self.0);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+            #[cfg(not(unix))]
+            let _ = gone;
         }
+    }
+}
+
+/// Every folder under `dir`, itself included, can be listed and emptied again. Links are not followed.
+#[cfg(unix)]
+fn give_rights_back(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        give_rights_back(&entry.path());
     }
 }
 
@@ -178,5 +199,32 @@ mod tests {
             d.to_path_buf()
         };
         assert!(!path.exists());
+    }
+
+    /// Also when a test ended before it gave its folders their rights back; a folder behind a link
+    /// keeps its own.
+    #[cfg(unix)]
+    #[test]
+    fn drop_removes_folders_without_rights() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let outside = TempDir::new("guard-outside");
+        std::fs::write(outside.join("f"), b"x").unwrap();
+        mode(&outside, 0o555);
+        let path = {
+            let d = TempDir::new("guard-rights");
+            std::fs::create_dir_all(d.join("a/b")).unwrap();
+            std::fs::write(d.join("a/b/f"), b"x").unwrap();
+            link_dir(&outside, &d.join("a/link"));
+            mode(&d.join("a/b"), 0o000);
+            mode(&d.join("a"), 0o555);
+            d.to_path_buf()
+        };
+        assert!(!path.exists());
+        assert!(outside.join("f").is_file());
+        let kept = std::fs::metadata(&*outside).unwrap().permissions().mode();
+        assert_eq!(kept & 0o777, 0o555);
     }
 }

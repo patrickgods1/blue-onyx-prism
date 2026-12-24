@@ -40,5 +40,4 @@ fn only_the_first_append_waits_long_for_a_lock_that_stays_held() {
     append_index(&day, &index_line("c", "ir", &[])).unwrap();
     assert!(!marked());
     assert_eq!(read_index(&day.join(INDEX_FILE)).len(), 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
