@@ -851,21 +851,11 @@ fn may_be_reviewed(path: &Path) -> bool {
 
 /// The warning of `lost`, frames that lost a file.
 fn lost_warning(lost: &[String]) -> String {
-    let more = lost.len().saturating_sub(super::bulk::LISTED);
-    let tail = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
     format!(
         "{} reviewed frame(s) left out because the image or sidecar is gone (deleted by hand, or \
-         a folder moved?): {}{tail}. Restore the files, or review other frames, for them to count",
+         a folder moved?): {}. Restore the files, or review other frames, for them to count",
         lost.len(),
-        lost.iter()
-            .take(super::bulk::LISTED)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
+        super::bulk::first_names(lost),
     )
 }
 

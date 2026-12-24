@@ -1,8 +1,8 @@
 //! The record of an X-AnyLabeling export ([`RECORD_FILE`]), in the exported folder itself because
 //! people move that folder: per frame a fingerprint of its labels in Review and one of the shapes
 //! in its file, as they were when both last held the same ([`Entry`]: at the export, then at each
-//! import). [`super::import`] tells from it which side changed since, and which boxes of a frame
-//! nobody had reviewed the file showed ([`Entry::showed`]). The format is in
+//! import). [`super::import`] tells from it which side changed since, and which boxes the file
+//! showed ([`Entry::showed`]). The format is in
 //! `docs/reference/file-formats.md` "X-AnyLabeling export record".
 //!
 //! All fingerprints are hashes of an explicit structure, not of a stored file: boxes in any order,
@@ -16,7 +16,7 @@ use super::{Rect, place_of};
 use crate::model::coco::same_class;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The record's file in an exported `xanylabeling/` folder.
@@ -35,11 +35,10 @@ pub struct Entry {
     shapes: String,
     /// The labels were those of a reviewed frame.
     reviewed: bool,
-    /// The boxes the file of an unreviewed frame showed ([`shape_print`], a blank between two).
-    /// Empty for a reviewed frame, which has no box left to decide, and in a record written before
-    /// this field.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    shown: String,
+    /// The boxes its file showed ([`shape_print`], a blank between two); None in a record written
+    /// before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<String>,
 }
 
 impl Entry {
@@ -47,18 +46,24 @@ impl Entry {
     /// the same) and whose X-AnyLabeling file holds `rects`, `checked` or not.
     pub fn of(labels: Option<&LabelFile>, rects: &[Rect], checked: bool) -> Result<Self> {
         let reviewed = labels.is_some_and(|f| f.status == Status::Reviewed);
-        let mut shown = Vec::new();
-        if !reviewed {
-            for (label, bbox, _, difficult) in rects {
-                shown.push(shape_print(&box_key(label, bbox, *difficult))?);
-            }
-            shown.sort_unstable();
-        }
+        // The labels of a reviewed frame are what its file shows. An import cuts them at the edge of
+        // the image, so they can differ from the shapes, and they are what `showed` is asked about.
+        let training = labels.filter(|_| reviewed).into_iter();
+        let shown = rects
+            .iter()
+            .map(|(label, bbox, _, difficult)| box_key(label, bbox, *difficult))
+            .chain(
+                training
+                    .flat_map(LabelFile::training)
+                    .map(|b| box_key(&b.label, &b.bbox, b.difficult)),
+            )
+            .map(|b| shape_print(&b))
+            .collect::<Result<BTreeSet<_>>>()?;
         Ok(Self {
             labels: labels_print(labels)?,
             shapes: shapes_print(rects, checked)?,
             reviewed,
-            shown: shown.join(" "),
+            shown: Some(shown.into_iter().collect::<Vec<_>>().join(" ")),
         })
     }
 
@@ -67,10 +72,11 @@ impl Entry {
         self.reviewed
     }
 
-    /// The file is known to have shown `b`, as it is now, on a frame nobody had reviewed.
-    pub fn showed(&self, b: &LabelBox) -> Result<bool> {
+    /// Whether the file showed `b` as it is now; None when the record does not say.
+    pub fn showed(&self, b: &LabelBox) -> Result<Option<bool>> {
         let print = shape_print(&box_key(&b.label, &b.bbox, b.difficult))?;
-        Ok(self.shown.split(' ').any(|s| s == print))
+        let shown = self.shown.as_ref();
+        Ok(shown.map(|s| s.split(' ').any(|p| p == print)))
     }
 
     /// The file still holds the shapes and checked state of `now`.
@@ -100,7 +106,7 @@ fn box_key<'a>(label: &'a str, bbox: &[f32; 4], difficult: bool) -> BoxKey<'a> {
 /// Whether a person decided `b` ([`LabelBox::has_human_decision`]). A class name the pre-fill or an
 /// auto-label run only brought to the class list's spelling (`motorbike` to `motorcycle`) is no
 /// decision here, though retention keeps such a frame.
-pub(super) fn is_decided(b: &LabelBox) -> bool {
+fn is_decided(b: &LabelBox) -> bool {
     let respelled = b.source == Source::Model
         && b.model_label
             .as_deref()
