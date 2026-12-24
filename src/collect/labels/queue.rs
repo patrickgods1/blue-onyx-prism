@@ -21,7 +21,8 @@
 //! - `balance`: what `balance=` weighs by ([`BalanceTally`]);
 //! - `rank`: a listed frame ([`Item`]), its uncertainty, the orders and the frame after another
 //!   ([`next_after`]);
-//! - `walk`: the candidates and the walk that builds the queue ([`candidates`], [`build`]);
+//! - `walk`: the candidates and the walk that builds the queue ([`candidates`], [`build`],
+//!   [`listed_map`]);
 //! - `labelled`: walks over label files whichever queue they are in ([`labelled()`], [`reviewed_obs`]);
 //! - `coverage`: where a folder's review stands ([`tally`]).
 
@@ -49,7 +50,7 @@ pub use rank::{Item, Uncertainty, next_after, sort_by_time, sort_items};
 #[cfg(test)]
 pub(crate) use walk::build_legacy;
 pub use walk::{Candidate, Counts, Queue, build, build_every_folder, candidates};
-pub(super) use walk::{by_day, day_of, index_candidates, review_candidates};
+pub(super) use walk::{by_day, day_of, index_candidates, listed_map, review_candidates};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]

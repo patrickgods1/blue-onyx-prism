@@ -10,7 +10,7 @@ use super::balance::{lack, weighed_need};
 use super::coverage::{camera_day, tally_on};
 use super::filters::REFINE_KINDS;
 use super::labelled::over_days_on;
-use super::walk::{Folders, build_on};
+use super::walk::{Folders, build_on, listed_map_on};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -2745,6 +2745,44 @@ fn the_day_by_day_walks_answer_what_one_loop_answers() {
         build(&dir, &Filters::default()).counts.remaining,
         shown.remaining
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_listed_map_lists_what_build_lists_in_its_order_on_any_threads() {
+    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    mixed_folder(&dir);
+    let all = Filters {
+        source: QueueSource::All,
+        status: StatusFilter::Any,
+        ..Filters::default()
+    };
+    for order in [Order::Uncertain, Order::Recommended, Order::Newest] {
+        for status in [StatusFilter::Any, StatusFilter::Is(Status::Unreviewed)] {
+            let f = Filters {
+                status,
+                order,
+                ..all.clone()
+            };
+            // A frame's own time and label file, and a frame `each` makes nothing of is left out.
+            let want: Vec<(String, (String, Option<LabelFile>))> = build(&dir, &f)
+                .items
+                .into_iter()
+                .filter(|i| i.model == "m0")
+                .map(|i| {
+                    let labels = Frame::resolve(&dir, &i.frame).unwrap().labels().unwrap();
+                    (i.frame, (i.timestamp, labels))
+                })
+                .collect();
+            assert!(want.len() > 5, "{}", want.len());
+            for threads in [1, 2, 4, 8] {
+                let got = listed_map_on(&dir, &f, Some(threads), &|rec, labels| {
+                    (rec.model == "m0").then(|| (rec.timestamp.clone(), labels.cloned()))
+                });
+                assert_eq!(got, want, "{threads} threads, {f:?}");
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
