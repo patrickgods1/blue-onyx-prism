@@ -220,6 +220,14 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Linux, macOS: importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the
   system's temp folder.** One could stay when a version of the video broke off after its first part, for example
   because its key was missing. You can delete old ones.
+- **A review export is on the disk before it appears.** After a power cut just after an export, its folder could
+  be there with empty files. An empty label file means "nothing here", so a training run would have learned the
+  objects of those frames as background. An export of a dataset with thousands of frames can take a little longer.
+- **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
+  counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
+  the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
+  the dataset folder is no longer counted twice.
+- **The Storage card shows *unknown* for a dataset folder whose drive is gone**, and why, instead of 0 B.
 
 ### Security
 

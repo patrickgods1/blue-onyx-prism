@@ -203,11 +203,12 @@ fn the_card_splits_safe_from_data() {
     assert!(ids(&r.data).contains(&"export:e1".to_string()));
     let models = r.data.iter().find(|i| i.id == "models").unwrap();
     assert_eq!(
-        models.bytes, 300,
+        models.bytes,
+        Some(300),
         "staging is counted under safe, not twice"
     );
     let e = r.data.iter().find(|i| i.id == "export:e1").unwrap();
-    assert_eq!((e.bytes, e.action), (10, Some("remove")));
+    assert_eq!((e.bytes, e.action), (Some(10), Some("remove")));
     assert!(r.safe.iter().all(|i| i.action == Some("clear")));
     assert!(
         r.data
@@ -250,7 +251,11 @@ fn a_nested_review_folder_is_counted_once() {
             "dataset"
         };
         let (inner_row, outer_row) = (total(&r, inner), total(&r, outer_id));
-        assert_eq!((outer_row.bytes, inner_row.bytes), (1300, 300), "{r:?}");
+        assert_eq!(
+            (outer_row.bytes, inner_row.bytes),
+            (Some(1300), Some(300)),
+            "{r:?}"
+        );
         assert!(
             inner_row
                 .note
@@ -263,7 +268,7 @@ fn a_nested_review_folder_is_counted_once() {
             .data
             .iter()
             .filter(|i| i.id != "dataset" && i.id != "review-folder")
-            .map(|i| i.bytes)
+            .filter_map(|i| i.bytes)
             .sum();
         assert_eq!(r.data_bytes, 1300 + rest, "the review folder counts once");
     }
@@ -303,7 +308,7 @@ fn export_scratch_rows_split_crashed_from_kept() {
     let staging = r.safe.iter().find(|i| i.id == "staging").unwrap();
     assert_eq!(
         (staging.bytes, staging.title.as_str()),
-        (40, "Unfinished review exports")
+        (Some(40), "Unfinished review exports")
     );
     assert!(
         staging.note.contains(&*crashed.to_string_lossy()),
@@ -315,10 +320,13 @@ fn export_scratch_rows_split_crashed_from_kept() {
         .iter()
         .find(|i| i.id == "unfinished-exports")
         .unwrap();
-    assert_eq!(unfinished.bytes, 25);
+    assert_eq!(unfinished.bytes, Some(25));
     assert_eq!(unfinished.action, None, "never removed from the card");
     assert!(unfinished.note.contains(&*kept.to_string_lossy()));
-    assert_eq!(r.data_bytes, r.data.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        r.data_bytes,
+        r.data.iter().filter_map(|i| i.bytes).sum::<u64>()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -360,18 +368,24 @@ fn tools_rows_and_export_leftovers_are_counted_once() {
     put(&e.models.join("m.onnx"), 300);
     let r = measure(&s, &[]);
     let uv = r.safe.iter().find(|i| i.id == "uv-cache").unwrap();
-    assert_eq!((uv.bytes, uv.action), (100, Some("clear")));
+    assert_eq!((uv.bytes, uv.action), (Some(100), Some("clear")));
     let staging = r.safe.iter().find(|i| i.id == "staging").unwrap();
-    assert_eq!(staging.bytes, 16, "the crashed staging and the work folder");
+    assert_eq!(
+        staging.bytes,
+        Some(16),
+        "the crashed staging and the work folder"
+    );
     assert_eq!(staging.title, "Leftover model export folders");
     let models = r.data.iter().find(|i| i.id == "models").unwrap();
     assert_eq!(
-        models.bytes, 300,
+        models.bytes,
+        Some(300),
         "export staging is counted under safe only"
     );
     let export = r.data.iter().find(|i| i.id == "tools-export").unwrap();
     assert_eq!(
-        export.bytes, 50,
+        export.bytes,
+        Some(50),
         "env + python, not the uv cache or the work folders"
     );
     assert_eq!(export.action, None);
@@ -382,10 +396,13 @@ fn tools_rows_and_export_leftovers_are_counted_once() {
     );
     assert_eq!(export.parts.len(), 2, "{:?}", export.parts);
     let train = r.data.iter().find(|i| i.id == "tools-train").unwrap();
-    assert_eq!((train.bytes, train.action), (90, None));
+    assert_eq!((train.bytes, train.action), (Some(90), None));
     assert!(train.note.contains("Remove training environment"));
     assert!(train.parts.iter().all(|p| !p.path.contains("uv-cache")));
-    assert_eq!(r.safe_bytes, r.safe.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        r.safe_bytes,
+        r.safe.iter().filter_map(|i| i.bytes).sum::<u64>()
+    );
     // The tools rows are rebuilt when needed: counted in `rebuilt_bytes` apart from the
     // data, still in `data_bytes` (its meaning is unchanged); the Models row is data.
     assert!(export.rebuilt && train.rebuilt && !models.rebuilt);
@@ -435,11 +452,11 @@ fn run_folders_no_record_names_are_listed() {
     put(&training.join("exports/e1/classes.txt"), 1);
     let r = measure(&s, &[]);
     let row = r.data.iter().find(|i| i.id == "unlisted-runs").unwrap();
-    assert_eq!((row.bytes, row.action), (33, None));
+    assert_eq!((row.bytes, row.action), (Some(33), None));
     assert_eq!(row.parts.len(), 1);
     assert_eq!(row.parts[0].title, "20261101-lost");
     assert!(row.note.contains("train list"), "{}", row.note);
-    assert!(unlisted_runs_item(&root.join("nope"), &[]).is_none());
+    assert!(unlisted_runs_item(&root.join("nope"), &[], &mut Disk::default()).is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -457,14 +474,14 @@ fn runtimes_this_config_does_not_load_are_listed() {
     let ids = |v: &[Item]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
 
     // The CPU build loads: CUDA and its libraries are unused.
-    let items = runtime_items(&ort, Some(&ort.join("cpu").join(lib)));
+    let items = runtime_items(&ort, Some(&ort.join("cpu").join(lib)), &mut Disk::default());
     assert_eq!(
         ids(&items),
         ["runtime:onnxruntime-cuda", "runtime:cuda-libs"],
         "{items:?}"
     );
-    assert_eq!(items[0].bytes, 20);
-    assert_eq!(items[1].bytes, 30);
+    assert_eq!(items[0].bytes, Some(20));
+    assert_eq!(items[1].bytes, Some(30));
     assert!(items.iter().all(|i| i.action.is_none()));
     assert!(
         items[0].note.contains("Resources card"),
@@ -473,21 +490,33 @@ fn runtimes_this_config_does_not_load_are_listed() {
     );
 
     // The CUDA build loads: the CPU one is unused, the CUDA libraries are not.
-    let items = runtime_items(&ort, Some(&ort.join("cuda").join(lib)));
+    let items = runtime_items(
+        &ort,
+        Some(&ort.join("cuda").join(lib)),
+        &mut Disk::default(),
+    );
     assert_eq!(ids(&items), ["runtime:onnxruntime-cpu"]);
 
     // A library of the old flat layout in the root, not loaded: listed with its files.
     put(&ort.join(lib), 5);
     put(&ort.join("flavor.txt"), 4);
     put(&ort.join("active.txt"), 4);
-    let items = runtime_items(&ort, Some(&ort.join("cuda").join(lib)));
+    let items = runtime_items(
+        &ort,
+        Some(&ort.join("cuda").join(lib)),
+        &mut Disk::default(),
+    );
     let flat = items
         .iter()
         .find(|i| i.id == "runtime:onnxruntime-flat")
         .unwrap();
-    assert_eq!(flat.bytes, 9, "the library and flavor.txt, not active.txt");
+    assert_eq!(
+        flat.bytes,
+        Some(9),
+        "the library and flavor.txt, not active.txt"
+    );
     // Loaded from the root itself: nothing of the flat layout is listed.
-    let items = runtime_items(&ort, Some(&ort.join(lib)));
+    let items = runtime_items(&ort, Some(&ort.join(lib)), &mut Disk::default());
     assert!(!ids(&items).contains(&"runtime:onnxruntime-flat".to_string()));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -557,4 +586,158 @@ fn paths_are_written_one_way() {
     }
     let p = Part::new("t", Path::new(r"\\?\C:\x"), 1);
     assert!(!p.path.starts_with(r"\\?\"), "{}", p.path);
+}
+
+/// The size of the row `id`; None when it is not known.
+fn size_of_row(r: &Report, id: &str) -> Option<u64> {
+    row(r, id).bytes
+}
+
+fn row<'a>(r: &'a Report, id: &str) -> &'a Item {
+    r.data
+        .iter()
+        .find(|i| i.id == id)
+        .unwrap_or_else(|| panic!("no row {id}: {r:?}"))
+}
+
+fn link(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::hard_link(from, to).unwrap();
+}
+
+/// N83: an exported image is a hard link to the dataset's. It counted in neither row, so exporting
+/// a frame made the dataset smaller.
+#[test]
+fn an_exported_image_counts_with_the_dataset() {
+    let root = crate::test_dirs::TempDir::new("usage-shared");
+    let mut c = settings_at(&root).config().clone();
+    c.collect.dir = Some(root.join("ds"));
+    let s = Settings::for_config(&c);
+    put(&root.join("ds/day/cam/a.jpg"), 1000);
+    put(&root.join("ds/day/cam/b.jpg"), 500);
+    let e = s.training_dir().join("exports/e1");
+    put(&e.join("classes.txt"), 10);
+    let before = measure(&s, &[]);
+    assert_eq!(size_of_row(&before, "dataset"), Some(1500));
+    // One image in two folders of the export (`images/` and `benchmark/images/`).
+    link(
+        &root.join("ds/day/cam/a.jpg"),
+        &e.join("images/train/a.jpg"),
+    );
+    link(
+        &root.join("ds/day/cam/a.jpg"),
+        &e.join("benchmark/images/a.jpg"),
+    );
+    let r = measure(&s, &[]);
+    assert_eq!(size_of_row(&r, "dataset"), Some(1500), "{r:?}");
+    assert_eq!(
+        size_of_row(&r, "export:e1"),
+        Some(10),
+        "what Remove frees: the images stay the dataset's"
+    );
+    assert_eq!(r.data_bytes, before.data_bytes);
+    let note = &row(&r, "export:e1").note;
+    assert!(
+        note.contains(&format!("{} more", format_size(1000))) && note.contains("counted there"),
+        "{note}"
+    );
+}
+
+/// N83: two exports of a frame the dataset has since deleted. Removing one frees nothing, so
+/// neither row counts the image, but it is on the disk: in the total, once.
+#[test]
+fn an_image_only_exports_still_have_is_in_the_total() {
+    let root = crate::test_dirs::TempDir::new("usage-exports");
+    let s = settings_at(&root);
+    let ex = s.training_dir().join("exports");
+    put(&ex.join("e1/classes.txt"), 10);
+    put(&ex.join("e2/classes.txt"), 10);
+    put(&ex.join("e1/images/train/a.jpg"), 1000);
+    link(
+        &ex.join("e1/images/train/a.jpg"),
+        &ex.join("e2/images/train/a.jpg"),
+    );
+    let r = measure(&s, &[]);
+    assert_eq!(size_of_row(&r, "export:e1"), Some(10));
+    assert_eq!(size_of_row(&r, "export:e2"), Some(10));
+    assert_eq!(r.data_bytes, 1020, "{r:?}");
+    let note = &row(&r, "export:e1").note;
+    assert!(note.contains("the total counts it once"), "{note}");
+}
+
+/// N83: with `training.dir` inside the dataset folder, what is in it counts once, and a crashed
+/// job's folder there only as safe to clear.
+#[test]
+fn a_training_folder_inside_the_dataset_counts_once() {
+    let root = crate::test_dirs::TempDir::new("usage-inside");
+    let mut c = settings_at(&root).config().clone();
+    c.collect.dir = Some(root.join("ds"));
+    c.training.dir = Some(root.join("ds/training"));
+    let s = Settings::for_config(&c);
+    let t = s.training_dir();
+    assert!(t.starts_with(root.join("ds")));
+    put(&root.join("ds/day/cam/a.jpg"), 1000);
+    put(&t.join("exports/e1/classes.txt"), 10);
+    put(&t.join("20261101-lost/train.log"), 20);
+    put(&t.join("imports/20261107-1/frames/a.jpg"), 70);
+    // Empty: the dataset's row counts the marker, which is beside the folder.
+    std::fs::write(
+        super::super::busy::marker_of(&t.join("imports/20261107-1")),
+        b"",
+    )
+    .unwrap();
+    let r = measure(&s, &[]);
+    assert_eq!(r.safe_bytes, 70, "{r:?}");
+    assert_eq!(size_of_row(&r, "dataset"), Some(1030));
+    assert_eq!(size_of_row(&r, "export:e1"), Some(10));
+    assert_eq!(size_of_row(&r, "unlisted-runs"), Some(20));
+    assert_eq!(r.data_bytes, 1030);
+    for id in ["export:e1", "unlisted-runs"] {
+        let note = &row(&r, id).note;
+        assert!(note.starts_with("included in Dataset folder"), "{note}");
+    }
+}
+
+/// N83: a chosen folder whose drive is gone has no known size: 0 B reads as an empty dataset. The
+/// default folder that was never made is empty.
+#[test]
+fn a_dataset_folder_whose_drive_is_gone_is_unknown() {
+    let root = crate::test_dirs::TempDir::new("usage-gone");
+    let mut c = settings_at(&root).config().clone();
+    let r = measure(&Settings::for_config(&c), &[]);
+    assert_eq!(size_of_row(&r, "dataset"), Some(0));
+    c.collect.dir = Some(root.join("drive/ds"));
+    c.collect.review_dir = Some(root.join("drive/review"));
+    let r = measure(&Settings::for_config(&c), &[]);
+    for id in ["dataset", "review-folder"] {
+        assert_eq!(size_of_row(&r, id), None, "{id}");
+        let i = row(&r, id);
+        assert_eq!(i.size, "unknown");
+        assert!(i.note.contains("is not available"), "{}", i.note);
+        assert!(i.note.contains("not in the total"), "{}", i.note);
+        assert!(serde_json::to_value(i).unwrap()["bytes"].is_null());
+    }
+    assert_eq!(r.data_bytes, 0);
+    // Back again: measured.
+    put(&root.join("drive/ds/day/cam/a.jpg"), 40);
+    let r = measure(&Settings::for_config(&c), &[]);
+    assert_eq!(size_of_row(&r, "dataset"), Some(40));
+    assert_eq!(size_of_row(&r, "review-folder"), None);
+}
+
+/// N83: a package file uv linked into both environments is in the total once, among what is
+/// rebuilt: the page shows the total less `rebuilt_bytes` as the user's data.
+#[test]
+fn a_file_two_environments_share_is_rebuilt_data_once() {
+    let root = crate::test_dirs::TempDir::new("usage-envs");
+    let s = settings_at(&root);
+    let e = crate::resources::export::Paths::for_config(s.config());
+    let t = crate::resources::export::train::TrainPaths::for_config(s.config());
+    put(&e.env.join("lib/x.py"), 400);
+    link(&e.env.join("lib/x.py"), &t.export.env.join("lib/x.py"));
+    put(&t.export.env.join("lib/y.py"), 30);
+    let r = measure(&s, &[]);
+    assert_eq!(size_of_row(&r, "tools-export"), Some(400));
+    assert_eq!(size_of_row(&r, "tools-train"), Some(430));
+    assert_eq!((r.data_bytes, r.rebuilt_bytes), (430, 430));
 }

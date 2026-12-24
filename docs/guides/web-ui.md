@@ -102,6 +102,21 @@ service keeps on disk, with sizes, in two groups:
 
 Rows sort by size, largest first; sizes use the pages' one byte rule (SI units).
 
+An export's images are, where the disk allows, the dataset's own files under a second name (hard links), and
+a training run's are the export's: they take the space once. So the card counts:
+
+- **The total** counts every byte once, and so can be less than the rows added up, or more: an image that only
+  two exports still have is in the total, but in neither export's row, because removing one of them frees
+  nothing.
+- **The dataset and review folders**, *Models*, the toolchain and the runtimes show all they hold. Exporting a
+  frame does not change the dataset's size.
+- **An export, the training runs and work folders** show what deleting them frees. Their text says how much
+  more they share with the dataset or with another export or run.
+- A folder inside another row's folder, such as a training folder inside the dataset folder, says
+  *included in ...*. What is *Safe to clear* counts only there, wherever it lies.
+- A dataset or review folder that is not available, for example because its drive is unplugged, shows
+  *unknown* and why. The total then says that it is without it (`bytes` is `null` in `/v1/storage`).
+
 After a crash or `kill -9` the next start ends the export or training processes the old one left
 running (only ones whose process id, start time and program all still match) and removes their
 leftovers; Python helpers also stop by themselves within a second of the service going away.

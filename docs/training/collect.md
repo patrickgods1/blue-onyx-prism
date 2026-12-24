@@ -241,7 +241,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - The cap itself is binary, `max_gb` GiB (the field reads *Max size (GiB)*); the line names it and
     its SI size (*the 5 GiB limit (5.4 GB)*).
   - The Storage card's *Dataset folder* row is larger: it measures the whole folder (labels, indexes
-    and review files too); see [the Storage card](../guides/web-ui.md#disk-use-the-storage-card).
+    and review files too), exported frames included; see
+    [the Storage card](../guides/web-ui.md#disk-use-the-storage-card).
   - The protected figure can lag a review until the next pass (a day at most).
 - **Low disk:** if free space under the folder drops below 1 GB (`retention::MIN_FREE_MB`, the same
   threshold as the low-space warning), or a write fails with a full disk or exhausted quota:

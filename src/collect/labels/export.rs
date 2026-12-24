@@ -8,7 +8,8 @@
 //! Parts: the split into training and held-out frames in [`split`], which frames are exported in
 //! [`select`], the files that tell a training run more than the boxes (`ignore.json`, `frames.json`)
 //! in [`notes`], the builders and writers of each format in [`formats`], the folder an export is built
-//! in until it is whole in [`staging`]. The request, the report and the export itself are here.
+//! in until it is whole in [`staging`], its files synced to the disk before that folder takes its place
+//! in [`durable`]. The request, the report and the export itself are here.
 //!
 //! The size floor ([`ExportRequest::size_floor`], `collect.size_floor`, off by default): a
 //! training box whose short side at the floor's model input is under it ([`super::under_floor`])
@@ -55,6 +56,7 @@ use staging::{Staging, prepare_out};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod durable;
 mod formats;
 mod notes;
 mod select;
@@ -402,7 +404,8 @@ pub enum ExportStep {
     /// per-frame label file (YOLO txt, X-AnyLabeling JSON). The COCO, manifest and list files are
     /// written in this step too, uncounted (one file each).
     Writing { done: usize, of: usize },
-    /// Moving the finished export into place ([`Staging::publish`]).
+    /// The finished export to the disk ([`durable::sync_tree`]), then into place
+    /// ([`Staging::publish`]).
     Publishing,
 }
 
@@ -600,12 +603,13 @@ fn run_selected_with(
         (&target, &staging.build),
         heldout,
         (progress, stop),
-    );
+    )
+    .and_then(|r| {
+        progress(ExportStep::Publishing);
+        durable::sync_tree(&staging.build, stop).map(|()| r)
+    });
     match report {
-        Ok(r) => {
-            progress(ExportStep::Publishing);
-            staging.publish().map(|()| r)
-        }
+        Ok(r) => staging.publish().map(|()| r),
         Err(e) => {
             staging.discard();
             Err(e)
