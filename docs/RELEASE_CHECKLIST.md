@@ -56,8 +56,9 @@ Bumping a pin:
 1. CI is green on `main` (build-test on all three OSes, including the OpenVINO CPU, ONNX Runtime CPU, macOS
    CoreML smoke tests; the Windows DirectML smoke test is informational until it is made required).
    `release.yml` checks this itself. Its first job (`ci-green`, `packaging/release/wait-ci-green.sh`)
-   refuses to build unless `ci.yml` ran on the tagged commit and every check, and the latest run of every
-   other workflow that ran on it, passed; a cancelled run did not pass. It waits up to 100 minutes for
+   refuses to build unless a push to `main` ran `ci.yml` on the tagged commit and every check, and the
+   latest run of every other workflow that ran on it, passed; a cancelled run did not pass. A pull
+   request's run does not count: it tests the merge, not the commit. It waits up to 100 minutes for
    running ones. Tag only a commit whose workflows already finished green, or the release waits for them and
    refuses if one does not pass in time.
 2. Update `version` in `Cargo.toml` (and `Cargo.lock`) and merge to `main`. The tag must equal that
@@ -136,9 +137,10 @@ Bumping a pin:
 5. YOLO26 (manual: its weights are AGPL-3.0, so CI never exports them and the YOLO26 parts of the
    integration tests are skipped there). Export `yolo26n` and `yolo26s` to IR with the Python env
    (`scripts/export_model.py --name yolo26n yolo26s --out-dir <root>/models`) and run the real-model
-   tests against them: `BLUE_ONYX_TEST_ROOT=<root> cargo test --release -- --ignored --test-threads=1`
-   (`<root>` also holds `openvino/` and `onnxruntime/`). `families_http` and `multi_model_http`
-   must report the YOLO26 parts as run, not "not present: skipping".
+   tests against them:
+   `BLUE_ONYX_TEST_ROOT=<root> cargo test --release -- --ignored --skip measure_ --test-threads=1`
+   (`<root>` also holds `openvino/`, `onnxruntime/` and, in `models/`, IPcam-general and `rt-detrv2-s`).
+   `families_http` and `multi_model_http` must report the YOLO26 parts as run, not "not present: skipping".
 
 ## When a CI job fails with no failed step
 

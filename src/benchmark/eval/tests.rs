@@ -707,17 +707,15 @@ fn the_run_snapshot_carries_the_goal_metric() {
 }
 
 /// Measures the views on saved results (not a check): `BOP_EVAL_DIR=<folder with benchmark.json
-/// and benchmark-preds.json> [BOP_EVAL_SCALE=<copies>] cargo test --lib eval_on_saved_results --
+/// and benchmark-preds.json> [BOP_EVAL_SCALE=<copies>] cargo test --lib measure_eval_on_saved_results --
 /// --ignored --nocapture`. A scale above 1 repeats every frame that many times (new file names,
 /// each copy of a camera day one of three groups) to time a larger set with the same prediction
 /// density.
 #[test]
 #[ignore = "measures saved results named by BOP_EVAL_DIR"]
-fn eval_on_saved_results() {
-    let Ok(dir) = std::env::var("BOP_EVAL_DIR") else {
-        eprintln!("BOP_EVAL_DIR is not set");
-        return;
-    };
+fn measure_eval_on_saved_results() {
+    let dir =
+        std::env::var_os("BOP_EVAL_DIR").expect("BOP_EVAL_DIR names a folder with saved results");
     let dir = std::path::PathBuf::from(dir);
     let scale: usize = std::env::var("BOP_EVAL_SCALE")
         .ok()

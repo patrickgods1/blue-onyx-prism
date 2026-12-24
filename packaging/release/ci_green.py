@@ -12,16 +12,24 @@ or bare arrays / objects of check runs (workflow runs), one JSON value after ano
 Rules:
 - `--self` (the release workflow) is left out: its own runs on the same commit, this one and any
   earlier attempt, are not CI.
-- Every `--require`d workflow (path as in `.github/workflows/ci.yml`) has a run on the commit.
-- The latest run of every workflow of this repository (path under `.github/workflows/`) on the
-  commit is completed with success, neutral or skipped. A run cancelled while pending, one that
+- A pull request's run does not count, whatever its result: it tests the merge of the commit with its
+  base, not the commit. It neither stands in for a run of the commit nor hides or replaces one, and its
+  check runs are left out with it.
+- Every `--require`d workflow (path as in `.github/workflows/ci.yml`) has a run on the commit that a
+  push started, and only those runs of it count. A push to main starts one for every commit a release
+  is built from: a tag names a commit of main, and release.yml started by hand builds main's head.
+- Of the other workflows, runs started by hand or by a schedule count like those of a push: they check
+  out the commit itself.
+- The latest counted run of every workflow of this repository (path under `.github/workflows/`) on
+  the commit is completed with success, neutral or skipped. A run cancelled while pending, one that
   failed to start and one whose jobs GitHub has not created yet have no check runs, so only the
-  run shows them. A workflow that is not required and has no run (its path filters) is no problem.
+  run shows them. A required workflow's run counts only with success: a skipped or neutral one tested
+  nothing. A workflow that is not required and has no run (its path filters) is no problem.
 - No check run on the commit failed: every one is completed with success, neutral or
   skipped. Of check runs with one name in one workflow, the latest counts (a re-run replaces).
 
 Exit codes: 0 green, 1 red (names the failing checks), 3 still running (wait and ask again),
-4 a required workflow has not run on the commit (yet, or ever). 2 bad usage or input.
+4 no push has started a required workflow on the commit (yet, or ever). 2 bad usage or input.
 """
 import argparse
 import json
@@ -63,12 +71,24 @@ def workflow_path(run):
     return (run.get("path") or "").split("@", 1)[0]
 
 
+def tests_the_commit(run, required):
+    """Whether a workflow run is a test of the commit itself (see the rules above)."""
+    event = run.get("event") or ""
+    if workflow_path(run) in required:
+        return event == "push"
+    return not event.startswith("pull_request")
+
+
 def decide(sha, check_runs, workflow_runs, self_path, required):
     """(exit code, message lines)."""
     by_suite = {}
     latest_run = {}
+    left_out = {}  # check suite of a run that does not count -> the run
     for r in workflow_runs:
         path = workflow_path(r)
+        if not tests_the_commit(r, required):
+            left_out[r.get("check_suite_id")] = r
+            continue
         by_suite[r.get("check_suite_id")] = path
         key = (r.get("created_at") or "", r.get("id") or 0)
         if path not in latest_run or key > latest_run[path][0]:
@@ -77,6 +97,9 @@ def decide(sha, check_runs, workflow_runs, self_path, required):
     latest_check = {}
     for c in check_runs:
         suite = (c.get("check_suite") or {}).get("id")
+        # Before the lookup below: without its run, a check would count under its app's name.
+        if suite is not None and suite in left_out:
+            continue
         wf = by_suite.get(suite)
         if self_path and wf == self_path:
             continue
@@ -105,7 +128,7 @@ def decide(sha, check_runs, workflow_runs, self_path, required):
             continue
         if r.get("status") != "completed":
             running.append(f"{path} (run {r.get('html_url') or r.get('id')}: {r.get('status')})")
-        elif r.get("conclusion") not in OK_CONCLUSIONS:
+        elif r.get("conclusion") not in ({"success"} if path in required else OK_CONCLUSIONS):
             failing.append(f"{path}: {r.get('conclusion')} ({r.get('html_url') or r.get('id')})")
 
     if failing:
@@ -118,7 +141,11 @@ def decide(sha, check_runs, workflow_runs, self_path, required):
         )
         return RED, lines
     if missing:
-        lines.append(f"No run of {', '.join(missing)} on {sha}.")
+        lines.append(f"No push run of {', '.join(missing)} on {sha}.")
+        lines += [
+            f"  - {workflow_path(r)}: the run of event {r.get('event')} does not count ({r.get('html_url') or r.get('id')})"
+            for r in left_out.values() if workflow_path(r) in missing
+        ]
         lines.append(
             "Tag a commit of main that CI has run on (every push to main runs it): the tag's "
             "commit may be on another branch, or its CI run has not started yet."

@@ -84,7 +84,7 @@ The CI jobs:
 
 | Job | What it runs |
 |---|---|
-| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build, integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
+| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `packaging.yml` and `release.yml` build what ships, with thin LTO), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
 | `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links and source paths (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
 
@@ -106,11 +106,16 @@ push never cancels runs on main.
   apart because it installs a global tracing subscriber.
 - **Post-processing tests** use synthetic tensors (`tests/it/postprocess.rs`).
 - **HTTP and backend tests** (`tests/it/*_http.rs`, `backend_*.rs`, ...) are `#[ignore]`d. They need the
-  fixtures in `tests/common/mod.rs` (`models/IPcam-general.*`, `openvino/`, `onnxruntime/`); run them with
-  `cargo test -- --ignored --test-threads=1`.
+  fixtures in `tests/common/mod.rs` (`models/IPcam-general.*`, `models/rt-detrv2-s.onnx`, `openvino/`,
+  `onnxruntime/`) and fail without them; run them with
+  `cargo test -- --ignored --skip measure_ --test-threads=1`, as CI does.
+- An ignored test that CI cannot really run (it needs a variable, a GPU or a copy of a dataset, or only prints
+  timings) is named `measure_...`: CI leaves those out, and each fails without what it needs, which its doc
+  comment or its file's first lines name.
 - `common::temp_dir` returns a guard that removes the folder when dropped; set `BOP_KEEP_TEST_DIRS=1` to
   keep it.
-- `review_walk` (`BOP_WALK_FRAMES=10000,50000`, `--ignored`) measures the review queue.
+- `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`, `--ignored`) measures the review
+  queue.
 - **JavaScript**: the pure page modules are tested through `node` from `tests/it/js_*.rs`
   (`tests/it/js_harness.rs`; see [Web UI](ARCHITECTURE.md#web-ui)).
 - **Python scripts** run through `progress::test_python`. The auto-label scoring has a self-test:

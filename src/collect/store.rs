@@ -2009,14 +2009,15 @@ mod tests {
 
     /// The dedup's cost per frame on a 2688 x 1520 frame against 32 references that all pass dHash
     /// and all differ by the block test (the worst case: every one is compared). A measurement:
-    /// prints, runs only with `BOP_DEDUP_BENCH` set (debug numbers are slow; use `--release` for real
+    /// prints, needs `BOP_DEDUP_BENCH=1` (debug numbers are slow; use `--release` for real
     /// ones).
     #[test]
     #[ignore = "a measurement: set BOP_DEDUP_BENCH"]
-    fn dedup_cost_per_frame() {
-        if std::env::var_os("BOP_DEDUP_BENCH").is_none() {
-            return;
-        }
+    fn measure_dedup_cost_per_frame() {
+        assert!(
+            std::env::var_os("BOP_DEDUP_BENCH").is_some(),
+            "set BOP_DEDUP_BENCH=1 to run it"
+        );
         let (w, h) = (2688usize, 1520usize);
         let luma = |blob_x: usize| -> Vec<u8> {
             (0..w * h)

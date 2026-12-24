@@ -912,7 +912,7 @@ on 2 days, so a place labelled on 1 in 400 of a camera's boxes still shows up.
 
 ### Why these values
 
-Both values were measured on the 851 reviewed frames of one installation (`static_spots_measure_on_a_copy`);
+Both values were measured on the 851 reviewed frames of one installation (`measure_static_spots_on_a_copy`);
 the tables are in [Dataset check measurements](../research/dataset-check-2026-11.md#static-spots-spot_iou).
 
 - **`SPOT_IOU` 0.6.** Neighbours do not merge at any IoU from 0.5 to 0.8. From 0.7 on, one place splits into
@@ -1005,8 +1005,8 @@ The decision's rules, in the order they are checked:
 | (g) | `Z` was not cut by its crop: no edge of `Z` within `TIGHTEN_EDGE_PX` 1 px of an edge of the crop that is not the image's edge | *crop_edge*: the object goes on past the padded union |
 | (d) | `Z` is no other object's box: no other training box or ignore region of the object overlaps `Z` more than `L` does | *neighbour*: the two looks found the neighbour |
 
-The replay (`refine_replay_on_a_copy` with `BOP_REFINE_ZOOM=1`) prints each answered candidate without a
-proposal with its word, and the totals.
+The replay (`measure_refine_replay_on_a_copy` with `BOP_REFINE_ZOOM=1`) prints each answered candidate
+without a proposal with its word, and the totals.
 
 ### When the closer look runs
 

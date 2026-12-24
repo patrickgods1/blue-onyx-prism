@@ -1,14 +1,39 @@
-target
-.git
-deploy/.env
-deploy/docker-compose.override.yml
-deploy/cache
-deploy/config
-deploy/models
-models
-cache
-openvino
-.venv
-*_config*.json
-*_config*.json.bad-*
-node_modules
+# The Dockerfile's `COPY . .` takes only the project's own files. Everything else stays out by default,
+# because a checkout can hold any folder of yours: config, accounts, tokens, dataset, training runs, logs.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.github
+!assets
+!docs
+!packaging
+!scripts
+!src
+!templates
+!tests
+# In deploy/ you keep your .env, the compose override and the mounted folders: only its own files.
+!deploy/*.plist
+!deploy/*.service
+!deploy/*.sh
+!deploy/docker-compose.yml
+!deploy/docker-config.json
+# Untracked files that can lie in the folders above (.gitignore).
+packaging/linux/build
+packaging/windows/obj
+scripts/copy-new-frames.ps1
+**/*_config*.json*
+**/benchmark.json
+!tests/data/**/benchmark.json
+**/benchmark-preds.json
+**/benchmark-gt.json
+**/reports
+**/research_notes
+**/*_openvino_model
+**/*.pt
+**/*.log
+**/*.tmp
+**/.env*
+**/.venv
+**/.DS_Store
+**/__pycache__

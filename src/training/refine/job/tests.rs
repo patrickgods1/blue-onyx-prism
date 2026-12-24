@@ -2480,7 +2480,7 @@ struct DumpLine<'a> {
 
 /// A [`FoldPredictor`] that appends what `inner` found to `file` as JSONL, one line per frame,
 /// flushed per call (a cancelled run keeps the finished folds). Calibration data of
-/// [`refine_real_on_a_copy`] (`BOP_REFINE_DUMP`); test code only.
+/// [`measure_refine_real_on_a_copy`] (`BOP_REFINE_DUMP`); test code only.
 struct DumpPredictor {
     inner: Arc<dyn FoldPredictor>,
     file: PathBuf,
@@ -2639,11 +2639,10 @@ fn the_dump_writes_a_line_per_frame_and_appends() {
 /// fold model found on each frame to that file as JSONL ([`DumpPredictor`]; emptied at the start).
 #[test]
 #[ignore = "needs a GPU, the training environment and a copy of a dataset"]
-fn refine_real_on_a_copy() {
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+fn measure_refine_real_on_a_copy() {
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let mut job = plan_refine(
         &cfg,
@@ -2841,15 +2840,14 @@ fn a_distribution_prints_its_quantiles_and_buckets() {
 /// `tighten` suggestions into the copy, printing what was looked at and found and the distribution
 /// of IoU(L, Z) and of Z's area over L's.
 #[test]
-#[ignore = "needs a copy of a dataset and a detection dump of refine_real_on_a_copy"]
-fn refine_replay_on_a_copy() {
-    let (Some(path), Some(dump)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_REFINE_REPLAY").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG and BOP_REFINE_REPLAY must both be set");
-        return;
-    };
+#[ignore = "needs a copy of a dataset and a detection dump of measure_refine_real_on_a_copy"]
+fn measure_refine_replay_on_a_copy() {
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let dump =
+        std::env::var_os("BOP_REFINE_REPLAY").expect("BOP_REFINE_REPLAY names a detection dump");
+    let dump = PathBuf::from(dump);
     let zoom = std::env::var("BOP_REFINE_ZOOM").as_deref() == Ok("1");
     let started = Instant::now();
     let cfg = Config::load(&path).unwrap();
@@ -3074,18 +3072,17 @@ fn refine_replay_on_a_copy() {
 
 /// The static spots of a copy of a dataset at several spot IoUs and dwell shares (the measurement
 /// behind [`statics::SPOT_IOU`] and [`statics::MIN_DAY_SHARE`]): `BOP_REFINE_CONFIG=<config file>
-/// cargo test --lib static_spots_measure -- --ignored --nocapture`. Reads the reviewed frames of
+/// cargo test --lib measure_static_spots -- --ignored --nocapture`. Reads the reviewed frames of
 /// the folder under review as the check selects them; writes nothing. With `BOP_PLAN_EXPORT=<a
 /// Dataset tab export>` it also plans a training run on that export (plan only, nothing written)
 /// with the static cap off and at 20, and prints what each trains on.
 #[test]
 #[ignore = "needs a copy of a dataset"]
-fn static_spots_measure_on_a_copy() {
+fn measure_static_spots_on_a_copy() {
     use crate::collect::labels::statics::{self, Table};
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let (classes, hidden) = (&cfg.collect.classes, &cfg.collect.hidden_classes);
@@ -3096,6 +3093,11 @@ fn static_spots_measure_on_a_copy() {
         &super::super::RefineFrames::default(),
         4,
         0,
+    );
+    assert!(
+        !s.frames.is_empty(),
+        "no reviewed frame in {}",
+        dir.display()
     );
     let wanted = Wanted { classes, hidden };
     let obs = statics::observations(&s.frames, &wanted);
@@ -3318,7 +3320,7 @@ fn static_spots_measure_on_a_copy() {
 
 /// What a size floor does to a copy of a dataset (the measurement behind `collect.size_floor`'s
 /// default being off and the Refine tab's offer): `BOP_REFINE_CONFIG=<config file>
-/// BOP_FLOOR_OUT=<an empty scratch folder outside the dataset> cargo test --lib size_floor_measure
+/// BOP_FLOOR_OUT=<an empty scratch folder outside the dataset> cargo test --lib measure_size_floor
 /// -- --ignored --nocapture`. Reads the reviewed frames of the folder under review; counts the
 /// boxes under the floor (`BOP_FLOOR=<px>,<input>`, default 10,384); then exports the folder into
 /// `BOP_FLOOR_OUT` with the floor off and on (YOLO only, images copied or linked there: never into
@@ -3327,17 +3329,16 @@ fn static_spots_measure_on_a_copy() {
 /// point `BOP_FLOOR_OUT` at a folder someone uses.
 #[test]
 #[ignore = "needs a copy of a dataset"]
-fn size_floor_measure_on_a_copy() {
+fn measure_size_floor_on_a_copy() {
     use crate::collect::labels::SizeFloor;
     use crate::collect::labels::export::{self as ex, ExportRequest, Format};
     use crate::training::dataset::{self, IgnoreMode};
-    let (Some(path), Some(out)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_FLOOR_OUT").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG or BOP_FLOOR_OUT is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let out =
+        std::env::var_os("BOP_FLOOR_OUT").expect("BOP_FLOOR_OUT names an empty scratch folder");
+    let out = PathBuf::from(out);
     let floor = std::env::var("BOP_FLOOR")
         .ok()
         .and_then(|v| {
@@ -3356,6 +3357,7 @@ fn size_floor_measure_on_a_copy() {
     let classes = &cfg.collect.classes;
     let started = Instant::now();
     let c = ex::floor_counts(&dir, classes, floor);
+    assert!(c.frames > 0, "no reviewed frame in {}", dir.display());
     println!(
         "=== {} at floor {} px / input {} ({} ms) ===",
         dir.display(),

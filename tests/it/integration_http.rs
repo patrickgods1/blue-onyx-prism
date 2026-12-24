@@ -2,7 +2,7 @@
 //!
 //! `#[ignore]`d: needs `models/IPcam-general.{onnx,yaml}` and `openvino/` under
 //! `common::test_root()` (`BLUE_ONYX_TEST_ROOT`, else the repo root); a missing fixture fails
-//! the test. Run with `cargo test -- --ignored`.
+//! the test. Run with `cargo test --test it integration_http -- --ignored`.
 
 use crate::common;
 

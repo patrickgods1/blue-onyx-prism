@@ -2,12 +2,13 @@
 //!
 //! Fixture-dependent tests (real models + the OpenVINO / ONNX Runtime libraries) are
 //! `#[ignore]`d so a plain `cargo test` stays hermetic; run them with
-//! `cargo test -- --ignored --test-threads=1`. Inside, a missing *required* fixture is a hard
-//! failure (see [`require_ipcam`], [`require_openvino`]), never a silent pass.
+//! `cargo test -- --ignored --skip measure_ --test-threads=1`. Inside, a missing *required* fixture
+//! is a hard failure (see [`require_ipcam`], [`require_openvino`]), never a silent pass. The
+//! `measure_` tests are run by hand: each fails without what its doc comment or file header names.
 //!
 //! Fixtures are looked up under [`test_root`]: `$BLUE_ONYX_TEST_ROOT`, else the repo root.
-//!   - `<root>/models/IPcam-general.{onnx,yaml}` (required); `yolo26n/s.xml`, `rt-detrv2-s.onnx`
-//!     are optional extras
+//!   - `<root>/models/IPcam-general.{onnx,yaml}` (required); `rt-detrv2-s.onnx` (required by
+//!     `backend_ort`, an optional extra elsewhere); `yolo26n/s.xml` are optional extras
 //!   - `<root>/openvino/` (the OpenVINO runtime, `cargo run -- setup-openvino`)
 //!   - `<root>/onnxruntime/` (`cargo run -- setup-onnxruntime`: flat with `--dir`, else flavor subdir + `active.txt`)
 //!
@@ -75,6 +76,18 @@ pub fn require_ipcam() -> PathBuf {
             f.display()
         );
     }
+    onnx
+}
+
+/// `models/rt-detrv2-s.onnx`. Panics when missing.
+pub fn require_rtdetr() -> PathBuf {
+    let onnx = models_dir().join("rt-detrv2-s.onnx");
+    assert!(
+        onnx.is_file(),
+        "required fixture missing: {} (run `cargo run -- download-models --name rt-detrv2-s` \
+         or set BLUE_ONYX_TEST_ROOT)",
+        onnx.display()
+    );
     onnx
 }
 
