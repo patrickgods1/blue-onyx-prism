@@ -39,8 +39,8 @@ use super::export::{flat_name, parse_flat_name};
 use super::repeats::same_object;
 use super::spots::PARKED_REASON;
 use super::{
-    BoxState, Frame, LabelBox, LabelFile, Source, Status, covers, iou, normalize, resolve_pending,
-    stacks,
+    BoxState, Frame, LabelBox, LabelFile, MATCH_IOU, Source, Status, covers, iou, normalize,
+    resolve_pending, stacks,
 };
 use crate::collect::layout::Rel;
 use crate::collect::record::Record;
@@ -296,9 +296,10 @@ fn is_covered(b: &LabelBox, rects: &[Rect]) -> bool {
 
 /// The boxes of `boxes` (their indices) that a drawn rectangle of `rects` speaks for, one that is no
 /// box by `matches` ([`matches`]). It belongs to the box it overlaps best (the highest IoU, the first of
-/// equals) of all, whatever their state, class or match, and speaks for that one if it covers it
-/// ([`is_covered`]). No box is left out of the choice: the rectangle would fall to the next one, which
-/// may be a second object nobody saw.
+/// equals) of all, whatever their state, class or match, and speaks for that one if it is the same
+/// object ([`same_object`]) at an IoU of [`MATCH_IOU`] or more. No box is left out of the choice: the
+/// rectangle would fall to the next one, which may be a second object nobody saw. [`covers`] is too
+/// loose here for the same reason: a large rectangle covers a small object far behind it.
 fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> BTreeSet<usize> {
     let drawn = rects.iter().zip(matches).filter(|(_, m)| m.is_none());
     drawn
@@ -308,7 +309,7 @@ fn spoken_for(boxes: &[LabelBox], rects: &[Rect], matches: &[Option<usize>]) -> 
                 .enumerate()
                 .rev() // `max_by` takes the last of equals
                 .max_by(|(_, a), (_, b)| iou(&a.bbox, &r.1).total_cmp(&iou(&b.bbox, &r.1)))
-                .filter(|(_, b)| is_covered(b, std::slice::from_ref(r)))
+                .filter(|(_, b)| same_object(&r.0, &b.label) && iou(&b.bbox, &r.1) >= MATCH_IOU)
                 .map(|(i, _)| i)
         })
         .collect()

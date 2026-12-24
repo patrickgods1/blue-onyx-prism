@@ -1708,9 +1708,11 @@ flowchart LR
 - A model or auto box that a rectangle of the same object covers (`xany::is_covered`: `labels::covers`) becomes
   a `duplicate`, which is no negative; a box a person drew is replaced by the rectangle. That holds for the boxes
   the file showed, and for accepted ones in a folder without a record. For any other box, only a rectangle that
-  matches no box counts, and only for the box of the frame it overlaps best, whatever that one's state or class
-  (`xany::spoken_for`): a neighbour it covers too may be a second object nobody saw, so that one is left out and
-  told.
+  matches no box counts, and only for the box of the frame it overlaps best, whatever that one's state or class,
+  at IoU 0.5 or more (`xany::spoken_for`): any other box it covers may be a second object nobody saw, so that one
+  is left out and told.
+- A rectangle that matches a box (IoU 0.9) is that box with the rectangle's label, also when the file had not
+  shown the box: it is taken for a corrected class, not for a second object in the same place.
 - An unchecked file is never imported where that would leave out a box nobody decided on, unless the frame is
   reviewed: it would count as complete although a run found something on it.
 - One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that

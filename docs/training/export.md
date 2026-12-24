@@ -269,8 +269,8 @@ The rectangles of an imported file become the frame's complete set of training b
 - **Boxes the file never showed** are left out of the frame's labels, not rejected, because you did not remove
   them: an auto-label run found them after the export, you accepted or drew them in Review since, or they were
   flagged for a decision and so not exported. The exception is a box whose object you drew or adjusted in the
-  file: a new rectangle belongs to the one box of the frame it overlaps best, and when it covers that box, a model
-  or auto box is a duplicate as above and one you drew in Review is replaced. A model's hints (suppressed or below
+  file: a new rectangle belongs to the one box of the frame it overlaps best, and from an IoU of 0.5 on a model or
+  auto box is a duplicate as above and one you drew in Review is replaced. A model's hints (suppressed or below
   the threshold) are never exported either. Without a record of what the files showed (a folder exported by 0.3.0
   or older), this holds for the boxes nobody decided on, and an accepted box counts as rejected.
 - **What was left out:** the result says how many boxes a save in Review would have made labels (so without

@@ -804,6 +804,30 @@ fn a_rectangle_on_any_other_box_does_not_hide_the_box_beside_it() {
     assert_eq!(got, want);
 }
 
+/// A flagged person far behind, or half beside, one the detector missed and the person drew in the
+/// file: another object, so it is left out and told, although nothing else overlaps the rectangle.
+#[test]
+fn a_new_rectangle_does_not_hide_a_box_it_overlaps_a_little() {
+    for (behind, drawn) in [
+        ([10.0, 10.0, 20.0, 40.0], [0.0, 0.0, 64.0, 48.0]),
+        ([16.0, 2.0, 44.0, 40.0], [5.0, 2.0, 30.0, 40.0]),
+    ] {
+        let t = Trip::new();
+        let flagged = at(auto_box("person", 0.4, Triage::Review), behind);
+        let cat = at(auto_box("cat", 0.9, Triage::Accept), CAR);
+        t.frame("a", vec![flagged, cat]);
+        t.export();
+        t.edit("a", |v| {
+            draw(v, "person", drawn);
+            v["checked"] = true.into();
+        });
+        let r = t.import();
+        assert_eq!(counts(&r), IMPORTED, "{r:?}");
+        assert_eq!(labelled(&t.labels("a")), ["cat", "person"]);
+        says(&r, 1, 1);
+    }
+}
+
 /// Two people drawn in Review since the export, one rectangle over both: it speaks for one of them.
 #[test]
 fn one_rectangle_over_two_drawn_boxes_replaces_one_and_the_other_is_told() {
