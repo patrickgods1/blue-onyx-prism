@@ -859,7 +859,7 @@ details.chart-table table { font-size: var(--fs-sm); margin-top: 0.3rem; }
 /* Words never break inside table cells; names stay on one line. */
 table.bench th, table.bench td { word-break: normal; overflow-wrap: normal; }
 .nowrap { white-space: nowrap; }
-/* Review page (templates/review.html, assets/review.js). */
+/* Review page (templates/train/review.html, assets/review.js). */
 .review-counts { display: flex; flex-wrap: wrap; gap: 0.2rem 1.2rem; font-size: var(--fs-sm); }
 .review-counts .k { color: var(--muted); }
 .review-filters label { margin: 0.3rem 0; }
@@ -1304,7 +1304,7 @@ dialog.rv-keys-dialog h4 { margin: 0.2rem 0 0.3rem; font-size: var(--fs-sm); col
 #rv-al-progress[hidden] { display: none; }
 label.grow { flex: 1 1 20rem; min-width: 0; }
 
-/* Training page (templates/training.html), scoped under .tr */
+/* Training page (templates/train/training.html), scoped under .tr */
 .tr [hidden] { display: none !important; }
 .tr .card, .tr form.card { scroll-margin-top: 4rem; }
 .tr-wrap, .tr-wrap p, .tr .tr-fact { overflow-wrap: break-word; }

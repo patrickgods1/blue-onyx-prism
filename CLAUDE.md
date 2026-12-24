@@ -171,8 +171,8 @@ and its context are in the linked section.
   `src/training/config.rs` and `src/collect/config.rs` fail on a missing one. A new route needs a row in
   `docs/reference/http-api.md`'s "Routes" table (`server::tests::api_doc_names_every_route`). A new or changed
   command or option: `BOP_UPDATE_DOCS=1 cargo test --lib cli_reference` regenerates `docs/reference/cli.md`; a
-  changed `assets/glossary.js`: `node scripts/docs/gen_glossary.mjs`. A moved or renamed doc heading: run
-  `python3 -I scripts/docs/check_refs.py --check` (CI runs it) and keep the pointers to it working.
+  changed `assets/glossary.js`: `node scripts/docs/gen_glossary.mjs`. A moved or renamed doc heading or
+  source file: run `python3 -I scripts/docs/check_refs.py --check` (CI runs it) and keep what names it working.
 - Twins must stay equal: rules that decide what reaches exports live in `assets/review-rules.js` (pure, no DOM,
   `globalThis.ReviewRules`) with Rust twins, checked through `node` by `tests/it/js_rules.rs`; Python twins
   (`Convergence`, COCO tables) have parity tests.

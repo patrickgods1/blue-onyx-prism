@@ -1495,6 +1495,9 @@ pub(crate) mod log_files {
 
     /// File names start with this, then `.` and the date.
     pub(crate) const PREFIX: &str = "blue_onyx_prism.log";
+    /// Target of the lines this writer adds itself. The text is fixed, wherever the module lives:
+    /// people search logs for it.
+    pub(crate) const TARGET: &str = "blue_onyx_prism::cli::log_files";
     /// Bytes written between two checks of the folder's total.
     const CHECK_EVERY: u64 = 16 * 1000 * 1000;
 
@@ -1695,12 +1698,12 @@ pub(crate) mod log_files {
                     "timestamp": at,
                     "level": level,
                     "fields": { "message": text },
-                    "target": "blue_onyx_prism::cli::log_files",
+                    "target": TARGET,
                 })
                 .to_string()
                     + "\n"
             } else {
-                format!("{at} {level:>5} blue_onyx_prism::cli::log_files: {text}\n")
+                format!("{at} {level:>5} {TARGET}: {text}\n")
             }
         }
 

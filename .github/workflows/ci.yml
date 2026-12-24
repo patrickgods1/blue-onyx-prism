@@ -209,7 +209,7 @@ jobs:
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:cpu \
             --onnxruntime-dir "$ORT" --cache-dir target/release/cache ${RT[@]+"${RT[@]}"}
       # The hosted macOS runners are Apple Silicon. The IPcam YOLOv5 model is the one the CoreML
-      # rewrite path (onnx_rewrite.rs) exists for. The ORT build is the CPU flavor fetched above
+      # rewrite path (src/backend/onnx_rewrite/) exists for. The ORT build is the CPU flavor fetched above
       # (the macOS package includes the CoreML provider).
       - name: Smoke test (ONNX Runtime CoreML)
         if: runner.os == 'macOS'
