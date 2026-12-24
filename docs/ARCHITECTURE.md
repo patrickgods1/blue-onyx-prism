@@ -2396,9 +2396,9 @@ freed host memory goes back to the OS in coalesced trims, and Linux binaries bou
 The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
-Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs`, `usage.rs`,
-`usage/count.rs`), `retention.rs`,
-`private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
+`usage.rs`, `usage/count.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`,
+`prep.rs`.
 
 ### What the sweeper deletes
 
