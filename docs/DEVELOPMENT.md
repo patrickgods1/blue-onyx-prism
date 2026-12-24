@@ -113,8 +113,8 @@ on every difference in:
   whether it is ignored, and whether CI skips it (`measure_` anywhere in its full name). A renamed module is
   no difference; one of two tests with the same name lost is;
 - the files served under `/static/` and the root icons (Linux): type and SHA-256;
-- the files in the release archive and in the deb, rpm, pkg and MSI: paths, install scripts, and modes and
-  owners where the format has them.
+- the files in the release archive and in the deb, rpm, pkg and MSI: paths, and modes and owners where the
+  format has them. For the deb, rpm and pkg the install scripts too, for the MSI the files only.
 
 `build-test` and `installers` make both lists in their last steps, first the pull request's, then, with the
 parent checked out in place, main's. Each list names its commit, and lists of any other two commits are
@@ -151,7 +151,11 @@ What the check does not see, so a reviewer must (`git diff --color-moved`):
 - code behind a `cfg` for a system without a runner (Linux on ARM, for example), and the OpenVINO-only tests
   of Windows and macOS;
 - the scripts a release build embeds: the served files are those of the debug build, which reads `assets/`;
-- the content of the packed files.
+- the content of the packed files;
+- the MSI's custom actions, service, firewall rules, shortcuts and registry values.
+  `packaging/windows/smoke-test.ps1` (packaging.yml) checks most of them on an installed MSI, but not that the
+  service starts with Windows, its restart delays, where the shortcuts lead, the event log source after the
+  install, the registry values `Installer` and `StartMenu`, and that setup closes the tray.
 
 The check is there for the split of the large files and is removed once that is done. Then these go:
 

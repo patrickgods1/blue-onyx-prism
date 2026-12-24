@@ -19,7 +19,8 @@ commit it was made from:
 - served.txt: each file served under /static/ and the root icons, with its type and SHA-256, written by the unit
   test `served_files_snapshot` (src/server/pages.rs). Linux only: the tables have no entry for one system.
 - archive.txt, deb.txt, rpm.txt, pkg.txt, msi.txt: paths, modes and owners where the format has them, and the
-  install scripts. No sizes or dates: they differ between two builds of one commit.
+  install scripts of deb, rpm and pkg; of the MSI the files only. No sizes or dates: they differ between two
+  builds of one commit.
 
 `compare` runs in a checkout of the tested merge commit, and fails unless NEW was made from it and OLD from its
 first parent. It prints every difference and fails on each, except those the pull request's text (FILE) names in
@@ -121,8 +122,9 @@ def test_rows(every, ignored):
     if ignored - every:
         raise Fail(f"listed as ignored only: {sorted(ignored - every)[:5]}")
     # ci.yml runs the ignored tests with `--skip measure_`, which looks at the full name, modules too.
-    what = {n: "ignored, CI skips it (measure_)" if "measure_" in n else "ignored" for n in ignored}
-    return [(leaf(n), what.get(n, "runs"), n) for n in every.elements()]
+    # Counted per copy: two test programs can hold one full name, ignored in one of them only.
+    off = [(leaf(n), "ignored, CI skips it (measure_)" if "measure_" in n else "ignored", n) for n in ignored.elements()]
+    return off + [(leaf(n), "runs", n) for n in (every - ignored).elements()]
 
 
 def snapshot_ci(out):
@@ -404,6 +406,10 @@ def self_test():
     fails("a line it cannot read", "where the test programs count", listed_tests, listing.replace("off: test", "off - test"))
     fails("no tests", "read 0 tests", listed_tests, "")
     fails("ignored but not listed", "ignored only", test_rows, listing, names("x::y"))
+    twice = names("a::t") * 2  # one full name in two test programs
+    one, both = test_rows(twice, names("a::t")), test_rows(twice, twice)
+    check(f"one of two copies ignored {one}", sorted(r[1] for r in one) == ["ignored", "runs"])
+    check("the second copy ignored too", [d[0] for d in differences(one, both)] == ["changed t"])
 
     def moved(old, new, ignored="a::tests::off"):
         """What the tests differ in after a move that renames `old` to `new` everywhere."""
