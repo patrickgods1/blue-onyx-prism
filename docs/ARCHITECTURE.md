@@ -1612,15 +1612,23 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
   frames never bring a scan on, and a foreign line on the same day always does.
 - Lengths are taken first, then the sizes and the index files are read (`Store::read`), also after a clean-up
   that deleted or repaired something. So a frame written meanwhile shows at the next look, in the sizes too.
-- Only an index the scan really read has a known length (`IndexLengths::only_read`). One that could not be
-  read is tried again at each look, that file alone, and the folder is read again once it opens. A file that
-  never can be read costs no scan.
+- Only an index the scan read to the length taken before has a known length (`IndexLengths::only_read`). So
+  one that was not found for a moment (a share that dropped, a drive that was unmounted) is read at the next
+  look. One that could not be read is tried again at each look, that file alone, and the folder is read again
+  once it opens. A file that never can be read costs no scan.
 - A known day that is not listed is gone only when its index certainly is (`layout::file_gone`): a camera
   folder that is a link is written to but never listed. When no day is listed at all, that is no change (an
-  empty mount point, a share coming up). So a dataset emptied by hand keeps its figures until a frame is in it
-  again or the service restarts.
-- A reading that a stop or the loss of the folder cut short is not kept, and what was known before is dropped
-  with it: the pages then read the folder themselves.
+  empty mount point, a share coming up). So a dataset emptied by hand keeps its frame counts until a frame is
+  in it again or the service restarts; its sizes go to 0 at the daily pass.
+- Sizes that may be too low say so (`Survey::incomplete`, `PruneReport::incomplete`): a scene or camera folder
+  could not be listed, a day not be read, or no day is there where some were (unless a clean-up deleted the
+  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day; a day that
+  never can be read so costs a whole walk every hour. A pass over an incomplete folder deletes no more than
+  one over the whole: what it did not see counts toward no cap.
+- A reading that did not get to its end is not kept. When the folder went, what was known before is dropped
+  with it, and the next frame asks for the folder at once. At a stop nothing half is shown, and when the
+  thread ends, by a stop or a panic, the status describes no folder any more (`collect::Ended`). The pages
+  then read the folder themselves.
 - Every signed-in page in a visible tab asks for a look (`Collector::ask_look`): the rail asks for the Train
   area's counts once a minute, the strip every 30 s. No page waits for it: it shows the new figures the next
   time it asks (Home and the strip by themselves, the Collect tab when it is loaded again). While nobody asks,

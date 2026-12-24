@@ -103,3 +103,39 @@ fn a_day_that_is_not_listed_is_not_gone_for_that() {
     std::fs::remove_dir_all(&a).unwrap();
     assert!(!IndexLengths::of(&root).changed_from(&known, &root));
 }
+
+/// An index not found during the scan leaves no known length behind: a camera folder that went after
+/// the listing (its share dropped, its drive was unmounted) is a change once it is back.
+#[test]
+fn a_camera_that_goes_during_the_scan_and_comes_back_is_a_change() {
+    use super::super::names::day_dirs_checked;
+    use super::super::summary::Summary;
+    let root = TempDir::new("index-lengths-away");
+    let (a, b) = (day(&root, "a"), day(&root, "b"));
+    for day in [&a, &b] {
+        append_index(day, &index_line("1", "ir", &[])).unwrap();
+    }
+    let lengths = IndexLengths::of(&root);
+    let listed = day_dirs_checked(&root);
+    let (camera, away) = (root.join("ir/b"), root.join("away"));
+    std::fs::rename(&camera, &away).unwrap();
+    let scan = Summary::scan_days(&root, listed);
+    assert_eq!(scan.summary.frames, 1);
+    let known = lengths.only_read(&scan);
+    let changed = || IndexLengths::of(&root).changed_from(&known, &root);
+    let while_away = changed();
+    std::fs::rename(&away, &camera).unwrap();
+    assert_eq!((while_away, changed()), (false, true));
+}
+
+/// An index of blank lines, or an empty one, was read: it brings no scan on.
+#[test]
+fn an_index_without_a_frame_in_it_is_a_known_one() {
+    use super::super::summary::Summary;
+    let root = TempDir::new("index-lengths-blank");
+    std::fs::write(day(&root, "a").join(INDEX_FILE), b"\n\n\n").unwrap();
+    std::fs::write(day(&root, "b").join(INDEX_FILE), b"").unwrap();
+    day(&root, "c");
+    let known = IndexLengths::of(&root).only_read(&Summary::scan_checked(&root));
+    assert!(!IndexLengths::of(&root).changed_from(&known, &root));
+}

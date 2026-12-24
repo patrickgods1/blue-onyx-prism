@@ -202,7 +202,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - The folder is walked when:
     - the frames that count toward the cap exceed it by more than max(1% of the cap, 64 MiB);
     - the oldest deletable frame is past `max_age_days`;
-    - or once a day.
+    - or once a day; an hour after the last time when a part of the folder could not be read then, since the
+      sizes may be too low.
 
     With collection off and both caps 0, never.
   - A write that takes the folder past the cap by that margin starts a pass at once (at most every

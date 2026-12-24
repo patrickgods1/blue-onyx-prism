@@ -239,15 +239,16 @@ fn a_day_not_listed_to_its_end_is_not_kept() {
     }
     let whole = dataset_usage(p);
     let mut cache = DayCache::default();
-    for listed in [0, 1, 4] {
-        LISTED.with(|n| n.set(listed));
+    for listed in [0, 1, 2] {
+        let broken = crate::collect::layout::break_off(&p.join(rel), listed);
         let cut = walk_dataset(p, later(), true, &|| false, &mut cache);
-        LISTED.with(|n| n.set(usize::MAX));
+        drop(broken);
+        assert!(cut.incomplete, "{listed}");
         assert!(cut.usage.prunable_bytes < whole.prunable_bytes, "{listed}");
         assert!(cut.repair.is_empty(), "{listed}");
         assert!(cache.is_empty(), "{listed}: kept");
         let now = walk_dataset(p, later(), true, &|| false, &mut cache);
-        assert_eq!(now.usage, whole, "{listed}");
+        assert_eq!((now.usage, now.incomplete), (whole, false), "{listed}");
         cache.clear();
     }
 }
@@ -264,4 +265,51 @@ fn a_survey_ends_at_a_stop() {
     crate::collect::bind_stop(None);
     assert_eq!((stopped, cache.days_walked()), (Survey::default(), 0));
     assert!(dataset_survey(d.path(), &mut cache).usage.prunable_bytes > 0);
+}
+
+/// A camera that could not be listed makes the figures incomplete, for a count and for a pass, and the
+/// pass deletes nothing the whole figures would not have it delete.
+#[test]
+fn figures_without_a_camera_that_was_not_listed_say_so() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/gate/2026-01-01", "a", 100, 5);
+    dataset_frame(p, "ir/yard/2026-01-01", "b", 100, 5);
+    let whole = dataset_survey(p, &mut DayCache::default());
+    assert!(!whole.incomplete);
+    let broken = crate::collect::layout::break_off(&p.join("ir/yard"), 0);
+    let part = dataset_survey(p, &mut DayCache::default());
+    assert!(part.incomplete);
+    assert!(part.usage.prunable_bytes < whole.usage.prunable_bytes);
+    // Room for the frame it sees, not for both.
+    let cap = part.usage.prunable_bytes;
+    let pass = prune_dataset(p, 0, cap).unwrap();
+    assert_eq!((pass.incomplete, pass.deleted), (true, 0));
+    drop(broken);
+    let pass = prune_dataset(p, 0, cap).unwrap();
+    assert_eq!((pass.incomplete, pass.deleted), (false, 1));
+}
+
+/// No day at all where some were is not a whole answer, for as long as it lasts and whatever was
+/// forgotten of the days; for a folder that never had one, or whose last frame a pass deleted, it is.
+#[test]
+fn a_folder_that_lists_no_day_any_more_is_not_whole() {
+    let d = Tmp::new();
+    let p = d.path();
+    let mut cache = DayCache::default();
+    let mut whole = |cap| {
+        cache.clear();
+        !prune_dataset_with(p, 0, cap, &|| false, &mut cache)
+            .unwrap()
+            .incomplete
+    };
+    assert!(whole(0), "a new folder");
+    dataset_frame(p, "ir/gate/2026-01-01", "a", 100, 5);
+    assert!(whole(0));
+    std::fs::rename(p.join("ir"), p.join("away")).unwrap();
+    assert!(!whole(0) && !whole(0));
+    std::fs::rename(p.join("away"), p.join("ir")).unwrap();
+    assert!(whole(1), "back, and deleted by this pass");
+    assert!(!p.join("ir").exists());
+    assert!(whole(1));
 }

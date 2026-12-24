@@ -1458,6 +1458,7 @@ fn a_pass_is_due_only_when_a_cap_may_have_work() {
         prunable_bytes: u64::MAX,
         slack: 0,
         oldest_prunable: Some(SystemTime::UNIX_EPOCH),
+        incomplete: false,
         since_pass: None,
     };
     assert!(never_prunes(&off));
@@ -1476,6 +1477,7 @@ fn a_pass_is_due_only_when_a_cap_may_have_work() {
         prunable_bytes: cap,
         slack,
         oldest_prunable: Some(now - 29 * day),
+        incomplete: false,
         since_pass: Some(Duration::from_secs(600)),
     };
     assert_eq!(pass_due(&on, &known, now), None, "at the cap, nothing old");
@@ -2319,7 +2321,8 @@ fn a_folder_that_suddenly_lists_nothing_changes_nothing() {
     assert_eq!((st.summary.frames, st.scans), (1, 2));
 }
 
-/// B5: a stop ends the reading a look started, and nothing of it is shown.
+/// B5: a stop ends the reading a look started, and nothing of it is shown: what was known stays until
+/// the thread ends ([`crate::collect::Collector`]).
 #[test]
 fn a_stop_ends_the_reading_of_the_folder() {
     let tmp = Tmp::new();
@@ -2338,9 +2341,152 @@ fn a_stop_ends_the_reading_of_the_folder() {
     let half = Summary::scan(&tmp.0).frames;
     crate::collect::bind_stop(None);
     assert_eq!(half, 0, "a scan ends at a stop");
-    assert_eq!(
-        shared.lock().unwrap().dir,
-        None,
-        "the pages read it themselves"
-    );
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!((shown.dir, shown.summary.frames), (Some(tmp.0.clone()), 1));
+}
+
+/// An index that is not found while the folder is read is no empty one once it is back: its frames count
+/// at the next look.
+#[test]
+fn an_index_not_found_during_the_scan_is_read_once_it_is_back() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let index = tmp.0.join("ir/yard/2026-01-01").join(layout::INDEX_FILE);
+    let away = tmp.0.join("away");
+    let (from, to) = (index.clone(), away.clone());
+    let mut st = store();
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || std::fs::rename(from, to).unwrap()),
+    ));
+    st.use_dir(&tmp.0);
+    assert_eq!(st.summary.frames, 1);
+    std::fs::rename(&away, &index).unwrap();
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (2, 2));
+}
+
+/// Why a pass over the folder of `s` would be due, `since` after the last one.
+fn due_after(st: &Store, s: &CollectSettings, since: Duration) -> Option<PassReason> {
+    let state = PassState {
+        since_pass: Some(since),
+        ..st.pass_state(s)
+    };
+    pass_due(s, &state, SystemTime::now())
+}
+
+/// Sizes without a camera that could not be listed are corrected within the hour, not the day.
+#[test]
+fn sizes_without_a_camera_that_was_not_listed_bring_the_next_pass_sooner() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let whole = crate::retention::dataset_usage(&tmp.0);
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    let broken = layout::break_off(&tmp.0.join("ir/yard"), 0);
+    st.use_dir(&tmp.0);
+    assert!(st.usage.prunable_bytes < whole.prunable_bytes);
+    let just_before = DAY_CACHE_TRUST - Duration::from_secs(1);
+    assert_eq!(due_after(&st, &s, just_before), None);
+    assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    // Still not listed: the pass says so too.
+    st.prune(&s);
+    assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    drop(broken);
+    st.prune(&s);
+    assert_eq!(st.usage, whole);
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None, "whole again");
+    assert!(due_after(&st, &s, FULL_PASS_INTERVAL).is_some());
+}
+
+/// A daily pass over a folder that suddenly lists nothing (an empty mount point): the sizes are 0 and
+/// not taken for whole, so the next pass comes within the hour, and nothing is deleted.
+#[test]
+fn a_daily_pass_over_a_folder_that_lists_nothing_is_not_the_last_word() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    assert!(st.prune_if_due(&s));
+    let whole = st.usage;
+    assert!(whole.prunable_bytes > 0);
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+    std::fs::rename(tmp.0.join("ir"), tmp.0.join("away")).unwrap();
+    for _ in 0..2 {
+        // A day later: the day cache is dropped too.
+        (st.last_prune, st.days_since) = (None, None);
+        assert!(st.prune_if_due(&s));
+        assert_eq!((st.usage.prunable_bytes, st.summary.frames), (0, 1));
+        assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    }
+    std::fs::rename(tmp.0.join("away"), tmp.0.join("ir")).unwrap();
+    st.prune(&s);
+    assert_eq!((st.usage, st.summary.frames), (whole, 1));
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+}
+
+/// A folder the clean-up itself emptied has whole sizes: 0.
+#[test]
+fn a_folder_the_caps_emptied_waits_for_the_daily_pass() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let mut s = (*chosen(&tmp.0)).clone();
+    s.max_bytes = 1;
+    let mut st = store();
+    st.prune(&s);
+    assert!(!tmp.0.join("ir").exists());
+    for _ in 0..2 {
+        assert_eq!(st.usage.prunable_bytes, 0);
+        assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+        st.prune(&s);
+    }
+}
+
+/// A pass that a stop cut short shows none of its half figures.
+#[test]
+fn a_pass_cut_short_by_a_stop_shows_nothing_of_it() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    let s = chosen(&tmp.0);
+    st.use_dir(&tmp.0);
+    let before = shared.lock().unwrap().usage;
+    assert!(before.prunable_bytes > 0);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::collect::bind_stop(Some(stop));
+    st.prune(&s);
+    crate::collect::bind_stop(None);
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!((shown.dir, shown.usage), (Some(tmp.0.clone()), before));
+}
+
+/// A reading that finds the drive gone has the next frame ask for the folder at once, not up to
+/// [`FREE_CHECK_INTERVAL`] later, also one that is not to be saved: the folder is never read as empty.
+#[test]
+fn a_frame_after_a_reading_lost_the_folder_asks_for_it() {
+    let tmp = Tmp::new();
+    let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+    std::fs::create_dir(&drive).unwrap();
+    let s = settings(&drive.join("dataset"), |c| {
+        c.buckets.positive.per_camera_min_interval_s = 60;
+    });
+    let mut st = store();
+    let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+    assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+    foreign(&s.dir, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let (from, to) = (drive.clone(), away.clone());
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || std::fs::rename(from, to).unwrap()),
+    ));
+    st.look_for_others();
+    let out = st.handle(frame(&s, positive("a", "r2", t(1)), 2));
+    assert_eq!((&st.dir, st.is_disabled()), (&None, true), "{out:?}");
+    assert_eq!(out, Handled::Dropped(Dropped::Disk));
+    assert!(!drive.exists(), "nothing was made");
 }
