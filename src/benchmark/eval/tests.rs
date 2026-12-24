@@ -714,10 +714,8 @@ fn the_run_snapshot_carries_the_goal_metric() {
 #[test]
 #[ignore = "measures saved results named by BOP_EVAL_DIR"]
 fn measure_eval_on_saved_results() {
-    let Ok(dir) = std::env::var("BOP_EVAL_DIR") else {
-        eprintln!("BOP_EVAL_DIR is not set");
-        return;
-    };
+    let dir =
+        std::env::var_os("BOP_EVAL_DIR").expect("BOP_EVAL_DIR names a folder with saved results");
     let dir = std::path::PathBuf::from(dir);
     let scale: usize = std::env::var("BOP_EVAL_SCALE")
         .ok()

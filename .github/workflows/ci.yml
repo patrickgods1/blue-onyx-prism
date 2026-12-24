@@ -188,10 +188,9 @@ jobs:
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-onnxruntime --flavor cpu --dir target/release/onnxruntime
       # The ignored tests need models/, openvino/ and onnxruntime/ (flat, as `--dir` installs it) under
       # BLUE_ONYX_TEST_ROOT, which is where the steps above installed them. A missing fixture fails
-      # the test. The `measure_` tests are run by hand: without the variable, GPU or dataset copy they
-      # need, they do nothing and would count as passed (scripts/ci/check_ignored_tests.py). The step
-      # uses the debug test binaries (reusing the cargo cache); the runtime is found through the root,
-      # not through the binary's location.
+      # the test. The `measure_` tests are run by hand: they need a variable, a GPU or a dataset copy,
+      # and fail without it. The step uses the debug test binaries (reusing the cargo cache); the runtime
+      # is found through the root, not through the binary's location.
       - name: Integration tests (real models)
         timeout-minutes: 15
         run: cargo test --locked --no-fail-fast -- --ignored --skip measure_ --test-threads=1
@@ -285,10 +284,6 @@ jobs:
       - name: Dependency pins consistent
         if: ${{ !cancelled() }}
         run: python3 -I scripts/ci/check_deps.py consistency
-      # An ignored test that returns early without its variable, GPU or data counts as passed.
-      - name: Ignored tests check something
-        if: ${{ !cancelled() }}
-        run: python3 -I scripts/ci/check_ignored_tests.py
       - name: Doc links and section pointers
         if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/check_refs.py --check

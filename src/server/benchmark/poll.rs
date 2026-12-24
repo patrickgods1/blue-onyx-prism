@@ -1101,10 +1101,8 @@ process.stdout.write(JSON.stringify({
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "measurement; needs BOP_BENCH_FIXTURE"]
     async fn measure_poll_cost() {
-        let Some(src) = std::env::var_os("BOP_BENCH_FIXTURE") else {
-            eprintln!("BOP_BENCH_FIXTURE not set");
-            return;
-        };
+        let src = std::env::var_os("BOP_BENCH_FIXTURE")
+            .expect("BOP_BENCH_FIXTURE names a folder with saved results");
         let src = std::path::PathBuf::from(src);
         let (st, _g) = guarded();
         let dir = st.config_path.parent().unwrap().to_path_buf();

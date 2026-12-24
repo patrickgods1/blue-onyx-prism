@@ -23,7 +23,8 @@ Rules:
 - The latest counted run of every workflow of this repository (path under `.github/workflows/`) on
   the commit is completed with success, neutral or skipped. A run cancelled while pending, one that
   failed to start and one whose jobs GitHub has not created yet have no check runs, so only the
-  run shows them. A workflow that is not required and has no run (its path filters) is no problem.
+  run shows them. A required workflow's run counts only with success: a skipped or neutral one tested
+  nothing. A workflow that is not required and has no run (its path filters) is no problem.
 - No check run on the commit failed: every one is completed with success, neutral or
   skipped. Of check runs with one name in one workflow, the latest counts (a re-run replaces).
 
@@ -127,7 +128,7 @@ def decide(sha, check_runs, workflow_runs, self_path, required):
             continue
         if r.get("status") != "completed":
             running.append(f"{path} (run {r.get('html_url') or r.get('id')}: {r.get('status')})")
-        elif r.get("conclusion") not in OK_CONCLUSIONS:
+        elif r.get("conclusion") not in ({"success"} if path in required else OK_CONCLUSIONS):
             failing.append(f"{path}: {r.get('conclusion')} ({r.get('html_url') or r.get('id')})")
 
     if failing:

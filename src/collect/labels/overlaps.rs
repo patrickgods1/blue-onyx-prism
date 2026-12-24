@@ -1583,10 +1583,8 @@ mod tests {
     #[test]
     #[ignore = "needs a research snapshot"]
     fn measure_real_pairs_against_the_research_reference() {
-        let Ok(path) = std::env::var("BOP_OVERLAPS_PARITY") else {
-            println!("skipped: BOP_OVERLAPS_PARITY is not set");
-            return;
-        };
+        let path =
+            std::env::var_os("BOP_OVERLAPS_PARITY").expect("BOP_OVERLAPS_PARITY names a snapshot");
         let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let cases: Vec<Case> = serde_json::from_value(doc["cases"].clone()).unwrap();
         println!("{} pairs", cases.len());

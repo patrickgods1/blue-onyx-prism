@@ -1186,7 +1186,7 @@ mod tests {
     /// Audit 2026-11 phase 1: a panic while measuring must not leave the card "measuring" for
     /// good; the next look measures again.
     #[test]
-    fn a_panic_while_measuring_lets_the_next_look_retry() {
+    fn a_panic_while_measuring_lets_the_next_look_measure_again() {
         let root = std::env::temp_dir().join(format!("bop-usage-panic-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mut c = crate::config::Config {

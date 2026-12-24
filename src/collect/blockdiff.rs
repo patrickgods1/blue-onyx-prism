@@ -1302,13 +1302,14 @@ mod tests {
         }
     }
 
-    /// The grid for candidate parameters (a measurement: prints; set `BOP_BLOCKDIFF_GRID`).
+    /// The grid for candidate parameters (a measurement: prints; needs `BOP_BLOCKDIFF_GRID=1`).
     #[test]
     #[ignore = "a measurement: set BOP_BLOCKDIFF_GRID"]
     fn measure_grid_of_candidate_parameters() {
-        if std::env::var_os("BOP_BLOCKDIFF_GRID").is_none() {
-            return;
-        }
+        assert!(
+            std::env::var_os("BOP_BLOCKDIFF_GRID").is_some(),
+            "set BOP_BLOCKDIFF_GRID=1 to run it"
+        );
         let mut cands = Vec::new();
         for beta in [0.0, 0.25, 0.5, 1.0] {
             for minc in [2, 3] {

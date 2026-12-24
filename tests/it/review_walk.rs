@@ -1,6 +1,6 @@
 //! How long the review walks take on a big folder, and what the review index of it weighs.
 //! A measurement, not a check (`docs/PRODUCTION_REVIEW.md`, "Review walk measurements"): it prints
-//! tables and does nothing unless `BOP_WALK_FRAMES` is set; CI leaves it out (`--skip measure_`). A
+//! tables, needs `BOP_WALK_FRAMES`, and CI leaves it out (`--skip measure_`). A
 //! debug build says nothing about these costs, so use `--release`:
 //!
 //! ```text
@@ -1106,10 +1106,7 @@ fn the_synthetic_frames_reach_the_overlap_filter() {
 #[test]
 #[ignore = "a measurement: set BOP_WALK_FRAMES, see the file's first lines"]
 fn measure_review_walks_on_a_big_folder() {
-    let Ok(sizes) = std::env::var("BOP_WALK_FRAMES") else {
-        println!("skipped: BOP_WALK_FRAMES is not set");
-        return;
-    };
+    let sizes = std::env::var("BOP_WALK_FRAMES").expect("BOP_WALK_FRAMES is a list of sizes");
     let only = std::env::var("BOP_WALK_ONLY").ok();
     println!(
         "frames: {}% detected, {}% with a label file ({}% reviewed, {}% skipped), {}% of boxes with \

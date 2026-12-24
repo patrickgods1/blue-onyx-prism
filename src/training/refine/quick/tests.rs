@@ -1218,11 +1218,12 @@ fn listed_names_that_are_no_frame_names_are_counted_and_lists_naming_no_frame_re
 #[test]
 #[ignore = "needs a copy of a dataset and a model trained on it"]
 fn measure_quick_preview_real_on_a_copy() {
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
+    let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
+    assert_eq!(cfg.collect.review_folder_problem(&dir), None);
     let (usable, unusable) = models(&cfg);
     for m in &usable {
         println!(

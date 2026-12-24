@@ -4,8 +4,7 @@
 //! `#[ignore]`d so a plain `cargo test` stays hermetic; run them with
 //! `cargo test -- --ignored --skip measure_ --test-threads=1`. Inside, a missing *required* fixture
 //! is a hard failure (see [`require_ipcam`], [`require_openvino`]), never a silent pass. The
-//! `measure_` tests are run by hand, each with what its doc comment or file header names; without
-//! it they do nothing, so CI leaves them out (`scripts/ci/check_ignored_tests.py` checks the names).
+//! `measure_` tests are run by hand: each fails without what its doc comment or file header names.
 //!
 //! Fixtures are looked up under [`test_root`]: `$BLUE_ONYX_TEST_ROOT`, else the repo root.
 //!   - `<root>/models/IPcam-general.{onnx,yaml}` (required); `rt-detrv2-s.onnx` (required by
@@ -77,6 +76,18 @@ pub fn require_ipcam() -> PathBuf {
             f.display()
         );
     }
+    onnx
+}
+
+/// `models/rt-detrv2-s.onnx`. Panics when missing.
+pub fn require_rtdetr() -> PathBuf {
+    let onnx = models_dir().join("rt-detrv2-s.onnx");
+    assert!(
+        onnx.is_file(),
+        "required fixture missing: {} (run `cargo run -- download-models --name rt-detrv2-s` \
+         or set BLUE_ONYX_TEST_ROOT)",
+        onnx.display()
+    );
     onnx
 }
 

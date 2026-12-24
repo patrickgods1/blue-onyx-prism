@@ -2640,10 +2640,9 @@ fn the_dump_writes_a_line_per_frame_and_appends() {
 #[test]
 #[ignore = "needs a GPU, the training environment and a copy of a dataset"]
 fn measure_refine_real_on_a_copy() {
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let mut job = plan_refine(
         &cfg,
@@ -2843,13 +2842,12 @@ fn a_distribution_prints_its_quantiles_and_buckets() {
 #[test]
 #[ignore = "needs a copy of a dataset and a detection dump of measure_refine_real_on_a_copy"]
 fn measure_refine_replay_on_a_copy() {
-    let (Some(path), Some(dump)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_REFINE_REPLAY").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG and BOP_REFINE_REPLAY must both be set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let dump =
+        std::env::var_os("BOP_REFINE_REPLAY").expect("BOP_REFINE_REPLAY names a detection dump");
+    let dump = PathBuf::from(dump);
     let zoom = std::env::var("BOP_REFINE_ZOOM").as_deref() == Ok("1");
     let started = Instant::now();
     let cfg = Config::load(&path).unwrap();
@@ -3082,10 +3080,9 @@ fn measure_refine_replay_on_a_copy() {
 #[ignore = "needs a copy of a dataset"]
 fn measure_static_spots_on_a_copy() {
     use crate::collect::labels::statics::{self, Table};
-    let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
-        println!("skipped: BOP_REFINE_CONFIG is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
     let cfg = Config::load(&path).unwrap();
     let dir = cfg.collect.resolved_review_dir(&cfg.data_root());
     let (classes, hidden) = (&cfg.collect.classes, &cfg.collect.hidden_classes);
@@ -3096,6 +3093,11 @@ fn measure_static_spots_on_a_copy() {
         &super::super::RefineFrames::default(),
         4,
         0,
+    );
+    assert!(
+        !s.frames.is_empty(),
+        "no reviewed frame in {}",
+        dir.display()
     );
     let wanted = Wanted { classes, hidden };
     let obs = statics::observations(&s.frames, &wanted);
@@ -3331,13 +3333,12 @@ fn measure_size_floor_on_a_copy() {
     use crate::collect::labels::SizeFloor;
     use crate::collect::labels::export::{self as ex, ExportRequest, Format};
     use crate::training::dataset::{self, IgnoreMode};
-    let (Some(path), Some(out)) = (
-        std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from),
-        std::env::var_os("BOP_FLOOR_OUT").map(PathBuf::from),
-    ) else {
-        println!("skipped: BOP_REFINE_CONFIG or BOP_FLOOR_OUT is not set");
-        return;
-    };
+    let path =
+        std::env::var_os("BOP_REFINE_CONFIG").expect("BOP_REFINE_CONFIG names a config file");
+    let path = PathBuf::from(path);
+    let out =
+        std::env::var_os("BOP_FLOOR_OUT").expect("BOP_FLOOR_OUT names an empty scratch folder");
+    let out = PathBuf::from(out);
     let floor = std::env::var("BOP_FLOOR")
         .ok()
         .and_then(|v| {
@@ -3356,6 +3357,7 @@ fn measure_size_floor_on_a_copy() {
     let classes = &cfg.collect.classes;
     let started = Instant::now();
     let c = ex::floor_counts(&dir, classes, floor);
+    assert!(c.frames > 0, "no reviewed frame in {}", dir.display());
     println!(
         "=== {} at floor {} px / input {} ({} ms) ===",
         dir.display(),

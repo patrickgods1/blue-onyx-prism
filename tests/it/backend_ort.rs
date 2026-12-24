@@ -142,9 +142,7 @@ fn yolo5_on_ort_cpu() {
 #[test]
 #[ignore = "needs models/ and the runtime libraries; see tests/common"]
 fn rtdetr_on_ort_cpu_with_i64_input() {
-    let path = common::optional_model("rt-detrv2-s.onnx").expect(
-        "required fixture missing: run `cargo run -- download-models --name rt-detrv2-s`, or set BLUE_ONYX_TEST_ROOT",
-    );
+    let path = common::require_rtdetr();
     with_runtimes(|rt| {
         let mut backend = rt
             .load(&spec::parse("ort:cpu").unwrap(), &req(&path, "ort:cpu"))

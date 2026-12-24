@@ -185,9 +185,9 @@ and its context are in the linked section.
   installs a global tracing subscriber). Pure post-processing tests use synthetic tensors (`tests/it/postprocess.rs`).
   HTTP and backend tests (`tests/it/*_http.rs`, `backend_*.rs`, ...) are `#[ignore]`d and need the fixtures in
   `tests/common/mod.rs` (`models/IPcam-general.*`, `models/rt-detrv2-s.onnx`, `openvino/`, `onnxruntime/`; run with
-  `cargo test -- --ignored --skip measure_ --test-threads=1`). An ignored test that needs a variable, a GPU or a dataset
-  copy and returns early without it is a measurement: its name starts with `measure_`, and no other test has that in its
-  path (`scripts/ci/check_ignored_tests.py`). `common::temp_dir` returns a guard that removes the folder (keep with
+  `cargo test -- --ignored --skip measure_ --test-threads=1`). An ignored test that CI cannot really run (it needs a
+  variable, a GPU or a dataset copy, or only prints timings) is named `measure_...`: CI leaves those out, and each fails
+  without what it needs. `common::temp_dir` returns a guard that removes the folder (keep with
   `BOP_KEEP_TEST_DIRS=1`). `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`) measures the review
   queue.
 - When proving a test can fail, mutate a private copy with its own target dir, never a checkout other agents build from.

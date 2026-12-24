@@ -68,7 +68,7 @@ Models by hand:
 ## Gates
 
 CI runs these (`.github/workflows/ci.yml`: tests and clippy on Windows, Linux and macOS; the OpenVINO-only
-build, ESLint and the `python3` checks on Linux); run them before you push:
+build, ESLint and `check_refs.py` on Linux); run them before you push:
 
 ```sh
 cargo test                                  # unit + synthetic post-processing tests, no OpenVINO needed
@@ -76,7 +76,6 @@ cargo build --no-default-features           # OpenVINO-only build without ONNX R
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all                             # CI checks with: cargo fmt --check
 npm ci --ignore-scripts; node node_modules/eslint/bin/eslint.js assets   # ESLint (CI job lint-js; eslint.config.js)
-python3 -I scripts/ci/check_ignored_tests.py   # after adding an #[ignore]d test (supply-chain)
 python3 -I scripts/docs/check_refs.py --check   # doc links and section pointers (CI job supply-chain)
 python3 -I scripts/docs/gen_readme_charts.py --check   # README charts match docs/images/charts/data.json (supply-chain)
 ```
@@ -87,7 +86,7 @@ The CI jobs:
 |---|---|
 | `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `packaging.yml` and `release.yml` build what ships, with thin LTO), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
-| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), ignored tests that check nothing (`check_ignored_tests.py`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
+| `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
 
 `packaging.yml` builds and smoke-tests the native installers on pushes to main and on pull requests that touch
 the code (`src/`, `Cargo.toml`, `Cargo.lock`, `assets/`, `templates/`), packaging, `deploy/`, the install
@@ -110,10 +109,9 @@ push never cancels runs on main.
   fixtures in `tests/common/mod.rs` (`models/IPcam-general.*`, `models/rt-detrv2-s.onnx`, `openvino/`,
   `onnxruntime/`) and fail without them; run them with
   `cargo test -- --ignored --skip measure_ --test-threads=1`, as CI does.
-- **Measurements** are `#[ignore]`d tests that need a variable, a GPU or a copy of a dataset, and return early
-  without it, which cargo counts as passed. Their names start with `measure_`, so CI leaves them out; no other
-  test has `measure_` in its path. `scripts/ci/check_ignored_tests.py` enforces both. What each one
-  needs is in its doc comment or its file's first lines.
+- An ignored test that CI cannot really run (it needs a variable, a GPU or a copy of a dataset, or only prints
+  timings) is named `measure_...`: CI leaves those out, and each fails without what it needs, which its doc
+  comment or its file's first lines name.
 - `common::temp_dir` returns a guard that removes the folder when dropped; set `BOP_KEEP_TEST_DIRS=1` to
   keep it.
 - `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`, `--ignored`) measures the review
