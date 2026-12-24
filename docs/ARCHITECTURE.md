@@ -1854,7 +1854,10 @@ frame it was made on, never lands on the next one, and an error always belongs t
 
 ### Bulk edits
 
-- Every bulk edit goes through one runner (`bulk/run.rs`): find, limit, edit.
+- The bulk edits of `bulk.rs` go through one runner (`bulk/run.rs`): find, limit, edit. The accept
+  (`bulk::bulk_accept`) shares its find and its edit of one frame, but has a limit loop of its own.
+- *Accept the N at this spot* on the Refine tab (`src/server/refine/spots.rs`) is separate code: it does not
+  use the runner.
 - The find runs on the threads of a walk and reads each label file once: `queue::listed_map` for the
   unreviewed frames the queue lists, `queue::over_days` or `queue::labelled_map` for label files whichever
   queue they are in. The frames are put in order before the limit, so a limit takes the head of the queue.

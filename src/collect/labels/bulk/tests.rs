@@ -1804,11 +1804,11 @@ fn varied_folder(dir: &Path, n: usize) {
     layout::append_review(dir, &queued).unwrap();
 }
 
-/// Every bulk edit of a folder: the frames its find lists are the queue's, in the queue's order (or
-/// that of the folders), the limit takes the first of them, and a run without one changes what the dry
-/// run counted.
+/// The box edits: the frames the find lists are the queue's, in the queue's order (or that of the
+/// folders), the limit takes the first of them, and a run without one changes what the dry run counted.
+/// The two accepts, which save frames as reviewed, have tests of their own.
 #[test]
-fn every_bulk_edit_does_what_its_dry_run_counts_in_the_order_it_lists() {
+fn the_box_edits_do_what_their_dry_run_counts_in_the_order_they_list() {
     use super::super::repeats::{REJECT_SPOT_IOU, Spot, Verdict};
     let dir = std::env::temp_dir().join(format!("bop-bulk-all-{}", uuid::Uuid::new_v4()));
     varied_folder(&dir, KINDS * 14);
@@ -1914,6 +1914,36 @@ fn every_bulk_edit_does_what_its_dry_run_counts_in_the_order_it_lists() {
         });
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The accept of repeat-only frames saves the first `limit` of the queue's order and leaves the rest.
+#[test]
+fn accepting_repeats_takes_the_first_frames_of_the_queue_up_to_the_limit() {
+    let dir = std::env::temp_dir().join(format!("bop-bulk-repeats-{}", uuid::Uuid::new_v4()));
+    varied_folder(&dir, KINDS * 14);
+    let filters = Filters {
+        source: queue::QueueSource::All,
+        ..Filters::default()
+    };
+    // Those with a rejected box: the box of the others is outside the frame, so their save is refused.
+    let saves = |rel: &str| labels_of(&dir, rel).boxes[0].state == BoxState::Rejected;
+    let waiting = || -> Vec<String> {
+        let repeats = Filters {
+            auto: Some(AutoFilter::Repeats),
+            ..filters.clone()
+        };
+        let items = queue::build(&dir, &repeats).items;
+        let rels = items.into_iter().map(|i| i.frame);
+        rels.filter(|r| saves(r)).collect()
+    };
+    let order = waiting();
+    assert!(order.len() > 6, "{}", order.len());
+    let classes = classes();
+    let o = bulk_accept_repeats(&dir, &filters, &classes, 3, "t", false, &saves);
+    assert_eq!((o.eligible, o.failed_count), (order.len(), 0));
+    assert_eq!((o.done_count, &o.done[..]), (3, &order[..3]));
+    assert_eq!(waiting(), order[3..], "the rest waits, in its order");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The find only says where to look: a frame a person decided after it is edited as it is now, under
