@@ -2336,7 +2336,10 @@ fn a_stop_ends_the_reading_of_the_folder() {
     crate::collect::bind_stop(None);
     assert_eq!(half, 0, "a scan ends at a stop");
     let shown = shared.lock().unwrap().clone();
-    assert_eq!((shown.dir, shown.summary.frames), (Some(tmp.0.clone()), 1));
+    assert_eq!(
+        (shown.dir, shown.summary.frames),
+        (Some(tmp.0.to_path_buf()), 1)
+    );
 }
 
 /// An index that is not found while the folder is read is no empty one once it is back: its frames count
@@ -2456,7 +2459,10 @@ fn a_pass_cut_short_by_a_stop_shows_nothing_of_it() {
     st.prune(&s);
     crate::collect::bind_stop(None);
     let shown = shared.lock().unwrap().clone();
-    assert_eq!((shown.dir, shown.usage), (Some(tmp.0.clone()), before));
+    assert_eq!(
+        (shown.dir, shown.usage),
+        (Some(tmp.0.to_path_buf()), before)
+    );
 }
 
 /// A reading that finds the drive gone has the next frame ask for the folder at once, not up to
