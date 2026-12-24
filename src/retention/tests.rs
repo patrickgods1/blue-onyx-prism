@@ -8,20 +8,13 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// A fresh temp directory removed on drop.
-pub(super) struct Tmp(PathBuf);
+pub(super) struct Tmp(crate::test_dirs::TempDir);
 impl Tmp {
     pub(super) fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("bop-ret-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
+        Self(crate::test_dirs::TempDir::new("ret"))
     }
     pub(super) fn path(&self) -> &Path {
         &self.0
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -6,10 +6,8 @@ use super::*;
 
 const AT: [f32; 4] = [10.0, 10.0, 50.0, 50.0]; // auto_box's place
 
-fn temp() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bop-spots-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn temp() -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new("spots")
 }
 
 fn decision(day: &str, n: u32, label: &str, state: BoxState) -> Decision {
@@ -66,7 +64,6 @@ fn a_missing_dataset_folder_is_never_made_for_a_spot() {
     for new in [true, false] {
         assert_eq!(add_parked(&dir, &at, "2026-10-10").unwrap().1, new);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -366,7 +363,6 @@ fn the_store_round_trips_dedups_and_retires() {
         s.parked["640x480"][3].retired.as_deref(),
         Some("2026-10-14")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -381,7 +377,6 @@ fn a_damaged_or_newer_store_is_refused_and_left_alone() {
     std::fs::write(&path, r#"{"version": 99}"#).unwrap();
     assert!(read(&dir, "cam").unwrap_err().to_string().contains("newer"));
     assert!(read(&dir, "../up").is_err(), "a camera name is checked");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -389,7 +384,7 @@ fn concurrent_writes_lose_nothing() {
     let dir = temp();
     let handles: Vec<_> = (0..16)
         .map(|i| {
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             std::thread::spawn(move || {
                 let x = 100.0 * i as f32;
                 let at = Place {
@@ -406,7 +401,6 @@ fn concurrent_writes_lose_nothing() {
     assert_eq!(read(&dir, "cam").unwrap().live_count(), 16);
     let leftovers = std::fs::read_dir(dir.join("spots")).unwrap().count();
     assert_eq!(leftovers, 1, "no temporary file stays");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -424,7 +418,6 @@ fn neither_the_label_walks_nor_retention_go_into_the_store() {
     assert_eq!((r.deleted, r.remaining), (0, 0));
     assert!(dir.join("spots/cam.json").is_file());
     assert!(fake.join("20261001T000000000Z_a.jpg").is_file());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every reader of a dismissal, for both reasons.

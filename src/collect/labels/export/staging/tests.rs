@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn out_folder_new_empty_nonempty_or_dataset() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let dir = root.join("dataset");
     std::fs::create_dir_all(dir.join("day")).unwrap();
     let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
@@ -46,12 +46,11 @@ fn out_folder_new_empty_nonempty_or_dataset() {
     }
     // The dataset's parent is fine (non-empty, so a subfolder).
     assert!(prepare_out(&dir, &root, now).unwrap().starts_with(&root));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_scratch_folder_left_by_a_crash_does_not_look_like_an_export() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let s = Staging::new(&root.join("exports/new")).unwrap();
     write_file(&s.build.join("classes.txt"), b"person\n").unwrap();
     // What `training::discover_exports` looks for, one level under exports/.
@@ -59,12 +58,11 @@ fn a_scratch_folder_left_by_a_crash_does_not_look_like_an_export() {
         let p = root.join("exports").join(entry);
         assert!(!p.join("classes.txt").exists() && !p.join("data.yaml").exists());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_failed_final_move_keeps_the_finished_export_and_says_where() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let target = root.join("exports/new");
     let s = Staging::new(&target).unwrap();
     write_file(&s.build.join("export.json"), b"{}").unwrap();
@@ -76,7 +74,6 @@ fn a_failed_final_move_keeps_the_finished_export_and_says_where() {
     assert!(e.contains(&*target.to_string_lossy()), "{e}");
     assert!(s.build.join("export.json").is_file(), "kept");
     assert!(target.join("x.txt").is_file(), "what was there stays");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A scanner holding a new file open (no delete sharing) refuses the folder's rename with
@@ -85,7 +82,7 @@ fn a_failed_final_move_keeps_the_finished_export_and_says_where() {
 #[test]
 fn a_folder_held_open_for_a_moment_is_still_published() {
     use std::os::windows::fs::OpenOptionsExt;
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let target = root.join("exports/new");
     let s = Staging::new(&target).unwrap();
     write_file(&s.build.join("export.json"), b"{}").unwrap();
@@ -104,13 +101,11 @@ fn a_folder_held_open_for_a_moment_is_still_published() {
     release.join().unwrap();
     assert!(target.join("export.json").is_file());
     assert!(!s.scratch.exists(), "the scratch folder is gone");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn files_of_an_export_move_up_with_what_marks_it_valid_last() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("export");
     let s = Staging::new(&root).unwrap();
     for f in ["export.json", "classes.txt", "ignore.json", "data.yaml"] {
         write_file(&s.build.join(f), b"x").unwrap();
@@ -120,7 +115,6 @@ fn files_of_an_export_move_up_with_what_marks_it_valid_last() {
     s.publish().unwrap_err();
     assert!(root.join("ignore.json").is_file(), "first");
     assert!(!root.join("export.json").exists(), "last");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Audit 2026-11 phase 2 (RA-055, RA-060): the scratch folder is held busy (marker beside it)
@@ -130,7 +124,7 @@ fn files_of_an_export_move_up_with_what_marks_it_valid_last() {
 #[test]
 fn the_scratch_folder_is_held_while_building_and_released_when_dealt_with() {
     use crate::storage::busy::{self, State};
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let pending = root
         .join("training")
         .join(crate::storage::sweep::EXPORTS_PENDING_DIR);
@@ -208,7 +202,6 @@ fn the_scratch_folder_is_held_while_building_and_released_when_dealt_with() {
         }
         let _ = std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755));
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The names in `dir`, none when it does not exist.
@@ -224,9 +217,9 @@ fn names_in_or_none(dir: &Path) -> Vec<String> {
 /// beside a new target under exports/ and inside a folder of the user's choice.
 #[test]
 fn a_crashed_exports_scratch_is_what_the_storage_sweep_removes() {
-    let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("export");
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         cache_dir: String::new(),
         ..Default::default()
     };
@@ -255,5 +248,4 @@ fn a_crashed_exports_scratch_is_what_the_storage_sweep_removes() {
     }
     assert_eq!(names_in(&chosen), Vec::<String>::new());
     assert_eq!(names_in_or_none(&pending), Vec::<String>::new());
-    let _ = std::fs::remove_dir_all(&root);
 }

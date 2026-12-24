@@ -19,7 +19,6 @@ fn a_lock_that_stayed_held_is_not_given_up_on() {
     assert!(!listed(&path), "a busy lock was given up on");
     fs4::FileExt::unlock(&held).unwrap();
     assert!(folder_lock(&path, Duration::from_secs(5)).is_some());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -49,7 +48,6 @@ fn a_save_goes_on_where_locks_fail_and_warns_once() {
     assert!(!folder_lock_failed(&lock_path(&path)));
     let revision = revision(&path).unwrap();
     write_checked(&path, Some(&revision), |_| Ok(LabelFile::default())).unwrap();
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(unix)]
@@ -67,12 +65,11 @@ fn a_read_only_dataset_root_still_saves_in_a_writable_day_folder() {
     if denied {
         assert!(!folder_lock_failed(&lock_path(&path)), "remembered");
     }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_lock_held_too_long_gives_way_to_the_save_and_comes_back() {
-    let (dir, path) = laid_out_label_file("held");
+    let (_dir, path) = laid_out_label_file("held");
     let lock = lock_path(&path);
     let held = std::fs::File::create(&lock).unwrap();
     fs4::FileExt::try_lock(&held).unwrap();
@@ -90,14 +87,13 @@ fn a_lock_held_too_long_gives_way_to_the_save_and_comes_back() {
     fs4::FileExt::unlock(&held).unwrap();
     assert!(folder_lock(&path, wait).is_some());
     assert!(!LONG_HELD.lock().unwrap().contains(&lock));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// D6: a delete whose lock stays held does not happen, and tells the saves nothing: their next wait
 /// is still the long one.
 #[test]
 fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
-    let (dir, path) = laid_out_label_file("held-delete");
+    let (_dir, path) = laid_out_label_file("held-delete");
     let lock = lock_path(&path);
     let held = std::fs::File::create(&lock).unwrap();
     fs4::FileExt::try_lock(&held).unwrap();
@@ -119,14 +115,13 @@ fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
     crate::collect::bind_stop(None);
     fs4::FileExt::unlock(&held).unwrap();
     assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A save that found no lock to be had leaves the lock untried for a while. A delete tries it all
 /// the same: by now another process may hold it.
 #[test]
 fn a_delete_tries_the_lock_a_save_gave_up_on() {
-    let (dir, path) = laid_out_label_file("retry-delete");
+    let (_dir, path) = laid_out_label_file("retry-delete");
     let lock = lock_path(&path);
     assert!(folder_lock_failed(&lock));
     let held = std::fs::File::create(&lock).unwrap();
@@ -134,7 +129,6 @@ fn a_delete_tries_the_lock_a_save_gave_up_on() {
     assert_eq!(unless_protected(&path, || 7), Removal::Busy);
     fs4::FileExt::unlock(&held).unwrap();
     assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Windows says "not found" for every file of a share that is gone. That is no word on the label
@@ -160,7 +154,7 @@ fn nothing_is_deleted_in_a_folder_that_is_gone() {
 #[cfg(unix)]
 #[test]
 fn a_child_spawned_at_the_wrong_moment_does_not_keep_the_lock() {
-    let (dir, path) = laid_out_label_file("fork");
+    let (_dir, path) = laid_out_label_file("fork");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let mut held = 0;
     std::thread::scope(|s| {
@@ -192,5 +186,4 @@ fn a_child_spawned_at_the_wrong_moment_does_not_keep_the_lock() {
         held, 0,
         "of 5000 locks taken at once, this many looked held"
     );
-    let _ = std::fs::remove_dir_all(dir);
 }

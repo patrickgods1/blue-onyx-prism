@@ -7,8 +7,7 @@ use super::*;
 /// parent that is there, a chosen review folder never.
 #[test]
 fn a_missing_folder_is_told_from_one_still_to_be_made() {
-    let root = std::env::temp_dir().join(format!("bop-absent-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("absent");
     let with = |dir: Option<PathBuf>, review: Option<PathBuf>| CollectConfig {
         dir,
         review_dir: review,
@@ -48,7 +47,6 @@ fn a_missing_folder_is_told_from_one_still_to_be_made() {
     // A file in its place is no folder.
     std::fs::write(root.join("new"), b"x").unwrap();
     assert!(collect(&with(Some(root.join("new")), None)).is_some());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Review round 1 of P1: something else that writes on the drive (saved images, say) makes the
@@ -56,7 +54,7 @@ fn a_missing_folder_is_told_from_one_still_to_be_made() {
 /// missing; only the folder itself being there ends it. The default folder is made as ever.
 #[test]
 fn a_folder_that_was_there_is_never_taken_for_a_new_one() {
-    let root = std::env::temp_dir().join(format!("bop-known-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("known");
     let drive = root.join("drive");
     std::fs::create_dir_all(&drive).unwrap();
     let ask = |dir: &Path| dataset_folder_problem(dir, Absent::MakeInParent);
@@ -97,15 +95,13 @@ fn a_folder_that_was_there_is_never_taken_for_a_new_one() {
         std::fs::remove_dir(&default).unwrap();
         assert!(make_dataset_folder(&default).is_err());
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Review round 2: a folder another thread makes between two looks is there, not gone and no link
 /// that leads nowhere, for the one that makes it too and for the one that only asks.
 #[test]
 fn a_folder_made_between_two_looks_is_there() {
-    let root = std::env::temp_dir().join(format!("bop-twice-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("twice");
     for i in 0..1000 {
         let dir = root.join(i.to_string());
         assert_eq!(dataset_folder_problem(&dir, Absent::MakeInParent), None);
@@ -121,7 +117,6 @@ fn a_folder_made_between_two_looks_is_there() {
             assert_eq!(dataset_folder_problem(&dir, Absent::MakeInParent), None);
         });
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Review round 1 of P1: a link whose target is gone (a dataset folder that links to a drive) is a
@@ -129,8 +124,7 @@ fn a_folder_made_between_two_looks_is_there() {
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_folder_that_is_gone_is_a_missing_folder() {
-    let root = std::env::temp_dir().join(format!("bop-link-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::test_dirs::TempDir::new("link");
     let target = root.join("drive");
     let link = root.join("dataset");
     std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -144,15 +138,14 @@ fn a_link_to_a_folder_that_is_gone_is_a_missing_folder() {
         assert_eq!(dataset_folder_problem(&link, absent), None, "{absent:?}");
         std::fs::remove_dir(&target).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn set_review_dir_keeps_another_folder_and_drops_the_dataset_folder() {
-    let root = std::env::temp_dir().join(format!("bop-review-dir-{}", uuid::Uuid::new_v4()));
+    let root = crate::test_dirs::TempDir::unmade("review-dir");
     std::fs::create_dir_all(root.join(DEFAULT_DIR_NAME)).unwrap();
     let mut c = crate::config::Config {
-        download_dir: Some(root.clone()),
+        download_dir: Some(root.to_path_buf()),
         ..crate::config::Config::default()
     };
     let other = root.join("imports").join("a");
@@ -165,7 +158,6 @@ fn set_review_dir_keeps_another_folder_and_drops_the_dataset_folder() {
     set_review_dir(&mut c, Some("imports/b".into())).unwrap();
     assert_eq!(c.collect.review_dir, Some(PathBuf::from("imports/b")));
     set_review_dir(&mut c, Some(PathBuf::new())).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(c.collect.review_dir, None);
 }
 

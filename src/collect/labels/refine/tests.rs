@@ -1586,7 +1586,7 @@ fn suggestions_survive_every_bulk_edit() {
     use super::super::queue::Filters;
     use super::super::repeats::{self, Spot};
     use super::super::{Frame, write};
-    let dir = std::env::temp_dir().join(format!("bop-refine-bulk-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("refine-bulk");
     let c = classes();
     let hidden = ["truck".to_string()];
     let w = Wanted {
@@ -1677,5 +1677,4 @@ fn suggestions_survive_every_bulk_edit() {
     write(&frame.labels, &l).unwrap();
     let o = bulk::bulk_restore_reopened(&dir, &filters, 500, false, &|r| r == rel);
     check_kept(&rel, "restore-reopened", o.done_count == 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -39,17 +39,10 @@ fn resume_clears_the_stop_only_when_the_request_was_queued() {
 }
 
 /// A fresh temp folder, removed on drop.
-struct Tmp(PathBuf);
+struct Tmp(crate::test_dirs::TempDir);
 impl Tmp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("bop-collector-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Self(crate::test_dirs::TempDir::new("collector"))
     }
 }
 
@@ -388,7 +381,7 @@ fn draft_records_detections_with_labels_and_clamped_boxes() {
 fn a_brief_of_another_folder_is_kept_for_a_moment_and_a_status_reads_now() {
     let (tx, _rx) = crossbeam_channel::bounded::<Msg>(1);
     let c = collector(tx, "x");
-    let dir = std::env::temp_dir().join(format!("bop-brief-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("brief");
     let day = dir.join("ir/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     assert_eq!(c.brief_of(&dir).summary.frames, 0);
@@ -418,10 +411,9 @@ fn a_brief_of_another_folder_is_kept_for_a_moment_and_a_status_reads_now() {
     assert_eq!(c.brief_of(&other).summary.frames, 0);
     assert_eq!(c.brief_of(&dir).summary.frames, 1);
     // The collector's own folder never goes through it.
-    c.status.lock().unwrap().dir = Some(dir.clone());
+    c.status.lock().unwrap().dir = Some(dir.to_path_buf());
     c.status.lock().unwrap().summary.frames = 7;
     assert_eq!(c.brief_of(&dir).summary.frames, 7);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Audit 2026-11 phase 6: an idle collector thread blocks on its channel; it wakes on its own
@@ -496,7 +488,7 @@ fn a_clean_up_that_waits_is_told_of_its_own_folder_only() {
     let c = Collector::new();
     {
         let mut st = c.status.lock().unwrap();
-        st.dir = Some(tmp.0.clone());
+        st.dir = Some(tmp.0.to_path_buf());
         st.busy = Some(health::LastError {
             message: "waits".into(),
             at: "t".into(),
@@ -666,7 +658,7 @@ fn pages_ask_for_one_look_at_a_time() {
         rx.try_iter().filter(|m| matches!(m, Msg::Wake)).count()
     };
     assert_eq!(wakes(), 0, "not the collector's folder: the page reads it");
-    c.status.lock().unwrap().dir = Some(tmp.0.clone());
+    c.status.lock().unwrap().dir = Some(tmp.0.to_path_buf());
     assert_eq!(wakes(), 1);
     assert_eq!(wakes(), 0, "asked for already");
     let mut st = store::Store::with_probe(c.status.clone(), Box::new(|_| None));
@@ -778,7 +770,7 @@ fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.unwrap().success());
     let c = Arc::new(Collector::new());
-    let (page, dir) = (c.clone(), tmp.0.clone());
+    let (page, dir) = (c.clone(), tmp.0.to_path_buf());
     let (answer, answered) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         let _ = answer.send(page.status_of(&dir));
@@ -789,7 +781,7 @@ fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
         let _ = opened.send(std::fs::File::options().write(true).open(&pipe).unwrap());
     });
     let hold = scanning.recv_timeout(Duration::from_secs(10)).unwrap();
-    c.status.lock().unwrap().dir = Some(tmp.0.clone());
+    c.status.lock().unwrap().dir = Some(tmp.0.to_path_buf());
     drop(hold);
     // Not for ever: a page that opened the pipe twice would wait for a writer that is gone.
     let shown = answered.recv_timeout(Duration::from_secs(10)).unwrap();

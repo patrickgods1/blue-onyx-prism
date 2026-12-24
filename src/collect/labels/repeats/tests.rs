@@ -76,7 +76,7 @@ fn apply_rejects_marks_the_frame_and_keeps_provenance() {
 #[test]
 fn the_history_lists_one_cameras_looked_at_decisions_newest_first() {
     use super::super::bulk::test_support::{labels_of, put_frame_at};
-    let dir = std::env::temp_dir().join(format!("bop-history-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("history");
     let decided = |label: &str, state: BoxState, reason: Option<&str>| {
         let mut b = auto_box(label);
         b.state = state;
@@ -145,7 +145,6 @@ fn the_history_lists_one_cameras_looked_at_decisions_newest_first() {
     super::super::write(&frame.labels, &l).unwrap();
     assert_eq!(history(&dir, "cam").decisions.len(), 4);
     invalidate(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -541,7 +540,7 @@ fn an_insert_drops_the_expired_histories() {
 
 #[test]
 fn history_lists_only_the_folders_of_its_camera() {
-    let dir = std::env::temp_dir().join(format!("bop-repeats-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("repeats");
     let rejected = LabelBox {
         state: BoxState::Rejected,
         ..auto_box("car")
@@ -555,5 +554,4 @@ fn history_lists_only_the_folders_of_its_camera() {
     assert_eq!(scan(&dir, "cam", HISTORY_CAP).decisions.len(), 1);
     assert!(scan(&dir, "..", HISTORY_CAP).decisions.is_empty());
     assert!(scan(&dir, "nobody", HISTORY_CAP).decisions.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }

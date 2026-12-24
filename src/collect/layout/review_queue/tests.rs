@@ -61,7 +61,6 @@ fn compaction_drops_duplicates_and_gone_frames_and_keeps_the_rest_in_order() {
     assert!(started.elapsed() >= COMPACT_LOCK_WAIT);
     drop(other);
     assert_eq!(compact_review(&dir).unwrap().unwrap().duplicates, 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -126,7 +125,6 @@ fn an_append_of_another_process_during_compaction_is_never_lost() {
     want.sort();
     assert_eq!(got.len(), N, "every appended frame is still queued");
     assert_eq!(got, want);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The frame `rel` of `dir`: its image and its sidecar.

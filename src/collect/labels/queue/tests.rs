@@ -658,7 +658,7 @@ fn dated_folder(dir: &Path, frames: &[(&str, &str, &str)]) {
 
 #[test]
 fn a_time_range_keeps_frames_by_their_own_time_and_the_time_orders_sort_by_time() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     // Folders named by UTC day, as a collector whose zone was UTC names them; the reviewer's
     // zone is Los Angeles (PST, UTC-8, in late November). `utc` sits in the 25th's folder
     // but was taken on the 24th at 17:00 there; `early` in the 24th's folder on the 23rd.
@@ -866,7 +866,6 @@ fn a_time_range_keeps_frames_by_their_own_time_and_the_time_orders_sort_by_time(
         mapped,
         ["day/cam/2026-11-24/a.jpg", "day/cam/2026-11-25/utc.jpg"]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -934,7 +933,7 @@ fn frame_labels_use_the_label_file_else_the_predictions() {
 
 #[test]
 fn the_class_filter_keeps_frames_with_that_class_and_lists_every_class() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let day = dir.join("night/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     let put = |stem: &str, labels: &[&str]| {
@@ -1011,7 +1010,6 @@ fn the_class_filter_keeps_frames_with_that_class_and_lists_every_class() {
         "any of the classes"
     );
     assert_eq!(build(&dir, &filters(Some("cat,dog"))).counts.total, 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1019,7 +1017,7 @@ fn the_overlaps_queue_lists_reviewed_frames_strongest_suggestion_first() {
     use super::super::bulk::test_support::{auto_box, put_frame};
     use super::super::overlaps::{Suggestion, Verdict};
     use super::super::write;
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let (big, small) = ([0.0, 0.0, 40.0, 40.0], [5.0, 5.0, 25.0, 25.0]);
     let car = |bbox: [f32; 4]| super::super::LabelBox {
         bbox,
@@ -1100,14 +1098,13 @@ fn the_overlaps_queue_lists_reviewed_frames_strongest_suggestion_first() {
             .iter()
             .all(|i| i.uncertainty.overlap_strength == 0)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_overlaps_filter_lists_reviewed_frames_until_a_reviewer_checked_them() {
     use super::super::bulk::test_support::put_frame;
     use super::super::{LabelBox, tests_support::auto_box, write};
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let at = |label: &str, bbox: [f32; 4]| LabelBox {
         bbox,
         state: BoxState::Accepted,
@@ -1157,14 +1154,13 @@ fn the_overlaps_filter_lists_reviewed_frames_until_a_reviewer_checked_them() {
     assert_eq!(frames(&f), want);
     f.status = StatusFilter::Is(Status::Unreviewed);
     assert_eq!(frames(&f), [open.as_str()], "any review status");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn labelled_reaches_frames_outside_the_queue_and_honours_the_filters() {
     use super::super::bulk::test_support::{put_frame, put_frame_at};
     use super::super::tests_support::auto_box;
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let a = put_frame(&dir, "a", None, vec![auto_box("car")]);
     let b = put_frame_at(&dir, "drive", "b", (64, 48), None, vec![auto_box("dog")]);
     // Out of the review queue, reviewed: only the walk over the label files finds it.
@@ -1211,7 +1207,6 @@ fn labelled_reaches_frames_outside_the_queue_and_honours_the_filters() {
     assert_eq!(names(&label, &all), [b.as_str()]);
     let only_a = |r: &str| r == a;
     assert_eq!(names(&Filters::default(), &only_a), [a.as_str()]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A pending auto box found by `labelers`.
@@ -1247,7 +1242,7 @@ fn auto_both_needs_two_labelers_on_a_pending_box() {
 #[test]
 fn auto_both_leaves_out_unwanted_classes_and_sorts_most_agreed_first() {
     use super::super::bulk::test_support::put_frame;
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let car = || found_by("car", &["sam3", "rfdetr"]);
     let dog = || found_by("dog", &["sam3", "rfdetr"]);
     // Ties fall to the path, so these names alone would sort the fewest first.
@@ -1302,7 +1297,6 @@ fn auto_both_leaves_out_unwanted_classes_and_sorts_most_agreed_first() {
             .iter()
             .all(|i| i.uncertainty.agreed_boxes == 0)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A suggestion of the dataset check of `kind` at `score`, on the box at `target` (`add`: a new
@@ -1380,7 +1374,7 @@ fn auto_refine_lists_live_suggestions_strongest_first_of_any_status() {
     use super::super::bulk::test_support::put_frame;
     use super::super::refine::Answer;
     use super::super::{LabelBox, tests_support::auto_box, write};
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let (car, man, far) = (
         [2.0, 2.0, 20.0, 20.0],
         [30.0, 2.0, 40.0, 40.0],
@@ -1508,7 +1502,6 @@ fn auto_refine_lists_live_suggestions_strongest_first_of_any_status() {
             .all(|i| i.uncertainty.refine_open == 0 && i.uncertainty.refine_strength == 0)
     );
     assert!(!AutoFilter::Refine.matches(None), "no label file");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2096,7 +2089,7 @@ fn balance_sinks_a_camera_whose_proposals_of_the_class_were_rejected() {
     use super::super::bulk::test_support::put_frame_at;
     use super::super::tests_support::auto_box;
     use super::super::{LabelBox, RejectReason};
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let reviewed = |cam: &str, stem: &str, boxes: Vec<LabelBox>| {
         let rel = put_frame_at(&dir, cam, stem, (64, 48), None, Vec::new());
         let frame = Frame::resolve(&dir, &rel).unwrap();
@@ -2174,14 +2167,13 @@ fn balance_sinks_a_camera_whose_proposals_of_the_class_were_rejected() {
             proposed: 12
         }
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn balance_puts_the_rarest_class_and_camera_first_and_lists_the_same_frames() {
     use super::super::bulk::test_support::put_frame_at;
     use super::super::tests_support::auto_box;
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let put = |cam: &str, stem: &str, labels: &[&str]| {
         let boxes = labels.iter().map(|l| auto_box(l)).collect();
         put_frame_at(&dir, cam, stem, (64, 48), None, boxes)
@@ -2290,14 +2282,13 @@ fn balance_puts_the_rarest_class_and_camera_first_and_lists_the_same_frames() {
     let plain = build(&dir, &f(""));
     assert!(plain.balance.is_none());
     assert!(plain.items.iter().all(|i| i.uncertainty.balance.is_none()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn balance_puts_a_likely_box_of_the_rare_class_before_an_unlikely_one() {
     use super::super::bulk::test_support::put_frame_at;
     use super::super::tests_support::auto_box;
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     let put = |stem: &str, boxes: &[(&str, f32)]| {
         let boxes = boxes
             .iter()
@@ -2346,7 +2337,6 @@ fn balance_puts_a_likely_box_of_the_rare_class_before_an_unlikely_one() {
         Some(&unlikely),
         "the usual order is the uncertain one"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// [`build`] as one loop over one frame at a time, [`Frame::resolve`] per frame: what the day
@@ -2586,7 +2576,7 @@ fn mixed_folder(dir: &Path) {
 
 #[test]
 fn the_day_by_day_walks_answer_what_one_loop_answers() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     mixed_folder(&dir);
     let all = Filters {
         source: QueueSource::All,
@@ -2745,12 +2735,11 @@ fn the_day_by_day_walks_answer_what_one_loop_answers() {
         build(&dir, &Filters::default()).counts.remaining,
         shown.remaining
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_listed_map_lists_what_build_lists_in_its_order_on_any_threads() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     mixed_folder(&dir);
     let all = Filters {
         source: QueueSource::All,
@@ -2783,12 +2772,11 @@ fn a_listed_map_lists_what_build_lists_in_its_order_on_any_threads() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_labelled_map_lists_what_labelled_lists_in_its_order() {
-    let dir = std::env::temp_dir().join(format!("bop-queue-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("queue");
     mixed_folder(&dir);
     let drop_some = |rel: &str| !rel.contains("_f1");
     for f in [
@@ -2819,7 +2807,6 @@ fn a_labelled_map_lists_what_labelled_lists_in_its_order() {
     for threads in [1, 3, 8] {
         assert_eq!(over_days_on(&files, threads, &names), want);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// N87: a day index, a review queue and a folder that cannot be read are counted by the list and by

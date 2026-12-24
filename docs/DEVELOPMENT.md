@@ -180,8 +180,8 @@ The check is there for the split of the large files and is removed once that is 
 - An ignored test that CI cannot really run (it needs a variable, a GPU or a copy of a dataset, or only prints
   timings) is named `measure_...`: CI leaves those out, and each fails without what it needs, which its doc
   comment or its file's first lines name.
-- `common::temp_dir` returns a guard that removes the folder when dropped; set `BOP_KEEP_TEST_DIRS=1` to
-  keep it.
+- `common::temp_dir` (unit tests: `crate::test_dirs::TempDir`) is a guard that removes the folder when dropped;
+  set `BOP_KEEP_TEST_DIRS=1` to keep it.
 - `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`, `--ignored`) measures the review
   queue.
 - **JavaScript**: the pure page modules are tested through `node` from `tests/it/js_*.rs`

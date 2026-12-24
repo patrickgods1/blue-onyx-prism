@@ -306,7 +306,7 @@ fn labels_count_once_per_frame_and_empty_frames_count_as_none() {
 
 #[test]
 fn scan_rebuilds_the_label_counts_from_the_index() {
-    let dir = std::env::temp_dir().join(format!("bop-layout-{}", uuid::Uuid::new_v4()));
+    let dir = crate::test_dirs::TempDir::unmade("layout");
     let day = dir.join("night/cam/2026-10-22");
     std::fs::create_dir_all(&day).unwrap();
     for l in [
@@ -316,16 +316,13 @@ fn scan_rebuilds_the_label_counts_from_the_index() {
         append_line(&day.join(INDEX_FILE), &serde_json::to_string(&l).unwrap()).unwrap();
     }
     let s = Summary::scan(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(s.frames, 2);
     assert_eq!(s.by_label["dog"]["night"], 1);
     assert_eq!(s.by_label[NO_DETECTION]["night"], 1);
 }
 
-pub(super) fn tmp(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bop-layout-{tag}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+pub(super) fn tmp(tag: &str) -> crate::test_dirs::TempDir {
+    crate::test_dirs::TempDir::new(&format!("layout-{tag}"))
 }
 
 pub(super) fn review_line(frame: &str) -> ReviewLine {
@@ -373,7 +370,6 @@ fn a_torn_last_line_does_not_swallow_the_next_good_one() {
     append_line(&queue, &next).unwrap();
     let frames: Vec<String> = read_review(&queue).into_iter().map(|l| l.frame).collect();
     assert_eq!(frames, ["ir/c/2026-10-22/a.jpg", "ir/c/2026-10-22/b.jpg"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -421,7 +417,6 @@ fn one_invalid_byte_costs_only_its_line() {
         rewrite_index(&dir.join("ir/cam/2026-10-22")).is_ok(),
         "no index, nothing to do"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -442,7 +437,6 @@ fn a_scan_counts_the_lines_it_could_not_read() {
         serde_json::to_value(Summary::default()).unwrap()["damaged_lines"].is_null(),
         "an intact dataset's summary is unchanged"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// N87: an index file and a folder that cannot be read are counted, never taken for empty.
@@ -522,7 +516,6 @@ fn an_unreadable_index_is_not_rewritten_as_empty() {
         assert!(rewrite_index(&day).is_err());
         assert!(index.exists(), "kept");
     }
-    let _ = std::fs::remove_dir_all(&day);
 }
 
 #[test]
@@ -536,7 +529,6 @@ fn appending_to_an_empty_file_or_after_a_newline_adds_no_blank_line() {
     std::fs::write(&p, b"1\n2").unwrap();
     append_line(&p, "3").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"1\n2\n3\n");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -548,7 +540,6 @@ fn a_damaged_index_is_not_deleted_as_empty() {
     std::fs::write(day.join(INDEX_FILE), &bytes).unwrap();
     assert_eq!(rewrite_index(&day).unwrap(), 1);
     assert_eq!(read_index(&day.join(INDEX_FILE)).len(), 1);
-    let _ = std::fs::remove_dir_all(&day);
 }
 
 /// The dataset's index lock as another process holds it: a handle of its own, no mutex.
@@ -610,7 +601,6 @@ fn an_import_append_during_a_rewrite_is_never_lost() {
         .collect();
     assert_eq!(ids, ["kept", "imported"]);
     assert!(dir.join(INDEX_LOCK_FILE).is_file(), "the lock file stays");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -631,7 +621,6 @@ fn an_index_append_waits_for_the_lock_and_lands_after_it() {
     let read = read_index(&day.join(INDEX_FILE));
     assert_eq!(read.len(), 1);
     assert_eq!(read[0].labels, ["dog"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -659,7 +648,6 @@ fn a_day_folder_removed_before_the_first_write_is_made_again() {
     // A folder that is there and another error stay errors.
     let file_as_day = day.join("a.jpg");
     assert!(write_in_day(&file_as_day, &file_as_day.join("b.jpg"), b"x").is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// P1: a frame write makes the dataset folder only inside a folder that is there. With
@@ -696,7 +684,6 @@ fn a_frame_write_never_makes_the_folder_of_a_drive_that_is_gone() {
     std::fs::remove_dir_all(&drive).unwrap();
     assert!(write_frame(&day, "b", &jpeg, &mut rec).is_err());
     assert!(!drive.exists());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -783,7 +770,6 @@ fn a_rewrite_takes_out_only_the_lines_of_gone_frames() {
         String::from_utf8_lossy(&want)
     );
     assert_eq!(got, want);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Lines that name no frame stay while the folder holds an image they may be about, and go with
@@ -802,7 +788,6 @@ fn damaged_lines_go_with_the_last_image_of_their_day() {
     std::fs::write(day.join("._unlisted.jpg"), b"x").unwrap();
     assert_eq!(rewrite_index(&day).unwrap(), 0);
     assert!(!index.exists());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// N85: only an image that is not there takes its line with it, never one the system would not
@@ -824,7 +809,6 @@ fn an_image_that_cannot_be_looked_at_keeps_its_line() {
         .map(|l| l.id)
         .collect();
     assert_eq!(ids, ["loop", "a", "folder"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Windows says "not found" for every file of a share that is gone. A file counts as gone only in a
@@ -862,7 +846,6 @@ fn compaction_drops_the_frames_of_a_removed_day_folder() {
     }
     let c = compact_review(&dir).unwrap().unwrap();
     assert_eq!((c.kept, c.gone), (1, 1));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A lock file that cannot be made because the dataset folder is not there (a share that went) is not a

@@ -344,12 +344,11 @@ mod cases {
     use std::time::Instant;
 
     /// A folder of its own, removed with its index when the test ends, failed or not.
-    struct Dir(PathBuf);
+    struct Dir(crate::test_dirs::TempDir);
 
     impl Dir {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("bop-index-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::test_dirs::TempDir::new("index");
             force(&dir);
             Self(dir)
         }
@@ -365,7 +364,6 @@ mod cases {
     impl Drop for Dir {
         fn drop(&mut self) {
             unforce(&self.0);
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

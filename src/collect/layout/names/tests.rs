@@ -89,5 +89,4 @@ fn a_walker_looks_at_a_day_folder_once() {
     assert_eq!(clone.root, w.root);
     assert!(w.resolve(&rel("2026-10-22", "a"), "jpg").is_some());
     assert_eq!(w.day_lookups, 2, "another folder");
-    let _ = std::fs::remove_dir_all(&dir);
 }
