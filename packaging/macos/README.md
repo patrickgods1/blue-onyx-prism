@@ -48,10 +48,6 @@ is a warning, not a failed install.
 config edit, a root-owned label file, a frame and a training `runs.json`, upgrades to the new pkg and checks the
 daemon, one detection and that all of it is unchanged.
 
-`packaging/release/archive-smoke-test.sh` installs the daemon from the release archive with the commands of
-`docs/guides/install.md` "macOS service (launchd)", updates it, uninstalls it and purges it. The tests share
-`packaging/unix-test-lib.sh`.
-
 ## Install an unsigned package
 
 Gatekeeper blocks a package that is not signed or notarized. Double-click it, dismiss the warning,

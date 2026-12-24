@@ -2,15 +2,20 @@
 # What the Unix install tests share: linux/smoke-test.sh, macos/smoke-test.sh, upgrade-test-unix.sh,
 # linux/rpm-upgrade-test.sh and release/archive-smoke-test.sh. Sourced, never executed; bash 3.2 (macOS).
 #
-# The sourcing script runs with `set -euo pipefail` and defines `fail MESSAGE`, which prints the
-# message and the logs (service_logs) and exits 1; the functions here end the test through it. They
-# need passwordless sudo (a script that runs as root where there is no sudo defines a function of that
-# name first).
+# The sourcing script
+#  - runs with `set -euo pipefail`;
+#  - defines `fail MESSAGE` before it calls anything here: print the message, and service_logs where there
+#    is a service, then exit 1. In `x="$(leftovers)"` fail ends the subshell and `set -e` the test, so
+#    never call leftovers or orphans in `<(...)`, which hides it;
+#  - has passwordless sudo, or, as root where there is no sudo, defines a function `sudo` that runs its
+#    arguments;
+#  - seeds a user's data in this order: seed_user_data (the service stopped), the service started where
+#    there is one, remember_user_data, what is tested, check_user_data.
 #
-# (The two checks shellcheck skips here: variables and arguments that only a sourcing script uses.)
-#
-# Set here, per system: DATA (data root), PROG (program folder of the packages and of the guide's
-# archive install), SVC_USER and CONFIG.
+# Set when sourced: LIB_REPO, RETRY, URL, IMG, RUNS_FIXTURE, TIMEOUT_EDIT; per system DATA (data root), PROG
+# (program folder of the packages and of the guide's archive install), SVC_USER, CONFIG; Linux: FEDORA;
+# macOS: PLIST, LOGS, STDOUT_DIR. Set by the seeding: SEEDED_* (the files and their sums).
+# (shellcheck: SC2034 and SC2120 are variables and arguments that only a sourcing script uses.)
 
 LIB_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RETRY="$LIB_REPO/scripts/ci/retry.sh"
@@ -33,33 +38,28 @@ case "$(uname -s)" in
     svc_start() { sudo systemctl start blue-onyx-prism; }
     svc_pid() { systemctl show -p MainPID --value blue-onyx-prism; }
     svc_restarts() { systemctl show -p NRestarts --value blue-onyx-prism; }
-    # The program file the service runs, by its name now: a folder moved aside shows.
-    svc_program() { sudo readlink "/proc/$(svc_pid)/exe"; }
-    # The unit is enabled and comes up.
+    # check_registered WHEN: the unit is enabled and comes up.
     check_registered() {
-      systemctl is-enabled blue-onyx-prism >/dev/null || fail "unit not enabled"
+      systemctl is-enabled blue-onyx-prism >/dev/null || fail "unit not enabled $1"
       local state=""
       for _ in $(seq 1 60); do
         state="$(systemctl is-active blue-onyx-prism || true)"
         [ "$state" = activating ] || break
         sleep 1
       done
-      [ "$state" = active ] || fail "unit state is '$state', expected active"
+      [ "$state" = active ] || fail "unit state is '$state' $1, expected active"
     }
     check_daemon_log() { :; } # stdout and stderr go to the journal
     # Linux lets another account bind a port with closed connections.
     wait_ports_free() { :; }
     account_exists() { id -u blueonyx >/dev/null 2>&1 || getent group blueonyx >/dev/null 2>&1; }
-    # leftovers [DIR...]: what is named after the service anywhere, the DIRs (the test's own) aside.
     leftovers() {
       local d skip=()
       for d in "$@"; do skip+=(-not -path "$d" -not -path "$d/*"); done
-      sudo find / -xdev \( -iname '*blue-onyx-prism*' -o -iname '*blueonyx*' \) \
-        -not -path '/proc/*' -not -path '/home/runner/*' ${skip[@]+"${skip[@]}"} 2>/dev/null | sort || true
+      scan / / -xdev -depth \( \( -iname '*blue-onyx-prism*' -o -iname '*blueonyx*' \) \
+        -not -path '/proc/*' -not -path '/home/runner/*' ${skip[@]+"${skip[@]}"} -o -path / \)
     }
-    # Files owned by no user or group: after a purge there must be no new ones (files the deleted
-    # account still owned somewhere).
-    orphans() { sudo find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | sort || true; }
+    orphans() { scan / / -xdev -depth \( \( -nouser -o -nogroup \) -not -path '/proc/*' -o -path / \); }
     ;;
   Darwin)
     DATA=/usr/local/var/blue-onyx-prism
@@ -94,13 +94,11 @@ case "$(uname -s)" in
     svc_pid() { sudo launchctl print system/com.blueonyx.prism 2>/dev/null | awk '/^\tpid = / { print $3 }'; }
     # launchd counts starts, not restarts: one start = no restart.
     svc_restarts() { echo $(($(sudo launchctl print system/com.blueonyx.prism | awk '/^\truns = / { print $3 }') - 1)); }
-    # lsof names the file by its place now; ps would go on with the one it was started from.
-    svc_program() { sudo lsof -a -p "$(svc_pid)" -d txt -Fn | sed -n 's/^n\(.*\/blue-onyx-prism\)$/\1/p' | head -n 1; }
-    check_registered() { sudo launchctl print system/com.blueonyx.prism >/dev/null || fail "daemon not loaded"; }
+    check_registered() { sudo launchctl print system/com.blueonyx.prism >/dev/null || fail "daemon not loaded $1"; }
     check_daemon_log() {
-      [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR")" = "root:wheel 755" ] || fail "$STDOUT_DIR is not root's, 755"
-      [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR/stdout.log")" = "_blueonyx:_blueonyx 640" ] || fail "$STDOUT_DIR/stdout.log is not _blueonyx's, 640"
-      grep -q "^$STDOUT_DIR/stdout.log " /etc/newsyslog.d/blue-onyx-prism.conf || fail "newsyslog does not rotate $STDOUT_DIR/stdout.log"
+      [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR")" = "root:wheel 755" ] || fail "$STDOUT_DIR is not root's, 755, $1"
+      [ "$(sudo stat -f '%Su:%Sg %Lp' "$STDOUT_DIR/stdout.log")" = "_blueonyx:_blueonyx 640" ] || fail "$STDOUT_DIR/stdout.log is not _blueonyx's, 640, $1"
+      grep -q "^$STDOUT_DIR/stdout.log " /etc/newsyslog.d/blue-onyx-prism.conf || fail "newsyslog does not rotate $STDOUT_DIR/stdout.log $1"
     }
     # Before an install whose account gets another id: the kernel refuses a bind while a socket of the
     # port belongs to another uid, and the old daemon's closed connections stay in TIME_WAIT (2 MSL,
@@ -121,18 +119,41 @@ case "$(uname -s)" in
     account_exists() {
       dscl . -read /Users/_blueonyx >/dev/null 2>&1 || dscl . -read /Groups/_blueonyx >/dev/null 2>&1
     }
-    # leftovers: what is named after the service in the folders an install writes to.
     leftovers() {
-      sudo find /Applications /Library /usr/local /private/etc /private/var/db/receipts /private/var/log \
-        \( -iname '*blue-onyx-prism*' -o -iname '*blueonyx*' -o -iname 'Blue Onyx Prism*' -o -iname 'Uninstall Blue Onyx Prism*' \) \
-        -not -path '/private/var/log/install.log*' 2>/dev/null | sort || true
+      scan /private/var/log /Applications /Library /usr/local /private/etc /private/var/db/receipts /private/var/log -depth \
+        \( \( -iname '*blue-onyx-prism*' -o -iname '*blueonyx*' -o -iname 'Blue Onyx Prism*' -o -iname 'Uninstall Blue Onyx Prism*' \) \
+        -not -path '/private/var/log/install.log*' -o -path /private/var/log \)
     }
+    orphans() { :; } # the account's files are all in the folders `leftovers` looks at
     ;;
   *) echo "unsupported OS $(uname -s)" >&2; exit 2 ;;
 esac
 CONFIG="$DATA/blue_onyx_prism_config.json"
 
 sha() { if command -v sha256sum >/dev/null; then sudo sha256sum "$1" | cut -d' ' -f1; else sudo shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
+# --- What an install left on the machine ------------------------------------------------------------
+
+# leftovers [DIR...]: what is named after the service, on Linux anywhere but in the DIRs (the test's own), on
+# macOS in the folders an install writes to. orphans: the files of no user or group; after a purge there
+# must be no new ones (files the deleted account still owned somewhere). Both sorted.
+#
+# scan LAST FIND-ARGUMENT...: what `find` prints, sorted, without LAST. LAST is the folder find looks at
+# last (-depth) and always prints: without it the scan did not run or broke off, and its silence would
+# read as a clean machine. find's own status says nothing: it fails for a single folder that vanishes.
+scan() {
+  local last="$1" found
+  shift
+  found="$(sudo find "$@" 2>/dev/null || true)"
+  [ "${found##*$'\n'}" = "$last" ] || fail "the scan of the machine did not get to its end, $last"
+  printf '%s' "${found%"$last"}" | sort
+}
+# check_leftovers_scan [DIR...]: while the service is installed, the scan must find its program folder.
+check_leftovers_scan() {
+  local found
+  found="$(leftovers "$@")"
+  printf '%s\n' "$found" | grep -xF "$PROG" >/dev/null || fail "the scan for leftovers does not find $PROG, which is there"
+}
 
 # --- The running service --------------------------------------------------------------------------
 
@@ -147,12 +168,12 @@ wait_ready() {
   fail "/v1/status not ready (200) within 8 min $1, last answer '$code'"
 }
 
-# The service is registered, owns its config, comes up ready with no restart, and its web UI answers
-# in setup mode.
+# check_service WHEN: the service is registered, owns its config, comes up ready with no restart, and its
+# web UI answers in setup mode.
 check_service() {
-  check_registered
-  sudo test -f "$CONFIG" || fail "config $CONFIG missing"
-  [ "$(owner_of "$CONFIG")" = "$SVC_USER" ] || fail "config owned by $(owner_of "$CONFIG"), expected $SVC_USER"
+  check_registered "$1"
+  sudo test -f "$CONFIG" || fail "config $CONFIG missing $1"
+  [ "$(owner_of "$CONFIG")" = "$SVC_USER" ] || fail "config owned by $(owner_of "$CONFIG") $1, expected $SVC_USER"
 
   local code=""
   for _ in $(seq 1 60); do
@@ -160,31 +181,31 @@ check_service() {
     case "$code" in 200 | 503) break ;; esac
     sleep 2
   done
-  case "$code" in 200 | 503) echo "/v1/status answered $code" ;; *) fail "/v1/status answered '$code' within 120 s" ;; esac
+  case "$code" in 200 | 503) echo "/v1/status answered $code ($1)" ;; *) fail "/v1/status answered '$code' within 120 s $1" ;; esac
 
   # Answering is not enough: the service must load its runtime and serve. A runtime that cannot
   # load (e.g. one built for a newer glibc) makes it exit and be started again each time, while
   # HTTP still answers in between.
-  echo "== waiting until the service is ready (runtime + model downloaded, model compiled)"
-  wait_ready "after the install"
+  echo "== waiting until the service is ready ($1)"
+  wait_ready "$1"
   local restarts
   restarts="$(svc_restarts)"
-  [ "$restarts" = 0 ] || fail "the service restarted $restarts times"
+  [ "$restarts" = 0 ] || fail "the service restarted $restarts times $1"
   echo "service ready, no restarts"
-  check_daemon_log
-  check_web_ui
+  check_daemon_log "$1"
+  check_web_ui "$1"
 }
 
-# The web UI: HTTPS on 32169 behind a sign-in, the plain port sends browsers there. No account yet:
+# check_web_ui WHEN: HTTPS on 32169 behind a sign-in, the plain port sends browsers there. No account yet:
 # the service made the one-time setup code in its private auth folder, and `setup-code` (as the
 # service's account, with its config) prints it.
 check_web_ui() {
-  "$LIB_REPO/scripts/ci/check_https.sh" 32168 32169 || fail "the HTTPS port"
-  [ "$(mode_owner "$DATA/auth")" = "700 $SVC_USER" ] || fail "$DATA/auth is not 0700 $SVC_USER"
-  [ "$(mode_owner "$DATA/auth/setup-code")" = "600 $SVC_USER" ] || fail "no 0600 setup-code file in $DATA/auth"
+  "$LIB_REPO/scripts/ci/check_https.sh" 32168 32169 || fail "the HTTPS port $1"
+  [ "$(mode_owner "$DATA/auth")" = "700 $SVC_USER" ] || fail "$DATA/auth is not 0700 $SVC_USER $1"
+  [ "$(mode_owner "$DATA/auth/setup-code")" = "600 $SVC_USER" ] || fail "no 0600 setup-code file in $DATA/auth $1"
   local out
-  out="$(cd / && sudo -u "$SVC_USER" "$PROG/blue-onyx-prism" --config "$CONFIG" setup-code)" || fail "setup-code failed"
-  echo "$out" | grep -Eq '^Setup code: [A-Z2-7-]{20,}' || fail "setup-code printed no code"
+  out="$(cd / && sudo -u "$SVC_USER" "$PROG/blue-onyx-prism" --config "$CONFIG" setup-code)" || fail "setup-code failed $1"
+  echo "$out" | grep -Eq '^Setup code: [A-Z2-7-]{20,}' || fail "setup-code printed no code $1"
   echo "setup-code prints a code"
 }
 
@@ -214,38 +235,38 @@ config_set() {
 # seed_user_data NAME: the service stopped. The files go into the dataset folder NAME: nothing the
 # service prunes walks it.
 seed_user_data() {
-  LABELS="$DATA/dataset/$1/frame.labels.json"
-  FRAME="$DATA/dataset/$1/frame.jpg"
-  RUNS="$DATA/training/runs.json"
+  SEEDED_LABELS="$DATA/dataset/$1/frame.labels.json"
+  SEEDED_FRAME="$DATA/dataset/$1/frame.jpg"
+  SEEDED_RUNS="$DATA/training/runs.json"
   config_set request_timeout_secs "$TIMEOUT_EDIT"
   sudo install -d -o "$SVC_USER" -g "$SVC_USER" "$DATA/dataset" "$DATA/dataset/$1" "$DATA/training"
-  sudo install -o "$SVC_USER" -g "$SVC_USER" -m 0640 "$IMG" "$FRAME"
-  sudo install -o "$SVC_USER" -g "$SVC_USER" -m 0640 "$RUNS_FIXTURE" "$RUNS"
+  sudo install -o "$SVC_USER" -g "$SVC_USER" -m 0640 "$IMG" "$SEEDED_FRAME"
+  sudo install -o "$SVC_USER" -g "$SVC_USER" -m 0640 "$RUNS_FIXTURE" "$SEEDED_RUNS"
   # Root-owned, as `sudo cp` leaves it: deep inside, the top folder is the service user's.
   printf '{"version":1,"status":"reviewed","boxes":[{"label":"vehicle","bbox":[10,20,110,220],"state":"accepted"}],"note":"%s"}\n' "$1" \
-    | sudo tee "$LABELS" >/dev/null
-  [ "$(owner_of "$LABELS")" = root ] || fail "$LABELS is not root's for the test"
+    | sudo tee "$SEEDED_LABELS" >/dev/null
+  [ "$(owner_of "$SEEDED_LABELS")" = root ] || fail "$SEEDED_LABELS is not root's for the test"
 }
 
 # remember_user_data / check_user_data WHEN: every seeded file and the config edit as they were, and
 # the label file handed to the service's account.
 remember_user_data() {
   local f
-  for f in "$LABELS" "$FRAME" "$RUNS"; do sudo test -f "$f" || fail "the seeded $f is gone before the test"; done
+  for f in "$SEEDED_LABELS" "$SEEDED_FRAME" "$SEEDED_RUNS"; do sudo test -f "$f" || fail "the seeded $f is gone before the test"; done
   [ "$(timeout_value)" = "$TIMEOUT_EDIT" ] || fail "the config edit is gone before the test (request_timeout_secs is '$(timeout_value)')"
-  LABELS_SHA="$(sha "$LABELS")"
-  FRAME_SHA="$(sha "$FRAME")"
-  RUNS_SHA="$(sha "$RUNS")"
+  SEEDED_LABELS_SHA="$(sha "$SEEDED_LABELS")"
+  SEEDED_FRAME_SHA="$(sha "$SEEDED_FRAME")"
+  SEEDED_RUNS_SHA="$(sha "$SEEDED_RUNS")"
 }
 check_user_data() {
   local f training
   [ "$(timeout_value)" = "$TIMEOUT_EDIT" ] || fail "the config edit is gone $1: request_timeout_secs is '$(timeout_value)', was $TIMEOUT_EDIT"
-  for f in "$LABELS" "$FRAME" "$RUNS"; do sudo test -f "$f" || fail "$f is gone $1"; done
-  [ "$(sha "$LABELS")" = "$LABELS_SHA" ] || fail "$LABELS changed $1"
-  [ "$(sha "$FRAME")" = "$FRAME_SHA" ] || fail "$FRAME changed $1"
-  [ "$(sha "$RUNS")" = "$RUNS_SHA" ] || fail "$RUNS changed $1"
+  for f in "$SEEDED_LABELS" "$SEEDED_FRAME" "$SEEDED_RUNS"; do sudo test -f "$f" || fail "$f is gone $1"; done
+  [ "$(sha "$SEEDED_LABELS")" = "$SEEDED_LABELS_SHA" ] || fail "$SEEDED_LABELS changed $1"
+  [ "$(sha "$SEEDED_FRAME")" = "$SEEDED_FRAME_SHA" ] || fail "$SEEDED_FRAME changed $1"
+  [ "$(sha "$SEEDED_RUNS")" = "$SEEDED_RUNS_SHA" ] || fail "$SEEDED_RUNS changed $1"
   training="$(sudo ls "$DATA/training")"
   case "$training" in *corrupt*) fail "runs.json was set aside as damaged $1: $training" ;; esac
-  [ "$(owner_of "$LABELS")" = "$SVC_USER" ] || fail "$LABELS (seeded root-owned) belongs to $(owner_of "$LABELS"), not $SVC_USER, $1"
+  [ "$(owner_of "$SEEDED_LABELS")" = "$SVC_USER" ] || fail "$SEEDED_LABELS (seeded root-owned) belongs to $(owner_of "$SEEDED_LABELS"), not $SVC_USER, $1"
   echo "config edit kept; label file, frame and runs.json unchanged; the label file is $SVC_USER's ($1)"
 }

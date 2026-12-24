@@ -56,6 +56,11 @@ though the unit was disabled. `debian/preinst` sees `install <old-version>` and 
 `/opt/blue-onyx-prism/.reinstall` for the postinst. A kept data root of another `blueonyx` is handed over
 ([What the install does in the data root](#what-the-install-does-in-the-data-root)).
 
+`smoke-test.sh` checks all of this, the RPM in a Fedora container, including a reinstall with another
+uid and with links to root's files planted in the data, and searches the filesystem for leftovers (names and files
+owned by the deleted user).
+Scriptlets skip `systemctl` when systemd is not running (containers, chroots).
+
 Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` symbol than
 `glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
 Ubuntu 22.04, has 2.35). Raise the floor only together with that table.
@@ -65,15 +70,6 @@ config edit, a reviewed label file (root-owned), a frame and a training `runs.js
 package and checks the service, one detection and that all of it is unchanged. Then the published `.rpm` in a
 Fedora container (`rpm-upgrade-test.sh`), where no systemd runs: the files, the data and what the scriptlets
 ask of `systemctl`, a stand-in there, but not the running service.
-
-`../release/archive-smoke-test.sh` installs the service from the release archive with the commands of
-`docs/guides/install.md` "Linux service (systemd)", updates it, uninstalls it and purges it. The tests share
-`../unix-test-lib.sh`.
-
-`smoke-test.sh` checks all of this, the RPM in a Fedora container, including a reinstall with another
-uid and with links to root's files planted in the data, and searches the filesystem for leftovers (names and files
-owned by the deleted user).
-Scriptlets skip `systemctl` when systemd is not running (containers, chroots).
 
 ## What the install does in the data root
 

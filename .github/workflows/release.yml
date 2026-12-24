@@ -6,8 +6,9 @@
 # while CI still runs (up to 100 min) and refuses, naming them, when a workflow run or check did
 # not pass.
 # Each build job also builds its native installers (packaging/: MSI, deb + rpm, pkg), installs,
-# checks and uninstalls them on the runner, does the same with the service install of the archive,
-# and uploads them next to the archive.
+# checks and uninstalls them on the runner, and uploads them next to the archive. The archive's
+# service install is tested too: on Linux and macOS from the archive that is uploaded, on Windows its
+# scripts with this build's programs, not the .zip (packaging/windows/zip-smoke-test.ps1).
 # (workflow_dispatch builds the archives and creates a draft for the Cargo.toml version, without a tag.
 #  It refuses to run when the tag X.Y.Z already exists: the archives would be built from main HEAD,
 #  not the tagged commit. Any run refuses when a published release X.Y.Z exists, so published

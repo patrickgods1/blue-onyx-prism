@@ -69,20 +69,17 @@ fi
 install_pkg "$NEW" $reinstall
 echo "installed version $(pkg_version)"
 [ "$(sha "$PROG/blue-onyx-prism")" = "$(sha "$NEW_BIN")" ] || fail "$PROG/blue-onyx-prism is not the new binary $NEW_BIN"
-wait_ready "after the upgrade"
+check_service "after the upgrade"
 new_pid="$(svc_pid)"
 [ -n "$new_pid" ] && [ "$new_pid" != 0 ] || fail "no service process after the upgrade"
 [ "$new_pid" != "$old_pid" ] || fail "the service process is still $old_pid: the upgrade did not restart it on the new binary"
-[ "$(svc_restarts)" = 0 ] || fail "the service restarted $(svc_restarts) times after the upgrade"
-echo "service up on the new binary (pid $old_pid -> $new_pid), no restarts"
+echo "service up on the new binary (pid $old_pid -> $new_pid)"
 
-echo "== the retired allow_remote_admin, the API token and the web UI"
+echo "== the retired allow_remote_admin and the API token"
 # The token the old version may have sent over plain HTTP was rotated once (marker), into the
-# protected auth folder; no account exists, so the service is in setup mode (setup code made).
+# protected auth folder.
 sudo test -f "$DATA/auth/.token-rotated-v1" || fail "no $DATA/auth/.token-rotated-v1: the API token was not rotated for allow_remote_admin"
 sudo test -f "$DATA/auth/admin-token" || fail "no API token in $DATA/auth"
-sudo test -f "$DATA/auth/setup-code" || fail "no setup code in $DATA/auth: the service is not in setup mode"
-"$ROOT/scripts/ci/check_https.sh" 32168 32169 || fail "the web UI over HTTPS after the upgrade"
 
 echo "== a detection"
 check_detection

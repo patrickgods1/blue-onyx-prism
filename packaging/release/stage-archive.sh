@@ -3,27 +3,19 @@
 # already built with `cargo build --release --locked --bins --target <target-triple>`. release.yml
 # stages every archive with it and packaging.yml runs it on every change, so it does not first run at
 # the tag. The .tar.gz is then packed by pack-archive.sh, the .zip by release.yml.
-# Usage: packaging/release/stage-archive.sh <target-triple> <stage-dir> [--no-runtimes]
+# Usage: packaging/release/stage-archive.sh <target-triple> <stage-dir>
 # <stage-dir> must not exist, or be empty; a relative one is below the repository. Its name becomes the
 # folder in the archive.
-# --no-runtimes: for tests. Leaves out openvino/ and onnxruntime/, which are downloaded otherwise;
-# everything else is the same. A release is never staged with it.
-# Runs on the system it stages for (it runs the CLI just built); on Windows under Git Bash.
+# Runs on the system it stages for (it runs the CLI just built, which downloads the runtimes); on Windows
+# under Git Bash.
 set -euo pipefail
 
-usage() {
-  echo "Usage: $0 <target-triple> <stage-dir> [--no-runtimes]" >&2
+if [ $# -ne 2 ] || [ -z "$2" ]; then
+  echo "Usage: $0 <target-triple> <stage-dir>" >&2
   exit 2
-}
-[ $# -eq 2 ] || [ $# -eq 3 ] || usage
+fi
 TARGET="$1"
 STAGE="$2"
-RUNTIMES=1
-if [ $# -eq 3 ]; then
-  [ "$3" = --no-runtimes ] || usage
-  RUNTIMES=0
-fi
-case "$STAGE" in "" | -*) usage ;; esac
 # ORT_FLAVOR: the ONNX Runtime in the archive (default features build the `ort` backend,
 # load-dynamic). NVIDIA users run `setup-onnxruntime --flavor cuda` to swap it.
 case "$TARGET" in
@@ -34,7 +26,6 @@ case "$TARGET" in
 esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
 OUT="target/$TARGET/release"
 # What an earlier run left there would be packed too.
 if [ -e "$STAGE" ] && [ -n "$(ls -A "$STAGE")" ]; then
@@ -80,13 +71,9 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$STAGE/"
 # reader of the shipped copy lands on the files this version has (the tag is the bare
 # version). The Windows runner's Python is `python`, not `python3`.
 PY="$(command -v python3 || command -v python)"
-"$PY" -I scripts/docs/pin_readme.py "$VERSION" "$STAGE/README.md"
+"$PY" -I scripts/docs/pin_readme.py --version-from-cargo "$STAGE/README.md"
 mkdir -p "$STAGE/models"
-if [ "$RUNTIMES" = 1 ]; then
-  # Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
-  scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-openvino --dest "$STAGE/openvino"
-  scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-onnxruntime --flavor "$ORT_FLAVOR" --dir "$STAGE/onnxruntime"
-else
-  echo "--no-runtimes: openvino/ and onnxruntime/ left out, so this folder is not the release's."
-fi
+# Downloads retry (scripts/ci/retry.sh): the CLI fails fast on a network error by design.
+scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-openvino --dest "$STAGE/openvino"
+scripts/ci/retry.sh 4 20 "$OUT/blue-onyx-prism" setup-onnxruntime --flavor "$ORT_FLAVOR" --dir "$STAGE/onnxruntime"
 find "$STAGE" -maxdepth 2 | sort
