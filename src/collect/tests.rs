@@ -722,3 +722,28 @@ fn a_settings_change_after_a_disk_stop_shows_at_once() {
         "not saved"
     );
 }
+
+/// The pages that ask after the settings were saved do not wait for the next frame: a stop made under
+/// other settings is over. Under the same ones it stands.
+#[test]
+fn a_saved_settings_change_ends_a_disk_stop_with_no_frame() {
+    let dir = Tmp::new();
+    let c = Collector::new();
+    let mut st = store::Store::with_probe(c.status.clone(), Box::new(|_| Some(1024 * 1024)));
+    let (mut last, mut last_prune) = (None, Instant::now());
+    let frame = Msg::Frame(Box::new(person_frame(&dir.0, "r1")));
+    dispatch(&mut st, frame, &mut last, &mut last_prune);
+    let stopped =
+        |s: &CollectSettings| [c.status_for(s), c.brief_for(s)].map(|s| s.disabled.is_some());
+    let was = settings_for(&dir.0);
+    assert_eq!(stopped(&was), [true; 2]);
+    let mut changed = was.clone();
+    changed.max_bytes += 1;
+    assert_eq!(stopped(&changed), [false; 2]);
+    // Put back before any frame came: the collector is still stopped under them.
+    assert_eq!(stopped(&was), [true; 2]);
+    // Off: nothing is stopped, and the frames that would tell the collector do not come.
+    let mut off = was;
+    off.enabled = false;
+    assert_eq!(stopped(&off), [false; 2]);
+}

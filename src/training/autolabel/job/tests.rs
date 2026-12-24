@@ -4858,3 +4858,159 @@ fn a_recovery_with_a_frame_gone_before_the_queue_is_never_written_twice() {
     assert_eq!([of(&rels[1]), of(&rels[2])], before);
     assert_eq!(review_queue(&dir).len(), 2);
 }
+
+/// A frame is gone only when its image or sidecar certainly is. Something else in the image's place is
+/// a frame that failed: the proposals and the work folder stay, and the next sweep writes it.
+#[test]
+fn a_recovery_calls_a_frame_gone_only_when_it_certainly_is() {
+    use crate::storage::busy::marker_of;
+    use crate::storage::sweep;
+    let t = tmp("crash-no-file");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let cfg = config(&t.0);
+    let jpg = dir.join(&rels[0]);
+    let image = std::fs::read(&jpg).unwrap();
+    std::fs::remove_file(&jpg).unwrap();
+    std::fs::create_dir(&jpg).unwrap();
+    let s = crate::storage::Settings::for_config(&cfg);
+    let mut rep = sweep::Report::default();
+    sweep::sweep_work(&s, &mut rep);
+    assert!(job.work.join(PROPOSALS_FILE).is_file(), "{rep:?}");
+    assert!(marker_of(&job.work).is_file(), "the next sweep tries again");
+    assert_eq!(rep.kept.len(), 1, "{rep:?}");
+    assert!(
+        rep.kept[0].contains(&rels[0]) && rep.kept[0].contains("no regular file"),
+        "{}",
+        rep.kept[0]
+    );
+    // It keeps the others neither from being written nor from the queue.
+    let mut queued = review_queue(&dir);
+    queued.sort();
+    assert_eq!(queued, rels[1..]);
+    // The image is back.
+    std::fs::remove_dir(&jpg).unwrap();
+    std::fs::write(&jpg, image).unwrap();
+    let again = recover_crashed(&job.work, &cfg).unwrap();
+    assert_eq!((again.frames_failed, again.gone), (0, 0), "{again:?}");
+    assert!(labels_of(&dir, &rels[0]).auto_run.is_some());
+    assert_eq!(review_queue(&dir).len(), 3);
+    assert!(job.work.join(APPLIED_FILE).is_file());
+    // One that is gone is no failure.
+    let t = tmp("crash-one-gone");
+    let (job, rels, dir) = crashed_run(&t.0);
+    std::fs::remove_file(dir.join(&rels[0])).unwrap();
+    let r = recover_crashed(&job.work, &config(&t.0)).unwrap();
+    assert_eq!((r.frames_failed, r.gone, r.queued), (0, 1, 2), "{r:?}");
+}
+
+/// The folder under review is there and empty, as the mount point of a drive that is not mounted: every
+/// frame would read as gone, and the finished proposals go with the work folder.
+#[test]
+fn a_crashed_run_waits_while_its_folder_under_review_is_empty() {
+    use crate::storage::busy::marker_of;
+    use crate::storage::sweep;
+    let t = tmp("crash-mount-point");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let cfg = config(&t.0);
+    let s = crate::storage::Settings::for_config(&cfg);
+    let away = t.0.join("on-the-drive");
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let mut rep = sweep::Report::default();
+    sweep::sweep_work(&s, &mut rep);
+    assert!(job.work.join(PROPOSALS_FILE).is_file(), "{rep:?}");
+    assert!(marker_of(&job.work).is_file());
+    assert_eq!(rep.kept.len(), 1, "{rep:?}");
+    assert!(rep.kept[0].contains("no scene folder"), "{}", rep.kept[0]);
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    let mut rep = sweep::Report::default();
+    sweep::sweep_work(&s, &mut rep);
+    assert!(rep.kept.is_empty(), "{rep:?}");
+    assert_eq!(review_queue(&dir).len(), rels.len());
+}
+
+/// The run wrote some of the label files and died before it queued them: writing them again changes
+/// nothing for a reviewer, and they are queued all the same.
+#[test]
+fn a_recovery_queues_the_frames_the_crashed_run_had_written() {
+    let t = tmp("crash-half-written");
+    let (job, rels, dir) = crashed_run(&t.0);
+    let cfg = config(&t.0);
+    let proposals = job.work.join(PROPOSALS_FILE);
+    let all = std::fs::read_to_string(&proposals).unwrap();
+    let first: String = all.split_inclusive('\n').take(1).collect();
+    std::fs::write(&proposals, first).unwrap();
+    assert_eq!(recover_crashed(&job.work, &cfg).unwrap().frames_saved, 1);
+    std::fs::remove_file(dir.join(crate::collect::layout::REVIEW_QUEUE_FILE)).unwrap();
+    std::fs::remove_file(job.work.join(APPLIED_FILE)).unwrap();
+    std::fs::write(&proposals, all).unwrap();
+
+    let r = recover_crashed(&job.work, &cfg).unwrap();
+    assert_eq!((r.frames_failed, r.queued), (0, 3), "{r:?}");
+    let mut queued = review_queue(&dir);
+    queued.sort();
+    assert_eq!(queued, rels);
+}
+
+/// The label files were written and the queue could not be: the next recovery queues them. Not the
+/// frame a person reviewed meanwhile, nor the one whose boxes are all decided.
+#[test]
+fn a_recovery_whose_queueing_failed_is_queued_by_the_next() {
+    for reviewed_meanwhile in [false, true] {
+        let t = tmp("crash-queue-failed");
+        let (job, rels, dir) = crashed_run(&t.0);
+        let cfg = config(&t.0);
+        let queue = dir.join(crate::collect::layout::REVIEW_QUEUE_FILE);
+        let blocked = queue.clone();
+        crate::collect::layout::before_queueing(move || std::fs::create_dir(blocked).unwrap());
+        let e = format!("{:#}", recover_crashed(&job.work, &cfg).unwrap_err());
+        assert!(e.contains("queueing the labelled frames"), "{e}");
+        assert!(job.work.join(PROPOSALS_FILE).is_file(), "tried again");
+        std::fs::remove_dir(&queue).unwrap();
+        let mut want = rels.clone();
+        if reviewed_meanwhile {
+            for (rel, status) in [(&rels[0], Status::Reviewed), (&rels[1], Status::Unreviewed)] {
+                labels::update(&Frame::resolve(&dir, rel).unwrap().labels, |cur| {
+                    let mut l = cur.unwrap();
+                    assert!(l.boxes.iter().any(|b| b.state == BoxState::Pending));
+                    l.status = status;
+                    for b in &mut l.boxes {
+                        b.state = BoxState::Accepted;
+                    }
+                    Ok(Some(l))
+                })
+                .unwrap();
+            }
+            want.drain(..2);
+        }
+        let r = recover_crashed(&job.work, &cfg).unwrap();
+        assert_eq!((r.frames_failed, r.queued), (0, want.len()), "{r:?}");
+        let mut queued = review_queue(&dir);
+        queued.sort();
+        assert_eq!(queued, want);
+        assert!(job.work.join(APPLIED_FILE).is_file());
+    }
+}
+
+/// With the review queue unreadable, nobody knows whether a frame matches: the run says that.
+#[test]
+fn a_run_over_a_queue_that_cannot_be_read_says_so() {
+    let t = tmp("queue-unread");
+    frames(&t.0, 2, false);
+    let cfg = config(&t.0);
+    let filter = FrameFilter::parse("source=queue", "unreviewed").unwrap();
+    let job = plan_autolabel(&cfg, AutolabelRequest::new(filter), &host()).unwrap();
+    let queue =
+        t.0.join("dataset")
+            .join(crate::collect::layout::REVIEW_QUEUE_FILE);
+    std::fs::remove_file(&queue).unwrap();
+    // Nothing queued is no failure.
+    let e = format!("{:#}", run_job(&job, &LabelFake::default()).unwrap_err());
+    assert!(e.contains("no frame matches"), "{e}");
+    std::fs::create_dir(&queue).unwrap();
+    let e = format!("{:#}", run_job(&job, &LabelFake::default()).unwrap_err());
+    assert!(e.contains("the review queue could not be read"), "{e}");
+    assert!(e.contains(&queue.display().to_string()), "{e}");
+    assert!(!e.contains("no frame matches"), "{e}");
+}

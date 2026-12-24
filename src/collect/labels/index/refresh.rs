@@ -16,8 +16,8 @@
 //! Scans re-read a day when its folder's time, or its index file's length or time, moved. A label
 //! file replaced by a rename moves the folder's time; one edited in place does not, and neither
 //! does anything on a file system with unreliable folder times: the walk of everything is for that.
-//! An index file or review queue that could not be read counts as moved, so every scan tries it again
-//! until it reads; answers count it as unreadable meanwhile.
+//! An index file or review queue that could not be read is tried by every scan and read again once it
+//! reads; its day is not walked before. Answers count it as unreadable meanwhile.
 //!
 //! A walk after the first build adds up its new shards as each finishes ([`Budget`]): past the
 //! ceiling the index is dropped there, so the walk never holds the rows that serve plus a whole
@@ -32,7 +32,7 @@
 
 use super::apply::Swap;
 use super::row::Shard;
-use super::walk::{self, DayRead, DayStat};
+use super::walk::{self, DayRead, DayStat, QueueStat};
 use super::{CHANGED, HUB, Index, queue};
 use crate::collect::labels::queue::Candidate;
 use crate::collect::layout::Walker;
@@ -388,8 +388,10 @@ impl Index {
         HUB.lock_recover().remove(self);
     }
 
-    /// The days whose folder looks different from when they were walked, and those gone.
+    /// The days whose folder looks different from when they were walked, those whose index could not be
+    /// read then and can be now, and those gone.
     fn changed_days(&self, on_disk: &[(String, DayStat)]) -> BTreeSet<String> {
+        let mut unread: Vec<&str> = Vec::new();
         let state = self.state.read_recover();
         let mut changed: BTreeSet<String> = on_disk
             .iter()
@@ -404,6 +406,15 @@ impl Index {
                 .filter(|key| !there.contains(key.as_str()))
                 .cloned(),
         );
+        for (key, _) in on_disk {
+            if !changed.contains(key) && state.days.get(key).is_some_and(|old| old.unread) {
+                unread.push(key);
+            }
+        }
+        // Files are read without the lock: a query would wait for a slow share.
+        drop(state);
+        let read = unread.iter().filter(|key| walk::day_reads(&self.dir, key));
+        changed.extend(read.map(ToString::to_string));
         changed
     }
 
@@ -418,7 +429,8 @@ impl Index {
         let (on_disk, unlisted) = walk::stat_days(&self.dir, now);
         self.set_unlisted(unlisted);
         let queue_old = self.state.read_recover().queue;
-        if queue_now.changed_from(&queue_old) {
+        if queue_now.changed_from(&queue_old) || (queue_old.unread && walk::queue_reads(&self.dir))
+        {
             if let Some(c) = HUB.lock_recover().of(self) {
                 c.log.pending.queue = true;
             }
@@ -455,8 +467,12 @@ impl Index {
                     (key.clone(), stat)
                 })
                 .collect(),
-            // The rows are then made without the queue's lines: seen to again at the next scan.
-            queue: queue.failed.then_some(queue.stat),
+            // These days' rows are then made without the queue's lines, while the other days still have
+            // theirs: counted as changed once, so the next scan takes them out there too.
+            queue: queue.stat.unread.then_some(QueueStat {
+                racy: true,
+                ..queue.stat
+            }),
             last: true,
             ..Swap::default()
         };

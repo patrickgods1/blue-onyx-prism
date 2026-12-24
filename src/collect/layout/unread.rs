@@ -3,11 +3,12 @@
 //! not read from what is empty, and the log tells of each such file or folder once, not at every read,
 //! until it reads again ([`note`]).
 
-use super::file_gone;
-use super::lines::{JsonLines, read_lines};
+use super::lines::{JsonLines, try_lines};
 use super::review_queue::ReviewLine;
+use super::{file_gone, index_root};
 use crate::collect::record::IndexLine;
 use crate::sync::LockExt as _;
+use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::FileType;
@@ -38,18 +39,40 @@ fn note(path: &Path, failed: Option<&str>) -> bool {
     first
 }
 
-/// The lines of the day index `path`, and why it could not be read ([`JsonLines::failed`]).
-pub(crate) fn index_lines(path: &Path) -> JsonLines<IndexLine> {
-    let read = read_lines(path);
+/// The lines of `path`. Not found is an empty file only when it is `gone`, else one that could not be
+/// read: Windows answers "not found" for every file of a share or drive that is away.
+fn lines_of<T: DeserializeOwned>(path: &Path, gone: impl Fn() -> bool) -> JsonLines<T> {
+    let not_found = |r: &std::io::Result<JsonLines<T>>| {
+        r.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    let mut read = try_lines(path);
+    if not_found(&read) {
+        if gone() {
+            read = Ok(JsonLines::default());
+        } else {
+            // Made in between, or the folder is back.
+            read = try_lines(path);
+        }
+    }
+    let read = read.unwrap_or_else(|e| JsonLines::unread(path, &e));
     note(path, read.failed.as_deref());
     read
 }
 
-/// The lines of the review queue `path`, and why it could not be read ([`JsonLines::failed`]).
+/// The lines of the day index `path`, and why it could not be read ([`JsonLines::failed`]). It is
+/// empty when it is gone from its day folder, or that folder from the dataset ([`file_gone`]).
+pub(crate) fn index_lines(path: &Path) -> JsonLines<IndexLine> {
+    let day = path.parent().unwrap_or(path);
+    lines_of(path, || {
+        file_gone(path, day) || file_gone(day, index_root(day))
+    })
+}
+
+/// The lines of the review queue `path`, and why it could not be read ([`JsonLines::failed`]). It is
+/// empty when it is gone from the dataset folder ([`file_gone`]); a dataset folder that is not there
+/// yet is the caller's to know ([`super::queue_unread`]).
 pub(crate) fn queue_lines(path: &Path) -> JsonLines<ReviewLine> {
-    let read = read_lines(path);
-    note(path, read.failed.as_deref());
-    read
+    lines_of(path, || file_gone(path, path.parent().unwrap_or(path)))
 }
 
 /// What [`list`] found in a folder.
@@ -64,8 +87,9 @@ pub(crate) struct Listing {
 /// The entries of `folder`, a folder of the dataset `dir`. One that is gone ([`file_gone`]) has none;
 /// "not found" while `dir` cannot be looked at is a failure like any other.
 ///
-/// The listing ends at its first error: what comes after it is not known, and Windows can answer the
-/// same error for ever.
+/// The listing ends at the first error of the listing itself: what comes after it is not known, and
+/// Windows can answer the same error for ever. An entry whose type cannot be told is left out, the
+/// others are read, and the listing counts as failed too.
 pub(crate) fn list(folder: &Path, dir: &Path) -> Listing {
     let mut out = Listing::default();
     let mut failed = None;
@@ -165,5 +189,24 @@ mod tests {
         assert_eq!((gone.entries.len(), gone.failed), (0, false));
         let away = tmp.join("away");
         assert!(list(&away.join("day"), &away).failed);
+    }
+
+    /// "Not found" says that a file is not there only while its folder can be looked at.
+    #[test]
+    fn a_file_not_found_in_a_folder_that_is_away_is_unread() {
+        let tmp = crate::test_dirs::TempDir::new("unread-away");
+        let day = tmp.join("day/drive/2026-12-01");
+        std::fs::create_dir_all(&day).unwrap();
+        let index = |day: &Path| index_lines(&day.join("index.jsonl"));
+        assert_eq!((index(&day).failed, index(&day).lines.len()), (None, 0));
+        // A day deleted since it was listed: gone, as `list` has it.
+        assert_eq!(index(&tmp.join("day/drive/2026-12-02")).failed, None);
+        let queue = |dir: &Path| queue_lines(&dir.join("review-queue.jsonl"));
+        assert_eq!(queue(&tmp).failed, None);
+        let away = tmp.join("away");
+        assert!(index(&away.join("day/drive/2026-12-01")).failed.is_some());
+        let q = queue(&away);
+        assert!(q.failed.is_some());
+        assert_eq!(q.left_out(), 1);
     }
 }

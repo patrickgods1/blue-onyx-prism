@@ -38,7 +38,7 @@
         if (rp.failed_days > 0) {
           var fl = document.createElement('div');
           fl.className = 'error-text';
-          fl.textContent = rp.failed_days + (rp.failed_days === 1 ? ' day folder' : ' day folders') +
+          fl.textContent = rp.failed_days + (rp.failed_days === 1 ? ' folder or file' : ' folders or files') +
             ' could not be done' + (rp.failed_sample && rp.failed_sample[0] ? ' (' + rp.failed_sample[0] + ')' : '') +
             '. Rescan with the button again to retry.';
           box.appendChild(fl);

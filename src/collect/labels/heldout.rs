@@ -114,6 +114,19 @@ pub struct HeldoutPolicy {
     pub seen: Option<BTreeSet<Group>>,
 }
 
+/// Which days [`decide`] may add to the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Growth<'a> {
+    /// The default split's picks, and for a camera under the minimum days that are not in here
+    /// ([`HeldoutPolicy::seen`]).
+    Unseen(&'a BTreeSet<Group>),
+    /// The default split's picks only: the lists of past training runs did not all read.
+    RunsUnread,
+    /// None: folders of the dataset could not be listed. A camera with its held-out days in them looks
+    /// like one without, and the split of the days that were read is not that of the whole dataset.
+    FoldersUnread,
+}
+
 /// A camera of the export still under [`MIN_HELDOUT_DAYS_PER_CAMERA`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Short {
@@ -146,7 +159,7 @@ pub fn is_default_split(cfg: &SplitConfig) -> bool {
 }
 
 /// The split of `groups` (see the module doc): [`assign_splits`] with `cfg`, every `listed` day
-/// held out, and for the default split the camera-minimum top-ups from days not in `seen`.
+/// held out, and for the default split the days `growth` allows ([`Growth`]).
 ///
 /// The "one group each side" guard of the hash split never moves a listed day to train: when the
 /// listed days leave nothing in train, the highest-hash day that is not listed trains. Pure.
@@ -154,7 +167,7 @@ pub fn decide(
     groups: &BTreeSet<Group>,
     cfg: &SplitConfig,
     listed: &BTreeSet<Group>,
-    seen: Option<&BTreeSet<Group>>,
+    growth: Growth<'_>,
 ) -> Decision {
     let mut splits = assign_splits(groups, cfg);
     for g in groups.intersection(listed) {
@@ -193,7 +206,7 @@ pub fn decide(
             .filter(|g| is(g, Split::Train))
             .collect();
         train.sort_by_key(|g| (group_hash(g), (*g).clone()));
-        if let Some(seen) = seen {
+        if let Growth::Unseen(seen) = growth {
             for g in &train {
                 if held >= MIN_HELDOUT_DAYS_PER_CAMERA {
                     break;
@@ -214,20 +227,26 @@ pub fn decide(
             continue;
         }
         let left: Vec<&&Group> = train.iter().filter(|g| !topped.contains(**g)).collect();
-        let why = match seen {
-            None => "the frame lists of past training runs could not all be read, so no day was \
+        let why = match growth {
+            Growth::FoldersUnread => format!(
+                "folders of the dataset could not be listed and may hold {camera} days that are held \
+                 out, so no day was added; export again once they can be read"
+            ),
+            Growth::RunsUnread => {
+                "the frame lists of past training runs could not all be read, so no day was \
                      added (one may have been trained on); check the training folder and export \
                      again"
-                .to_string(),
-            Some(_) if left.is_empty() => format!(
+                    .to_string()
+            }
+            Growth::Unseen(_) if left.is_empty() => format!(
                 "only {} reviewed {camera} day(s), all held out; review more days of {camera}",
                 days.len()
             ),
-            Some(seen) if left.iter().all(|g| seen.contains(**g)) => {
+            Growth::Unseen(seen) if left.iter().all(|g| seen.contains(**g)) => {
                 let other = if held > 0 { "other " } else { "" };
                 format!("every {other}reviewed {camera} day was trained on; review a newer day")
             }
-            Some(_) => format!(
+            Growth::Unseen(_) => format!(
                 "its one training day of this export stays in training; review another day of \
                  {camera}"
             ),
@@ -241,6 +260,7 @@ pub fn decide(
     }
     let added = splits
         .iter()
+        .filter(|_| growth != Growth::FoldersUnread)
         .filter(|(g, s)| **s == Split::Val && !listed.contains(*g))
         .map(|(g, _)| {
             let reason = if topped.contains(g) {
@@ -383,23 +403,23 @@ pub fn apply(
     dir: &Path,
     groups: &BTreeSet<Group>,
     cfg: &SplitConfig,
-    policy: &HeldoutPolicy,
+    growth: Growth<'_>,
     now: SystemTime,
 ) -> Result<(BTreeMap<Group, Split>, HeldoutReport)> {
-    apply_with(dir, groups, cfg, policy, now, LOCK_WAIT)
+    apply_with(dir, groups, cfg, growth, now, LOCK_WAIT)
 }
 
 fn apply_with(
     dir: &Path,
     groups: &BTreeSet<Group>,
     cfg: &SplitConfig,
-    policy: &HeldoutPolicy,
+    growth: Growth<'_>,
     now: SystemTime,
     wait: Duration,
 ) -> Result<(BTreeMap<Group, Split>, HeldoutReport)> {
     let stamp = crate::collect::utc_rfc3339(now);
     let (file, (decision, added)) = update_with(dir, wait, |file| {
-        let d = decide(groups, cfg, &file.groups(), policy.seen.as_ref());
+        let d = decide(groups, cfg, &file.groups(), growth);
         let added: Vec<HeldoutDay> = d
             .added
             .iter()

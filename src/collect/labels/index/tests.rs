@@ -3297,6 +3297,65 @@ mod cases {
         assert_eq!(both_ways(&dir).0, whole);
     }
 
+    /// A file that stays unreadable is not walked again at every scan: with a line of another day in the
+    /// index that would be everything, each minute. It is walked once more when it reads again.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_stays_unreadable_is_walked_once() {
+        let dir = Dir::new();
+        set_clock_ahead(&dir, Duration::from_secs(3600));
+        let rels = generate(&dir, 5, 40, true);
+        let f = all_any();
+        let _ = json(&from_index(&dir, &f, None));
+        let index = index_of(&dir).unwrap();
+        assert!(index.state.read_recover().foreign);
+        // A day whose own lines are not foreign, so the mark stays while it is unread.
+        let own_lines_only = |day: &Path| {
+            let lines = layout::read_index(&day.join(INDEX_FILE));
+            let camera = day.parent().unwrap();
+            let own = |scene: &str, name: &str| camera.ends_with(Path::new(scene).join(name));
+            !lines.is_empty() && lines.iter().all(|l| own(&l.scene, &l.camera))
+        };
+        let day = rels
+            .iter()
+            .filter_map(|r| Some(Frame::resolve(&dir, r)?.jpg.parent()?.to_path_buf()))
+            .find(|day| own_lines_only(day))
+            .expect("a day with no foreign line");
+        let files = [day.join(INDEX_FILE), dir.join(REVIEW_QUEUE_FILE)];
+        let scan = || {
+            let before = frames_walked(&dir);
+            index.pass(Pass::Scan, &|| {});
+            frames_walked(&dir) - before
+        };
+        for file in &files {
+            let name = file.display();
+            let mut text = std::fs::read_to_string(file).unwrap();
+            text.push('\n');
+            std::fs::write(file, text).unwrap();
+            if !locked(file, true) {
+                return;
+            }
+            // Seen at the first scan; the queue's frames then leave their days, walked at the second.
+            scan();
+            scan();
+            assert!(index.state.read_recover().foreign);
+            let walks: Vec<u64> = (0..4).map(|_| scan()).collect();
+            assert_eq!(walks, [0; 4], "{name}");
+            assert_eq!(json(&from_index(&dir, &f, None)), walk(&dir, &f, None));
+            locked(file, false);
+            scan();
+            scan();
+            assert_eq!(json(&from_index(&dir, &f, None)), walk(&dir, &f, None));
+            assert_eq!(scan(), 0, "{name}");
+        }
+        // Something that opens and does not read is still unreadable.
+        std::fs::remove_file(&files[0]).unwrap();
+        std::fs::create_dir(&files[0]).unwrap();
+        scan();
+        scan();
+        assert_eq!([scan(), scan()], [0, 0]);
+    }
+
     /// N87, N91: the days of a camera folder that could not be listed are missing from the index as
     /// from the walk, both count the folder, and the next scan finds the days again.
     #[test]

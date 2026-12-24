@@ -51,8 +51,8 @@ use super::relabel::{Detector, Image};
 use super::triage::{self, FrameProposals};
 use super::{AutolabelRequest, Category, night};
 use crate::collect::config::{Absent, review_folder_problem};
-use crate::collect::labels::{self, Frame, LabelFile, Triage, queue, spots};
-use crate::collect::layout::{Queued, append_review};
+use crate::collect::labels::{self, BoxState, Frame, LabelFile, Status, Triage, queue, spots};
+use crate::collect::layout::{self, Queued, append_review};
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{self, Platform, Resource, ResourceKind};
 use crate::resources::export::train::TrainPaths;
@@ -135,6 +135,14 @@ struct FrameLine {
     scene: String,
 }
 
+/// What [`AutolabelJob::write_proposals`] did.
+struct Covered {
+    /// Frames the proposals covered.
+    frames: usize,
+    /// Those of them whose label file has the proposals now.
+    labelled: Vec<String>,
+}
+
 /// What [`recover_crashed`] wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recovered {
@@ -142,7 +150,8 @@ pub struct Recovered {
     pub frames: usize,
     /// Label files written.
     pub frames_saved: usize,
-    /// Label files that could not be written (the folder must stay).
+    /// Frames that could not be used or whose label file could not be written (the folder must
+    /// stay).
     pub frames_failed: usize,
     pub first_error: Option<String>,
     /// Frames queued for review.
@@ -951,8 +960,13 @@ impl AutolabelJob {
         changed: &mut Vec<String>,
         update: impl FnOnce(&mut LabelFile) -> FrameWrite,
     ) -> Result<bool> {
-        let frame = Frame::resolve(&self.dataset_dir, &sel.rel)
-            .ok_or_else(|| anyhow!("{} is gone", sel.rel))?;
+        let frame = Frame::resolve(&self.dataset_dir, &sel.rel).ok_or_else(|| {
+            anyhow!(if frame_gone(&self.dataset_dir, &sel.rel) {
+                "its image or sidecar is gone"
+            } else {
+                "its image, sidecar or label file cannot be looked at, or is no regular file"
+            })
+        })?;
         let rec = frame.record()?;
         let mut outcome = FrameWrite::default();
         let mut reopened = false;
@@ -988,8 +1002,8 @@ impl AutolabelJob {
 
     /// Stage 5 of a labelers run: triage and merge each line of `text` (the script's
     /// `proposals.jsonl`) into its frame's label file, with the marker. `partial`: the script was
-    /// stopped, so a last line that does not parse is the one it was writing. Returns how many
-    /// frames the proposals covered. The run and [`recover_crashed`] both come here.
+    /// stopped, so a last line that does not parse is the one it was writing. The run and
+    /// [`recover_crashed`] both come here.
     #[allow(clippy::too_many_arguments)]
     fn write_proposals(
         &self,
@@ -1001,8 +1015,9 @@ impl AutolabelJob {
         rep: &mut AutolabelReport,
         changed: &mut Vec<String>,
         report: &mut dyn FnMut(TaskReport<'_>),
-    ) -> usize {
+    ) -> Covered {
         let r = &self.request;
+        let mut labelled = Vec::new();
         let by_rel: BTreeMap<&str, &Selected> =
             frames.iter().map(|f| (f.rel.as_str(), f)).collect();
         let mut done: BTreeSet<&str> = BTreeSet::new();
@@ -1097,9 +1112,13 @@ impl AutolabelJob {
                 && let Some(a) = applied
             {
                 rep.count_labelers(&a);
+                labelled.push(sel.rel.clone());
             }
         }
-        done.len()
+        Covered {
+            frames: done.len(),
+            labelled,
+        }
     }
 
     #[allow(
@@ -1165,6 +1184,13 @@ impl AutolabelJob {
             );
         }
         if frames.is_empty() {
+            if let Some(why) = layout::queue_unread(&self.dataset_dir) {
+                bail!(
+                    "the review queue could not be read ({why}), so nobody knows whether a frame \
+                     matches {}; run it again once the file can be read",
+                    r.frames.describe()
+                );
+            }
             bail!(
                 "no frame matches {} in {}; import footage or send frames to review first",
                 r.frames.describe(),
@@ -1670,7 +1696,7 @@ impl AutolabelJob {
             }
         };
         rep.labeler_ms = labeler_ms(&text);
-        let done_count = self.write_proposals(
+        let covered = self.write_proposals(
             frames,
             &text,
             partial,
@@ -1684,7 +1710,7 @@ impl AutolabelJob {
             *keep_work = rep.frames_failed > 0;
             return Err(self.failed_run(e, frames.len(), rep, changed));
         }
-        Ok((stopped, done_count))
+        Ok((stopped, covered.frames))
     }
 
     /// Stages 2 to 5 of a run with a model; returns whether a cancel stopped the labelling
@@ -2208,13 +2234,34 @@ fn remove_work(busy: crate::storage::Busy, work: &std::path::Path) {
     busy.finish_removing();
 }
 
+/// Whether the frame `rel` of `dir` is gone: its image or its sidecar certainly is
+/// ([`layout::file_gone`]).
+fn frame_gone(dir: &std::path::Path, rel: &str) -> bool {
+    layout::parse_rel(rel).is_some_and(|r| {
+        ["jpg", "json"]
+            .iter()
+            .any(|ext| layout::file_gone(&r.to_path(dir, ext), dir))
+    })
+}
+
+/// Whether a reviewer has the frame of `file` to decide: unreviewed, with a pending box.
+fn awaits_review(file: &LabelFile) -> bool {
+    file.status == Status::Unreviewed && file.boxes.iter().any(|b| b.state == BoxState::Pending)
+}
+
 /// Write the finished proposals of the labelers run whose process died, from its `work` folder:
 /// the frames' label files get them through the run's own write stage, markers included, as a
-/// Cancel does, and the changed frames are queued for review. The config gives the current class
-/// lists (the run's own classes are in the record). Frames gone since are counted, not failed. Err
-/// when the folder holds no readable record or proposals, or the folder under review is not
-/// available (an unmounted drive or share would otherwise read as every frame gone): then nothing
-/// was written, and the sweep keeps the folder for the next try.
+/// Cancel does. The config gives the current class lists (the run's own classes are in the record).
+///
+/// Queued for review is then every frame written that still waits for a reviewer
+/// ([`awaits_review`]), not only those this call changed: the crashed run, or a recovery that could
+/// not queue, may have written a frame before. One a person reviewed meanwhile is not queued.
+///
+/// Frames certainly gone since ([`frame_gone`]) are counted, not failed; any other frame that cannot
+/// be used is a failed one. Err when the folder holds no readable record or proposals, or the folder
+/// under review is not available or holds no scene folder (an unmounted drive or share, whose empty
+/// mount point may be there, would otherwise read as every frame gone). The sweep keeps the folder
+/// for the next try then, as with a failed frame.
 ///
 /// Once every frame is written and queued, the proposals are renamed to [`APPLIED_FILE`], so a
 /// folder whose removal then fails is never written twice: a later call finds them applied and
@@ -2240,7 +2287,7 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
         bail!("{why}");
     }
     let frames_file = work.join(FRAMES_FILE);
-    let list = crate::collect::layout::read_lines::<FrameLine>(&frames_file);
+    let list = layout::read_lines::<FrameLine>(&frames_file);
     if let Some(e) = list.failed {
         bail!("reading {e}");
     }
@@ -2252,9 +2299,9 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
         .lines
         .into_iter()
         .filter(|f| {
-            let here = Frame::resolve(&rec.dataset_dir, &f.frame).is_some();
-            out.gone += usize::from(!here);
-            here
+            let gone = frame_gone(&rec.dataset_dir, &f.frame);
+            out.gone += usize::from(gone);
+            !gone
         })
         .map(|f| Selected {
             rel: f.frame,
@@ -2264,6 +2311,20 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
             height: f.height,
         })
         .collect();
+    let dir = rec.dataset_dir.clone();
+    // After the look at the frames: the drive may have gone in between.
+    let check_mounted = |gone: usize| {
+        let scenes = layout::SCENES;
+        if gone > 0 && !scenes.iter().any(|s| dir.join(s).is_dir()) {
+            bail!(
+                "{} holds no scene folder ({}): the drive it is on may not be mounted",
+                dir.display(),
+                scenes.join(", ")
+            );
+        }
+        Ok(())
+    };
+    check_mounted(out.gone)?;
     let job = AutolabelJob {
         id: rec.id,
         synonyms: BTreeMap::new(),
@@ -2290,22 +2351,35 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
         spots::Snapshot::take(&job.dataset_dir, frames.iter().map(|f| f.rel.as_str()))
     };
     let mut rep = AutolabelReport::default();
-    let mut changed = Vec::new();
-    out.frames = job.write_proposals(
+    let covered = job.write_proposals(
         &frames,
         &text,
         true,
         &rec.labeler,
         &spot_memory,
         &mut rep,
-        &mut changed,
+        &mut Vec::new(),
         &mut |_| {},
     );
+    let mut waiting = Vec::new();
+    for rel in covered.labelled {
+        let read = Frame::resolve(&job.dataset_dir, &rel).map(|f| f.labels());
+        match read {
+            Some(Ok(file)) if !file.as_ref().is_some_and(awaits_review) => {}
+            Some(Err(e)) => {
+                rep.count_write(&rel, Err(e.context("read again to queue it")));
+            }
+            // Deleted since it was written, or cannot be used: `append_review` tells which.
+            Some(Ok(_)) | None => waiting.push(rel),
+        }
+    }
+    out.frames = covered.frames;
     out.frames_saved = rep.frames_saved;
     out.frames_failed = rep.frames_failed;
     out.first_error = rep.first_write_error;
-    let queued = append_review(&job.dataset_dir, &changed)
+    let queued = append_review(&job.dataset_dir, &waiting)
         .context("queueing the labelled frames for review")?;
+    check_mounted(queued.gone.len())?;
     out.queued = queued.added;
     out.gone += queued.gone.len();
     if out.frames_failed == 0
