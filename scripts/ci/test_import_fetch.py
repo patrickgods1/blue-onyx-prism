@@ -9,7 +9,9 @@ endpoints the script exempts (the place the operator's proxy has); the proxy cas
 Checked: downloads that must work (a file, HLS, DASH, through a proxy), connections that must be
 refused (a redirect, a playlist or manifest segment, a key, a name whose DNS answer changed), no
 plugin loaded and no program started (each with a control run in which it is), a format that needs
-another program passed over for the next best, and no secret of the URL in the output or argv.
+another program, or has no key, passed over for the next best, no secret of the URL in the output or
+argv, and after each download, good or bad, no file left in the temp folder, the working folder or
+beside the video.
 
 Needs yt-dlp: the interpreter's own, or the folder BOP_TEST_SITE names (put first on `sys.path`).
 Without it the test is skipped, or fails with BOP_REQUIRE_PYTHON=1 (CI). Run with `-I`.
@@ -149,8 +151,13 @@ class Case:
             p.write_text(f"#!/bin/sh\necho {name} >> '{self.marker}'\necho '{name} version 7.0'\n")
             p.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items()
-                    if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC")}
+                    if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "PATHEXT", "COMSPEC")}
+        # yt-dlp puts its test files into the temp folder, on Windows into the working folder.
+        self.temp, self.cwd = self.tmp / "temp", self.tmp / "cwd"
+        self.temp.mkdir()
+        self.cwd.mkdir()
         self.env.update(HOME=str(home), USERPROFILE=str(home), NO_PROXY="",
+                        TEMP=str(self.temp), TMP=str(self.temp), TMPDIR=str(self.temp),
                         PATH=str(programs) + os.pathsep + os.environ.get("PATH", ""))
 
     def close(self) -> None:
@@ -179,11 +186,16 @@ class Case:
                "exempt": [["127.0.0.1", self.public.port]] if exempt else []}
         r = subprocess.run([sys.executable, "-I", "-B", "-c", CHILD, str(SCRIPT), json.dumps(cfg)],
                            env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=180,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, cwd=self.cwd)
         text = r.stdout + r.stderr
         events = [json.loads(l[8:]) for l in r.stdout.splitlines() if l.startswith("@import ")]
         got = next((e for e in events if e["event"] == "fetched"), None)
         data = Path(got["file"]).read_bytes() if got else None
+        left = [p for d in (self.temp, self.cwd, out) if d.exists() for p in d.iterdir()]
+        # A failed download keeps the part it has, beside its state: a second run goes on from there.
+        kept = (Path(got["file"]).name,) if got else ("video.mp4.part", "video.mp4.ytdl")
+        left = [str(p.relative_to(self.tmp)) for p in left if p.parent != out or p.name not in kept]
+        assert not left, f"files left behind: {left}"
         return r.returncode, text, got, data
 
     def accepted(self, url: str, want: bytes, **kw) -> dict:
@@ -260,7 +272,7 @@ def no_program_is_started(c: Case) -> None:
     assert "ffmpeg" not in started and "ffprobe" not in started, f"started: {started}"
 
 
-def a_format_that_needs_a_program_is_passed_over(c: Case) -> None:
+def a_format_that_cannot_be_had_is_passed_over(c: Case) -> None:
     key = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\n'
     c.public.routes["/high.m3u8"] = hls("s1.ts", key=key)
     c.public.routes["/low.m3u8"] = hls("s1.ts", "s2.ts")
@@ -268,6 +280,10 @@ def a_format_that_needs_a_program_is_passed_over(c: Case) -> None:
               "#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360,CODECS=\"avc1.4d401f\"\nlow.m3u8\n")
     c.public.routes["/master.m3u8"] = (200, {"Content-Type": "application/vnd.apple.mpegurl"}, master.encode())
     c.accepted(c.public.url + "/master.m3u8", MEDIA * 2)
+    # One whose key is gone: yt-dlp has its first segment by then.
+    c.public.routes["/high.m3u8"] = hls("s1.ts", key='#EXT-X-KEY:METHOD=AES-128,URI="gone.key"\n')
+    c.accepted(c.public.url + "/master.m3u8", MEDIA * 2)
+    assert "/gone.key" in c.public.paths, "the variant without its key was not tried: this test shows nothing"
     smil = (f'<smil><head/><body><switch><video src="mp4:x.mp4" streamer="rtmp://127.0.0.1:{c.private.port}/app" height="1080" '
             f'system-bitrate="9000000"/><video src="{c.public.url}/v.webm" height="360" system-bitrate="100000"/>'
             "</switch></body></smil>")
@@ -301,7 +317,7 @@ CASES = [
     the_operators_proxy_is_used_wherever_it_is,
     a_planted_plugin_is_not_loaded,
     no_program_is_started,
-    a_format_that_needs_a_program_is_passed_over,
+    a_format_that_cannot_be_had_is_passed_over,
     the_urls_secrets_stay_out_of_the_output,
 ]
 

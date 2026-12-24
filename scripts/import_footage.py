@@ -1101,7 +1101,10 @@ def fetch_with_ytdlp(a, url: str, redact: Redactor) -> int:
     log_to = YdlLog(redact)
     opts = {
         "format": spec,
-        "outtmpl": str(a.out / "video.%(ext)s"),
+        # Also where yt-dlp tests a format before it downloads: without `paths` that is the system's temp
+        # folder, on Windows the working folder.
+        "paths": {"home": str(a.out)},
+        "outtmpl": "video.%(ext)s",
         "noplaylist": True,
         "playlist_items": "1",
         "max_filesize": a.max_bytes,
@@ -1121,13 +1124,21 @@ def fetch_with_ytdlp(a, url: str, redact: Redactor) -> int:
         "fixup": "never",
         "js_runtimes": {},
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.format_selector = native_selector(ydl, spec)
-        info = download_one(ydl, url, yt_dlp.utils.DownloadError, redact)
-        files = [p for p in a.out.iterdir() if p.is_file() and p.name.startswith("video.") and not p.name.endswith((".part", ".ytdl"))]
-        if not files:
-            fail(f"{redact.shown}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
-        event("fetched", file=str(files[0]), size=files[0].stat().st_size, **site_fields(info, redact))
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.format_selector = native_selector(ydl, spec)
+            info = download_one(ydl, url, yt_dlp.utils.DownloadError, redact)
+            files = [p for p in a.out.iterdir() if p.is_file() and p.name.startswith("video.") and not p.name.endswith((".part", ".ytdl"))]
+            if not files:
+                fail(f"{redact.shown}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
+            event("fetched", file=str(files[0]), size=files[0].stat().st_size, **site_fields(info, redact))
+    finally:
+        # Where the test of a format failed, yt-dlp leaves the segment it had downloaded for it.
+        for left in a.out.glob("tmp*.tmp*"):
+            try:
+                left.unlink()
+            except OSError:
+                pass  # held open by another program: it goes with the job's folder
     return 0
 
 

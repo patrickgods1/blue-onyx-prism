@@ -237,7 +237,11 @@ def snapshot_packaging(out, dist):
 
 def snapshot(workflow, out, dist):
     if changed := run_text(["git", "status", "--porcelain"]).splitlines():
-        raise Fail(f"the checkout is not the commit it names: {changed[:5]}")
+        raise Fail(
+            f"the checkout is not the commit it names: {changed[:5]}. An earlier step of this job left or changed these "
+            "files. If your pull request makes a test or script do so, let it write to a temp folder; else it is a fault "
+            "on main, which needs a pull request of its own first. Running the job again does not help."
+        )
     out = Path(out) / {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}[sys.platform]
     # A folder of its own: what an earlier run left would count as this commit's.
     out.mkdir(parents=True)
