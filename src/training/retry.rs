@@ -216,6 +216,17 @@ pub fn partial_note(r: &RunRecord) -> String {
 /// while the export stays. A file whose identity cannot be read counts in full.
 pub fn disk_use(dir: &Path) -> u64 {
     let mut files: Vec<(Option<LinkId>, u64)> = Vec::new();
+    files_in(dir, &|_| false, &mut |id, len| files.push((id, len)));
+    freed(files)
+}
+
+/// Every file under `dir` (links are not followed), as `each(identity, length)`; what `skip` says
+/// yes to, a file or a folder with all it holds, is left out.
+pub(crate) fn files_in(
+    dir: &Path,
+    skip: &dyn Fn(&Path) -> bool,
+    each: &mut dyn FnMut(Option<LinkId>, u64),
+) {
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
@@ -223,23 +234,26 @@ pub fn disk_use(dir: &Path) -> u64 {
         };
         for e in rd.flatten() {
             let Ok(md) = e.metadata() else { continue };
+            let path = e.path();
+            if skip(&path) {
+                continue;
+            }
             if md.is_dir() {
-                todo.push(e.path());
+                todo.push(path);
             } else if md.is_file() {
-                files.push((link_id(&e.path(), &md), md.len()));
+                each(link_id(&path, &md), md.len());
             }
         }
     }
-    freed(files)
 }
 
 /// Where a file's bytes live and how many names they have: (device or volume, file number, links).
 /// A hard-link identity, unlike [`super::file_id::FileId`] (size + modification time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct LinkId {
-    volume: u64,
-    index: u64,
-    links: u64,
+pub(crate) struct LinkId {
+    pub(crate) volume: u64,
+    pub(crate) index: u64,
+    pub(crate) links: u64,
 }
 
 /// What deleting every listed file frees: a file listed under several of its names counts once,
@@ -269,7 +283,7 @@ fn freed(files: impl IntoIterator<Item = (Option<LinkId>, u64)>) -> u64 {
 }
 
 #[cfg(unix)]
-fn link_id(_path: &Path, md: &std::fs::Metadata) -> Option<LinkId> {
+pub(crate) fn link_id(_path: &Path, md: &std::fs::Metadata) -> Option<LinkId> {
     use std::os::unix::fs::MetadataExt;
     Some(LinkId {
         volume: md.dev(),
@@ -282,7 +296,7 @@ fn link_id(_path: &Path, md: &std::fs::Metadata) -> Option<LinkId> {
 /// (`GetFileInformationByHandle` through `winapi-util`). Opened for attributes only, so a file
 /// another program holds open is read too.
 #[cfg(windows)]
-fn link_id(path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
+pub(crate) fn link_id(path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
     use std::os::windows::fs::OpenOptionsExt;
     /// `FILE_READ_ATTRIBUTES`.
     const READ_ATTRIBUTES: u32 = 0x80;
@@ -299,7 +313,7 @@ fn link_id(path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn link_id(_path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
+pub(crate) fn link_id(_path: &Path, _md: &std::fs::Metadata) -> Option<LinkId> {
     None
 }
 

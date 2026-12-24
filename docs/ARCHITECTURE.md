@@ -1755,7 +1755,15 @@ flowchart LR
 
 ### Exports and crash recovery
 
-- Exports are built hidden, then renamed.
+- Exports are built hidden, synced to the disk, then renamed (`export::durable`, `Staging::publish`). A rename
+  can reach the disk before the files' bytes, and after a power cut an empty label file would read as "nothing
+  here". Each file the export wrote is synced, several at once, then the folders, the innermost first, then
+  after the rename the folder it is in. A file the disk refuses fails the export; a file system that cannot sync
+  only logs a warning, and so does, on Windows, a file that is read-only or that another program keeps open.
+  Hard-linked images are left alone: the frame writer synced them. The dataset check's
+  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash.
+- On macOS the files get a plain `fsync` and the folders the full one, which empties the drive's cache for all
+  of them: `sync_all` on each file took from a quarter to four fifths of the export's own time.
 - Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
   name writes the dataset's own image. `fsx::link_or_copy` and `fsx::copy_new` therefore refuse a name that
   exists. Never rewrite an exported image in place.
@@ -2456,7 +2464,8 @@ The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
 Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
-`usage.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+`usage.rs`, `usage/count.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`,
+`prep.rs`.
 
 ### What the sweeper deletes
 
@@ -2480,6 +2489,23 @@ The sweeper deletes only rebuildable files:
 - Never labels, datasets, exports, models, runs, a failed run's `work` (the retry checkpoint) or logs.
 - The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
   into a day folder.
+
+### What the Storage card counts
+
+One file can have names in several rows, because exports hard-link the dataset's images and training runs the
+exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data" rows:
+
+- The total (`data_bytes`, and `rebuilt_bytes` of it) counts each byte once over all rows. It is not the sum of
+  the rows: an image only two exports still have is in the total and in neither row.
+- A folder things live in (dataset, folder under review, models, tools, runtimes) shows all it holds. A folder
+  made from the dataset (exports, runs, work folders) shows what deleting it frees, since Remove names that
+  size, and its note says what it shares.
+- What is safe to clear is in no data row (`Disk::without`), wherever it lies.
+- A row inside another row's folder is noted "included in ..." (`note_nested`).
+- A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
+  `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
+  models folder in the data folder that was never made is 0 B.
+- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
 
 ### Saved-image retention
 
@@ -2743,7 +2769,8 @@ API token; `#accounts` and `#admin-token` open it.
 **Buttons.** Buttons name what they save ("Save models", "Save server settings").
 
 **Storage card.** It marks what is rebuilt when needed: `/v1/storage` items carry `rebuilt`, the report
-`rebuilt_bytes`; `data_bytes` is unchanged. The user's view:
+`rebuilt_bytes`, which `data_bytes` includes. What each size counts:
+[What the Storage card counts](#what-the-storage-card-counts). The user's view:
 [Disk use: the Storage card](guides/web-ui.md#disk-use-the-storage-card).
 
 ### Page glossary

@@ -244,6 +244,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   Labels, records and benchmark results are now tried again for up to a second, as the config file already was.
 - **Files can be saved again on drives that refuse a change of file rights** (some network shares and other
   mounts on Linux and macOS). The first save of a file worked there and every later one failed.
+- **A review export is on the disk before it appears.** After a power cut just after an export, its folder could
+  be there with empty files. An empty label file means "nothing here", so a training run would have learned the
+  objects of those frames as background. A large export takes longer for it,
+  on a hard disk clearly so.
+- **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
+  counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
+  the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
+  the dataset folder is no longer counted twice.
+- **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
+  instead of 0 B.
 
 ### Security
 
