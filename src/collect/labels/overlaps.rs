@@ -5,10 +5,10 @@
 //! writes [`LabelFile::overlap_suggestions`]; a box changes when a reviewer accepts a suggestion on
 //! the Review tab.
 //!
-//! The signals, ported from `scripts/research/eval_overlaps.py` (the reference that reproduced the
-//! measured numbers; it was never committed, so `tests/data/overlaps_parity.json`, which holds its
-//! answers on synthetic pairs, is frozen and cannot be regenerated: a difference is a change in
-//! this code, never a reason to edit the fixture):
+//! The signals, ported from the research script that reproduced the measured numbers (it is not in
+//! the repository or its history, so `tests/data/overlaps_parity.json`, which holds its answers on
+//! synthetic pairs, is frozen and cannot be regenerated: a difference is a change in this code,
+//! never a reason to edit the fixture):
 //!
 //! - [`witnesses`]: the independent detectors that found a box, counted once each;
 //! - the zoom check: RF-DETR L on a crop of the pair's union, matched one-to-one to the two boxes by
@@ -1538,7 +1538,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// One case of `tests/data/overlaps_parity.json`: what `eval_overlaps.py` answers.
+    /// One case of `tests/data/overlaps_parity.json`: what the research script answers.
     #[derive(Deserialize)]
     struct Case {
         name: String,
@@ -1577,9 +1577,9 @@ mod tests {
     }
 
     /// The same check on every open pair of a research snapshot: a JSON file of the fixture's
-    /// `cases`, written from `eval_overlaps.py`'s `pairs.json` and `zoom.jsonl`.
+    /// `cases`, written from the research script's `pairs.json` and `zoom.jsonl`.
     /// `BOP_OVERLAPS_PARITY=<file> cargo test --lib real_pairs -- --ignored`. Such a snapshot cannot
-    /// be written today: `eval_overlaps.py` is not in the repository.
+    /// be written today: the script is not in the repository.
     #[test]
     #[ignore = "needs a research snapshot"]
     fn measure_real_pairs_against_the_research_reference() {

@@ -92,6 +92,9 @@ pub mod history;
 
 /// File of the run records in the training folder.
 pub const RUNS_FILE: &str = "runs.json";
+/// Log target of a job's child-process output lines (debug level). The text is fixed, wherever the
+/// module lives: people search logs for it.
+pub(crate) const CHILD_LOG_TARGET: &str = "blue_onyx_prism::training::child";
 /// Log lines kept per run while it runs, and after it failed (the row's Log box shows why).
 const LOG_TAIL: usize = 60;
 /// Log lines a run keeps on its record once it ended Done or Cancelled ([`trim_finished_log`]):
@@ -2405,7 +2408,7 @@ fn run_job(inner: &Inner, mut job: TrainJob) {
             }
         }
         TrainReport::Line(l) => {
-            tracing::debug!(target: "blue_onyx_prism::training::child", run = %id, "{l}");
+            tracing::debug!(target: CHILD_LOG_TARGET, run = %id, "{l}");
             inner.push_run_log(&id, l);
         }
         TrainReport::Progress(tp) => {
@@ -2593,7 +2596,7 @@ fn run_task(inner: &Inner, t: &dyn Task) {
             }
         }
         TaskReport::Line(l) => {
-            tracing::debug!(target: "blue_onyx_prism::training::child", job = %id, "{l}");
+            tracing::debug!(target: CHILD_LOG_TARGET, job = %id, "{l}");
             inner.push_task_log(&id, l);
         }
     };

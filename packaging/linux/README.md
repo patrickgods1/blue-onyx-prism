@@ -65,7 +65,7 @@ Binaries: `check-glibc.sh` fails a build whose binaries need a newer `GLIBC_` sy
 `glibc-floor` (2.34: RHEL 9, the oldest system the installer table in `docs/guides/install.md` names; the build runner,
 Ubuntu 22.04, has 2.35). Raise the floor only together with that table.
 
-`../upgrade-test.sh` (packaging.yml) installs a published `.deb` (the latest release, then 0.2.0), seeds a
+`packaging/upgrade-test.sh` (packaging.yml) installs a published `.deb` (the latest release, then 0.2.0), seeds a
 config edit, a reviewed label file (root-owned), a frame and a training `runs.json`, upgrades to the new
 package and checks the service, one detection and that all of it is unchanged. Then the published `.rpm` in a
 Fedora container (`rpm-upgrade-test.sh`), where no systemd runs: the files, the data and what the scriptlets

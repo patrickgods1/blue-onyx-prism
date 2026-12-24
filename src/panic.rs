@@ -1,6 +1,6 @@
 //! The process-wide panic hook every binary installs first thing in `main` ([`install`]).
 //!
-//! A panic on any thread is written through `tracing` at error level (target `panic`): the
+//! A panic on any thread is written through `tracing` at error level (target [`TARGET`]): the
 //! thread's name, the message, the source location, and a backtrace when `RUST_BACKTRACE` (or
 //! `RUST_LIB_BACKTRACE`) asks for one. Then the previous hook runs (by default Rust's own, which
 //! prints to stderr), so nothing that worked before is lost. Without this, a panic on a worker or
@@ -9,6 +9,9 @@
 
 use std::cell::Cell;
 use std::sync::Once;
+
+/// Log target of the panic lines. The text is fixed: people search logs for it.
+pub const TARGET: &str = "panic";
 
 /// What the hook logs about one panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,11 +72,11 @@ thread_local! {
     static IN_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Log `report` at error level (target `panic`).
+/// Log `report` at error level (target [`TARGET`]).
 pub fn log(report: &PanicReport) {
     match &report.backtrace {
         Some(bt) => tracing::error!(
-            target: "panic",
+            target: TARGET,
             thread = %report.thread,
             location = report.location.as_deref().unwrap_or("unknown"),
             backtrace = %bt,
@@ -81,7 +84,7 @@ pub fn log(report: &PanicReport) {
             report.summary()
         ),
         None => tracing::error!(
-            target: "panic",
+            target: TARGET,
             thread = %report.thread,
             location = report.location.as_deref().unwrap_or("unknown"),
             "{}. This is a bug: please report it with the log (set RUST_BACKTRACE=1 for a \
