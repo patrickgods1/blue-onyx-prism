@@ -1618,7 +1618,7 @@ held-out list, the training records and the benchmark stores. Each dataset file 
 lock, and a file that cannot be read is never treated as empty. The user view of what an export protects is
 [Safety](training/export.md#safety).
 
-Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout*`,
+Key files: `src/json_aside.rs`, `src/collect/labels/store.rs` (`labels::update`) and `lock.rs`, `src/collect/layout*`,
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
 `src/training/service.rs`.
 
@@ -1676,7 +1676,7 @@ flowchart LR
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
   - a stored file that cannot be read refuses the save and is left alone;
-  - so does one of a newer `version`: it is not damaged. `labels::parse_bytes` lets the version decide even
+  - so does one of a newer `version`: it is not damaged. `labels::store::parse_bytes` lets the version decide even
     when the rest does not parse, since a newer version may change its shape;
   - one that does not parse is copied aside as `<stem>.labels.json.corrupt-<time>`
     (`json_aside::keep_copy`), then replaced. When no copy can be kept, the save is refused. It is a copy, not
@@ -1815,10 +1815,10 @@ folders) and saves through the one label write path. Formats are in
 [Label file (version 1)](reference/file-formats.md#label-file-version-1); the reviewer's rules in
 [Review labels](training/review.md); tiers and labelers in [Auto-label](training/autolabel.md).
 
-Key files: `src/collect/labels/` (`mod.rs`, `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`,
-`bulk.rs` + `bulk/`, `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`),
-`src/server/review.rs`, `src/server/review/`, `assets/review.js`, `assets/review-rules.js`,
-`assets/review-lock.js`.
+Key files: `src/collect/labels/` (`mod.rs` with its parts `model.rs`, `prefill.rs`, `normalize.rs`, `store.rs`,
+`lock.rs`, `scan.rs`; `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`, `bulk.rs` + `bulk/`,
+`stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
+`src/server/review/`, `assets/review.js`, `assets/review-rules.js`, `assets/review-lock.js`.
 
 ### Label files and saves
 
@@ -1864,7 +1864,7 @@ frame it was made on, never lands on the next one, and an error always belongs t
   undo step `abortGesture` takes back is then always the drag's own. A frame that was coming goes back where it
   came from (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
-  answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
+  answer is ignored. The server does not stop with the request and may wait longer (`labels::lock::LOCK_WAIT`), so
   the save may still land: `cur.sent` keeps what it sent and words the next refusal.
 - Only a 4xx, or a refusal in the body, says that a save was not stored (`notStored`). After a 5xx, which can
   come after the write, or an answer that could not be read, `cur.sent` stays.

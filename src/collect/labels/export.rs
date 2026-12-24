@@ -256,7 +256,7 @@ pub struct ExportRequest {
     /// X-AnyLabeling only: also the queue's unreviewed frames, pre-filled and unchecked.
     pub include_unreviewed: bool,
     /// `collect.hidden_classes`: the pre-fill of those unreviewed frames leaves them out
-    /// ([`super::prefill`]).
+    /// ([`super::prefill()`]).
     pub hidden_classes: Vec<String>,
     /// `collect.size_floor`: training boxes under it are exported as ignore regions
     /// ([`ExportFrame::under_floor`]; the X-AnyLabeling files keep them as they are). None = off,

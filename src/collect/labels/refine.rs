@@ -679,7 +679,7 @@ pub fn apply(f: &mut LabelFile, found: Vec<Suggestion>, kinds: &[Kind]) -> Appli
     done
 }
 
-/// Bounds of the suggestions a client sends back (they are only round-tripped): [`super::normalize`].
+/// Bounds of the suggestions a client sends back (they are only round-tripped): [`super::normalize()`].
 pub fn check(list: &[Suggestion]) -> Result<()> {
     if list.len() > MAX_SUGGESTIONS {
         bail!(

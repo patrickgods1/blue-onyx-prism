@@ -121,7 +121,7 @@ pub struct BulkOutcome {
     #[serde(skip_serializing_if = "is_zero")]
     pub relabelled: usize,
     /// Of `boxes`, those a reviewer drew by hand ([`Scope::Reviewed`] only): the frame's next save
-    /// drops them ([`super::normalize`]). Left out of the JSON when 0.
+    /// drops them ([`super::normalize()`]). Left out of the JSON when 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub drawn: usize,
     /// [`bulk_accept`] only: the pending boxes rejected, not accepted (`boxes` counts the accepted
@@ -321,7 +321,7 @@ fn count_small(f: &LabelFile, w: u32, h: u32, floor: super::SizeFloor) -> usize 
 
 /// [`resolve_small`] on the unreviewed frames of `dir` that `filters` select (status forced to
 /// unreviewed; queue order), at most `limit` frames. A frame without a label file is pre-filled
-/// from its sidecar ([`super::prefill`]) when `filters.wanted` names the class list, else passed
+/// from its sidecar ([`super::prefill()`]) when `filters.wanted` names the class list, else passed
 /// over. The frame size is its sidecar's. `dry_run` only counts: its `boxes` (every eligible frame)
 /// is what a run with a `limit` of at least `eligible` changes. Each frame is edited again under
 /// the write lock ([`super::update`]); one that changed meanwhile (reviewed) is passed over.
@@ -518,7 +518,7 @@ fn count_other_class(f: &LabelFile, wanted: &Wanted<'_>) -> (usize, usize) {
 
 /// On a reviewed frame, the training boxes (accepted or added, any source) of an unwanted class
 /// rejected with `reason: other_class`; the frame stays reviewed and its remaining training
-/// boxes are all of wanted classes, so it still passes [`super::normalize`] (a rejected human
+/// boxes are all of wanted classes, so it still passes [`super::normalize()`] (a rejected human
 /// box is dropped at the next save). Other frames are untouched. Returns the boxes rejected.
 pub fn reject_unwanted_reviewed(f: &mut LabelFile, wanted: &Wanted<'_>) -> usize {
     if f.status != Status::Reviewed {
@@ -616,7 +616,7 @@ pub struct ReviewedUnwanted {
     pub frames: usize,
     pub boxes: usize,
     /// Of `boxes`, those a reviewer drew by hand: rejected, they are gone at the frame's next save
-    /// ([`super::normalize`]); the others stay as rejected boxes.
+    /// ([`super::normalize()`]); the others stay as rejected boxes.
     pub drawn: usize,
     /// Their labels, sorted.
     pub classes: Vec<String>,
@@ -784,7 +784,7 @@ fn edit_unreviewed(
 
 /// Accept the label file `cur` of a frame of `size`: its pending boxes of unwanted classes rejected
 /// first ([`reject_other_class`]: a bulk accept must not turn them into labels), then saved as
-/// reviewed ([`super::normalize`]) with `bulk_accepted`; a pending box stacked on a better one is
+/// reviewed ([`super::normalize()`]) with `bulk_accepted`; a pending box stacked on a better one is
 /// rejected as a duplicate ([`stacks::reject_pending_stacked`]), and a hint the auto-labelers did not
 /// confirm is rejected too. `Ok(None)` when it is not eligible (any more), or the
 /// rejects leave nothing wanted to accept: such a frame is left for the person as it is, its unwanted
@@ -921,7 +921,7 @@ pub fn bulk_accept(
 /// `spot.camera` in `dir` that `filters` (camera and status forced) and `keep` select: every
 /// pending model / auto box of the object there is rejected or accepted, the frame marked
 /// ([`LabelFile::repeat_spot`]). A frame without a label file (never opened) is taken as the page
-/// shows it, pre-filled from its sidecar with `classes` / `hidden` ([`super::prefill`]). Frames of
+/// shows it, pre-filled from its sidecar with `classes` / `hidden` ([`super::prefill()`]). Frames of
 /// another size than the spot's are passed over; at most `limit` frames in queue order. `dry_run`
 /// only counts.
 #[allow(clippy::too_many_arguments)]
