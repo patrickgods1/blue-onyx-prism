@@ -2390,8 +2390,8 @@ freed host memory goes back to the OS in coalesced trims, and Linux binaries bou
 The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
-Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs`, `usage.rs`), `retention.rs`,
-`private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
+`usage.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
 
 ### What the sweeper deletes
 
@@ -3430,7 +3430,7 @@ left untried, for 60 s.
 
 **Evidence.** RR-D10 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review); the test
-`two_processes_never_lose_each_others_writes` in [`collect/labels/mod.rs`](../src/collect/labels/mod.rs).
+`two_processes_never_lose_each_others_writes` in [`collect/labels/tests.rs`](../src/collect/labels/tests.rs).
 
 ### Label file fields keep their order
 

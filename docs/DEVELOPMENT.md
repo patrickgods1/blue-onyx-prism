@@ -220,7 +220,7 @@ base install, because tests use `-I`) and runs `scripts/ci/python_self_tests.sh`
 ### Docs that tests check
 
 - A new config key needs a `` | `key` | `` row in [`reference/config.md`](reference/config.md): tests in
-  `src/config.rs`, `src/training/config.rs` and `src/collect/config.rs` fail on a missing one.
+  `src/config.rs`, `src/training/config.rs` and `src/collect/config/tests.rs` fail on a missing one.
 - A new route needs a row in [`reference/http-api.md`](reference/http-api.md)'s "Routes" table
   (`server::tests::api_doc_names_every_route`).
 - A new or changed command or option: `BOP_UPDATE_DOCS=1 cargo test --lib cli_reference` regenerates

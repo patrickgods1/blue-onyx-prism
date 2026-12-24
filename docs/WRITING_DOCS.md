@@ -157,7 +157,7 @@ src/server/network.rs      a full path, or a folder: src/server/
 
 Some tests read the docs, so these formats are fixed:
 
-- **Config keys** (`docs/reference/config.md`; tests in `src/config.rs`, `src/collect/config.rs`,
+- **Config keys** (`docs/reference/config.md`; tests in `src/config.rs`, `src/collect/config/tests.rs`,
   `src/training/config.rs`): one table row per key, starting `` | `key` | `` with the key's full
   name (`` | `collect.max_gb` | ``), its default, then its meaning, range and when a change
   applies. The `collect` section also needs its own `` | `collect` | `` row and every bucket name
