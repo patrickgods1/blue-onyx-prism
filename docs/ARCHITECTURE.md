@@ -1511,7 +1511,7 @@ worker hands the upload and a v1 sidecar (what the model saw and did) to one col
 prunes the folder. The user view is [Collecting frames](training/collect.md); the folder layout and the
 sidecar are in [Dataset file formats](reference/file-formats.md).
 
-Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.rs` the frame writer,
+Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/frame.rs` the frame writer,
 `blockdiff.rs` / `dhash.rs` the dedup, `reindex.rs`, `health.rs`), `src/retention.rs`, `src/static_memory.rs`.
 
 ### Hand-off to the collector thread
@@ -1618,7 +1618,7 @@ held-out list, the training records and the benchmark stores. Each dataset file 
 lock, and a file that cannot be read is never treated as empty. The user view of what an export protects is
 [Safety](training/export.md#safety).
 
-Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout.rs`,
+Key files: `src/json_aside.rs`, `src/collect/labels/mod.rs` (`labels::update`), `src/collect/layout*`,
 `src/collect/labels/heldout.rs`, `src/collect/labels/xany.rs`, `src/training/task.rs`,
 `src/training/service.rs`.
 

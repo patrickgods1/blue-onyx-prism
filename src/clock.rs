@@ -23,7 +23,7 @@
 //! | [`Zone::frame_stamp`] | `20261116T140211583-0800` (`p0530` for +05:30, `Z` at offset 0) |
 //! | [`Zone::browser_name`] | `America/Los_Angeles` |
 //!
-//! A frame stamp writes a positive offset with `p`, never `+`: `collect::layout::stem_ok`
+//! A frame stamp writes a positive offset with `p`, never `+`: `collect::layout::names::stem_ok`
 //! allows only `[A-Za-z0-9_-]` in a stem, and `+` is a space in a URL query.
 //!
 //! Every instant argument is `impl Into<DateTime<Utc>>`, so a `SystemTime` (chrono's `From`)
@@ -772,7 +772,7 @@ mod tests {
             for i in instants {
                 let t = at(i);
                 let s = z(zone).frame_stamp(t);
-                // Allowed in a stem (`collect::layout::stem_ok`) and safe in a URL.
+                // Allowed in a stem (`collect::layout::names::stem_ok`) and safe in a URL.
                 assert!(
                     s.chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
