@@ -1,6 +1,6 @@
 //! The label write lock, one mutex for this process and one lock file ([`LOCK_FILE`]) for the dataset
 //! folder: how long a write waits for it and when it goes on without the folder's part
-//! ([`folder_lock`]), and the delete that never does ([`unless_protected`]).
+//! ([`folder_lock`]), and the delete, which never goes past a held one ([`unless_protected`]).
 
 use super::super::layout;
 use super::store::keeps_frame;

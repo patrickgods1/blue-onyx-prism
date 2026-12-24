@@ -1676,7 +1676,7 @@ flowchart LR
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
   - a stored file that cannot be read refuses the save and is left alone;
-  - so does one of a newer `version`: it is not damaged. `labels::parse_bytes` lets the version decide even
+  - so does one of a newer `version`: it is not damaged. `labels::store::parse_bytes` lets the version decide even
     when the rest does not parse, since a newer version may change its shape;
   - one that does not parse is copied aside as `<stem>.labels.json.corrupt-<time>`
     (`json_aside::keep_copy`), then replaced. When no copy can be kept, the save is refused. It is a copy, not
@@ -1839,7 +1839,7 @@ frame it was made on, never lands on the next one, and an error always belongs t
   undo step `abortGesture` takes back is then always the drag's own. A frame that was coming goes back where it
   came from (`putBack`: Back's and Next's stacks, the queue), so the save goes on to it.
 - The lock ends after `MAX_MS` (20 s, save and next frame together). The requests are aborted and a late
-  answer is ignored. The server does not stop with the request and may wait longer (`labels::LOCK_WAIT`), so
+  answer is ignored. The server does not stop with the request and may wait longer (`labels::lock::LOCK_WAIT`), so
   the save may still land: `cur.sent` keeps what it sent and words the next refusal.
 - Only a 4xx, or a refusal in the body, says that a save was not stored (`notStored`). After a 5xx, which can
   come after the write, or an answer that could not be read, `cur.sent` stays.
