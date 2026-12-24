@@ -1,5 +1,7 @@
 # The Dockerfile's `COPY . .` takes only the project's own files. Everything else stays out by default,
 # because a checkout can hold any folder of yours: config, accounts, tokens, dataset, training runs, logs.
+# A new top-level file or folder that the build reads must be added here; the build reads no other today
+# (LICENSE is out, for one).
 *
 !Cargo.toml
 !Cargo.lock
@@ -12,12 +14,13 @@
 !src
 !templates
 !tests
-# In deploy/ you keep your .env, the compose override and the mounted folders: only its own files.
-!deploy/*.plist
-!deploy/*.service
-!deploy/*.sh
+# In deploy/ you keep your .env, the compose override and the mounted folders: only its own files, by name.
+!deploy/blue-onyx-prism.service
+!deploy/com.blueonyx.prism.plist
+!deploy/com.blueonyx.prism.tray.plist
 !deploy/docker-compose.yml
 !deploy/docker-config.json
+!deploy/docker-entrypoint.sh
 # Untracked files that can lie in the folders above (.gitignore).
 packaging/linux/build
 packaging/windows/obj

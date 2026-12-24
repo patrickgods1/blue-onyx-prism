@@ -21,13 +21,8 @@ on:
       - "tests/data/runs-v0-with-history.json"
       - "packaging/**"
       - "deploy/**"
-      - "scripts/*systemd*"
-      - "scripts/*launchd*"
-      - "scripts/install_common.sh"
-      - "scripts/data_folder.ps1"
-      - "scripts/install_service.ps1"
-      - "scripts/service_layout.ps1"
-      - "scripts/uninstall_service.ps1"
+      - "scripts/*.sh"
+      - "scripts/*.ps1"
       - "scripts/export_model.py"
       - "scripts/convert_onnx_to_ir.py"
       - "scripts/train_model.py"
@@ -37,6 +32,7 @@ on:
       - "THIRD_PARTY_LICENSES.md"
       - "scripts/ci/retry.sh"
       - "scripts/ci/check_https.sh"
+      - "scripts/ci/check_move.py"
       - "README.md"
       - "docs/**"
       - "scripts/docs/**"
@@ -168,6 +164,23 @@ jobs:
         shell: bash
         timeout-minutes: 15
         run: packaging/build-installers.sh ${{ matrix.target }} dist
+      # What the job `move-check` compares: the files in the archive and the installers.
+      - name: Snapshot the file lists
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            command -v rpm >/dev/null || scripts/ci/retry.sh 4 20 sudo apt-get install -y rpm
+          fi
+          PY="$(command -v python3 || command -v python)"
+          "$PY" -I scripts/ci/check_move.py snapshot files dist/move-snapshot dist --archive "dist/archive/$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: move-packaging-${{ runner.os }}
+          path: dist/move-snapshot
+          retention-days: 30
+          if-no-files-found: error
       # Windows: one step per round of smoke-test.ps1 (rounds 2 to 5 start from what the one before
       # left), so even a run whose runner is lost names the round it was in.
       - name: Smoke-test installers
@@ -314,3 +327,28 @@ jobs:
             dist/*.pkg
             dist/*.log
           if-no-files-found: ignore
+
+  # For branches named move/...: the archive and the installers hold the same files as in the main it was
+  # tested with (docs/DEVELOPMENT.md "Move pull requests"). Skipped everywhere else, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (package files)
+    needs: installers
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    # Waits up to an hour for main's snapshots (BASE_WAIT in the script).
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge commit's first parent, and main's history before it
+          persist-credentials: false
+      - name: Fetch the snapshots of main and of this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/check_move.py fetch packaging dist/move-old dist/move-new
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare packaging dist/move-old dist/move-new

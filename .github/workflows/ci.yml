@@ -25,8 +25,8 @@ env:
   BOP_REQUIRE_PYTHON: "1"
   # The same for `node` (tests/it/js_rules.rs); the hosted images have it.
   BOP_REQUIRE_NODE: "1"
-  # The release build here is only tested with: what ships is built with thin LTO (Cargo.toml) by
-  # packaging.yml and release.yml. For the whole workflow, not one step: the later `cargo run --release`
+  # The release build here is only tested with: release.yml builds what ships, with thin LTO (Cargo.toml),
+  # and packaging.yml builds the same to test it. For the whole workflow, not one step: the later `cargo run --release`
   # steps would build again with other settings. "off", because `false` still means thin local LTO.
   CARGO_PROFILE_RELEASE_LTO: "off"
 
@@ -92,13 +92,38 @@ jobs:
       # Fixture-dependent tests are #[ignore]d here; they run in "Integration tests (real models)".
       # --no-fail-fast: the first failing test binary must not hide the others.
       - name: Unit tests (no OpenVINO needed)
+        id: unit
         timeout-minutes: 45
         run: cargo test --locked --no-fail-fast
+        env:
+          # Written by the test `served_files_snapshot`, for the snapshot below.
+          BOP_SERVED_SNAPSHOT: dist/move-snapshot/served.txt
       # Also after a failure above: the two builds fail for different reasons.
       - name: Unit tests (OpenVINO only)
         if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         timeout-minutes: 15
         run: cargo test --locked --no-fail-fast --no-default-features
+      # What the job `move-check` compares: every test's name and the served files, from the programs the
+      # steps above built. After a failed test too: a later pull request needs main's snapshot.
+      - name: Snapshot the tests
+        id: snapshot
+        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          python -I scripts/ci/check_move.py snapshot tests dist/move-snapshot
+          if [ "$RUNNER_OS" = Linux ]; then
+            python -I scripts/ci/check_move.py snapshot tests dist/move-snapshot --no-default-features
+          fi
+          test -s dist/move-snapshot/served.txt || { echo "::error::served_files_snapshot wrote no list" >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.snapshot.outcome == 'success' }}
+        with:
+          name: move-ci-${{ runner.os }}
+          path: dist/move-snapshot
+          retention-days: 30
+          if-no-files-found: error
       - name: Disk space before the release build
         if: runner.os == 'Linux'
         run: df -h .
@@ -293,3 +318,34 @@ jobs:
       - name: The shipped README's pinned links
         if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/pin_readme.py --self-test
+
+  # For branches named move/...: every test and served file is still there, as in the main it was
+  # tested with (docs/DEVELOPMENT.md "Move pull requests"). Skipped everywhere else, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (tests, served files)
+    needs: check
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    # Waits up to an hour for main's snapshots (BASE_WAIT in the script).
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge commit's first parent, and main's history before it
+          persist-credentials: false
+      - name: Fetch the snapshots of main and of this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/check_move.py fetch ci dist/move-old dist/move-new
+      # Read at each run, so an edited text counts when this job runs again.
+      - name: Read the pull request's text
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > dist/move-allow.md
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare ci dist/move-old dist/move-new --allow dist/move-allow.md

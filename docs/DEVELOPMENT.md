@@ -84,9 +84,10 @@ The CI jobs:
 
 | Job | What it runs |
 |---|---|
-| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `packaging.yml` and `release.yml` build what ships, with thin LTO), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
+| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `release.yml` builds what ships, with thin LTO, and `packaging.yml` builds the same to test it), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
 | `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
+| `move-check` (here and in `packaging.yml`) | Only for branches named `move/...`, skipped for all others: nothing got lost in a [move pull request](#move-pull-requests) |
 
 `packaging.yml` builds and smoke-tests the native installers, upgrades published ones to them and installs the
 service from the release archive, on pushes to main and on pull requests that touch the code (`src/`,
@@ -99,6 +100,51 @@ pinned download URL weekly and opens an issue when one fails. Python dependency 
 The workflows save build caches only on main; a pull request restores them, and `release.yml` uses none. A
 newer push to a pull request cancels its older runs of `ci.yml`, `packaging.yml` and `docker.yml`; a newer
 push never cancels runs on main.
+
+### Move pull requests
+
+A pull request that only moves code (files, modules, tests) comes from a branch named `move/...` and changes
+nothing else. For such a branch the job `move-check` compares the pull request with the commit of main it was
+tested with (`scripts/ci/check_move.py`) and fails on every difference:
+
+- the tests on each system, and on Linux also those of the OpenVINO-only build: the last part of each name and
+  whether it is ignored. A renamed module is no difference; one of two tests with the same name lost is;
+- the files served under `/static/` and the root icons: type and SHA-256;
+- the files in the release archive and in the deb, rpm, pkg and MSI: paths, install scripts, and modes and
+  owners where the format has them.
+
+`build-test` and `packaging.yml` store these lists on every run, for 30 days. What the job does when there is
+something it cannot compare:
+
+- **Main's run is not finished** (its macOS job can wait long for a machine): it waits up to an hour, then
+  fails. Run the job again once main has the list.
+- **Main's run ended without the list of one system**: it fails at once and names the system. Run main's
+  failed jobs again, then this job.
+- **`packaging.yml` did not run on that commit of main**, because no file of its `paths:` filter changed: it
+  takes the nearest earlier commit with a run, after checking that none of those files differ between the two.
+- **`packaging.yml` did not run on the pull request**: no file it packs from changed, so nothing is compared.
+
+Only the split of a page script may change served files. Name each script in one block in
+the pull request's text, then run the job again:
+
+````text
+```move-allow
+changed /static/review.js
+added /static/review-save.js
+```
+````
+
+The words are `added`, `removed` and `changed`; the names end in `.js`. The block must match what happened
+exactly: a line for something that did not happen fails too. Nothing else can be allowed: a pull request that
+drops or renames a test, or adds a file to a package, is no move.
+
+What the check does not see, so a reviewer must (`git diff --color-moved`):
+
+- behaviour, and the content of a test whose name stays;
+- code behind a `cfg` for a system without a runner (Linux on ARM, for example), and the OpenVINO-only tests
+  of Windows and macOS;
+- the scripts a release build embeds: the served files are those of the debug build, which reads `assets/`;
+- the content of the packed files.
 
 ## Tests
 

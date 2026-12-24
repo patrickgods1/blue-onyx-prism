@@ -3174,6 +3174,11 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   the runs as well as the checks because a run cancelled while pending, one that failed to start and one whose
   jobs GitHub has not created yet have no checks. The glibc floor is in `packaging/linux/glibc-floor`;
   `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py` (CI runs it with `--check`).
+- **Moves lose nothing.** For a branch named `move/...`, `scripts/ci/check_move.py` (job `move-check` of
+  `ci.yml` and `packaging.yml`) compares the tests, the served files and the files in every package with those
+  of the commit of main the branch was tested with
+  ([Move pull requests](DEVELOPMENT.md#move-pull-requests)). `packaging.yml`'s `paths:` filter must name every
+  file the archive and the installers are made from: the job takes a commit without a run as unchanged.
 - **No build cache in a release.** `.github/workflows/release.yml` restores no build cache (no
   `Swatinem/rust-cache`), so the files it attests and releases are built from the checked-out commit, never
   from stored output.
