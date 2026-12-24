@@ -28,7 +28,7 @@ impl Settings {
         self
     }
 
-    /// The folders whose crash-left temporary files [`sweep_temp_files`] removes (not recursive):
+    /// The folders whose crash-left temporary files [`super::sweep_temp_files`] removes (not recursive):
     /// the config's folder, the data root, `auth/` and `auth/tls/`, `tools/hf/`, the ONNX Runtime
     /// folder, the training folder and its [`EXPORTS_PENDING_DIR`], the dataset and review folders
     /// with their `spots/` and `refine/`, the review folder's day folders when it is not the
@@ -138,7 +138,7 @@ impl Settings {
         v
     }
 
-    /// Where hard-link probes ([`LINK_PROBE_PREFIX`]) are made: `<training dir>/runs` (a run's
+    /// Where hard-link probes ([`super::LINK_PROBE_PREFIX`]) are made: `<training dir>/runs` (a run's
     /// preflight), each [`Settings::near_dataset_bases`] (the dataset check's placement), and the
     /// training folder itself (where versions before the probes had a folder of their own made
     /// them).
@@ -179,7 +179,7 @@ impl Settings {
         out
     }
 
-    /// Where [`NEAR_WORK_DIRS`] may be: [`near_dataset_base`] of each dataset folder.
+    /// Where [`super::NEAR_WORK_DIRS`] may be: [`near_dataset_base`] of each dataset folder.
     pub fn near_dataset_bases(&self) -> Vec<PathBuf> {
         let dirs = self.dataset_dirs();
         let mut out: Vec<PathBuf> = dirs

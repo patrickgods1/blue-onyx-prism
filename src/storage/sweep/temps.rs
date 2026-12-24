@@ -268,7 +268,7 @@ pub fn remove_uv_cache(
     }
 }
 
-/// The sweep's step for `tools/uv-cache` (see the module docs): removed once
+/// The sweep's step for `tools/uv-cache` (see the docs of [`super`]): removed once
 /// [`UV_CACHE_MIN_AGE`] old while no export or training setup holds the export lock.
 pub fn sweep_uv_cache(s: &Settings, now: SystemTime, out: &mut Vec<Removed>) {
     let paths = crate::resources::export::Paths::for_config(s.config());
