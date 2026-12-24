@@ -466,7 +466,9 @@ Without it an import asks before it changes a frame.
 ```json
 {"version": 1, "frames": {
   "ir.back.2026-10-21.20261021T203010123Z_a1b2.jpg": {
-    "labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true}}}
+    "labels": "00d45acb4ddc6fcc", "shapes": "be7b00d4c78105ba", "reviewed": true, "shown": "0396e7f7 90300a82"},
+  "ir.back.2026-10-21.20261021T204511456Z_c3d4.jpg": {
+    "labels": "f1a34cdf6b43ef11", "shapes": "7ff31a8b7c566411", "reviewed": false, "shown": "0396e7f7 90300a82"}}}
 ```
 
 - **`frames`**: the exported image name of each frame, with two fingerprints (the first 16 hex digits of a
@@ -478,7 +480,11 @@ Without it an import asks before it changes a frame.
   one nobody worked on.
 - **`shapes`**: the label, box and `difficult` of the shapes in the frame's file, and whether it is checked.
 - **`reviewed`**: the frame was reviewed then.
-- **Reads** take a regular file only (no link) of at most 32 MiB and of this `version`.
+- **`shown`**: one fingerprint per shape, 8 hex digits, separated by blanks: its label, its box in hundredths of
+  a pixel and `difficult`. A shape past the edge of the image has a second one, for the box cut at the edge that
+  an import made of it. An import takes a missing box for rejected only when it is listed here. Without the key
+  it is not known what the file showed, and only accepted boxes count as rejected.
+- **Reads** take a regular file only (no link) of at most 64 MiB and of this `version`.
 - **Writes** go through a temporary file and a rename. A record that cannot be used (not such a file, or
   damaged) is never written over; delete it to have the next import start a new one.
 

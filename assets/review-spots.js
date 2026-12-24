@@ -4,7 +4,7 @@
 // /v1/review/spots: parked spots; Forget this spot, Camera moved). Each is fetched once per
 // camera. `init` takes from review.js `api`, `postJson`, `say`, `refresh` (draw the frame and the
 // panel again once an answer comes) and `current` (the labels answer on screen); it returns the
-// constants (src/collect/labels/repeats.rs checks them) and what the card and the edits use.
+// constants (src/collect/labels/repeats/tests.rs checks them) and what the card and the edits use.
 // The spot actions that edit boxes stay in review.js beside the other edits: Shift+T
 // (parkSelected), the repeats' Reject button (repeatRejects, rejectRepeats) and "Reject / accept
 // this spot on all <camera> frames" (spotEverywhere).

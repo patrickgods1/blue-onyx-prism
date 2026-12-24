@@ -197,8 +197,9 @@ impl ExportFrame {
         self.placed(|b| b.is_training() && !self.under_floor(b))
     }
 
-    /// Every training box, the size floor regardless (the X-AnyLabeling files: a box left out there
-    /// would come back from an import as a rejected box), clamped to the frame, empty ones left out.
+    /// Every training box, the size floor regardless (the X-AnyLabeling files: an import makes the file
+    /// the frame's labels, so a box left out there would be lost), clamped to the frame, empty ones left
+    /// out.
     pub fn training_boxes(&self) -> Vec<&LabelBox> {
         self.placed(LabelBox::is_training)
     }

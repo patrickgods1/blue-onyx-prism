@@ -216,8 +216,11 @@ the folder.
 
 **Import** (`POST /v1/review/import` with `{"dir": "...", "treat_unchecked_as_reviewed": false}`) reads every
 `*.json` in the folder. The frame comes from the `imagePath` file name, else the JSON's stem. A file counts
-only when `checked` is true, unless unchecked files are treated as reviewed. A file X-AnyLabeling marked as
-failed (`"checked": "failed"`), or with any other value there, always counts as unchecked.
+only when `checked` is true, unless unchecked files are treated as reviewed. Even then an unchecked file is
+left alone when it has no shapes, or when its frame is not reviewed and has boxes nobody decided on that the
+file is not known to have shown: decide on them in Review, or check the file in X-AnyLabeling. A file
+X-AnyLabeling marked as failed (`"checked": "failed"`), or with any other value there, always counts as
+unchecked.
 
 **Review's work stays.** For each file that counts, the first line that holds decides (`xany::import`):
 
@@ -260,6 +263,19 @@ The rectangles of an imported file become the frame's complete set of training b
   `model_label`.
 - **New and deleted boxes:** any other rectangle becomes a `human` box. An existing box no rectangle matched
   is rejected (a model or auto box) or dropped (a human box).
+- **Adjusted boxes:** when a rectangle covers such a model or auto box of the same class (IoU >= 0.3, or half of
+  the box inside a larger rectangle; car, truck, bus and van count as one class), the object is real. The box is
+  rejected as a `duplicate`, which is no hard negative.
+- **Boxes the file never showed** are left out of the frame's labels, not rejected, because you did not remove
+  them: an auto-label run found them after the export, you accepted or drew them in Review since, or they were
+  flagged for a decision and so not exported. The exception is a box whose object you drew or adjusted in the
+  file: a new rectangle belongs to the one box of the frame it overlaps best, and from an IoU of 0.5 on a model or
+  auto box is a duplicate as above and one you drew in Review is replaced. A model's hints (suppressed or below
+  the threshold) are never exported either. Without a record of what the files showed (a folder exported by 0.3.0
+  or older), this holds for the boxes nobody decided on, and an accepted box counts as rejected.
+- **What was left out:** the result says how many boxes a save in Review would have made labels (so without
+  the hints), and names up to 20 of the frames. The log names all of them, with the number of boxes. Look at
+  those frames in Review if they may lack a label.
 - **Result:** the frame is saved as `reviewed`. With no rectangle it is `empty_confirmed`.
 - **Refused files:** a file whose image size differs from the frame's (a resized copy), or whose labels are
   not in the class list, is an error for that file only. So is a file with an exported frame's name that is

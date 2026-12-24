@@ -19,6 +19,8 @@ fn listed_counts_all_and_a_dry_run_names_the_first() {
     assert!(real.done.is_empty() && real.failed.is_empty());
     let none = listed(&[], true);
     assert_eq!((none.eligible, none.done.len()), (0, 0));
+    assert!(first_names(&eligible).ends_with("f18, f19 and 3 more"));
+    assert_eq!(first_names(&eligible[..2]), "f0, f1");
 }
 
 #[test]
