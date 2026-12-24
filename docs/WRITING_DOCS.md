@@ -128,17 +128,22 @@ src/server/network.rs      a full path, or a folder: src/server/
 ```
 
 - A full path starts with `src/`, `tests/`, `scripts/`, `assets/`, `templates/`, `packaging/`, `deploy/` or
-  `.github/`. It is checked wherever it stands, in code, scripts and workflows too.
+  `.github/`. It is checked wherever it stands, in code, scripts and workflows too, also after `../` or a
+  variable for the repository's root (`$ROOT`, `$REPO`, `$GITHUB_WORKSPACE`, `$(var.RepoRoot)`). After another
+  folder or variable (`/opt/x/scripts/`, `$OPT/scripts/`) it is not.
 - In Markdown a short name counts everywhere, for HTML, YAML, TOML and WiX files only in backticks.
 - In the comments of other files a short name counts for Rust, JavaScript, CSS and PowerShell files, and in
-  backticks for HTML files. Short Python, shell and YAML names there are mostly other projects' files.
-  Lines of a block comment that have no comment mark of their own are read for full paths only.
+  backticks for HTML files. Short Python, shell, YAML, TOML and WiX names there are not checked. In a block
+  comment, a line without a comment mark of its own is read for short names only in CSS and WiX files.
+- A short name passes as long as any tracked file has it, so a moved `plan.rs` goes unnoticed while another
+  `plan.rs` exists. `--apply` prints those mentions; look at each.
 - A short folder name (`cache/`) is not checked, because it may be a folder of the data root. Write
   `src/collect/labels/` when you mean the source.
 - When a file is gone on purpose, reword the sentence so that it does not name it.
 - A right name that is no tracked file (written by a build, a user's own file, another project's source) goes
   in `PATH_EXCEPTIONS` in the script, with its reason. An entry that nothing needs any more is an error.
-- Not checked: `docs/history/`, released `CHANGELOG.md` entries, `tests/data/`, ```` ```text ```` blocks.
+- Not checked: `docs/history/`, released `CHANGELOG.md` entries, `tests/data/`, ```` ```text ```` blocks, Rust
+  module paths (`labels::update`), and other relative names (`../x.sh`): write those from the root.
 
 ## Formats tests parse
 
@@ -167,7 +172,8 @@ Some tests read the docs, so these formats are fixed:
    so old links and anchors still land somewhere useful.
 2. Update pointers: `check_refs.py --apply <map.json>` rewrites pointers and links from a list of
    `{"from", "section", "to", "to_section"}` entries; `--check` then must pass. For a moved source file or
-   folder the entry is `{"from": "<old path>", "to": "<new path>"}`; patterns are left for you to edit.
+   folder the entry is `{"from": "<old path>", "to": "<new path>"}`. Stage the move first (`git mv`). It
+   does not edit patterns or rewrap lines; look at each mention it prints.
 3. Files that ship outside GitHub (installers, archives, the Windows data-folder script) or that
    were published (release notes) may still name the old place. These anchors are permanent and
    must keep resolving:
