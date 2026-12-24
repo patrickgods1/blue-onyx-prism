@@ -2013,7 +2013,7 @@ mod tests {
     /// ones).
     #[test]
     #[ignore = "a measurement: set BOP_DEDUP_BENCH"]
-    fn dedup_cost_per_frame() {
+    fn measure_dedup_cost_per_frame() {
         if std::env::var_os("BOP_DEDUP_BENCH").is_none() {
             return;
         }

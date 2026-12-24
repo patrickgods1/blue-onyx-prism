@@ -1592,10 +1592,11 @@ pub(super) mod tests {
         state.config.set_write_hook(None);
     }
 
-    /// Work and bytes per `GET /v1/config` poll (run with `--ignored --nocapture`).
+    /// A thousand `GET /v1/config` polls, 304 with the ETag and 200 without; prints the work and bytes
+    /// of each (`--ignored --nocapture`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "measurement"]
-    async fn measure_config_poll() {
+    #[ignore = "slow: a thousand polls"]
+    async fn config_polls_answer_200_and_304() {
         use axum::body::Body;
         use axum::http::Request;
         let state = test_state();

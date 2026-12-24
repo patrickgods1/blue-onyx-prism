@@ -1582,8 +1582,7 @@ mod tests {
     /// be written today: `eval_overlaps.py` is not in the repository.
     #[test]
     #[ignore = "needs a research snapshot"]
-    fn real_pairs_agree_with_the_research_reference() {
-        // CI runs every ignored test: without a snapshot there is nothing to check.
+    fn measure_real_pairs_against_the_research_reference() {
         let Ok(path) = std::env::var("BOP_OVERLAPS_PARITY") else {
             println!("skipped: BOP_OVERLAPS_PARITY is not set");
             return;

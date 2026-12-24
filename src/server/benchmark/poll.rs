@@ -1100,7 +1100,7 @@ process.stdout.write(JSON.stringify({
     /// with `benchmark.json`, `benchmark-preds.json`, `benchmark-history.json`), during a run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "measurement; needs BOP_BENCH_FIXTURE"]
-    async fn poll_cost() {
+    async fn measure_poll_cost() {
         let Some(src) = std::env::var_os("BOP_BENCH_FIXTURE") else {
             eprintln!("BOP_BENCH_FIXTURE not set");
             return;

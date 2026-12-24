@@ -1,14 +1,27 @@
-target
-.git
-deploy/.env
-deploy/docker-compose.override.yml
-deploy/cache
-deploy/config
-deploy/models
-models
-cache
-openvino
-.venv
-*_config*.json
-*_config*.json.bad-*
-node_modules
+# The Dockerfile's `COPY . .` takes only what the build reads. Everything else stays out by default,
+# because a checkout can hold any folder of yours: config, accounts, tokens, dataset, training runs, logs.
+# A file the release build includes from another place (`include_str!`), or a new COPY line, needs a line here.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!src
+!assets
+!templates
+!scripts
+!tests/data/dog_bike_car.jpg
+!deploy/docker-config.json
+!deploy/docker-entrypoint.sh
+# Untracked files that can lie in the folders above.
+scripts/copy-new-frames.ps1
+**/*_config*.json*
+**/benchmark*.json
+**/reports
+**/research_notes
+**/*_openvino_model
+**/*.pt
+**/*.log
+**/*.tmp
+**/.env
+**/.DS_Store
+**/__pycache__

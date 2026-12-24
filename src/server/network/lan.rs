@@ -592,15 +592,16 @@ mod tests {
         assert!(reads.load(Ordering::SeqCst) <= n + 1);
     }
 
-    /// This machine's table, printed with how long the read took (run by hand:
-    /// `cargo test read_this_machine -- --ignored --nocapture`).
+    /// This machine's table has a subnet and an address, printed with how long the read took:
+    /// `cargo test --lib read_this_machine -- --ignored --nocapture`.
     #[test]
-    #[ignore = "reads this machine's adapters; prints them"]
+    #[ignore = "needs a machine on a local network"]
     fn read_this_machine() {
         for _ in 0..3 {
             let t = Instant::now();
             let lan = read_system(false);
             eprintln!("read in {:?}: {lan:#?}", t.elapsed());
+            assert!(!lan.subnets.is_empty() && !lan.own.is_empty(), "{lan:?}");
         }
     }
 }

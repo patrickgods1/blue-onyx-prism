@@ -1217,7 +1217,7 @@ fn listed_names_that_are_no_frame_names_are_counted_and_lists_naming_no_frame_re
 /// those that cannot be used, with why), then previews the named model (default: the newest).
 #[test]
 #[ignore = "needs a copy of a dataset and a model trained on it"]
-fn quick_preview_real_on_a_copy() {
+fn measure_quick_preview_real_on_a_copy() {
     let Some(path) = std::env::var_os("BOP_REFINE_CONFIG").map(PathBuf::from) else {
         println!("skipped: BOP_REFINE_CONFIG is not set");
         return;

@@ -25,6 +25,10 @@ env:
   BOP_REQUIRE_PYTHON: "1"
   # The same for `node` (tests/it/js_rules.rs); the hosted images have it.
   BOP_REQUIRE_NODE: "1"
+  # The release build here is only tested with: what ships is built with thin LTO (Cargo.toml) by
+  # packaging.yml and release.yml. For the whole workflow, not one step: the later `cargo run --release`
+  # steps would build again with other settings. "off", because `false` still means thin local LTO.
+  CARGO_PROFILE_RELEASE_LTO: "off"
 
 jobs:
   check:
@@ -152,8 +156,8 @@ jobs:
         timeout-minutes: 10
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- download-models --name IPcam-general --dir target/release/models
       # RT-DETRv2 (i64 orig_target_sizes input, stretch preprocessing, the CoreML pinned-batch
-      # path): without it the RT-DETR parts of the integration tests are skipped. YOLO26 needs an
-      # AGPL export and stays a manual release-checklist step.
+      # path): `backend_ort` fails without it. YOLO26 needs an AGPL export and stays a manual
+      # release-checklist step.
       - name: Download RT-DETRv2 small
         shell: bash
         timeout-minutes: 10
@@ -184,11 +188,13 @@ jobs:
         run: scripts/ci/retry.sh 4 20 cargo run --locked --release -- setup-onnxruntime --flavor cpu --dir target/release/onnxruntime
       # The ignored tests need models/, openvino/ and onnxruntime/ (flat, as `--dir` installs it) under
       # BLUE_ONYX_TEST_ROOT, which is where the steps above installed them. A missing fixture fails
-      # the test. They run on the debug test binaries (reusing the cargo cache); the runtime is found
-      # through the root, not through the binary's location.
+      # the test. The `measure_` tests are run by hand: without the variable, GPU or dataset copy they
+      # need, they do nothing and would count as passed (scripts/ci/check_ignored_tests.py). The step
+      # uses the debug test binaries (reusing the cargo cache); the runtime is found through the root,
+      # not through the binary's location.
       - name: Integration tests (real models)
         timeout-minutes: 15
-        run: cargo test --locked --no-fail-fast -- --ignored --test-threads=1
+        run: cargo test --locked --no-fail-fast -- --ignored --skip measure_ --test-threads=1
         env:
           BLUE_ONYX_TEST_ROOT: ${{ github.workspace }}/target/release
       - name: Smoke test (ONNX Runtime CPU)
@@ -279,6 +285,10 @@ jobs:
       - name: Dependency pins consistent
         if: ${{ !cancelled() }}
         run: python3 -I scripts/ci/check_deps.py consistency
+      # An ignored test that returns early without its variable, GPU or data counts as passed.
+      - name: Ignored tests check something
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/ci/check_ignored_tests.py
       - name: Doc links and section pointers
         if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/check_refs.py --check

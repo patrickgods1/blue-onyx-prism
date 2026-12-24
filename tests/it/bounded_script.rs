@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn the_installer_tests_end_their_processes_by_job_and_measure_the_service_exit() {
+fn the_installer_tests_end_their_processes_by_job_and_time_the_service_exit() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = repo.join("packaging/windows/test-bounded.ps1");
     let base = common::temp_dir("bounded_script");

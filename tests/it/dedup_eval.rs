@@ -1,6 +1,6 @@
 //! Offline evaluation of the near-duplicate filters on a real review folder: today's whole-frame
 //! dHash ([`dhash`]) against the block test of [`blockdiff`]. A measurement, not a check: it does
-//! nothing unless `BOP_DEDUP_EVAL_DIR` is set, so `--ignored` runs in CI pass without it. It only
+//! nothing unless `BOP_DEDUP_EVAL_DIR` is set, and CI leaves it out (`--skip measure_`). It only
 //! reads the folder (no lock, no index, no write); everything goes to `BOP_DEDUP_EVAL_OUT`. Use
 //! `--release`:
 //!
@@ -529,7 +529,7 @@ fn join_names(methods: &[Method]) -> String {
 
 #[test]
 #[ignore = "an offline measurement on a real review folder: set BOP_DEDUP_EVAL_DIR"]
-fn dedup_eval() {
+fn measure_dedup_eval() {
     let Some(dir) = std::env::var_os("BOP_DEDUP_EVAL_DIR").map(PathBuf::from) else {
         eprintln!("dedup_eval: BOP_DEDUP_EVAL_DIR is not set, nothing to do");
         return;

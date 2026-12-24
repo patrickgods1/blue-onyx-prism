@@ -184,9 +184,12 @@ and its context are in the linked section.
 - Tests: integration tests are one binary, `tests/it/` (`cargo test --test it`; `tests/pipeline.rs` stays apart, it
   installs a global tracing subscriber). Pure post-processing tests use synthetic tensors (`tests/it/postprocess.rs`).
   HTTP and backend tests (`tests/it/*_http.rs`, `backend_*.rs`, ...) are `#[ignore]`d and need the fixtures in
-  `tests/common/mod.rs` (`models/IPcam-general.*`, `openvino/`, `onnxruntime/`; run with
-  `cargo test -- --ignored --test-threads=1`). `common::temp_dir` returns a guard that removes the folder (keep with
-  `BOP_KEEP_TEST_DIRS=1`). `review_walk` (`BOP_WALK_FRAMES=10000,50000`, `--ignored`) measures the review queue.
+  `tests/common/mod.rs` (`models/IPcam-general.*`, `models/rt-detrv2-s.onnx`, `openvino/`, `onnxruntime/`; run with
+  `cargo test -- --ignored --skip measure_ --test-threads=1`). An ignored test that needs a variable, a GPU or a dataset
+  copy and returns early without it is a measurement: its name starts with `measure_`, and no other test has that in its
+  path (`scripts/ci/check_ignored_tests.py`). `common::temp_dir` returns a guard that removes the folder (keep with
+  `BOP_KEEP_TEST_DIRS=1`). `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`) measures the review
+  queue.
 - When proving a test can fail, mutate a private copy with its own target dir, never a checkout other agents build from.
 - Disk trap: `cargo clean` wipes data roots under `target/` (here `target/release` holds the OpenVINO / ORT libs, the
   training env, weights such as SAM 3's 3.4 GB, the config, and any dataset or training folder placed there). Do not

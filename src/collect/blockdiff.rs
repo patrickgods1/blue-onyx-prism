@@ -1305,7 +1305,7 @@ mod tests {
     /// The grid for candidate parameters (a measurement: prints; set `BOP_BLOCKDIFF_GRID`).
     #[test]
     #[ignore = "a measurement: set BOP_BLOCKDIFF_GRID"]
-    fn grid_of_candidate_parameters() {
+    fn measure_grid_of_candidate_parameters() {
         if std::env::var_os("BOP_BLOCKDIFF_GRID").is_none() {
             return;
         }
