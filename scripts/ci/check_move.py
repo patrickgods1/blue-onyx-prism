@@ -237,7 +237,11 @@ def snapshot_packaging(out, dist):
 
 def snapshot(workflow, out, dist):
     if changed := run_text(["git", "status", "--porcelain"]).splitlines():
-        raise Fail(f"the checkout is not the commit it names: {changed[:5]}")
+        raise Fail(
+            f"the checkout is not the commit it names: {changed[:5]}. An earlier step of this job left or changed these "
+            "files. If your pull request makes a test or script do so, let it write to a temp folder; else it is a fault "
+            "on main, which needs a pull request of its own first. Running the job again does not help."
+        )
     out = Path(out) / {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}[sys.platform]
     # A folder of its own: what an earlier run left would count as this commit's.
     out.mkdir(parents=True)
@@ -391,7 +395,7 @@ def self_test():
     def names(*tests):
         return "".join(f"{t}: test\n" for t in tests) + f"\n{len(tests)} test{'s' * (len(tests) != 1)}, 0 benchmarks\n"
 
-    docs = ("src/lib.rs - (line 2)", "src/a/mod.rs - a (line 1)", "src/a/z.rs - a::z::Z::show (line 7)")
+    docs = ("code/lib.rs - (line 2)", "code/a/mod.rs - a (line 1)", "code/a/z.rs - a::z::Z::show (line 7)")
     listing = names("a::tests::off", "a::tests::same", "b::tests::same") + names() + names(*docs) + "all doctests ran in 0.38s\n"
     rows = test_rows(listing, names("a::tests::off"))
     module = "(doc example of a module)"
@@ -406,8 +410,8 @@ def self_test():
         return [d[0] for d in differences(rows, test_rows(listing.replace(old, new), names(ignored.replace(old, new))))]
 
     check("a renamed module", moved("a::", "c::d::") == [])
-    check("a renamed module with an example of its own", moved("src/a/mod.rs - a (line 1)", "src/c.rs - c (line 9)") == [])
-    check("the same on Windows", moved("src/a/mod.rs - a (line 1)", "src\\c\\mod.rs - c (line 9)") == [])
+    check("a renamed module with an example of its own", moved("code/a/mod.rs - a (line 1)", "code/c.rs - c (line 9)") == [])
+    check("the same on Windows", moved("code/a/mod.rs - a (line 1)", "code\\c\\mod.rs - c (line 9)") == [])
     check("a renamed item with an example", moved("Z::show", "Z::display") == ["added display (doc example)", "removed show (doc example)"])
     check("an ignored test under measure_", moved("a::tests::off", "measure_walk::off") == ["changed off"])
     check("a test that runs, under measure_", moved("b::tests::same", "measure_walk::same") == [])

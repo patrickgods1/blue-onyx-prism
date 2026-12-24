@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import gc
 import ipaddress
 import json
 import os
@@ -1064,6 +1065,25 @@ def native_selector(ydl, spec: str):
 
 
 def fetch_url(a) -> int:
+    try:
+        end = fetch_reported(a)
+    except SystemExit as e:
+        end = e.code
+    # Where the test of a format failed, yt-dlp leaves its files, one still open, and Windows removes no open
+    # file: the exception and a reference cycle hold it, so only now, with the one gone, can the other be collected.
+    gc.collect()
+    for left in a.out.glob("tmp*.tmp*"):
+        try:
+            left.unlink()
+        except OSError as e:
+            log(f"could not remove yt-dlp's test file {left.name}: {type(e).__name__}")
+    if end:
+        raise SystemExit(end)
+    return 0
+
+
+def fetch_reported(a) -> int:
+    """Downloads the video; every error ends in `fail`, without the URL's secrets."""
     asked = json.loads(a.url_file.read_text(encoding="utf-8"))
     url = asked["url"]
     redact = Redactor(url, asked["shown"])
@@ -1101,7 +1121,10 @@ def fetch_with_ytdlp(a, url: str, redact: Redactor) -> int:
     log_to = YdlLog(redact)
     opts = {
         "format": spec,
-        "outtmpl": str(a.out / "video.%(ext)s"),
+        # Also where yt-dlp tests a format before it downloads: without `paths` that is the system's temp
+        # folder, on Windows the working folder.
+        "paths": {"home": str(a.out)},
+        "outtmpl": "video.%(ext)s",
         "noplaylist": True,
         "playlist_items": "1",
         "max_filesize": a.max_bytes,
