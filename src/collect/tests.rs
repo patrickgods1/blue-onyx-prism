@@ -488,7 +488,29 @@ fn the_status_of_a_missing_folder_has_its_reason_and_no_figures() {
     assert_eq!((st.folder_problem, st.summary.frames), (None, 7));
 }
 
-/// RA-111: with collection off and both caps 0 the sweeper's request starts no thread.
+/// A clean-up that waits for a lock is told of its own folder, never of one just chosen.
+#[test]
+fn a_clean_up_that_waits_is_told_of_its_own_folder_only() {
+    let (tmp, other) = (Tmp::new(), Tmp::new());
+    let c = Collector::new();
+    {
+        let mut st = c.status.lock().unwrap();
+        st.dir = Some(tmp.0.clone());
+        st.busy = Some(health::LastError {
+            message: "waits".into(),
+            at: "t".into(),
+        });
+    }
+    let shown = |dir: &std::path::Path| {
+        let st = c.brief_for(&settings_for(dir));
+        health::Health::of(true, &st, health::Counts::default()).last_error
+    };
+    assert_eq!(shown(&tmp.0).as_deref(), Some("waits"));
+    assert_eq!(shown(&other.0), None);
+}
+
+/// RA-111: with collection off and both caps 0 the sweeper's request starts no thread. A running one
+/// hears of it: a clean-up that waited for a lock is then over.
 #[test]
 fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
     let tmp = Tmp::new();
@@ -497,6 +519,9 @@ fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
     s.enabled = false;
     s.max_bytes = 0;
     s.max_age_days = 0;
-    c.request_prune(s);
+    c.request_prune(s.clone());
     assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+    let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+    collector(tx, "x").request_prune(s);
+    assert!(matches!(rx.try_recv(), Ok(Msg::Prune(_))));
 }

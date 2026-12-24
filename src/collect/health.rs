@@ -143,6 +143,7 @@ pub struct Health {
     pub last_frame_at: Option<String>,
     /// [`Self::last_frame_at`] in the configured time zone, for pages.
     pub last_frame_when: Option<String>,
+    /// The last error, else why the clean-up waits ([`Status::busy`]).
     pub last_error: Option<String>,
     /// UTC, RFC 3339.
     pub last_error_at: Option<String>,
@@ -156,7 +157,8 @@ impl Health {
     pub fn of(enabled: bool, s: &Status, counts: Counts) -> Self {
         let zone = crate::clock::zone();
         let last_frame_at = last_frame_at(s);
-        let last_error_at = s.last_error.as_ref().map(|e| e.at.clone());
+        let shown = s.last_error.as_ref().or(s.busy.as_ref());
+        let last_error_at = shown.map(|e| e.at.clone());
         Self {
             last_frame_when: last_frame_at.as_deref().map(|t| zone.display_stored(t)),
             last_error_when: last_error_at.as_deref().map(|t| zone.display_stored(t)),
@@ -167,7 +169,7 @@ impl Health {
                 s.last_error.as_ref(),
             ),
             last_frame_at,
-            last_error: s.last_error.as_ref().map(|e| e.message.clone()),
+            last_error: shown.map(|e| e.message.clone()),
             last_error_at,
             counts,
         }

@@ -1290,12 +1290,15 @@ fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
     let mut cache = DayCache::default();
     let pass = |cache: &mut DayCache| prune_dataset_at(p, 90, 1, &|| false, cache, later());
     let held = hold(p, ".labels.lock");
-    let started = Instant::now();
+    // One short wait, not one for each leftover. A pass may wait behind another test too, but not
+    // every one.
+    let one_wait = || {
+        let started = Instant::now();
+        pass(&mut DayCache::default()).unwrap();
+        started.elapsed() < 3 * crate::collect::labels::DELETE_LOCK_WAIT
+    };
+    assert!((0..20).any(|_| one_wait()));
     let r = pass(&mut cache).unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "one short wait"
-    );
     assert_eq!((r.deleted, r.remaining, r.failed), (0, 2, 0), "{r:?}");
     assert_eq!((r.repaired_days, r.orphan_sidecars), (0, 0), "{r:?}");
     assert_eq!((r.busy, r.stopped), (Some(".labels.lock"), false));
@@ -1428,4 +1431,27 @@ fn a_held_label_lock_still_leaves_the_day_in_hand_in_step() {
     assert_eq!(r.busy, Some(".labels.lock"));
     assert_eq!(index_ids(&day), ["a"]);
     assert!(day.join("a.jpg").is_file());
+}
+
+/// A doomed frame whose day folder is not there any more (a share that went) is not protected: nothing
+/// is known of it. It could not be deleted, and the figures stay as they were counted.
+#[test]
+fn a_doomed_frame_whose_day_folder_is_gone_counts_as_failed() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/cam/2026-01-01", "a", 100, 30);
+    // Asked once for the day of the walk, once after it, then for each frame.
+    let asked = std::cell::Cell::new(0);
+    let goes = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            std::fs::remove_dir_all(p.join("ir")).unwrap();
+        }
+        false
+    };
+    let r = prune_dataset_until(p, 0, 1, &goes).unwrap();
+    assert_eq!((r.deleted, r.failed, r.remaining), (0, 1, 1), "{r:?}");
+    let u = r.usage;
+    assert_eq!((u.prunable_bytes, u.protected_frames), (200, 0), "{u:?}");
+    assert!(r.oldest_prunable.is_some());
 }

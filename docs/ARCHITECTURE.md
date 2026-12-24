@@ -1588,7 +1588,11 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout.r
 ### Index repair
 
 - `collect/reindex.rs` (the `repair-index` command, and the Review tab's Rescan with `repair_index`) only adds
-  index lines: for frames that have a sidecar and no line, the frames `labels::strays` calls "unlisted".
+  index lines, for the frames `labels::strays` calls "unlisted": a sidecar is there, and neither an index line
+  this version can read (of its day or another) nor a line of the review queue names the frame.
+- A line it cannot use does not count when a byte of it is damaged (it is no UTF-8): the frame gets a good line
+  beside it. A line of whole text may be a newer version's, and a second one would count the frame twice there. So
+  that frame stays unlisted, and the log names it (`reindex::named_frames`).
 - It writes under the index lock and never changes or removes a line already there, nor touches an image,
   sidecar or label file.
 
@@ -1654,8 +1658,10 @@ flowchart LR
   work it deletes under the process mutex, or such a dataset would never be cleaned. A frame without a label file
   is deleted only while its day folder can be looked at ("gone" in [Index lock](#index-lock) says why).
 - The first held lock, this one or the index's, ends the whole retention pass, or each frame and day would wait
-  again (`PruneReport::busy`); the day in hand gets its index in step first. The Collect tab shows it until a pass
-  gets through.
+  again (`PruneReport::busy`); the day in hand gets its index in step first. This is a state of the collector, not
+  an error in saving frames (`collect::Status::busy`): the Collect tab shows it where the last error stands while
+  there is none, and `health::note` never gives it as the reason that no frame was saved. It is over with a pass
+  that meets no held lock, with another dataset folder, and once nothing is cleaned up any more.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
@@ -1744,9 +1750,10 @@ flowchart LR
 - A rewrite takes out only lines of frames whose image is gone. Every other line stays byte for byte: fields this
   build does not know, a newer version's line, a damaged one.
 - "Gone" is one rule (`layout::file_gone`), for index lines, for label files and sidecars without an image and
-  for the review queue's lines: nothing is at the path, and its folder can be looked at. Windows answers "not
-  found" for every file of a share or drive that is itself gone, so that answer alone proves nothing; any other
-  error never does. A deleted frame's day folder may be gone too, so the queue's lines ask for the dataset folder.
+  for the review queue's lines: nothing is at the path, its folder can be looked at, and then still nothing is
+  there. Windows answers "not found" for every file of a share or drive that is itself gone, so that answer alone
+  proves nothing; any other error never does. A deleted frame's day folder may be gone too, so the queue's lines
+  ask for the dataset folder.
 - A line that names no frame (`layout::line_frame`) stays while its folder holds any image, since it may be
   about that one. It goes, with the index, once there is none, so that the emptied day folder can go. Until then
   it counts as damaged.

@@ -113,9 +113,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   with a LabelMe file beside them, do not count toward the limit, and the Collect tab shows them on their own.
 - **The dataset's clean-up no longer deletes past a program that is writing labels.** When a command such as
   `blue-onyx-prism train autolabel` held the dataset's lock for more than 30 s, the clean-up went on without it,
-  and could delete a frame whose labels were being saved. Now it stops, says so on the Collect tab and in the log,
-  and deletes the rest at its next pass. While such a program hangs, saving frames is no longer held up for 10 s
-  each either.
+  and could delete a frame whose labels were being saved. Now it stops and deletes the rest at its next pass. The
+  log says so, and the Collect tab under *Last error* when no error stands there. While such a program hangs,
+  saving frames is no longer held up for 10 s each either.
 - **The clean-up takes only the deleted frames out of the dataset's list.** The other frames of that day lost what a
   newer version had noted about them, and damaged entries were thrown away. On a network share, a frame whose image
   could not be looked at just then, or whose share was gone for a moment, lost its entry, and Collect and Review

@@ -264,8 +264,9 @@ pub struct Store {
     folder_checked: Option<(PathBuf, Instant)>,
     /// When the last retention pass walked the folder.
     last_prune: Option<Instant>,
-    /// What the last pass said when it ended at a held lock ([`Self::note_busy`]).
-    busy: Option<String>,
+    /// The folder whose last clean-up ended at a held lock, and what is told of it
+    /// ([`Self::note_busy`]).
+    busy: Option<(PathBuf, LastError)>,
     last_warn: Option<Instant>,
     free_probe: FreeProbe,
     /// Least size-cap overshoot that starts a pass ([`PRUNE_SLACK_FLOOR`]; tests lower it).
@@ -532,6 +533,7 @@ impl Store {
         self.summary = Summary::scan(dir);
         self.usage = usage;
         self.dir = Some(dir.to_path_buf());
+        self.busy.take_if(|(of, _)| of != dir);
         self.publish();
     }
 
@@ -569,16 +571,12 @@ impl Store {
         s.disabled = self.disabled.as_ref().map(|d| d.reason.clone());
         s.last_saved_at = self.last_saved.map(super::utc_rfc3339);
         s.last_error = self.last_error.clone();
+        s.busy = self.busy.as_ref().map(|(_, e)| e.clone());
     }
 
     /// Remember `message` as the last error, for the Collect tab, and warn (throttled).
     pub fn note_error(&mut self, message: &str) {
         self.warn_throttled(message);
-        self.show_error(message);
-    }
-
-    /// Show `message` as the last error on the Collect tab.
-    fn show_error(&mut self, message: &str) {
         self.last_error = Some(LastError {
             message: message.to_string(),
             at: super::utc_rfc3339(SystemTime::now()),
@@ -586,20 +584,11 @@ impl Store {
         self.publish();
     }
 
-    /// Take `message` off the Collect tab when it is still the last error there.
-    fn clear_error(&mut self, message: &str) {
-        if self
-            .last_error
-            .as_ref()
-            .is_some_and(|e| e.message == message)
-        {
-            self.last_error = None;
-        }
-    }
-
-    /// Tell of a clean-up of `dir` that ended at the lock file `held` of another process
-    /// ([`PruneReport::busy`](crate::retention::PruneReport)): on the Collect tab until a pass meets
-    /// none, in the log at the first in a row only (one can come every [`PRUNE_MIN_INTERVAL`]).
+    /// Whether the last clean-up of `dir` ended at the lock file `held` of another process
+    /// ([`PruneReport::busy`](crate::retention::PruneReport)). The Collect tab tells of it when there
+    /// is no error to show ([`Status::busy`]), the log at the first in a row only (one can come every
+    /// [`PRUNE_MIN_INTERVAL`]). It is over with a pass that meets no held lock, with another folder
+    /// ([`Self::adopt`]), and once no pass can come ([`never_prunes`]).
     fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
         let before = self.busy.take();
         if let Some(lock) = held {
@@ -614,12 +603,12 @@ impl Store {
             } else {
                 debug!("{message}");
             }
-            self.show_error(&message);
-            self.busy = Some(message);
-        } else if let Some(message) = before {
-            self.clear_error(&message);
-            self.publish();
+            let at = super::utc_rfc3339(SystemTime::now());
+            self.busy = Some((dir.to_path_buf(), LastError { message, at }));
+        } else if before.is_none() {
+            return;
         }
+        self.publish();
     }
 
     fn disable(&mut self, reason: String, settings: &CollectSettings) {
@@ -723,7 +712,13 @@ impl Store {
     /// The folder is there, or another one is in use: its error is over.
     fn found(&mut self) {
         let Some(m) = self.missing.take() else { return };
-        self.clear_error(&m.problem);
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|e| e.message == m.problem)
+        {
+            self.last_error = None;
+        }
         self.publish();
     }
 
@@ -1160,6 +1155,9 @@ impl Store {
         } else {
             self.off_and_missing(settings)
         };
+        if never_prunes(settings) {
+            self.note_busy(&settings.dir, None);
+        }
         if missing {
             return false;
         }

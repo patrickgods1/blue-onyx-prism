@@ -378,7 +378,7 @@ impl Cleaning {
         use crate::collect::labels::{Removal, unless_protected};
         match unless_protected(label_file, || std::fs::remove_file(path)) {
             Removal::Done(r) => r.is_ok(),
-            Removal::Protected => false,
+            Removal::Protected | Removal::Away => false,
             Removal::Busy => {
                 self.on = false;
                 false
@@ -906,6 +906,10 @@ fn prune_dataset_at(
                 Removal::Done(Err(e)) => {
                     report.failed += 1;
                     tracing::debug!("retention: removing {}: {e}", path.display());
+                }
+                Removal::Away => {
+                    report.failed += 1;
+                    tracing::debug!("retention: {}: its folder is gone", path.display());
                 }
                 Removal::Busy => {
                     held = Some(labels::LOCK_FILE);

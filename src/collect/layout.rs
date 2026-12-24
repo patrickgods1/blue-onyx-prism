@@ -532,7 +532,7 @@ pub fn read_index(path: &Path) -> Vec<IndexLine> {
 /// The frame stem the index line `line` names: its `id`, read alone, so a line of a newer version
 /// names its frame too. None when it names none: no JSON, no `id`, or one that is no stem (a
 /// damaged byte).
-fn line_frame(line: &[u8]) -> Option<String> {
+pub(crate) fn line_frame(line: &[u8]) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Named {
         id: String,
@@ -555,7 +555,7 @@ pub(crate) fn index_stems(day: &Path) -> std::io::Result<HashSet<String>> {
     }
 }
 
-/// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, and
+/// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, while
 /// `folder`, which it is in at some depth, can be looked at. "Not found" alone does not say so:
 /// Windows answers that for every file of a share or drive that is itself gone. Any other error (a
 /// share that timed out, a folder without rights) never does.
@@ -563,8 +563,10 @@ pub(crate) fn index_stems(day: &Path) -> std::io::Result<HashSet<String>> {
 /// `folder` is the day folder where that must be there. A frame of the review queue may have lost
 /// its day folder too, so there it is the dataset folder.
 pub(crate) fn file_gone(path: &Path, folder: &Path) -> bool {
-    // The folder last: when the share goes between the two, the file is not gone.
-    super::config::nothing_at(path) && folder.is_dir()
+    // Asked again once the folder answered: a share that came back in between would vouch for a "not
+    // found" from while it was away.
+    let nothing = || super::config::nothing_at(path);
+    nothing() && folder.is_dir() && nothing()
 }
 
 /// Whether `day` holds an image, whoever put it there; yes when its listing fails.

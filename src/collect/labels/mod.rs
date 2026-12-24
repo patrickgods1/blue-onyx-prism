@@ -1519,8 +1519,10 @@ const HELD_WAIT: Duration = Duration::from_secs(1);
 /// Longest pause between tries of a held lock: short, to catch the moment a busy holder lets go.
 const LOCK_POLL: Duration = Duration::from_millis(1);
 /// Longest wait of [`unless_protected`]: retention is a chore, tried again at its next pass, and the
-/// saves of this process wait behind it ([`WRITE_LOCK`]).
-const DELETE_LOCK_WAIT: Duration = Duration::from_secs(2);
+/// saves of this process wait behind it ([`WRITE_LOCK`]). Shorter in tests, where every label write of
+/// every test waits behind it.
+pub(crate) const DELETE_LOCK_WAIT: Duration =
+    Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
 
 /// Locks that outlasted a wait, until they are next taken: see [`HELD_WAIT`].
 static LONG_HELD: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
@@ -1789,7 +1791,12 @@ pub fn path_of_frame(jpg: &Path) -> PathBuf {
 /// ([`LabelFile::has_human_decision`]), boxes await a reviewer ([`LabelFile::awaits_review`]), or it
 /// cannot be read (it may hold either).
 pub fn is_protected(path: &Path) -> bool {
-    match read(path) {
+    keeps_frame(read(path))
+}
+
+/// [`is_protected`] of a label file as [`read`].
+fn keeps_frame(label_file: Result<Option<LabelFile>>) -> bool {
+    match label_file {
         Ok(None) => false,
         Ok(Some(f)) => f.has_human_decision() || f.awaits_review(),
         Err(e) => {
@@ -1806,14 +1813,16 @@ pub enum Removal<T> {
     Done(T),
     /// The label file must stay, and its frame with it.
     Protected,
+    /// No label file was found, in a folder that cannot be looked at: nothing is known of the frame.
+    Away,
     /// Another process held the folder lock for the whole wait, or this thread was asked to stop.
     Busy,
 }
 
 /// Run `delete` under the write lock unless the label file at `path` is protected
 /// ([`is_protected`]), so a save cannot land between the check and the delete. "No label file"
-/// counts only while its folder can be looked at: Windows gives the same answer for every file of a
-/// share that is gone, and the labels may be there again before the delete.
+/// counts only in a folder that can be looked at, asked in the order of [`layout::file_gone`], which
+/// says why.
 ///
 /// A held folder lock is waited for up to [`DELETE_LOCK_WAIT`] (less when the collector thread
 /// running this is asked to stop, [`super::stop_requested`]), then nothing is deleted. A save goes
@@ -1831,9 +1840,14 @@ pub fn unless_protected<T>(path: &Path, delete: impl FnOnce() -> T) -> Removal<T
         FolderLock::Without => None,
         FolderLock::Busy => return Removal::Busy,
     };
-    // The folder first: asked after the label file, a share that came back in between would vouch
-    // for a "not found" from while it was away.
-    if !path.parent().is_some_and(Path::is_dir) || is_protected(path) {
+    let mut label_file = read(path);
+    if matches!(label_file, Ok(None)) {
+        if !path.parent().is_some_and(Path::is_dir) {
+            return Removal::Away;
+        }
+        label_file = read(path);
+    }
+    if keeps_frame(label_file) {
         return Removal::Protected;
     }
     let out = delete();

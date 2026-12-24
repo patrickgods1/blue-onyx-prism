@@ -1791,12 +1791,16 @@ fn a_delete_gives_way_to_a_held_lock_and_leaves_the_saves_alone() {
     assert!(!ran);
     assert!(!LONG_HELD.lock().unwrap().contains(&lock));
     assert!(!NO_FOLDER_LOCK.lock().unwrap().contains_key(&lock));
-    // A thread asked to stop does not wait.
+    // A thread asked to stop does not wait. It may wait behind another test ([`WRITE_LOCK`]), but not
+    // every time.
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     crate::collect::bind_stop(Some(stop));
-    let start = Instant::now();
-    assert_eq!(unless_protected(&path, || ()), Removal::Busy);
-    assert!(start.elapsed() < DELETE_LOCK_WAIT);
+    let at_once = || {
+        let start = Instant::now();
+        assert_eq!(unless_protected(&path, || ()), Removal::Busy);
+        start.elapsed() < DELETE_LOCK_WAIT
+    };
+    assert!((0..50).any(|_| at_once()));
     crate::collect::bind_stop(None);
     fs4::FileExt::unlock(&held).unwrap();
     assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
@@ -1821,11 +1825,11 @@ fn a_delete_tries_the_lock_a_save_gave_up_on() {
 /// Windows says "not found" for every file of a share that is gone. That is no word on the label
 /// file, so nothing is deleted while its folder cannot be looked at.
 #[test]
-fn a_label_file_in_a_folder_that_is_gone_protects_its_frame() {
+fn nothing_is_deleted_in_a_folder_that_is_gone() {
     let (dir, path) = laid_out_label_file("gone-folder");
     assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
-    assert_eq!(unless_protected(&path, || 7), Removal::Protected);
+    assert_eq!(unless_protected(&path, || 7), Removal::Away);
     let _ = std::fs::remove_dir_all(dir);
 }
 
