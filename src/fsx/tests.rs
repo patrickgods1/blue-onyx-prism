@@ -207,19 +207,6 @@ fn a_private_file_is_0600_from_its_first_byte() {
     assert_eq!(names(&s.0), ["secret"]);
 }
 
-/// The real system with short pauses: on Windows a reader or the other writer can hold the target
-/// for a moment, many times in 400 writes.
-struct Hasty;
-
-impl System for Hasty {
-    fn sleep(&self, _pause: Duration) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    fn used_up(&self) -> &UsedUp {
-        Real.used_up()
-    }
-}
-
 /// Two writers of different sizes, 200 writes each, and a reader: every read is one whole
 /// input, never a mix, and no temporary file stays.
 #[test]
@@ -260,7 +247,7 @@ fn concurrent_writers_never_mix() {
             let (p, inputs) = (p.clone(), inputs.clone());
             std::thread::spawn(move || {
                 for _ in 0..200 {
-                    write_on(&Hasty, &p, inputs.get(i).unwrap(), &Options::default()).unwrap();
+                    write_atomic(&p, inputs.get(i).unwrap()).unwrap();
                 }
             })
         })
@@ -313,13 +300,28 @@ impl Fake {
         self.clock.set(self.clock.get() + time);
     }
 
-    /// Write `path` while its next `refused` renames fail with `code`: whether it worked, how often
-    /// the rename was tried and how long the write waited.
+    /// Write `path` with the default options while its next `refused` renames fail with `code`:
+    /// whether it worked, how often the rename was tried and how long the write waited.
     fn write(&self, path: &Path, refused: u32, code: i32) -> (bool, u32, Duration) {
+        self.write_at(None, path, refused, code)
+    }
+
+    /// [`Self::write`] at `place`.
+    fn write_at(
+        &self,
+        place: Option<&Path>,
+        path: &Path,
+        refused: u32,
+        code: i32,
+    ) -> (bool, u32, Duration) {
+        let opts = Options {
+            place,
+            ..Options::default()
+        };
         self.refuse.set((refused, code));
         self.renames.set(0);
         let before = self.clock.get();
-        let r = write_on(self, path, b"new", &Options::default());
+        let r = write_on(self, path, b"new", &opts);
         if let Err(e) = &r {
             assert_eq!(e.step, Step::Rename, "{e}");
             assert_eq!(
@@ -393,64 +395,56 @@ fn a_write_never_retries_another_error() {
     let s = scratch();
     let p = s.0.join("a.json");
     let sys = Fake::new();
-    // More often than the limit: such errors do not count as waited in vain either.
+    // More often than the limit: such errors are no waits in vain either.
     for _ in 0..=USED_UP_LIMIT {
         assert_eq!(sys.write(&p, u32::MAX, 28), TRIED_ONCE);
     }
     assert_eq!(sys.write(&p, 1, IN_USE), (true, 2, RENAME_PAUSE));
 }
 
-/// Windows refuses to replace a read-only file or a folder with the code of a file in use.
+/// A dataset that refuses costs a job over many frames a few waits, whatever order it takes them in.
 #[test]
-fn a_write_never_waits_for_a_read_only_file_or_a_folder() {
+fn a_place_that_refuses_costs_three_waits_in_all() {
     let s = scratch();
-    let (file, folder) = (s.0.join("read-only"), s.0.join("folder"));
-    std::fs::write(&file, "old").unwrap();
-    std::fs::create_dir(&folder).unwrap();
-    let writable = std::fs::metadata(&file).unwrap().permissions();
-    let mut read_only = writable.clone();
-    read_only.set_readonly(true);
-    std::fs::set_permissions(&file, read_only).unwrap();
+    let root = s.0.join("dataset");
+    let days: Vec<PathBuf> = (0..100).map(|n| root.join(format!("day{n}"))).collect();
+    for day in &days {
+        std::fs::create_dir_all(day).unwrap();
+    }
     let sys = Fake::new();
-    for _ in 0..=USED_UP_LIMIT {
-        assert_eq!(sys.write(&file, u32::MAX, IN_USE), TRIED_ONCE);
-        assert_eq!(sys.write(&folder, u32::MAX, IN_USE), TRIED_ONCE);
+    let mut waits = 0;
+    for frame in 0..3 {
+        for day in &days {
+            let file = day.join(format!("{frame}.json"));
+            let wrote = sys.write_at(Some(&root), &file, u32::MAX, IN_USE);
+            if wrote == WAITED {
+                waits += 1;
+            } else {
+                assert_eq!(wrote, TRIED_ONCE);
+            }
+            // A frame that can be written, in the same place, does not start the waits again.
+            let fine = day.join("fine.json");
+            assert!(sys.write_at(Some(&root), &fine, 0, IN_USE).0);
+        }
     }
-    // They say nothing about the other files of the folder.
-    assert_eq!(sys.write(&s.0.join("b"), u32::MAX, IN_USE), WAITED);
-    std::fs::set_permissions(&file, writable).unwrap();
-}
-
-/// A folder that refuses for good costs a job over many files a few waits, not one per file.
-#[test]
-fn after_a_few_waits_in_vain_a_folder_is_tried_once_until_a_write_succeeds() {
-    let s = scratch();
-    let file = |n: u32| s.0.join(format!("{n}.json"));
-    let sys = Fake::new();
-    // A success in between starts the count again.
-    for n in 1..USED_UP_LIMIT {
-        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), WAITED, "{n}");
+    assert_eq!(waits, USED_UP_LIMIT);
+    // The file next to the dataset, the config for example, is another place.
+    let config = s.0.join("config.json");
+    assert_eq!(sys.write(&config, 1, IN_USE), (true, 2, RENAME_PAUSE));
+    // With no place given it is the file's folder.
+    for _ in 0..USED_UP_LIMIT {
+        assert_eq!(sys.write(&config, u32::MAX, IN_USE), WAITED);
     }
-    assert_eq!(sys.write(&file(0), 0, IN_USE), (true, 1, Duration::ZERO));
-    for n in 0..USED_UP_LIMIT {
-        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), WAITED, "{n}");
-    }
-    for n in 0..20 {
-        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), TRIED_ONCE, "{n}");
-    }
-    // Another folder keeps its waits, and a write there changes nothing here.
-    let other = s.0.join("other");
-    std::fs::create_dir(&other).unwrap();
-    let there = other.join("a");
-    assert_eq!(sys.write(&there, 1, IN_USE), (true, 2, RENAME_PAUSE));
-    assert_eq!(sys.write(&file(1), 1, IN_USE), TRIED_ONCE);
-    // A write that succeeds at its one try ends it.
-    assert_eq!(sys.write(&file(1), 0, IN_USE), (true, 1, Duration::ZERO));
-    assert_eq!(sys.write(&file(1), 1, IN_USE), (true, 2, RENAME_PAUSE));
+    assert_eq!(sys.write(&s.0.join("b"), 1, IN_USE), TRIED_ONCE);
+    let day = days.first().unwrap();
+    assert_eq!(
+        sys.write(&day.join("c"), 1, IN_USE),
+        (true, 2, RENAME_PAUSE)
+    );
 }
 
 #[test]
-fn a_folder_that_waited_in_vain_waits_again_after_a_rest() {
+fn a_place_waits_again_a_minute_after_its_last_wait_in_vain() {
     let s = scratch();
     let p = s.0.join("a.json");
     let sys = Fake::new();
@@ -467,12 +461,24 @@ fn a_folder_that_waited_in_vain_waits_again_after_a_rest() {
         assert_eq!(sys.write(&p, u32::MAX, IN_USE), WAITED);
     }
     assert_eq!(sys.write(&p, u32::MAX, IN_USE), TRIED_ONCE);
-    // Folders whose rest is over are forgotten when another one is noted.
+    // Places whose rest is over are forgotten when another one is noted.
     sys.pass(USED_UP_REST);
     let other = s.0.join("other");
     std::fs::create_dir(&other).unwrap();
     assert_eq!(sys.write(&other.join("a"), u32::MAX, IN_USE), WAITED);
-    assert_eq!(sys.used_up.folders().keys().collect::<Vec<_>>(), [&other]);
+    assert_eq!(sys.used_up.places().keys().collect::<Vec<_>>(), [&other]);
+}
+
+/// One file held for long, saved now and then, does not take the wait from the others.
+#[test]
+fn waits_in_vain_that_are_far_apart_do_not_add_up() {
+    let s = scratch();
+    let p = s.0.join("a.json");
+    let sys = Fake::new();
+    for _ in 0..USED_UP_LIMIT * 3 {
+        assert_eq!(sys.write(&p, u32::MAX, IN_USE), WAITED);
+        sys.pass(USED_UP_REST / 2);
+    }
 }
 
 /// D4 on the real system: a scanner holds the target open without sharing it.

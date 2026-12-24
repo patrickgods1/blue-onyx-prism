@@ -47,7 +47,7 @@ pub const FILE: &str = ".training-runs.json";
 pub const LOCK_FILE: &str = ".training-runs.lock";
 /// The format written; a newer one is refused and left alone.
 pub const FORMAT: u32 = 1;
-/// How long a change waits for another process holding the lock (a change takes milliseconds).
+/// How long a change waits for another process holding the lock (a change takes a moment).
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_POLL: Duration = Duration::from_millis(20);
 /// Tag of the asides of a damaged ledger.

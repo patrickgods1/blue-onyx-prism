@@ -1239,7 +1239,7 @@ fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return std::fs::rename(from, to);
     }
-    crate::private_dir::rename_retrying(from, to, PUBLISH_ATTEMPTS, PUBLISH_PAUSE)
+    crate::fsx::rename_retrying(from, to, PUBLISH_ATTEMPTS, PUBLISH_PAUSE)
 }
 
 /// Files published last from an existing folder ([`Staging::publish`]), `classes.txt` and

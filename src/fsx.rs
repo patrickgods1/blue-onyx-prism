@@ -18,13 +18,9 @@
 //!   file 0600 from its creation (secrets). Any error removes the temporary file.
 //! - [`link_or_copy`] / [`copy_new`] give a file a second place that must not exist yet: a copy onto
 //!   an existing name would write through a hard link into the file it is a second name of.
-//! - Every atomic write tries its rename again ([`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`]) while
-//!   Windows reports a sharing violation: an antivirus or the indexer holds the file for a moment.
-//!   A real refusal has the same error code (ERROR_ACCESS_DENIED), and a job over thousands of
-//!   files would wait a second for each, often under a lock. So a write does not wait for a target
-//!   that is read-only or a folder (`never_replaced`), and after `USED_UP_LIMIT` writes in a row
-//!   into one folder that waited in vain, writes into that folder try once, until one succeeds or
-//!   `USED_UP_REST` is over (`UsedUp`). [`rename_retrying`] is the wait alone, for other renames.
+//! - Every atomic write tries its rename again while Windows says that another program holds the
+//!   file; `UsedUp` says when, and why not always. [`rename_retrying`] is the wait alone, for other
+//!   renames.
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
 //!   doubling pauses, [`Pauses`]), optionally stopped early by the caller (a cancel flag).
 //!   Callers keep their own lock-file names, open flags, error texts and policies.
@@ -88,6 +84,9 @@ pub struct Options<'a> {
     /// Run on the complete, synced temporary file just before the rename (e.g. hand it to the
     /// folder's owner when running as root). An error stops the write.
     pub before_rename: Option<&'a Prepare<'a>>,
+    /// The place whose waits in vain this write counts with (`UsedUp`): the root of a tree whose
+    /// files are refused together. None: the target's folder.
+    pub place: Option<&'a Path>,
 }
 
 impl std::fmt::Debug for Options<'_> {
@@ -96,6 +95,7 @@ impl std::fmt::Debug for Options<'_> {
             .field("create_parent", &self.create_parent)
             .field("private", &self.private)
             .field("before_rename", &self.before_rename.is_some())
+            .field("place", &self.place)
             .finish()
     }
 }
@@ -174,7 +174,7 @@ trait System {
     fn now(&self) -> Instant {
         Instant::now()
     }
-    /// The folders whose writes waited in vain.
+    /// The waits in vain so far.
     fn used_up(&self) -> &UsedUp;
 }
 
@@ -224,7 +224,8 @@ fn write_on(
         if let Some(prepare) = opts.before_rename {
             prepare(&tmp).map_err(|e| (Step::Prepare, e))?;
         }
-        replace(sys, &tmp, path).map_err(|e| (Step::Rename, e))
+        let place = opts.place.unwrap_or_else(|| parent_of(path));
+        replace(sys, &tmp, path, place).map_err(|e| (Step::Rename, e))
     })();
     if let Err((step, e)) = result {
         let _ = std::fs::remove_file(&tmp);
@@ -298,87 +299,84 @@ pub const RENAME_ATTEMPTS: u32 = 20;
 /// Pause between those attempts.
 pub const RENAME_PAUSE: Duration = Duration::from_millis(50);
 
-/// After this many writes in a row into one folder that waited in vain, writes there try once.
-const USED_UP_LIMIT: u32 = 3;
-/// How long after the last of them they do so; then the count starts again.
+/// This many waits in vain at one place within [`USED_UP_REST`], and writes there try once.
+const USED_UP_LIMIT: usize = 3;
+/// How long after the last of them they do so.
 const USED_UP_REST: Duration = Duration::from_secs(60);
 
-/// The folders where a write used up its attempts: how many in a row, and when the last one did.
-/// A write there that succeeds takes its folder off. Per folder and not for the whole process,
-/// because a refusal belongs to a place: a dataset folder that refuses must not take the retry
-/// from the config file, and frames saved elsewhere meanwhile say nothing about that folder.
-struct UsedUp(Mutex<BTreeMap<PathBuf, (u32, Instant)>>);
+/// When writes last waited in vain (used up [`RENAME_ATTEMPTS`]), by place ([`Options::place`]): the
+/// last [`USED_UP_LIMIT`] times of each.
+///
+/// Windows words a real refusal (a read-only file, one this account may not replace) as a file in
+/// use, "Access is denied". A job over thousands of files would wait a second for each, under the
+/// dataset's label lock. So after [`USED_UP_LIMIT`] waits in vain at one place within
+/// [`USED_UP_REST`], writes there try once until [`USED_UP_REST`] after the last of them. A write
+/// that succeeds changes nothing: it says nothing about the files that refuse. The place is not the
+/// whole process, so a dataset that refuses does not take the wait from the config file.
+struct UsedUp(Mutex<BTreeMap<PathBuf, Vec<Instant>>>);
 
 impl UsedUp {
     const fn new() -> Self {
         Self(Mutex::new(BTreeMap::new()))
     }
 
-    fn folders(&self) -> MutexGuard<'_, BTreeMap<PathBuf, (u32, Instant)>> {
+    fn places(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Vec<Instant>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How often a write into `folder` may try its rename.
-    fn attempts(&self, folder: &Path, now: Instant) -> u32 {
-        match self.folders().get(folder) {
-            Some((n, last)) if *n >= USED_UP_LIMIT && resting(*last, now) => 1,
+    /// How often a write at `place` may try its rename.
+    fn attempts(&self, place: &Path, now: Instant) -> u32 {
+        match self.places().get(place).map(Vec::as_slice) {
+            Some(waits @ [first, .., last])
+                if waits.len() == USED_UP_LIMIT
+                    && resting(*first, *last)
+                    && resting(*last, now) =>
+            {
+                1
+            }
             _ => RENAME_ATTEMPTS,
         }
     }
 
-    /// A write into `folder` used up its attempts. Folders whose rest is over are dropped, so the
-    /// list stays small.
-    fn add(&self, folder: &Path, now: Instant) {
-        let mut folders = self.folders();
-        folders.retain(|_, (_, last)| resting(*last, now));
-        let (n, last) = folders.entry(folder.to_path_buf()).or_insert((0, now));
-        *n = n.saturating_add(1);
-        *last = now;
-    }
-
-    /// A write into `folder` succeeded.
-    fn clear(&self, folder: &Path) {
-        self.folders().remove(folder);
+    /// A write at `place` waited in vain. Places whose rest is over are dropped, so the list stays
+    /// small.
+    fn add(&self, place: &Path, now: Instant) {
+        let mut places = self.places();
+        places.retain(|_, waits| waits.last().is_some_and(|last| resting(*last, now)));
+        let waits = places.entry(place.to_path_buf()).or_default();
+        if waits.len() == USED_UP_LIMIT {
+            waits.remove(0);
+        }
+        waits.push(now);
     }
 }
 
-/// Whether `now` is within [`USED_UP_REST`] of `last`.
-fn resting(last: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(last) < USED_UP_REST
+/// Whether `now` is within [`USED_UP_REST`] of `then`.
+fn resting(then: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(then) < USED_UP_REST
 }
 
 /// Rename the temporary file `tmp` over `path`, waiting for a program that holds it for a moment
-/// (see the module docs).
-fn replace(sys: &impl System, tmp: &Path, path: &Path) -> std::io::Result<()> {
-    let folder = parent_of(path);
-    let attempts = sys.used_up().attempts(folder, sys.now());
-    let worth_waiting = |e: &std::io::Error| sys.in_use(e) && !never_replaced(path);
+/// unless too many writes at `place` did so in vain ([`UsedUp`]).
+fn replace(sys: &impl System, tmp: &Path, path: &Path, place: &Path) -> std::io::Result<()> {
+    let attempts = sys.used_up().attempts(place, sys.now());
     let r = retry(
         || sys.rename(tmp, path),
-        worth_waiting,
+        |e| sys.in_use(e),
         attempts,
         || sys.sleep(RENAME_PAUSE),
     );
-    match &r {
-        Ok(()) => sys.used_up().clear(folder),
-        Err(e) if attempts > 1 && worth_waiting(e) => sys.used_up().add(folder, sys.now()),
-        Err(_) => {}
+    if attempts > 1 && r.as_ref().is_err_and(|e| sys.in_use(e)) {
+        sys.used_up().add(place, sys.now());
     }
     r
-}
-
-/// Whether a file at `path` refuses to be replaced however long one waits: Windows answers
-/// "Access is denied" for a read-only file and for a folder, as for a file in use. Asked only
-/// after such an answer.
-fn never_replaced(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() || m.permissions().readonly())
 }
 
 /// `rename(from, to)`, tried `attempts` times `pause` apart while the error is a Windows sharing
 /// violation ([`is_sharing_violation`]); any other error at once. Works for folders too: a
 /// folder whose new files a virus scanner or the search indexer still holds open is refused with
-/// ERROR_ACCESS_DENIED for a moment after they were written. The caller's own wait: it neither
-/// reads nor changes what the writes know of a folder (`UsedUp`).
+/// ERROR_ACCESS_DENIED for a moment after they were written. The caller's own wait: it
+/// neither asks nor counts in `UsedUp`.
 pub fn rename_retrying(
     from: &Path,
     to: &Path,

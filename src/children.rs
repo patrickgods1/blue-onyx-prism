@@ -58,7 +58,7 @@ pub const FORMAT: u32 = 1;
 pub const FILE: &str = ".children.json";
 /// Its lock file, in the data root.
 pub const LOCK_FILE: &str = ".children.lock";
-/// How long a writer waits for another process holding the lock (writes take milliseconds).
+/// How long a writer waits for another process holding the lock (writes take a moment).
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
