@@ -220,6 +220,10 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Linux, macOS: importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the
   system's temp folder.** One could stay when a version of the video broke off after its first part, for example
   because its key was missing. You can delete old ones.
+- **Windows: saving no longer fails because an antivirus or the search indexer has the file open for a moment.**
+  Labels, records and benchmark results are now tried again for up to a second, as the config file already was.
+- **Files can be saved again on drives that refuse a change of file rights** (some network shares and other
+  mounts on Linux and macOS). The first save of a file worked there and every later one failed.
 
 ### Security
 

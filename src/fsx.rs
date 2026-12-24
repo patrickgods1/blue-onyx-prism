@@ -8,24 +8,29 @@
 //!   (`sync_all`), then renamed over the target, so a reader sees the old file or the new one,
 //!   never a mix. On Unix the target's mode (permission bits) is copied onto the temporary file
 //!   before a byte is written, so a `chmod 0640` an installer set survives the save, and the
-//!   folder is synced after the rename (best effort: the rename itself is then on the disk). On
-//!   Windows nothing is copied: the file's DACL is inherited from its folder (the temporary file
-//!   is made in the target's folder, so it gets what a new file there gets, e.g. `auth/`'s
-//!   protected DACL), and the read-only attribute cannot carry over because a rename onto a
-//!   read-only file fails (as it did before). [`Options::private`] instead makes the temporary
+//!   folder is synced after the rename (best effort: the rename itself is then on the disk). No
+//!   chmod is done when the new file has that mode already, because some mounts (another owner's,
+//!   FUSE, a network share) refuse every chmod; one that is needed and refused fails the write, as
+//!   the file would silently get other rights. On Windows nothing is copied: the file's DACL is
+//!   inherited from its folder (the temporary file is made in the target's folder, so it gets what
+//!   a new file there gets, e.g. `auth/`'s protected DACL), and the read-only attribute cannot
+//!   carry over because a rename onto a read-only file fails. [`Options::private`] instead makes the temporary
 //!   file 0600 from its creation (secrets). Any error removes the temporary file.
 //! - [`link_or_copy`] / [`copy_new`] give a file a second place that must not exist yet: a copy onto
 //!   an existing name would write through a hard link into the file it is a second name of.
-//! - [`rename_retrying`] (and [`Options::rename_attempts`]) retries a rename while Windows
-//!   reports a sharing violation (an antivirus or the indexer holding the file for a moment).
+//! - Every atomic write tries its rename again while Windows says that another program holds the
+//!   file; `UsedUp` says when, and why not always. [`rename_retrying`] is the wait alone, for other
+//!   renames.
 //! - [`lock_wait`] / [`lock_wait_with`] take an fs4 lock, polling until a deadline (fixed or
 //!   doubling pauses, [`Pauses`]), optionally stopped early by the caller (a cancel flag).
 //!   Callers keep their own lock-file names, open flags, error texts and policies.
 //! - [`is_windows_reserved`] tells a Windows reserved device name (`CON`, `NUL`, `COM1`, ...),
 //!   which opens the device instead of a file when used as a file or folder name.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The temporary file [`write_atomic`] writes beside `path`: `<dir>/.<name>.<uuid>.tmp` (`uuid`
@@ -76,14 +81,12 @@ pub struct Options<'a> {
     /// for a moment), and the target's mode is not copied. On Windows the folder's DACL protects
     /// it (as for every file).
     pub private: bool,
-    /// How often the rename is tried while Windows reports a sharing violation, `rename_pause`
-    /// apart ([`rename_retrying`]); 0 or 1 = once.
-    pub rename_attempts: u32,
-    /// Pause between rename attempts.
-    pub rename_pause: Duration,
     /// Run on the complete, synced temporary file just before the rename (e.g. hand it to the
     /// folder's owner when running as root). An error stops the write.
     pub before_rename: Option<&'a Prepare<'a>>,
+    /// The place whose waits in vain this write counts with (`UsedUp`): the root of a tree whose
+    /// files are refused together. None: the target's folder.
+    pub place: Option<&'a Path>,
 }
 
 impl std::fmt::Debug for Options<'_> {
@@ -91,9 +94,8 @@ impl std::fmt::Debug for Options<'_> {
         f.debug_struct("Options")
             .field("create_parent", &self.create_parent)
             .field("private", &self.private)
-            .field("rename_attempts", &self.rename_attempts)
-            .field("rename_pause", &self.rename_pause)
             .field("before_rename", &self.before_rename.is_some())
+            .field("place", &self.place)
             .finish()
     }
 }
@@ -148,6 +150,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// [`write_atomic`] with [`Options`].
 pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Result<(), WriteError> {
+    write_on(&Real, path, bytes, opts)
+}
+
+/// What a write asks of the operating system where the answer depends on the system or the mount.
+/// The tests answer in its place: no Unix refuses a rename as in use, few folders refuse a chmod.
+trait System {
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)
+    }
+    /// Whether the rename error `e` may be another program holding the file.
+    fn in_use(&self, e: &std::io::Error) -> bool {
+        is_sharing_violation(e)
+    }
+    #[cfg(unix)]
+    fn set_mode(&self, f: &std::fs::File, mode: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))
+    }
+    fn sleep(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    /// The waits in vain so far.
+    fn used_up(&self) -> &UsedUp;
+}
+
+/// The operating system itself.
+struct Real;
+
+impl System for Real {
+    fn used_up(&self) -> &UsedUp {
+        static USED_UP: UsedUp = UsedUp::new();
+        &USED_UP
+    }
+}
+
+/// [`write_atomic_with`] on `sys`.
+fn write_on(
+    sys: &impl System,
+    path: &Path,
+    bytes: &[u8],
+    opts: &Options<'_>,
+) -> Result<(), WriteError> {
     let tmp = temp_path(path);
     let fail = |step: Step, source: std::io::Error| WriteError {
         step,
@@ -168,7 +215,7 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
     // From here on the temporary file exists: every failure removes it.
     let result = (|| {
         if !opts.private {
-            keep_permissions(&f, path).map_err(|e| (Step::Create, e))?;
+            keep_permissions(sys, &f, path).map_err(|e| (Step::Create, e))?;
         }
         f.write_all(bytes)
             .and_then(|()| f.sync_all())
@@ -177,8 +224,8 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], opts: &Options<'_>) -> Resul
         if let Some(prepare) = opts.before_rename {
             prepare(&tmp).map_err(|e| (Step::Prepare, e))?;
         }
-        rename_retrying(&tmp, path, opts.rename_attempts, opts.rename_pause)
-            .map_err(|e| (Step::Rename, e))
+        let place = opts.place.unwrap_or_else(|| parent_of(path));
+        replace(sys, &tmp, path, place).map_err(|e| (Step::Rename, e))
     })();
     if let Err((step, e)) = result {
         let _ = std::fs::remove_file(&tmp);
@@ -213,21 +260,24 @@ pub fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Give the new file `f` the permission bits of the existing regular file `target` (Unix: the
-/// mode's rwx bits, never setuid/setgid/sticky). Nothing when there is no target, and on
-/// Windows (see the module docs).
+/// mode's rwx bits, never setuid/setgid/sticky), with no chmod when it has them already. Nothing
+/// when there is no target, and on Windows (see the module docs).
 #[cfg(unix)]
-fn keep_permissions(f: &std::fs::File, target: &Path) -> std::io::Result<()> {
+fn keep_permissions(sys: &impl System, f: &std::fs::File, target: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(target) {
-        Ok(m) if m.is_file() => f.set_permissions(std::fs::Permissions::from_mode(
-            m.permissions().mode() & 0o777,
-        )),
-        _ => Ok(()),
+    let bits = |m: &std::fs::Metadata| m.permissions().mode() & 0o777;
+    let wanted = match std::fs::metadata(target) {
+        Ok(m) if m.is_file() => bits(&m),
+        _ => return Ok(()),
+    };
+    if f.metadata().is_ok_and(|m| bits(&m) == wanted) {
+        return Ok(());
     }
+    sys.set_mode(f, wanted)
 }
 
 #[cfg(not(unix))]
-fn keep_permissions(_f: &std::fs::File, _target: &Path) -> std::io::Result<()> {
+fn keep_permissions(_sys: &impl System, _f: &std::fs::File, _target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -243,31 +293,120 @@ fn sync_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) {}
 
-/// [`Options::rename_attempts`] of writers that ride out a Windows sharing violation:
+/// How often a write tries its rename while Windows reports a sharing violation:
 /// [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`], one second at most.
 pub const RENAME_ATTEMPTS: u32 = 20;
 /// Pause between those attempts.
 pub const RENAME_PAUSE: Duration = Duration::from_millis(50);
 
+/// This many waits in vain at one place within [`USED_UP_REST`], and writes there try once.
+const USED_UP_LIMIT: usize = 3;
+/// How long after the last of them they do so.
+const USED_UP_REST: Duration = Duration::from_secs(60);
+
+/// When writes last waited in vain (used up [`RENAME_ATTEMPTS`]), by place ([`Options::place`]): the
+/// last [`USED_UP_LIMIT`] times of each.
+///
+/// Windows words a real refusal (a read-only file, one this account may not replace) as a file in
+/// use, "Access is denied". A job over thousands of files would wait a second for each, under the
+/// dataset's label lock. So after [`USED_UP_LIMIT`] waits in vain at one place within
+/// [`USED_UP_REST`], writes there try once until [`USED_UP_REST`] after the last of them. A write
+/// that succeeds changes nothing: it says nothing about the files that refuse. The place is not the
+/// whole process, so a dataset that refuses does not take the wait from the config file.
+struct UsedUp(Mutex<BTreeMap<PathBuf, Vec<Instant>>>);
+
+impl UsedUp {
+    const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    fn places(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Vec<Instant>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How often a write at `place` may try its rename.
+    fn attempts(&self, place: &Path, now: Instant) -> u32 {
+        match self.places().get(place).map(Vec::as_slice) {
+            Some(waits @ [first, .., last])
+                if waits.len() == USED_UP_LIMIT
+                    && resting(*first, *last)
+                    && resting(*last, now) =>
+            {
+                1
+            }
+            _ => RENAME_ATTEMPTS,
+        }
+    }
+
+    /// A write at `place` waited in vain. Places whose rest is over are dropped, so the list stays
+    /// small.
+    fn add(&self, place: &Path, now: Instant) {
+        let mut places = self.places();
+        places.retain(|_, waits| waits.last().is_some_and(|last| resting(*last, now)));
+        let waits = places.entry(place.to_path_buf()).or_default();
+        if waits.len() == USED_UP_LIMIT {
+            waits.remove(0);
+        }
+        waits.push(now);
+    }
+}
+
+/// Whether `now` is within [`USED_UP_REST`] of `then`.
+fn resting(then: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(then) < USED_UP_REST
+}
+
+/// Rename the temporary file `tmp` over `path`, waiting for a program that holds it for a moment
+/// unless too many writes at `place` did so in vain ([`UsedUp`]).
+fn replace(sys: &impl System, tmp: &Path, path: &Path, place: &Path) -> std::io::Result<()> {
+    let attempts = sys.used_up().attempts(place, sys.now());
+    let r = retry(
+        || sys.rename(tmp, path),
+        |e| sys.in_use(e),
+        attempts,
+        || sys.sleep(RENAME_PAUSE),
+    );
+    if attempts > 1 && r.as_ref().is_err_and(|e| sys.in_use(e)) {
+        sys.used_up().add(place, sys.now());
+    }
+    r
+}
+
 /// `rename(from, to)`, tried `attempts` times `pause` apart while the error is a Windows sharing
 /// violation ([`is_sharing_violation`]); any other error at once. Works for folders too: a
 /// folder whose new files a virus scanner or the search indexer still holds open is refused with
-/// ERROR_ACCESS_DENIED for a moment after they were written.
+/// ERROR_ACCESS_DENIED for a moment after they were written. The caller's own wait: it
+/// neither asks nor counts in `UsedUp`.
 pub fn rename_retrying(
     from: &Path,
     to: &Path,
     attempts: u32,
     pause: Duration,
 ) -> std::io::Result<()> {
+    retry(
+        || std::fs::rename(from, to),
+        is_sharing_violation,
+        attempts,
+        || std::thread::sleep(pause),
+    )
+}
+
+/// `call`, tried `attempts` times (0 = once) with `pause` between them while `again` says so of its
+/// error.
+fn retry(
+    call: impl Fn() -> std::io::Result<()>,
+    again: impl Fn(&std::io::Error) -> bool,
+    attempts: u32,
+    pause: impl Fn(),
+) -> std::io::Result<()> {
     let mut left = attempts.max(1);
     loop {
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if left > 1 && is_sharing_violation(&e) => {
+        match call() {
+            Err(e) if left > 1 && again(&e) => {
                 left -= 1;
-                std::thread::sleep(pause);
+                pause();
             }
-            Err(e) => return Err(e),
+            r => return r,
         }
     }
 }
