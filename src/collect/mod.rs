@@ -30,12 +30,20 @@
 //! ([`store::Store::prune_if_due`]), and with collection off and both caps 0 no thread is started
 //! for one.
 //!
+//! Frames another process writes (`train import` on the command line): a page that reads the
+//! collector's figures (every open page does, for the rail) asks for a look
+//! ([`Collector::ask_look`]), and the thread then compares the length of every index file with what
+//! it counted ([`store::Store::look_for_others`]). The page never waits for it: it shows the new
+//! figures the next time it asks. What is asked of the thread this way ([`Asks`]) stands beside the
+//! channel, so a full queue loses none of it.
+//!
 //! Panics and stops (audit 2026-11 phase 1): every step of the thread (a frame, a prune, a
 //! resume, a rescan, the disk re-arm check) runs under `catch_unwind`; a panic is the Collect
 //! tab's last error and the thread goes on. A thread found gone anyway is reported and replaced by
 //! the next message. [`Collector::stop_for_exit`] stops it between two messages (a prune in hand
 //! between two frames, through [`stop_requested`]) and joins it by a deadline; the collector is
-//! process-wide, so a later message starts a fresh thread.
+//! process-wide, so a later message starts a fresh thread. Until then the status describes no folder
+//! ([`Ended`]): the pages read it themselves.
 
 pub mod blockdiff;
 pub mod config;
@@ -55,12 +63,13 @@ pub use record::{Bucket, Record, decide};
 
 use crate::model::Detection;
 use crate::model::filters::SuppressReason;
+use crate::retention::DatasetUsage;
 use crate::sync::LockExt;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 use metrics::{Dropped, METRICS};
 use record::{BoxPx, Det};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -75,6 +84,12 @@ pub const PRUNE_INTERVAL: Duration = crate::retention::SWEEP_INTERVAL;
 pub const MAX_BELOW: usize = 20;
 /// How long [`Collector::brief_of`] keeps the summary of a folder that is not the collector's.
 const BRIEF_TTL: Duration = Duration::from_secs(10);
+/// The collector looks for frames of another process at most this often ([`Collector::ask_look`]).
+const LOOK_INTERVAL: Duration = Duration::from_secs(30);
+/// ... and waits this many times as long as the last look took, the scan it led to included: no frame
+/// is saved meanwhile, so on a slow share with many day folders looks take at most a twentieth of the
+/// thread's time.
+const LOOK_REST: u32 = 20;
 
 /// UTC RFC 3339 with milliseconds (`2026-10-22T12:34:56.789Z`).
 pub fn utc_rfc3339(t: SystemTime) -> String {
@@ -244,7 +259,7 @@ pub struct Status {
     pub folder_problem: Option<String>,
     /// How the folder divides up; the collector's when it describes the folder, up to 10 minutes
     /// behind a review. Zero from [`Collector::brief_of`].
-    pub usage: crate::retention::DatasetUsage,
+    pub usage: DatasetUsage,
     /// When this process last saved a frame (UTC, RFC 3339).
     pub last_saved_at: Option<String>,
     pub last_error: Option<health::LastError>,
@@ -268,14 +283,46 @@ enum Msg {
     Frame(Box<Frame>),
     Prune(Arc<CollectSettings>),
     Resume,
-    /// Rebuild the summary of a folder another writer added frames to (an import).
-    Rescan(PathBuf),
+    /// Something is in [`Asks`].
+    Wake,
+}
+
+/// What the thread is asked beside the channel, so that a full queue does not lose it: the asker
+/// writes it here, then sends [`Msg::Wake`], and the thread looks here after every message. When
+/// the queue is full, there are messages left to get through after the asker wrote.
+#[derive(Debug, Default)]
+struct Asks {
+    /// Folders to read again: another writer of this process added frames (an import).
+    rescan: BTreeSet<PathBuf>,
+    /// Look whether another process added frames. Stays set until the look is over.
+    look: bool,
+    /// No look before this.
+    next_look: Option<Instant>,
+}
+
+/// The pause after a look (or a scan) that took `took`.
+fn look_pause(took: Duration) -> Duration {
+    LOOK_INTERVAL.max(took.saturating_mul(LOOK_REST))
+}
+
+/// Dropped when the collector thread ends, by a stop or a panic: nobody keeps its figures current or
+/// ends what it told of any more, and no thread may start again to do so (collection off, no caps). So
+/// it describes no folder: the pages read that themselves.
+struct Ended(Arc<Mutex<Status>>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let mut s = self.0.lock_recover();
+        s.dir = None;
+        s.busy = None;
+    }
 }
 
 /// The collector thread of this process, while it runs.
 #[derive(Debug)]
 struct Running {
     tx: Sender<Msg>,
+    asks: Arc<Mutex<Asks>>,
     /// Set by [`Collector::stop_for_exit`]; the thread's prunes see it too ([`stop_requested`]).
     stop: Arc<AtomicBool>,
     /// None only in tests that stand in for the thread.
@@ -308,7 +355,7 @@ impl std::fmt::Debug for Msg {
             Msg::Frame(_) => "Frame",
             Msg::Prune(_) => "Prune",
             Msg::Resume => "Resume",
-            Msg::Rescan(_) => "Rescan",
+            Msg::Wake => "Wake",
         })
     }
 }
@@ -377,7 +424,7 @@ impl Collector {
                 }
             }
         };
-        let Running { tx, stop, join } = running;
+        let Running { tx, stop, join, .. } = running;
         stop.store(true, Ordering::SeqCst);
         // Its sender: an idle thread wakes once the clone a submit may hold for a moment is gone.
         drop(tx);
@@ -418,18 +465,20 @@ impl Collector {
         let (status, ended) = (self.status.clone(), self.status.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let asks = Arc::new(Mutex::new(Asks::default()));
+        let asked = asks.clone();
         match std::thread::Builder::new()
             .name("dataset-collector".into())
             .spawn(move || {
                 crate::backend::priority::lower_this_thread(
                     crate::backend::priority::ThreadRole::Background,
                 );
-                run(&rx, status, flag);
-                // No thread may start again to end it (collection off, no caps).
-                ended.lock_recover().busy = None;
+                let _ended = Ended(ended);
+                run(&rx, status, flag, &asked);
             }) {
             Ok(join) => Some(Running {
                 tx,
+                asks,
                 stop,
                 join: Some(join),
             }),
@@ -510,10 +559,29 @@ impl Collector {
     }
 
     /// Rebuild the summary of `dir` after frames were written there by an import (only when
-    /// the collector thread runs in this process; otherwise the page scans the folder itself).
+    /// the collector thread runs in this process; otherwise the page scans the folder itself). Done
+    /// after the message in hand, also when the queue is full.
     pub fn rescan_if_running(&self, dir: &std::path::Path) {
         if let Thread::Running(r) = &*self.thread.lock_recover() {
-            let _ = r.tx.try_send(Msg::Rescan(dir.to_path_buf()));
+            r.asks.lock_recover().rescan.insert(dir.to_path_buf());
+            // A full queue wakes it as well ([`Asks`]).
+            let _ = r.tx.try_send(Msg::Wake);
+        }
+    }
+
+    /// Have the collector thread, when it runs, look whether another process added frames to its
+    /// folder. A page calls it with each reading of the figures: it costs a flag, and nothing while a
+    /// look is asked for already or the last one is too recent ([`look_pause`]).
+    fn ask_look(&self) {
+        if let Thread::Running(r) = &*self.thread.lock_recover() {
+            {
+                let mut asks = r.asks.lock_recover();
+                if asks.look || asks.next_look.is_some_and(|t| Instant::now() < t) {
+                    return;
+                }
+                asks.look = true;
+            }
+            let _ = r.tx.try_send(Msg::Wake);
         }
     }
 
@@ -567,18 +635,17 @@ impl Collector {
     /// describes `dir`, else read from disk now, every label file included; call off the async
     /// runtime), the disk stop reason, the last frame and the last error.
     pub fn status_of(&self, dir: &std::path::Path) -> Status {
-        let mut s = self.status_with(dir, &|| Summary::scan(dir));
-        if self.describes(dir) {
-            return s;
-        }
-        s.usage = crate::retention::dataset_usage(dir);
-        s
+        self.status_with(dir, &|| {
+            (Summary::scan(dir), crate::retention::dataset_usage(dir))
+        })
     }
 
     /// [`Self::status_of`] without the walk over the label files and, for a folder that is not the
     /// collector's, with a summary up to [`BRIEF_TTL`] old: Home and the Train strip ask often.
     pub fn brief_of(&self, dir: &std::path::Path) -> Status {
-        self.status_with(dir, &|| self.brief_summary(dir, BRIEF_TTL))
+        self.status_with(dir, &|| {
+            (self.brief_summary(dir, BRIEF_TTL), DatasetUsage::default())
+        })
     }
 
     /// The summary of `dir` kept for `ttl`, else a new one. No lock is held during the scan: two
@@ -596,25 +663,28 @@ impl Collector {
         s
     }
 
-    /// The collector's status when it describes `dir`, else with `summary`'s.
-    fn status_with(&self, dir: &std::path::Path, summary: &dyn Fn() -> Summary) -> Status {
+    /// The collector's status when it describes `dir`, as it is now (frames another process wrote
+    /// are in the next one, [`Self::ask_look`]), else with the figures `read` finds, though the
+    /// collector may take the folder over meanwhile.
+    fn status_with(
+        &self,
+        dir: &std::path::Path,
+        read: &dyn Fn() -> (Summary, DatasetUsage),
+    ) -> Status {
         let s = self.status.lock_recover().clone();
         if s.dir.as_deref() == Some(dir) {
+            self.ask_look();
             return s;
         }
+        let (summary, usage) = read();
         Status {
             dir: Some(dir.to_path_buf()),
-            summary: summary(),
-            usage: crate::retention::DatasetUsage::default(),
+            summary,
+            usage,
             last_saved_at: None,
             busy: None,
             ..s
         }
-    }
-
-    fn describes(&self, dir: &std::path::Path) -> bool {
-        let s = self.status.lock_recover();
-        s.dir.as_deref() == Some(dir)
     }
 }
 
@@ -705,13 +775,39 @@ fn dispatch(
         Msg::Resume => {
             guarded(st, "resuming collection", store::Store::resume);
         }
-        Msg::Rescan(dir) => {
-            guarded(st, "reading the dataset folder again", |st| st.rescan(&dir));
-        }
+        // [`answer`] does it, after every message.
+        Msg::Wake => {}
     }
 }
 
-fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
+/// What was asked beside the channel ([`Asks`]), the lock never held while the folder is read.
+fn answer(st: &mut store::Store, asks: &Mutex<Asks>) {
+    let (rescan, look) = {
+        let mut a = asks.lock_recover();
+        (std::mem::take(&mut a.rescan), a.look)
+    };
+    if stop_requested() || (rescan.is_empty() && !look) {
+        return;
+    }
+    let started = Instant::now();
+    for dir in &rescan {
+        guarded(st, "reading the dataset folder again", |st| st.rescan(dir));
+    }
+    if look {
+        guarded(
+            st,
+            "looking for frames another process added",
+            store::Store::look_for_others,
+        );
+    }
+    let mut a = asks.lock_recover();
+    if look {
+        a.look = false;
+    }
+    a.next_look = Instant::now().checked_add(look_pause(started.elapsed()));
+}
+
+fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>, asks: &Mutex<Asks>) {
     bind_stop(Some(stop.clone()));
     let mut st = store::Store::new(status);
     let mut last: Option<Arc<CollectSettings>> = None;
@@ -760,6 +856,7 @@ fn run(rx: &Receiver<Msg>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
         }
         if let Some(m) = msg {
             dispatch(&mut st, m, &mut last, &mut last_prune);
+            answer(&mut st, asks);
         }
         if last_prune.elapsed() >= PRUNE_INTERVAL
             && let Some(s) = last.clone()

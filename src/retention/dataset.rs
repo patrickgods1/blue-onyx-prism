@@ -3,6 +3,7 @@
 //! the prune that applies the caps and puts the day folders right ([`prune_dataset`]).
 
 use super::{BYTES_PER_MB, Entry, PruneReport, SECS_PER_DAY, plan};
+use crate::collect::layout::DayStamp;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -50,6 +51,10 @@ struct Walked {
     /// The frames retention may delete, as (path, modified, bytes).
     entries: Vec<(PathBuf, SystemTime, u64)>,
     usage: DatasetUsage,
+    /// Frames may be missing in the figures: a scene or camera folder could not be listed, a day not
+    /// be read, or no day is there at all where some were ([`DayCache::had_days`]). A stop is not
+    /// among these.
+    incomplete: bool,
     /// Day folders an interrupted prune or write left out of step (cleaning walks only): an
     /// `index.jsonl` naming a frame whose image is not in the folder, or nothing in the folder at
     /// all but perhaps an index. [`prune_dataset`] rewrites their index and removes the emptied folders.
@@ -87,34 +92,6 @@ fn is_stale(now: SystemTime, modified: SystemTime) -> bool {
     now.duration_since(modified).is_ok_and(|d| d > LEFTOVER_AGE)
 }
 
-/// A folder or file time this close to the walk (or later than it) may still change unseen within
-/// the file system's time resolution, so that day is not kept in a [`DayCache`] (the review index's
-/// day stat uses the same window).
-const RACY_WINDOW: Duration = Duration::from_secs(2);
-
-/// How a day folder looked when it was walked: its own modified time and its `index.jsonl`'s length
-/// and modified time. Every change a walk could see moves one of them: frames, sidecars, label files
-/// and temporary files are created, renamed into place or removed in the folder (each moves the
-/// folder's time), and index lines are appended (length and time).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DayKey {
-    folder: SystemTime,
-    index: Option<(u64, Option<SystemTime>)>,
-}
-
-impl DayKey {
-    /// The key of `day` now; None when it is too fresh to trust ([`RACY_WINDOW`]) or unreadable.
-    fn of(day: &Path, now: SystemTime) -> Option<Self> {
-        let folder = std::fs::metadata(day).ok()?.modified().ok()?;
-        let index = std::fs::metadata(day.join(crate::collect::layout::INDEX_FILE))
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()));
-        let racy = |t: SystemTime| !now.duration_since(t).is_ok_and(|d| d >= RACY_WINDOW);
-        let fresh = racy(folder) || index.is_some_and(|(_, t)| t.is_none_or(racy));
-        (!fresh).then_some(Self { folder, index })
-    }
-}
-
 /// One day folder's part of a walk.
 #[derive(Debug, Clone, Default)]
 struct DayWalk {
@@ -124,13 +101,13 @@ struct DayWalk {
     repair: bool,
     /// Walked with `clean` (only then is `repair` known).
     cleaned: bool,
-    /// The day's index was needed and could not be read: not kept in the cache, so the next walk
-    /// asks it again.
-    index_unread: bool,
+    /// Something of the day could not be read, its index or its listing to the end: not kept in the
+    /// cache, so the next walk asks again.
+    unread: bool,
 }
 
 /// What earlier walks found in each day folder of one dataset folder, reused while the day looks
-/// unchanged ([`DayKey`]): a walk then costs two stats for such a day instead of a stat of every
+/// unchanged ([`DayStamp`]): a walk then costs two stats for such a day instead of a stat of every
 /// file and a read of every label file (audit 2026-11 phase 6). The owner (the collector's
 /// [`crate::collect::store::Store`]) clears it now and then ([`Self::clear`]) so a file system
 /// whose folder times do not move (some network shares) is walked in full anyway. A stale entry
@@ -140,7 +117,10 @@ struct DayWalk {
 #[derive(Debug, Default)]
 pub struct DayCache {
     root: Option<PathBuf>,
-    days: std::collections::HashMap<PathBuf, (DayKey, DayWalk)>,
+    days: std::collections::HashMap<PathBuf, (DayStamp, DayWalk)>,
+    /// A walk of `root` found days, and no prune emptied the folder since: with none there now it is
+    /// more likely an empty mount point than an emptied dataset. [`Self::clear`] keeps it.
+    had_days: bool,
     /// Days walked (not taken from the cache), for tests.
     walked: usize,
 }
@@ -148,7 +128,6 @@ pub struct DayCache {
 impl DayCache {
     /// Forget every day: the next walk reads them all.
     pub fn clear(&mut self) {
-        self.root = None;
         self.days.clear();
     }
 
@@ -171,6 +150,7 @@ impl DayCache {
     fn root_at(&mut self, dir: &Path) {
         if self.root.as_deref() != Some(dir) {
             self.days.clear();
+            self.had_days = false;
             self.root = Some(dir.to_path_buf());
         }
     }
@@ -179,7 +159,7 @@ impl DayCache {
 /// The frames of the dataset folder `dir` retention may delete and how the folder divides up.
 /// `stop` is asked between two day folders: once it says yes the walk ends there, incomplete
 /// (the caller checks `stop` again). A day folder that looks as it did at an earlier walk
-/// ([`DayKey`]) is taken from `cache` (a cleaning walk takes only what a cleaning walk found);
+/// ([`DayStamp`]) is taken from `cache` (a cleaning walk takes only what a cleaning walk found);
 /// the rest are read and kept there.
 ///
 /// With `clean` (audit 2026-11 phase 2), what an interrupted write or prune left is dealt with on
@@ -216,12 +196,15 @@ fn walk_dataset(
     out.cleaning.on = clean;
     let mut seen = std::collections::HashSet::new();
     let mut complete = true;
-    for day in layout::day_dirs(dir) {
+    let (days, unlisted) = layout::day_dirs_checked(dir);
+    cache.had_days |= !days.is_empty();
+    out.incomplete = !unlisted.is_empty() || (days.is_empty() && cache.had_days);
+    for day in days {
         if stop() {
             complete = false;
             break;
         }
-        let key = DayKey::of(&day, now);
+        let key = DayStamp::of(&day, now).settled();
         let cached = cache
             .days
             .get(&day)
@@ -232,7 +215,7 @@ fn walk_dataset(
             None => {
                 cache.walked = cache.walked.saturating_add(1);
                 let w = walk_day(&day, now, &mut out.cleaning);
-                match key.filter(|_| !w.index_unread) {
+                match key.filter(|_| !w.unread) {
                     Some(k) => {
                         cache.days.insert(day.clone(), (k, w.clone()));
                     }
@@ -243,6 +226,7 @@ fn walk_dataset(
                 w
             }
         };
+        out.incomplete |= walk.unread;
         out.usage.add(&walk.usage);
         out.entries.extend(walk.entries);
         if out.cleaning.on && walk.repair {
@@ -278,17 +262,38 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
         ..DayWalk::default()
     };
     let Ok(rd) = std::fs::read_dir(day) else {
+        out.unread = true;
         return out;
     };
+    // Not listed to its end, or an entry could not be asked about; one deleted meanwhile has moved the
+    // folder's time.
+    let mut cut = false;
+    let failed = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
     let gone = |stem: &str| layout::file_gone(&day.join(format!("{stem}.jpg")), day);
     // What is still in the folder, and the stems of its images.
     let mut left = 0usize;
     let mut has_index = false;
     let mut images: HashSet<String> = HashSet::new();
     let mut index: Option<DayIndex> = None;
-    for ent in rd.flatten() {
+    // Ends where a test broke the listing off ([`layout::break_off`]).
+    #[cfg(test)]
+    let rd = rd
+        .enumerate()
+        .map(|(i, e)| layout::broken_at(day, i).map_or(e, Err));
+    for ent in rd {
+        // What comes after an error is not known, and Windows can answer the same one for ever.
+        let Ok(ent) = ent else {
+            cut = true;
+            break;
+        };
         left += 1;
-        let Ok(ft) = ent.file_type() else { continue };
+        let ft = match ent.file_type() {
+            Ok(ft) => ft,
+            Err(e) => {
+                cut |= failed(&e);
+                continue;
+            }
+        };
         if !ft.is_file() {
             continue;
         }
@@ -299,7 +304,13 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             continue;
         }
         has_index |= name == layout::INDEX_FILE;
-        let Ok(meta) = ent.metadata() else { continue };
+        let meta = match ent.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                cut |= failed(&e);
+                continue;
+            }
+        };
         let modified = meta.modified().unwrap_or(now);
         if crate::fsx::is_temp_name(&name) {
             if cleaning.on && is_stale(now, modified) && std::fs::remove_file(&path).is_ok() {
@@ -359,7 +370,9 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
     }
     // Ended by a held lock part way: the next cleaning walk reads the day again.
     out.cleaned = cleaning.on;
+    // What was not listed may be there: nothing to put right on the word of a cut listing.
     out.repair = cleaning.on
+        && !cut
         && (left == 0 || {
             let index = index.get_or_insert_with(|| DayIndex::read(day));
             // Only its index left: lines that name no frame, which the rewrite then deletes. Else
@@ -368,7 +381,7 @@ fn walk_day(day: &Path, now: SystemTime, cleaning: &mut Cleaning) -> DayWalk {
             (left == 1 && has_index && !index.unread)
                 || index.ids.iter().any(|id| !images.contains(id) && gone(id))
         });
-    out.index_unread = index.is_some_and(|i| i.unread);
+    out.unread = cut || index.is_some_and(|i| i.unread);
     out
 }
 
@@ -408,15 +421,19 @@ pub struct Survey {
     /// The modified time of the oldest frame retention may delete, None when there is none: the
     /// age cap has nothing to do before this frame is `max_age_days` old.
     pub oldest_prunable: Option<SystemTime>,
+    /// The figures may be too low: something of the folder could not be read ([`PruneReport::incomplete`]).
+    pub incomplete: bool,
 }
 
 /// [`dataset_usage`] and the oldest deletable frame, days that look unchanged taken from `cache`
-/// (nothing is cleaned or deleted).
+/// (nothing is cleaned or deleted). Ends early when the collector thread it runs on is asked to stop.
 pub fn dataset_survey(dir: &Path, cache: &mut DayCache) -> Survey {
-    let w = walk_dataset(dir, SystemTime::now(), false, &|| false, cache);
+    let stop = &crate::collect::stop_requested;
+    let w = walk_dataset(dir, SystemTime::now(), false, stop, cache);
     Survey {
         usage: w.usage,
         oldest_prunable: w.entries.iter().map(|e| e.1).min(),
+        incomplete: w.incomplete,
     }
 }
 
@@ -488,7 +505,7 @@ pub fn prune_dataset_with(
     prune_dataset_at(dir, max_age_days, max_bytes, stop, cache, SystemTime::now())
 }
 
-/// [`prune_dataset_with`] as of `now` (tests move it past [`RACY_WINDOW`]).
+/// [`prune_dataset_with`] as of `now` (tests move it past the time a [`DayStamp`] is not relied on).
 fn prune_dataset_at(
     dir: &Path,
     max_age_days: u32,
@@ -501,12 +518,17 @@ fn prune_dataset_at(
     use crate::collect::layout::{INDEX_LOCK_FILE, NoIndexLock};
     use std::collections::HashMap;
     if !dir.is_dir() {
+        cache.root_at(dir);
         cache.clear();
-        return Ok(PruneReport::default());
+        return Ok(PruneReport {
+            incomplete: cache.had_days,
+            ..PruneReport::default()
+        });
     }
     let Walked {
         entries,
         mut usage,
+        incomplete,
         repair,
         cleaning,
     } = walk_dataset(dir, now, true, stop, cache);
@@ -520,6 +542,7 @@ fn prune_dataset_at(
         return Ok(PruneReport {
             remaining: entries.len(),
             usage,
+            incomplete,
             stopped: true,
             orphan_sidecars: cleaning.orphan_sidecars,
             ..PruneReport::default()
@@ -531,6 +554,7 @@ fn prune_dataset_at(
     let doomed = plan(&entries, now, age, cap);
     let mut report = PruneReport {
         remaining: entries.len(),
+        incomplete,
         orphan_sidecars: cleaning.orphan_sidecars,
         ..PruneReport::default()
     };
@@ -647,6 +671,10 @@ fn prune_dataset_at(
         held = None;
     }
     report.busy = held;
+    if report.remaining == 0 && report.deleted + report.repaired_days > 0 {
+        // No day left may be this pass's own doing.
+        cache.had_days = false;
+    }
     if report.repaired_days > 0 || report.orphan_sidecars > 0 {
         tracing::info!(
             "dataset in {}: repaired {} day folder(s) and removed {} orphan sidecar(s) left by an \

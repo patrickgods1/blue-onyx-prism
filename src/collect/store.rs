@@ -10,7 +10,8 @@
 //! those two never meet. It is not the only writer of the dataset folder: an import
 //! ([`crate::training::import::write`], on a job thread or in a `train import` process) adds frames
 //! and index lines to the same day folders, so index lines go through [`layout::append_index`]
-//! (the dataset's cross-process index lock, which retention's rewrite also takes).
+//! (the dataset's cross-process index lock, which retention's rewrite also takes). What another
+//! writer added is counted when [`Store::look_for_others`] finds it.
 //!
 //! Dedup (`collect.dedup_mode`, [`DedupMode`]): each saved frame that was not itself a near
 //! duplicate is remembered as a reference: its time, dHash, scene and, in `both` mode, its block
@@ -88,9 +89,10 @@ pub const PRUNE_SLACK_FLOOR: u64 = 64 * 1024 * 1024;
 /// 64 MiB.
 pub const PRUNE_SLACK_DIVISOR: u64 = 100;
 /// A pass walks the dataset at least this often even when no cap looks due ([`pass_due`]): it
-/// corrects what the incremental figures cannot see (frames another process wrote, a review that
-/// was undone) and does the walk's crash repair (stale temporary files, orphan sidecars, day
-/// folders out of step).
+/// corrects what the incremental figures cannot see (frames another process wrote while no page
+/// asked, [`Store::look_for_others`]; a review that was undone) and does the walk's crash repair
+/// (stale temporary files, orphan sidecars, day folders out of step). After figures that are not whole
+/// ([`PassState::incomplete`]) the next pass comes after [`DAY_CACHE_TRUST`].
 pub const FULL_PASS_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The day-folder cache of the walk ([`crate::retention::DayCache`]) is dropped when a pass
 /// starts and it is older than this, so on a file system whose folder times do not move (FAT,
@@ -149,7 +151,7 @@ pub fn never_prunes(settings: &CollectSettings) -> bool {
 pub enum PassReason {
     /// The store has no figures for this folder yet.
     FirstLook,
-    /// [`FULL_PASS_INTERVAL`] since the last pass.
+    /// [`FULL_PASS_INTERVAL`] since the last pass, [`DAY_CACHE_TRUST`] when the figures are not whole.
     Daily,
     /// The deletable frames exceed the size cap by more than [`prune_slack`].
     OverCap,
@@ -168,6 +170,8 @@ pub struct PassState {
     pub slack: u64,
     /// The oldest deletable frame at the last walk.
     pub oldest_prunable: Option<SystemTime>,
+    /// The last walk could not read all of the folder, so the figures may be too low.
+    pub incomplete: bool,
     /// Time since the last pass walked the folder (None: never).
     pub since_pass: Option<Duration>,
 }
@@ -176,7 +180,9 @@ pub struct PassState {
 /// itself is this check on in-memory figures, and the walk happens only when a cap may have work
 /// or the daily pass is due; with collection off and both caps 0, never. The figures can only be
 /// off in the safe direction between walks: a review makes `prunable_bytes` too high (an extra
-/// walk), and what another process wrote is caught by the daily pass.
+/// walk). A walk that could not read all of the folder makes them too low, and is done again an hour
+/// later; what another process wrote is caught by the daily pass, or sooner while somebody looks at
+/// the pages ([`Store::look_for_others`]).
 pub fn pass_due(settings: &CollectSettings, st: &PassState, now: SystemTime) -> Option<PassReason> {
     if never_prunes(settings) {
         return None;
@@ -184,7 +190,12 @@ pub fn pass_due(settings: &CollectSettings, st: &PassState, now: SystemTime) -> 
     if !st.knows_dir {
         return Some(PassReason::FirstLook);
     }
-    if st.since_pass.is_none_or(|d| d >= FULL_PASS_INTERVAL) {
+    let every = if st.incomplete {
+        DAY_CACHE_TRUST
+    } else {
+        FULL_PASS_INTERVAL
+    };
+    if st.since_pass.is_none_or(|d| d >= every) {
         return Some(PassReason::Daily);
     }
     if settings.max_bytes > 0 && st.prunable_bytes > settings.max_bytes.saturating_add(st.slack) {
@@ -224,18 +235,32 @@ struct Missing {
     problem: String,
 }
 
+/// Tests: when [`Store::hook`] is done.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Moment {
+    /// A retention pass is over, the folder is not read again yet.
+    PassDone,
+    /// The folder's sizes are known, its index files are read next.
+    BeforeIndexes,
+}
+
 pub struct Store {
     shared: Arc<Mutex<Status>>,
     /// Folder the summary describes.
     dir: Option<PathBuf>,
     summary: Summary,
+    /// How long the index files are that `summary` stands for ([`Self::look_for_others`]).
+    indexes: layout::IndexLengths,
     /// How the folder divides up; `prunable_bytes` is what the size cap is compared with. A review
     /// meanwhile makes it too high until the next walk, never too low (but for frames another
-    /// process wrote, which the daily pass counts).
+    /// process wrote, which [`Self::look_for_others`] or the daily pass counts).
     usage: DatasetUsage,
     /// The oldest deletable frame at the last walk: the age cap has no work before it is
     /// `max_age_days` old ([`pass_due`]).
     oldest_prunable: Option<SystemTime>,
+    /// That walk could not read all of the folder ([`crate::retention::Survey::incomplete`]).
+    incomplete: bool,
     /// The walks' day-folder cache ([`crate::retention::DayCache`]) and when it was last dropped
     /// ([`DAY_CACHE_TRUST`]).
     days: crate::retention::DayCache,
@@ -274,6 +299,12 @@ pub struct Store {
     /// Tests: retention passes run (each one walks the folder).
     #[cfg(test)]
     pub(super) passes: usize,
+    /// Tests: scans of the whole folder for its summary.
+    #[cfg(test)]
+    pub(super) scans: usize,
+    /// Tests: done once, on reaching the moment ([`Moment`]).
+    #[cfg(test)]
+    pub(super) hook: Option<(Moment, Box<dyn FnOnce() + Send>)>,
     /// Tests: make the next writes fail with this error kind.
     #[cfg(test)]
     pub(super) fail_writes: Option<std::io::ErrorKind>,
@@ -484,8 +515,10 @@ impl Store {
             shared,
             dir: None,
             summary: Summary::default(),
+            indexes: layout::IndexLengths::default(),
             usage: DatasetUsage::default(),
             oldest_prunable: None,
+            incomplete: false,
             days: crate::retention::DayCache::default(),
             days_since: None,
             last: HashMap::new(),
@@ -508,6 +541,10 @@ impl Store {
             #[cfg(test)]
             passes: 0,
             #[cfg(test)]
+            scans: 0,
+            #[cfg(test)]
+            hook: None,
+            #[cfg(test)]
             fail_writes: None,
             #[cfg(test)]
             fail_index: None,
@@ -518,20 +555,51 @@ impl Store {
         }
     }
 
-    /// Point the summary at `dir` (scanned from disk on a change).
-    fn use_dir(&mut self, dir: &Path) {
-        if self.dir.as_deref() == Some(dir) {
-            return;
+    #[cfg(test)]
+    fn reached(&mut self, moment: Moment) {
+        if let Some((_, f)) = self.hook.take_if(|(at, _)| *at == moment) {
+            f();
         }
-        let survey = crate::retention::dataset_survey(dir, &mut self.days);
-        self.oldest_prunable = survey.oldest_prunable;
-        self.adopt(dir, survey.usage);
     }
 
-    /// `dir` is the folder in use, of `usage`: scan its summary and publish.
-    fn adopt(&mut self, dir: &Path, usage: DatasetUsage) {
-        self.summary = Summary::scan(dir);
-        self.usage = usage;
+    /// Point the summary at `dir` (scanned from disk on a change).
+    fn use_dir(&mut self, dir: &Path) {
+        if self.dir.as_deref() != Some(dir) {
+            self.read(dir);
+        }
+    }
+
+    /// `dir` is the folder in use: read its sizes and its summary, and publish. The lengths of its
+    /// index files come first, so that a frame another process writes meanwhile is seen at the next
+    /// look, in the sizes too.
+    ///
+    /// A reading that did not get to its end is not kept. When the folder went, what was known before is
+    /// dropped too: the pages then read the folder themselves ([`super::Collector::status_of`]), and so
+    /// does the next use. At a stop the end of the thread does that ([`super::Ended`]).
+    fn read(&mut self, dir: &Path) {
+        #[cfg(test)]
+        {
+            self.scans += 1;
+        }
+        // A new dataset folder is made by its first frame.
+        let was_there = dir.is_dir();
+        let indexes = layout::IndexLengths::of(dir);
+        let survey = crate::retention::dataset_survey(dir, &mut self.days);
+        #[cfg(test)]
+        self.reached(Moment::BeforeIndexes);
+        let scan = Summary::scan_checked(dir);
+        if super::stop_requested() {
+            return;
+        }
+        if was_there && !dir.is_dir() {
+            self.folder_went();
+            return;
+        }
+        self.indexes = indexes.only_read(&scan);
+        self.summary = scan.summary;
+        self.usage = survey.usage;
+        self.oldest_prunable = survey.oldest_prunable;
+        self.incomplete = survey.incomplete;
         self.dir = Some(dir.to_path_buf());
         self.busy.take_if(|(of, _)| of != dir);
         self.publish();
@@ -542,21 +610,50 @@ impl Store {
     pub fn rescan(&mut self, dir: &Path) {
         if self.dir.as_deref() == Some(dir) {
             if dir.is_dir() {
-                self.dir = None;
-                self.use_dir(dir);
+                self.read(dir);
             } else {
-                self.forget_folder();
-                self.publish();
+                self.folder_went();
             }
         }
+    }
+
+    /// Read the folder in use again when another process wrote frames there (`train import` or
+    /// `repair-index` on the command line, which this one hears nothing of): an index file is not as
+    /// long as the frames counted make it, or could not be read and now can be
+    /// ([`layout::IndexLengths`]). The collector's own frames move the known length along and
+    /// retention's rewrites end in [`Self::read`], so neither brings a scan on. Costs one stat for each
+    /// day folder when nothing changed. A folder that cannot be looked at is no change, and is left to
+    /// [`Self::look`]. One that goes between the look and the reading is forgotten ([`Self::rescan`]).
+    pub fn look_for_others(&mut self) {
+        let Some(dir) = self.dir.clone() else { return };
+        let now = layout::IndexLengths::of(&dir);
+        // A stop cut the look short; a scan would hold it up.
+        if super::stop_requested() || !now.changed_from(&self.indexes, &dir) {
+            return;
+        }
+        debug!(
+            "dataset in {}: another process changed it, so it is read again",
+            dir.display()
+        );
+        self.rescan(&dir);
+    }
+
+    /// The folder in use was gone when it was to be read: forget it, and have the next frame or tick ask
+    /// for it at once ([`Self::folder_missing`]).
+    fn folder_went(&mut self) {
+        self.forget_folder();
+        self.folder_checked = None;
+        self.publish();
     }
 
     /// Forget what is known of the folder in use: the next use reads it.
     fn forget_folder(&mut self) {
         self.dir = None;
         self.summary = Summary::default();
+        self.indexes = layout::IndexLengths::default();
         self.usage = DatasetUsage::default();
         self.oldest_prunable = None;
+        self.incomplete = false;
         self.days.clear();
         self.last_prune = None;
     }
@@ -589,8 +686,8 @@ impl Store {
     /// ([`PruneReport::busy`](crate::retention::PruneReport)). The Collect tab tells of it when there
     /// is no error to show ([`Status::busy`]), the log at the first in a row only (one can come every
     /// [`PRUNE_MIN_INTERVAL`]). It is over with a pass that meets no held lock, with another folder
-    /// ([`Self::adopt`]), once no pass can come ([`never_prunes`]), and with the thread
-    /// (`Collector::spawn`).
+    /// ([`Self::read`]), once no pass can come ([`never_prunes`]), and with the thread
+    /// ([`super::Ended`]).
     fn note_busy(&mut self, dir: &Path, held: Option<&str>) {
         let before = self.busy.take();
         if let Some(lock) = held {
@@ -1130,6 +1227,7 @@ impl Store {
         layout::fail_frames_at(None);
         let (line, total) = written?;
         self.summary.add(&line, &date);
+        self.indexes.appended(&day, &line);
         self.usage.prunable_bytes = self.usage.prunable_bytes.saturating_add(total);
         Ok(rel.jpg())
     }
@@ -1146,6 +1244,7 @@ impl Store {
             prunable_bytes: self.usage.prunable_bytes,
             slack: self.slack(settings.max_bytes),
             oldest_prunable: self.oldest_prunable,
+            incomplete: self.incomplete,
             since_pass: self.last_prune.map(|t| t.elapsed()),
         }
     }
@@ -1199,6 +1298,8 @@ impl Store {
             &super::stop_requested,
             &mut self.days,
         );
+        #[cfg(test)]
+        self.reached(Moment::PassDone);
         // The drive went during the walk: what it counted is not the folder's.
         let missing = if settings.enabled {
             self.look(settings)
@@ -1209,18 +1310,22 @@ impl Store {
             return;
         }
         match &pass {
+            // It counted and did only a part, and says nothing of the locks. The thread ends now.
+            Ok(r) if r.stopped => return,
             Ok(r)
                 if r.deleted > 0
                     || r.failed > 0
                     || r.repaired_days > 0
                     || self.dir.as_deref() != Some(&settings.dir) =>
             {
-                self.oldest_prunable = r.oldest_prunable;
-                self.adopt(&settings.dir, r.usage);
+                // All of it anew: a frame another process wrote after the pass's walk is in none of
+                // its figures. Days that look unchanged come from the walk's cache.
+                self.read(&settings.dir);
             }
             Ok(r) => {
                 self.usage = r.usage;
                 self.oldest_prunable = r.oldest_prunable;
+                self.incomplete = r.incomplete;
                 self.publish();
             }
             Err(e) => self.note_error(&format!(
@@ -1228,10 +1333,7 @@ impl Store {
                 settings.dir.display()
             )),
         }
-        // A pass a stop cut short says nothing of the locks.
-        if let Ok(r) = pass
-            && !r.stopped
-        {
+        if let Ok(r) = pass {
             self.note_busy(&settings.dir, r.busy);
         }
     }

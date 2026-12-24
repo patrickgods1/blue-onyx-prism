@@ -1458,6 +1458,7 @@ fn a_pass_is_due_only_when_a_cap_may_have_work() {
         prunable_bytes: u64::MAX,
         slack: 0,
         oldest_prunable: Some(SystemTime::UNIX_EPOCH),
+        incomplete: false,
         since_pass: None,
     };
     assert!(never_prunes(&off));
@@ -1476,6 +1477,7 @@ fn a_pass_is_due_only_when_a_cap_may_have_work() {
         prunable_bytes: cap,
         slack,
         oldest_prunable: Some(now - 29 * day),
+        incomplete: false,
         since_pass: Some(Duration::from_secs(600)),
     };
     assert_eq!(pass_due(&on, &known, now), None, "at the cap, nothing old");
@@ -1990,4 +1992,501 @@ fn a_held_lock_is_not_told_of_a_folder_no_longer_cleaned() {
     (off.max_bytes, off.max_age_days) = (0, 0);
     assert!(!h.st.prune_if_due(&off));
     assert_eq!(h.shown(), None);
+}
+
+/// Another process writes the frame `stem` into the day folder `day` of `dir` and tells nobody (what
+/// `train import` on the command line does).
+fn foreign(dir: &Path, day: &str, stem: &str) {
+    let rel: Vec<&str> = day.split('/').collect();
+    let mut record = Record {
+        scene: rel[0].into(),
+        camera: rel[1].into(),
+        ..crate::collect::record::empty_record()
+    };
+    layout::write_frame(&dir.join(day), stem, &jpeg(9), &mut record).unwrap();
+}
+
+/// N13: frames another process writes are counted at the next look, size and all, once.
+#[test]
+fn frames_of_another_process_are_counted_at_the_next_look() {
+    let tmp = Tmp::new();
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    st.look_for_others();
+    assert_eq!(st.scans, 0, "no folder in use yet");
+    st.use_dir(&tmp.0);
+    foreign(
+        &tmp.0,
+        "ir/gate/2026-01-01",
+        "20260101T000000000Z_imp-aaaa-00001",
+    );
+    foreign(
+        &tmp.0,
+        "ir/gate/2026-01-02",
+        "20260102T000000000Z_imp-aaaa-00002",
+    );
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!(st.scans, 2, "the first use and the change, no more");
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!(shown.summary.frames, 2);
+    assert_eq!(shown.usage, crate::retention::dataset_usage(&tmp.0));
+    assert!(shown.usage.prunable_bytes > 0);
+}
+
+/// N13: the collector's own frames bring no scan on, with a look after each.
+#[test]
+fn collecting_a_hundred_frames_scans_the_folder_once() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    for i in 0..100u32 {
+        // Past the dedup's window, so over two days.
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        assert!(matches!(out, Handled::Saved { .. }), "{i}: {out:?}");
+        st.look_for_others();
+    }
+    assert_eq!(st.scans, 1, "the first use of the folder");
+    assert_eq!(st.summary, Summary::scan(&tmp.0));
+    assert_eq!(st.summary.frames, 100);
+}
+
+/// N13: another process writes the day the collector writes too, between two of its frames.
+#[test]
+fn a_frame_of_another_process_between_two_own_ones_is_counted() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    st.zone = Some(crate::clock::Zone::Utc);
+    let save = |st: &mut Store, i: u32| {
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        let Handled::Saved { rel, .. } = out else {
+            panic!("{out:?}")
+        };
+        rel.rsplit_once('/').unwrap().0.to_string()
+    };
+    let day = save(&mut st, 0);
+    foreign(&tmp.0, &day, "20260101T000000000Z_imp-aaaa-00001");
+    assert_eq!(save(&mut st, 1), day, "the same day folder");
+    assert_eq!(st.summary.frames, 2);
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (3, 2));
+    save(&mut st, 2);
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (4, 2));
+}
+
+/// N13: neither a clean-up's own rewrite of an index nor a label saved in Review is another
+/// process's frame.
+#[test]
+fn a_clean_up_and_a_review_bring_no_scan_on() {
+    let tmp = Tmp::new();
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    let mut last = PathBuf::new();
+    for i in 0..3u32 {
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        let Handled::Saved { rel, .. } = out else {
+            panic!("{out:?}")
+        };
+        last = tmp.0.join(rel);
+    }
+    let reviewed = crate::collect::labels::LabelFile {
+        status: crate::collect::labels::Status::Reviewed,
+        ..Default::default()
+    };
+    crate::collect::labels::write(&last.with_extension("labels.json"), &reviewed).unwrap();
+    st.look_for_others();
+    assert_eq!(st.scans, 1, "a review");
+    let mut tight = (*s).clone();
+    tight.max_bytes = 1;
+    st.prune(&tight);
+    assert_eq!(st.summary.frames, 1, "the reviewed one is left");
+    let scans = st.scans;
+    st.look_for_others();
+    assert_eq!(st.scans, scans, "a clean-up");
+}
+
+/// N13: a look at a folder whose drive is gone forgets nothing and reads nothing; back again, it is
+/// as it was.
+#[test]
+fn a_look_at_a_folder_that_is_gone_changes_nothing() {
+    let tmp = Tmp::new();
+    let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+    std::fs::create_dir(&drive).unwrap();
+    let s = chosen(&drive.join("dataset"));
+    let mut st = store();
+    let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+    assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+    std::fs::rename(&drive, &away).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (1, 1));
+    assert_eq!(st.dir.as_deref(), Some(s.dir.as_path()));
+    std::fs::rename(&away, &drive).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (1, 1));
+}
+
+/// An index file nobody can read until this is dropped: another program holds it (Windows), this
+/// account has no right to it (elsewhere). Its length can still be asked.
+struct Unreadable {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    #[cfg(not(windows))]
+    path: PathBuf,
+}
+
+impl Unreadable {
+    #[cfg(windows)]
+    fn new(path: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let mut o = std::fs::OpenOptions::new();
+        Self {
+            _file: o.read(true).share_mode(0).open(path).unwrap(),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn new(path: &Path) -> Self {
+        Self::mode(path, 0o000);
+        Self { path: path.into() }
+    }
+
+    #[cfg(not(windows))]
+    fn mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        Self::mode(&self.path, 0o644);
+    }
+}
+
+const STEM: &str = "20260101T000000000Z_imp-aaaa-0000";
+
+/// M1: an index that cannot be read is no known one: its frames count at the first look after it can
+/// be read, and until then no look reads the folder again for it.
+#[test]
+fn an_index_that_could_not_be_read_is_read_once_it_can_be() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/gate/2026-01-02", &format!("{STEM}2"));
+    let index = tmp.0.join("ir/gate/2026-01-01").join(layout::INDEX_FILE);
+    let held = Unreadable::new(&index);
+    if std::fs::read(&index).is_ok() {
+        return; // root reads everything
+    }
+    let mut st = store();
+    st.use_dir(&tmp.0);
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (1, 1), "nothing new to read");
+    // Another day changes meanwhile: read again for that one, then quiet again.
+    foreign(&tmp.0, "ir/gate/2026-01-03", &format!("{STEM}3"));
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (2, 2));
+    drop(held);
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (3, 3));
+}
+
+/// M1: a camera folder that could not be listed during the scan leaves no known length behind.
+#[test]
+fn a_camera_the_scan_could_not_list_is_read_at_the_next_look() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let mut st = store();
+    let (broken, camera) = (Arc::new(Mutex::new(None)), tmp.0.join("ir/yard"));
+    let kept = broken.clone();
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || *kept.lock().unwrap() = Some(layout::break_off(&camera, 0))),
+    ));
+    st.use_dir(&tmp.0);
+    assert_eq!(st.summary.frames, 1);
+    broken.lock().unwrap().take();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (2, 2));
+}
+
+/// M1: the drive goes while the folder is read: nothing of that reading is kept, and with the drive
+/// back it is read as a whole.
+#[test]
+fn a_folder_that_goes_while_it_is_read_is_forgotten() {
+    let tmp = Tmp::new();
+    let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+    let dir = drive.join("dataset");
+    std::fs::create_dir_all(&dir).unwrap();
+    foreign(&dir, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    st.use_dir(&dir);
+    foreign(&dir, "ir/gate/2026-01-01", &format!("{STEM}2"));
+    let (from, to) = (drive.clone(), away.clone());
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || std::fs::rename(from, to).unwrap()),
+    ));
+    st.look_for_others();
+    assert_eq!(
+        shared.lock().unwrap().dir,
+        None,
+        "the pages read it themselves"
+    );
+    std::fs::rename(&away, &drive).unwrap();
+    st.use_dir(&dir);
+    assert_eq!(st.summary.frames, 2);
+    assert_eq!(st.usage, crate::retention::dataset_usage(&dir));
+}
+
+/// M2: a frame another process writes right after a clean-up, or while the folder is read after it,
+/// is in the frames and in the sizes at the next look at the latest.
+#[test]
+fn a_frame_written_right_after_a_clean_up_is_in_the_sizes_too() {
+    for moment in [Moment::PassDone, Moment::BeforeIndexes] {
+        let tmp = Tmp::new();
+        let s = chosen(&tmp.0);
+        let mut st = store();
+        for i in 0..2u32 {
+            let at = t(u64::from(i) * 700);
+            st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        }
+        let mut tight = (*s).clone();
+        tight.max_bytes = 1;
+        let dir = tmp.0.clone();
+        st.hook = Some((
+            moment,
+            Box::new(move || foreign(&dir, "ir/gate/2026-01-01", &format!("{STEM}1"))),
+        ));
+        st.prune(&tight);
+        st.look_for_others();
+        assert_eq!(st.summary, Summary::scan(&tmp.0), "{moment:?}");
+        assert_eq!(st.summary.frames, 1, "{moment:?}");
+        assert_eq!(
+            st.usage,
+            crate::retention::dataset_usage(&tmp.0),
+            "{moment:?}"
+        );
+    }
+}
+
+/// B1: a camera folder that is a link is written to and never listed. Its days are not gone.
+#[cfg(unix)]
+#[test]
+fn a_linked_camera_folder_brings_no_scan_on() {
+    let (tmp, other) = (Tmp::new(), Tmp::new());
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    st.handle(frame(&s, positive("b", "r0", t(0)), 0));
+    std::os::unix::fs::symlink(&other.0, tmp.0.join("day/a")).unwrap();
+    for i in 1..4u32 {
+        let at = t(u64::from(i) * 700);
+        let out = st.handle(frame(&s, positive("a", &format!("r{i}"), at), i));
+        assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (4, 1));
+}
+
+/// B2: a folder that lists nothing at all where days were known (an empty mount point, a share that
+/// just came up) is no emptied dataset. One day that went is a change.
+#[test]
+fn a_folder_that_suddenly_lists_nothing_changes_nothing() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/gate/2026-01-02", &format!("{STEM}2"));
+    let mut st = store();
+    st.use_dir(&tmp.0);
+    let away = tmp.0.join("away");
+    std::fs::rename(tmp.0.join("ir"), &away).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (2, 1));
+    std::fs::rename(&away, tmp.0.join("ir")).unwrap();
+    std::fs::remove_dir_all(tmp.0.join("ir/gate/2026-01-01")).unwrap();
+    st.look_for_others();
+    assert_eq!((st.summary.frames, st.scans), (1, 2));
+}
+
+/// B5: a stop ends the reading a look started, and nothing of it is shown: what was known stays until
+/// the thread ends ([`crate::collect::Collector`]).
+#[test]
+fn a_stop_ends_the_reading_of_the_folder() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    st.use_dir(&tmp.0);
+    foreign(&tmp.0, "ir/gate/2026-01-02", &format!("{STEM}2"));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::collect::bind_stop(Some(stop.clone()));
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || stop.store(true, Ordering::SeqCst)),
+    ));
+    st.look_for_others();
+    let half = Summary::scan(&tmp.0).frames;
+    crate::collect::bind_stop(None);
+    assert_eq!(half, 0, "a scan ends at a stop");
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!((shown.dir, shown.summary.frames), (Some(tmp.0.clone()), 1));
+}
+
+/// An index that is not found while the folder is read is no empty one once it is back: its frames count
+/// at the next look.
+#[test]
+fn an_index_not_found_during_the_scan_is_read_once_it_is_back() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let index = tmp.0.join("ir/yard/2026-01-01").join(layout::INDEX_FILE);
+    let away = tmp.0.join("away");
+    let (from, to) = (index.clone(), away.clone());
+    let mut st = store();
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || std::fs::rename(from, to).unwrap()),
+    ));
+    st.use_dir(&tmp.0);
+    assert_eq!(st.summary.frames, 1);
+    std::fs::rename(&away, &index).unwrap();
+    for _ in 0..3 {
+        st.look_for_others();
+    }
+    assert_eq!((st.summary.frames, st.scans), (2, 2));
+}
+
+/// Why a pass over the folder of `s` would be due, `since` after the last one.
+fn due_after(st: &Store, s: &CollectSettings, since: Duration) -> Option<PassReason> {
+    let state = PassState {
+        since_pass: Some(since),
+        ..st.pass_state(s)
+    };
+    pass_due(s, &state, SystemTime::now())
+}
+
+/// Sizes without a camera that could not be listed are corrected within the hour, not the day.
+#[test]
+fn sizes_without_a_camera_that_was_not_listed_bring_the_next_pass_sooner() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    foreign(&tmp.0, "ir/yard/2026-01-01", &format!("{STEM}2"));
+    let whole = crate::retention::dataset_usage(&tmp.0);
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    let broken = layout::break_off(&tmp.0.join("ir/yard"), 0);
+    st.use_dir(&tmp.0);
+    assert!(st.usage.prunable_bytes < whole.prunable_bytes);
+    let just_before = DAY_CACHE_TRUST - Duration::from_secs(1);
+    assert_eq!(due_after(&st, &s, just_before), None);
+    assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    // Still not listed: the pass says so too.
+    st.prune(&s);
+    assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    drop(broken);
+    st.prune(&s);
+    assert_eq!(st.usage, whole);
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None, "whole again");
+    assert!(due_after(&st, &s, FULL_PASS_INTERVAL).is_some());
+}
+
+/// A daily pass over a folder that suddenly lists nothing (an empty mount point): the sizes are 0 and
+/// not taken for whole, so the next pass comes within the hour, and nothing is deleted.
+#[test]
+fn a_daily_pass_over_a_folder_that_lists_nothing_is_not_the_last_word() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let s = chosen(&tmp.0);
+    let mut st = store();
+    assert!(st.prune_if_due(&s));
+    let whole = st.usage;
+    assert!(whole.prunable_bytes > 0);
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+    std::fs::rename(tmp.0.join("ir"), tmp.0.join("away")).unwrap();
+    for _ in 0..2 {
+        // A day later: the day cache is dropped too.
+        (st.last_prune, st.days_since) = (None, None);
+        assert!(st.prune_if_due(&s));
+        assert_eq!((st.usage.prunable_bytes, st.summary.frames), (0, 1));
+        assert!(due_after(&st, &s, DAY_CACHE_TRUST).is_some());
+    }
+    std::fs::rename(tmp.0.join("away"), tmp.0.join("ir")).unwrap();
+    st.prune(&s);
+    assert_eq!((st.usage, st.summary.frames), (whole, 1));
+    assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+}
+
+/// A folder the clean-up itself emptied has whole sizes: 0.
+#[test]
+fn a_folder_the_caps_emptied_waits_for_the_daily_pass() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let mut s = (*chosen(&tmp.0)).clone();
+    s.max_bytes = 1;
+    let mut st = store();
+    st.prune(&s);
+    assert!(!tmp.0.join("ir").exists());
+    for _ in 0..2 {
+        assert_eq!(st.usage.prunable_bytes, 0);
+        assert_eq!(due_after(&st, &s, DAY_CACHE_TRUST), None);
+        st.prune(&s);
+    }
+}
+
+/// A pass that a stop cut short shows none of its half figures.
+#[test]
+fn a_pass_cut_short_by_a_stop_shows_nothing_of_it() {
+    let tmp = Tmp::new();
+    foreign(&tmp.0, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let shared = Arc::new(Mutex::new(Status::default()));
+    let mut st = Store::with_probe(shared.clone(), Box::new(|_| None));
+    let s = chosen(&tmp.0);
+    st.use_dir(&tmp.0);
+    let before = shared.lock().unwrap().usage;
+    assert!(before.prunable_bytes > 0);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::collect::bind_stop(Some(stop));
+    st.prune(&s);
+    crate::collect::bind_stop(None);
+    let shown = shared.lock().unwrap().clone();
+    assert_eq!((shown.dir, shown.usage), (Some(tmp.0.clone()), before));
+}
+
+/// A reading that finds the drive gone has the next frame ask for the folder at once, not up to
+/// [`FREE_CHECK_INTERVAL`] later, also one that is not to be saved: the folder is never read as empty.
+#[test]
+fn a_frame_after_a_reading_lost_the_folder_asks_for_it() {
+    let tmp = Tmp::new();
+    let (drive, away) = (tmp.0.join("drive"), tmp.0.join("away"));
+    std::fs::create_dir(&drive).unwrap();
+    let s = settings(&drive.join("dataset"), |c| {
+        c.buckets.positive.per_camera_min_interval_s = 60;
+    });
+    let mut st = store();
+    let out = st.handle(frame(&s, positive("a", "r1", t(0)), 1));
+    assert!(matches!(out, Handled::Saved { .. }), "{out:?}");
+    foreign(&s.dir, "ir/gate/2026-01-01", &format!("{STEM}1"));
+    let (from, to) = (drive.clone(), away.clone());
+    st.hook = Some((
+        Moment::BeforeIndexes,
+        Box::new(move || std::fs::rename(from, to).unwrap()),
+    ));
+    st.look_for_others();
+    let out = st.handle(frame(&s, positive("a", "r2", t(1)), 2));
+    assert_eq!((&st.dir, st.is_disabled()), (&None, true), "{out:?}");
+    assert_eq!(out, Handled::Dropped(Dropped::Disk));
+    assert!(!drive.exists(), "nothing was made");
 }

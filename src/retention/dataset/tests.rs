@@ -8,7 +8,7 @@ use super::super::tests::{
 use super::*;
 use std::time::Instant;
 
-/// Past [`RACY_WINDOW`] of everything the test just wrote, so its days may be cached.
+/// Late enough after everything the test just wrote that its days may be cached ([`DayStamp`]).
 fn later() -> SystemTime {
     SystemTime::now() + Duration::from_secs(10)
 }
@@ -166,7 +166,7 @@ fn a_stale_day_cache_never_costs_a_reviewed_frame() {
     walk_dataset(p, later(), true, &|| false, &mut cache);
     review(&day, "a");
     // The cache believes the day unchanged.
-    let key = DayKey::of(&day, later()).unwrap();
+    let key = DayStamp::of(&day, later()).settled().unwrap();
     cache.days.get_mut(&day).unwrap().0 = key;
     let walked = cache.days_walked();
     let r = prune_dataset_at(p, 0, 1, &|| false, &mut cache, later()).unwrap();
@@ -225,4 +225,91 @@ fn a_held_label_lock_in_the_walk_removes_nothing_and_counts_on() {
     for day in [&day1, &day2] {
         assert!(!day.exists(), "{}", day.display());
     }
+}
+
+/// A day whose listing broke off is counted as far as it was read and read again at the next walk:
+/// kept, its missing frames would stay out of the figures. It is not taken for one to repair either.
+#[test]
+fn a_day_not_listed_to_its_end_is_not_kept() {
+    let d = Tmp::new();
+    let p = d.path();
+    let rel = "ir/cam/2026-01-01";
+    for stem in ["a", "b", "c"] {
+        dataset_frame(p, rel, stem, 100, 5);
+    }
+    let whole = dataset_usage(p);
+    let mut cache = DayCache::default();
+    for listed in [0, 1, 2] {
+        let broken = crate::collect::layout::break_off(&p.join(rel), listed);
+        let cut = walk_dataset(p, later(), true, &|| false, &mut cache);
+        drop(broken);
+        assert!(cut.incomplete, "{listed}");
+        assert!(cut.usage.prunable_bytes < whole.prunable_bytes, "{listed}");
+        assert!(cut.repair.is_empty(), "{listed}");
+        assert!(cache.is_empty(), "{listed}: kept");
+        let now = walk_dataset(p, later(), true, &|| false, &mut cache);
+        assert_eq!((now.usage, now.incomplete), (whole, false), "{listed}");
+        cache.clear();
+    }
+}
+
+/// B5: the sizes are not read to the end either once the collector thread is asked to stop.
+#[test]
+fn a_survey_ends_at_a_stop() {
+    let d = Tmp::new();
+    dataset_frame(d.path(), "ir/cam/2026-01-01", "a", 100, 5);
+    let mut cache = DayCache::default();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::collect::bind_stop(Some(stop));
+    let stopped = dataset_survey(d.path(), &mut cache);
+    crate::collect::bind_stop(None);
+    assert_eq!((stopped, cache.days_walked()), (Survey::default(), 0));
+    assert!(dataset_survey(d.path(), &mut cache).usage.prunable_bytes > 0);
+}
+
+/// A camera that could not be listed makes the figures incomplete, for a count and for a pass, and the
+/// pass deletes nothing the whole figures would not have it delete.
+#[test]
+fn figures_without_a_camera_that_was_not_listed_say_so() {
+    let d = Tmp::new();
+    let p = d.path();
+    dataset_frame(p, "ir/gate/2026-01-01", "a", 100, 5);
+    dataset_frame(p, "ir/yard/2026-01-01", "b", 100, 5);
+    let whole = dataset_survey(p, &mut DayCache::default());
+    assert!(!whole.incomplete);
+    let broken = crate::collect::layout::break_off(&p.join("ir/yard"), 0);
+    let part = dataset_survey(p, &mut DayCache::default());
+    assert!(part.incomplete);
+    assert!(part.usage.prunable_bytes < whole.usage.prunable_bytes);
+    // Room for the frame it sees, not for both.
+    let cap = part.usage.prunable_bytes;
+    let pass = prune_dataset(p, 0, cap).unwrap();
+    assert_eq!((pass.incomplete, pass.deleted), (true, 0));
+    drop(broken);
+    let pass = prune_dataset(p, 0, cap).unwrap();
+    assert_eq!((pass.incomplete, pass.deleted), (false, 1));
+}
+
+/// No day at all where some were is not a whole answer, for as long as it lasts and whatever was
+/// forgotten of the days; for a folder that never had one, or whose last frame a pass deleted, it is.
+#[test]
+fn a_folder_that_lists_no_day_any_more_is_not_whole() {
+    let d = Tmp::new();
+    let p = d.path();
+    let mut cache = DayCache::default();
+    let mut whole = |cap| {
+        cache.clear();
+        !prune_dataset_with(p, 0, cap, &|| false, &mut cache)
+            .unwrap()
+            .incomplete
+    };
+    assert!(whole(0), "a new folder");
+    dataset_frame(p, "ir/gate/2026-01-01", "a", 100, 5);
+    assert!(whole(0));
+    std::fs::rename(p.join("ir"), p.join("away")).unwrap();
+    assert!(!whole(0) && !whole(0));
+    std::fs::rename(p.join("away"), p.join("ir")).unwrap();
+    assert!(whole(1), "back, and deleted by this pass");
+    assert!(!p.join("ir").exists());
+    assert!(whole(1));
 }

@@ -12,6 +12,7 @@
 //! - `summary`: what the folder holds, rebuilt from the index files;
 //! - `index`: a day folder's `index.jsonl` and the dataset's index lock;
 //! - `frame`: making the dataset's folders and writing one frame;
+//! - `stamp`: whether a day folder changed since it was read, asked without reading it;
 //! - `review_queue`: `review-queue.jsonl`;
 //! - `unread`: the reads that say when they failed, and the log line about it.
 //!
@@ -27,6 +28,7 @@ mod index;
 mod lines;
 mod names;
 mod review_queue;
+mod stamp;
 mod summary;
 mod unread;
 
@@ -56,9 +58,10 @@ pub use review_queue::{
     Compacted, QUEUE_LOCK_FILE, Queued, REVIEW_QUEUE_FILE, REVIEW_VERSION, ReviewLine,
     append_review, compact_review, damaged_lines, read_review,
 };
+pub(crate) use stamp::{DayStamp, FileStat, IndexLengths};
 pub use summary::{CameraTotals, FrameRef, NEWEST_PER_BUCKET, NO_DETECTION, Summary};
 #[cfg(test)]
-pub(crate) use unread::break_off;
+pub(crate) use unread::{break_off, broken_at};
 pub(crate) use unread::{index_lines, list, queue_lines};
 
 /// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, while

@@ -1581,6 +1581,9 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
 ### The frame writer
 
 - Writes are atomic, under `<data root>/dataset/<scene>/<camera>/<date>/`.
+- Whether a day folder changed since it was read has one answer, `layout::DayStamp` (the folder's time, its
+  index's length and time, and the 2 s within which a change may not show). Retention's day cache and the review
+  index both go by it, each with its own rule of when to rely on it (`settled`, `changed_from`).
 - There is one frame writer, `layout::write_frame`, shared with the footage import: it writes the image, the
   sidecar and the index line all or nothing (a failed sidecar write removes the image, a failed index append
   removes both).
@@ -1594,6 +1597,50 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
 - The first dataset lock another process keeps ends the pass ([Data safety](#data-safety)). The walk before the
   deletions stops cleaning there but counts on, because `Store::prune` goes by the report's figures. When the next
   pass comes: [Disk](training/collect.md#disk).
+
+### Frames another process writes
+
+- The pages show the collector's own figures for its folder (`Collector::status_with`). `train import` and
+  `repair-index` on the command line write there without a word to the service, so the collector looks for their
+  frames: it compares the length of every `index.jsonl` with the length its figures stand for
+  (`layout::IndexLengths`) and reads the folder again when one differs (`store::Store::look_for_others`).
+- The length alone decides. The figures come from index lines, and these are only appended, but for retention's
+  rewrite, which reads the folder again anyway. A folder's time would move with every label saved in Review, and a
+  file's time is not reliable on every share.
+- A frame the collector saves moves the known length along by its own line (`IndexLengths::appended`), and the
+  file is not looked at: a line another process wrote in between would be taken for known. So the collector's own
+  frames bring no scan on (but one after a torn last line), and a foreign line on the same day always does.
+- Lengths are taken first, then the sizes and the index files are read (`Store::read`), also after a clean-up
+  that deleted or repaired something. So a frame written meanwhile shows at the next look, in the sizes too.
+- Only an index the scan read to the length taken before has a known length (`IndexLengths::only_read`). So
+  one that was not found for a moment (a share that dropped, a drive that was unmounted) is read at the next
+  look. One that could not be read is tried again at each look, that file alone, and the folder is read again
+  once it opens. A file that never can be read costs no scan.
+- A known day that is not listed is gone only when its index certainly is (`layout::file_gone`): a camera
+  folder that is a link is written to but never listed. When no day is listed at all, that is no change (an
+  empty mount point, a share coming up). So a dataset emptied by hand keeps its frame counts until a frame is
+  in it again or the service restarts; its sizes go to 0 at the daily pass.
+- Sizes that may be too low say so (`Survey::incomplete`, `PruneReport::incomplete`): a scene or camera folder
+  could not be listed, a day not be read, or no day is there where some were (unless a clean-up deleted the
+  last one). The next pass is then due an hour after the last (`DAY_CACHE_TRUST`) instead of a day; a day that
+  never can be read so costs a whole walk every hour. A pass over an incomplete folder deletes no more than
+  one over the whole: what it did not see counts toward no cap.
+- A reading that did not get to its end is not kept. When the folder went, what was known before is dropped
+  with it, and the next frame asks for the folder at once. At a stop nothing half is shown, and when the
+  thread ends, by a stop or a panic, the status describes no folder any more (`collect::Ended`). The pages
+  then read the folder themselves.
+- Every signed-in page in a visible tab asks for a look (`Collector::ask_look`): the rail asks for the Train
+  area's counts once a minute, the strip every 30 s. No page waits for it: it shows the new figures the next
+  time it asks (Home and the strip by themselves, the Collect tab when it is loaded again). While nobody asks,
+  the size cap learns of such frames from the daily pass.
+- So with any such page open the dataset's disk is asked about once a minute: a listing of each camera folder
+  and one stat for each day folder (13 ms for 1,000 days, measured with a debug build on a Mac's own SSD). The
+  look and the scan run on the collector thread, and no frame is saved meanwhile. So looks are at least 30 s
+  apart, and after a slow one 20 times as long as it took (`look_pause`).
+- What is asked of the thread this way, and the rescan at the end of an import in the service, stands beside the
+  channel (`collect::Asks`); the thread looks there after every message, so a full queue loses neither.
+- When the collector does not describe the folder (no thread has read it), the pages scan it themselves; Home and
+  the strip keep that for 10 s (`Collector::brief_of`).
 
 ### Index repair
 

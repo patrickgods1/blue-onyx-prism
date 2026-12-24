@@ -202,7 +202,8 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   - The folder is walked when:
     - the frames that count toward the cap exceed it by more than max(1% of the cap, 64 MiB);
     - the oldest deletable frame is past `max_age_days`;
-    - or once a day.
+    - or once a day; an hour after the last time when a part of the folder could not be read then, since the
+      sizes may be too low.
 
     With collection off and both caps 0, never.
   - A write that takes the folder past the cap by that margin starts a pass at once (at most every
@@ -238,6 +239,10 @@ dHash alone misses small objects, so in `both` mode a finer block test must conf
   run that found nothing, boxes a labeler dismissed or accepted at a parked spot, and bulk rejects by
   score, by class or as a stacked duplicate.
 - **What the Collect tab shows.** The size cap applies to the frames that can be deleted.
+  - Frames that `blue-onyx-prism train import` or `repair-index` writes while the service runs are counted while
+    any page of the service is open. Home and the Train area's strip show them within a minute or two, later on a
+    slow network share with many day folders. The Collect tab's own figures are those of when it was opened:
+    reload it.
   - The *Disk used (frames and their details files)* line shows the total, the part that counts
     toward the cap, the protected reviewed data, and the images put into the folder by hand.
   - Units: SI, by the pages' one byte rule (GB from 1 GB on, whole MB from 10 MB), all in the total's

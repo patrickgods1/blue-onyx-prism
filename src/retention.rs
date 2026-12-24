@@ -158,6 +158,10 @@ pub struct PruneReport {
     /// The modified time of the oldest deletable frame left ([`prune_dataset`]; None when none
     /// is, or the pass stopped in its walk).
     pub oldest_prunable: Option<SystemTime>,
+    /// The figures may be too low ([`prune_dataset`]): a scene or camera folder could not be listed, a
+    /// day not be read, or no day is there at all where some were. Such a pass deletes no more than a
+    /// whole one: what it did not see stays, and counts toward no cap.
+    pub incomplete: bool,
 }
 
 #[cfg(test)]

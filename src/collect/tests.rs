@@ -10,6 +10,7 @@ fn collector(tx: Sender<Msg>, disabled: &str) -> Collector {
     *c.thread.lock().unwrap() = Thread::Running(Running {
         tx,
         stop: Arc::new(AtomicBool::new(false)),
+        asks: Arc::default(),
         join: None,
     });
     c
@@ -569,6 +570,120 @@ fn a_clean_up_that_waits_ends_with_the_thread() {
     });
 }
 
+/// Another process writes a frame into `dir` and tells nobody (`train import` on the command line).
+fn foreign_frame(dir: &std::path::Path) {
+    let img = crate::image::RgbImage {
+        width: 16,
+        height: 8,
+        rgb: vec![90; 16 * 8 * 3],
+    };
+    let jpeg = crate::image::encode_jpeg(&img, 90).unwrap();
+    let mut record = Record {
+        scene: "ir".into(),
+        camera: "gate".into(),
+        ..record::empty_record()
+    };
+    layout::write_frame(
+        &dir.join("ir/gate/2026-01-01"),
+        "20260101T000000000Z_imp-aaaa-00001",
+        &jpeg,
+        &mut record,
+    )
+    .unwrap();
+}
+
+/// Wait (10 s at most) until `done`.
+fn within(what: &str, done: &dyn Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// N13: frames another process imports while the collector runs show on the pages, which only ask.
+#[test]
+fn a_page_that_asks_brings_the_frames_of_another_process_in() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    foreign_frame(&tmp.0);
+    let first = c.brief_of(&tmp.0).summary.frames;
+    assert_eq!(first, 1, "the page that asks does not wait for the look");
+    within("the frame is never counted", &|| {
+        c.brief_of(&tmp.0).summary.frames == 2
+    });
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+}
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+static GO_ON: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the collector thread busy until [`GO_ON`].
+fn busy_until_told(_: &std::path::Path) {
+    BUSY.store(true, Ordering::SeqCst);
+    within("never told to go on", &|| GO_ON.load(Ordering::SeqCst));
+}
+
+/// N13: the rescan at the end of an import is done although the queue was full when it was asked for.
+#[test]
+fn a_rescan_asked_for_with_a_full_queue_is_done() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    let _hook = HookGuard::set(&tmp.0, busy_until_told);
+    c.request_prune(settings_for(&tmp.0));
+    within("the thread is busy", &|| BUSY.load(Ordering::SeqCst));
+    while c.resume() {}
+    assert_eq!(c.pending(), QUEUE);
+    foreign_frame(&tmp.0);
+    c.rescan_if_running(&tmp.0);
+    GO_ON.store(true, Ordering::SeqCst);
+    // Not through a page, which would ask for a look.
+    within("the rescan is lost", &|| {
+        c.status.lock().unwrap().summary.frames == 2
+    });
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+}
+
+/// N13: however many pages ask, one look is asked for at a time, and none before the pause is over;
+/// a folder that is not the collector's asks for none.
+#[test]
+fn pages_ask_for_one_look_at_a_time() {
+    let tmp = Tmp::new();
+    let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
+    let c = collector(tx, "x");
+    let asks = match &*c.thread.lock().unwrap() {
+        Thread::Running(r) => r.asks.clone(),
+        other => panic!("{other:?}"),
+    };
+    let wakes = || {
+        for _ in 0..5 {
+            c.brief_of(&tmp.0);
+        }
+        rx.try_iter().filter(|m| matches!(m, Msg::Wake)).count()
+    };
+    assert_eq!(wakes(), 0, "not the collector's folder: the page reads it");
+    c.status.lock().unwrap().dir = Some(tmp.0.clone());
+    assert_eq!(wakes(), 1);
+    assert_eq!(wakes(), 0, "asked for already");
+    let mut st = store::Store::with_probe(c.status.clone(), Box::new(|_| None));
+    answer(&mut st, &asks);
+    assert_eq!(wakes(), 0, "just looked");
+    assert!(asks.lock().unwrap().next_look.unwrap() > Instant::now() + LOOK_INTERVAL / 2);
+    asks.lock().unwrap().next_look = Some(Instant::now());
+    assert_eq!(wakes(), 1, "the pause is over");
+}
+
+/// A look waits 30 s after the last one, or 20 times as long as that one took.
+#[test]
+fn a_slow_look_is_followed_by_a_longer_pause() {
+    assert_eq!(look_pause(Duration::from_millis(40)), LOOK_INTERVAL);
+    assert_eq!(look_pause(Duration::from_secs(9)), Duration::from_secs(180));
+}
+
 /// N86: settings changed after a disk stop start the collector again, and the page says so at once,
 /// also when the next frame is one no bucket wants.
 #[test]
@@ -631,4 +746,69 @@ fn a_saved_settings_change_ends_a_disk_stop_with_no_frame() {
     let mut off = was;
     off.enabled = false;
     assert_eq!(stopped(&off), [false; 2]);
+}
+
+/// With the thread gone nobody keeps its figures current, so the pages read the folder themselves: after
+/// a stop, whatever it cut short.
+#[test]
+fn a_stopped_collector_describes_no_folder() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    assert_eq!(c.status.lock().unwrap().dir.as_deref(), Some(&*tmp.0));
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    assert_eq!(c.status.lock().unwrap().dir, None);
+    foreign_frame(&tmp.0);
+    let shown = c.status_of(&tmp.0);
+    assert_eq!(shown.summary.frames, 2);
+    assert_eq!(shown.usage, crate::retention::dataset_usage(&tmp.0));
+}
+
+/// The collector takes the folder over while a page reads it itself: the page still gets sizes. The
+/// second day's index is a pipe, so the page's scan waits there until the test lets it go on.
+#[cfg(unix)]
+#[test]
+fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
+    let tmp = Tmp::new();
+    foreign_frame(&tmp.0);
+    let day = tmp.0.join("ir/gate/2026-01-02");
+    std::fs::create_dir(&day).unwrap();
+    let pipe = day.join(layout::INDEX_FILE);
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let c = Arc::new(Collector::new());
+    let (page, dir) = (c.clone(), tmp.0.clone());
+    let (answer, answered) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = answer.send(page.status_of(&dir));
+    });
+    let (opened, scanning) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        // Opens once the scan reads it.
+        let _ = opened.send(std::fs::File::options().write(true).open(&pipe).unwrap());
+    });
+    let hold = scanning.recv_timeout(Duration::from_secs(10)).unwrap();
+    c.status.lock().unwrap().dir = Some(tmp.0.clone());
+    drop(hold);
+    // Not for ever: a page that opened the pipe twice would wait for a writer that is gone.
+    let shown = answered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(shown.summary.frames, 1);
+    assert!(shown.usage.prunable_bytes > 0, "{:?}", shown.usage);
+}
+
+/// Whatever way the thread ends, a panic too.
+#[test]
+fn a_thread_that_panics_describes_no_folder_either() {
+    let status = Arc::new(Mutex::new(Status {
+        dir: Some(PathBuf::from("dataset")),
+        ..Status::default()
+    }));
+    let ended = Ended(status.clone());
+    let thread = std::thread::spawn(move || {
+        let _ended = ended;
+        panic!("a test");
+    });
+    assert!(thread.join().is_err());
+    assert_eq!(status.lock_recover().dir, None);
 }

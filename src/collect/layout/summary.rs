@@ -5,9 +5,11 @@ use super::index::INDEX_FILE;
 use super::names::{day_dirs_checked, parse_rel, resolve};
 use super::unread::index_lines;
 use crate::collect::record::{Bucket, IndexLine};
+use crate::sync::LockExt as _;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Newest frames per bucket kept in the [`Summary`] (thumbnails).
 pub const NEWEST_PER_BUCKET: usize = 8;
@@ -68,6 +70,30 @@ pub struct Summary {
     /// file and each folder that could not be read at all.
     #[serde(skip_serializing_if = "is_zero")]
     pub damaged_lines: u64,
+}
+
+/// A [`Summary`] and what it was read from.
+#[derive(Debug, Default)]
+pub(crate) struct Scan {
+    pub summary: Summary,
+    /// The day folders it got to, and how many bytes of each index it read: 0 when that was not
+    /// found, None when it could not be read.
+    pub days: BTreeMap<PathBuf, Option<u64>>,
+}
+
+/// The number of damaged index lines the log last told of, per dataset folder.
+static DAMAGED: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// A scan of `dir` found `lines` damaged lines: whether the log should say so, which is when their
+/// number changed. The same folder is scanned again and again: while another process writes there, and
+/// for each page that asks of a folder the collector does not have in use.
+fn tell_damaged(dir: &Path, lines: u64) -> bool {
+    let mut told = DAMAGED.lock_recover();
+    if lines == 0 {
+        told.remove(dir);
+        return false;
+    }
+    told.insert(dir.to_path_buf(), lines) != Some(lines)
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -131,17 +157,30 @@ impl Summary {
     /// camera or scene), are skipped and counted ([`Self::damaged_lines`]), as is an index file or a
     /// folder that cannot be read; the newest frames listed must still have their image.
     pub fn scan(dir: &Path) -> Self {
-        let mut s = Self::default();
-        let (days, unlisted) = day_dirs_checked(dir);
-        let mut unread = unlisted.len() as u64;
+        Self::scan_checked(dir).summary
+    }
+
+    /// [`Self::scan`], and what it read of each day. It ends between two days when the collector
+    /// thread it runs on is asked to stop ([`crate::collect::stop_requested`]); its half answer is of
+    /// no use then.
+    pub(crate) fn scan_checked(dir: &Path) -> Scan {
+        Self::scan_days(dir, day_dirs_checked(dir))
+    }
+
+    /// [`Self::scan_checked`] of the `(day folders, folders not listed)` of [`day_dirs_checked`].
+    pub(super) fn scan_days(dir: &Path, (days, unlisted): (Vec<PathBuf>, Vec<PathBuf>)) -> Scan {
+        let mut out = Scan::default();
+        let s = &mut out.summary;
         for day in days {
+            if crate::collect::stop_requested() {
+                return out;
+            }
             let date = day
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
                 .to_string();
             let index = index_lines(&day.join(INDEX_FILE));
-            unread += u64::from(index.failed.is_some());
             s.damaged_lines += index.damaged as u64;
             for line in index.lines {
                 if parse_rel(&line.rel(&date)).is_some() {
@@ -150,11 +189,13 @@ impl Summary {
                     s.damaged_lines += 1;
                 }
             }
+            out.days
+                .insert(day, index.failed.is_none().then_some(index.bytes));
         }
         for list in s.newest.values_mut() {
             list.retain(|f| resolve(dir, &f.rel, "jpg").is_some());
         }
-        if s.damaged_lines > 0 {
+        if tell_damaged(dir, s.damaged_lines) {
             tracing::warn!(
                 "{}: {} index line(s) could not be read (a crash or a full disk while writing?) \
                  and are skipped; those frames stay on disk but are not counted",
@@ -163,7 +204,28 @@ impl Summary {
             );
         }
         // The log names these itself ([`index_lines`], [`super::list`]).
-        s.damaged_lines += unread;
-        s
+        let unread = out.days.values().filter(|read| read.is_none()).count();
+        s.damaged_lines += (unlisted.len() + unread) as u64;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B4: the same damaged lines are told once, not at every scan; more or fewer are told again.
+    #[test]
+    fn damaged_lines_are_told_when_their_number_changes() {
+        let (a, b) = (
+            Path::new("no-such-dataset-a"),
+            Path::new("no-such-dataset-b"),
+        );
+        let told: Vec<bool> = [2, 2, 3, 3, 1, 0, 0, 1]
+            .into_iter()
+            .map(|n| tell_damaged(a, n))
+            .collect();
+        assert_eq!(told, [true, false, true, false, true, false, false, true]);
+        assert!(tell_damaged(b, 1), "each folder on its own");
     }
 }
