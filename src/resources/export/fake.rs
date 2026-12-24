@@ -1,7 +1,7 @@
 //! A fake toolchain for tests (no network, no Python): records commands and writes what the
 //! real tools would.
 
-use super::vc_runtime::{FileVersion, synthetic_dll};
+use super::vc_files::{FileVersion, synthetic_dll};
 use super::*;
 use std::sync::atomic::AtomicUsize;
 

@@ -17,7 +17,7 @@
 //!   source). On Linux and Windows torch comes from the PyTorch CPU index. On Windows the export
 //!   also needs a current Microsoft Visual C++ runtime (PyTorch: `msvcp140.dll` 14.40+); when the
 //!   system's is older, `tool:vc-runtime` (Microsoft-signed DLLs from the `msvc-runtime` wheel,
-//!   each SHA-256 checked) is copied next to the export's own Python (see [`vc_runtime`]).
+//!   each SHA-256 checked) is copied next to the export's own Python (see [`vc_files`]).
 //! - **Pinned weights and code**: the catalog's parts (`.pt`, or `model.safetensors` +
 //!   `config.json`) downloaded and verified by the download manager into
 //!   `tools/export-weights/<name>/`; for DEIMv2 also `tool:deimv2-src`, the official source at a
@@ -345,7 +345,7 @@ fn env_ready(paths: &Paths, platform: Platform, lock: &PackageLock) -> bool {
 fn base_python_present(env: &Path) -> bool {
     std::fs::read_to_string(env.join("pyvenv.cfg"))
         .ok()
-        .and_then(|text| vc_runtime::pyvenv_home(&text))
+        .and_then(|text| vc_files::pyvenv_home(&text))
         .is_some_and(|home| home.is_dir())
 }
 
@@ -814,7 +814,7 @@ mod stages;
 #[cfg(test)]
 mod tests;
 pub mod train;
-pub mod vc_runtime;
+pub mod vc_files;
 
 pub use exporter::*;
 pub(crate) use leftovers::{export_staging_stem, sweep_leftovers};

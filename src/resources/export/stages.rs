@@ -27,7 +27,7 @@ impl ExportJob {
             paths,
             platform: Platform::current(),
             timeouts: Timeouts::default(),
-            system_dir: vc_runtime::system_dir(),
+            system_dir: vc_files::system_dir(),
             task: "export",
         }
     }
@@ -107,7 +107,7 @@ fn python_cmd(job: &ExportJob, stage: Stage, timeout: Duration, args: Vec<OsStri
 fn explained(
     e: anyhow::Error,
     job: &ExportJob,
-    msvcp140: Option<vc_runtime::FileVersion>,
+    msvcp140: Option<vc_files::FileVersion>,
     python_script: bool,
 ) -> anyhow::Error {
     failure::explain(
@@ -475,7 +475,7 @@ pub(crate) fn prepare_env(
     report: &mut dyn FnMut(Progress<'_>),
     cancel: &AtomicBool,
     current: &mut Option<Stage>,
-) -> Result<Option<vc_runtime::FileVersion>> {
+) -> Result<Option<vc_files::FileVersion>> {
     let p = &job.paths;
     let (os, arch) = (job.platform.os, job.platform.arch);
     let windows = os == "windows";
@@ -643,7 +643,7 @@ pub(crate) fn prepare_env(
     let mut msvcp140 = None;
     if windows {
         enter!(Stage::Runtime, Some(0), "probing the installed runtime");
-        let found = vc_runtime::ensure(job, fetcher, report, cancel)?;
+        let found = vc_files::ensure(job, fetcher, report, cancel)?;
         msvcp140 = found
             .iter()
             .find(|f| f.name == "msvcp140.dll")

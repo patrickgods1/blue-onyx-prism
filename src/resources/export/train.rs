@@ -210,7 +210,7 @@ pub fn env_job(paths: &TrainPaths, resource: &'static Resource, platform: Platfo
         paths: paths.export.clone(),
         platform,
         timeouts: Timeouts::default(),
-        system_dir: vc_runtime::system_dir(),
+        system_dir: vc_files::system_dir(),
         task: SETUP_TASK,
     }
 }
@@ -228,10 +228,10 @@ pub(crate) fn prepare_train_env(
     fetcher: &dyn Fetcher,
     report: &mut dyn FnMut(Progress<'_>),
     cancel: &AtomicBool,
-) -> Result<Option<vc_runtime::FileVersion>, ExportError> {
+) -> Result<Option<vc_files::FileVersion>, ExportError> {
     let mut current = None;
     let (os, arch) = (job.platform.os, job.platform.arch);
-    let result = (|| -> Result<Option<vc_runtime::FileVersion>> {
+    let result = (|| -> Result<Option<vc_files::FileVersion>> {
         let lock = train_lock(os, arch, lane).ok_or_else(|| {
             anyhow!(
                 "no training environment for {os}/{arch} with {}: training needs an NVIDIA GPU on \

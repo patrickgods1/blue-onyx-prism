@@ -1587,19 +1587,19 @@ fn legacy_toolchain_is_replaced() {
 }
 
 /// A System32 stand-in holding every pinned runtime DLL at `v` (msvcp140 family; minus `skip`).
-fn system32(root: &Path, v: vc_runtime::FileVersion, skip: &[&str]) -> PathBuf {
+fn system32(root: &Path, v: vc_files::FileVersion, skip: &[&str]) -> PathBuf {
     let dir = root.join("System32");
     std::fs::create_dir_all(&dir).unwrap();
     for (name, _, _) in catalog::VC_RUNTIME_DLLS {
         if !skip.contains(name) {
-            std::fs::write(dir.join(name), vc_runtime::synthetic_dll(v)).unwrap();
+            std::fs::write(dir.join(name), vc_files::synthetic_dll(v)).unwrap();
         }
     }
     dir
 }
 
-const OLD_RUNTIME: vc_runtime::FileVersion = vc_runtime::FileVersion([14, 26, 28720, 3]);
-const NEW_RUNTIME: vc_runtime::FileVersion = vc_runtime::FileVersion([14, 50, 35719, 0]);
+const OLD_RUNTIME: vc_files::FileVersion = vc_files::FileVersion([14, 26, 28720, 3]);
+const NEW_RUNTIME: vc_files::FileVersion = vc_files::FileVersion([14, 50, 35719, 0]);
 
 fn lines_of(
     fake: &Fake,
@@ -1647,8 +1647,8 @@ fn windows_old_runtime_gets_the_private_copy() {
         std::fs::canonicalize(root.join("tools/python").join(super::fake::FAKE_PYTHON)).unwrap();
     for (name, _, _) in catalog::VC_RUNTIME_DLLS {
         assert_eq!(
-            vc_runtime::file_version(&base.join(name)),
-            Some(vc_runtime::FileVersion::PIN),
+            vc_files::file_version(&base.join(name)),
+            Some(vc_files::FileVersion::PIN),
             "{name}"
         );
     }
@@ -1880,10 +1880,9 @@ fn removing_the_toolchain_makes_the_training_env_not_ready() {
 
     // Only the base Python goes (what a removal on Windows that kept the copied launcher, or a
     // user, leaves): not ready.
-    let home = vc_runtime::pyvenv_home(
-        &std::fs::read_to_string(tp.export.env.join("pyvenv.cfg")).unwrap(),
-    )
-    .unwrap();
+    let home =
+        vc_files::pyvenv_home(&std::fs::read_to_string(tp.export.env.join("pyvenv.cfg")).unwrap())
+            .unwrap();
     std::fs::remove_dir_all(&home).unwrap();
     assert!(tp.export.env_python(false).is_file(), "the launcher stays");
     assert!(!train::train_env_ready(&tp, LINUX, lane), "dangling env");

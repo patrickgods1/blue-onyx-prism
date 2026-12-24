@@ -260,7 +260,7 @@ pre { background: var(--code-bg); padding: var(--sp-3) var(--sp-4); border-radiu
 .facts { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-6); }
 .facts .k { color: var(--muted); }
 /* Home's first line (Ready / Not ready: why) and the banner under it when the default model
-   cannot serve, with its fix links (src/server/home.rs). */
+   cannot serve, with its fix links (the page is in src/server/home.rs). */
 .home-status { font-size: var(--fs-lg); font-weight: 600; margin: 0 0 var(--sp-3); }
 .home-status.is-ready { color: var(--ok-fg); }
 .home-status.not-ready { color: var(--err-fg); }

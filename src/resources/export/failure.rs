@@ -3,7 +3,7 @@
 //! from its last output lines ([`ChildFailed::lines`]) into a message with the likely cause and
 //! the next action. Pure; an unclassified failure keeps the plain "failed; last output" text.
 
-use super::vc_runtime::{FileVersion, VC_REDIST_URL, torch_min};
+use super::vc_files::{FileVersion, VC_REDIST_URL, torch_min};
 use super::*;
 
 /// What the classifier knows besides the output.
