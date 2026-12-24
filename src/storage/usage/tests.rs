@@ -771,6 +771,59 @@ fn run_folders_no_record_names_count_together() {
     assert_eq!(r.data_bytes, 1303);
 }
 
+/// The Config page saves a folder in the data folder with its full path. Not made yet, or deleted by
+/// hand, it is empty: no drive is missing.
+#[test]
+fn a_full_path_in_the_data_folder_that_was_never_made_is_empty() {
+    let root = crate::test_dirs::TempDir::new("usage-never-made");
+    let mut c = settings_at(&root).config().clone();
+    c.training.dir = Some(root.join("a/b/training"));
+    c.models_dir = root.join("a/b/models");
+    let s = Settings::for_config(&c);
+    let r = measure(&s, &[]);
+    for id in ["runs", "models"] {
+        assert_eq!(size_of_row(&r, id), Some(0), "{id}: {}", row(&r, id).note);
+    }
+    put(&root.join("a/b/models/m.onnx"), 7);
+    assert_eq!(size_of_row(&measure(&s, &[]), "models"), Some(7));
+    std::fs::remove_dir_all(root.join("a")).unwrap();
+    assert_eq!(size_of_row(&measure(&s, &[]), "models"), Some(0));
+    // Written as if it were in the data folder, and beside it.
+    c.models_dir = root.join("../usage-never-made-gone/models");
+    let r = measure(&Settings::for_config(&c), &[]);
+    assert_eq!(size_of_row(&r, "models"), None);
+}
+
+/// A run folder that is gone has no resolved path. It took the note from the whole row where the
+/// data folder is reached through a link (on Windows everywhere: a resolved path starts with `\\?\`).
+#[test]
+fn a_deleted_run_folder_does_not_hide_where_the_runs_are() {
+    let root = crate::test_dirs::TempDir::new("usage-run-gone");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let data = root.join("link");
+    crate::test_dirs::link_dir(&root.join("data"), &data);
+    let mut c = settings_at(&data).config().clone();
+    c.collect.dir = Some(data.join("ds"));
+    c.training.dir = Some(data.join("ds/training"));
+    let recipe =
+        crate::training::TrainRecipe::new(crate::resources::catalog::TrainFamily::Yolo26, "n")
+            .unwrap();
+    let run = |id: &str| -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": "my-model", "created": "",
+            "request": {"recipe": recipe, "datasets": []},
+            "device": "mps", "state": "done", "stage": null, "step": 8, "steps": 8,
+            "percent": 100, "detail": "", "run_dir": data.join("ds/training").join(id)
+        }))
+        .unwrap()
+    };
+    put(&data.join("ds/training/r1/train.log"), 5);
+    let r = measure(&Settings::for_config(&c), &[run("r1"), run("r2")]);
+    assert_eq!(size_of_row(&r, "runs"), Some(5));
+    let note = &row(&r, "runs").note;
+    assert!(note.starts_with("included in Dataset folder"), "{note}");
+}
+
 /// A chosen training or models folder whose drive is gone is not empty either.
 #[test]
 fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
@@ -783,8 +836,9 @@ fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
     for id in ["runs", "models"] {
         assert_eq!(size_of_row(&r, id), Some(0), "{id}");
     }
-    c.training.dir = Some(root.join("drive/training"));
-    c.models_dir = root.join("drive/models");
+    let elsewhere = crate::test_dirs::TempDir::new("usage-gone-drive");
+    c.training.dir = Some(elsewhere.join("drive/training"));
+    c.models_dir = elsewhere.join("drive/models");
     let r = measure(&Settings::for_config(&c), &[]);
     for (id, what) in [
         ("runs", "The training folder"),
@@ -793,8 +847,8 @@ fn a_training_or_models_folder_whose_drive_is_gone_is_unknown() {
         assert_eq!(size_of_row(&r, id), None, "{id}");
         assert!(row(&r, id).note.starts_with(what), "{}", row(&r, id).note);
     }
-    put(&root.join("drive/training/20261101-a/train.log"), 5);
-    put(&root.join("drive/models/m.onnx"), 7);
+    put(&elsewhere.join("drive/training/20261101-a/train.log"), 5);
+    put(&elsewhere.join("drive/models/m.onnx"), 7);
     let r = measure(&Settings::for_config(&c), &[]);
     assert_eq!(size_of_row(&r, "unlisted-runs"), Some(5));
     assert_eq!(size_of_row(&r, "models"), Some(7));

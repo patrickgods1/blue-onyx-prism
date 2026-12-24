@@ -38,7 +38,7 @@ use crate::sync::LockExt;
 use crate::training::service::RunRecord;
 use count::{Disk, Kind, Used};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,7 +69,9 @@ pub struct Item {
     /// [`rebuilt_item`]); counted in [`Report::rebuilt_bytes`]. Never in the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rebuilt: bool,
-    /// The folders a "your data" row counts, as [`count::real`] writes them ([`note_nested`]).
+    /// The folders a "your data" row counts that are there, as [`count::real`] writes them
+    /// ([`note_nested`]). One that is gone holds nothing, and could not be compared with the others:
+    /// its path cannot be resolved.
     #[serde(skip)]
     dirs: Vec<PathBuf>,
 }
@@ -149,7 +151,11 @@ impl Item {
     }
 
     fn dirs(mut self, dirs: &[PathBuf]) -> Self {
-        self.dirs = dirs.iter().map(|d| count::real(d)).collect();
+        self.dirs = dirs
+            .iter()
+            .filter(|d| d.exists())
+            .map(|d| count::real(d))
+            .collect();
         self
     }
 
@@ -794,10 +800,13 @@ fn dataset_items(s: &Settings, disk: &mut Disk) -> Vec<Item> {
     out
 }
 
-/// [`folder_problem`] of the folder the setting `chosen` names (`dir`): one with a full path may be
-/// on a drive that is gone; any other is in the data folder, and not made yet when it is not there.
-fn chosen_folder_problem(what: &str, chosen: Option<&Path>, dir: &Path) -> Option<String> {
-    let absent = if chosen.is_some_and(Path::is_absolute) {
+/// [`folder_problem`] of the training or models folder `dir`: in the data folder it is not made yet
+/// when it is not there; anywhere else it may be on a drive that is gone. How the setting is written
+/// does not tell: the Config page saves a full path for a folder in the data folder too.
+fn chosen_folder_problem(config: &crate::config::Config, what: &str, dir: &Path) -> Option<String> {
+    let in_root = config.relative_to_data_root(dir);
+    let leads_out = in_root.components().any(|c| c == Component::ParentDir);
+    let absent = if in_root.is_absolute() || leads_out {
         Absent::MakeInParent
     } else {
         Absent::Make
@@ -960,17 +969,15 @@ pub fn measure(s: &Settings, runs: &[RunRecord]) -> Report {
             .action("remove"),
         );
     }
-    let chosen = config.training.dir.as_deref();
-    match chosen_folder_problem("The training folder", chosen, &training) {
+    match chosen_folder_problem(config, "The training folder", &training) {
         Some(why) => data.push(Item::unknown("runs", "Training runs", &training, &why)),
         None => {
             run_items(runs, &mut disk, &mut data, &training);
             data.extend(unlisted_runs_item(&training, runs, &mut disk));
         }
     }
-    let chosen = Some(config.models_dir.as_path());
     data.push(
-        match chosen_folder_problem("The models folder", chosen, &models) {
+        match chosen_folder_problem(config, "The models folder", &models) {
             Some(why) => Item::unknown("models", "Models", &models, &why),
             None => {
                 let dirs = std::slice::from_ref(&models);
