@@ -25,8 +25,8 @@ env:
   BOP_REQUIRE_PYTHON: "1"
   # The same for `node` (tests/it/js_rules.rs); the hosted images have it.
   BOP_REQUIRE_NODE: "1"
-  # The release build here is only tested with: what ships is built with thin LTO (Cargo.toml) by
-  # packaging.yml and release.yml. For the whole workflow, not one step: the later `cargo run --release`
+  # The release build here is only tested with: release.yml builds what ships, with thin LTO (Cargo.toml),
+  # and packaging.yml builds the same to test it. For the whole workflow, not one step: the later `cargo run --release`
   # steps would build again with other settings. "off", because `false` still means thin local LTO.
   CARGO_PROFILE_RELEASE_LTO: "off"
 
@@ -48,6 +48,8 @@ jobs:
         os: [windows-latest, ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the parent on main, for the last steps of a move/ branch
       # The Ubuntu runner reached 793 MB free in this job, which failed tests.
       - name: Free disk space
         if: runner.os == 'Linux'
@@ -246,6 +248,27 @@ jobs:
             --model target/release/models/IPcam-general.onnx --family yolo5 --device ort:directml \
             --onnxruntime-dir "$BOP_CI_RUNTIMES/onnxruntime-directml" --openvino-dir "$BOP_CI_RUNTIMES/openvino" \
             --cache-dir target/release/cache
+      # A branch named move/... (docs/DEVELOPMENT.md "Move pull requests"): what this commit has, then what its
+      # parent on main has, for the job `move-check`. Last, because the second list needs the parent checked out
+      # and built. In place: from a second folder with this target folder cargo may reuse this commit's
+      # programs, and debug builds read assets/ from where they were built, so new would be compared with new.
+      - name: List the tests and served files of both commits
+        if: startsWith(github.head_ref, 'move/')
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          mkdir -p dist/move-tools
+          cp scripts/ci/check_move.py dist/move-tools/
+          python -I dist/move-tools/check_move.py snapshot ci dist/move/new
+          git checkout --detach HEAD^1
+          python -I dist/move-tools/check_move.py snapshot ci dist/move/old
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.head_ref, 'move/')
+        with:
+          name: move-ci-${{ runner.os }}
+          path: dist/move
+          if-no-files-found: error
       - name: Disk space at the end
         if: ${{ always() && runner.os == 'Linux' }}
         run: df -h .
@@ -293,3 +316,33 @@ jobs:
       - name: The shipped README's pinned links
         if: ${{ !cancelled() }}
         run: python3 -I scripts/docs/pin_readme.py --self-test
+
+  # For branches named move/...: compares the lists that `check` made. Of its own, so that an edited pull
+  # request text needs only this job again. Skipped for every other run, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (tests, served files)
+    needs: check
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: move-ci-*
+          path: dist/move
+          merge-multiple: true
+      - name: Read the pull request's text
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > dist/move-allow.md
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare ci dist/move/old dist/move/new --allow dist/move-allow.md

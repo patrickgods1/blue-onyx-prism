@@ -78,6 +78,8 @@ jobs:
             label: macos-aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the parent on main, for the last steps of a move/ branch
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.0 # keep equal to rust-toolchain.toml
@@ -301,3 +303,67 @@ jobs:
             dist/*.pkg
             dist/*.log
           if-no-files-found: ignore
+      # A branch named move/... (docs/DEVELOPMENT.md "Move pull requests"): the files in the archive and the
+      # installers made above, then in those the scripts of the parent on main make, for the job `move-check`.
+      # Last, because the parent is checked out in place. packaging/ is cleaned of what this commit's scripts
+      # generated. The lists hold no contents, so this commit's programs do for both, except the CLI, which
+      # writes openvino/, onnxruntime/ and the Visual C++ files itself: the parent's is built when the code that
+      # decides which files (src/resources, src/setup_*) or a dependency differs. Limit: twice that
+      # build (up to 21 minutes, 28 without a cache); with it the job takes up to about 70 of its 90.
+      - name: List the package files of both commits
+        if: startsWith(github.head_ref, 'move/')
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 || command -v python)"
+          mkdir -p dist/move-tools
+          cp scripts/ci/check_move.py packaging/windows/msi-files.ps1 packaging/windows/msi-edit.ps1 dist/move-tools/
+          "$PY" -I dist/move-tools/check_move.py snapshot packaging dist/move/new dist
+          MERGE="$(git rev-parse HEAD)"
+          git checkout --detach HEAD^1
+          git clean -fdXq packaging
+          # 0: nothing differs, 1: something does, any other: git failed.
+          RC=0
+          git diff --quiet HEAD "$MERGE" -- src/resources 'src/setup_*' Cargo.toml Cargo.lock || RC=$?
+          case "$RC" in
+            0) echo "The parent's CLI writes the same files: not built." ;;
+            1) cargo build --release --locked --bin blue-onyx-prism --target ${{ matrix.target }} ;;
+            *) echo "::error::git diff failed ($RC)" >&2; exit 1 ;;
+          esac
+          packaging/release/stage-archive.sh ${{ matrix.target }} "dist/base/archive/$NAME"
+          if [ "$RUNNER_OS" != Windows ]; then
+            packaging/release/pack-archive.sh "dist/base/archive/$NAME"
+          fi
+          packaging/build-installers.sh ${{ matrix.target }} dist/base
+          "$PY" -I dist/move-tools/check_move.py snapshot packaging dist/move/old dist/base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.head_ref, 'move/')
+        with:
+          name: move-packaging-${{ runner.os }}
+          path: dist/move
+          if-no-files-found: error
+
+  # For branches named move/...: compares the lists that `installers` made. Of its own, so that an edited pull
+  # request text needs only this job again. Skipped for every other run, which the release gate
+  # (packaging/release/ci_green.py) accepts.
+  move-check:
+    name: move-check (package files)
+    needs: installers
+    if: startsWith(github.head_ref, 'move/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: move-packaging-*
+          path: dist/move
+          merge-multiple: true
+      - name: Compare
+        run: python3 -I scripts/ci/check_move.py compare packaging dist/move/old dist/move/new

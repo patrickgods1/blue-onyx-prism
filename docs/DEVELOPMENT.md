@@ -84,9 +84,10 @@ The CI jobs:
 
 | Job | What it runs |
 |---|---|
-| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `packaging.yml` and `release.yml` build what ships, with thin LTO), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
+| `build-test` (one per OS) | Python self-tests, rustfmt, clippy (also OpenVINO-only), unit tests, a release build to test with (without LTO; `release.yml` builds what ships, with thin LTO, and `packaging.yml` builds the same to test it), integration tests with real models, CPU smoke tests per runtime (CoreML on macOS, DirectML on Windows) |
 | `lint-js` | ESLint over `assets/`, pinned in `package-lock.json` |
 | `supply-chain` | cargo-deny, `THIRD_PARTY_LICENSES.md` against `Cargo.lock` (`python3 -I scripts/gen_third_party.py --check`), Python pins (`check_deps.py consistency`), doc links and source paths (`check_refs.py --check`), README charts (`gen_readme_charts.py --check`), the shipped README's pinned links |
+| `move-check` (here and in `packaging.yml`) | Only for branches named `move/...`, skipped for all others: nothing got lost in a [move pull request](#move-pull-requests) |
 
 `packaging.yml` builds and smoke-tests the native installers, upgrades published ones to them and tests the
 service install of the release archive (on Windows its scripts with this build's programs, not the `.zip`), on
@@ -100,6 +101,71 @@ pinned download URL weekly and opens an issue when one fails. Python dependency 
 The workflows save build caches only on main; a pull request restores them, and `release.yml` uses none. A
 newer push to a pull request cancels its older runs of `ci.yml`, `packaging.yml` and `docker.yml`; a newer
 push never cancels runs on main.
+
+### Move pull requests
+
+A pull request that only moves code comes from a branch named `move/...`. Beside the move it changes only what
+names the moved files (docs, module maps, workflow `paths:`), never behaviour. For such a branch the job
+`move-check` (`scripts/ci/check_move.py`) compares the merge that CI tests with its parent on main, and fails
+on every difference in:
+
+- the tests on each system, and on Linux also those of the OpenVINO-only build: the last part of each name,
+  whether it is ignored, and whether CI skips it (`measure_` anywhere in its full name). A renamed module is
+  no difference; one of two tests with the same name lost is;
+- the files served under `/static/` and the root icons (Linux): type and SHA-256;
+- the files in the release archive and in the deb, rpm, pkg and MSI: paths, and modes and owners where the
+  format has them. For the deb, rpm and pkg the install scripts too, for the MSI the files only.
+
+`build-test` and `installers` make both lists in their last steps, first the pull request's, then, with the
+parent checked out in place, main's. Each list names its commit, and lists of any other two commits are
+refused. The package lists are made by each commit's scripts with the pull request's programs. Only the CLI,
+which writes the runtimes into the archive, is built for main too, when `src/resources/`, `src/setup_*` or a
+dependency differs. `packaging/release/stage-archive.sh`, `packaging/release/pack-archive.sh` and
+`packaging/build-installers.sh` must stay where they are, with the same arguments. When `packaging.yml` does
+not run on the pull request, no file it packs from changed, and there is nothing to compare.
+
+A served file changes only because a page script is split, or because a comment in it names a file that moved.
+Name each in one block in the pull request's text, then run `move-check` again; the other jobs need not run:
+
+````text
+```move-allow
+changed /static/review.js
+added /static/review-save.js
+changed /static/style.css
+```
+````
+
+`changed` is for `.js` and `.css`, `added` and `removed` for `.js` only. The block must match what happened
+exactly: a line for something that did not happen fails too. A block inside a comment or another code block
+does not count. The job's log shows the diff of every file allowed to change. Nothing else can be allowed: a
+pull request that drops, adds or renames a test, or changes what a package holds, is no move.
+
+What the check does not see, so a reviewer must (`git diff --color-moved`):
+
+- behaviour, and the content of a test whose name stays;
+- a lost test, when the same pull request adds one with the same last name;
+- the checks that `scripts/ci/python_self_tests.sh` runs;
+- pages (`templates/`) and routes outside `/static/`, but for the root icons;
+- a runtime file missing from the archive because of code outside `src/resources/` and `src/setup_*`, such as
+  the options `src/bin/blue_onyx_prism.rs` passes on: then both lists come from the pull request's CLI;
+- code behind a `cfg` for a system without a runner (Linux on ARM, for example), and the OpenVINO-only tests
+  of Windows and macOS;
+- the scripts a release build embeds: the served files are those of the debug build, which reads `assets/`;
+- the content of the packed files;
+- the MSI's custom actions, service, firewall rules, shortcuts and registry values.
+  `packaging/windows/smoke-test.ps1` (packaging.yml) checks most of them on an installed MSI, but not that the
+  service starts with Windows, its restart delays, where the shortcuts lead, the event log source after the
+  install, the registry values `Installer` and `StartMenu`, and that setup closes the tray.
+
+The check is there for the split of the large files and is removed once that is done. Then these go:
+
+- `scripts/ci/check_move.py`, its line in `scripts/ci/python_self_tests.sh`, and
+  `packaging/windows/msi-files.ps1`;
+- the test `served_files_snapshot` (`src/server/pages.rs`);
+- in `ci.yml` and `packaging.yml`: the job `move-check`, the two steps for `move/` branches that end the job
+  before it, and `fetch-depth: 2`;
+- this section with its row in the jobs table, and the lines about it in `CLAUDE.md` and
+  [ARCHITECTURE.md](ARCHITECTURE.md#packaging-and-services).
 
 ## Tests
 

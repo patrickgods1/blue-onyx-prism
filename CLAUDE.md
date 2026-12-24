@@ -190,6 +190,9 @@ and its context are in the linked section.
   without what it needs. `common::temp_dir` returns a guard that removes the folder (keep with
   `BOP_KEEP_TEST_DIRS=1`). `measure_review_walks_on_a_big_folder` (`BOP_WALK_FRAMES=10000,50000`) measures the review
   queue.
+- A pull request that only moves code comes from a branch named `move/...`. Beside the move it changes only what names
+  the moved files (docs, module maps, workflow `paths:`), never behaviour. CI (job `move-check`) then fails on a lost
+  test, served file or packaged file (`docs/DEVELOPMENT.md` "Move pull requests").
 - When proving a test can fail, mutate a private copy with its own target dir, never a checkout other agents build from.
 - Disk trap: `cargo clean` wipes data roots under `target/` (here `target/release` holds the OpenVINO / ORT libs, the
   training env, weights such as SAM 3's 3.4 GB, the config, and any dataset or training folder placed there). Do not
