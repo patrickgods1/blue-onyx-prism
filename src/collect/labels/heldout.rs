@@ -42,7 +42,7 @@ pub const VERSION: u32 = 1;
 /// Fewest held-out camera days wanted per camera of an export: one day of a camera says little
 /// (a single day's weather and light), two give its score a second, unrelated look.
 pub const MIN_HELDOUT_DAYS_PER_CAMERA: usize = 2;
-/// Longest wait for [`LOCK_FILE`]. An update holds it for milliseconds; running out means a
+/// Longest wait for [`LOCK_FILE`]. An update holds it for a moment; running out means a
 /// stopped process, and the export is refused rather than decided on a list that may be changing.
 pub const LOCK_WAIT: Duration = Duration::from_secs(30);
 
