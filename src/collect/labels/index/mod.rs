@@ -124,6 +124,8 @@ struct State {
     /// The day folders as last walked.
     days: HashMap<String, DayStat>,
     queue: QueueStat,
+    /// Scene and camera folders the last look could not list.
+    unlisted: u64,
     /// An index line names a frame of another folder: only a walk of everything is exact.
     foreign: bool,
 }
@@ -141,10 +143,11 @@ impl State {
         shard.rows.get(at)
     }
 
-    /// `layout::damaged_lines`.
+    /// `layout::damaged_lines`, and 1 for each file and folder that could not be read at all, which the
+    /// walk counts in [`queue::Queue::unreadable`].
     fn damaged(&self, all_days: bool) -> u64 {
         let days: u64 = if all_days {
-            self.days.values().map(|d| d.damaged).sum()
+            self.days.values().map(|d| d.damaged).sum::<u64>() + self.unlisted
         } else {
             0
         };
@@ -242,7 +245,7 @@ impl Index {
     }
 
     /// The most bytes the index may take ([`Timing::ceiling`]; a test can lower it for a running
-    /// index, [`tests::set_ceiling_now`]).
+    /// index, `tests::set_ceiling_now`).
     fn ceiling(&self) -> usize {
         #[cfg(test)]
         if let Some(ceiling) = tests::ceiling_now(&self.dir) {
@@ -577,7 +580,7 @@ static HUB: Mutex<Hub> = Mutex::new(Hub {
 static CHANGED: Condvar = Condvar::new();
 
 /// Whether `a` and `b` share the one index: always outside tests, which run side by side, each
-/// folder its own unless a test puts folders together ([`tests::force_together`]).
+/// folder its own unless a test puts folders together (`tests::force_together`).
 fn same_group(a: &Path, b: &Path) -> bool {
     #[cfg(test)]
     return tests::same_group(a, b);

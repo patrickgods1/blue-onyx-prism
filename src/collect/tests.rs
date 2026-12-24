@@ -568,3 +568,42 @@ fn a_clean_up_that_waits_ends_with_the_thread() {
         c.status.lock().unwrap().busy.is_none()
     });
 }
+
+/// N86: settings changed after a disk stop start the collector again, and the page says so at once,
+/// also when the next frame is one no bucket wants.
+#[test]
+fn a_settings_change_after_a_disk_stop_shows_at_once() {
+    use std::sync::atomic::AtomicU64;
+    let dir = Tmp::new();
+    let c = Collector::new();
+    let free = Arc::new(AtomicU64::new(1024 * 1024));
+    let probe = free.clone();
+    let mut st = store::Store::with_probe(
+        c.status.clone(),
+        Box::new(move |_| Some(probe.load(Ordering::Relaxed))),
+    );
+    let (mut last, mut last_prune) = (None, Instant::now());
+    let mut send = |f: Frame| {
+        dispatch(&mut st, Msg::Frame(Box::new(f)), &mut last, &mut last_prune);
+    };
+    send(person_frame(&dir.0, "r1"));
+    let page = |s: &CollectSettings| (c.status_for(s).disabled, c.brief_for(s).disabled);
+    let (full, brief) = page(&settings_for(&dir.0));
+    assert!(full.unwrap().contains("low disk space"));
+    assert!(brief.is_some());
+    free.store(u64::MAX / 2, Ordering::Relaxed);
+    let mut changed = settings_for(&dir.0);
+    changed.max_bytes += 1;
+    // Nothing found in it, and that bucket is off.
+    changed.buckets.empty.enabled = false;
+    let mut nothing = person_frame(&dir.0, "r2");
+    nothing.record.record.raw.clear();
+    nothing.record.record.predictions.clear();
+    nothing.settings = Arc::new(changed.clone());
+    send(nothing);
+    assert_eq!(page(&changed), (None, None));
+    assert!(
+        c.status.lock().unwrap().last_saved_at.is_none(),
+        "not saved"
+    );
+}

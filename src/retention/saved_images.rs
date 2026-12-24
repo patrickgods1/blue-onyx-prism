@@ -174,7 +174,7 @@ fn delete_planned(
     report
 }
 
-/// Folder settings the sweeper already warned about ([`refused_folder`]), once per process.
+/// Folders [`refused_folder`] already warned about, once per process.
 static REFUSED_WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether retention (the sweeper and the image writer's own prune, `worker/save.rs`) leaves the

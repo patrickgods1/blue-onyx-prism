@@ -16,6 +16,8 @@
 //! Scans re-read a day when its folder's time, or its index file's length or time, moved. A label
 //! file replaced by a rename moves the folder's time; one edited in place does not, and neither
 //! does anything on a file system with unreliable folder times: the walk of everything is for that.
+//! An index file or review queue that could not be read counts as moved, so every scan tries it again
+//! until it reads; answers count it as unreadable meanwhile.
 //!
 //! A walk after the first build adds up its new shards as each finishes ([`Budget`]): past the
 //! ceiling the index is dropped there, so the walk never holds the rows that serve plus a whole
@@ -244,7 +246,8 @@ impl Index {
         self.begin_walk();
         let now = self.now();
         let queue = walk::read_queue(&self.dir, now);
-        let days = walk::read_all_days(&self.dir, now);
+        let (days, unlisted) = walk::read_all_days(&self.dir, now);
+        self.set_unlisted(unlisted);
         let (candidates, stats) = walk::candidates_of(queue.lines, days);
         self.total.store(candidates.len() as u64, Ordering::Release);
         self.swap(Swap {
@@ -322,7 +325,8 @@ impl Index {
         self.begin_walk();
         let now = self.now();
         let queue = walk::read_queue(&self.dir, now);
-        let days = walk::read_all_days(&self.dir, now);
+        let (days, unlisted) = walk::read_all_days(&self.dir, now);
+        self.set_unlisted(unlisted);
         let (candidates, stats) = walk::candidates_of(queue.lines, days);
         self.total.store(candidates.len() as u64, Ordering::Release);
         let threads = parallel::walk_threads_over(candidates.len());
@@ -403,10 +407,16 @@ impl Index {
         changed
     }
 
+    /// How many scene and camera folders the walk could not list: their days are missing.
+    fn set_unlisted(&self, unlisted: u64) {
+        self.state.write_recover().unlisted = unlisted;
+    }
+
     fn pass_scan(self: &Arc<Self>, before_swap: &dyn Fn()) {
         let now = self.now();
         let queue_now = walk::QueueStat::of(&self.dir, now);
-        let on_disk = walk::stat_days(&self.dir, now);
+        let (on_disk, unlisted) = walk::stat_days(&self.dir, now);
+        self.set_unlisted(unlisted);
         let queue_old = self.state.read_recover().queue;
         if queue_now.changed_from(&queue_old) {
             if let Some(c) = HUB.lock_recover().of(self) {
@@ -424,8 +434,12 @@ impl Index {
         }
         self.begin_walk();
         let queue = walk::read_queue(&self.dir, now);
+        // A day no folder lists is gone; while one could not be listed, the walk does not know its days
+        // either, though they could be read here.
+        let listed = |key: &String| unlisted == 0 || on_disk.iter().any(|(day, _)| day == key);
         let reads: Vec<DayRead> = walking
             .iter()
+            .filter(|key| listed(key))
             .filter_map(|key| walk::read_day(&self.dir, key, now))
             .collect();
         if reads.iter().any(DayRead::foreign) {
@@ -441,7 +455,8 @@ impl Index {
                     (key.clone(), stat)
                 })
                 .collect(),
-            queue: None,
+            // The rows are then made without the queue's lines: seen to again at the next scan.
+            queue: queue.failed.then_some(queue.stat),
             last: true,
             ..Swap::default()
         };

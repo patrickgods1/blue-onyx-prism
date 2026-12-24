@@ -2,8 +2,8 @@
 //! ([`Summary::scan`]) and kept current by the collector ([`Summary::add`]).
 
 use super::index::INDEX_FILE;
-use super::lines::read_lines;
-use super::names::{day_dirs, parse_rel, resolve};
+use super::names::{day_dirs_checked, parse_rel, resolve};
+use super::unread::index_lines;
 use crate::collect::record::{Bucket, IndexLine};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -64,7 +64,8 @@ pub struct Summary {
     pub by_label: BTreeMap<String, BTreeMap<String, u64>>,
     /// Newest frames per bucket, newest first.
     pub newest: BTreeMap<Bucket, VecDeque<FrameRef>>,
-    /// Index lines a scan could not read ([`read_lines`]): frames it does not count.
+    /// What a scan could not read, so frames it does not count: index lines, and 1 for each index
+    /// file and each folder that could not be read at all.
     #[serde(skip_serializing_if = "is_zero")]
     pub damaged_lines: u64,
 }
@@ -127,17 +128,20 @@ impl Summary {
 
     /// Rebuild from every `<scene>/<camera>/<date>/index.jsonl` under `dir` (a missing folder
     /// is an empty dataset). Lines that do not parse, or name no place a frame can be in (a damaged
-    /// camera or scene), are skipped and counted ([`Self::damaged_lines`]); the newest frames listed
-    /// must still have their image.
+    /// camera or scene), are skipped and counted ([`Self::damaged_lines`]), as is an index file or a
+    /// folder that cannot be read; the newest frames listed must still have their image.
     pub fn scan(dir: &Path) -> Self {
         let mut s = Self::default();
-        for day in day_dirs(dir) {
+        let (days, unlisted) = day_dirs_checked(dir);
+        let mut unread = unlisted.len() as u64;
+        for day in days {
             let date = day
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
                 .to_string();
-            let index = read_lines::<IndexLine>(&day.join(INDEX_FILE));
+            let index = index_lines(&day.join(INDEX_FILE));
+            unread += u64::from(index.failed.is_some());
             s.damaged_lines += index.damaged as u64;
             for line in index.lines {
                 if parse_rel(&line.rel(&date)).is_some() {
@@ -158,6 +162,8 @@ impl Summary {
                 s.damaged_lines
             );
         }
+        // The log names these itself ([`index_lines`], [`super::list`]).
+        s.damaged_lines += unread;
         s
     }
 }

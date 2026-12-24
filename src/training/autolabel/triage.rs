@@ -713,7 +713,7 @@ pub fn apply_relabel_at(
 
 /// Whether a `missing_only` run may look at `f`: a reviewed frame, or an unreviewed one that a
 /// re-label sent back (`disagreement`, so a second model can add to the first one's proposals). A
-/// frame confirmed empty is left out: accepting a box there would fail [`labels::normalize`].
+/// frame confirmed empty is left out: accepting a box there would fail [`labels::normalize()`].
 pub fn missing_scope(f: &LabelFile) -> bool {
     !f.empty_confirmed
         && (f.status == Status::Reviewed

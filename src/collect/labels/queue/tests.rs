@@ -2821,3 +2821,70 @@ fn a_labelled_map_lists_what_labelled_lists_in_its_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// N87: a day index, a review queue and a folder that cannot be read are counted by the list and by
+/// the class counts, never taken for empty.
+#[test]
+fn what_could_not_be_read_is_counted_and_never_empty() {
+    use super::super::bulk::test_support::put_frame_at;
+    let dir = crate::test_dirs::TempDir::new("queue-unread");
+    for camera in ["a", "b"] {
+        put_frame_at(
+            &dir,
+            camera,
+            "20261021T010203004Z_x",
+            (64, 48),
+            None,
+            vec![],
+        );
+        let line = serde_json::json!({
+            "id": "20261021T010203004Z_x", "timestamp": "2026-10-21T01:02:03.004Z", "scene": "ir",
+            "camera": camera, "model": "m", "buckets": [], "labels": [], "bytes": 1,
+        });
+        let index = dir.join("ir").join(camera).join("2026-10-21/index.jsonl");
+        layout::append_line(&index, &line.to_string()).unwrap();
+    }
+    let filters = |source| Filters {
+        source,
+        status: StatusFilter::Any,
+        ..Filters::default()
+    };
+    let look = |source| {
+        let q = build(&dir, &filters(source));
+        let (listed, unread) = candidates_checked(&dir, source);
+        assert_eq!(listed.len(), q.items.len());
+        assert_eq!(unread.len() as u64, q.unreadable, "{unread:?}");
+        (q.items.len(), q.unreadable)
+    };
+    assert_eq!(look(QueueSource::All), (2, 0));
+    assert_eq!(look(QueueSource::Queue), (2, 0));
+    assert_eq!(tally(&dir).unreadable, 0);
+    // The queue: a folder in its place fails a read on every OS.
+    let queue = dir.join(REVIEW_QUEUE_FILE);
+    std::fs::remove_file(&queue).unwrap();
+    assert_eq!(look(QueueSource::Queue), (0, 0), "no queue is an empty one");
+    std::fs::create_dir(&queue).unwrap();
+    assert_eq!(look(QueueSource::Queue), (0, 1));
+    assert_eq!(
+        look(QueueSource::All),
+        (2, 1),
+        "the day indexes still list them"
+    );
+    // A day index too.
+    let index = dir.join("ir/a/2026-10-21/index.jsonl");
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    assert_eq!(look(QueueSource::All), (1, 2));
+    assert_eq!(tally(&dir).unreadable, 2);
+    // And a camera folder.
+    let _broken = layout::break_off(&dir.join("ir/b"), 0);
+    assert_eq!(look(QueueSource::All), (0, 3));
+    assert_eq!(
+        look(QueueSource::Queue),
+        (0, 1),
+        "the queue needs no folder"
+    );
+    assert_eq!(tally(&dir).unreadable, 3);
+    // None of it is a damaged line as well: the page adds the two up.
+    assert_eq!(layout::damaged_lines(&dir, true), 0);
+}

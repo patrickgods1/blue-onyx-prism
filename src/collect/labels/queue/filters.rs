@@ -59,24 +59,25 @@ pub enum AutoFilter {
     Never,
     /// Repeat-only: spot edits settled every box ([`super::super::repeats::repeats_only`]).
     Repeats,
-    /// Stacked or overlapping boxes no reviewer has looked at ([`super::super::stacks::needs_look`]), any
-    /// review status. With a class list ([`Filters::wanted`]) rejected and unwanted boxes do not
-    /// count; [`AutoFilter::matches`] has none, so there every label counts. A frame without a
-    /// label file is not listed: it is pre-filled, and a save rejects its pending duplicates.
+    /// Stacked or overlapping boxes no reviewer has looked at
+    /// ([`super::super::stacks::needs_look`]), any review status. With a class list
+    /// ([`Filters::wanted`]) rejected and unwanted boxes do not count; [`AutoFilter::matches`] has
+    /// none, so there every label counts. A frame without a label file is not listed: it is
+    /// pre-filled, and a save rejects its pending duplicates.
     Overlaps,
-    /// A pending box with [`AGREED_LABELERS`] or more `labelers` ([`agreed_boxes`]): likely real and
-    /// still unsettled, so a decided box never counts. With a class list ([`Filters::wanted`]) boxes
-    /// of unwanted classes do not count either; [`AutoFilter::matches`] has none, so there every
-    /// label counts.
+    /// A pending box with [`AGREED_LABELERS`] or more `labelers` ([`agreed_boxes`]): likely real
+    /// and still unsettled, so a decided box never counts. With a class list ([`Filters::wanted`])
+    /// boxes of unwanted classes do not count either; [`AutoFilter::matches`] has none, so there
+    /// every label counts.
     Both,
     /// At least one box a labelers run or the size floor rule dismissed
-    /// ([`super::super::LabelBox::is_dismissed`]), pending boxes or not: a frame left with only such boxes has
-    /// nothing else to find it by.
+    /// ([`super::super::LabelBox::is_dismissed`]), pending boxes or not: a frame left with only
+    /// such boxes has nothing else to find it by.
     Dismissed,
-    /// A suggestion of the dataset check a reviewer can act on ([`super::super::refine::live`]), any
-    /// review status; of [`Filters::refine_kind`] only when that is set. Strongest first
-    /// ([`super::super::refine::frame_strength`], item fields `refine_strength` and `refine_open`). With
-    /// a class list ([`Filters::wanted`]) classes are spelled and filtered through it, as the
+    /// A suggestion of the dataset check a reviewer can act on ([`super::super::refine::live`]),
+    /// any review status; of [`Filters::refine_kind`] only when that is set. Strongest first
+    /// ([`super::super::refine::frame_strength`], item fields `refine_strength` and `refine_open`).
+    /// With a class list ([`Filters::wanted`]) classes are spelled and filtered through it, as the
     /// Review tab shows them; [`AutoFilter::matches`] has none, so there every label counts. A
     /// frame without a label file is not listed: a check writes only to label files.
     Refine,
@@ -132,8 +133,9 @@ pub(super) const REFINE_KINDS: [(&str, RefineKind); 4] = [
     ("verify", RefineKind::Verify),
 ];
 
-/// The live suggestions of `l` ([`super::super::refine::live`], with `wanted` when given), of `kind`
-/// only when given: how many, and the strongest one's [`super::super::refine::strength`] (0 for none).
+/// The live suggestions of `l` ([`super::super::refine::live`], with `wanted` when given), of
+/// `kind` only when given: how many, and the strongest one's [`super::super::refine::strength`] (0
+/// for none).
 fn refine_open(l: &LabelFile, wanted: Option<&Wanted<'_>>, kind: Option<RefineKind>) -> (u32, u32) {
     super::super::refine::live(l, wanted)
         .iter()
@@ -167,20 +169,21 @@ fn agreed_boxes(l: &LabelFile, wanted: Option<&Wanted<'_>>) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Order {
-    /// Most uncertain first ([`super::Uncertainty::key`], [`super::sort_items`]), after the auto filters' own
-    /// orders and `balance=`: what bulk actions, auto-label runs, previews and the CLI take.
+    /// Most uncertain first ([`super::Uncertainty::key`], [`super::sort_items`]), after the auto
+    /// filters' own orders and `balance=`: what bulk actions, auto-label runs, previews and the CLI
+    /// take.
     #[default]
     Uncertain,
-    /// The recall need ([`super::super::need`]) divided by the event rank, in bands, then the uncertainty
-    /// ([`super::super::recommend`]). Only `GET /v1/review/next` asks for it, without `auto=` and
-    /// `balance=`; [`Filters::from_query`] never does.
+    /// The recall need ([`super::super::need`]) divided by the event rank, in bands, then the
+    /// uncertainty ([`super::super::recommend`]). Only `GET /v1/review/next` asks for it, without
+    /// `auto=` and `balance=`; [`Filters::from_query`] never does.
     Recommended,
-    /// Newest first: [`super::Item::timestamp`] descending, then the path ([`super::sort_by_time`]). Only `GET
-    /// /v1/review/next` asks for it (`order=newest`, never with `balance=`); an `auto=` filter
-    /// still narrows the list but its own order gives way.
+    /// Newest first: [`super::Item::timestamp`] descending, then the path
+    /// ([`super::sort_by_time`]). Only `GET /v1/review/next` asks for it (`order=newest`, never
+    /// with `balance=`); an `auto=` filter still narrows the list but its own order gives way.
     Newest,
-    /// Oldest first: [`super::Item::timestamp`] ascending, then the path ([`super::sort_by_time`]); as
-    /// [`Self::Newest`] otherwise.
+    /// Oldest first: [`super::Item::timestamp`] ascending, then the path ([`super::sort_by_time`]);
+    /// as [`Self::Newest`] otherwise.
     Oldest,
 }
 
@@ -207,15 +210,15 @@ pub struct Filters {
     /// for the filter, the order and `refine_open`. None = every kind.
     pub refine_kind: Option<RefineKind>,
     /// `balance=`: frames whose class, scene or camera has the fewest reviewed frames first
-    /// ([`super::BalanceTally`], [`super::Uncertainty::balance`]); the usual order breaks ties. None = the usual
-    /// order. Lists nothing more or less.
+    /// ([`super::BalanceTally`], [`super::Uncertainty::balance`]); the usual order breaks ties.
+    /// None = the usual order. Lists nothing more or less.
     pub balance: Option<Balance>,
     /// How the listed frames are sorted. Not from the query ([`Self::from_query`] leaves it
     /// [`Order::Uncertain`]): the Review tab's route sets it. Lists nothing more or less.
     pub order: Order,
     /// What steers [`Order::Recommended`] from outside the folder (measured recall, parked spots;
-    /// [`super::super::need::Steer`]). Never from the query: the route's one snapshot per request, so the walk
-    /// and the index weigh alike. None = nothing steers.
+    /// [`super::super::need::Steer`]). Never from the query: the route's one snapshot per request,
+    /// so the walk and the index weigh alike. None = nothing steers.
     pub steer: Option<Arc<Steer>>,
 }
 
@@ -344,8 +347,8 @@ impl Filters {
         }
     }
 
-    /// What weighs the frames under [`Order::Recommended`] ([`super::super::need::Need`]); None in the
-    /// uncertainty order.
+    /// What weighs the frames under [`Order::Recommended`] ([`super::super::need::Need`]); None in
+    /// the uncertainty order.
     pub(in crate::collect::labels) fn need(&self) -> Option<Need<'_>> {
         (self.order == Order::Recommended).then(|| Need::new(self.wanted(), self.steer.as_deref()))
     }

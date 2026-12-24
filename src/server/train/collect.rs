@@ -552,15 +552,27 @@ pub(in crate::server) async fn review(
         }
         let dir = settings.dir;
         match layout::append_review(&dir, &rels) {
-            Ok(n) => render(&view(
-                &state,
-                Some(format!(
-                    "Queued {n} frame(s) for review ({} already queued) in {}.",
-                    rels.len().saturating_sub(n),
-                    dir.join(REVIEW_QUEUE_FILE).display()
-                )),
-                None,
-            )),
+            Ok(q) => {
+                let gone = q.gone_text();
+                if let Some(gone) = gone.as_ref().filter(|_| q.queued() == 0) {
+                    return render(&view(
+                        &state,
+                        None,
+                        Some(format!("Nothing queued: {gone}.")),
+                    ));
+                }
+                render(&view(
+                    &state,
+                    Some(format!(
+                        "Queued {} frame(s) for review ({} already queued) in {}.{}",
+                        q.added,
+                        q.already,
+                        dir.join(REVIEW_QUEUE_FILE).display(),
+                        gone.map(|g| format!(" {g}.")).unwrap_or_default()
+                    )),
+                    None,
+                ))
+            }
             Err(e) => render(&view(&state, None, Some(format!("Nothing queued: {e:#}")))),
         }
     })
@@ -990,6 +1002,37 @@ mod tests {
     /// `s` as askama writes it (a Windows path has no character it escapes but `'` and `&`).
     fn html(s: &str) -> String {
         s.replace('&', "&#38;").replace('\'', "&#39;")
+    }
+
+    /// N84: frames deleted since the page was loaded are named, and the others queued.
+    #[tokio::test]
+    async fn sending_frames_to_review_names_the_ones_that_are_gone() {
+        let (state, dir) = dataset_state();
+        let day = "ir/cam/2026-10-22";
+        let there = put_frame(&dir, day, "20261022T010203004Z_a");
+        let gone = put_frame(&dir, day, "20261022T010203004Z_b");
+        std::fs::remove_file(dir.join(&gone)).unwrap();
+        let send = async |frames: &[&String]| {
+            let form: Vec<String> = frames.iter().map(|f| format!("frame={f}")).collect();
+            let (_, _, body) = call(&state, post("/train/collect/review", &form.join("&"))).await;
+            String::from_utf8_lossy(&body).into_owned()
+        };
+        let body = send(&[&gone, &there]).await;
+        assert!(
+            body.contains("Queued 1 frame(s) for review (0 already queued)"),
+            "{body}"
+        );
+        assert!(
+            body.contains("1 frame(s) are gone") && body.contains(&format!("not queued: {gone}."))
+        );
+        let body = send(&[&gone]).await;
+        assert!(
+            body.contains("Nothing queued: 1 frame(s) are gone"),
+            "{body}"
+        );
+        let queued = layout::read_review(&dir.join(REVIEW_QUEUE_FILE));
+        assert_eq!(queued.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

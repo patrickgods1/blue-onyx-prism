@@ -9,8 +9,8 @@
 //! A row has three parts because they change apart: [`Cand`] comes from the review line or index
 //! line, [`Side`] from the sidecar, [`Part`] from the label file. Encoding goes through the real
 //! functions ([`Uncertainty::of`], [`Uncertainty::with_labels`], [`Filters::auto_keeps`],
-//! [`Filters::overlap_strength`], [`frame_labels`], [`LabelFile::training`], ...), so nothing about
-//! what a box means is written twice.
+//! [`Filters::overlap_strength`], [`queue::frame_labels`], [`LabelFile::training`], ...), so nothing
+//! about what a box means is written twice.
 //!
 //! No field saturates: counts of what a file holds fit the types below because of the file size
 //! caps, which the `const` checks state.
@@ -190,7 +190,7 @@ pub(super) struct Names {
     /// The training boxes of a frame, per class with their count.
     training: Table<[(Name, u32)]>,
     /// What `auto=refine` reads of a frame: per entry of [`REFINE_KINDS`], its live suggestions and
-    /// the strongest one's strength (`queue::filters::refine_open`). Empty: none live, the common case.
+    /// the strongest one's strength ([`Filters::refine_open`]). Empty: none live, the common case.
     refine: Table<[(u16, u16)]>,
     /// The labels models and auto-labelers proposed on a frame and a reviewer decided on
     /// ([`queue::proposed_labels`]), in label order: what `balance=` weighs a camera's class by.

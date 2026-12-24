@@ -36,6 +36,8 @@ pub mod record;
 
 use super::bulk::first_names;
 use super::export::{flat_name, parse_flat_name};
+use super::model::MIN_BOX_PX;
+use super::normalize::is_model_sliver;
 use super::repeats::same_object;
 use super::spots::PARKED_REASON;
 use super::{
@@ -44,7 +46,7 @@ use super::{
 };
 use crate::collect::layout::Rel;
 use crate::collect::record::Record;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use record::{Entry, ExportRecord, RECORD_FILE, same_result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -788,13 +790,22 @@ impl Importer<'_> {
             .clone()
             .unwrap_or_else(|| super::prefill(rec, classes, hidden));
         let left_out = leave_out_unseen(&mut base, rects, entry)?;
-        let new = normalize(
-            apply_import(base, rects),
-            classes,
-            rec.width,
-            rec.height,
-            now,
-        );
+        let (w, h) = (rec.width, rec.height);
+        let imported = apply_import(base, rects);
+        // A save leaves a model's sliver out. One the file holds as a label is told instead: left out
+        // without a word, a file with nothing else would make the frame an example of nothing there.
+        let sliver = imported
+            .boxes
+            .iter()
+            .find(|b| b.state == BoxState::Accepted && is_model_sliver(b, w, h));
+        let new = match sliver {
+            Some(b) => Err(anyhow!(
+                "a {} box is smaller than {MIN_BOX_PX} px inside the {w}x{h} frame; make it larger or \
+                 delete it in X-AnyLabeling",
+                b.label
+            )),
+            None => normalize(imported, classes, w, h, now),
+        };
         if let (Some(saved), Ok(new)) = (&saved, &new)
             && same_result(saved, new)
         {

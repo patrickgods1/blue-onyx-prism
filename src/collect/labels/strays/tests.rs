@@ -261,3 +261,43 @@ fn a_folder_that_cannot_be_listed_is_counted_not_an_error() {
     assert_eq!(s.unreadable, 1, "{s:?}");
     assert_eq!(s.sample, ["day/drive/2026-11-21/seen.jpg"]);
 }
+
+/// N87: with a day's index or the review queue unreadable nobody knows which frames have a line, so
+/// none is called unlisted or a stray; what no line could name still is.
+#[test]
+fn frames_whose_lines_could_not_be_read_are_not_called_unlisted() {
+    let d = Dir::new();
+    let other = "day/drive/2026-11-21";
+    for day in [DAY, other] {
+        d.put(&format!("{day}/20261120T000000000Z_a.jpg"));
+        d.put(&format!("{day}/20261120T000000000Z_a.json"));
+        d.put(&format!("{day}/copied.jpg"));
+        d.put(&format!("{day}/photo.png"));
+    }
+    let whole = scan(&d.0);
+    assert_eq!((whole.unlisted.len(), whole.strays.len()), (2, 4));
+    assert_eq!((whole.unreadable, whole.unread.len()), (0, 0));
+    // One day's index: a folder in its place fails a read on every OS.
+    std::fs::create_dir(d.0.join(DAY).join(INDEX_FILE)).unwrap();
+    let s = scan(&d.0);
+    assert_eq!(s.unlisted, [format!("{other}/20261120T000000000Z_a.jpg")]);
+    assert_eq!(
+        s.strays,
+        [
+            format!("{DAY}/photo.png"),
+            format!("{other}/copied.jpg"),
+            format!("{other}/photo.png"),
+        ]
+    );
+    assert_eq!((s.unreadable, s.unread.len()), (1, 1), "{:?}", s.unread);
+    assert!(s.unread[0].starts_with(DAY), "{:?}", s.unread);
+    // The queue: it could name a frame of any day.
+    std::fs::create_dir(d.0.join(REVIEW_QUEUE_FILE)).unwrap();
+    let s = scan(&d.0);
+    assert!(s.unlisted.is_empty(), "{:?}", s.unlisted);
+    assert_eq!(
+        s.strays,
+        [format!("{DAY}/photo.png"), format!("{other}/photo.png")]
+    );
+    assert_eq!((s.unreadable, s.unread.len()), (2, 2), "{:?}", s.unread);
+}

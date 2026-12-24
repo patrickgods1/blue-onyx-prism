@@ -794,6 +794,8 @@ impl Store {
             info!("dataset collection re-armed: the collect settings changed");
             self.disabled = None;
             self.free_checked = None;
+            // Now: this frame may be left out before anything else publishes.
+            self.publish();
         }
         let missing = self.folder_missing(&settings);
         if !missing {

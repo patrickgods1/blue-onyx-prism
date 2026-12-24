@@ -18,6 +18,14 @@ pub struct JsonLines<T> {
     pub failed: Option<String>,
 }
 
+impl<T> JsonLines<T> {
+    /// What the file holds and [`Self::lines`] does not, for a count of what could not be read: its
+    /// damaged lines, or 1 for a file that could not be read at all.
+    pub fn left_out(&self) -> u64 {
+        self.damaged as u64 + u64::from(self.failed.is_some())
+    }
+}
+
 /// The lines of the JSONL file `path`. Bytes are split on newlines and decoded lossily, so a
 /// damaged byte costs its own line, not the file; blank lines are not lines.
 pub fn read_lines<T: DeserializeOwned>(path: &Path) -> JsonLines<T> {

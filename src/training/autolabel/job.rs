@@ -52,6 +52,7 @@ use super::triage::{self, FrameProposals};
 use super::{AutolabelRequest, Category, night};
 use crate::collect::config::{Absent, review_folder_problem};
 use crate::collect::labels::{self, Frame, LabelFile, Triage, queue, spots};
+use crate::collect::layout::{Queued, append_review};
 use crate::config::{Config, ModelConfig};
 use crate::resources::catalog::{self, Platform, Resource, ResourceKind};
 use crate::resources::export::train::TrainPaths;
@@ -88,6 +89,14 @@ pub const MODEL_STAGES: [&str; 5] = [
     "labelling",
     "writing labels",
 ];
+
+/// What an outcome's text says of labelled frames that were gone when they were to be queued.
+fn gone_note(queued: &Queued) -> String {
+    queued
+        .gone_text()
+        .map(|gone| format!("; {gone}"))
+        .unwrap_or_default()
+}
 
 fn cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(std::sync::atomic::Ordering::Relaxed)
@@ -138,7 +147,8 @@ pub struct Recovered {
     pub first_error: Option<String>,
     /// Frames queued for review.
     pub queued: usize,
-    /// Selected frames that are gone since (deleted by retention or by hand): nothing to write.
+    /// Selected frames that are gone since (deleted by retention or by hand): nothing to write, or
+    /// written and then not queued.
     pub gone: usize,
 }
 
@@ -714,21 +724,23 @@ impl AutolabelJob {
         if saved == 0 {
             return e.context(format!("the auto-labeler failed{}", self.write_note(rep)));
         }
+        let queued = append_review(&self.dataset_dir, changed);
         let mut msg = format!(
             "the auto-labeler failed after {saved} of {total} frames; those {saved} were saved \
              ({} queued for review) and ",
-            changed.len()
+            queued.as_ref().map_or(0, Queued::queued)
         );
         msg.push_str(if self.request.frames.again() {
             "a run without again=1 skips them"
         } else {
             "running the same auto-label again labels only the rest"
         });
-        if let Err(q) = crate::collect::layout::append_review(&self.dataset_dir, changed) {
-            msg.push_str(&format!(
+        match queued {
+            Ok(q) => msg.push_str(&gone_note(&q)),
+            Err(q) => msg.push_str(&format!(
                 "; queueing them for review failed too ({q:#}), so find them with the frame \
                  filters on the Review tab"
-            ));
+            )),
         }
         if rep.reopened > 0 {
             msg.push_str(&format!(
@@ -1214,9 +1226,14 @@ impl AutolabelJob {
         if rep.frames_failed > 0 && rep.frames_saved == 0 && !stopped {
             bail!("{}", self.write_note(&rep).trim_start_matches("; "));
         }
-        crate::collect::layout::append_review(&self.dataset_dir, &changed)
+        let queued = append_review(&self.dataset_dir, &changed)
             .context("queueing the labelled frames for review")?;
-        rep.sample = changed.iter().take(20).cloned().collect();
+        rep.sample = changed
+            .iter()
+            .filter(|rel| !queued.gone.contains(rel))
+            .take(20)
+            .cloned()
+            .collect();
         rep.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         // The work folder goes in `run`, with the hold on it ([`remove_work`]).
         self.step(report, 5, 100, &format!("{} frames changed", changed.len()));
@@ -1281,7 +1298,7 @@ impl AutolabelJob {
                 n(rep.accept),
                 n(rep.review),
                 n(rep.added),
-                n(changed.len())
+                n(queued.queued())
             )
         } else if let Some(plan) = &self.model {
             let mut s = format!(
@@ -1297,7 +1314,7 @@ impl AutolabelJob {
                 rep.added,
                 rep.dropped,
                 rep.disagreements,
-                changed.len()
+                queued.queued()
             );
             if rep.dropped_other_class > 0 {
                 s.push_str(&format!(
@@ -1332,7 +1349,7 @@ impl AutolabelJob {
                 rep.added,
                 rep.dropped,
                 rep.class_suggestions,
-                changed.len()
+                queued.queued()
             );
             if rep.skipped_done > 0 {
                 s.push_str(&format!(
@@ -1346,7 +1363,8 @@ impl AutolabelJob {
             summary + &rep.labelers_notes()
         } else {
             summary + &rep.votes_note()
-        } + &self.write_note(&rep);
+        } + &gone_note(&queued)
+            + &self.write_note(&rep);
         Ok(TaskOutcome {
             summary,
             result: serde_json::to_value(&rep)?,
@@ -2286,8 +2304,10 @@ pub fn recover_crashed(work: &std::path::Path, config: &Config) -> Result<Recove
     out.frames_saved = rep.frames_saved;
     out.frames_failed = rep.frames_failed;
     out.first_error = rep.first_write_error;
-    out.queued = crate::collect::layout::append_review(&job.dataset_dir, &changed)
+    let queued = append_review(&job.dataset_dir, &changed)
         .context("queueing the labelled frames for review")?;
+    out.queued = queued.added;
+    out.gone += queued.gone.len();
     if out.frames_failed == 0
         && let Err(e) = std::fs::rename(&proposals, work.join(APPLIED_FILE))
     {

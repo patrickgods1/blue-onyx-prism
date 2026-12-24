@@ -10,19 +10,19 @@ use super::*;
 // first LISTED of them.
 #[test]
 fn listed_counts_all_and_a_dry_run_names_the_first() {
-    let found: Vec<(String, ())> = (0..LISTED + 3).map(|i| (format!("f{i}"), ())).collect();
+    let names: Vec<String> = (0..LISTED + 3).map(|i| format!("f{i}")).collect();
+    let found: Vec<(String, ())> = names.iter().map(|n| (n.clone(), ())).collect();
     let dry = listed(&found, true);
     assert_eq!(dry.eligible, LISTED + 3);
-    let first: Vec<String> = (0..LISTED).map(|i| format!("f{i}")).collect();
-    assert_eq!(dry.done, first);
+    assert_eq!(dry.done, names[..LISTED].to_vec());
     assert_eq!(dry.done_count, 0);
     let real = listed(&found, false);
     assert_eq!(real.eligible, LISTED + 3);
     assert!(real.done.is_empty() && real.failed.is_empty());
     let none = listed::<()>(&[], true);
     assert_eq!((none.eligible, none.done.len()), (0, 0));
-    assert!(first_names(&eligible).ends_with("f18, f19 and 3 more"));
-    assert_eq!(first_names(&eligible[..2]), "f0, f1");
+    assert!(first_names(&names).ends_with("f18, f19 and 3 more"));
+    assert_eq!(first_names(&names[..2]), "f0, f1");
 }
 
 #[test]
@@ -1658,6 +1658,64 @@ fn frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit() {
         assert_eq!(run(false).done_count, next, "{xs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// N90: a model's sliver at the picture's edge does not keep a frame from being accepted, and is not
+/// counted. When slivers are all there is to accept, the frame fails: accepted without a box it would
+/// be an example of nothing there.
+#[test]
+fn a_sliver_does_not_stop_an_accept_and_never_makes_an_empty_frame() {
+    let dir = crate::test_dirs::TempDir::new("accept-sliver");
+    let classes = vec!["car".to_string()];
+    let sliver = || {
+        let mut b = auto_box("car", 0.9, Triage::Accept);
+        b.bbox = [63.5, 2.0, 70.0, 40.0];
+        b
+    };
+    let good = put_frame(
+        &dir,
+        "a",
+        None,
+        vec![auto_box("car", 0.9, Triage::Accept), sliver()],
+    );
+    let only = put_frame(&dir, "b", None, vec![sliver()]);
+    let filters = Filters {
+        source: queue::QueueSource::All,
+        ..Filters::default()
+    };
+    let run = |dry: bool| bulk_accept(&dir, &filters, &classes, 10, "t", dry, &|_| true);
+    let dry = run(true);
+    assert_eq!((dry.would_accept, dry.boxes, dry.failed_count), (1, 1, 1));
+    let o = run(false);
+    assert_eq!((o.done_count, o.boxes, o.failed_count), (1, 1, 1));
+    let saved = labels_of(&dir, &good);
+    assert_eq!((saved.status, saved.boxes.len()), (Status::Reviewed, 1));
+    let left = labels_of(&dir, &only);
+    assert_eq!((left.status, left.boxes.len()), (Status::Unreviewed, 1));
+    // The same for a frame whose boxes spot edits settled.
+    let settled = |boxes: Vec<super::super::LabelBox>| LabelFile {
+        repeat_spot: true,
+        boxes: boxes
+            .into_iter()
+            .map(|b| super::super::LabelBox {
+                state: BoxState::Accepted,
+                ..b
+            })
+            .collect(),
+        ..LabelFile::default()
+    };
+    for (rel, f) in [
+        (
+            &good,
+            settled(vec![auto_box("car", 0.9, Triage::Accept), sliver()]),
+        ),
+        (&only, settled(vec![sliver()])),
+    ] {
+        super::super::write(&Frame::resolve(&dir, rel).unwrap().labels, &f).unwrap();
+    }
+    let o = bulk_accept_repeats(&dir, &filters, &classes, 10, "t", false, &|_| true);
+    assert_eq!((o.done_count, o.failed_count), (1, 1), "{:?}", o.failed);
+    assert_eq!(labels_of(&dir, &only).status, Status::Unreviewed);
 }
 
 /// A frame of kind `i % KINDS` of a [`varied_folder`]: its sidecar's detections, and its label file

@@ -91,16 +91,22 @@ impl QueueStat {
 pub(super) struct QueueRead {
     pub stat: QueueStat,
     pub lines: Vec<ReviewLine>,
+    /// It could not be read: `lines` is not what it holds.
+    pub failed: bool,
 }
 
-/// `dir`'s review queue, read at `now`.
+/// `dir`'s review queue, read at `now`. One that could not be read counts as changed, so the next
+/// scan reads it again: getting its rights back changes neither its length nor its time.
 pub(super) fn read_queue(dir: &Path, now: SystemTime) -> QueueRead {
     let mut stat = QueueStat::of(dir, now);
-    let read = layout::read_lines::<ReviewLine>(&dir.join(layout::REVIEW_QUEUE_FILE));
-    stat.damaged = read.damaged as u64;
+    let read = layout::queue_lines(&dir.join(layout::REVIEW_QUEUE_FILE));
+    let failed = read.failed.is_some();
+    stat.damaged = read.left_out();
+    stat.racy |= failed;
     QueueRead {
         stat,
         lines: read.lines,
+        failed,
     }
 }
 
@@ -122,8 +128,10 @@ pub(super) struct DayRead {
 impl DayRead {
     fn of(folder: &Path, key: String, now: SystemTime) -> Self {
         let mut stat = DayStat::of(folder, now);
-        let read = layout::read_lines::<IndexLine>(&folder.join(layout::INDEX_FILE));
-        stat.damaged = read.damaged as u64;
+        let read = layout::index_lines(&folder.join(layout::INDEX_FILE));
+        stat.damaged = read.left_out();
+        // One that could not be read is walked again at the next scan, as in [`read_queue`].
+        stat.racy |= read.failed.is_some();
         Self {
             key,
             stat,
@@ -155,12 +163,15 @@ pub(super) fn read_day(dir: &Path, key: &str, now: SystemTime) -> Option<DayRead
         .then(|| DayRead::of(&folder, key.to_string(), now))
 }
 
-/// The day folders of `dir` and how they look now.
-pub(super) fn stat_days(dir: &Path, now: SystemTime) -> Vec<(String, DayStat)> {
-    layout::day_dirs(dir)
+/// The day folders of `dir` and how they look now, and how many scene and camera folders could not be
+/// listed.
+pub(super) fn stat_days(dir: &Path, now: SystemTime) -> (Vec<(String, DayStat)>, u64) {
+    let (folders, unlisted) = layout::day_dirs_checked(dir);
+    let days = folders
         .iter()
         .filter_map(|d| Some((day_key(d)?, DayStat::of(d, now))))
-        .collect()
+        .collect();
+    (days, unlisted.len() as u64)
 }
 
 /// The lines `queue` and `days` as [`queue::candidates`] with [`queue::QueueSource::All`] would list them.
@@ -193,9 +204,10 @@ pub(super) struct Stats {
     pub foreign: bool,
 }
 
-/// Every day folder of `dir`, read in [`layout::day_dirs`]' order.
-pub(super) fn read_all_days(dir: &Path, now: SystemTime) -> Vec<DayRead> {
-    let folders: Vec<PathBuf> = layout::day_dirs(dir);
+/// Every day folder of `dir`, read in [`layout::day_dirs`]' order, and how many scene and camera
+/// folders could not be listed.
+pub(super) fn read_all_days(dir: &Path, now: SystemTime) -> (Vec<DayRead>, u64) {
+    let (folders, unlisted): (Vec<PathBuf>, Vec<PathBuf>) = layout::day_dirs_checked(dir);
     let reads = crate::parallel::map_all_at(
         folders.len(),
         crate::parallel::walk_threads_over(folders.len()),
@@ -205,5 +217,5 @@ pub(super) fn read_all_days(dir: &Path, now: SystemTime) -> Vec<DayRead> {
             Some(DayRead::of(folder, day_key(folder)?, now))
         },
     );
-    reads.into_iter().flatten().collect()
+    (reads.into_iter().flatten().collect(), unlisted.len() as u64)
 }

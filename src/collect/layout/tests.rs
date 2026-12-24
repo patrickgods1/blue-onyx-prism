@@ -445,6 +445,67 @@ fn a_scan_counts_the_lines_it_could_not_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// N87: an index file and a folder that cannot be read are counted, never taken for empty.
+#[test]
+fn a_scan_counts_the_files_and_folders_it_could_not_read() {
+    let dir = crate::test_dirs::TempDir::new("scan-unread");
+    let line = |id: &str, scene: &str| serde_json::to_string(&index_line(id, scene, &[])).unwrap();
+    for day in [
+        "night/cam/2026-10-21",
+        "night/cam/2026-10-22",
+        "ir/cam/2026-10-22",
+    ] {
+        std::fs::create_dir_all(dir.join(day)).unwrap();
+        let scene = day.split('/').next().unwrap();
+        append_line(&dir.join(day).join(INDEX_FILE), &line("a", scene)).unwrap();
+    }
+    let whole = Summary::scan(&dir);
+    assert_eq!((whole.frames, whole.damaged_lines), (3, 0));
+    // A folder in the file's place fails a read on every OS.
+    let index = dir.join("ir/cam/2026-10-22").join(INDEX_FILE);
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let s = Summary::scan(&dir);
+    assert_eq!((s.frames, s.damaged_lines), (2, 1));
+    // And a camera folder whose listing breaks off at once.
+    let broken = break_off(&dir.join("night/cam"), 0);
+    let s = Summary::scan(&dir);
+    assert_eq!((s.frames, s.damaged_lines), (0, 2));
+    drop(broken);
+    assert_eq!(Summary::scan(&dir).damaged_lines, 1);
+    assert_eq!(
+        Summary::scan(&dir.join("none")).damaged_lines,
+        0,
+        "no folder"
+    );
+}
+
+/// N91: a listing that breaks off names its folder, at every level, and keeps what it read.
+#[test]
+fn a_folder_not_listed_to_its_end_is_named() {
+    let dir = crate::test_dirs::TempDir::new("days-broken");
+    for camera in ["a", "b"] {
+        for date in ["2026-10-21", "2026-10-22", "2026-10-23"] {
+            std::fs::create_dir_all(dir.join("ir").join(camera).join(date)).unwrap();
+        }
+    }
+    assert_eq!(day_dirs_checked(&dir).0.len(), 6);
+    let camera = dir.join("ir/a");
+    let broken = break_off(&camera, 1);
+    let (days, unreadable) = day_dirs_checked(&dir);
+    assert_eq!((days.len(), unreadable), (4, vec![camera.clone()]));
+    let (days, unreadable) = camera_day_dirs(&dir, "a");
+    assert_eq!((days.len(), unreadable), (1, vec![camera.clone()]));
+    assert_eq!(camera_day_dirs(&dir, "b").1, Vec::<PathBuf>::new());
+    drop(broken);
+    let scene = dir.join("ir");
+    let broken = break_off(&scene, 1);
+    let (days, unreadable) = day_dirs_checked(&dir);
+    assert_eq!((days.len(), unreadable), (3, vec![scene]));
+    drop(broken);
+    assert_eq!(day_dirs_checked(&dir).1, Vec::<PathBuf>::new());
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_index_is_not_rewritten_as_empty() {

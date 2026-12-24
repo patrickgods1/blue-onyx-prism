@@ -1603,6 +1603,8 @@ Key files: `src/collect/` (`store.rs` the thread, `record.rs` buckets, `layout/f
 - A line it cannot use does not count when a byte of it is damaged (it is no UTF-8): the frame gets a good line
   beside it. A line of whole text may be a newer version's, and a second one would count the frame twice there. So
   that frame stays unlisted, and the log names it (`reindex::named_frames`).
+- A day whose index cannot be read has no unlisted frames, and with the review queue unreadable no day has. The
+  report counts each such file as failed (`failed_days`).
 - It writes under the index lock and never changes or removes a line already there, nor touches an image,
   sidecar or label file.
 
@@ -1700,6 +1702,18 @@ flowchart LR
 ### JSONL files and the review queue
 
 - JSONL reads are lossy per line: a damaged line costs only that line (`layout::read_lines`).
+- A read that failed is never "empty". An index file, the review queue and a folder's listing are read through
+  `layout::index_lines`, `layout::queue_lines` and `layout::list`, which say when they failed (a listing that broke
+  off part way too, with the entries read so far) and log each such file or folder once until it reads again.
+  What a caller does with it:
+  - lists and counts add 1 to what they call unreadable (`queue::candidates_checked`, `Summary::damaged_lines`);
+  - an export warns and names it (`labels::scan_labels`, `ExportReport::unreadable_folders`);
+  - `labels::strays` and the index repair judge no frame whose line may be in the unread file;
+  - a label file is an orphan only when its image is certainly gone (`layout::file_gone`).
+- `layout::append_review` queues the frames that are there and names those that are gone (`Queued::gone`), so one
+  frame deleted meanwhile neither fails an import or an auto-label nor makes a crash recovery write its proposals
+  again. Gone is only what `layout::file_gone` proves; a frame that is there but cannot be used, and a dataset
+  folder that is away, are errors with nothing queued.
 - Appends repair a torn tail first, ending a cut-off last line before writing.
 - `layout::compact_review` and appends to `review-queue.jsonl` share `.review-queue.lock`.
 
@@ -1831,6 +1845,11 @@ Key files: `src/collect/labels/` (`mod.rs` with its parts `model.rs`, `prefill.r
   [One label write path](#one-label-write-path)).
 - A save whose body lacks `refine`, `overlap_suggestions` or `review_pick` keeps the stored value
   (`server::review::SentLists`); a present key, `[]` included, is the client's.
+
+- A box under `MIN_BOX_PX` inside the frame that no person drew, moved or relabelled is left out of a save
+  (`labels::normalize`): nobody can see it to decide it. A person's is refused. A bulk accept fails a frame
+  whose only boxes to accept are such slivers (`bulk::drop_slivers`): without a box it would train as background.
+  For the same reason an X-AnyLabeling file that holds one as a label is an error of that file.
 
 ### The lock of a save
 
@@ -2006,6 +2025,8 @@ walk-through is [How the queue orders frames](training/review.md#how-the-queue-o
 - Its answer must equal `queue::build`: `index/tests.rs` `equivalence` compares them over the filter grid, and
   the review route tests run both ways (`both_ways!`).
 - `index::written` (pushed only under the label write lock) makes the next query re-read that file.
+- A day index or review queue that could not be read counts as changed until it reads (`racy` in
+  `index/walk.rs`), because getting its rights back moves neither its length nor its time.
 - `index::rescan` (Rescan folder, `POST /v1/review/rescan`; [Rescan folder](training/review.md#rescan-folder))
   asks for a full pass now: never lost, coalesced, and answers carry `indexing` until its swap.
 - `strays::find` lists images no frame names.
