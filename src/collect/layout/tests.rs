@@ -1,7 +1,9 @@
 //! Tests of the dataset folder's layout ([`super`]): the frame writer, folder names and stems, the
-//! index lines and the review queue file.
+//! index lines and the review queue file. Those that look inside one part are beside it.
 
 use super::*;
+use crate::collect::record::{Bucket, IndexLine, Record};
+use std::path::PathBuf;
 
 /// A 16x8 JPEG.
 fn small_jpeg() -> Vec<u8> {
@@ -237,64 +239,6 @@ fn relative_paths_are_strict() {
 }
 
 #[test]
-fn stems_of_every_zone_are_valid_paths() {
-    let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().to_utc();
-    let zone = |s: &str| s.parse::<crate::clock::Zone>().unwrap();
-    // The new stems, with the longest request id, and the old UTC one.
-    let id = "x".repeat(MAX_ID_LEN);
-    for ok in [
-        format!("day/cam/2026-11-16/20261116T140211583-0800_{id}.jpg"),
-        format!("day/cam/2026-11-17/20261117T033211583p0530_{id}.json"),
-        "day/cam/2026-11-16/20261116T220211583Z_abc.jpg".to_string(),
-        "day/cam/2026-11-16/20261116T140211583-0800_imp-abcd1234-00001.jpg".to_string(),
-    ] {
-        let r = parse_rel(&ok).unwrap_or_else(|| panic!("{ok} refused"));
-        assert!(crate::clock::parse_frame_stamp(&r.stem).is_some(), "{ok}");
-    }
-    // `+` is never written; a path holding one is refused.
-    assert!(parse_rel("day/cam/2026-11-17/20261117T033211583+0530_a.jpg").is_none());
-    // The folder is the stem's date, in every zone, across midnight edges.
-    let instants = [
-        "2026-11-17T07:59:59.999Z",
-        "2026-11-17T08:00:00.000Z",
-        "2026-11-16T18:29:59.999Z",
-        "2026-11-16T18:30:00.000Z",
-        "2026-11-16T23:59:59.999Z",
-        "2026-03-08T10:00:00.000Z",
-        "2026-11-01T08:30:00.000Z",
-    ];
-    for z in [
-        "utc",
-        "local",
-        "America/Los_Angeles",
-        "Asia/Kolkata",
-        "+14:00",
-        "-12:00",
-    ] {
-        for i in instants {
-            let (z, t) = (zone(z), at(i));
-            let date = day_folder(z, t);
-            let stem = format!("{}_{}", z.frame_stamp(t), safe_id("req-1"));
-            let rel = format!("night/cam/{date}/{stem}.jpg");
-            let r = parse_rel(&rel).unwrap_or_else(|| panic!("{rel} refused"));
-            assert_eq!(
-                Some(r.date.replace('-', "").as_str()),
-                r.stem.get(..8),
-                "{rel}"
-            );
-            assert_eq!(crate::clock::parse_frame_stamp(&r.stem), Some(t), "{rel}");
-        }
-    }
-    let la = zone("America/Los_Angeles");
-    assert_eq!(day_folder(la, at("2026-11-17T07:59:59.999Z")), "2026-11-16");
-    assert_eq!(day_folder(la, at("2026-11-17T08:00:00Z")), "2026-11-17");
-    assert_eq!(
-        day_folder(crate::clock::Zone::Utc, at("2026-11-17T07:59:59Z")),
-        "2026-11-17"
-    );
-}
-
-#[test]
 fn index_lines_round_trip_through_the_summary() {
     let line = |id: &str, ts: &str, b: Vec<Bucket>| IndexLine {
         id: id.into(),
@@ -328,7 +272,7 @@ fn index_lines_round_trip_through_the_summary() {
     assert_eq!(s.by_label["person"]["ir"], 10);
 }
 
-fn index_line(id: &str, scene: &str, labels: &[&str]) -> IndexLine {
+pub(super) fn index_line(id: &str, scene: &str, labels: &[&str]) -> IndexLine {
     IndexLine {
         id: id.into(),
         timestamp: "2026-10-22T00:00:00Z".into(),
@@ -378,13 +322,13 @@ fn scan_rebuilds_the_label_counts_from_the_index() {
     assert_eq!(s.by_label[NO_DETECTION]["night"], 1);
 }
 
-fn tmp(tag: &str) -> PathBuf {
+pub(super) fn tmp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bop-layout-{tag}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn review_line(frame: &str) -> ReviewLine {
+pub(super) fn review_line(frame: &str) -> ReviewLine {
     ReviewLine {
         version: REVIEW_VERSION,
         frame: frame.into(),
@@ -398,7 +342,7 @@ fn review_line(frame: &str) -> ReviewLine {
 }
 
 /// An image for each of `frames` (`<scene>/<camera>/<date>/<stem>.jpg`).
-fn images(dir: &Path, frames: &[String]) {
+pub(super) fn images(dir: &Path, frames: &[String]) {
     for f in frames {
         let p = dir.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -406,136 +350,8 @@ fn images(dir: &Path, frames: &[String]) {
     }
 }
 
-fn frame(i: usize) -> String {
+pub(super) fn frame(i: usize) -> String {
     format!("ir/c/2026-10-22/20261022T000000000Z_f{i}.jpg")
-}
-
-/// [`queue_lock`] as another process takes it: the lock file only, never this process's mutex.
-fn other_queue_lock(dir: &Path, wait: Duration) -> FileLock {
-    let pauses = Pauses::fixed(Duration::from_millis(2));
-    take_lock(&dir.join(QUEUE_LOCK_FILE), wait, pauses, || true)
-}
-
-#[test]
-fn compaction_drops_duplicates_and_gone_frames_and_keeps_the_rest_in_order() {
-    let dir = tmp("compact");
-    let (a, b, gone) = (frame(1), frame(2), frame(3));
-    images(&dir, &[a.clone(), b.clone()]);
-    let queue = dir.join(REVIEW_QUEUE_FILE);
-    let line = |f: &str| serde_json::to_string(&review_line(f)).unwrap();
-    let mut text = String::new();
-    for l in [
-        line(&b),
-        line(&a),
-        line(&gone),
-        line(&b),
-        "{damaged".into(),
-        line(&a),
-    ] {
-        text.push_str(&l);
-        text.push('\n');
-    }
-    std::fs::write(&queue, &text).unwrap();
-    let c = compact_review(&dir).unwrap().unwrap();
-    assert_eq!(
-        c,
-        Compacted {
-            kept: 3,
-            duplicates: 2,
-            gone: 1
-        }
-    );
-    let frames: Vec<String> = read_review(&queue).into_iter().map(|l| l.frame).collect();
-    assert_eq!(
-        frames,
-        [b.clone(), a.clone()],
-        "first line of each frame, in order"
-    );
-    assert_eq!(
-        read_lines::<ReviewLine>(&queue).damaged,
-        1,
-        "a damaged line is kept"
-    );
-    // Nothing left to drop: the file is not rewritten.
-    let before = std::fs::read(&queue).unwrap();
-    assert_eq!(compact_review(&dir).unwrap().unwrap().dropped(), 0);
-    assert_eq!(std::fs::read(&queue).unwrap(), before);
-    // No queue: nothing to do. A queue whose lock another process holds: left alone.
-    assert_eq!(compact_review(&tmp("none")).unwrap(), None);
-    std::fs::write(&queue, format!("{}\n{}\n", line(&a), line(&a))).unwrap();
-    let other = other_queue_lock(&dir, Duration::ZERO);
-    assert!(matches!(other, FileLock::Held(_)));
-    let started = std::time::Instant::now();
-    assert_eq!(compact_review(&dir).unwrap(), None);
-    assert!(started.elapsed() >= COMPACT_LOCK_WAIT);
-    drop(other);
-    assert_eq!(compact_review(&dir).unwrap().unwrap().duplicates, 1);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn an_append_of_another_process_during_compaction_is_never_lost() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    /// Set when the appender's thread ends, a panic included, so the compactor stops waiting.
-    struct Ended<'a>(&'a AtomicBool);
-    impl Drop for Ended<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-    // The writers take turns: after each compaction the compactor waits for the appender's
-    // next line. Without it the compactor took the lock again within microseconds, 600 times
-    // in a row, and the appender, which polls every 2 ms, could wait out its whole
-    // QUEUE_LOCK_WAIT on a slow Windows runner (CI, 2026-12-17). A service compacts once a
-    // sweep, never back to back. Each append still waits through a compaction.
-    let appended = AtomicUsize::new(0);
-    let ended = AtomicBool::new(false);
-    let dir = tmp("two-writers");
-    const N: usize = 300;
-    let frames: Vec<String> = (0..N).map(frame).collect();
-    images(&dir, &frames);
-    let queue = dir.join(REVIEW_QUEUE_FILE);
-    std::thread::scope(|s| {
-        // "Another process": the folder lock only, never this process's mutex.
-        s.spawn(|| {
-            let _ended = Ended(&ended);
-            for (i, f) in frames.iter().enumerate() {
-                let started = std::time::Instant::now();
-                let lock = other_queue_lock(&dir, QUEUE_LOCK_WAIT);
-                assert!(
-                    matches!(lock, FileLock::Held(_)),
-                    "append {i}: no lock after {:?}: {lock:?}",
-                    started.elapsed()
-                );
-                append_review_lines(&dir, vec![review_line(f)]).unwrap();
-                appended.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        s.spawn(|| {
-            for i in 0..N {
-                // A line of a frame that is gone, so every compaction rewrites the file.
-                {
-                    let _l = queue_lock(&dir, QUEUE_LOCK_WAIT);
-                    let gone = format!("ir/c/2026-10-23/20261023T000000000Z_g{i}.jpg");
-                    append_line(&queue, &serde_json::to_string(&review_line(&gone)).unwrap())
-                        .unwrap();
-                }
-                let before = appended.load(Ordering::SeqCst);
-                compact_review(&dir).unwrap();
-                while appended.load(Ordering::SeqCst) == before && !ended.load(Ordering::SeqCst) {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            }
-        });
-    });
-    compact_review(&dir).unwrap();
-    let mut got: Vec<String> = read_review(&queue).into_iter().map(|l| l.frame).collect();
-    got.sort();
-    let mut want = frames.clone();
-    want.sort();
-    assert_eq!(got.len(), N, "every appended frame is still queued");
-    assert_eq!(got, want);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -674,39 +490,8 @@ fn a_damaged_index_is_not_deleted_as_empty() {
     let _ = std::fs::remove_dir_all(&day);
 }
 
-#[test]
-fn a_walker_looks_at_a_day_folder_once() {
-    let dir = tmp("walker-days");
-    let rel = |date: &str, stem: &str| format!("ir/cam/{date}/{stem}.jpg");
-    let day = dir.join("ir/cam/2026-10-22");
-    std::fs::create_dir_all(&day).unwrap();
-    for stem in ["a", "b"] {
-        std::fs::write(day.join(format!("{stem}.jpg")), b"x").unwrap();
-    }
-    let mut w = Walker::new(&dir);
-    assert!(w.resolve(&rel("2026-10-22", "a"), "jpg").is_some());
-    assert!(w.resolve(&rel("2026-10-22", "b"), "jpg").is_some());
-    assert!(w.resolve(&rel("2026-10-22", "gone"), "jpg").is_none());
-    assert_eq!(w.day_lookups, 1, "a folder that is there");
-    // A folder that is not there costs one failed look, not one per frame.
-    let mut w = Walker::new(&dir);
-    for i in 0..50 {
-        assert!(
-            w.resolve(&rel("2026-10-23", &format!("f{i}")), "jpg")
-                .is_none()
-        );
-    }
-    assert_eq!(w.day_lookups, 1, "a folder that is gone");
-    // The threads of a walk share what the root cost; each keeps its own days.
-    let clone = w.clone();
-    assert_eq!(clone.root, w.root);
-    assert!(w.resolve(&rel("2026-10-22", "a"), "jpg").is_some());
-    assert_eq!(w.day_lookups, 2, "another folder");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// The dataset's index lock as another process holds it: a handle of its own, no mutex.
-fn hold_index_lock(dir: &Path) -> std::fs::File {
+pub(super) fn hold_index_lock(dir: &Path) -> std::fs::File {
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -799,24 +584,6 @@ fn the_index_lock_lives_at_the_dataset_root() {
     assert_eq!(index_root(Path::new("x")), Path::new("x"));
 }
 
-/// Frames of every camera day of a dataset that refuses count together.
-#[test]
-fn a_write_counts_its_waits_with_the_whole_dataset() {
-    let root = Path::new("data");
-    let place = |path: PathBuf| write_options(&path).place.map(Path::to_path_buf);
-    let label = root.join("ir/cam/2026-10-22/a.labels.json");
-    assert_eq!(place(label), Some(root.to_path_buf()));
-    assert_eq!(
-        place(root.join(REVIEW_QUEUE_FILE)),
-        Some(root.to_path_buf())
-    );
-    // Not in the layout: the file's own folder.
-    assert_eq!(
-        place(root.join("run/history.jsonl")),
-        Some(root.join("run"))
-    );
-}
-
 #[test]
 fn a_day_folder_removed_before_the_first_write_is_made_again() {
     let dir = tmp("write-in-day");
@@ -891,7 +658,7 @@ fn frame_stems_are_the_written_ones() {
 }
 
 /// The images `<id>.jpg` in `day`, made with it.
-fn day_of(day: &Path, ids: &[&str]) {
+pub(super) fn day_of(day: &Path, ids: &[&str]) {
     std::fs::create_dir_all(day).unwrap();
     for id in ids {
         std::fs::write(day.join(format!("{id}.jpg")), b"x").unwrap();
@@ -1019,46 +786,6 @@ fn a_file_is_gone_only_from_a_folder_that_is_there() {
     assert!(file_gone(&image("b"), &dir), "asked of the dataset folder");
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(!file_gone(&image("b"), &dir));
-}
-
-/// D8: with the index lock held by a stopped process only the first frame waits for long.
-#[test]
-fn only_the_first_append_waits_long_for_a_lock_that_stays_held() {
-    let dir = tmp("index-lock-held");
-    let day = dir.join("ir/cam/2026-10-22");
-    day_of(&day, &[]);
-    let lock = dir.join(INDEX_LOCK_FILE);
-    let marked = || INDEX_LONG_HELD.lock_recover().contains(&lock);
-    let held = hold_index_lock(&dir);
-    // A rewrite gives up, and says nothing to the appends.
-    wait_for_index(Duration::from_millis(30));
-    assert!(rewrite_index(&day).is_err());
-    assert!(!marked());
-    append_index(&day, &index_line("a", "ir", &[])).unwrap();
-    assert!(marked());
-    wait_for_index(INDEX_LOCK_WAIT);
-    let started = std::time::Instant::now();
-    append_index(&day, &index_line("b", "ir", &[])).unwrap();
-    let short = started.elapsed();
-    assert!(
-        short >= INDEX_HELD_WAIT,
-        "{short:?}: it still tries the lock"
-    );
-    assert!(short < INDEX_LOCK_WAIT / 2, "{short:?}");
-    // A rewrite knows of it too: a clean-up must not hold up the collector for the long wait.
-    let started = std::time::Instant::now();
-    assert!(rewrite_index(&day).is_err());
-    let short = started.elapsed();
-    assert!(
-        short >= INDEX_HELD_WAIT && short < INDEX_LOCK_WAIT / 2,
-        "{short:?}"
-    );
-    // The holder gone, the lock is taken again and the next long wait is a full one.
-    fs4::FileExt::unlock(&held).unwrap();
-    append_index(&day, &index_line("c", "ir", &[])).unwrap();
-    assert!(!marked());
-    assert_eq!(read_index(&day.join(INDEX_FILE)).len(), 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Retention removes an emptied day folder with its camera and scene folders: the queue lines of its
