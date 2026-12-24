@@ -34,7 +34,8 @@ pub struct Answer {
     /// null without one.
     pub dates: Option<DaySpan>,
     pub labels: Vec<String>,
-    /// Sidecars and label files that do not parse, and damaged lines; not narrowed by a time
+    /// Sidecars and label files that do not read, damaged lines, and the index files, the review
+    /// queue and the scene and camera folders that could not be read, each one; not narrowed by a time
     /// range (a frame's time is in the sidecar that does not read).
     pub unreadable: u64,
     /// The next frames after [`Self::item`], for the page to load ahead.

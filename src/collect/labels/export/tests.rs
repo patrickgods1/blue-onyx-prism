@@ -1335,6 +1335,62 @@ fn an_unreadable_day_folder_is_warned_about() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// N91: a day folder whose listing breaks off part way is said, not exported as if it were whole.
+#[test]
+fn a_day_folder_not_listed_to_its_end_is_warned_about() {
+    let root = crate::test_dirs::TempDir::new("export-broken-day");
+    let dir = root.join("dataset");
+    for date in ["2026-10-21", "2026-10-22"] {
+        put_reviewed(
+            &dir,
+            "drive",
+            date,
+            "a",
+            vec![lb("person", [1.0, 1.0, 9.0, 9.0], BoxState::Accepted)],
+            false,
+        );
+    }
+    let broken = crate::collect::layout::break_off(&dir.join("day/drive/2026-10-22"), 0);
+    let r = run(&dir, &classes(), &all_formats(root.join("out"))).unwrap();
+    drop(broken);
+    assert_eq!((r.frames, r.lost_frames, r.unreadable_folders), (1, 0, 1));
+    let text = r.warnings.join("\n");
+    assert!(
+        text.contains("2026-10-22") && text.contains("not to its end"),
+        "{text}"
+    );
+}
+
+/// N87: an export with the frames under review says when it could not read which those are.
+#[test]
+fn an_unreadable_review_queue_is_warned_about() {
+    let root = crate::test_dirs::TempDir::new("export-queue");
+    let dir = root.join("dataset");
+    put_reviewed(
+        &dir,
+        "drive",
+        "2026-10-21",
+        "a",
+        vec![lb("person", [1.0, 1.0, 9.0, 9.0], BoxState::Accepted)],
+        false,
+    );
+    let mut warnings = Vec::new();
+    let queued =
+        |w: &mut Vec<String>| select::unreviewed_queue_frames(&dir, &classes(), &[], w).len();
+    assert_eq!(
+        (queued(&mut warnings), warnings.len()),
+        (0, 0),
+        "no queue is none"
+    );
+    std::fs::create_dir(dir.join(crate::collect::layout::REVIEW_QUEUE_FILE)).unwrap();
+    assert_eq!(queued(&mut warnings), 0);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("the review queue could not be read"),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn an_export_into_an_empty_folder_keeps_the_folder_and_publishes_everything() {
     let root = std::env::temp_dir().join(format!("bop-export-{}", uuid::Uuid::new_v4()));

@@ -250,6 +250,27 @@ fn a_frame_whose_line_is_damaged_gets_a_good_one() {
     }
 }
 
+/// The folders whose frames are not known are named: without them "0 lines" reads as "all well".
+#[test]
+fn folders_that_could_not_be_listed_are_named() {
+    let d = Dir::new();
+    d.frame(A);
+    for folder in ["day", "day/drive", DAY] {
+        let broken = layout::break_off(&d.0.join(folder), 0);
+        let r = repair(&d.0, false);
+        drop(broken);
+        assert_eq!((r.added, r.failed_days), (0, 1), "{r:?}");
+        let text = report_text(&d.0, &r, false);
+        assert!(
+            text.contains(&format!(
+                "not done: {folder}: the folder could not be listed"
+            )),
+            "{text}"
+        );
+    }
+    assert_eq!(repair(&d.0, false), Report::default());
+}
+
 /// A line of whole text this version cannot use may be a newer version's, so its frame gets no other
 /// one. The log says so, or the answer would be a silent 0.
 #[test]
@@ -289,4 +310,30 @@ fn the_log_names_frames_whose_line_stays_unread() {
         assert!(m.contains(DAY) && m.contains("2 frame(s)"), "{m}");
         assert!(m.contains(A) && m.contains(B) && !m.contains(C), "{m}");
     }
+}
+
+/// N87: a repair writes nothing from a day index or a review queue it could not read, and says so, a
+/// dry run too.
+#[test]
+fn a_file_that_could_not_be_read_is_reported_and_nothing_written_from_it() {
+    let d = Dir::new();
+    for stem in [A, B] {
+        d.frame(stem);
+    }
+    d.lose_line(B);
+    std::fs::create_dir(d.0.join(layout::REVIEW_QUEUE_FILE)).unwrap();
+    let before = tree(&d.0);
+    for dry_run in [true, false] {
+        let r = repair(&d.0, dry_run);
+        assert_eq!((r.added, r.failed_days), (0, 1), "{r:?}");
+        assert!(
+            r.failed_sample[0].contains(layout::REVIEW_QUEUE_FILE),
+            "{r:?}"
+        );
+        assert_eq!(tree(&d.0), before);
+    }
+    std::fs::remove_dir(d.0.join(layout::REVIEW_QUEUE_FILE)).unwrap();
+    let r = repair(&d.0, false);
+    assert_eq!((r.added, r.failed_days), (1, 0), "{r:?}");
+    assert_eq!(d.ids().len(), 2);
 }

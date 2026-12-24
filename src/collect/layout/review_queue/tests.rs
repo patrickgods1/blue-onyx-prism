@@ -46,11 +46,7 @@ fn compaction_drops_duplicates_and_gone_frames_and_keeps_the_rest_in_order() {
         [b.clone(), a.clone()],
         "first line of each frame, in order"
     );
-    assert_eq!(
-        read_lines::<ReviewLine>(&queue).damaged,
-        1,
-        "a damaged line is kept"
-    );
+    assert_eq!(queue_lines(&queue).damaged, 1, "a damaged line is kept");
     // Nothing left to drop: the file is not rewritten.
     let before = std::fs::read(&queue).unwrap();
     assert_eq!(compact_review(&dir).unwrap().unwrap().dropped(), 0);
@@ -131,4 +127,94 @@ fn an_append_of_another_process_during_compaction_is_never_lost() {
     assert_eq!(got.len(), N, "every appended frame is still queued");
     assert_eq!(got, want);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame `rel` of `dir`: its image and its sidecar.
+fn whole_frame(dir: &Path, rel: &str) {
+    images(dir, &[rel.to_string()]);
+    let mut record = crate::collect::record::empty_record();
+    record.id = rel.into();
+    let sidecar = dir.join(rel.replace(".jpg", ".json"));
+    std::fs::write(sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+fn queued_frames(dir: &Path) -> Vec<String> {
+    read_review(&dir.join(REVIEW_QUEUE_FILE))
+        .into_iter()
+        .map(|l| l.frame)
+        .collect()
+}
+
+/// N84: a frame deleted meanwhile (its image, its sidecar, or its whole day folder) keeps none of the
+/// others out of the queue, and is named.
+#[test]
+fn frames_that_are_gone_are_named_and_the_others_queued() {
+    let dir = crate::test_dirs::TempDir::new("queue-gone");
+    let there: Vec<String> = (0..3).map(frame).collect();
+    for rel in &there {
+        whole_frame(&dir, rel);
+    }
+    let no_image = frame(10);
+    let no_sidecar = frame(11);
+    images(&dir, std::slice::from_ref(&no_sidecar));
+    let no_day = "ir/c/2026-10-01/20261001T000000000Z_x.jpg".to_string();
+    assert_eq!(append_review(&dir, &there[..1]).unwrap().added, 1);
+    let batch = [
+        no_image.clone(),
+        there[0].clone(),
+        there[1].clone(),
+        no_sidecar.clone(),
+        there[1].clone(),
+        no_day.clone(),
+        there[2].clone(),
+    ];
+    let q = append_review(&dir, &batch).unwrap();
+    assert_eq!((q.added, q.already, q.queued()), (2, 2, 4), "{q:?}");
+    assert_eq!(q.gone, [no_image.clone(), no_sidecar, no_day]);
+    let text = q.gone_text().unwrap();
+    assert!(text.starts_with("3 frame(s) are gone"), "{text}");
+    assert!(text.contains(&no_image), "{text}");
+    assert_eq!(queued_frames(&dir), there);
+    // Nothing but gone frames: nothing queued, and no error.
+    let q = append_review(&dir, std::slice::from_ref(&no_image)).unwrap();
+    assert_eq!((q.queued(), q.gone.len()), (0, 1));
+    // Many: the first few by name.
+    let many: Vec<String> = (20..30).map(frame).collect();
+    let text = append_review(&dir, &many).unwrap().gone_text().unwrap();
+    assert!(text.ends_with(" and 5 more"), "{text}");
+    assert_eq!(Queued::default().gone_text(), None);
+}
+
+/// Only a frame that is certainly gone is passed over: every other trouble is an error, with nothing
+/// queued.
+#[test]
+fn a_frame_that_may_be_there_is_never_called_gone() {
+    let dir = crate::test_dirs::TempDir::new("queue-unsure");
+    let good = frame(1);
+    whole_frame(&dir, &good);
+    let refused = |bad: &str| {
+        let e = append_review(&dir, &[good.clone(), bad.to_string()]).unwrap_err();
+        assert!(!dir.join(REVIEW_QUEUE_FILE).exists(), "nothing is queued");
+        format!("{e:#}")
+    };
+    assert!(refused("ir/c/../x.jpg").contains("is not a frame of the dataset"));
+    // A damaged sidecar.
+    let damaged = frame(2);
+    whole_frame(&dir, &damaged);
+    std::fs::write(dir.join(damaged.replace(".jpg", ".json")), b"{torn").unwrap();
+    assert!(refused(&damaged).contains("reading "));
+    // Something else in the image's and in the sidecar's place.
+    let folder = frame(3);
+    whole_frame(&dir, &folder);
+    std::fs::remove_file(dir.join(&folder)).unwrap();
+    std::fs::create_dir(dir.join(&folder)).unwrap();
+    assert!(refused(&folder).contains("cannot be used"));
+    let folder = frame(4);
+    images(&dir, std::slice::from_ref(&folder));
+    std::fs::create_dir(dir.join(folder.replace(".jpg", ".json"))).unwrap();
+    assert!(refused(&folder).contains("reading "));
+    // The whole dataset folder away (a drive): nothing can be called gone.
+    let away = dir.join("unplugged");
+    assert!(append_review(&away, std::slice::from_ref(&good)).is_err());
+    assert!(!away.exists());
 }

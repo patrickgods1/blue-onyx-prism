@@ -50,9 +50,11 @@ pub struct Report {
     /// The first [`SAMPLE`] skipped frames, each with the reason.
     pub skipped_sample: Vec<String>,
     /// Day folders left as they are: their lock was not had in time, their index could not be
-    /// read, or the write failed. A next run tries them again.
+    /// read, or the write failed. A next run tries them again. A folder that could not
+    /// be listed counts as one, and so does a review queue that could not be read: what it lists is not
+    /// known, so no frame without an index line is touched.
     pub failed_days: u64,
-    /// The first [`SAMPLE`] failures, each with the day and the reason.
+    /// The first [`SAMPLE`] failures, each with the folder or file and the reason.
     pub failed_sample: Vec<String>,
 }
 
@@ -61,6 +63,9 @@ pub struct Report {
 pub fn repair(dir: &Path, dry_run: bool) -> Report {
     let found = strays::scan(dir);
     let mut report = Report::default();
+    for why in &found.unread {
+        note_failed(&mut report, format!("{why}; no line is added"));
+    }
     // By day folder (`scene/camera/date`), the stems in sorted order (their time order).
     let mut by_day: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rel in &found.unlisted {
@@ -84,15 +89,17 @@ pub fn repair(dir: &Path, dry_run: bool) -> Report {
                 report.days += u64::from(added > 0);
                 note_skipped(&mut report, skipped);
             }
-            Err(reason) => {
-                report.failed_days += 1;
-                if report.failed_sample.len() < SAMPLE {
-                    report.failed_sample.push(format!("{key}: {reason}"));
-                }
-            }
+            Err(reason) => note_failed(&mut report, format!("{key}: {reason}")),
         }
     }
     report
+}
+
+fn note_failed(report: &mut Report, why: String) {
+    report.failed_days += 1;
+    if report.failed_sample.len() < SAMPLE {
+        report.failed_sample.push(why);
+    }
 }
 
 /// The report as the command prints it (`dry_run`: what a run would do).
@@ -127,12 +134,12 @@ pub fn report_text(dir: &Path, r: &Report, dry_run: bool) -> String {
     if r.failed_days > r.failed_sample.len() as u64 {
         let _ = writeln!(
             out,
-            "  ... and {} more day folder(s) not done",
+            "  ... and {} more not done",
             r.failed_days - r.failed_sample.len() as u64
         );
     }
     if r.failed_days > 0 {
-        let _ = writeln!(out, "Run it again to retry the day folders not done.");
+        let _ = writeln!(out, "Run it again to try what was not done.");
     } else if r.added > 0 && !dry_run {
         let _ = writeln!(
             out,

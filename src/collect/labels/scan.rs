@@ -91,8 +91,8 @@ pub struct LabelScan {
     pub files: Vec<(String, PathBuf)>,
     /// Label files whose frame image is gone, the same way.
     pub orphans: Vec<(String, PathBuf)>,
-    /// Scene, camera and day folders that exist but could not be listed: their frames are in
-    /// neither list.
+    /// Scene, camera and day folders that exist but could not be listed, or not to their end: some
+    /// or all of their frames are in neither list.
     pub unreadable: Vec<PathBuf>,
 }
 
@@ -114,21 +114,17 @@ fn scan_days(dir: &Path, (days, unreadable): (Vec<PathBuf>, Vec<PathBuf>)) -> La
         ..LabelScan::default()
     };
     for day in days {
-        let rd = match std::fs::read_dir(&day) {
-            Ok(rd) => rd,
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    out.unreadable.push(day);
-                }
-                continue;
-            }
-        };
+        let listing = layout::list(&day, dir);
+        if listing.failed {
+            out.unreadable.push(day.clone());
+        }
         // The listing says what is a regular file, so a frame costs no look of its own.
         let (mut names, mut images) = (Vec::new(), HashSet::new());
-        for name in rd
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        for name in listing
+            .entries
+            .into_iter()
+            .filter(|(_, t)| t.is_file())
+            .filter_map(|(name, _)| name.into_string().ok())
         {
             if name.ends_with(LABELS_SUFFIX) {
                 names.push(name);
@@ -154,9 +150,10 @@ fn scan_days(dir: &Path, (days, unreadable): (Vec<PathBuf>, Vec<PathBuf>)) -> La
             }
             // Not listed as a regular file: a symlink, or another case on a blind file system.
             let image = format!("{stem}.jpg");
-            if images.contains(&image) || day.join(image).is_file() {
+            let at = day.join(&image);
+            if images.contains(&image) || at.is_file() {
                 out.files.push((rel, day.join(n)));
-            } else {
+            } else if !listing.failed || layout::file_gone(&at, &day) {
                 out.orphans.push((rel, day.join(n)));
             }
         }

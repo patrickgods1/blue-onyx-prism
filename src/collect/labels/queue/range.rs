@@ -9,8 +9,8 @@ use serde::Serialize;
 /// `date_from` / `date_to` (`YYYY-MM-DD`) with the optional `time_from` / `time_to` (`HH:MM`,
 /// 24-hour): the frames a queue keeps by their own time, the sidecar's `timestamp`
 /// ([`recommend::event_ms`]), read in a zone (the configured one, [`crate::clock::zone`], for
-/// [`super::Filters::from_query`]). Not the day folder: a folder is named by the collector's zone when the
-/// frame was written, which need not be today's (folders written under UTC hold a Pacific
+/// [`super::Filters::from_query`]). Not the day folder: a folder is named by the collector's zone
+/// when the frame was written, which need not be today's (folders written under UTC hold a Pacific
 /// evening in the next day's folder), and folders are never renamed.
 ///
 /// The bounds are instants, resolved once by [`Self::parse`] ([`crate::clock::Zone::parse_wall`]:
@@ -29,8 +29,8 @@ pub struct TimeRange {
 }
 
 impl Default for TimeRange {
-    /// Unbounded, days read in UTC (a [`super::Filters`] built by hand; [`super::Filters::from_query`] takes the
-    /// configured zone).
+    /// Unbounded, days read in UTC (a [`super::Filters`] built by hand;
+    /// [`super::Filters::from_query`] takes the configured zone).
     fn default() -> Self {
         Self::any_in(crate::clock::Zone::Utc)
     }
@@ -257,10 +257,10 @@ impl TimeRange {
 
     /// Whether the day folder named `date` (`YYYY-MM-DD`) may hold a frame in the range: true
     /// without an end, for a name that is not a date, and when the instants a folder of that day
-    /// covers in any zone (UTC-12 to UTC+14: from 14 h before that UTC day to 12 h after it)
-    /// meet the range. A cheap skip ahead of the exact check of each frame's time
-    /// ([`Self::keeps`]), which still decides: it never drops a frame a collector filed by its
-    /// day in its own zone. [`super::build`] uses it; the Next walk ([`super::build_every_folder`]) does not.
+    /// covers in any zone (UTC-12 to UTC+14: from 14 h before that UTC day to 12 h after it) meet
+    /// the range. A cheap skip ahead of the exact check of each frame's time ([`Self::keeps`]),
+    /// which still decides: it never drops a frame a collector filed by its day in its own zone.
+    /// [`super::build`] uses it; the Next walk ([`super::build_every_folder`]) does not.
     pub fn may_hold_folder(&self, date: &str) -> bool {
         if self.is_any() {
             return true;

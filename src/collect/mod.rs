@@ -236,6 +236,9 @@ pub struct Status {
     pub summary: Summary,
     /// Why collection stopped on its own (low disk, full disk).
     pub disabled: Option<String>,
+    /// The settings it stopped under: with others, the next frame starts it again
+    /// ([`Self::seen_with`]).
+    stopped_under: Option<CollectSettings>,
     /// Why nothing can be collected into the folder now, asked when the status was read
     /// ([`CollectSettings::folder_problem`]); the figures are then empty, and unknown, not zero.
     pub folder_problem: Option<String>,
@@ -248,6 +251,17 @@ pub struct Status {
     /// Told in the place of [`Self::last_error`] while there is none: the last clean-up of [`Self::dir`]
     /// ended at a lock another process holds. No error of saving frames.
     pub busy: Option<health::LastError>,
+}
+
+impl Status {
+    /// The status for a page that shows `settings`: a stop made under other settings is over, though the
+    /// collector hears of the change only with the next frame ([`store::Store::handle`]).
+    fn seen_with(mut self, settings: &CollectSettings) -> Self {
+        if self.stopped_under.as_ref().is_some_and(|s| s != settings) {
+            self.disabled = None;
+        }
+        self
+    }
 }
 
 enum Msg {
@@ -524,17 +538,17 @@ impl Collector {
         sent
     }
 
-    /// [`Self::status_of`] the dataset folder of `settings`; of one that is not available, why and
-    /// no figures.
+    /// [`Self::status_of`] the dataset folder of `settings`, a stop under other settings left out; of a
+    /// folder that is not available, why and no figures.
     pub fn status_for(&self, settings: &CollectSettings) -> Status {
         self.unavailable(settings)
-            .unwrap_or_else(|| self.status_of(&settings.dir))
+            .unwrap_or_else(|| self.status_of(&settings.dir).seen_with(settings))
     }
 
     /// [`Self::brief_of`] the dataset folder of `settings`, as [`Self::status_for`].
     pub fn brief_for(&self, settings: &CollectSettings) -> Status {
         self.unavailable(settings)
-            .unwrap_or_else(|| self.brief_of(&settings.dir))
+            .unwrap_or_else(|| self.brief_of(&settings.dir).seen_with(settings))
     }
 
     /// The status of a dataset folder that is not available: never the figures of before.

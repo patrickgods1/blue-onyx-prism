@@ -49,7 +49,9 @@ pub(super) use rank::SortKey;
 pub use rank::{Item, Uncertainty, next_after, sort_by_time, sort_items};
 #[cfg(test)]
 pub(crate) use walk::build_legacy;
-pub use walk::{Candidate, Counts, Queue, build, build_every_folder, candidates};
+pub use walk::{
+    Candidate, Counts, Queue, build, build_every_folder, candidates, candidates_checked,
+};
 pub(super) use walk::{by_day, day_of, index_candidates, listed_map, review_candidates};
 
 #[cfg(test)]

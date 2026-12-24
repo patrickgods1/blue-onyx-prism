@@ -10,6 +10,7 @@ use super::{
     classes_version,
 };
 use super::{bulk, overlaps, refine, spots};
+use crate::model::coco::same_class;
 use anyhow::{Context, Result, bail};
 
 /// What a pending box becomes when its frame is saved as reviewed: a human box is added; a
@@ -75,6 +76,25 @@ pub fn auto_accept_eligible(f: &LabelFile) -> bool {
     any
 }
 
+fn under_min(b: &[f32; 4]) -> bool {
+    b[2] - b[0] < MIN_BOX_PX || b[3] - b[1] < MIN_BOX_PX
+}
+
+/// Whether a save of a `w` x `h` frame leaves `b` out: under [`MIN_BOX_PX`] inside it, and no person
+/// drew it, moved it or gave it another class. A class name only brought to the class list's spelling
+/// (the pre-fill's `motorbike` to `motorcycle`) is no person's, and neither is a decision on a box as
+/// proposed.
+pub(super) fn is_model_sliver(b: &LabelBox, w: u32, h: u32) -> bool {
+    let bbox = clamp_box(b.bbox, w, h);
+    let moved = b.orig_bbox.is_some_and(|o| clamp_box(o, w, h) != bbox);
+    let relabelled = b
+        .model_label
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|m| !m.is_empty() && !same_class(m, &b.label));
+    under_min(&bbox) && b.source != Source::Human && !moved && !relabelled
+}
+
 pub(super) fn label_ok(l: &str) -> bool {
     !l.trim().is_empty() && l.chars().count() <= MAX_LABEL_LEN && !l.chars().any(char::is_control)
 }
@@ -83,7 +103,9 @@ pub(super) fn label_ok(l: &str) -> bool {
 /// (RFC 3339):
 ///
 /// - at most [`MAX_BOXES`] boxes; finite coordinates, ordered and clamped to the frame, both
-///   sides at least [`MIN_BOX_PX`]; labels of 1 to [`MAX_LABEL_LEN`] characters; scores in 0..=1;
+///   sides at least [`MIN_BOX_PX`]: a smaller box a person drew, moved or relabelled is refused, any
+///   other (a sliver a model left at the picture's edge) is left out, whatever its state, since
+///   nobody can see it to decide it; labels of 1 to [`MAX_LABEL_LEN`] characters; scores in 0..=1;
 /// - a human box is `added` (a rejected one is dropped: it is simply deleted);
 /// - `reviewed`: pending boxes resolved ([`resolve_pending`]), every training label must be in
 ///   `classes`, and a frame confirmed empty must have none; `reviewed_at` = `now`;
@@ -161,7 +183,10 @@ pub fn normalize(
             let o = clamp_box(o, w, h);
             b.orig_bbox = (o != b.bbox).then_some(o);
         }
-        if b.bbox[2] - b.bbox[0] < MIN_BOX_PX || b.bbox[3] - b.bbox[1] < MIN_BOX_PX {
+        if is_model_sliver(&b, w, h) {
+            continue;
+        }
+        if under_min(&b.bbox) {
             bail!(
                 "box {n} ({}): smaller than {MIN_BOX_PX} px inside the {w}x{h} frame",
                 b.label

@@ -157,6 +157,9 @@ Each camera day the split holds out is listed in `<review folder>/heldout-days.j
     (any `<training dir>/<run>/data/train.txt` or `valid.txt`; when one of those lists does not read, nothing
     is topped up and the export warns), and never the camera's last training day of the export.
 
+  When a folder of the dataset could not be listed, no day is added at all and the export warns: a camera's
+  held-out days may be in it.
+
   An export of other settings uses its own split plus the listed days and writes nothing.
 - **The list only grows.** A file of a later `version` refuses the export as newer, one that does not parse as
   damaged: it is never moved aside or replaced, since a shorter list would let held-out days train. Restore it
@@ -299,7 +302,7 @@ The rectangles of an imported file become the frame's complete set of training b
   and written to the disk, so a failed one, or one a power cut hit, is never offered to training. Writing it
   to the disk is the last step: it takes longer the more frames there are, on a hard disk clearly so.
   - The answer's `lost_frames` and `unreadable_folders` count reviewed frames left out because their image or
-    sidecar is gone or a folder could not be read, and warnings name up to 20 of them.
+    sidecar is gone or a folder could not be read (or not to its end), and warnings name up to 20 of them.
   - The hidden folder is held busy while it is built: one a kill or crash cut off is removed by the next
     storage sweep (also for an export into a folder of your choice, found through
     `<training dir>/exports-pending/`).

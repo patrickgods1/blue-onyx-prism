@@ -12,7 +12,8 @@
 //! - `summary`: what the folder holds, rebuilt from the index files;
 //! - `index`: a day folder's `index.jsonl` and the dataset's index lock;
 //! - `frame`: making the dataset's folders and writing one frame;
-//! - `review_queue`: `review-queue.jsonl`.
+//! - `review_queue`: `review-queue.jsonl`;
+//! - `unread`: the reads that say when they failed, and the log line about it.
 //!
 //! This file holds what they share: the lock on a file of the dataset folder (`folder_lock`), when a
 //! file counts as gone (`file_gone`), and the dataset folder a day folder belongs to (`index_root`).
@@ -27,6 +28,7 @@ mod lines;
 mod names;
 mod review_queue;
 mod summary;
+mod unread;
 
 #[cfg(test)]
 pub(crate) use frame::fail_frames_at;
@@ -47,11 +49,17 @@ pub use names::{
     Rel, SCENES, Walker, camera_day_dirs, camera_dir, camera_ok, day_dirs, day_dirs_checked,
     day_folder, is_frame_stem, is_os_metadata, parse_rel, resolve, safe_id,
 };
+#[cfg(test)]
+pub(crate) use review_queue::before_queueing;
+pub(crate) use review_queue::queue_unread;
 pub use review_queue::{
-    Compacted, QUEUE_LOCK_FILE, REVIEW_QUEUE_FILE, REVIEW_VERSION, ReviewLine, append_review,
-    compact_review, damaged_lines, read_review,
+    Compacted, QUEUE_LOCK_FILE, Queued, REVIEW_QUEUE_FILE, REVIEW_VERSION, ReviewLine,
+    append_review, compact_review, damaged_lines, read_review,
 };
 pub use summary::{CameraTotals, FrameRef, NEWEST_PER_BUCKET, NO_DETECTION, Summary};
+#[cfg(test)]
+pub(crate) use unread::break_off;
+pub(crate) use unread::{index_lines, list, queue_lines};
 
 /// Whether the dataset's file `path` is gone: nothing is there, not even a dangling link, while
 /// `folder`, which it is in at some depth, can be looked at. "Not found" alone does not say so:
@@ -65,6 +73,16 @@ pub(crate) fn file_gone(path: &Path, folder: &Path) -> bool {
     // found" from while it was away.
     let nothing = || super::config::nothing_at(path);
     nothing() && folder.is_dir() && nothing()
+}
+
+/// Whether the frame `rel` (`<scene>/<camera>/<date>/<stem>.jpg`) of the dataset `dir` is gone: its
+/// image or its sidecar certainly is ([`file_gone`]).
+pub(crate) fn frame_gone(dir: &Path, rel: &str) -> bool {
+    parse_rel(rel).is_some_and(|r| {
+        ["jpg", "json"]
+            .iter()
+            .any(|ext| file_gone(&r.to_path(dir, ext), dir))
+    })
 }
 
 /// What [`folder_lock`] holds, released on drop.

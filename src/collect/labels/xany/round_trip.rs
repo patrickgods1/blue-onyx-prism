@@ -312,6 +312,42 @@ fn a_frame_approved_by_checking_it_is_imported() {
     assert_eq!(counts(&t.import()), [0, 1, 1, 0, 0]);
 }
 
+/// N90: a model's sliver at the picture's edge that a checked file still holds is an error of that file,
+/// as a box a save would refuse: never left out without a word, which would make a frame with nothing
+/// else an example of nothing there. Deleted in the file, it no longer stops the import.
+#[test]
+fn a_sliver_in_a_checked_file_is_told_and_one_deleted_there_stops_nothing() {
+    let t = Trip::new();
+    let sliver = || {
+        let mut b = auto_box("person", 0.9, Triage::Accept);
+        b.bbox = [63.5, 2.0, 70.0, 40.0];
+        b
+    };
+    t.frame("only", vec![sliver()]);
+    t.frame("both", vec![auto_box("car", 0.9, Triage::Accept), sliver()]);
+    t.export();
+    for stem in ["only", "both"] {
+        t.edit(stem, check);
+    }
+    let r = t.import();
+    assert_eq!((r.imported, r.errors.len()), (0, 2), "{r:?}");
+    assert!(r.errors[0].contains("smaller than 1 px"), "{r:?}");
+    for stem in ["only", "both"] {
+        assert_eq!(t.labels(stem).status, Status::Unreviewed, "{stem}");
+        t.edit(stem, |v| {
+            v["shapes"].as_array_mut().unwrap().pop();
+        });
+    }
+    assert_eq!(counts(&t.import()), [2, 0, 0, 0, 0]);
+    let both = t.labels("both");
+    assert_eq!((both.boxes.len(), labelled(&both)), (1, vec!["car"]));
+    let only = t.labels("only");
+    assert!(
+        only.empty_confirmed && only.boxes.is_empty(),
+        "a person emptied it"
+    );
+}
+
 /// What a machine writes on an unreviewed frame after the export is no review work, also where the
 /// pre-fill brought a model's own class name to the list's.
 #[test]

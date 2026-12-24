@@ -231,8 +231,8 @@ pub(super) fn select_with(
     let read_count = std::sync::atomic::AtomicUsize::new(0);
     for folder in &scan.unreadable {
         warnings.push(format!(
-            "{} could not be read, so its frames are not in this export; check the folder's \
-             permissions and the drive, then export again",
+            "{} could not be read, or not to its end, so some or all of its frames are not in this \
+             export; check the folder's permissions and the drive, then export again",
             folder.display()
         ));
     }
@@ -432,7 +432,16 @@ pub(super) fn unreviewed_queue_frames(
 ) -> Vec<(Frame, LabelFile, u32, u32)> {
     let mut out = Vec::new();
     let mut walker = Walker::new(dir);
-    for c in super::super::queue::candidates(dir, super::super::queue::QueueSource::Queue) {
+    let (queued, unread) =
+        super::super::queue::candidates_checked(dir, super::super::queue::QueueSource::Queue);
+    warnings.extend(unread.into_iter().map(|why| {
+        format!(
+            "{}: the review queue could not be read, so its frames are not in this export; export \
+             again once it can be",
+            without_verbatim(&why)
+        )
+    }));
+    for c in queued {
         let Some(frame) = Frame::resolve_in(&mut walker, &c.rel) else {
             continue;
         };

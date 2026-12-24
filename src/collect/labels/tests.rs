@@ -239,7 +239,7 @@ fn reviewed_save_resolves_pending_and_checks_classes() {
     let e = normalize(empty, &classes(), 640, 480, now).unwrap_err();
     assert!(e.to_string().contains("confirmed empty"), "{e}");
     let mut tiny = f.clone();
-    tiny.boxes[0].bbox = [700.0, 10.0, 800.0, 20.0];
+    tiny.boxes[4].bbox = [700.0, 10.0, 800.0, 20.0];
     assert!(normalize(tiny, &classes(), 640, 480, now).is_err());
     let mut nan = f;
     nan.boxes[0].bbox[0] = f32::NAN;
@@ -1775,4 +1775,92 @@ fn a_label_file_keeps_its_frame_by_the_listing_or_by_a_look() {
     assert_eq!(rels(&scan.files), files);
     assert_eq!(rels(&scan.orphans), orphans);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// N91: a day folder whose listing breaks off is named; the label files read so far are listed, and
+/// one whose image was not listed yet is no orphan while the image is there.
+#[test]
+fn a_day_not_listed_to_its_end_is_unreadable_and_makes_no_orphans() {
+    use bulk::test_support::put_frame;
+    let dir = crate::test_dirs::TempDir::new("labels-broken-day");
+    let rels: Vec<String> = (0..4)
+        .map(|i| put_frame(&dir, &format!("20261021T01020300{i}Z_a"), None, vec![]))
+        .collect();
+    let gone = Frame::resolve(&dir, &rels[0]).unwrap();
+    std::fs::remove_file(&gone.jpg).unwrap();
+    let whole = scan_labels(&dir);
+    assert_eq!((whole.files.len(), whole.orphans.len()), (3, 1));
+    assert!(whole.unreadable.is_empty());
+    let day = dir.join("ir/cam/2026-10-21");
+    // 11 files, in whatever order the disk lists them: no cut may call a frame's file an orphan.
+    for after in 0..11 {
+        let _broken = crate::collect::layout::break_off(&day, after);
+        let cut = scan_labels(&dir);
+        assert_eq!(cut.unreadable, std::slice::from_ref(&day), "after {after}");
+        assert!(cut.files.iter().all(|f| whole.files.contains(f)));
+        assert!(cut.orphans.iter().all(|o| whole.orphans.contains(o)));
+        if after == 0 {
+            assert!(cut.files.is_empty() && cut.orphans.is_empty());
+        }
+    }
+    assert!(scan_labels(&dir).unreadable.is_empty());
+}
+
+/// N90: a sliver a model left at the picture's edge, which nobody can see, never stops a save; one a
+/// person drew, moved or gave another class is still refused.
+#[test]
+fn a_models_sliver_is_left_out_and_a_persons_refused() {
+    let edge = [639.6, 100.0, 700.0, 200.0];
+    let sliver = |state: BoxState| LabelBox {
+        bbox: edge,
+        state,
+        ..tests_support::auto_box("person")
+    };
+    let save = |status: Status, b: LabelBox| {
+        let mut good = tests_support::auto_box("dog");
+        good.state = BoxState::Accepted;
+        let f = LabelFile {
+            status,
+            boxes: vec![b, good],
+            ..LabelFile::default()
+        };
+        normalize(f, &classes(), 640, 480, "now")
+    };
+    let kept = |f: LabelFile| f.boxes.into_iter().map(|b| b.label).collect::<Vec<_>>();
+    for status in [Status::Reviewed, Status::Skipped, Status::Unreviewed] {
+        for state in [BoxState::Pending, BoxState::Accepted, BoxState::Rejected] {
+            assert_eq!(
+                kept(save(status, sliver(state)).unwrap()),
+                ["dog"],
+                "{status:?} {state:?}"
+            );
+        }
+    }
+    // Flagged for a decision nobody could make.
+    let mut flagged = sliver(BoxState::Pending);
+    flagged.auto.triage = Some(Triage::Review);
+    assert_eq!(kept(save(Status::Reviewed, flagged).unwrap()), ["dog"]);
+    // Another spelling of the same class is the pre-fill's, not a person's.
+    let mut respelled = sliver(BoxState::Accepted);
+    respelled.label = "motorcycle".into();
+    respelled.model_label = Some("motorbike".into());
+    assert_eq!(kept(save(Status::Reviewed, respelled).unwrap()), ["dog"]);
+    // A person's: drawn, moved, relabelled.
+    let drawn = LabelBox {
+        source: Source::Human,
+        score: None,
+        ..sliver(BoxState::Added)
+    };
+    let moved = LabelBox {
+        orig_bbox: Some([500.0, 100.0, 600.0, 200.0]),
+        ..sliver(BoxState::Accepted)
+    };
+    let relabelled = LabelBox {
+        model_label: Some("dog".into()),
+        ..sliver(BoxState::Accepted)
+    };
+    for b in [drawn, moved, relabelled] {
+        let e = save(Status::Reviewed, b.clone()).unwrap_err().to_string();
+        assert!(e.contains("smaller than 1 px"), "{b:?}: {e}");
+    }
 }
