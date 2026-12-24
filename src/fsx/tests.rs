@@ -2,6 +2,9 @@
 //! file-lock wait and safe names.
 
 use super::*;
+use std::cell::Cell;
+#[cfg(unix)]
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -204,6 +207,19 @@ fn a_private_file_is_0600_from_its_first_byte() {
     assert_eq!(names(&s.0), ["secret"]);
 }
 
+/// The real system with short pauses: on Windows a reader or the other writer can hold the target
+/// for a moment, many times in 400 writes.
+struct Hasty;
+
+impl System for Hasty {
+    fn sleep(&self, _pause: Duration) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fn used_up(&self) -> &UsedUp {
+        Real.used_up()
+    }
+}
+
 /// Two writers of different sizes, 200 writes each, and a reader: every read is one whole
 /// input, never a mix, and no temporary file stays.
 #[test]
@@ -243,14 +259,8 @@ fn concurrent_writers_never_mix() {
         .map(|i| {
             let (p, inputs) = (p.clone(), inputs.clone());
             std::thread::spawn(move || {
-                // A reader or the other writer can hold the target for a moment on Windows.
-                let opts = Options {
-                    rename_attempts: RENAME_ATTEMPTS,
-                    rename_pause: Duration::from_millis(1),
-                    ..Options::default()
-                };
                 for _ in 0..200 {
-                    write_atomic_with(&p, inputs.get(i).unwrap(), &opts).unwrap();
+                    write_on(&Hasty, &p, inputs.get(i).unwrap(), &Options::default()).unwrap();
                 }
             })
         })
@@ -263,6 +273,257 @@ fn concurrent_writers_never_mix() {
     assert!(cfg!(windows) || reads > 0);
     assert!(inputs.contains(&std::fs::read(&*p).unwrap()));
     assert_eq!(names(&s.0), ["shared.json"]);
+}
+
+/// The code [`Fake`] refuses a rename with as in use: ERROR_SHARING_VIOLATION.
+const IN_USE: i32 = 32;
+
+/// A system whose renames and chmods answer as a test says; its clock moves only by the pauses and
+/// by [`Fake::pass`].
+struct Fake {
+    /// The next renames that fail, and their error code.
+    refuse: Cell<(u32, i32)>,
+    /// The error code of every chmod (None: it works).
+    #[cfg(unix)]
+    chmod: Option<i32>,
+    #[cfg(unix)]
+    chmods: RefCell<Vec<u32>>,
+    renames: Cell<u32>,
+    start: Instant,
+    clock: Cell<Duration>,
+    used_up: UsedUp,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            refuse: Cell::new((0, 0)),
+            #[cfg(unix)]
+            chmod: None,
+            #[cfg(unix)]
+            chmods: RefCell::new(Vec::new()),
+            renames: Cell::new(0),
+            start: Instant::now(),
+            clock: Cell::new(Duration::ZERO),
+            used_up: UsedUp::new(),
+        }
+    }
+
+    fn pass(&self, time: Duration) {
+        self.clock.set(self.clock.get() + time);
+    }
+
+    /// Write `path` while its next `refused` renames fail with `code`: whether it worked, how often
+    /// the rename was tried and how long the write waited.
+    fn write(&self, path: &Path, refused: u32, code: i32) -> (bool, u32, Duration) {
+        self.refuse.set((refused, code));
+        self.renames.set(0);
+        let before = self.clock.get();
+        let r = write_on(self, path, b"new", &Options::default());
+        if let Err(e) = &r {
+            assert_eq!(e.step, Step::Rename, "{e}");
+            assert_eq!(
+                e.source.raw_os_error(),
+                Some(code),
+                "the system's own error"
+            );
+            assert!(!e.temp.exists());
+        }
+        (r.is_ok(), self.renames.get(), self.clock.get() - before)
+    }
+}
+
+impl System for Fake {
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.renames.set(self.renames.get() + 1);
+        let (left, code) = self.refuse.get();
+        if left > 0 {
+            self.refuse.set((left - 1, code));
+            return Err(std::io::Error::from_raw_os_error(code));
+        }
+        std::fs::rename(from, to)
+    }
+    fn in_use(&self, e: &std::io::Error) -> bool {
+        e.raw_os_error() == Some(IN_USE)
+    }
+    #[cfg(unix)]
+    fn set_mode(&self, f: &std::fs::File, mode: u32) -> std::io::Result<()> {
+        self.chmods.borrow_mut().push(mode);
+        match self.chmod {
+            Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+            None => Real.set_mode(f, mode),
+        }
+    }
+    fn sleep(&self, pause: Duration) {
+        self.pass(pause);
+    }
+    fn now(&self) -> Instant {
+        self.start + self.clock.get()
+    }
+    fn used_up(&self) -> &UsedUp {
+        &self.used_up
+    }
+}
+
+/// What [`Fake::write`] says of a write that waited in vain, and of one that tried once.
+const WAITED: (bool, u32, Duration) = (false, RENAME_ATTEMPTS, Duration::from_millis(950));
+const TRIED_ONCE: (bool, u32, Duration) = (false, 1, Duration::ZERO);
+
+/// D4: a write with the default options waits for a program that holds the file for a moment.
+#[test]
+fn a_write_waits_for_a_file_in_use() {
+    let s = scratch();
+    let p = s.0.join("a.json");
+    std::fs::write(&p, "old").unwrap();
+    let sys = Fake::new();
+    assert_eq!(sys.write(&p, 3, IN_USE), (true, 4, RENAME_PAUSE * 3));
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    // The last attempt counts too.
+    let last = RENAME_ATTEMPTS - 1;
+    assert_eq!(sys.write(&p, last, IN_USE), (true, last + 1, WAITED.2));
+    // Held for longer: the write fails, the old file stays.
+    std::fs::write(&p, "old").unwrap();
+    assert_eq!(sys.write(&p, u32::MAX, IN_USE), WAITED);
+    assert_eq!(std::fs::read(&p).unwrap(), b"old");
+    assert_eq!(names(&s.0), ["a.json"]);
+}
+
+#[test]
+fn a_write_never_retries_another_error() {
+    let s = scratch();
+    let p = s.0.join("a.json");
+    let sys = Fake::new();
+    // More often than the limit: such errors do not count as waited in vain either.
+    for _ in 0..=USED_UP_LIMIT {
+        assert_eq!(sys.write(&p, u32::MAX, 28), TRIED_ONCE);
+    }
+    assert_eq!(sys.write(&p, 1, IN_USE), (true, 2, RENAME_PAUSE));
+}
+
+/// Windows refuses to replace a read-only file or a folder with the code of a file in use.
+#[test]
+fn a_write_never_waits_for_a_read_only_file_or_a_folder() {
+    let s = scratch();
+    let (file, folder) = (s.0.join("read-only"), s.0.join("folder"));
+    std::fs::write(&file, "old").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let writable = std::fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&file, read_only).unwrap();
+    let sys = Fake::new();
+    for _ in 0..=USED_UP_LIMIT {
+        assert_eq!(sys.write(&file, u32::MAX, IN_USE), TRIED_ONCE);
+        assert_eq!(sys.write(&folder, u32::MAX, IN_USE), TRIED_ONCE);
+    }
+    // They say nothing about the other files of the folder.
+    assert_eq!(sys.write(&s.0.join("b"), u32::MAX, IN_USE), WAITED);
+    std::fs::set_permissions(&file, writable).unwrap();
+}
+
+/// A folder that refuses for good costs a job over many files a few waits, not one per file.
+#[test]
+fn after_a_few_waits_in_vain_a_folder_is_tried_once_until_a_write_succeeds() {
+    let s = scratch();
+    let file = |n: u32| s.0.join(format!("{n}.json"));
+    let sys = Fake::new();
+    // A success in between starts the count again.
+    for n in 1..USED_UP_LIMIT {
+        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), WAITED, "{n}");
+    }
+    assert_eq!(sys.write(&file(0), 0, IN_USE), (true, 1, Duration::ZERO));
+    for n in 0..USED_UP_LIMIT {
+        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), WAITED, "{n}");
+    }
+    for n in 0..20 {
+        assert_eq!(sys.write(&file(n), u32::MAX, IN_USE), TRIED_ONCE, "{n}");
+    }
+    // Another folder keeps its waits, and a write there changes nothing here.
+    let other = s.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let there = other.join("a");
+    assert_eq!(sys.write(&there, 1, IN_USE), (true, 2, RENAME_PAUSE));
+    assert_eq!(sys.write(&file(1), 1, IN_USE), TRIED_ONCE);
+    // A write that succeeds at its one try ends it.
+    assert_eq!(sys.write(&file(1), 0, IN_USE), (true, 1, Duration::ZERO));
+    assert_eq!(sys.write(&file(1), 1, IN_USE), (true, 2, RENAME_PAUSE));
+}
+
+#[test]
+fn a_folder_that_waited_in_vain_waits_again_after_a_rest() {
+    let s = scratch();
+    let p = s.0.join("a.json");
+    let sys = Fake::new();
+    for _ in 0..USED_UP_LIMIT {
+        assert_eq!(sys.write(&p, u32::MAX, IN_USE), WAITED);
+    }
+    // Writes that try once do not make the rest longer.
+    sys.pass(USED_UP_REST / 2);
+    assert_eq!(sys.write(&p, u32::MAX, IN_USE), TRIED_ONCE);
+    sys.pass(USED_UP_REST / 2 - Duration::from_millis(1));
+    assert_eq!(sys.write(&p, u32::MAX, IN_USE), TRIED_ONCE);
+    sys.pass(Duration::from_millis(1));
+    for _ in 0..USED_UP_LIMIT {
+        assert_eq!(sys.write(&p, u32::MAX, IN_USE), WAITED);
+    }
+    assert_eq!(sys.write(&p, u32::MAX, IN_USE), TRIED_ONCE);
+    // Folders whose rest is over are forgotten when another one is noted.
+    sys.pass(USED_UP_REST);
+    let other = s.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    assert_eq!(sys.write(&other.join("a"), u32::MAX, IN_USE), WAITED);
+    assert_eq!(sys.used_up.folders().keys().collect::<Vec<_>>(), [&other]);
+}
+
+/// D4 on the real system: a scanner holds the target open without sharing it.
+#[cfg(windows)]
+#[test]
+fn a_write_waits_for_a_real_program_holding_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let s = scratch();
+    let p = s.0.join("a.json");
+    std::fs::write(&p, "old").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&p)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    write_atomic(&p, b"new").unwrap();
+    release.join().unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+}
+
+/// D5: some mounts refuse every chmod. A file that gets the target's mode anyway needs none.
+#[cfg(unix)]
+#[test]
+fn equal_modes_need_no_chmod() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = scratch();
+    let p = s.0.join("a.json");
+    let mut sys = Fake::new();
+    sys.chmod = Some(1);
+    // Made by the same account in the same folder: the mode every new file gets there.
+    for text in [&b"one"[..], b"two", b"three"] {
+        write_on(&sys, &p, text, &Options::default()).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), text);
+    }
+    assert!(sys.chmods.borrow().is_empty());
+    // Another mode does need one: refused, the write fails and the old file stays as it was.
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let e = write_on(&sys, &p, b"four", &Options::default()).unwrap_err();
+    assert_eq!((e.step, e.source.raw_os_error()), (Step::Create, Some(1)));
+    assert_eq!(*sys.chmods.borrow(), [0o400]);
+    assert_eq!(std::fs::read(&p).unwrap(), b"three");
+    assert_eq!(names(&s.0), ["a.json"]);
+    // Where it works, the new file has the mode.
+    sys.chmod = None;
+    write_on(&sys, &p, b"four", &Options::default()).unwrap();
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o400);
 }
 
 #[test]

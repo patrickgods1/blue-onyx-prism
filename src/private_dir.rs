@@ -41,11 +41,6 @@ pub(crate) mod nofollow;
 /// Folder name under the data root.
 pub const DIR_NAME: &str = "auth";
 
-/// How many times a rename that hit a sharing violation is tried, [`RENAME_PAUSE`] apart.
-const RENAME_ATTEMPTS: u32 = 20;
-/// Pause between rename attempts (20 x 50 ms: one second at most).
-const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// `<data_root>/auth`.
 pub fn path(data_root: &Path) -> PathBuf {
     data_root.join(DIR_NAME)
@@ -461,8 +456,6 @@ pub fn write_file(dir: &Path, name: &str, text: &str) -> Result<()> {
     };
     let opts = crate::fsx::Options {
         private: true,
-        rename_attempts: RENAME_ATTEMPTS,
-        rename_pause: RENAME_PAUSE,
         #[cfg(unix)]
         before_rename: Some(&hand_over),
         ..crate::fsx::Options::default()

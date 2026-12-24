@@ -563,6 +563,16 @@ Key files: `children.rs`, `backend/process.rs`, `command.rs`, `runner.rs` (its "
 
 - `fsx::write_atomic`: unique `.<name>.<hex>.tmp`, fsync, keeps the mode; the sweep removes crash temps after
   1 h.
+- Every such write waits up to 1 s (`fsx::RENAME_ATTEMPTS` x `RENAME_PAUSE`) for a file another program holds
+  on Windows (an antivirus, the search indexer). No caller sets its own wait. Other renames
+  bring theirs through `fsx::rename_retrying`, as the publish of an export folder does (`PUBLISH_ATTEMPTS`).
+- Windows answers "Access is denied" for a file in use and for a real refusal, and many writes happen under a
+  lock. So a write does not wait for a read-only file or a folder (`fsx::never_replaced`). After 3 writes in a
+  row into one folder that waited in vain, writes into that folder try once, until one succeeds or 60 s are
+  over (`fsx::UsedUp`). It goes by folder, so a dataset that refuses does not take the wait from the config
+  file.
+- The mode is set only when the new file does not have it already, because some mounts refuse every chmod. One
+  that is needed and refused fails the write: a file never gets other rights without a word.
 - `fsx::lock_wait` takes a file lock with a deadline.
 - `fsx::is_windows_reserved` checks on-disk names built from user input.
 
