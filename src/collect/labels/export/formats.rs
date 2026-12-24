@@ -1,19 +1,179 @@
-//! The writers of [`super::build_export`], one per part of an export, in the order it runs them
-//! ([`plan`]): the images YOLO and COCO share, YOLO, COCO, X-AnyLabeling, the benchmark set, then
-//! the extras every export has (`hard_negatives.json`, `frames.json`, `ignore.json`). Each writer
+//! The formats of an export: the pure builders of what each writes ([`yolo_txt`], [`coco_json`],
+//! [`benchmark_manifest`]), then the writers of [`super::build_export`], one per part of an export, in
+//! the order it runs them
+//! ([`plan`]): the images YOLO and COCO share, YOLO, COCO, X-AnyLabeling, the benchmark set. Each writer
 //! that reports its files in [`super::ExportStep::Writing`] has its count beside it
 //! ([`Writer::files`]), so the count shown up front ([`super::written_files`]) is the sum of what
 //! the chosen writers then write.
 
+use super::select::preview;
+use super::split::Split;
 use super::{
-    BenchSplit, ExportFrame, ExportReport, ExportRequest, FRAMES_FILE, Format, HARD_NEGATIVES_FILE,
-    IGNORE_FILE, Split, Written, benchmark_manifest, coco_json, flat_name, frame_notes,
-    ignore_file, json_bytes, link_or_copy, preview, write_file, xany, yolo_txt,
+    BenchSplit, ExportFrame, ExportReport, ExportRequest, Format, Written, flat_name, json_bytes,
+    link_or_copy, write_file,
 };
-use super::{Frame, LabelFile};
+use crate::benchmark::images::{Manifest, ManifestImage, ManifestObject};
 use crate::collect::labels::xany::record::{Entry, ExportRecord, RECORD_FILE};
-use anyhow::Result;
+use crate::collect::labels::{Frame, LabelBox, LabelFile, ReviewPick, clamp_box, xany};
+use anyhow::{Result, bail};
 use std::path::Path;
+
+/// `x` rounded to `d` decimals, as f64 (clean JSON numbers).
+fn round_to(x: f64, d: i32) -> f64 {
+    let p = 10f64.powi(d);
+    (x * p).round() / p
+}
+
+/// A frame's YOLO label file: one `class cx cy w h` line per training box, normalised to the
+/// frame and clamped to 0..1, 6 decimals; an empty file for a frame without objects. Boxes of a
+/// label not in `classes` are an error (the frame must not be exported half-labelled). Unsure
+/// (`difficult`) boxes are left out, for [`super::ignore_file`]; the frame and its other boxes stay.
+pub fn yolo_txt(f: &ExportFrame, classes: &[String]) -> Result<String> {
+    let mut out = String::new();
+    for b in f.boxes().into_iter().filter(|b| !b.difficult) {
+        let Some(id) = classes.iter().position(|c| *c == b.label) else {
+            bail!(
+                "{}: label '{}' is not in the class list",
+                f.rel.jpg(),
+                b.label
+            );
+        };
+        let [cx, cy, bw, bh] = yolo_numbers(b, f);
+        out.push_str(&format!("{id} {cx:.6} {cy:.6} {bw:.6} {bh:.6}\n"));
+    }
+    Ok(out)
+}
+
+/// `[cx, cy, w, h]` of `b`, normalised to the frame and clamped to 0..1, 6 decimals.
+pub(super) fn yolo_numbers(b: &LabelBox, f: &ExportFrame) -> [f64; 4] {
+    let (w, h) = (f64::from(f.width.max(1)), f64::from(f.height.max(1)));
+    let c = clamp_box(b.bbox, f.width, f.height).map(f64::from);
+    let n = |v: f64| round_to(v.clamp(0.0, 1.0), 6);
+    [
+        n((c[0] + c[2]) / 2.0 / w),
+        n((c[1] + c[3]) / 2.0 / h),
+        n((c[2] - c[0]) / w),
+        n((c[3] - c[1]) / h),
+    ]
+}
+
+/// COCO instances JSON of `frames` (file names as given): category ids 1..=K in `classes`
+/// order, image and annotation ids 1.. in order, `bbox` `[x, y, w, h]` in pixels (2 decimals),
+/// `area` = w * h, `iscrowd` 0, `attributes.difficult` on unsure boxes, and on the boxes under a
+/// frame's size floor (with `attributes.size_floor`), as on the other ignore regions that are
+/// training boxes. A frame without objects is an image without annotations.
+pub fn coco_json(frames: &[&ExportFrame], classes: &[String]) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let mut images = Vec::new();
+    let mut anns = Vec::new();
+    for (i, f) in frames.iter().enumerate() {
+        let image_id = i + 1;
+        images.push(json!({
+            "id": image_id,
+            "file_name": f.name,
+            "width": f.width,
+            "height": f.height,
+        }));
+        for b in f.training_boxes() {
+            let Some(cat) = classes.iter().position(|c| *c == b.label) else {
+                bail!(
+                    "{}: label '{}' is not in the class list",
+                    f.rel.jpg(),
+                    b.label
+                );
+            };
+            let c = clamp_box(b.bbox, f.width, f.height).map(f64::from);
+            let (w, h) = (round_to(c[2] - c[0], 2), round_to(c[3] - c[1], 2));
+            let mut ann = json!({
+                "id": anns.len() + 1,
+                "image_id": image_id,
+                "category_id": cat + 1,
+                "bbox": [round_to(c[0], 2), round_to(c[1], 2), w, h],
+                "area": round_to(w * h, 2),
+                "iscrowd": 0,
+            });
+            let attributes = if f.under_floor(b) {
+                Some(json!({"difficult": true, "size_floor": true}))
+            } else {
+                b.difficult.then(|| json!({"difficult": true}))
+            };
+            if let Some(a) = attributes
+                && let Some(o) = ann.as_object_mut()
+            {
+                o.insert("attributes".into(), a);
+            }
+            anns.push(ann);
+        }
+    }
+    let categories: Vec<serde_json::Value> = classes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| json!({"id": i + 1, "name": c, "supercategory": "object"}))
+        .collect();
+    Ok(json!({
+        "info": {"description": "Blue Onyx Prism review export", "version": "1"},
+        "licenses": [],
+        "images": images,
+        "annotations": anns,
+        "categories": categories,
+    }))
+}
+
+/// Tags of a frame in the benchmark manifest.
+fn tags(f: &ExportFrame) -> Vec<String> {
+    let mut t = vec![
+        f.rel.scene.clone(),
+        format!("camera:{}", f.rel.camera),
+        format!("date:{}", f.rel.date),
+        format!("split:{}", f.split.as_str()),
+    ];
+    t.extend(f.buckets.iter().map(|b| format!("bucket:{}", b.as_str())));
+    if f.labels.empty_confirmed {
+        t.push("hard-negative".into());
+    }
+    if f.labels.review_pick == Some(ReviewPick::Random) {
+        t.push("random".into());
+    }
+    t
+}
+
+/// The benchmark manifest of `frames`: their training boxes as ground truth, scored on
+/// `classes` only (predictions of other labels count neither way); ignore regions
+/// ([`LabelBox::is_ignore`], also the too-small rejects that are no training box, and the
+/// training boxes under the size floor, [`ExportFrame::under_floor`]) are `ignore`.
+pub fn benchmark_manifest(frames: &[&ExportFrame], classes: &[String], id: &str) -> Manifest {
+    Manifest {
+        id: id.to_string(),
+        title: format!("Reviewed frames ({id})"),
+        description: "Frames collected from your cameras and reviewed on the Review tab.".into(),
+        license: "private: your own camera footage, do not share".into(),
+        scored_labels: Some(classes.to_vec()),
+        images: frames
+            .iter()
+            .map(|f| ManifestImage {
+                file: f.name.clone(),
+                url: None,
+                sha256: None,
+                size: None,
+                width: Some(f.width),
+                height: Some(f.height),
+                tags: tags(f),
+                objects: Some(
+                    f.placed(|b| b.is_training() || b.is_ignore())
+                        .into_iter()
+                        .map(|b| ManifestObject {
+                            label: b.label.clone(),
+                            bbox: clamp_box(b.bbox, f.width, f.height),
+                            ignore: b.is_ignore() || f.under_floor(b),
+                            crowd: false,
+                        })
+                        .collect(),
+                ),
+            })
+            .collect(),
+        ..Manifest::default()
+    }
+}
 
 /// An unreviewed queue frame of the X-AnyLabeling folder: its frame, its labels (saved or
 /// pre-filled) and its size ([`super::unreviewed_queue_frames`]).
@@ -295,48 +455,6 @@ pub(super) fn write_benchmark(
         published.display()
     ));
     r.paths.insert("benchmark".into(), published);
-    Ok(())
-}
-
-/// What every export has: the rejected boxes (counted in `r` always; [`HARD_NEGATIVES_FILE`]),
-/// the frame notes ([`FRAMES_FILE`]) and the ignore regions ([`IGNORE_FILE`], counted in `r`),
-/// the files written only with a reviewed frame. None is counted in
-/// [`super::ExportStep::Writing`].
-pub(super) fn write_extras(
-    dirs: Dirs<'_>,
-    frames: &[ExportFrame],
-    req: &ExportRequest,
-    r: &mut ExportReport,
-) -> Result<()> {
-    let negatives: Vec<serde_json::Value> = frames
-        .iter()
-        .flat_map(|f| {
-            f.labels.hard_negatives().map(move |b| {
-                serde_json::json!({
-                    "frame": f.rel.jpg(),
-                    "file": f.name,
-                    "split": f.split,
-                    "label": b.label,
-                    "bbox": b.bbox,
-                    "score": b.score,
-                    "source": b.source,
-                    "origin": b.origin,
-                    "reason": b.reason,
-                    "reject_reason": b.reject_reason,
-                })
-            })
-        })
-        .collect();
-    r.hard_negative_boxes = negatives.len();
-    if !frames.is_empty() {
-        let build = dirs.build;
-        write_file(&build.join(HARD_NEGATIVES_FILE), &json_bytes(&negatives)?)?;
-        write_file(&build.join(FRAMES_FILE), &json_bytes(&frame_notes(frames))?)?;
-        let mut ignore = ignore_file(frames);
-        ignore.size_floor = req.size_floor;
-        r.ignore_boxes = ignore.images.values().map(Vec::len).sum();
-        write_file(&build.join(IGNORE_FILE), &json_bytes(&ignore)?)?;
-    }
     Ok(())
 }
 
