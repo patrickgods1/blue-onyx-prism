@@ -93,7 +93,7 @@ Either writes each missing line from the sidecar: the one `IndexLine` the collec
   a line to it.
 - A frame whose sidecar does not parse, or names another frame, gets no line and is listed with the reason. A
   day folder whose index cannot be read is left as it is, and while the review queue cannot be read no line is
-  added at all; both count as failed, and so does a scene or camera folder that cannot be listed.
+  added at all; both count as failed, and so does a folder that cannot be listed.
 - Run it again after a copy that was running; a frame with a line is skipped.
 - A frame whose line has a damaged byte gets a good line too; the damaged one stays. When the line may be a newer
   version's, the frame stays unlisted and the log names it; the newer version lists it.

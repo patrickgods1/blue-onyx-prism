@@ -413,7 +413,7 @@ impl LabelBox {
     /// unsure, or accepted or rejected by anything but a machine rule (a labelers run's dismissal
     /// or parked-spot accept, a bulk reject by score, class or as a stacked duplicate). A spot edit
     /// counts: the reviewer chose that spot.
-    pub(super) fn has_human_decision(&self) -> bool {
+    pub(crate) fn has_human_decision(&self) -> bool {
         if self.source == Source::Human
             || self.orig_bbox.is_some()
             || self.difficult

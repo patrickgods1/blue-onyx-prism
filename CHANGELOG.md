@@ -264,13 +264,15 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   written to the label files again at every clean-up because of such a frame.
 - **What an auto-label had finished when it crashed is no longer lost or left out of the review queue.** A frame that
   could not be looked at was taken for a deleted one, and so was every frame while the dataset's drive was not
-  mounted; the finished boxes were then thrown away. Now they are kept and tried again at the next clean-up. Frames
-  the run had written before it crashed are now queued for review too.
+  mounted; the finished boxes were then thrown away. Now they are kept and tried again at the next clean-up, which
+  no longer writes on the frames that are done. Frames the run had written before it crashed are now queued for
+  review too.
 - **Folders that cannot be read no longer change the camera days held out for good.** An export could take a camera
   whose held-out days were in such a folder for one without any, and hold out more of its days for good. Now it adds
   none and says why.
-- **Collect says at once that collecting goes on after you changed its settings.** After a stop for a full disk it
-  could show the old reason until the next frame was saved.
+- **Collect no longer shows an old stop after you changed its settings.** After a stop for a full disk the reason
+  stayed until the next frame was saved. Now it goes when you change the collection settings; if the disk is still
+  full, it comes back with the next frame to save.
 - **Frames whose list cannot be read are no longer taken for none.** While another program or a missing right keeps a
   day's `index.jsonl`, the review queue or a folder from being read, Review counts it as unreadable, the log names it
   once, and it is read again as soon as that works. *Rescan folder* and `blue-onyx-prism repair-index` no longer call
