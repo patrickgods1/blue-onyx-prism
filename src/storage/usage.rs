@@ -7,7 +7,7 @@
 //!   runs' in the models folder and in every install folder a run record names, the scratch
 //!   folders of review exports that crashed, and model exports' staging and work folders,
 //!   [`export_leftovers`]), the work folders of crashed jobs, old log files. Each has a Clear
-//!   ([`super::sweep::clear`]).
+//!   ([`super::sweep::clear()`]).
 //! - Your data: the dataset and review folders, each review export (with Remove), unfinished
 //!   review exports no sweep removes (no busy marker: an older version's, or a finished export
 //!   whose final move failed), training runs, the checkpoints failed runs keep for a retry, run
