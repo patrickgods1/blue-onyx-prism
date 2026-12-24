@@ -18,7 +18,26 @@ pub struct JsonLines<T> {
     pub failed: Option<String>,
 }
 
+impl<T> Default for JsonLines<T> {
+    /// An empty file.
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            damaged: 0,
+            failed: None,
+        }
+    }
+}
+
 impl<T> JsonLines<T> {
+    /// The file `path`, which could not be read.
+    pub(super) fn unread(path: &Path, e: &std::io::Error) -> Self {
+        Self {
+            failed: Some(format!("{}: {e}", path.display())),
+            ..Self::default()
+        }
+    }
+
     /// What the file holds and [`Self::lines`] does not, for a count of what could not be read: its
     /// damaged lines, or 1 for a file that could not be read at all.
     pub fn left_out(&self) -> u64 {
@@ -26,23 +45,20 @@ impl<T> JsonLines<T> {
     }
 }
 
-/// The lines of the JSONL file `path`. Bytes are split on newlines and decoded lossily, so a
-/// damaged byte costs its own line, not the file; blank lines are not lines.
+/// The lines of the JSONL file `path`; none when it is not found. Bytes are split on newlines and
+/// decoded lossily, so a damaged byte costs its own line, not the file; blank lines are not lines.
 pub fn read_lines<T: DeserializeOwned>(path: &Path) -> JsonLines<T> {
-    let mut out = JsonLines {
-        lines: Vec::new(),
-        damaged: 0,
-        failed: None,
-    };
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                out.failed = Some(format!("{}: {e}", path.display()));
-            }
-            return out;
-        }
-    };
+    match try_lines(path) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => JsonLines::default(),
+        Err(e) => JsonLines::unread(path, &e),
+    }
+}
+
+/// [`read_lines`], a file that is not found an error too: the caller asks whether it is gone.
+pub(super) fn try_lines<T: DeserializeOwned>(path: &Path) -> std::io::Result<JsonLines<T>> {
+    let bytes = std::fs::read(path)?;
+    let mut out = JsonLines::default();
     for line in bytes.split(|b| *b == b'\n') {
         let text = String::from_utf8_lossy(line);
         if text.trim().is_empty() {
@@ -53,7 +69,7 @@ pub fn read_lines<T: DeserializeOwned>(path: &Path) -> JsonLines<T> {
             Err(_) => out.damaged += 1,
         }
     }
-    out
+    Ok(out)
 }
 
 /// Write `bytes` to `path` through a temporary file in the same folder and a rename, so a

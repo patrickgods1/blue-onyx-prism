@@ -121,7 +121,8 @@ pub(crate) fn before_queueing(hook: impl FnOnce() + 'static) {
 /// skipped, and those that are gone ([`file_gone`]) skipped and named, so one frame deleted meanwhile
 /// does not keep the others out. An error, with nothing queued: a path that is no frame's, and a frame
 /// that is there or may be there but cannot be used (its file cannot be looked at, a damaged sidecar).
-/// With the dataset folder away nothing counts as gone, so that is an error too.
+/// With the dataset folder away nothing counts as gone, so that is an error too. An error writing the
+/// queue may come after some of the lines: queueing the same frames again adds only the others.
 pub fn append_review(dir: &Path, rels: &[String]) -> Result<Queued> {
     #[cfg(test)]
     if let Some(hook) = BEFORE_QUEUEING.take() {
@@ -289,10 +290,28 @@ fn compact_locked(dir: &Path) -> Result<Option<Compacted>> {
     Ok(Some(out))
 }
 
+/// Whether the dataset folder `dir` is not there: an empty dataset, as [`super::day_dirs_checked`] has
+/// it, whose queue is no file that could not be read. One that should be there is known before
+/// ([`crate::collect::CollectSettings::folder_problem`]).
+fn no_dataset(dir: &Path) -> bool {
+    crate::collect::config::nothing_at(dir)
+}
+
 /// The parsable lines of the review queue (none when it is missing or cannot be read: a caller to
 /// whom that is not the same asks [`queue_lines`]).
 pub fn read_review(path: &Path) -> Vec<ReviewLine> {
+    if path.parent().is_some_and(no_dataset) {
+        return Vec::new();
+    }
     queue_lines(path).lines
+}
+
+/// Why the review queue of the dataset folder `dir` cannot be read; None when it can.
+pub(crate) fn queue_unread(dir: &Path) -> Option<String> {
+    if no_dataset(dir) {
+        return None;
+    }
+    queue_lines(&dir.join(REVIEW_QUEUE_FILE)).failed
 }
 
 /// Lines of `dir`'s review queue that could not be read (with `all_days`, of its index files too):
@@ -301,6 +320,9 @@ pub fn read_review(path: &Path) -> Vec<ReviewLine> {
 /// counted by the walk that wanted its frames ([`super::super::labels::queue::candidates_checked`],
 /// [`super::super::labels::queue::Queue::unreadable`]), so not here as well.
 pub fn damaged_lines(dir: &Path, all_days: bool) -> u64 {
+    if no_dataset(dir) {
+        return 0;
+    }
     let queue = queue_lines(&dir.join(REVIEW_QUEUE_FILE)).damaged as u64;
     if !all_days {
         return queue;

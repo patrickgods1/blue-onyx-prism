@@ -242,7 +242,8 @@ resolve inside the folder to a regular file (symlinks refused) is a 404.
 
 - **`status`:** `unreviewed`, `reviewed` (every box decided, exported) or `skipped` (never exported).
 - **`bbox`:** `[x0, y0, x1, y1]` in pixels of the original frame. Boxes are ordered and clamped to the
-  frame on save, and both sides must be at least 1 px.
+  frame on save, and both sides must be at least 1 px. A smaller one that no person made is left out of the save;
+  a smaller one a person made refuses it.
 - **`source`:** `model` (from the sidecar), `auto` (the auto-labeler) or `human` (drawn on the page).
 - **`state`:**
   - `accepted`: a model or auto box that is a real object;

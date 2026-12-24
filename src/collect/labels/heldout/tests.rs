@@ -63,7 +63,12 @@ fn the_hash_days_are_kept_and_listed() {
     let groups = set(&all);
     let cfg = SplitConfig::default();
     let base = assign_splits(&groups, &cfg);
-    let d = decide(&groups, &cfg, &BTreeSet::new(), Some(&BTreeSet::new()));
+    let d = decide(
+        &groups,
+        &cfg,
+        &BTreeSet::new(),
+        Growth::Unseen(&BTreeSet::new()),
+    );
     for (grp, s) in &base {
         if *s == Split::Val {
             assert_eq!(d.splits[grp], Split::Val, "{grp:?}");
@@ -83,7 +88,12 @@ fn the_hash_days_are_kept_and_listed() {
     // The same input, the same answer.
     assert_eq!(
         d,
-        decide(&groups, &cfg, &BTreeSet::new(), Some(&BTreeSet::new()))
+        decide(
+            &groups,
+            &cfg,
+            &BTreeSet::new(),
+            Growth::Unseen(&BTreeSet::new())
+        )
     );
 }
 
@@ -111,7 +121,7 @@ fn a_listed_day_stays_held_out_at_fraction_zero_and_with_named_cameras() {
             ..SplitConfig::default()
         },
     ] {
-        let d = decide(&groups, &cfg, &listed, Some(&BTreeSet::new()));
+        let d = decide(&groups, &cfg, &listed, Growth::Unseen(&BTreeSet::new()));
         assert_eq!(d.splits[&all[0]], Split::Val, "{cfg:?}");
         // Not the default split: nothing added, nobody short.
         assert!(d.added.is_empty(), "{cfg:?}");
@@ -123,7 +133,7 @@ fn a_listed_day_stays_held_out_at_fraction_zero_and_with_named_cameras() {
         holdout_fraction: 0.0,
         ..SplitConfig::default()
     };
-    let d = decide(&groups, &zero, &listed, None);
+    let d = decide(&groups, &zero, &listed, Growth::RunsUnread);
     assert_eq!(
         d.splits.values().filter(|s| **s == Split::Val).count(),
         1,
@@ -159,7 +169,7 @@ fn top_ups_take_unseen_days_lowest_hash_first_and_never_the_last_training_day() 
         &groups,
         &SplitConfig::default(),
         &BTreeSet::new(),
-        Some(&seen),
+        Growth::Unseen(&seen),
     );
     // nook: the second and third lowest hash, the seen one skipped.
     assert_eq!(d.splits[&nook[0]], Split::Train);
@@ -215,7 +225,12 @@ fn without_the_runs_lists_no_day_is_added_for_a_camera() {
     let mut all = nook.clone();
     all.extend(back.clone());
     let groups = set(&all);
-    let d = decide(&groups, &SplitConfig::default(), &BTreeSet::new(), None);
+    let d = decide(
+        &groups,
+        &SplitConfig::default(),
+        &BTreeSet::new(),
+        Growth::RunsUnread,
+    );
     assert_eq!(d.added, [(back[0].clone(), Reason::Hash)]);
     assert!(nook.iter().all(|x| d.splits[x] == Split::Train));
     assert_eq!(d.short.len(), 2);
@@ -237,12 +252,12 @@ fn the_guard_never_moves_a_listed_day_to_train() {
     let cfg = SplitConfig::default();
     assert_eq!(assign_splits(&groups, &cfg)[&two[1]], Split::Train);
     let listed = set(&two[1..]);
-    let d = decide(&groups, &cfg, &listed, Some(&BTreeSet::new()));
+    let d = decide(&groups, &cfg, &listed, Growth::Unseen(&BTreeSet::new()));
     assert_eq!(d.splits[&two[1]], Split::Val);
     assert_eq!(d.splits[&two[0]], Split::Train);
     assert!(d.added.is_empty(), "{:?}", d.added);
     // Every day listed: all held out, none moved.
-    let d = decide(&groups, &cfg, &groups, Some(&BTreeSet::new()));
+    let d = decide(&groups, &cfg, &groups, Growth::Unseen(&BTreeSet::new()));
     assert!(d.splits.values().all(|s| *s == Split::Val));
     assert!(d.added.is_empty());
     // A listed day that hashes to train, beside one that hashes to val: both held out would
@@ -250,7 +265,12 @@ fn the_guard_never_moves_a_listed_day_to_train() {
     let mut mixed = train_days("yard", 1);
     mixed.extend(val_days("yard", 1));
     let groups = set(&mixed);
-    let d = decide(&groups, &cfg, &set(&mixed[..1]), Some(&BTreeSet::new()));
+    let d = decide(
+        &groups,
+        &cfg,
+        &set(&mixed[..1]),
+        Growth::Unseen(&BTreeSet::new()),
+    );
     assert_eq!(d.splits[&mixed[0]], Split::Val);
     assert_eq!(d.splits[&mixed[1]], Split::Train);
 }
@@ -422,6 +442,44 @@ fn the_first_export_lists_its_picks_and_a_second_only_grows_the_list() {
     )
     .unwrap();
     assert!(r.heldout.unwrap().added.is_empty());
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+}
+
+/// A camera whose held-out days cannot be read looks like one that has none. The list only grows, so
+/// it is left as it is, and the export goes on and says why.
+#[test]
+fn an_export_that_could_not_list_every_folder_adds_no_day() {
+    let t = Tmp::new("unread-folder");
+    let dir = t.0.join("dataset");
+    let mut days = val_days("back", 1);
+    days.extend(train_days("back", 4));
+    put_days(&dir, &days);
+    let export = |out: &str| {
+        let req = request(t.0.join(out), SplitConfig::default(), unseen());
+        export::run(&dir, &classes(), &req).unwrap()
+    };
+    export("one");
+    let bytes = std::fs::read(dir.join(FILE)).unwrap();
+    let listed = load(&dir).unwrap().groups();
+    assert_eq!(listed.len(), 2);
+    let broken: Vec<_> = listed
+        .iter()
+        .map(|(c, d)| crate::collect::layout::break_off(&dir.join("day").join(c).join(d), 0))
+        .collect();
+    let r = export("two");
+    drop(broken);
+    assert_eq!((r.frames, r.unreadable_folders), (3, 2));
+    assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
+    let h = r.heldout.unwrap();
+    assert!(h.added.is_empty() && h.listed == 2, "{h:?}");
+    let texts = [r.warnings.join("\n"), h.short[0].why.clone()];
+    for text in &texts {
+        assert!(text.contains("could not be listed"), "{text}");
+        assert!(text.contains("no day was added") || text.contains("no camera day was added"));
+        assert!(!text.contains("training runs"), "{text}");
+    }
+    // Everything listed again: nothing to add.
+    assert!(export("three").heldout.unwrap().added.is_empty());
     assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), bytes);
 }
 
@@ -598,7 +656,7 @@ fn a_lock_held_past_the_wait_refuses_and_writes_nothing() {
         &dir,
         &groups,
         &SplitConfig::default(),
-        &HeldoutPolicy::default(),
+        Growth::RunsUnread,
         SystemTime::now(),
         Duration::from_millis(50),
     )
@@ -615,14 +673,13 @@ fn a_lock_that_cannot_work_refuses_only_days_to_add() {
     // Something at the lock's path that cannot be opened as a file.
     std::fs::create_dir(dir.join(LOCK_FILE)).unwrap();
     let back = val_days("back", 1);
-    let policy = HeldoutPolicy {
-        seen: Some(BTreeSet::new()),
-    };
+    let unseen = BTreeSet::new();
+    let growth = Growth::Unseen(&unseen);
     let e = apply(
         &dir,
         &set(&back),
         &SplitConfig::default(),
-        &policy,
+        growth,
         SystemTime::now(),
     )
     .unwrap_err();
@@ -633,7 +690,7 @@ fn a_lock_that_cannot_work_refuses_only_days_to_add() {
         holdout_fraction: 0.5,
         ..SplitConfig::default()
     };
-    let (splits, report) = apply(&dir, &set(&back), &custom, &policy, SystemTime::now()).unwrap();
+    let (splits, report) = apply(&dir, &set(&back), &custom, growth, SystemTime::now()).unwrap();
     assert_eq!(splits.len(), 1);
     assert!(report.added.is_empty());
 }
@@ -677,7 +734,7 @@ fn a_lock_file_it_may_only_read_still_locks() {
             &dir,
             &days,
             &SplitConfig::default(),
-            &HeldoutPolicy::default(),
+            Growth::RunsUnread,
             SystemTime::now(),
             wait,
         )

@@ -53,6 +53,7 @@ pub use names::{
 };
 #[cfg(test)]
 pub(crate) use review_queue::before_queueing;
+pub(crate) use review_queue::queue_unread;
 pub use review_queue::{
     Compacted, QUEUE_LOCK_FILE, Queued, REVIEW_QUEUE_FILE, REVIEW_VERSION, ReviewLine,
     append_review, compact_review, damaged_lines, read_review,

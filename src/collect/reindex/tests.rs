@@ -250,6 +250,27 @@ fn a_frame_whose_line_is_damaged_gets_a_good_one() {
     }
 }
 
+/// The folders whose frames are not known are named: without them "0 lines" reads as "all well".
+#[test]
+fn folders_that_could_not_be_listed_are_named() {
+    let d = Dir::new();
+    d.frame(A);
+    for folder in ["day", "day/drive"] {
+        let broken = layout::break_off(&d.0.join(folder), 0);
+        let r = repair(&d.0, false);
+        drop(broken);
+        assert_eq!((r.added, r.failed_days), (0, 1), "{r:?}");
+        let text = report_text(&d.0, &r, false);
+        assert!(
+            text.contains(&format!(
+                "not done: {folder}: the folder could not be listed"
+            )),
+            "{text}"
+        );
+    }
+    assert_eq!(repair(&d.0, false), Report::default());
+}
+
 /// A line of whole text this version cannot use may be a newer version's, so its frame gets no other
 /// one. The log says so, or the answer would be a silent 0.
 #[test]

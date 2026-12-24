@@ -15,6 +15,9 @@ use std::time::SystemTime;
 pub(super) struct DayStat {
     stamp: DayStamp,
     pub damaged: u64,
+    /// Its index file could not be read: walk it again once it reads ([`day_reads`]). Getting its
+    /// rights back changes neither its length nor its time.
+    pub unread: bool,
 }
 
 impl DayStat {
@@ -22,10 +25,11 @@ impl DayStat {
         Self {
             stamp: DayStamp::of(day, now),
             damaged: 0,
+            unread: false,
         }
     }
 
-    /// Whether the folder must be walked again, this being how it looks now.
+    /// Whether the folder must be walked again, this being how it looks now ([`Self::unread`] apart).
     pub(super) fn changed_from(&self, old: &Self) -> bool {
         self.stamp.changed_from(&old.stamp)
     }
@@ -37,6 +41,8 @@ pub(super) struct QueueStat {
     pub file: Option<FileStat>,
     pub racy: bool,
     pub damaged: u64,
+    /// It could not be read: read again once it can be ([`queue_reads`]).
+    pub unread: bool,
 }
 
 impl QueueStat {
@@ -46,6 +52,7 @@ impl QueueStat {
             file,
             racy: file.is_some_and(|f| f.racy(now)),
             damaged: 0,
+            unread: false,
         }
     }
 
@@ -58,24 +65,40 @@ impl QueueStat {
 #[derive(Debug, Clone, Default)]
 pub(super) struct QueueRead {
     pub stat: QueueStat,
+    /// Empty when it could not be read ([`QueueStat::unread`]).
     pub lines: Vec<ReviewLine>,
-    /// It could not be read: `lines` is not what it holds.
-    pub failed: bool,
 }
 
-/// `dir`'s review queue, read at `now`. One that could not be read counts as changed, so the next
-/// scan reads it again: getting its rights back changes neither its length nor its time.
+/// `dir`'s review queue, read at `now`.
 pub(super) fn read_queue(dir: &Path, now: SystemTime) -> QueueRead {
     let mut stat = QueueStat::of(dir, now);
     let read = layout::queue_lines(&dir.join(layout::REVIEW_QUEUE_FILE));
-    let failed = read.failed.is_some();
     stat.damaged = read.left_out();
-    stat.racy |= failed;
+    stat.unread = read.failed.is_some();
     QueueRead {
         stat,
         lines: read.lines,
-        failed,
     }
+}
+
+/// Whether `dir`'s review queue, unread at the last scan, reads now.
+pub(super) fn queue_reads(dir: &Path) -> bool {
+    layout::queue_lines(&dir.join(layout::REVIEW_QUEUE_FILE))
+        .failed
+        .is_none()
+}
+
+/// Whether the index of the day `key` of `dir`, unread when it was walked, reads now. It is read as
+/// the walk does: a file that only opens would be walked in vain at every scan.
+pub(super) fn day_reads(dir: &Path, key: &str) -> bool {
+    layout::index_lines(&day_folder(dir, key).join(layout::INDEX_FILE))
+        .failed
+        .is_none()
+}
+
+/// The folder of the day `key`.
+fn day_folder(dir: &Path, key: &str) -> PathBuf {
+    key.split('/').fold(dir.to_path_buf(), |p, c| p.join(c))
 }
 
 /// `<scene>/<camera>/<date>` of a day folder.
@@ -98,8 +121,7 @@ impl DayRead {
         let mut stat = DayStat::of(folder, now);
         let read = layout::index_lines(&folder.join(layout::INDEX_FILE));
         stat.damaged = read.left_out();
-        // One that could not be read is walked again at the next scan, as in [`read_queue`].
-        stat.stamp.racy |= read.failed.is_some();
+        stat.unread = read.failed.is_some();
         Self {
             key,
             stat,
@@ -125,7 +147,7 @@ impl DayRead {
 /// The folder of the day `key` under `dir`, when it is one [`layout::day_dirs`] lists.
 pub(super) fn read_day(dir: &Path, key: &str, now: SystemTime) -> Option<DayRead> {
     layout::parse_rel(&format!("{key}/x.jpg"))?;
-    let folder = key.split('/').fold(dir.to_path_buf(), |p, c| p.join(c));
+    let folder = day_folder(dir, key);
     let meta = std::fs::symlink_metadata(&folder).ok()?;
     meta.is_dir()
         .then(|| DayRead::of(&folder, key.to_string(), now))
