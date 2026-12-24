@@ -2,6 +2,7 @@
 //! folder it is written to meanwhile, held busy for the storage sweep, and the rename that publishes
 //! it ([`Staging`]).
 
+use super::durable::sync_dir;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -223,14 +224,29 @@ impl Staging {
                 .map_or(0, |at| at + 1)
         };
         names.sort_by_key(rank);
+        let mut rest = true;
         for name in names {
+            // What makes the folder look like an export only once the rest is there for good.
+            if rest && rank(&name) > 0 {
+                rest = false;
+                sync_dir(&self.target);
+            }
             rename_patiently(&self.build.join(&name), &self.target.join(&name))?;
         }
         Ok(())
     }
 
-    /// The finished export takes its place. A failure keeps what was built (it is complete, and
-    /// its `data.yaml` already names the target) and says where.
+    /// The folder a publish puts new names in: the target when it was there before, else its parent.
+    pub(super) fn published_in(&self) -> &Path {
+        match self.target.parent() {
+            Some(parent) if !self.inside => parent,
+            _ => &self.target,
+        }
+    }
+
+    /// The finished export, synced before ([`super::durable::sync_tree`]), takes its place. A failure
+    /// keeps what was built (it is complete, and its `data.yaml` already names the target) and says
+    /// where.
     pub(super) fn publish(&self) -> Result<()> {
         // Whatever happens now, what was built is either in place or kept and named.
         self.settled.set(true);

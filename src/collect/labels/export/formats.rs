@@ -386,8 +386,8 @@ pub(super) fn write_xany(
     for f in frames {
         link_or_copy(&f.image, &xdir.join(&f.name))?;
         written.one()?;
-        // Every training box, the floor regardless: an import treats a box missing here as
-        // rejected, and `difficult` on it would stay in the label file for good.
+        // Every training box, the floor regardless: an import makes this file the frame's labels, so a
+        // box missing here would be lost, and one marked `difficult` for its size would stay so for good.
         let x = xany::to_xany(&f.name, f.width, f.height, f.training_boxes(), true);
         let stem = f.name.trim_end_matches(".jpg");
         write_file(&xdir.join(format!("{stem}.json")), &json_bytes(&x)?)?;

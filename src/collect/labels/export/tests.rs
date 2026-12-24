@@ -75,7 +75,7 @@ pub(super) fn frame(boxes: Vec<LabelBox>, empty: bool) -> ExportFrame {
     }
 }
 
-fn lb(label: &str, b: [f32; 4], state: BoxState) -> LabelBox {
+pub(super) fn lb(label: &str, b: [f32; 4], state: BoxState) -> LabelBox {
     LabelBox {
         label: label.into(),
         bbox: b,
@@ -92,7 +92,7 @@ fn lb(label: &str, b: [f32; 4], state: BoxState) -> LabelBox {
     }
 }
 
-fn classes() -> Vec<String> {
+pub(super) fn classes() -> Vec<String> {
     vec!["person".into(), "dog".into(), "raccoon".into()]
 }
 
@@ -399,7 +399,7 @@ fn the_class_filter_keeps_frames_with_a_training_box_of_a_named_class() {
 }
 
 /// A reviewed frame (64x48 image, sidecar, label file) of `camera` on `date`.
-fn put_reviewed(
+pub(super) fn put_reviewed(
     dir: &Path,
     camera: &str,
     date: &str,
@@ -1070,7 +1070,7 @@ fn flat_names_round_trip() {
     }
 }
 
-fn all_formats(out: PathBuf) -> ExportRequest {
+pub(super) fn all_formats(out: PathBuf) -> ExportRequest {
     ExportRequest {
         formats: Format::ALL.to_vec(),
         out_dir: out,
@@ -1397,7 +1397,7 @@ fn an_export_into_an_empty_folder_keeps_the_folder_and_publishes_everything() {
 }
 
 /// Every file under `dir`, relative, `/`-separated, sorted.
-fn tree(dir: &Path) -> Vec<String> {
+pub(super) fn tree(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

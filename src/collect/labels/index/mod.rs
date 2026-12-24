@@ -1,7 +1,8 @@
 //! A background index of the folder under review, so `GET /v1/review/next` does not read every
 //! frame on every Next or save (`docs/PRODUCTION_REVIEW.md`, "Review walk measurements"). Only that
-//! route asks it ([`answer`]); [`super::queue::build`] stays the walk over the real files, for bulk
-//! actions, previews and the CLI, and for a folder of under [`MIN_INDEXED_FRAMES`] frames.
+//! route asks it ([`answer`]); [`super::queue::build`] stays the walk over the real files, for
+//! previews, the CLI and, through [`super::queue::listed_map`], the bulk actions, and for a folder of
+//! under [`MIN_INDEXED_FRAMES`] frames.
 //!
 //! One index, of the current folder and wanted classes, on one thread that lives while the Review
 //! tab is in use. The rows ([`row`]) hold everything `queue::build` reads of a frame, so the answer

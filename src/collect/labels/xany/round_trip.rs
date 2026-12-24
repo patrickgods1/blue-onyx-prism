@@ -3,7 +3,7 @@
 use super::super::bulk::test_support::{auto_box, put_frame};
 use super::super::export::{self, BenchSplit, ExportRequest, Format, SplitConfig};
 use super::super::{AutoRun, Triage, revision};
-use super::record::{RECORD_FILE, RECORD_VERSION};
+use super::record::{MAX_RECORD_BYTES, RECORD_FILE, RECORD_VERSION};
 use super::*;
 use crate::collect::record::Det;
 use crate::test_dirs::TempDir;
@@ -349,6 +349,608 @@ fn an_auto_label_run_after_the_export_is_no_clash() {
     assert_eq!(labelled(&t.labels("respelled")), ["motorcycle"]);
 }
 
+const CAR: [f32; 4] = [4.0, 42.0, 24.0, 47.0];
+
+fn at(mut b: LabelBox, bbox: [f32; 4]) -> LabelBox {
+    b.bbox = bbox;
+    b
+}
+
+/// The labels of the hard negatives of `stem`, sorted.
+fn negatives(t: &Trip, stem: &str) -> Vec<String> {
+    let f = t.labels(stem);
+    let mut v: Vec<String> = f.hard_negatives().map(|b| b.label.clone()).collect();
+    v.sort_unstable();
+    v
+}
+
+/// The labels the repeats history says were rejected at the camera.
+fn rejected_spots(t: &Trip) -> Vec<String> {
+    let h = super::super::repeats::scan(&t.dir, "cam", 100);
+    let rejected = h.decisions.iter().filter(|d| d.state == BoxState::Rejected);
+    rejected.map(|d| d.label.clone()).collect()
+}
+
+/// Remove the first shape of the file of `stem` and mark it checked.
+fn remove_first(t: &Trip, stem: &str) {
+    t.edit(stem, |v| {
+        v["shapes"].as_array_mut().unwrap().remove(0);
+        check(v);
+    });
+}
+
+/// The report says that `boxes` boxes were left out on `frames` frames.
+fn says(r: &ImportReport, boxes: usize, frames: usize) {
+    let note = r.notes.last().unwrap();
+    assert!(note.starts_with(&format!("{boxes} box(es) ")), "{note}");
+    let on = format!("left out on {frames} frame(s)");
+    assert!(note.contains(&on) && note.contains("The log"), "{note}");
+}
+
+/// N23: what a run found after the export was in no file, so nobody rejected it.
+#[test]
+fn a_box_found_after_the_export_is_no_rejection() {
+    let t = Trip::new();
+    t.frame("saved", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.unsaved("unsaved", Some("person"));
+    t.export();
+    for stem in ["saved", "unsaved"] {
+        t.edit(stem, check);
+        let rec = t.at(stem).record().unwrap();
+        super::super::update(&t.at(stem).labels, |saved| {
+            let mut l = saved.unwrap_or_else(|| super::super::prefill(&rec, &t.classes, &[]));
+            let mut audit = at(auto_box("dog", 0.1, Triage::Review), DOG);
+            audit.auto.audit = true;
+            let mut parked = at(auto_box("car", 0.9, Triage::Accept), CAR);
+            parked.state = BoxState::Accepted;
+            parked.reason = Some(super::super::spots::PARKED_REASON.into());
+            l.boxes.extend([audit, parked]);
+            Ok(Some(l))
+        })
+        .unwrap();
+    }
+    let r = t.import();
+    assert_eq!(counts(&r), [2, 0, 0, 0, 0], "{r:?}");
+    for stem in ["saved", "unsaved"] {
+        let l = t.labels(stem);
+        assert_eq!((l.status, labelled(&l)), (Status::Reviewed, vec!["person"]));
+        assert_eq!(l.boxes.len(), 1, "{l:?}");
+        assert_eq!(l.hard_negatives().count(), 0);
+        assert!(l.boxes.iter().all(|b| b.audit_verdict() != Some(false)));
+    }
+    assert!(rejected_spots(&t).is_empty());
+    says(&r, 4, 2);
+    assert!(r.notes[0].contains("ir/cam/2026-10-21/saved.jpg"), "{r:?}");
+    // The record knows the import.
+    let r = t.import();
+    assert_eq!((counts(&r), r.notes.len()), ([0, 2, 0, 0, 0], 0), "{r:?}");
+}
+
+/// N23: a flagged box and a model's hint are left out of the export, so the file never showed them.
+#[test]
+fn a_box_the_export_left_out_is_no_rejection() {
+    let t = Trip::new();
+    let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
+    let unconfirmed = LabelBox {
+        source: Source::Model,
+        origin: Some(super::super::Origin::BelowThreshold),
+        state: BoxState::Pending,
+        ..human("cat", CAR)
+    };
+    let person = auto_box("person", 0.9, Triage::Accept);
+    t.frame("a", vec![person.clone(), flagged, unconfirmed.clone()]);
+    t.frame("b", vec![person, unconfirmed]);
+    t.export();
+    for stem in ["a", "b"] {
+        t.edit(stem, check);
+    }
+    let r = t.import();
+    assert_eq!(counts(&r), [2, 0, 0, 0, 0], "{r:?}");
+    for stem in ["a", "b"] {
+        assert_eq!(labelled(&t.labels(stem)), ["person"]);
+        assert!(negatives(&t, stem).is_empty(), "{:?}", t.labels(stem));
+    }
+    // A hint is no label by a save's default either, so only the flagged box is worth a word.
+    says(&r, 1, 1);
+}
+
+/// A box the file showed and that is gone from it, or was moved far, was rejected by a person. It
+/// stays so in later imports.
+#[test]
+fn a_box_removed_from_the_file_is_a_rejection() {
+    let t = Trip::new();
+    let dog = at(auto_box("dog", 0.9, Triage::Accept), DOG);
+    let person = auto_box("person", 0.9, Triage::Accept);
+    t.frame("saved", vec![person.clone(), dog.clone()]);
+    t.frame("moved", vec![person.clone(), dog.clone()]);
+    t.frame("clash", vec![person, dog]);
+    t.unsaved("unsaved", Some("person"));
+    t.export();
+    for stem in ["saved", "unsaved", "clash"] {
+        remove_first(&t, stem);
+    }
+    t.edit("moved", |v| {
+        v["shapes"][0]["points"] = serde_json::json!([[30.0, 2.0], [60.0, 40.0]]);
+        check(v);
+    });
+    // Also when the frame was changed in Review and the file is imported anyway.
+    t.change("clash", |f| f.boxes.push(human("cat", CAR)));
+    let r = t.import();
+    assert_eq!(counts(&r), [3, 0, 0, 0, 1], "{r:?}");
+    assert!(r.notes.is_empty(), "{r:?}");
+    assert_eq!(counts(&t.anyway(&r.clashes)), IMPORTED);
+    for stem in ["saved", "unsaved", "moved", "clash"] {
+        assert_eq!(negatives(&t, stem), ["person"], "{stem}");
+    }
+    assert_eq!(labelled(&t.labels("moved")), ["dog", "person"]);
+    assert_eq!(rejected_spots(&t).len(), 4);
+    // Removed only in a later edit: the box is a label by then, and the first rejection stays.
+    remove_first(&t, "saved");
+    assert_eq!(t.import().imported, 1);
+    assert_eq!(negatives(&t, "saved"), ["dog", "person"]);
+}
+
+/// N23: without a record of what the file showed, a box nobody decided on is no rejection; one that
+/// was accepted is.
+#[test]
+fn a_box_not_known_to_be_in_the_file_is_no_rejection() {
+    let empty = |v: &mut serde_json::Value| {
+        v["shapes"] = serde_json::json!([]);
+        check(v);
+    };
+    let left_out = |t: &Trip, r: &ImportReport, negative: &[&str]| {
+        assert_eq!(counts(r), IMPORTED, "{r:?}");
+        assert_eq!(negatives(t, "a"), negative);
+        assert!(t.labels("a").empty_confirmed);
+        says(r, 1, 1);
+    };
+    let person = auto_box("person", 0.9, Triage::Accept);
+    let t = Trip::new();
+    let mut dog = at(auto_box("dog", 0.9, Triage::Accept), DOG);
+    dog.state = BoxState::Accepted;
+    t.frame("a", vec![person.clone(), dog]);
+    t.export();
+    t.edit("a", empty);
+    std::fs::remove_file(t.record()).unwrap();
+    let r = t.import();
+    assert_eq!(clash(&r).why, ClashWhy::NoRecord);
+    left_out(&t, &t.anyway(&r.clashes), &["dog"]);
+    // A record written before it listed the boxes shown.
+    let t = Trip::new();
+    t.frame("a", vec![person]);
+    t.export();
+    t.edit("a", empty);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(t.record()).unwrap()).unwrap();
+    for e in v["frames"].as_object_mut().unwrap().values_mut() {
+        assert!(e.as_object_mut().unwrap().remove("shown").is_some());
+    }
+    std::fs::write(t.record(), serde_json::to_vec(&v).unwrap()).unwrap();
+    left_out(&t, &t.import(), &[]);
+}
+
+/// A box accepted in Review after the export was not in the file either: Import anyway replaces the
+/// labels, but makes no rejection of it.
+#[test]
+fn a_box_accepted_after_the_export_is_no_rejection() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    let mut dog = at(auto_box("dog", 0.9, Triage::Accept), DOG);
+    dog.state = BoxState::Accepted;
+    t.review("a", |f| f.boxes.push(dog));
+    t.edit("a", relabel);
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    assert!(negatives(&t, "a").is_empty(), "{:?}", t.labels("a"));
+    assert!(rejected_spots(&t).is_empty());
+    says(&r, 1, 1);
+}
+
+/// The record lists the boxes of a reviewed frame too: one a run accepted at a parked spot, seen in
+/// the file and removed there, is a rejection also once the frame was sent back to review.
+#[test]
+fn a_parked_box_removed_from_the_file_of_a_reviewed_frame_is_a_rejection() {
+    let t = Trip::new();
+    let mut car = auto_box("car", 0.9, Triage::Accept);
+    car.state = BoxState::Accepted;
+    car.reason = Some(super::super::spots::PARKED_REASON.into());
+    t.frame("a", vec![car, human("dog", DOG)]);
+    t.review("a", |_| {});
+    t.export();
+    t.change("a", |f| f.status = Status::Unreviewed);
+    remove_first(&t, "a");
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
+    assert_eq!(negatives(&t, "a"), ["car"]);
+}
+
+/// N94: a rectangle drawn a little tighter is still that object, so the box it replaces is no false
+/// alarm. With another label it is: the object was not what the box said.
+#[test]
+fn a_box_adjusted_in_the_file_is_a_duplicate_and_no_negative() {
+    let tighter = |v: &mut serde_json::Value| {
+        v["shapes"][0]["points"] = serde_json::json!([[5.0, 5.0], [27.0, 37.0]]);
+        check(v);
+    };
+    for no_record in [false, true] {
+        let t = Trip::new();
+        for stem in ["a", "b"] {
+            t.frame(stem, vec![auto_box("person", 0.9, Triage::Accept)]);
+        }
+        t.export();
+        t.edit("a", tighter);
+        t.edit("b", |v| {
+            tighter(v);
+            relabel(v);
+        });
+        let r = if no_record {
+            std::fs::remove_file(t.record()).unwrap();
+            t.anyway(&t.import().clashes)
+        } else {
+            t.import()
+        };
+        assert_eq!(counts(&r), [2, 0, 0, 0, 0], "{r:?}");
+        let l = t.labels("a");
+        assert_eq!(labelled(&l), ["person"]);
+        let old = l.rejected().next().unwrap();
+        assert_eq!(
+            old.reject_reason,
+            Some(super::super::RejectReason::Duplicate)
+        );
+        assert!(negatives(&t, "a").is_empty());
+        if no_record {
+            // Not known to be shown, and no rectangle says that a person is there.
+            assert!(negatives(&t, "b").is_empty());
+            says(&r, 1, 1);
+        } else {
+            assert_eq!(negatives(&t, "b"), ["person"]);
+            assert_eq!(rejected_spots(&t), ["person"]);
+            assert!(r.notes.is_empty(), "{r:?}");
+        }
+    }
+}
+
+/// A shape past the edge of the image is a label cut at the edge; the record knows it by that box.
+#[test]
+fn a_box_cut_at_the_edge_and_then_removed_is_a_rejection() {
+    let t = Trip::new();
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.export();
+    t.edit("a", |v| {
+        v["shapes"][0]["points"] = serde_json::json!([[-1.0, 2.0], [30.0, 40.0]]);
+        check(v);
+    });
+    assert_eq!(counts(&t.import()), IMPORTED);
+    assert_eq!(t.labels("a").boxes[0].bbox, [0.0, 2.0, 30.0, 40.0]);
+    remove_first(&t, "a");
+    assert_eq!(counts(&t.import()), IMPORTED);
+    assert_eq!(negatives(&t, "a"), ["person"]);
+}
+
+/// *Import unchecked files too* does not make a frame complete that has a box nobody decided on and
+/// nobody saw in the file. A model's hint is no such box, and a checked file is imported.
+#[test]
+fn an_unchecked_file_is_left_alone_where_a_box_waits_for_a_decision() {
+    let t = Trip::new();
+    let person = auto_box("person", 0.9, Triage::Accept);
+    let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
+    let hint = LabelBox {
+        source: Source::Model,
+        origin: Some(super::super::Origin::BelowThreshold),
+        state: BoxState::Pending,
+        ..human("cat", CAR)
+    };
+    t.frame("flagged", vec![person.clone(), flagged.clone()]);
+    t.frame("hint", vec![person.clone(), hint]);
+    t.frame("later", vec![person]);
+    t.export();
+    t.change("later", |f| f.boxes.push(flagged));
+    let before = [t.labels("flagged"), t.labels("later")];
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), [1, 0, 0, 2, 0], "{r:?}");
+    assert_eq!([t.labels("flagged"), t.labels("later")], before);
+    assert_eq!(t.labels("hint").status, Status::Reviewed);
+    let note = &r.notes[0];
+    assert!(note.contains("2 unchecked file(s) left alone"), "{note}");
+    assert!(note.contains("ir/cam/2026-10-21/flagged.jpg"), "{note}");
+    for stem in ["flagged", "later"] {
+        t.edit(stem, check);
+    }
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), [2, 1, 0, 0, 0], "{r:?}");
+    says(&r, 2, 2);
+}
+
+/// A box the file showed and that was removed there, with another box on the object kept: a duplicate.
+#[test]
+fn one_of_two_stacked_boxes_removed_from_the_file_is_a_duplicate() {
+    let t = Trip::new();
+    let person = auto_box("person", 0.9, Triage::Accept);
+    let twin = at(person.clone(), [5.0, 2.0, 33.0, 40.0]);
+    t.frame("a", vec![twin, person]);
+    t.export();
+    remove_first(&t, "a");
+    let r = t.import();
+    assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
+    assert_eq!(t.labels("a").rejected().count(), 1);
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// Two people side by side, one of them not known to have been in the file: the other's rectangle does
+/// not cover that up.
+#[test]
+fn a_box_beside_another_boxs_rectangle_is_left_out_and_told() {
+    let t = Trip::new();
+    let beside = at(
+        auto_box("person", 0.4, Triage::Review),
+        [16.0, 2.0, 44.0, 40.0],
+    );
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), beside]);
+    t.export();
+    std::fs::remove_file(t.record()).unwrap();
+    let before = t.labels("a");
+    let r = t.import_unchecked_too();
+    assert_eq!(counts(&r), UNCHECKED, "{r:?}");
+    assert_eq!(t.labels("a"), before);
+    t.edit("a", check);
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    says(&r, 1, 1);
+    assert_eq!(t.labels("a").boxes.len(), 1);
+}
+
+/// Add a shape `label` at `[x0, y0, x1, y1]` to a file.
+fn draw(v: &mut serde_json::Value, label: &str, [x0, y0, x1, y1]: [f64; 4]) {
+    let mut shape = v["shapes"][0].clone();
+    shape["label"] = label.into();
+    shape["points"] = serde_json::json!([[x0, y0], [x1, y1]]);
+    v["shapes"].as_array_mut().unwrap().push(shape);
+}
+
+/// The same two people, the one in the file adjusted there: that rectangle speaks for the box it
+/// replaces, not for the neighbour it covers too.
+#[test]
+fn an_adjusted_rectangle_does_not_hide_the_box_beside_it() {
+    let beside = at(
+        auto_box("person", 0.4, Triage::Review),
+        [16.0, 2.0, 44.0, 40.0],
+    );
+    let boxes = vec![auto_box("person", 0.9, Triage::Accept), beside];
+    let run = |checked: bool| {
+        let t = Trip::new();
+        t.frame("a", boxes.clone());
+        t.export();
+        t.edit("a", |v| {
+            v["shapes"][0]["points"] = serde_json::json!([[5.0, 2.0], [30.0, 40.0]]);
+            v["checked"] = checked.into();
+        });
+        let r = t.import_unchecked_too();
+        (t, r)
+    };
+    let ((left, unchecked), (t, r)) = (run(false), run(true));
+    let notes = [&unchecked, &r].map(|r| r.notes.len());
+    assert_eq!(
+        (counts(&unchecked), counts(&r), notes),
+        (UNCHECKED, IMPORTED, [1, 1])
+    );
+    assert_eq!(left.labels("a").boxes, boxes);
+    says(&r, 1, 1);
+    let l = t.labels("a");
+    assert_eq!((labelled(&l), l.rejected().count()), (vec!["person"], 1));
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// The same two people, where the box the rectangle was drawn on is no live box of its class: it is that
+/// one's rectangle all the same.
+#[test]
+fn a_rectangle_on_any_other_box_does_not_hide_the_box_beside_it() {
+    use super::super::bulk::{DISMISSED_REASON, LOW_SCORE_REASON};
+    const DRAWN: [f64; 4] = [5.0, 2.0, 30.0, 40.0];
+    let hint = LabelBox {
+        source: Source::Model,
+        origin: Some(super::super::Origin::BelowThreshold),
+        state: BoxState::Pending,
+        ..human("person", PERSON)
+    };
+    let rejected = |why: &str| LabelBox {
+        state: BoxState::Rejected,
+        reason: Some(why.into()),
+        ..auto_box("person", 0.1, Triage::Review)
+    };
+    let shown = auto_box("dog", 0.9, Triage::Accept);
+    let mut got = Vec::new();
+    for (case, on) in [
+        ("hint", hint),
+        ("dismissed by a run", rejected(DISMISSED_REASON)),
+        ("rejected in bulk", rejected(LOW_SCORE_REASON)),
+        ("shown with another class", shown),
+    ] {
+        for checked in [false, true] {
+            let t = Trip::new();
+            let beside = at(
+                auto_box("person", 0.4, Triage::Review),
+                [16.0, 2.0, 44.0, 40.0],
+            );
+            let cat = at(auto_box("cat", 0.9, Triage::Accept), CAR);
+            let boxes = vec![on.clone(), beside, cat];
+            t.frame("a", boxes.clone());
+            t.export();
+            t.edit("a", |v| {
+                if on.label == "dog" {
+                    v["shapes"].as_array_mut().unwrap().remove(0);
+                }
+                draw(v, "person", DRAWN);
+                v["checked"] = checked.into();
+            });
+            let r = t.import_unchecked_too();
+            let l = t.labels("a");
+            let untouched = l.boxes == boxes;
+            got.push((case, checked, counts(&r), r.notes.len(), untouched));
+            if checked && !r.notes.is_empty() {
+                says(&r, 1, 1);
+                assert_eq!(labelled(&l), ["cat", "person"], "{case}");
+            }
+        }
+    }
+    let want: Vec<_> = got
+        .iter()
+        .map(|&(case, checked, ..)| {
+            let counts = if checked { IMPORTED } else { UNCHECKED };
+            (case, checked, counts, 1, !checked)
+        })
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// A flagged person far behind, or half beside, one the detector missed and the person drew in the
+/// file: another object, so it is left out and told, although nothing else overlaps the rectangle.
+#[test]
+fn a_new_rectangle_does_not_hide_a_box_it_overlaps_a_little() {
+    for (behind, drawn) in [
+        ([10.0, 10.0, 20.0, 40.0], [0.0, 0.0, 64.0, 48.0]),
+        ([16.0, 2.0, 44.0, 40.0], [5.0, 2.0, 30.0, 40.0]),
+    ] {
+        let t = Trip::new();
+        let flagged = at(auto_box("person", 0.4, Triage::Review), behind);
+        let cat = at(auto_box("cat", 0.9, Triage::Accept), CAR);
+        t.frame("a", vec![flagged, cat]);
+        t.export();
+        t.edit("a", |v| {
+            draw(v, "person", drawn);
+            v["checked"] = true.into();
+        });
+        let r = t.import();
+        assert_eq!(counts(&r), IMPORTED, "{r:?}");
+        assert_eq!(labelled(&t.labels("a")), ["cat", "person"]);
+        says(&r, 1, 1);
+    }
+}
+
+/// Two people drawn in Review since the export, one rectangle over both: it speaks for one of them.
+#[test]
+fn one_rectangle_over_two_drawn_boxes_replaces_one_and_the_other_is_told() {
+    let t = Trip::new();
+    t.frame("a", vec![]);
+    t.review("a", add_dog);
+    t.export();
+    t.review("a", |f| {
+        for x in [2.0, 12.0] {
+            f.boxes.push(human("person", [x, 2.0, x + 18.0, 40.0]));
+        }
+    });
+    t.edit("a", |v| draw(v, "person", [4.0, 2.0, 26.0, 40.0]));
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["dog", "person"]);
+    says(&r, 1, 1);
+}
+
+/// Of two boxes a drawn rectangle covers equally, it speaks for the first.
+#[test]
+fn a_rectangle_between_two_boxes_speaks_for_the_first() {
+    let t = Trip::new();
+    let flagged = |label, x| {
+        let b = [x, 2.0, x + 18.0, 40.0];
+        at(auto_box(label, 0.4, Triage::Review), b)
+    };
+    let dog = at(auto_box("dog", 0.9, Triage::Accept), DOG);
+    t.frame("a", vec![flagged("car", 2.0), flagged("truck", 8.0), dog]);
+    t.export();
+    t.edit("a", |v| {
+        draw(v, "truck", [5.0, 2.0, 23.0, 40.0]);
+        check(v);
+    });
+    let r = t.import();
+    says(&r, 1, 1);
+    let l = t.labels("a");
+    let old: Vec<&str> = l.rejected().map(|b| b.label.as_str()).collect();
+    assert_eq!((labelled(&l), old), (vec!["dog", "truck"], vec!["car"]));
+}
+
+/// A flagged object the person drew in the file is a label now: nothing is missing.
+#[test]
+fn a_flagged_box_drawn_anew_in_the_file_is_a_duplicate() {
+    let t = Trip::new();
+    let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept), flagged]);
+    t.export();
+    t.edit("a", |v| draw(v, "dog", [40.0, 10.0, 60.0, 26.0]));
+    let r = t.import_unchecked_too();
+    assert_eq!((counts(&r), r.notes.len()), (IMPORTED, 0), "{r:?}");
+    let l = t.labels("a");
+    assert_eq!(labelled(&l), ["dog", "person"]);
+    assert_eq!(l.rejected().count(), 1);
+    assert!(negatives(&t, "a").is_empty());
+}
+
+/// A box drawn in Review after the export goes with the labels Import anyway replaces; that is told.
+#[test]
+fn a_box_drawn_after_the_export_is_told_when_it_is_replaced() {
+    let t = Trip::new();
+    t.reviewed("a");
+    t.export();
+    t.review("a", add_dog);
+    t.edit("a", relabel);
+    let r = t.anyway(&t.import().clashes);
+    assert_eq!(counts(&r), IMPORTED, "{r:?}");
+    assert_eq!(labelled(&t.labels("a")), ["raccoon"]);
+    says(&r, 1, 1);
+}
+
+/// A frame reviewed since is a question also for an unchecked file: a person saved it with the box a
+/// run accepted at a parked spot.
+#[test]
+fn an_unchecked_file_of_a_reviewed_frame_is_a_clash() {
+    let t = Trip::new();
+    t.frame("a", vec![auto_box("person", 0.9, Triage::Accept)]);
+    t.export();
+    let mut car = at(auto_box("car", 0.9, Triage::Accept), CAR);
+    car.state = BoxState::Accepted;
+    car.reason = Some(super::super::spots::PARKED_REASON.into());
+    t.review("a", |f| f.boxes.push(car));
+    t.edit("a", relabel);
+    let r = t.import_unchecked_too();
+    assert_eq!(clash(&r).why, ClashWhy::ChangedSinceExport);
+}
+
+/// The log names each frame with a box left out, also of an import that was stopped and gives no
+/// report. It holds no label: the diagnostics zip takes the log.
+#[test]
+fn a_frame_with_boxes_left_out_is_in_the_log() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let t = Trip::new();
+    for stem in ["a", "b"] {
+        let flagged = at(auto_box("dog", 0.4, Triage::Review), DOG);
+        t.frame(stem, vec![auto_box("person", 0.9, Triage::Accept), flagged]);
+    }
+    t.export();
+    for stem in ["a", "b"] {
+        t.edit(stem, check);
+    }
+    // Two subscribers in the process: with one, a line first met on another test's thread is off.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let logged = crate::logbuf::LogBuffer::new(1000);
+    let _here =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    let looked = Cell::new(0usize);
+    let stopped = import(&t.request(None), &|done, _| looked.set(done), &|| {
+        looked.get() >= 1
+    });
+    assert!(export::is_stopped(&stopped.unwrap_err()));
+    let mut lines = logged.since(0, None, 1000).entries;
+    lines.retain(|e| e.message.contains("left out"));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (level, text) = (lines[0].level, &lines[0].message);
+    assert_eq!(level, "WARN");
+    assert!(
+        text.contains("ir/cam/2026-10-21/a.jpg: 1 box(es)"),
+        "{text}"
+    );
+    assert!(!text.contains("dog") && !text.contains("40"), "{text}");
+}
+
 #[test]
 fn a_decision_made_on_an_unreviewed_frame_is_review_work_too() {
     let decisions: [fn(&mut LabelFile); 5] = [
@@ -476,7 +1078,7 @@ fn an_export_without_a_record_asks_first() {
 #[test]
 fn a_record_that_cannot_be_used_asks_and_stays_as_it_is() {
     let version = |v: u32| format!(r#"{{"version": {v}, "frames": {{}}}}"#).into_bytes();
-    let too_large = vec![b' '; usize::try_from(MAX_IMPORT_FILE_BYTES).unwrap() + 1];
+    let too_large = vec![b' '; usize::try_from(MAX_RECORD_BYTES).unwrap() + 1];
     for (bytes, says) in [
         (b"{\"version\": 1, \"fra".to_vec(), "is damaged"),
         (b"{\"version\": \"SECRET\"}".to_vec(), "is damaged"),
@@ -545,9 +1147,19 @@ fn a_record_of_the_most_files_is_under_the_cap() {
     assert!(parse_flat_name(&name).is_some());
     let mut one = ExportRecord::default();
     let empty = one.to_bytes().unwrap().len();
-    one.set(name, Entry::of(None, &[], false).unwrap());
+    let shown: Vec<Rect> = (0..40u8)
+        .map(|x| {
+            (
+                "person".into(),
+                [f32::from(x), 0.0, 60.0, 40.0],
+                None,
+                false,
+            )
+        })
+        .collect();
+    one.set(name, Entry::of(None, &shown, false).unwrap());
     let entry = (one.to_bytes().unwrap().len() - empty + 1) as u64;
-    assert!(entry * (MAX_IMPORT_FILES as u64) < MAX_IMPORT_FILE_BYTES);
+    assert!(entry * (MAX_IMPORT_FILES as u64) < MAX_RECORD_BYTES);
 }
 
 /// The labels are what counts: a record that cannot be saved is a note, and only when there was
@@ -921,8 +1533,8 @@ fn an_import_cannot_lose_a_box_written_while_it_runs() {
     t.reviewed("race");
     t.export();
     let (stop, path) = (AtomicBool::new(false), t.at("race").labels);
-    // The model boxes a concurrent writer adds, one at a time. An import rejects a box or keeps
-    // it; it may never drop one. Their number stays well under `MAX_BOXES`.
+    // The rejected boxes a concurrent writer adds, one at a time. An import keeps them (a pending
+    // one it leaves out: `leave_out_unseen`). Their number stays well under `MAX_BOXES`.
     // Counted under the lock, so that no read is open while an import renames (Windows).
     let boxes = || {
         let mut n = 0;
@@ -950,7 +1562,8 @@ fn an_import_cannot_lose_a_box_written_while_it_runs() {
             t.change("race", |f| {
                 f.boxes.push(LabelBox {
                     source: Source::Model,
-                    state: BoxState::Pending,
+                    state: BoxState::Rejected,
+                    reason: Some(super::super::bulk::LOW_SCORE_REASON.into()),
                     ..human("person", [50.0, 1.0, 60.0, 5.0 + (added % 40) as f32])
                 });
             });
@@ -978,7 +1591,8 @@ fn the_fingerprints_of_this_version_do_not_change() {
     let want = of(Some(&f), &rects, true);
     assert_eq!(
         want,
-        serde_json::json!({"labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true})
+        serde_json::json!({"labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true,
+            "shown": "0396e7f7 90300a82"})
     );
     // Order, a move under a hundredth of a pixel and what is no decision change nothing.
     f.boxes.reverse();
@@ -992,6 +1606,9 @@ fn the_fingerprints_of_this_version_do_not_change() {
     f.reviewed_at = Some("later".into());
     let scored = [("dog".to_string(), DOG, None, false)];
     assert_eq!(of(Some(&f), &scored, true), want);
+    // The boxes shown are listed for an unreviewed frame too, sorted.
+    let two = [rects[0].clone(), ("person".to_string(), PERSON, None, true)];
+    assert_eq!(of(None, &two, false)["shown"], "0396e7f7 c05b87fa");
     // No file is an unreviewed one nobody worked on.
     assert_eq!(
         of(None, &rects, false),

@@ -678,7 +678,7 @@ fn promote(b: &mut LabelBox) {
 }
 
 /// What the reviewer's key does (the page's `acceptOverlap`, which is the code that runs: this is
-/// its statement in Rust, tested against [`super::resolve_pending`] and [`super::normalize`]): a drop
+/// its statement in Rust, tested against [`super::resolve_pending`] and [`super::normalize()`]): a drop
 /// rejects the box as [`super::RejectReason::Duplicate`] and promotes a hint keeper, which a save would
 /// otherwise reject, leaving the object with no box; two objects promotes both. Either way the frame
 /// is no longer confirmed empty. Returns false, changing nothing, when `s` is not [`live`].
@@ -707,7 +707,7 @@ pub fn accept(f: &mut LabelFile, s: &Suggestion, wanted: &Wanted<'_>) -> bool {
     true
 }
 
-/// Bounds of the suggestions a client sends back (they are only round-tripped): [`super::normalize`].
+/// Bounds of the suggestions a client sends back (they are only round-tripped): [`super::normalize()`].
 pub fn check(list: &[Suggestion]) -> Result<()> {
     if list.len() > MAX_SUGGESTIONS {
         bail!(

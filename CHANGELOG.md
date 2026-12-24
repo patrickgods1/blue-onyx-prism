@@ -103,6 +103,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the
   file's version. Folders exported by an older version hold no record of the export, so their files are listed
   too wherever they differ from Review.
+- **An X-AnyLabeling import no longer rejects boxes you never saw there.** A box that was found or accepted after
+  the export, or left out of the export because it was flagged for a decision, was missing from the file and so
+  counted as rejected: training then took a real object for a false alarm. Such boxes are now left out of the
+  labels; the result says how many and on which frames, and the log names those frames. A box you removed in
+  X-AnyLabeling is still a rejection, unless an older version made the folder: then only boxes that were accepted
+  count as rejected, since it is not known what the files showed.
+- **A box you only adjusted in X-AnyLabeling is no longer a false alarm.** Its old place counted as rejected
+  although the object is there. It is now a duplicate.
+- ***Import unchecked files too* leaves a file alone when boxes on its frame still wait for your decision.** The
+  frame used to become reviewed without anybody having seen them.
 - **An X-AnyLabeling import says which files it cannot use.** A second file for the same frame (a backup copy)
   and a damaged file of an exported frame are now errors in the result. Before, the backup could overwrite the
   other file's labels, and the damaged file was skipped without a word.
@@ -234,6 +244,16 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   Labels, records and benchmark results are now tried again for up to a second, as the config file already was.
 - **Files can be saved again on drives that refuse a change of file rights** (some network shares and other
   mounts on Linux and macOS). The first save of a file worked there and every later one failed.
+- **A review export is on the disk before it appears.** After a power cut just after an export, its folder could
+  be there with empty files. An empty label file means "nothing here", so a training run would have learned the
+  objects of those frames as background. A large export takes longer for it,
+  on a hard disk clearly so.
+- **The Storage card counts exported images.** They are the dataset's own files under a second name, and were
+  counted neither with the dataset nor with the export: 10 GB exported of a 40 GB dataset showed as 30 GB. Now
+  the dataset's row and the total have them, and an export's row says how much it shares. A training folder inside
+  the dataset folder is no longer counted twice.
+- **The Storage card shows *unknown* for a dataset, training or models folder whose drive is gone**, and why,
+  instead of 0 B.
 
 ### Security
 

@@ -1,8 +1,9 @@
 //! The walk that builds the queue: the frames it may list ([`candidates`]), read a day folder at a
-//! time, filtered, weighed and sorted into a [`Queue`] with its [`Counts`] ([`build`]).
+//! time, filtered, weighed and sorted into a [`Queue`] with its [`Counts`] ([`build`]), or handed to a
+//! caller frame by frame as they are read ([`listed_map`]).
 
 use super::super::super::layout::{self, REVIEW_QUEUE_FILE, ReviewLine, Walker};
-use super::super::super::record::{Bucket, IndexLine};
+use super::super::super::record::{Bucket, IndexLine, Record};
 use super::super::need::{self, CellBox, CellTally, Need, NeedCounts, Scorer};
 use super::super::recommend;
 use super::super::{Frame, LabelFile, Status};
@@ -12,9 +13,11 @@ use super::frame_classes::{frame_confidence, frame_labels, proposed_labels};
 use super::range::{DaySpan, MsSpan};
 use super::rank::{Item, Uncertainty, sort_by_time, sort_items};
 use crate::parallel;
+use crate::sync::LockExt as _;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// A frame the queue may list, before its sidecar is read.
 #[derive(Debug, Clone, PartialEq)]
@@ -267,6 +270,10 @@ struct ItemFacts {
     heldout: bool,
 }
 
+/// What a walk shows of each frame it lists, on the thread that read it: its path, sidecar and
+/// label file (None: it has none).
+type Seen<'a> = &'a (dyn Fn(&str, &Record, Option<&LabelFile>) + Sync);
+
 /// The candidates of one day folder, read: the part of [`build`] that touches files.
 fn build_day(
     mut walker: Walker<'_>,
@@ -274,6 +281,7 @@ fn build_day(
     f: &Filters,
     balance: Option<Balance>,
     n: Option<&Need<'_>>,
+    seen: Seen<'_>,
 ) -> DayQueue {
     let mut q = DayQueue::default();
     let recommended = f.order == Order::Recommended;
@@ -373,6 +381,7 @@ fn build_day(
         if !listed {
             continue;
         }
+        seen(&c.rel, &rec, labels.as_ref());
         let (refine_open, refine_strength) = f.refine_open(labels.as_ref());
         let uncertainty = Uncertainty {
             overlap_strength: f.overlap_strength(labels.as_ref()),
@@ -451,7 +460,7 @@ fn weigh_need(items: &mut [Item], facts: &[ItemFacts], n: &Need<'_>, tally: &Cel
 /// ([`super::TimeRange::may_hold_folder`]): the items, counts, balance and need are those of
 /// [`build_every_folder`], but [`Queue::dates`], [`Queue::labels`] and [`Queue::unreadable`]
 /// (gathered before the range) are of the folders read. For every caller but the Next walk:
-/// bulk actions, job selections, the CLI.
+/// job selections, the CLI and, through [`listed_map`], the bulk actions.
 pub fn build(dir: &Path, f: &Filters) -> Queue {
     build_on(dir, f, None, Folders::InRange)
 }
@@ -462,6 +471,45 @@ pub fn build(dir: &Path, f: &Filters) -> Queue {
 /// must equal. Small folders, and folders past the index's ceiling.
 pub fn build_every_folder(dir: &Path, f: &Filters) -> Queue {
     build_on(dir, f, None, Folders::Every)
+}
+
+/// What `each` makes of the sidecar and label file (None: it has none) of the frames [`build`]
+/// lists for `f`, in its order: for an action that first looks, then edits. Every file is read once,
+/// and `each` runs on the walk's threads, so it only reads. The order is known when the last folder
+/// is read, so a limit goes on the answer.
+pub(in crate::collect::labels) fn listed_map<T: Send>(
+    dir: &Path,
+    f: &Filters,
+    each: &(dyn Fn(&Record, Option<&LabelFile>) -> Option<T> + Sync),
+) -> Vec<(String, T)> {
+    listed_map_on(dir, f, None, each)
+}
+
+/// [`listed_map`] on `threads` threads ([`build_on`]).
+pub(super) fn listed_map_on<T: Send>(
+    dir: &Path,
+    f: &Filters,
+    threads: Option<usize>,
+    each: &(dyn Fn(&Record, Option<&LabelFile>) -> Option<T> + Sync),
+) -> Vec<(String, T)> {
+    let made = Mutex::new(HashMap::new());
+    let q = build_as(
+        dir,
+        f,
+        threads,
+        Arrangement::Need,
+        Folders::InRange,
+        &|rel, rec, labels| {
+            if let Some(t) = each(rec, labels) {
+                made.lock_recover().insert(rel.to_string(), t);
+            }
+        },
+    );
+    let mut made = std::mem::take(&mut *made.lock_recover());
+    q.items
+        .into_iter()
+        .filter_map(|i| made.remove(&i.frame).map(|t| (i.frame, t)))
+        .collect()
 }
 
 /// Which day folders a walk reads under a time range.
@@ -485,7 +533,7 @@ enum Arrangement {
 
 /// [`build`] on `threads` threads (None: as many as a walk of that size takes), reading `folders`.
 pub(super) fn build_on(dir: &Path, f: &Filters, threads: Option<usize>, folders: Folders) -> Queue {
-    build_as(dir, f, threads, Arrangement::Need, folders)
+    build_as(dir, f, threads, Arrangement::Need, folders, &|_, _, _| {})
 }
 
 /// The Recommended order of `dir` for `f` as it was before the need model: event rank as a strict
@@ -497,7 +545,14 @@ pub(crate) fn build_legacy(dir: &Path, f: &Filters) -> Queue {
         order: Order::Recommended,
         ..f.clone()
     };
-    build_as(dir, &f, None, Arrangement::Legacy, Folders::InRange)
+    build_as(
+        dir,
+        &f,
+        None,
+        Arrangement::Legacy,
+        Folders::InRange,
+        &|_, _, _| {},
+    )
 }
 
 fn build_as(
@@ -506,6 +561,7 @@ fn build_as(
     threads: Option<usize>,
     how: Arrangement,
     folders: Folders,
+    seen: Seen<'_>,
 ) -> Queue {
     let legacy = how != Arrangement::Need;
     let balance = if legacy {
@@ -534,7 +590,7 @@ fn build_as(
     let n = if legacy { None } else { f.need() };
     let parts = parallel::map_all_at(days.len(), threads, parallel::Spawned::Background, &|i| {
         let day = days.get(i).map_or(&[][..], Vec::as_slice);
-        build_day(walker.clone(), day, f, balance, n.as_ref())
+        build_day(walker.clone(), day, f, balance, n.as_ref(), seen)
     });
     let mut seen_labels = BTreeSet::new();
     let (mut tally, mut wanted) = (BalanceTally::default(), Vec::new());
