@@ -1742,8 +1742,8 @@ folders) and saves through the one label write path. Formats are in
 [Label file (version 1)](reference/file-formats.md#label-file-version-1); the reviewer's rules in
 [Review labels](training/review.md); tiers and labelers in [Auto-label](training/autolabel.md).
 
-Key files: `src/collect/labels/` (`mod.rs`, `queue.rs`, `recommend.rs`, `need.rs`, `index/`, `bulk.rs`,
-`stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
+Key files: `src/collect/labels/` (`mod.rs`, `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`,
+`bulk.rs`, `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
 `src/server/review/`, `assets/review.js`, `assets/review-rules.js`, `assets/review-lock.js`.
 
 ### Label files and saves
@@ -1853,8 +1853,8 @@ frame it was made on, never lands on the next one, and an error always belongs t
 
 ### Review queue
 
-The queue (`queue.rs`) filters and orders the frames to review. The page's walk-through is
-[How the queue orders frames](training/review.md#how-the-queue-orders-frames).
+The queue (`queue.rs`, its parts in `queue/`) filters and orders the frames to review. The page's
+walk-through is [How the queue orders frames](training/review.md#how-the-queue-orders-frames).
 
 **The reference walk.**
 
