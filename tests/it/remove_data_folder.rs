@@ -237,12 +237,11 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// How often `rd /s` follows the racer's mount points, for the log only. On a slow or busy
-/// machine `rd` can finish every run before the racer wins once, so a miss here says nothing
-/// about the delete under test and never fails the suite (CI runs `--ignored` tests too, so an
-/// `#[ignore]` would not help). The proof that the racer catches a by-path delete is smoke-test
-/// round 5 (`packaging/windows/smoke-test.ps1`, `Assert-DeleteRace`), which requires it on the
-/// MSI's runner. What this still requires is that the racer ran: flips > 0 in every run.
+/// How often `rd /s` follows the racer's mount points, for the log only. On a slow or busy machine
+/// `rd` can finish every run before the racer wins once, so a miss here says nothing about the
+/// delete under test and never fails the suite. The proof that the racer catches a by-path delete
+/// is smoke-test round 5 (`packaging/windows/smoke-test.ps1`, `Assert-DeleteRace`), which requires
+/// it on the MSI's runner. What this still requires is that the racer ran: flips > 0 in every run.
 #[test]
 fn the_racer_against_rd_is_reported() {
     let _one = one_race();

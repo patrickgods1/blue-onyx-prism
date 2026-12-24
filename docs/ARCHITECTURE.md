@@ -3146,6 +3146,8 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   kept, purge. A section without one `sh` block with one `V=` line fails the test. Windows has
   `packaging/windows/zip-smoke-test.ps1`.
 - The Docker image starts through `deploy/docker-entrypoint.sh`, which checks the volumes are writable.
+- `.dockerignore` lists what the image build may read; everything else in the checkout (your config, accounts,
+  dataset, logs) stays out of it.
 - Uninstall keeps data unless asked
   ([Uninstalling keeps your data](guides/install.md#uninstalling-keeps-your-data)).
 
@@ -3165,12 +3167,13 @@ The user's view of these rules is [What the script checks](guides/install.md#wha
   known tokens and never include token files, frames or labels
   ([Collecting diagnostics](guides/troubleshooting.md#collecting-diagnostics-for-a-bug-report)).
 - **VC++ runtime.** The VC++ DLLs ship app-local (`packaging/windows/stage-vcruntime.ps1`).
-- **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: `ci.yml` must have run on the
-  commit; the latest run of every workflow of the repository on it (except `release.yml`) and every check must
-  have passed. It reads the runs as well as the checks because a run cancelled while pending, one that failed
-  to start and one whose jobs GitHub has not created yet have no checks. The glibc floor is in
-  `packaging/linux/glibc-floor`; `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py`
-  (CI runs it with `--check`).
+- **Release gates.** The `ci-green` gate is `packaging/release/ci_green.py`: a push must have started `ci.yml`
+  on the commit, and that run must have succeeded (a skipped one tested nothing); the latest run of every
+  workflow of the repository on it (except `release.yml`) and every check must have passed. A pull request's
+  run, with its checks, does not count either way: it tests the merge with the base, not the commit. It reads
+  the runs as well as the checks because a run cancelled while pending, one that failed to start and one whose
+  jobs GitHub has not created yet have no checks. The glibc floor is in `packaging/linux/glibc-floor`;
+  `THIRD_PARTY_LICENSES.md` comes from `python3 -I scripts/gen_third_party.py` (CI runs it with `--check`).
 - **No build cache in a release.** `.github/workflows/release.yml` restores no build cache (no
   `Swatinem/rust-cache`), so the files it attests and releases are built from the checked-out commit, never
   from stored output.

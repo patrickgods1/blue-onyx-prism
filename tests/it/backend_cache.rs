@@ -2,7 +2,7 @@
 //! moves to f32 (`catalog::F32_MODELS`) never imports a blob compiled in f16.
 //!
 //! `#[ignore]`d: needs `models/IPcam-general.onnx` and `openvino/` (see tests/common). Run with
-//! `cargo test --test backend_cache -- --ignored --nocapture`.
+//! `cargo test --test it backend_cache -- --ignored --nocapture`.
 
 use crate::common;
 

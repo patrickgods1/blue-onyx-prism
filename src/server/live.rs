@@ -1592,9 +1592,10 @@ pub(super) mod tests {
         state.config.set_write_hook(None);
     }
 
-    /// Work and bytes per `GET /v1/config` poll (run with `--ignored --nocapture`).
+    /// Work and bytes per `GET /v1/config` poll (run with `--ignored --nocapture`). What the polls answer
+    /// is checked by [`config_answer_is_cached_until_an_input_changes`].
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "measurement"]
+    #[ignore = "a measurement: prints what a poll costs"]
     async fn measure_config_poll() {
         use axum::body::Body;
         use axum::http::Request;

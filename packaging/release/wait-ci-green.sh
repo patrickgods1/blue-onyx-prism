@@ -4,7 +4,7 @@
 # (a tag pushed right after the merge), asks again every POLL_SECONDS.
 # Env: SHA (the commit), GITHUB_REPOSITORY (owner/repo), GH_TOKEN (checks: read, actions: read).
 # Optional: WAIT_RUNNING_MIN (100: a cold CI run takes about an hour), WAIT_MISSING_MIN (10: how
-# long a CI run that has not appeared yet is waited for), POLL_SECONDS (60).
+# long a push run of CI that has not appeared yet is waited for), POLL_SECONDS (60).
 set -euo pipefail
 
 : "${SHA:?SHA is the commit to check}"
@@ -36,6 +36,10 @@ while :; do
     *) echo "::error::CI is not green on $SHA (the checks are listed above): no release is built." >&2; exit 1 ;;
   esac
   if [ "$waited" -ge "$limit" ]; then
+    if [ "$rc" -eq 4 ]; then
+      echo "::error::No push run of CI on $SHA after $waited min (limit $limit min): no release is built. Tag a commit of main that CI has run on (see above)." >&2
+      exit 1
+    fi
     echo "::error::Waited $waited min for CI on $SHA (limit $limit min): no release is built. Re-run this workflow once CI has finished." >&2
     exit 1
   fi

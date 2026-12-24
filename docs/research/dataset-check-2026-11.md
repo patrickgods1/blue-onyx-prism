@@ -14,7 +14,7 @@ guide](../training/dataset-check.md).
 
 ## Static spots: `SPOT_IOU`
 
-**Method.** `static_spots_measure_on_a_copy` on the 851 reviewed frames, 2,756 training boxes of wanted
+**Method.** `measure_static_spots_on_a_copy` on the 851 reviewed frames, 2,756 training boxes of wanted
 classes, before people were excluded from spots. The person spots are listed for the record; since then they
 are none, and nothing else changed: 19 spots at 0.6, the same car and truck counts, 420 static-only frames
 instead of 453.
@@ -39,7 +39,7 @@ instead of 453.
 ## Static spots: the dwell share (`MIN_DAY_SHARE`)
 
 **Method.** The same frames (a later copy, 2,761 boxes: five accepted `add`s more), at `SPOT_IOU` 0.6, every
-count over all 851 frames (`static_spots_measure_on_a_copy`).
+count over all 851 frames (`measure_static_spots_on_a_copy`).
 
 | Dwell share | Spots (front / garage / patio) | Car boxes at a spot (of 2,357) | Truck (of 129) | Static-only frames (of 731) | Spots it removes |
 |---|---|---|---|---|---|
@@ -58,8 +58,9 @@ count over all 851 frames (`static_spots_measure_on_a_copy`).
 
 ## Replays of a dataset check
 
-**Method.** `refine_replay_on_a_copy` replays the judge on the same 851 frames from the kept detections of a 4
-folds x 8 epochs check, people and animals excluded from spots. Recall is at score 0.3, with the 95% interval.
+**Method.** `measure_refine_replay_on_a_copy` replays the judge on the same 851 frames from the kept detections
+of a 4 folds x 8 epochs check, people and animals excluded from spots. Recall is at score 0.3, with the 95%
+interval.
 
 | Replay | Spots | `add` (at static spots / elsewhere) | `verify` | `relabel` | Recall at static spots | Recall elsewhere |
 |---|---|---|---|---|---|---|
@@ -73,7 +74,7 @@ folds x 8 epochs check, people and animals excluded from spots. Recall is at sco
 
 ## Closer look at loose labels
 
-**Method.** `refine_replay_on_a_copy` on the 851 frames, from the kept fold detections.
+**Method.** `measure_refine_replay_on_a_copy` on the 851 frames, from the kept fold detections.
 
 - 148 loose pairs, 82 candidates on 74 frames (77 cars, 4 persons, 1 truck).
 
