@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import gc
 import ipaddress
 import json
 import os
@@ -1064,6 +1065,25 @@ def native_selector(ydl, spec: str):
 
 
 def fetch_url(a) -> int:
+    try:
+        end = fetch_reported(a)
+    except SystemExit as e:
+        end = e.code
+    # Where the test of a format failed, yt-dlp leaves its files, one still open, and Windows removes no open
+    # file: the exception and a reference cycle hold it, so only now, with the one gone, can the other be collected.
+    gc.collect()
+    for left in a.out.glob("tmp*.tmp*"):
+        try:
+            left.unlink()
+        except OSError as e:
+            log(f"could not remove yt-dlp's test file {left.name}: {type(e).__name__}")
+    if end:
+        raise SystemExit(end)
+    return 0
+
+
+def fetch_reported(a) -> int:
+    """Downloads the video; every error ends in `fail`, without the URL's secrets."""
     asked = json.loads(a.url_file.read_text(encoding="utf-8"))
     url = asked["url"]
     redact = Redactor(url, asked["shown"])
@@ -1124,21 +1144,13 @@ def fetch_with_ytdlp(a, url: str, redact: Redactor) -> int:
         "fixup": "never",
         "js_runtimes": {},
     }
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.format_selector = native_selector(ydl, spec)
-            info = download_one(ydl, url, yt_dlp.utils.DownloadError, redact)
-            files = [p for p in a.out.iterdir() if p.is_file() and p.name.startswith("video.") and not p.name.endswith((".part", ".ytdl"))]
-            if not files:
-                fail(f"{redact.shown}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
-            event("fetched", file=str(files[0]), size=files[0].stat().st_size, **site_fields(info, redact))
-    finally:
-        # Where the test of a format failed, yt-dlp leaves the segment it had downloaded for it.
-        for left in a.out.glob("tmp*.tmp*"):
-            try:
-                left.unlink()
-            except OSError:
-                pass  # held open by another program: it goes with the job's folder
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.format_selector = native_selector(ydl, spec)
+        info = download_one(ydl, url, yt_dlp.utils.DownloadError, redact)
+        files = [p for p in a.out.iterdir() if p.is_file() and p.name.startswith("video.") and not p.name.endswith((".part", ".ytdl"))]
+        if not files:
+            fail(f"{redact.shown}: no file was written (larger than {a.max_bytes // 1_000_000} MB, or no video-only format up to {h} px)")
+        event("fetched", file=str(files[0]), size=files[0].stat().st_size, **site_fields(info, redact))
     return 0
 
 

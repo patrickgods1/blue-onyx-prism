@@ -38,9 +38,22 @@ MEDIA = bytes(range(256)) * 64
 
 # Loads the script and runs its `fetch_url`. argv: script, then the case as JSON.
 CHILD = r"""
-import argparse, importlib.util, json, socket, sys
+import argparse, importlib.util, json, os, socket, sys
 from pathlib import Path
 cfg = json.loads(sys.argv[2])
+# Windows' rule on every system: a file that is still open cannot be removed.
+real_remove = os.remove
+def remove_closed(path, **k):
+    for fd in range(3, 256):
+        try:
+            still_open = os.path.samestat(os.fstat(fd), os.stat(path))
+        except OSError:
+            continue
+        if still_open:
+            raise PermissionError(13, "still open", str(path))
+    real_remove(path, **k)
+if os.name != "nt":
+    os.remove = os.unlink = remove_closed
 if cfg["site"]:
     sys.path.insert(0, cfg["site"])
 spec = importlib.util.spec_from_file_location("under_test", sys.argv[1])

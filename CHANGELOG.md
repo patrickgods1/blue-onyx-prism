@@ -217,8 +217,9 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
 - **Linux packages: the service runs the package's program after a change from the release archive.** The unit
   file of the archive's install script stayed in `/etc/systemd/system` and hid the package's. The deb and rpm
   packages now rename it, or print a warning with the commands when it was edited.
-- **Importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the system's temp folder.**
-  One stayed for each version of the video that could not be downloaded.
+- **Linux, macOS: importing a video from a web address no longer leaves files named `tmp....tmp-Frag1` in the
+  system's temp folder.** One could stay when a version of the video broke off after its first part, for example
+  because its key was missing. You can delete old ones.
 
 ### Security
 
