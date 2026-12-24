@@ -3430,7 +3430,7 @@ left untried, for 60 s.
 
 **Evidence.** RR-D10 in the [November 2026 release
 review](history/PRODUCTION_REVIEW.md#november-2026-release-review); the test
-`two_processes_never_lose_each_others_writes` in [`collect/labels/mod.rs`](../src/collect/labels/mod.rs).
+`two_processes_never_lose_each_others_writes` in [`collect/labels/tests.rs`](../src/collect/labels/tests.rs).
 
 ### Label file fields keep their order
 

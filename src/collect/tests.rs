@@ -1,0 +1,502 @@
+//! Tests of the collector ([`super`]): the thread behind [`super::Collector`] (prunes, stops, panics)
+//! and the draft a worker makes of a frame.
+
+use super::*;
+
+/// A collector whose "thread" is the test, reading `tx`'s receiver.
+fn collector(tx: Sender<Msg>, disabled: &str) -> Collector {
+    let c = Collector::new();
+    c.status.lock().unwrap().disabled = Some(disabled.to_string());
+    *c.thread.lock().unwrap() = Thread::Running(Running {
+        tx,
+        stop: Arc::new(AtomicBool::new(false)),
+        join: None,
+    });
+    c
+}
+
+#[test]
+fn resume_clears_the_stop_only_when_the_request_was_queued() {
+    let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+    tx.try_send(Msg::Resume).unwrap();
+    let c = collector(tx, "low disk");
+    // The queue is full: the collector would never hear of it, so the page must not lie.
+    assert!(!c.resume());
+    assert_eq!(
+        c.status.lock().unwrap().disabled.as_deref(),
+        Some("low disk")
+    );
+    rx.try_recv().unwrap();
+    assert!(c.resume());
+    assert_eq!(c.status.lock().unwrap().disabled, None);
+    assert!(matches!(rx.try_recv(), Ok(Msg::Resume)));
+    // The thread is gone.
+    drop(rx);
+    c.status.lock().unwrap().disabled = Some("low disk".into());
+    assert!(!c.resume());
+    assert!(c.status.lock().unwrap().disabled.is_some());
+}
+
+/// A fresh temp folder, removed on drop.
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!("bop-collector-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn settings_for(dir: &std::path::Path) -> CollectSettings {
+    let c = CollectConfig {
+        enabled: true,
+        dir: Some(dir.to_path_buf()),
+        ..CollectConfig::default()
+    };
+    CollectSettings::from_config(&c, dir)
+}
+
+/// A frame with a person in it, for the positive bucket.
+fn person_frame(dir: &std::path::Path, rid: &str) -> Frame {
+    let (w, h) = (96u32, 64u32);
+    let img = crate::image::RgbImage {
+        width: w,
+        height: h,
+        rgb: (0..w * h)
+            .flat_map(|i| {
+                let v = ((i % w) * 37 % 251) as u8;
+                [v, v / 2, 255 - v]
+            })
+            .collect(),
+    };
+    let det = record::Det {
+        label: "person".into(),
+        score: 0.9,
+        bbox: [1.0, 1.0, 10.0, 20.0],
+    };
+    Frame {
+        settings: Arc::new(settings_for(dir)),
+        image: crate::image::encode_jpeg(&img, 90).unwrap().into(),
+        record: Draft {
+            at: SystemTime::now(),
+            record: Record {
+                camera: "drive".into(),
+                camera_key: "m|cam:drive".into(),
+                request_id: rid.into(),
+                raw: vec![det.clone()],
+                predictions: vec![det],
+                ..record::empty_record()
+            },
+        },
+    }
+}
+
+/// Wait (20 s at most) until the collector has saved a frame.
+fn wait_saved(c: &Collector) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while c.status.lock().unwrap().last_saved_at.is_none() {
+        assert!(Instant::now() < deadline, "no frame was saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// RA-064: a Prune message replaces the timer's remembered settings (before, the first
+/// frame's limits stayed for good), and a Prune with collection off forgets them.
+#[test]
+fn a_prune_message_replaces_the_remembered_limits_and_off_clears_them() {
+    let dir = Tmp::new();
+    let mut st =
+        store::Store::with_probe(Arc::new(Mutex::new(Status::default())), Box::new(|_| None));
+    let mut last = Some(Arc::new(settings_for(&dir.0)));
+    let mut last_prune = Instant::now();
+    let mut newer = settings_for(&dir.0);
+    newer.max_bytes = 12345;
+    dispatch(
+        &mut st,
+        Msg::Prune(Arc::new(newer)),
+        &mut last,
+        &mut last_prune,
+    );
+    assert_eq!(last.as_ref().map(|s| s.max_bytes), Some(12345));
+    let mut off = settings_for(&dir.0);
+    off.enabled = false;
+    dispatch(
+        &mut st,
+        Msg::Prune(Arc::new(off)),
+        &mut last,
+        &mut last_prune,
+    );
+    assert!(last.is_none(), "no timer prune with old limits");
+}
+
+fn panics(_: &std::path::Path) {
+    panic!("test: the prune panics");
+}
+
+/// Audit 2026-11 phase 1 (collect-6 / collect-12): a panic while applying the caps is caught,
+/// shown as the last error, and the thread goes on to save the next frame.
+#[test]
+fn a_panic_in_a_prune_is_caught_and_the_next_frame_is_saved() {
+    let (pruned, data) = (Tmp::new(), Tmp::new());
+    let hook = HookGuard::set(&pruned.0, panics);
+    let c = Collector::new();
+    c.request_prune(settings_for(&pruned.0));
+    c.submit(person_frame(&data.0, "abcd1234"));
+    wait_saved(&c);
+    let error = c.status.lock().unwrap().last_error.clone().unwrap();
+    assert!(
+        error.message.contains("size and age caps panicked"),
+        "{}",
+        error.message
+    );
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
+    drop(hook);
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+}
+
+static ENTERED: AtomicBool = AtomicBool::new(false);
+static STOPPED_PRUNE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Waits on the collector thread until it is asked to stop, then prunes (cap 1 byte).
+fn waits_for_the_stop(dir: &std::path::Path) {
+    ENTERED.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !stop_requested() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let r = crate::retention::prune_dataset(dir, 0, 1).unwrap();
+    *STOPPED_PRUNE.lock().unwrap() = Some(r.stopped);
+}
+
+/// A stop reaches a prune in hand between two frames, the thread is joined, and the next
+/// frame starts a fresh thread (an in-process restart).
+#[test]
+fn a_stop_ends_a_prune_between_frames_and_a_later_frame_starts_again() {
+    let (pruned, data) = (Tmp::new(), Tmp::new());
+    // One frame the cap would delete.
+    let mut st =
+        store::Store::with_probe(Arc::new(Mutex::new(Status::default())), Box::new(|_| None));
+    let saved = st.handle(person_frame(&pruned.0, "oldframe"));
+    let store::Handled::Saved { rel, .. } = saved else {
+        panic!("{saved:?}")
+    };
+    let jpg = layout::resolve(&pruned.0, &rel, "jpg").unwrap();
+    let hook = HookGuard::set(&pruned.0, waits_for_the_stop);
+    let c = Collector::new();
+    c.request_prune(settings_for(&pruned.0));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ENTERED.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the prune never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let started = Instant::now();
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "joined, not timed out"
+    );
+    assert_eq!(*STOPPED_PRUNE.lock().unwrap(), Some(true));
+    assert!(jpg.is_file(), "the stop came before the frame was deleted");
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+    drop(hook);
+    // Again, idempotent.
+    c.stop_for_exit(Instant::now());
+    // A later frame: a fresh thread saves it.
+    c.submit(person_frame(&data.0, "efgh5678"));
+    wait_saved(&c);
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+}
+
+/// A thread that is gone is noticed by the next frame, which says so and starts a new one.
+#[test]
+fn a_lost_thread_is_reported_and_replaced() {
+    let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+    let c = collector(tx, "x");
+    drop(rx);
+    let data = Tmp::new();
+    c.submit(person_frame(&data.0, "lost0001"));
+    let error = c.status.lock().unwrap().last_error.clone().unwrap();
+    assert!(
+        error.message.contains("stopped unexpectedly"),
+        "{}",
+        error.message
+    );
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+    c.submit(person_frame(&data.0, "lost0002"));
+    wait_saved(&c);
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+}
+
+#[test]
+fn timestamps() {
+    let t = SystemTime::UNIX_EPOCH + Duration::from_millis(1_790_000_000_123);
+    assert_eq!(utc_rfc3339(t), "2026-09-21T14:13:20.123Z");
+}
+
+/// M2: a long upload name is cut before it reaches the sidecar (the camera folder has its own,
+/// shorter cap).
+#[test]
+fn a_draft_caps_the_image_name_and_camera_key() {
+    let name = format!("{}.jpg", "Ä".repeat(500));
+    let d = Draft::new(&DraftInput {
+        model: "m",
+        device: "openvino:cpu",
+        request_id: "abc",
+        routed_from: None,
+        image_name: &name,
+        stats: crate::image_stats::ImageStats::default(),
+        width: 100,
+        height: 80,
+        threshold: 0.5,
+        near_margin: None,
+        peer: None,
+    });
+    let cap = crate::text::MAX_NAME_BYTES;
+    assert!(d.record.image_name.len() <= cap && d.record.image_name.len() > cap - 4);
+    assert!(name.starts_with(&d.record.image_name));
+    assert!(d.record.camera_key.len() <= cap);
+    assert!(d.record.camera.len() <= 64, "the camera folder's own cap");
+}
+
+/// S2b (d, e): the same camera from two addresses lands in the same dataset folder under the
+/// same `camera_key`; the address is only an added sidecar field (`peer`), absent when unknown.
+#[test]
+fn the_same_camera_from_two_peers_shares_its_folder_and_key() {
+    let draft = |peer: Option<&str>| {
+        Draft::new(&DraftInput {
+            model: "m",
+            device: "openvino:cpu",
+            request_id: "abc",
+            routed_from: None,
+            image_name: "Driveway.20240101_120000.jpg",
+            stats: crate::image_stats::ImageStats::default(),
+            width: 100,
+            height: 80,
+            threshold: 0.5,
+            near_margin: None,
+            peer: peer.map(|p| p.parse().unwrap()),
+        })
+    };
+    let (a, b) = (draft(Some("10.0.0.7")), draft(Some("::ffff:10.0.0.8")));
+    assert_eq!(
+        (a.record.camera.as_str(), b.record.camera.as_str()),
+        ("driveway", "driveway")
+    );
+    assert_eq!(a.record.camera_key, "m|cam:driveway");
+    assert_eq!(b.record.camera_key, a.record.camera_key);
+    assert_eq!(a.record.peer.as_deref(), Some("10.0.0.7"));
+    assert_eq!(b.record.peer.as_deref(), Some("10.0.0.8"), "plain IPv4");
+    let v = serde_json::to_value(&a.record).unwrap();
+    assert_eq!(v["peer"], "10.0.0.7");
+    let none = draft(None);
+    assert_eq!(none.record.camera_key, a.record.camera_key);
+    let v = serde_json::to_value(&none.record).unwrap();
+    assert!(v.get("peer").is_none(), "absent when unknown: {v}");
+}
+
+// QA-186: a Blue Iris camera short-named AUX gets a folder Windows can create.
+#[test]
+fn a_draft_of_a_camera_named_like_a_windows_device_gets_a_safe_folder() {
+    let d = Draft::new(&DraftInput {
+        model: "m",
+        device: "openvino:cpu",
+        request_id: "abc",
+        routed_from: None,
+        image_name: "AUX.20261116_140211.jpg",
+        stats: crate::image_stats::ImageStats::default(),
+        width: 100,
+        height: 80,
+        threshold: 0.5,
+        near_margin: None,
+        peer: None,
+    });
+    assert_eq!(d.record.camera_key, "m|cam:aux");
+    assert_ne!(d.record.camera, "aux");
+    assert_eq!(d.record.camera, "aux_");
+    assert!(!crate::fsx::is_windows_reserved(&d.record.camera));
+}
+
+#[test]
+fn draft_records_detections_with_labels_and_clamped_boxes() {
+    let stats = crate::image_stats::ImageStats {
+        is_ir: true,
+        ..Default::default()
+    };
+    let mut d = Draft::new(&DraftInput {
+        model: "m",
+        device: "openvino:cpu",
+        request_id: "abc",
+        routed_from: Some("primary"),
+        image_name: "Driveway.20240101_120000.jpg",
+        stats,
+        width: 100,
+        height: 80,
+        threshold: 0.5,
+        near_margin: Some(0.1),
+        peer: None,
+    });
+    assert_eq!(d.record.scene, "ir");
+    assert_eq!(d.record.camera, "driveway");
+    assert_eq!(d.record.camera_key, "m|cam:driveway");
+    let det = |x1: f32, score: f32, class_id: usize| Detection {
+        x1,
+        y1: -5.0,
+        x2: 150.0,
+        y2: 40.04,
+        score,
+        class_id,
+    };
+    let classes = vec!["person".to_string()];
+    let below: Vec<Detection> = (0..30)
+        .map(|i| det(1.0, 0.4 + i as f32 / 1000.0, 0))
+        .collect();
+    d.set_detections(
+        &[det(10.0, 0.8, 0)],
+        &below,
+        &[(det(20.0, 0.55, 3), SuppressReason::Aspect)],
+        &classes,
+    );
+    assert_eq!(d.record.raw[0].label, "person");
+    assert_eq!(d.record.raw[0].bbox, [10.0, 0.0, 100.0, 40.0]);
+    assert_eq!(d.record.below_threshold.len(), MAX_BELOW);
+    assert!(d.record.below_threshold[0].score >= d.record.below_threshold[1].score);
+    assert_eq!(d.record.suppressed[0].label, "class_3");
+    assert_eq!(d.record.suppressed[0].reason, "aspect");
+    d.set_verify(record::VerifyInfo {
+        verifier: "v".into(),
+        mode: "crop".into(),
+        candidates: vec![record::VerifyCandidate {
+            label: "person".into(),
+            score: 0.8,
+            bbox: [1.0, 2.0, 3.0, 4.0],
+            outcome: "rejected".into(),
+        }],
+        ..Default::default()
+    });
+    assert_eq!(d.record.suppressed.len(), 2);
+    assert_eq!(d.record.suppressed[1].reason, "verify");
+}
+
+#[test]
+fn a_brief_of_another_folder_is_kept_for_a_moment_and_a_status_reads_now() {
+    let (tx, _rx) = crossbeam_channel::bounded::<Msg>(1);
+    let c = collector(tx, "x");
+    let dir = std::env::temp_dir().join(format!("bop-brief-{}", uuid::Uuid::new_v4()));
+    let day = dir.join("ir/cam/2026-10-22");
+    std::fs::create_dir_all(&day).unwrap();
+    assert_eq!(c.brief_of(&dir).summary.frames, 0);
+    let line = record::IndexLine {
+        id: "a".into(),
+        timestamp: "2026-10-22T00:00:00Z".into(),
+        scene: "ir".into(),
+        camera: "cam".into(),
+        model: "m".into(),
+        buckets: vec![],
+        labels: vec![],
+        bytes: 1,
+    };
+    let text = serde_json::to_string(&line).unwrap();
+    std::fs::write(day.join(layout::INDEX_FILE), text + "\n").unwrap();
+    assert_eq!(c.brief_of(&dir).summary.frames, 0, "kept");
+    assert_eq!(
+        c.status_of(&dir).summary.frames,
+        1,
+        "not kept: a page asked"
+    );
+    // Past its time.
+    assert_eq!(c.brief_summary(&dir, Duration::ZERO).frames, 1);
+    assert_eq!(c.brief_of(&dir).summary.frames, 1, "replaced");
+    // Per folder.
+    let other = dir.join("other");
+    assert_eq!(c.brief_of(&other).summary.frames, 0);
+    assert_eq!(c.brief_of(&dir).summary.frames, 1);
+    // The collector's own folder never goes through it.
+    c.status.lock().unwrap().dir = Some(dir.clone());
+    c.status.lock().unwrap().summary.frames = 7;
+    assert_eq!(c.brief_of(&dir).summary.frames, 7);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audit 2026-11 phase 6: an idle collector thread blocks on its channel; it wakes on its own
+/// only for the disk re-arm check while collection is stopped and for its prune timer.
+#[test]
+fn an_idle_collector_waits_for_a_message() {
+    let five = Duration::from_secs(5);
+    assert_eq!(next_wake(false, None), None);
+    assert_eq!(next_wake(true, None), Some(store::FREE_CHECK_INTERVAL));
+    assert_eq!(next_wake(false, Some(five)), Some(five));
+    assert_eq!(next_wake(true, Some(five)), Some(five));
+    assert_eq!(
+        next_wake(true, Some(PRUNE_INTERVAL)),
+        Some(store::FREE_CHECK_INTERVAL)
+    );
+}
+
+/// With collection off or without caps, a running thread still hears that the folder is gone
+/// (it forgets the figures and that it was stopped); no thread is started for that.
+#[test]
+fn a_running_collector_hears_of_a_missing_folder_with_collection_off() {
+    let tmp = Tmp::new();
+    let mut s = settings_for(&tmp.0.join("drive/dataset"));
+    s.enabled = false;
+    for max_bytes in [0, 1] {
+        s.max_bytes = max_bytes;
+        s.max_age_days = 0;
+        let idle = Collector::new();
+        idle.request_prune(s.clone());
+        assert!(matches!(*idle.thread.lock().unwrap(), Thread::Idle));
+        let (tx, rx) = crossbeam_channel::bounded::<Msg>(1);
+        collector(tx, "x").request_prune(s.clone());
+        assert!(matches!(rx.try_recv(), Ok(Msg::Prune(_))), "{max_bytes}");
+    }
+    // Collection on: the thread is started to say it.
+    s.enabled = true;
+    let c = Collector::new();
+    c.request_prune(s);
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Running(_)));
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+}
+
+/// P1: a page reads of a missing folder why, and never the figures it had before.
+#[test]
+fn the_status_of_a_missing_folder_has_its_reason_and_no_figures() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    let s = settings_for(&tmp.0.join("drive/dataset"));
+    {
+        let mut st = c.status.lock().unwrap();
+        st.dir = Some(s.dir.clone());
+        st.summary.frames = 7;
+    }
+    for st in [c.status_for(&s), c.brief_for(&s)] {
+        let p = st.folder_problem.clone().unwrap();
+        assert!(p.contains(&s.dir.display().to_string()), "{p}");
+        assert_eq!(st.summary.frames, 0);
+        let h = health::Health::of(true, &st, health::Counts::default());
+        assert_eq!(h.note, None, "the missing folder is said on its own");
+    }
+    std::fs::create_dir(tmp.0.join("drive")).unwrap();
+    assert!(c.brief_for(&s).folder_problem.is_some());
+    std::fs::create_dir(&s.dir).unwrap();
+    let st = c.brief_for(&s);
+    assert_eq!((st.folder_problem, st.summary.frames), (None, 7));
+}
+
+/// RA-111: with collection off and both caps 0 the sweeper's request starts no thread.
+#[test]
+fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    let mut s = settings_for(&tmp.0);
+    s.enabled = false;
+    s.max_bytes = 0;
+    s.max_age_days = 0;
+    c.request_prune(s);
+    assert!(matches!(*c.thread.lock().unwrap(), Thread::Idle));
+}
