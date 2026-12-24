@@ -39,7 +39,7 @@ pub mod xany;
 
 use super::layout::{self, Rel};
 use super::record::Record;
-use crate::fsx::{FileLock, LockError, LockGuard, Pauses, take_lock};
+use crate::fsx::{FileLock, LockGuard, Pauses, take_lock};
 use crate::sync::LockExt as _;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -1577,8 +1577,10 @@ fn without_folder_lock(lock: &Path, why: &str) {
 /// What [`take_folder_lock`] got.
 enum FolderLock {
     Held(LockGuard),
-    /// None is to be had: it cannot work here, or there is no folder yet (the write itself says so).
+    /// It cannot work here.
     Without,
+    /// The dataset folder is not there: a write itself says so.
+    Away,
     /// Another process kept it for the whole wait, or `keep_waiting` said stop.
     Busy,
 }
@@ -1594,9 +1596,7 @@ fn take_folder_lock(lock: &Path, wait: Duration, keep_waiting: impl FnMut() -> b
             FolderLock::Held(guard)
         }
         FileLock::Busy => FolderLock::Busy,
-        FileLock::Broken(LockError::Open(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            FolderLock::Without
-        }
+        FileLock::Broken(why) if why.no_folder() => FolderLock::Away,
         FileLock::Broken(why) => {
             without_folder_lock(lock, &format!("it {why}"));
             FolderLock::Without
@@ -1622,7 +1622,7 @@ fn folder_lock(path: &Path, wait: Duration) -> Option<LockGuard> {
     };
     match take_folder_lock(&lock, wait, || true) {
         FolderLock::Held(guard) => Some(guard),
-        FolderLock::Without => None,
+        FolderLock::Without | FolderLock::Away => None,
         FolderLock::Busy => {
             long_held().insert(lock.clone());
             tracing::warn!(
@@ -1813,7 +1813,8 @@ pub enum Removal<T> {
     Done(T),
     /// The label file must stay, and its frame with it.
     Protected,
-    /// No label file was found, in a folder that cannot be looked at: nothing is known of the frame.
+    /// The dataset folder is not there, or no label file was found in a day folder that cannot be
+    /// looked at: nothing is known of the frame.
     Away,
     /// Another process held the folder lock for the whole wait, or this thread was asked to stop.
     Busy,
@@ -1838,6 +1839,7 @@ pub fn unless_protected<T>(path: &Path, delete: impl FnOnce() -> T) -> Removal<T
     let _folder = match take_folder_lock(&lock_path(path), DELETE_LOCK_WAIT, keep_waiting) {
         FolderLock::Held(guard) => Some(guard),
         FolderLock::Without => None,
+        FolderLock::Away => return Removal::Away,
         FolderLock::Busy => return Removal::Busy,
     };
     let mut label_file = read(path);

@@ -346,7 +346,7 @@ impl Collector {
     /// The process is stopping (audit 2026-11 phase 1): the thread finishes the message in hand
     /// (a frame's save, or a prune up to the frame it is deleting: [`stop_requested`]), drops what
     /// is still queued, and is joined by `deadline`; past it, it is left to finish and a warning
-    /// says so. Idempotent.
+    /// says so. Idempotent. What it last said of a clean-up that waits ([`Status::busy`]) ends with it.
     ///
     /// The collector is process-wide, so this is a pause, not an end: a frame (or prune, resume)
     /// that arrives afterwards starts a fresh thread, which is how an in-process restart (Windows
@@ -367,13 +367,15 @@ impl Collector {
         stop.store(true, Ordering::SeqCst);
         // Its sender: an idle thread wakes once the clone a submit may hold for a moment is gone.
         drop(tx);
-        let Some(join) = join else { return };
-        if crate::retention::join_within(join, deadline, "dataset collector").is_err() {
+        if let Some(join) = join
+            && crate::retention::join_within(join, deadline, "dataset collector").is_err()
+        {
             warn!(
                 "the dataset collector did not stop in time (a slow disk or a long write); it is \
                  left to finish the frame in hand, and the files it writes are atomic"
             );
         }
+        self.status.lock_recover().busy = None;
     }
 
     /// The running thread's sender, starting the thread when there is none.
@@ -476,7 +478,7 @@ impl Collector {
     /// ([`store::never_prunes`]), or when the folder is not available: with collection on the
     /// thread then says so before a frame asks. With collection off, only a running thread hears that
     /// the folder is not available (it forgets the figures) or that nothing is deleted any more (it
-    /// forgets a clean-up that waits); none is started for that.
+    /// forgets a clean-up that waits, and its own timer the caps it had); none is started for that.
     pub fn request_prune(&self, settings: CollectSettings) {
         let gone = settings.folder_problem().is_some();
         let tx = if store::never_prunes(&settings) || (gone && !settings.enabled) {

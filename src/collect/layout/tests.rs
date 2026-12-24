@@ -602,7 +602,7 @@ fn one_invalid_byte_costs_only_its_line() {
     let folder = read_lines::<ReviewLine>(&dir);
     assert!(folder.failed.is_some());
     assert!(
-        rewrite_index(&dir.join("x")).is_ok(),
+        rewrite_index(&dir.join("ir/cam/2026-10-22")).is_ok(),
         "no index, nothing to do"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1057,4 +1057,18 @@ fn compaction_drops_the_frames_of_a_removed_day_folder() {
     let c = compact_review(&dir).unwrap().unwrap();
     assert_eq!((c.kept, c.gone), (1, 1));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lock file that cannot be made because the dataset folder is not there (a share that went) is not a
+/// lock that cannot work: the index is left alone.
+#[test]
+fn a_rewrite_leaves_the_index_alone_when_the_dataset_folder_is_gone() {
+    let dir = tmp("index-lock-away");
+    let day = dir.join("ir/cam/2026-10-22");
+    day_of(&day, &["a"]);
+    std::fs::create_dir(dir.join(INDEX_LOCK_FILE)).unwrap();
+    assert_eq!(rewrite_index(&day).unwrap(), 0, "locks cannot work");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(rewrite_index(&day).is_err());
+    assert!(!dir.exists(), "and nothing is made there");
 }

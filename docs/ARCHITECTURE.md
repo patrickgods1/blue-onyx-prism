@@ -1661,7 +1661,8 @@ flowchart LR
   again (`PruneReport::busy`); the day in hand gets its index in step first. This is a state of the collector, not
   an error in saving frames (`collect::Status::busy`): the Collect tab shows it where the last error stands while
   there is none, and `health::note` never gives it as the reason that no frame was saved. It is over with a pass
-  that meets no held lock, with another dataset folder, and once nothing is cleaned up any more.
+  that meets no held lock, with another dataset folder, once nothing is cleaned up any more, and when the collector
+  thread is stopped.
 - A failed label write keeps the job's `work` folder and is named in the job's summary.
 - A review save replaces the whole file (`labels::write_checked`, the same lock) and never loses one it could
   not use. The file sent is checked first, so a refused save changes nothing; then:
@@ -1747,6 +1748,9 @@ flowchart LR
   with one warning; until the lock is taken again, appends and rewrites wait only 1 s, so the collector's queue
   does not fill up behind a stopped process. A rewrite, a folder removal and the index repair leave the day as it
   is.
+- When the dataset folder is not there, the lock file cannot be made. That does not mean that locks cannot work
+  there: a rewrite, a folder removal and a delete (`labels::Removal::Away`) then change nothing. Saves and appends
+  go on without it.
 - A rewrite takes out only lines of frames whose image is gone. Every other line stays byte for byte: fields this
   build does not know, a newer version's line, a damaged one.
 - "Gone" is one rule (`layout::file_gone`), for index lines, for label files and sidecars without an image and

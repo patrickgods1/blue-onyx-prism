@@ -1830,7 +1830,13 @@ fn nothing_is_deleted_in_a_folder_that_is_gone() {
     assert_eq!(unless_protected(&path, || 7), Removal::Done(7));
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
     assert_eq!(unless_protected(&path, || 7), Removal::Away);
-    let _ = std::fs::remove_dir_all(dir);
+    // The dataset folder too: no lock can be had, which says nothing of locks in that folder.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let lock = lock_path(&path);
+    let got = take_folder_lock(&lock, Duration::ZERO, || true);
+    assert!(matches!(got, FolderLock::Away));
+    assert_eq!(unless_protected(&path, || 7), Removal::Away);
+    assert!(!NO_FOLDER_LOCK.lock_recover().contains_key(&lock));
 }
 
 /// `TrainLock`'s history: a child spawned at that moment shares the lock's open file until it

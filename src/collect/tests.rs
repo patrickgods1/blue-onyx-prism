@@ -525,3 +525,19 @@ fn a_prune_request_with_nothing_to_delete_starts_no_thread() {
     collector(tx, "x").request_prune(s);
     assert!(matches!(rx.try_recv(), Ok(Msg::Prune(_))));
 }
+
+/// What waits for a lock ends with the thread: after an in-process restart with collection off and no
+/// caps no thread would start to end it.
+#[test]
+fn a_stop_ends_a_clean_up_that_waits() {
+    let tmp = Tmp::new();
+    let c = Collector::new();
+    c.submit(person_frame(&tmp.0, "abcd1234"));
+    wait_saved(&c);
+    c.status.lock().unwrap().busy = Some(health::LastError {
+        message: "waits".into(),
+        at: "t".into(),
+    });
+    c.stop_for_exit(Instant::now() + Duration::from_secs(10));
+    assert_eq!(c.status.lock().unwrap().busy, None);
+}

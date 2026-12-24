@@ -802,7 +802,7 @@ fn prune_dataset_at(
     now: SystemTime,
 ) -> Result<PruneReport> {
     use crate::collect::labels::{self, Removal};
-    use crate::collect::layout::INDEX_LOCK_FILE;
+    use crate::collect::layout::{INDEX_LOCK_FILE, NoIndexLock};
     use std::collections::HashMap;
     if !dir.is_dir() {
         cache.clear();
@@ -919,10 +919,10 @@ fn prune_dataset_at(
         }
         let repairing = to_repair.remove(*day);
         if deleted_here || repairing {
-            if finish_day(day) {
-                report.repaired_days += usize::from(repairing);
-            } else {
-                held = held.or(Some(INDEX_LOCK_FILE));
+            match finish_day(day) {
+                Ok(()) => report.repaired_days += usize::from(repairing),
+                Err(NoIndexLock::Held { .. }) => held = held.or(Some(INDEX_LOCK_FILE)),
+                Err(NoIndexLock::Away { .. }) => {}
             }
         }
     }
@@ -939,10 +939,10 @@ fn prune_dataset_at(
             break;
         }
         cache.days.remove(day);
-        if finish_day(day) {
-            report.repaired_days += 1;
-        } else {
-            held = Some(INDEX_LOCK_FILE);
+        match finish_day(day) {
+            Ok(()) => report.repaired_days += 1,
+            Err(NoIndexLock::Held { .. }) => held = Some(INDEX_LOCK_FILE),
+            Err(NoIndexLock::Away { .. }) => {}
         }
     }
     if held.is_some() && stop() {
@@ -994,19 +994,13 @@ fn prune_dataset_at(
 /// After frames of `day` were deleted (or the walk found it out of step): its index without them,
 /// and the emptied day, camera and scene folders removed (`remove_dir` fails on a non-empty one),
 /// all under the dataset's index lock, so an append of an import is never lost to the rewrite.
-/// When the lock cannot be had (another process holds it past the wait, or the service is
-/// stopping) the day is left as it is, and false: this pass ends, and the next finds the day out of
-/// step and finishes it.
-fn finish_day(day: &Path) -> bool {
+/// Without the lock the day is left as it is, and the next pass finds it out of step and finishes it.
+/// This pass ends at a held one.
+fn finish_day(day: &Path) -> Result<(), crate::collect::layout::NoIndexLock> {
     use crate::collect::layout;
-    let lock = match layout::lock_index(day) {
-        Ok(lock) => lock,
-        Err(e) => {
-            // The pass reports it once ([`PruneReport::busy`]).
-            tracing::debug!("dataset retention: {e:#}");
-            return false;
-        }
-    };
+    // The pass reports a held lock once ([`PruneReport::busy`]).
+    let lock =
+        layout::lock_index(day).inspect_err(|e| tracing::debug!("dataset retention: {e}"))?;
     if let Err(e) = layout::rewrite_index_locked(day, &lock) {
         tracing::warn!("dataset retention: {e:#}");
     }
@@ -1019,7 +1013,7 @@ fn finish_day(day: &Path) -> bool {
         p = d.parent();
     }
     drop(lock);
-    true
+    Ok(())
 }
 
 /// A warning text when the file system holding `data_root` has less than `min_free_mb` MB

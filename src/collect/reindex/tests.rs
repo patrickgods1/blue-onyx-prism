@@ -243,6 +243,10 @@ fn a_frame_whose_line_is_damaged_gets_a_good_one() {
         assert!(now.starts_with(&damaged), "{good}");
         assert_eq!(d.ids().last().map(String::as_str), Some(A), "{good}");
         assert_eq!(repair(&d.0, false), Report::default(), "{good}: once");
+        // Collect counts the frame once, by its good line.
+        let s = layout::Summary::scan(&d.0);
+        assert_eq!((s.frames, s.damaged_lines), (2, 1), "{good}");
+        assert_eq!(s.by_camera.keys().collect::<Vec<_>>(), ["drive"], "{good}");
     }
 }
 

@@ -408,6 +408,14 @@ pub enum LockError {
     Lock(std::io::Error),
 }
 
+impl LockError {
+    /// Whether the lock file could not be made because its folder is not there: that says nothing of
+    /// locks in that folder.
+    pub fn no_folder(&self) -> bool {
+        matches!(self, Self::Open(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
 /// An exclusive lock on a lock file, released on drop. A caller that takes a process mutex first
 /// declares the guard before it, so that the file goes first.
 #[derive(Debug)]

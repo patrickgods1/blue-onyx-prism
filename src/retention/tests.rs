@@ -1455,3 +1455,27 @@ fn a_doomed_frame_whose_day_folder_is_gone_counts_as_failed() {
     assert_eq!((u.prunable_bytes, u.protected_frames), (200, 0), "{u:?}");
     assert!(r.oldest_prunable.is_some());
 }
+
+/// The dataset folder went after the walk: no day is put in step, and no other program is blamed for it.
+#[test]
+fn a_dataset_folder_that_goes_during_a_pass_repairs_nothing_and_blames_no_lock() {
+    let d = Tmp::new();
+    let p = d.path().join("dataset");
+    for (rel, stem) in [("ir/cam/2026-01-01", "a"), ("ir/cam/2026-01-02", "b")] {
+        dataset_frame(&p, rel, stem, 100, 30);
+        dataset_frame(&p, rel, "gone", 100, 30);
+        std::fs::remove_file(p.join(rel).join("gone.jpg")).unwrap();
+    }
+    // Asked once for each day of the walk, once after it, then for each frame.
+    let asked = std::cell::Cell::new(0);
+    let goes = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 4 {
+            std::fs::remove_dir_all(&p).unwrap();
+        }
+        false
+    };
+    let r = prune_dataset_until(&p, 0, 1, &goes).unwrap();
+    assert_eq!((r.deleted, r.failed), (0, 2), "{r:?}");
+    assert_eq!((r.repaired_days, r.busy), (0, None), "{r:?}");
+}

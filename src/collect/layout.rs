@@ -387,8 +387,9 @@ impl Summary {
     }
 
     /// Rebuild from every `<scene>/<camera>/<date>/index.jsonl` under `dir` (a missing folder
-    /// is an empty dataset). Lines that do not parse are skipped and counted
-    /// ([`Self::damaged_lines`]); the newest frames listed must still have their image.
+    /// is an empty dataset). Lines that do not parse, or name no place a frame can be in (a damaged
+    /// camera or scene), are skipped and counted ([`Self::damaged_lines`]); the newest frames listed
+    /// must still have their image.
     pub fn scan(dir: &Path) -> Self {
         let mut s = Self::default();
         for day in day_dirs(dir) {
@@ -400,7 +401,11 @@ impl Summary {
             let index = read_lines::<IndexLine>(&day.join(INDEX_FILE));
             s.damaged_lines += index.damaged as u64;
             for line in index.lines {
-                s.add(&line, &date);
+                if parse_rel(&line.rel(&date)).is_some() {
+                    s.add(&line, &date);
+                } else {
+                    s.damaged_lines += 1;
+                }
             }
         }
         for list in s.newest.values_mut() {
@@ -829,28 +834,44 @@ pub struct IndexLock {
     _held: FolderLock,
 }
 
+/// Why [`lock_index`] gave no lock: the index is left as it is.
+#[derive(Debug, thiserror::Error)]
+pub enum NoIndexLock {
+    #[error(
+        "{} is held by another process (an import writing frames?) or the service is stopping; the \
+         index of {} is left as it is and the next retention pass tries again",
+        lock.display(),
+        day.display()
+    )]
+    Held { lock: PathBuf, day: PathBuf },
+    #[error(
+        "the dataset folder of {} is not there; the index is left as it is",
+        day.display()
+    )]
+    Away { day: PathBuf },
+}
+
 /// The index lock of the dataset holding the day folder `day`, for a writer that must not go on
 /// while another holds it ([`rewrite_index`], and retention around its folder removal). Waits at
 /// most [`INDEX_LOCK_WAIT`] ([`INDEX_HELD_WAIT`] once an append waited that long in vain; this one
 /// leaves no such mark), and stops waiting when the collector thread running it is asked to
-/// stop ([`super::stop_requested`]); either is an error (try again later). Where a lock cannot
-/// work at all (some network shares) it goes on under this process's own lock.
-pub fn lock_index(day: &Path) -> Result<IndexLock> {
+/// stop ([`super::stop_requested`]); either is an error (try again later), as is a dataset folder that
+/// is not there. Where a lock cannot work at all (some network shares) it goes on under this
+/// process's own lock.
+pub fn lock_index(day: &Path) -> Result<IndexLock, NoIndexLock> {
     let path = index_root(day).join(INDEX_LOCK_FILE);
     let process = INDEX_LOCK.lock_recover();
     let held = folder_lock(&path, process, index_wait(&path), || {
         !super::stop_requested()
     });
-    if matches!(held.file, FileLock::Held(_)) {
-        INDEX_LONG_HELD.lock_recover().remove(&path);
-    }
-    if matches!(held.file, FileLock::Busy) {
-        bail!(
-            "{} is held by another process (an import writing frames?) or the service is \
-             stopping; the index of {} is left as it is and the next retention pass tries again",
-            path.display(),
-            day.display()
-        );
+    let day = day.to_path_buf();
+    match &held.file {
+        FileLock::Held(_) => {
+            INDEX_LONG_HELD.lock_recover().remove(&path);
+        }
+        FileLock::Busy => return Err(NoIndexLock::Held { lock: path, day }),
+        FileLock::Broken(why) if why.no_folder() => return Err(NoIndexLock::Away { day }),
+        FileLock::Broken(_) => {}
     }
     Ok(IndexLock { _held: held })
 }
