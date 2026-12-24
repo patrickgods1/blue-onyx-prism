@@ -1,5 +1,5 @@
 //! Tests of the saved images' prune ([`super`]): each file's own size counted, no quadratic time,
-//! files that are gone already, a cancel.
+//! files that are gone already, a cancel. The test of the freed bytes prunes a dataset too.
 
 use super::super::prune_dataset;
 use super::super::tests::{Tmp, at, dataset_frame, e};

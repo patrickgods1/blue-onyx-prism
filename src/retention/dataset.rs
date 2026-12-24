@@ -1,6 +1,6 @@
-//! The dataset folder ([`crate::collect`]): the walk that counts its frames and finds what a crash
-//! left ([`walk_dataset`]), the cache of its unchanged days ([`DayCache`]), and the prune that
-//! applies the caps and puts the day folders right ([`prune_dataset`]).
+//! The dataset folder ([`crate::collect`]): the walk that counts its frames and, for a prune, removes
+//! or lists what a crash left ([`walk_dataset`]), the cache of its unchanged days ([`DayCache`]), and
+//! the prune that applies the caps and puts the day folders right ([`prune_dataset`]).
 
 use super::{BYTES_PER_MB, Entry, PruneReport, SECS_PER_DAY, plan};
 use anyhow::Result;

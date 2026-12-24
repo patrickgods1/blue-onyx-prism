@@ -1,5 +1,6 @@
 //! Tests of the dataset walk and its day cache ([`super`]): what is taken from the cache, what is
-//! read again, and what a held label lock leaves.
+//! read again, what a held label lock leaves, and when a frame without its sidecar still counts as
+//! collected.
 
 use super::super::tests::{
     S1, Tmp, dataset_frame, hand_placed, hold, index_ids, real_sidecar, review,
