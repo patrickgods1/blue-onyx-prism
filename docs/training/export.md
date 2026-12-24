@@ -260,6 +260,11 @@ The rectangles of an imported file become the frame's complete set of training b
   `model_label`.
 - **New and deleted boxes:** any other rectangle becomes a `human` box. An existing box no rectangle matched
   is rejected (a model or auto box) or dropped (a human box).
+- **Boxes the file never showed:** a box nobody decided on is rejected only when the export's record says that
+  the file showed it, so that you removed it. Any other is left out of the frame's labels and is no hard
+  negative: an auto-label run found it after the export, it was flagged for a decision and so not exported, or
+  the folder has no record. Review does not show it any more. The result says how many boxes on which frames
+  (up to 5 by name); look at them in Review if they may hold an object without a label.
 - **Result:** the frame is saved as `reviewed`. With no rectangle it is `empty_confirmed`.
 - **Refused files:** a file whose image size differs from the frame's (a resized copy), or whose labels are
   not in the class list, is an error for that file only. So is a file with an exported frame's name that is

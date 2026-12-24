@@ -1698,6 +1698,10 @@ flowchart LR
 - Rejects by score, class or stacked duplicate on an unreviewed frame are not in it, since a run makes them
   too. The labels count as changed when a shape of the file would bring such a box back
   (`xany::brings_back_a_reject`, with the match the import itself uses; a dismissal does not count).
+- A missing box is a person's rejection only when a person saw it. A pending box, or one a run accepted at a
+  parked spot, that the file is not known to have shown (`record::Entry::showed`) is taken out before the
+  import rejects what is left (`xany::leave_out_unseen`), because a wrong hard negative does more harm than a
+  missing one. It is dropped, not dismissed: each dismissal reason names a rule that set the box aside.
 - One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that
   file, or two files would overwrite each other's import.
 - *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
@@ -2782,7 +2786,7 @@ reads live page state through getters (`current()`):
 - `review-filters.js`: the filter form, query and URL (`js_review_filters.rs`);
 - `review-view.js`: the view-only image setting;
 - `review-spots.js`: the repeats history and spots caches (`js_review_spots.rs`). `REPEAT_*` and
-  `ACCEPT_SPOT_IOU` are pinned by `repeats.rs`. The spot actions that edit boxes stay in review.js;
+  `ACCEPT_SPOT_IOU` are pinned by `repeats/tests.rs`. The spot actions that edit boxes stay in review.js;
 - `review-panel-width.js`;
 - `review-rescan.js`;
 - `review-lock.js`: the lock of a save (`js_review_lock.rs`;

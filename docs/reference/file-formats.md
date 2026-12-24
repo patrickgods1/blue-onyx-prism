@@ -465,7 +465,9 @@ Without it an import asks before it changes a frame.
 ```json
 {"version": 1, "frames": {
   "ir.back.2026-10-21.20261021T203010123Z_a1b2.jpg": {
-    "labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true}}}
+    "labels": "00d45acb4ddc6fcc", "shapes": "6a8f5e0582b4e6d7", "reviewed": true},
+  "ir.back.2026-10-21.20261021T204511456Z_c3d4.jpg": {
+    "labels": "f1a34cdf6b43ef11", "shapes": "7ff31a8b7c566411", "reviewed": false, "shown": "0396e7f7 90300a82"}}}
 ```
 
 - **`frames`**: the exported image name of each frame, with two fingerprints (the first 16 hex digits of a
@@ -477,7 +479,10 @@ Without it an import asks before it changes a frame.
   one nobody worked on.
 - **`shapes`**: the label, box and `difficult` of the shapes in the frame's file, and whether it is checked.
 - **`reviewed`**: the frame was reviewed then.
-- **Reads** take a regular file only (no link) of at most 32 MiB and of this `version`.
+- **`shown`** (only when the frame was not reviewed and its file has shapes): one fingerprint per shape, 8 hex
+  digits, separated by blanks: its label, its box in hundredths of a pixel and `difficult`. An import takes a
+  box nobody decided on for rejected only when it is listed here; without the key none is.
+- **Reads** take a regular file only (no link) of at most 64 MiB and of this `version`.
 - **Writes** go through a temporary file and a rename. A record that cannot be used (not such a file, or
   damaged) is never written over; delete it to have the next import start a new one.
 

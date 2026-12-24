@@ -103,6 +103,11 @@ training. Nothing to change in your settings. The OpenVINO and ONNX Runtime vers
   work done in Review, and a frame changed on both sides is listed, with **Import anyway** if you want the
   file's version. Folders exported by an older version hold no record of the export, so their files are listed
   too wherever they differ from Review.
+- **An X-AnyLabeling import no longer rejects boxes you never saw there.** A box that an auto-label run found
+  after the export, or that was left out of the export because it was flagged for a decision, was missing from the
+  file and so counted as rejected: training then took a real object for a false alarm. Such boxes are now left out
+  of the labels, and the result says how many and on which frames. A box you removed in X-AnyLabeling is still a
+  rejection.
 - **An X-AnyLabeling import says which files it cannot use.** A second file for the same frame (a backup copy)
   and a damaged file of an exported frame are now errors in the result. Before, the backup could overwrite the
   other file's labels, and the damaged file was skipped without a word.

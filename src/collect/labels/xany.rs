@@ -22,6 +22,10 @@
 //!    names it with the revision it was listed at ([`ImportRequest::anyway`]); a frame no longer at
 //!    that revision is listed again ([`ClashWhy::ChangedSinceListed`]).
 //!
+//! A box the file does not hold was rejected there, unless nobody decided on it and the record does not
+//! say that the file showed it: that one is left out of the labels, no rejection
+//! ([`leave_out_unseen`]).
+//!
 //! A frame has one file: `<flat name>.json`, else the first that names it. Any other is an error.
 //!
 //! Each frame is its own label write, so the frames done before a stop
@@ -31,11 +35,13 @@
 pub mod record;
 
 use super::export::{flat_name, parse_flat_name};
-use super::{BoxState, Frame, LabelBox, LabelFile, Source, Status, iou, normalize};
+use super::{
+    BoxState, Frame, LabelBox, LabelFile, Source, Status, iou, normalize, resolve_pending,
+};
 use crate::collect::layout::Rel;
 use crate::collect::record::Record;
 use anyhow::{Context, Result, bail};
-use record::{Entry, ExportRecord, RECORD_FILE, same_result};
+use record::{Entry, ExportRecord, RECORD_FILE, is_decided, same_result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -46,6 +52,8 @@ pub const XANY_VERSION: &str = "2.5.4";
 pub const IMPORT_MATCH_IOU: f32 = 0.9;
 /// Most JSON files read by one import.
 pub const MAX_IMPORT_FILES: usize = 100_000;
+/// Most frames named by the note on boxes left out ([`leave_out_unseen`]).
+const NAMED_FRAMES: usize = 5;
 /// Largest X-AnyLabeling JSON read (embedded `imageData` makes files large).
 pub const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -269,6 +277,38 @@ fn brings_back_a_reject(saved: Option<&LabelFile>, rects: &[Rect]) -> bool {
     })
 }
 
+/// Take out of `base` the boxes that no rectangle is and that nobody is known to have seen: pending
+/// (or, on a frame not reviewed, accepted by a run at a parked spot) and not among those the file
+/// showed by its entry in the record, `exported`. An auto-label run found them after the export, or
+/// the export left them out for a decision. [`apply_import`] would make each a rejection, and so a
+/// hard negative. They are not kept as dismissed ([`super::bulk::is_dismissal`]): each of those
+/// marks names a rule that set the box aside, which none did here, and a kept box would only stand
+/// in the way of a later run's find. Returns how many a save would have made labels.
+fn leave_out_unseen(
+    base: &mut LabelFile,
+    rects: &[Rect],
+    exported: Option<&Entry>,
+) -> Result<usize> {
+    let reviewed = base.status == Status::Reviewed;
+    let matched: BTreeSet<usize> = matches(&base.boxes, rects).into_iter().flatten().collect();
+    let mut left_out = 0;
+    let mut kept = Vec::with_capacity(base.boxes.len());
+    for (i, b) in std::mem::take(&mut base.boxes).into_iter().enumerate() {
+        let undecided = match b.state {
+            BoxState::Pending => true,
+            BoxState::Accepted => !reviewed && !is_decided(&b),
+            BoxState::Added | BoxState::Rejected => false,
+        };
+        if undecided && !matched.contains(&i) && !exported.map_or(Ok(false), |e| e.showed(&b))? {
+            left_out += usize::from(resolve_pending(&b) == BoxState::Accepted);
+        } else {
+            kept.push(b);
+        }
+    }
+    base.boxes = kept;
+    Ok(left_out)
+}
+
 /// `base` (the frame's saved labels, else its pre-fill) with the imported rectangles as the
 /// complete set of training boxes, reviewed:
 ///
@@ -463,6 +503,8 @@ pub fn import(
         report: ImportReport::default(),
         failed: 0,
         unchecked_empty: 0,
+        left_out: 0,
+        left_out_on: Vec::new(),
     };
     if let Some(anyway) = req.anyway {
         // Names are only ever looked up in the listing, so none reaches another folder.
@@ -535,7 +577,8 @@ fn json_files(src: &Path) -> Result<BTreeSet<String>> {
 
 /// What [`Importer::decide`] made of a file; an [`Entry`] is the frame's new one in the record.
 enum Outcome {
-    Imported(Entry),
+    /// With the number of boxes left out ([`leave_out_unseen`]).
+    Imported(Entry, usize),
     Same(Entry),
     Untouched,
     Clash(Clash),
@@ -554,6 +597,9 @@ struct Importer<'a> {
     failed: usize,
     /// Unchecked files without a shape that the caller wanted imported.
     unchecked_empty: usize,
+    /// Boxes left out of the labels ([`leave_out_unseen`]), and the frames they were on.
+    left_out: usize,
+    left_out_on: Vec<String>,
 }
 
 impl Importer<'_> {
@@ -635,8 +681,12 @@ impl Importer<'_> {
             Ok(write)
         })?;
         match outcome {
-            Some(Outcome::Imported(e)) => {
+            Some(Outcome::Imported(e, left_out)) => {
                 self.report.imported += 1;
+                if left_out > 0 {
+                    self.left_out += left_out;
+                    self.left_out_on.push(frame.rel.jpg());
+                }
                 self.record.set(flat, e);
             }
             Some(Outcome::Same(e)) => {
@@ -670,9 +720,10 @@ impl Importer<'_> {
         } = *self.req;
         let entry = self.record.get(&flat_name(&frame.rel));
         let current = Entry::of(saved.as_ref(), rects, checked)?;
-        let base = saved
+        let mut base = saved
             .clone()
             .unwrap_or_else(|| super::prefill(rec, classes, hidden));
+        let left_out = leave_out_unseen(&mut base, rects, entry)?;
         let new = normalize(
             apply_import(base, rects),
             classes,
@@ -715,7 +766,7 @@ impl Importer<'_> {
             return Ok((Outcome::Clash(clash), None));
         }
         let entry = Entry::of(Some(&new), rects, checked)?;
-        Ok((Outcome::Imported(entry), Some(new)))
+        Ok((Outcome::Imported(entry, left_out), Some(new)))
     }
 
     /// The report, with the notes that count files.
@@ -732,6 +783,24 @@ impl Importer<'_> {
                 "{} unchecked file(s) with no boxes left alone: nobody confirmed those frames are \
                  empty. Review them on the Review tab, or mark the files checked in X-AnyLabeling.",
                 self.unchecked_empty
+            ));
+        }
+        if self.left_out > 0 {
+            let on = self.left_out_on.len();
+            let mut frames = self.left_out_on;
+            frames.truncate(NAMED_FRAMES);
+            let more = match on - frames.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            r.notes.push(format!(
+                "{} box(es) on {on} frame(s) left out of the labels, not counted as rejected: \
+                 nobody had decided on them, and the files are not known to have shown them (an \
+                 auto-label run found them after the export, or they still waited for a decision). \
+                 Look at these frames in Review if they may hold an object without a label: \
+                 {}{more}.",
+                self.left_out,
+                frames.join(", ")
             ));
         }
         r
