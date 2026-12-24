@@ -139,16 +139,18 @@ src/server/network.rs      a full path, or a folder: src/server/
   comment, a line without a comment mark of its own is read for short names only in CSS and WiX files.
 - `--check` cannot see a short name that is wrong but still fits some tracked file: a moved `plan.rs` while
   another `plan.rs` exists, or a file that kept its name but left the folder the sentence says it is in.
-- `--apply` rewrites only what git no longer lists. It prints every other mention of a moved file or folder
-  it finds, with the short names that `--check` leaves out; look at each. Read the diff too: a path that means
-  the installed program folder is rewritten as well.
+- `--apply` rewrites only what git no longer lists. It prints every other line that holds the base name of
+  a moved file, whatever stands around it (`/opt/x/scripts/a.sh`, `/static/a.js`, code), or a moved folder's
+  name with a `/`, or a pattern that fits one; only another tracked file's full path is left out. Look at each
+  line. Read the diff too: a path that means the installed program folder is rewritten as well.
 - A short folder name (`cache/`) is not checked, because it may be a folder of the data root. Write
   `src/collect/labels/` when you mean the source.
 - When a file is gone on purpose, reword the sentence so that it does not name it.
 - A right name that is no tracked file (written by a build, a user's own file, another project's source) goes
   in `PATH_EXCEPTIONS` in the script, with its reason. An entry that nothing needs any more is an error.
 - Not checked: `docs/history/`, released `CHANGELOG.md` entries, `tests/data/`, ```` ```text ```` blocks, Rust
-  module paths (`labels::update`), and other relative names (`../x.sh`): write those from the root.
+  module paths (`labels::update`), short names with another ending (`.yaml`, `.json`, `.wxl`, `.service`), and
+  other relative names (`../x.sh`): write those from the root.
 
 ## Formats tests parse
 
