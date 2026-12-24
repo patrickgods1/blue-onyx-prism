@@ -1,7 +1,8 @@
 //! Tests of the bulk edits ([`super`]) on temporary dataset folders: which frames and boxes each
 //! edit changes, and which it leaves alone.
 
-use super::super::{Origin, Triage, auto_accept_eligible};
+use super::super::queue::StatusFilter;
+use super::super::{Frame, Origin, Triage, auto_accept_eligible};
 use super::test_support::{auto_box, labels_of, put_frame, put_frame_at};
 use super::*;
 
@@ -9,15 +10,16 @@ use super::*;
 // first LISTED of them.
 #[test]
 fn listed_counts_all_and_a_dry_run_names_the_first() {
-    let eligible: Vec<String> = (0..LISTED + 3).map(|i| format!("f{i}")).collect();
-    let dry = listed(&eligible, true);
+    let found: Vec<(String, ())> = (0..LISTED + 3).map(|i| (format!("f{i}"), ())).collect();
+    let dry = listed(&found, true);
     assert_eq!(dry.eligible, LISTED + 3);
-    assert_eq!(dry.done, eligible[..LISTED].to_vec());
+    let first: Vec<String> = (0..LISTED).map(|i| format!("f{i}")).collect();
+    assert_eq!(dry.done, first);
     assert_eq!(dry.done_count, 0);
-    let real = listed(&eligible, false);
+    let real = listed(&found, false);
     assert_eq!(real.eligible, LISTED + 3);
     assert!(real.done.is_empty() && real.failed.is_empty());
-    let none = listed(&[], true);
+    let none = listed::<()>(&[], true);
     assert_eq!((none.eligible, none.done.len()), (0, 0));
 }
 
@@ -1601,7 +1603,15 @@ fn frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit() {
     };
     let hidden = ["d", "e", "f"].map(|s| put(s, "cat", 1.0));
     let _ = ["g", "h", "i"].map(|s| put(s, "car", 1.0));
-    let order = eligible_unreviewed(&dir, &filters, AutoFilter::Accept, &|_| true);
+    let accept = Filters {
+        auto: Some(AutoFilter::Accept),
+        ..filters.clone()
+    };
+    let order: Vec<String> = queue::build(&dir, &accept)
+        .items
+        .into_iter()
+        .map(|i| i.frame)
+        .collect();
     assert_eq!(order.get(..3), Some(&hidden[..]), "{order:?}");
     let run = |dry: bool| bulk_accept(&dir, &filters, &classes, 2, "t", dry, &|_| true);
     // (eligible, accepted, left, more) of each run, its dry run first.
@@ -1646,4 +1656,324 @@ fn frames_with_nothing_to_accept_do_not_use_up_the_accepts_limit() {
         assert_eq!(run(false).done_count, next, "{xs:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A frame of kind `i % KINDS` of a [`varied_folder`]: its sidecar's detections, and its label file
+/// (None: never opened). Together the kinds hold something for every bulk edit, and something each of
+/// them must leave alone.
+fn varied(i: usize) -> (Vec<crate::collect::record::Det>, Option<LabelFile>) {
+    let at = |label: &str, score: f32, triage: Triage, x: f32| {
+        let mut b = auto_box(label, score, triage);
+        b.bbox = [x, 2.0, x + 12.0, 40.0];
+        b
+    };
+    let parked = || at("car", 0.6, Triage::Review, 2.0);
+    let tiny = || {
+        let mut b = at("person", 0.7, Triage::Review, 30.0);
+        b.bbox = [30.0, 2.0, 31.0, 30.0];
+        b
+    };
+    let decided = |mut b: super::super::LabelBox, state: BoxState| {
+        b.state = state;
+        b
+    };
+    let file = |boxes| LabelFile {
+        boxes,
+        ..LabelFile::default()
+    };
+    let past = Some("2026-10-01T00:00:00Z".to_string());
+    let yes = Triage::Accept;
+    let labels = match i % KINDS {
+        0 => file(vec![at("car", 0.9, yes, 2.0), at("person", 0.8, yes, 40.0)]),
+        1 => file(vec![
+            at("car", 0.9, yes, 2.0),
+            at("car", 0.85, yes, 2.5),
+            at("cat", 0.9, yes, 40.0),
+        ]),
+        // Only an unwanted class to accept; a box outside the frame, which no save takes.
+        2 => file(vec![at("cat", 0.9, yes, 2.0)]),
+        3 => file(vec![at("car", 0.9, yes, 100.0)]),
+        4 => file(vec![at("car", 0.1, Triage::Review, 20.0), parked()]),
+        5 => file(vec![
+            at("cat", 0.4, Triage::Review, 20.0),
+            at("pottedplant", 0.5, Triage::Review, 40.0),
+        ]),
+        6 => file(vec![tiny(), parked()]),
+        7 => {
+            let mut b = decided(tiny(), BoxState::Rejected);
+            b.reason = Some(SIZE_FLOOR_REASON.into());
+            file(vec![b])
+        }
+        8 => LabelFile {
+            repeat_spot: true,
+            ..file(vec![decided(parked(), BoxState::Rejected)])
+        },
+        9 => LabelFile {
+            repeat_spot: true,
+            checked_before_reopen: true,
+            ..file(vec![decided(
+                at("car", 0.9, yes, 100.0),
+                BoxState::Accepted,
+            )])
+        },
+        10 => LabelFile {
+            reviewed_at: past,
+            disagreement: Some("re-label: 1 new box".into()),
+            ..file(vec![decided(parked(), BoxState::Accepted)])
+        },
+        11 => LabelFile {
+            status: Status::Reviewed,
+            reviewed_at: past,
+            ..file(vec![
+                decided(at("cat", 0.9, yes, 2.0), BoxState::Accepted),
+                drawn_box("cat"),
+                decided(at("car", 0.9, yes, 30.0), BoxState::Accepted),
+                decided(at("car", 0.8, yes, 30.5), BoxState::Accepted),
+            ])
+        },
+        12 => LabelFile {
+            status: Status::Skipped,
+            ..file(vec![parked(), tiny()])
+        },
+        _ => {
+            let det = |label: &str, bbox| crate::collect::record::Det {
+                label: label.into(),
+                score: 0.7,
+                bbox,
+            };
+            let seen = vec![det("car", parked().bbox), det("person", tiny().bbox)];
+            return (seen, None);
+        }
+    };
+    (vec![], Some(labels))
+}
+
+const KINDS: usize = 14;
+
+/// `n` [`varied`] frames of 64 x 48 (a few of 32 x 24) over scenes, cameras and days, all in the index
+/// files and every third not in the review queue.
+fn varied_folder(dir: &Path, n: usize) {
+    use crate::collect::{layout, record};
+    use std::io::Write as _;
+    let mut index: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> = Default::default();
+    let mut queued = Vec::new();
+    for i in 0..n {
+        // The kinds go through every folder.
+        let at = i / KINDS + i % KINDS;
+        let (scene, camera) = (["day", "ir"][at % 2], ["cam", "gate", "yard"][at % 3]);
+        let date = format!("2026-10-{:02}", 20 + at % 5);
+        let stem = format!("f{i:05}");
+        let day = dir.join(scene).join(camera).join(&date);
+        std::fs::create_dir_all(&day).unwrap();
+        let (predictions, labels) = varied(i);
+        let mut r = record::empty_record();
+        r.id = stem.clone();
+        r.scene = scene.into();
+        r.camera = camera.into();
+        // Ties too: the path orders those.
+        r.timestamp = format!("{date}T{:02}:00:00.000Z", i % 24);
+        (r.width, r.height) = if i % 40 == 6 { (32, 24) } else { (64, 48) };
+        r.raw.clone_from(&predictions);
+        r.predictions = predictions;
+        std::fs::write(day.join(format!("{stem}.jpg")), b"x").unwrap();
+        let sidecar = day.join(format!("{stem}.json"));
+        std::fs::write(sidecar, serde_json::to_vec(&r).unwrap()).unwrap();
+        if let Some(l) = labels {
+            let path = day.join(format!("{stem}{}", super::super::LABELS_SUFFIX));
+            super::super::write(&path, &l).unwrap();
+        }
+        let line = record::IndexLine {
+            id: stem.clone(),
+            timestamp: r.timestamp,
+            scene: scene.into(),
+            camera: camera.into(),
+            model: String::new(),
+            buckets: vec![],
+            labels: vec![],
+            bytes: 1,
+        };
+        let text = index.entry(day.join(layout::INDEX_FILE)).or_default();
+        writeln!(text, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+        if i % 3 != 0 {
+            queued.push(format!("{scene}/{camera}/{date}/{stem}.jpg"));
+        }
+    }
+    for (path, text) in index {
+        std::fs::write(path, text).unwrap();
+    }
+    layout::append_review(dir, &queued).unwrap();
+}
+
+/// Every bulk edit of a folder: the frames its find lists are the queue's, in the queue's order (or
+/// that of the folders), the limit takes the first of them, and a run without one changes what the dry
+/// run counted.
+#[test]
+fn every_bulk_edit_does_what_its_dry_run_counts_in_the_order_it_lists() {
+    use super::super::repeats::{REJECT_SPOT_IOU, Spot, Verdict};
+    let dir = std::env::temp_dir().join(format!("bop-bulk-all-{}", uuid::Uuid::new_v4()));
+    varied_folder(&dir, KINDS * 14);
+    let classes = ["person", "car", "cat", "potted plant"].map(String::from);
+    let hidden = ["cat".to_string()];
+    let w = wanted(&classes, &hidden);
+    let all = Filters {
+        source: queue::QueueSource::All,
+        wanted: Some((classes.to_vec(), hidden.to_vec())),
+        ..Filters::default()
+    };
+    let floor = super::super::SizeFloor {
+        px: 10.0,
+        input: 384,
+    };
+    let spot = Spot {
+        camera: "cam".into(),
+        label: "car".into(),
+        bbox: [2.0, 2.0, 14.0, 40.0],
+        width: 64,
+        height: 48,
+        min_iou: REJECT_SPOT_IOU,
+    };
+    let any = |_: &str| true;
+    let no = Verdict::Reject(None);
+    let (dir, all, any) = (dir.as_path(), &all, &any);
+    type Act<'a> = Box<dyn Fn(usize, bool) -> BulkOutcome + 'a>;
+    let queued: [(&str, Act<'_>); 6] = [
+        (
+            "restore reopened",
+            Box::new(|n, dry| bulk_restore_reopened(dir, all, n, dry, any)),
+        ),
+        (
+            "restore small",
+            Box::new(|n, dry| bulk_restore_small(dir, all, None, dry, n)),
+        ),
+        (
+            "resolve small",
+            Box::new(|n, dry| bulk_resolve_small(dir, all, floor, dry, n)),
+        ),
+        (
+            "reject below",
+            Box::new(|n, dry| bulk_reject_below(dir, all, 0.3, n, dry, any)),
+        ),
+        (
+            "other class",
+            Box::new(|n, dry| bulk_reject_other_class(dir, all, &w, n, dry, any)),
+        ),
+        (
+            "spot",
+            Box::new(|n, dry| bulk_spot(dir, all, &classes, &hidden, &spot, &no, n, dry, any)),
+        ),
+    ];
+    let by_folder: [(&str, Act<'_>); 2] = [
+        (
+            "stacked",
+            Box::new(|n, dry| bulk_reject_stacked(dir, all, &w, n, dry, any).outcome),
+        ),
+        (
+            "reviewed",
+            Box::new(|n, dry| bulk_reject_unwanted(dir, &w, Scope::Reviewed, n, dry)),
+        ),
+    ];
+    let check = |name: &str, act: &Act<'_>, order: &dyn Fn() -> Vec<String>| {
+        let order = order();
+        let dry = act(3, true);
+        assert!(dry.eligible > 4, "{name}: {}", dry.eligible);
+        let listed: Vec<&String> = order.iter().filter(|r| dry.done.contains(r)).collect();
+        assert_eq!(
+            dry.done.iter().collect::<Vec<_>>(),
+            listed,
+            "{name}: the order"
+        );
+        let some = act(3, false);
+        assert_eq!(
+            (some.eligible, some.done_count),
+            (dry.eligible, 3),
+            "{name}"
+        );
+        assert_eq!(some.done, dry.done[..3], "{name}: the first ones");
+        let rest = act(usize::MAX, false);
+        assert_eq!(
+            rest.done_count,
+            dry.eligible - 3,
+            "{name}: {:?}",
+            rest.failed
+        );
+        assert_eq!(some.boxes + rest.boxes, dry.boxes, "{name}: as counted");
+        assert_eq!(some.relabelled + rest.relabelled, dry.relabelled, "{name}");
+        assert_eq!(some.drawn + rest.drawn, dry.drawn, "{name}");
+        assert_eq!(act(usize::MAX, true).eligible, 0, "{name}: all done");
+    };
+    for (name, act) in &queued {
+        check(name, act, &|| {
+            let items = queue::build(dir, all).items;
+            items.into_iter().map(|i| i.frame).collect()
+        });
+    }
+    for (name, act) in &by_folder {
+        check(name, act, &|| {
+            let files = super::super::label_files(dir);
+            files.into_iter().map(|(rel, _)| rel).collect()
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The find only says where to look: a frame a person decided after it is edited as it is now, under
+/// the write lock. `keep` runs between the find and the edits.
+#[test]
+fn a_frame_decided_after_the_find_is_left_as_it_is() {
+    let dir = std::env::temp_dir().join(format!("bop-bulk-late-{}", uuid::Uuid::new_v4()));
+    let low = || auto_box("car", 0.1, Triage::Review);
+    let yes = || auto_box("car", 0.9, Triage::Accept);
+    let [a, b] = ["a", "b"].map(|s| put_frame(&dir, s, None, vec![low(), low()]));
+    let [c, d] = ["c", "d"].map(|s| put_frame(&dir, s, None, vec![yes()]));
+    let filters = Filters::default();
+    let review = |rel: &str| {
+        mark_reviewed(&dir, rel, "2026-10-01T00:00:00Z");
+        true
+    };
+    let one_box = |rel: &str| {
+        let mut l = labels_of(&dir, rel);
+        l.boxes.truncate(1);
+        super::super::write(&Frame::resolve(&dir, rel).unwrap().labels, &l).unwrap();
+        true
+    };
+    // Reviewed meanwhile: found, then passed over. With a box less: what is there now is counted.
+    let o = bulk_reject_below(&dir, &filters, 0.3, 10, false, &|r| {
+        if r == a { review(r) } else { one_box(r) }
+    });
+    assert_eq!((o.eligible, o.done_count, o.boxes), (2, 1, 1));
+    assert_eq!(o.done, [b]);
+    assert_eq!(labels_of(&dir, &a).boxes, [low(), low()]);
+    let classes = ["car".to_string()];
+    let o = bulk_accept(&dir, &filters, &classes, 10, "t", false, &|r| {
+        r != c || review(r)
+    });
+    assert_eq!((o.eligible, o.done_count, o.left), (2, 1, 1));
+    assert_eq!(o.done, [d]);
+    assert!(!labels_of(&dir, &c).bulk_accepted);
+    // A repeat-only frame with a new pending box is not saved, and named: it needs a look.
+    let [e, f] = ["e", "f"].map(|s| {
+        let mut rejected = low();
+        rejected.state = BoxState::Rejected;
+        let rel = put_frame(&dir, s, None, vec![rejected]);
+        let l = LabelFile {
+            repeat_spot: true,
+            ..labels_of(&dir, &rel)
+        };
+        super::super::write(&Frame::resolve(&dir, &rel).unwrap().labels, &l).unwrap();
+        rel
+    });
+    let mut new_box = labels_of(&dir, &e);
+    new_box.boxes.push(yes());
+    let o = bulk_accept_repeats(&dir, &filters, &classes, 10, "t", false, &|r| {
+        if r == e {
+            super::super::write(&Frame::resolve(&dir, r).unwrap().labels, &new_box).unwrap();
+        }
+        true
+    });
+    assert_eq!((o.eligible, o.done_count, o.failed_count), (2, 1, 1));
+    assert_eq!(o.done, [f]);
+    let why = "it changed since the list was built and needs a look; review it by hand";
+    assert_eq!(o.failed, [format!("{e}: {why}")]);
+    assert_eq!(labels_of(&dir, &e), new_box);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

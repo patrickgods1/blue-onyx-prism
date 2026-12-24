@@ -1743,8 +1743,9 @@ folders) and saves through the one label write path. Formats are in
 [Review labels](training/review.md); tiers and labelers in [Auto-label](training/autolabel.md).
 
 Key files: `src/collect/labels/` (`mod.rs`, `queue.rs` + `queue/`, `recommend.rs`, `need.rs`, `index/`,
-`bulk.rs`, `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`), `src/server/review.rs`,
-`src/server/review/`, `assets/review.js`, `assets/review-rules.js`, `assets/review-lock.js`.
+`bulk.rs` + `bulk/`, `stacks.rs`, `repeats.rs`, `spots.rs`, `statics.rs`, `strays.rs`),
+`src/server/review.rs`, `src/server/review/`, `assets/review.js`, `assets/review-rules.js`,
+`assets/review-lock.js`.
 
 ### Label files and saves
 
@@ -1851,6 +1852,16 @@ frame it was made on, never lands on the next one, and an error always belongs t
   score tells the fragment from the real box.
 - `overlaps_checked` marks a reviewer's look (`ReviewRules.overlapsCheckedOnSave`).
 
+### Bulk edits
+
+- Every bulk edit goes through one runner (`bulk/run.rs`): find, limit, edit.
+- The find runs on the threads of a walk and reads each label file once: `queue::listed_map` for the
+  unreviewed frames the queue lists, `queue::over_days` or `queue::labelled_map` for label files whichever
+  queue they are in. The frames are put in order before the limit, so a limit takes the head of the queue.
+- A dry run answers with the counts of the find, on every frame found; only the accept's stops at its limit.
+- A run edits one frame at a time on one thread. Each label file is read again under the write lock
+  (`labels::update`), so a decision made since the find is never written over.
+
 ### Review queue
 
 The queue (`queue.rs`, its parts in `queue/`) filters and orders the frames to review. The page's
@@ -1858,8 +1869,8 @@ walk-through is [How the queue orders frames](training/review.md#how-the-queue-o
 
 **The reference walk.**
 
-- `queue::build` is the reference walk for bulk actions, previews, the CLI, coverage and spots; it sorts in
-  uncertainty order.
+- `queue::build` is the reference walk for previews, the CLI, coverage and spots; it sorts in uncertainty
+  order. Bulk actions take the same walk and order through `queue::listed_map` ([Bulk edits](#bulk-edits)).
 
 **Recommended order.**
 
