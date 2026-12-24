@@ -780,7 +780,9 @@ fn a_status_read_while_the_collector_takes_the_folder_over_has_its_sizes() {
     let c = Arc::new(Collector::new());
     let (page, dir) = (c.clone(), tmp.0.clone());
     let (answer, answered) = crossbeam_channel::bounded(1);
-    std::thread::spawn(move || answer.send(page.status_of(&dir)));
+    std::thread::spawn(move || {
+        let _ = answer.send(page.status_of(&dir));
+    });
     let (opened, scanning) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         // Opens once the scan reads it.
