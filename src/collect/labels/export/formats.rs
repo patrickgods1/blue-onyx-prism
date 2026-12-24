@@ -1,13 +1,11 @@
 //! The formats of an export: the pure builders of what each writes ([`yolo_txt`], [`coco_json`],
 //! [`benchmark_manifest`]), then the writers of [`super::build_export`], one per part of an export, in
 //! the order it runs them
-//! ([`plan`]): the images YOLO and COCO share, YOLO, COCO, X-AnyLabeling, the benchmark set, then
-//! the extras every export has (`hard_negatives.json`, `frames.json`, `ignore.json`). Each writer
+//! ([`plan`]): the images YOLO and COCO share, YOLO, COCO, X-AnyLabeling, the benchmark set. Each writer
 //! that reports its files in [`super::ExportStep::Writing`] has its count beside it
 //! ([`Writer::files`]), so the count shown up front ([`super::written_files`]) is the sum of what
 //! the chosen writers then write.
 
-use super::notes::{FRAMES_FILE, HARD_NEGATIVES_FILE, IGNORE_FILE, frame_notes, ignore_file};
 use super::select::preview;
 use super::split::Split;
 use super::{
@@ -29,7 +27,7 @@ fn round_to(x: f64, d: i32) -> f64 {
 /// A frame's YOLO label file: one `class cx cy w h` line per training box, normalised to the
 /// frame and clamped to 0..1, 6 decimals; an empty file for a frame without objects. Boxes of a
 /// label not in `classes` are an error (the frame must not be exported half-labelled). Unsure
-/// (`difficult`) boxes are left out, for [`ignore_file`]; the frame and its other boxes stay.
+/// (`difficult`) boxes are left out, for [`super::ignore_file`]; the frame and its other boxes stay.
 pub fn yolo_txt(f: &ExportFrame, classes: &[String]) -> Result<String> {
     let mut out = String::new();
     for b in f.boxes().into_iter().filter(|b| !b.difficult) {
@@ -457,48 +455,6 @@ pub(super) fn write_benchmark(
         published.display()
     ));
     r.paths.insert("benchmark".into(), published);
-    Ok(())
-}
-
-/// What every export has: the rejected boxes (counted in `r` always; [`HARD_NEGATIVES_FILE`]),
-/// the frame notes ([`FRAMES_FILE`]) and the ignore regions ([`IGNORE_FILE`], counted in `r`),
-/// the files written only with a reviewed frame. None is counted in
-/// [`super::ExportStep::Writing`].
-pub(super) fn write_extras(
-    dirs: Dirs<'_>,
-    frames: &[ExportFrame],
-    req: &ExportRequest,
-    r: &mut ExportReport,
-) -> Result<()> {
-    let negatives: Vec<serde_json::Value> = frames
-        .iter()
-        .flat_map(|f| {
-            f.labels.hard_negatives().map(move |b| {
-                serde_json::json!({
-                    "frame": f.rel.jpg(),
-                    "file": f.name,
-                    "split": f.split,
-                    "label": b.label,
-                    "bbox": b.bbox,
-                    "score": b.score,
-                    "source": b.source,
-                    "origin": b.origin,
-                    "reason": b.reason,
-                    "reject_reason": b.reject_reason,
-                })
-            })
-        })
-        .collect();
-    r.hard_negative_boxes = negatives.len();
-    if !frames.is_empty() {
-        let build = dirs.build;
-        write_file(&build.join(HARD_NEGATIVES_FILE), &json_bytes(&negatives)?)?;
-        write_file(&build.join(FRAMES_FILE), &json_bytes(&frame_notes(frames))?)?;
-        let mut ignore = ignore_file(frames);
-        ignore.size_floor = req.size_floor;
-        r.ignore_boxes = ignore.images.values().map(Vec::len).sum();
-        write_file(&build.join(IGNORE_FILE), &json_bytes(&ignore)?)?;
-    }
     Ok(())
 }
 

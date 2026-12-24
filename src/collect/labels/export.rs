@@ -691,7 +691,7 @@ fn build_export(
             )?,
         }
     }
-    formats::write_extras(dirs, &frames, req, &mut r)?;
+    notes::write_extras(dirs, &frames, req, &mut r)?;
     r.warnings = warnings;
     write_file(&build.join("export.json"), &json_bytes(&r)?)?;
     Ok(r)

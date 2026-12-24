@@ -19,9 +19,10 @@
 //! the held-out random picks apart, `heldout:random`). The benchmark manifest tags a random pick
 //! `random`. `hard_negatives.json` lists the rejected boxes.
 
-use super::ExportFrame;
-use super::formats::yolo_numbers;
+use super::formats::{Dirs, yolo_numbers};
+use super::{ExportFrame, ExportReport, ExportRequest, json_bytes, write_file};
 use crate::collect::labels::{LabelFile, ReviewPick, SizeFloor};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -145,4 +146,46 @@ pub fn ignore_file(frames: &[ExportFrame]) -> IgnoreFile {
         parked,
         size_floor: None,
     }
+}
+
+/// What every export has: the rejected boxes (counted in `r` always; [`HARD_NEGATIVES_FILE`]),
+/// the frame notes ([`FRAMES_FILE`]) and the ignore regions ([`IGNORE_FILE`], counted in `r`),
+/// the files written only with a reviewed frame. None is counted in
+/// [`super::ExportStep::Writing`].
+pub(super) fn write_extras(
+    dirs: Dirs<'_>,
+    frames: &[ExportFrame],
+    req: &ExportRequest,
+    r: &mut ExportReport,
+) -> Result<()> {
+    let negatives: Vec<serde_json::Value> = frames
+        .iter()
+        .flat_map(|f| {
+            f.labels.hard_negatives().map(move |b| {
+                serde_json::json!({
+                    "frame": f.rel.jpg(),
+                    "file": f.name,
+                    "split": f.split,
+                    "label": b.label,
+                    "bbox": b.bbox,
+                    "score": b.score,
+                    "source": b.source,
+                    "origin": b.origin,
+                    "reason": b.reason,
+                    "reject_reason": b.reject_reason,
+                })
+            })
+        })
+        .collect();
+    r.hard_negative_boxes = negatives.len();
+    if !frames.is_empty() {
+        let build = dirs.build;
+        write_file(&build.join(HARD_NEGATIVES_FILE), &json_bytes(&negatives)?)?;
+        write_file(&build.join(FRAMES_FILE), &json_bytes(&frame_notes(frames))?)?;
+        let mut ignore = ignore_file(frames);
+        ignore.size_floor = req.size_floor;
+        r.ignore_boxes = ignore.images.values().map(Vec::len).sum();
+        write_file(&build.join(IGNORE_FILE), &json_bytes(&ignore)?)?;
+    }
+    Ok(())
 }
