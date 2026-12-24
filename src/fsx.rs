@@ -286,14 +286,14 @@ fn keep_permissions(_sys: &impl System, _f: &std::fs::File, _target: &Path) -> s
 /// Sync the folder `dir`, so a rename in it is on the disk (Unix; best effort: an error only
 /// means the rename may need the next sync). Windows has no folder sync through std.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) {}
+pub(crate) fn sync_dir(_dir: &Path) {}
 
 /// How often a write tries its rename while Windows reports a sharing violation:
 /// [`RENAME_ATTEMPTS`] x [`RENAME_PAUSE`], one second at most.

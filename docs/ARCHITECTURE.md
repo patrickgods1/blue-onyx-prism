@@ -1729,6 +1729,23 @@ flowchart LR
 - Rejects by score, class or stacked duplicate on an unreviewed frame are not in it, since a run makes them
   too. The labels count as changed when a shape of the file would bring such a box back
   (`xany::brings_back_a_reject`, with the match the import itself uses; a dismissal does not count).
+- A missing model or auto box is a person's rejection only when the file showed it (`record::Entry::showed`).
+  Any other box, accepted and drawn ones too, is taken out before the import rejects what is left
+  (`xany::leave_out_unseen`), because a wrong hard negative does more harm than a missing one. When the record
+  does not say, only boxes nobody decided on are taken out. They are dropped, not dismissed (each dismissal
+  reason names a rule that set the box aside).
+- A box that would have become a label is never left out silently: the report counts it, and the log names its
+  frame. The log gives no class and no place, because the diagnostics zip takes the log and holds no labels.
+- A model or auto box that a rectangle of the same object covers (`xany::is_covered`: `labels::covers`) becomes
+  a `duplicate`, which is no negative; a box a person drew is replaced by the rectangle. That holds for the boxes
+  the file showed, and for accepted ones in a folder without a record. For any other box, only a rectangle that
+  matches no box counts, and only for the box of the frame it overlaps best, whatever that one's state or class,
+  at IoU 0.5 or more (`xany::spoken_for`): any other box it covers may be a second object nobody saw, so that one
+  is left out and told.
+- A rectangle that matches a box (IoU 0.9) is that box with the rectangle's label, also when the file had not
+  shown the box: it is taken for a corrected class, not for a second object in the same place.
+- An unchecked file is never imported where that would leave out a box nobody decided on, unless the frame is
+  reviewed: it would count as complete although a run found something on it.
 - One file per frame: `<flat name>.json`, else the first that names the frame. Any other is an error of that
   file, or two files would overwrite each other's import.
 - *Import anyway* names files with the revision they were listed at; a frame at another revision is listed
@@ -1738,7 +1755,15 @@ flowchart LR
 
 ### Exports and crash recovery
 
-- Exports are built hidden, then renamed.
+- Exports are built hidden, synced to the disk, then renamed (`export::durable`, `Staging::publish`). A rename
+  can reach the disk before the files' bytes, and after a power cut an empty label file would read as "nothing
+  here". Each file the export wrote is synced, several at once, then the folders, the innermost first, then
+  after the rename the folder it is in. A file the disk refuses fails the export; a file system that cannot sync
+  only logs a warning, and so does, on Windows, a file that is read-only or that another program keeps open.
+  Hard-linked images are left alone: the frame writer synced them. The dataset check's
+  folds (`export::run_selected`) are not synced: they lie in its work folder, which goes after a crash.
+- On macOS the files get a plain `fsync` and the folders the full one, which empties the drive's cache for all
+  of them: `sync_all` on each file took from a quarter to four fifths of the export's own time.
 - Images go into an export or a training dataset as hard links where the disk allows, so writing onto such a
   name writes the dataset's own image. `fsx::link_or_copy` and `fsx::copy_new` therefore refuse a name that
   exists. Never rewrite an exported image in place.
@@ -2440,7 +2465,8 @@ The Storage card shows what is safe to clear:
 [guides/web-ui.md, "Disk use: the Storage card"](guides/web-ui.md#disk-use-the-storage-card).
 
 Key files: `src/storage/` (`busy.rs`, `caches.rs`, `sweep.rs` with its parts in `src/storage/sweep/`,
-`usage.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`, `prep.rs`.
+`usage.rs`, `usage/count.rs`), `retention.rs`, `private_dir.rs`, `backend/vram.rs`, `backend/memory.rs`,
+`prep.rs`.
 
 ### What the sweeper deletes
 
@@ -2464,6 +2490,23 @@ The sweeper deletes only rebuildable files:
 - Never labels, datasets, exports, models, runs, a failed run's `work` (the retry checkpoint) or logs.
 - The dataset's own size and age caps ([The frame writer](#the-frame-writer)) never delete an image a person put
   into a day folder.
+
+### What the Storage card counts
+
+One file can have names in several rows, because exports hard-link the dataset's images and training runs the
+exports'. `storage/usage/count.rs` (`Disk`) has the one rule for the "your data" rows:
+
+- The total (`data_bytes`, and `rebuilt_bytes` of it) counts each byte once over all rows. It is not the sum of
+  the rows: an image only two exports still have is in the total and in neither row.
+- A folder things live in (dataset, folder under review, models, tools, runtimes) shows all it holds. A folder
+  made from the dataset (exports, runs, work folders) shows what deleting it frees, since Remove names that
+  size, and its note says what it shares.
+- What is safe to clear is in no data row (`Disk::without`), wherever it lies.
+- A row inside another row's folder is noted "included in ..." (`note_nested`).
+- A dataset, review, training or models folder with a `collect::config::folder_problem` is not measured: its
+  `bytes` is null and its size "unknown", because 0 B would say that what it holds is gone. A training or
+  models folder in the data folder that was never made is 0 B.
+- `training::retry::disk_use` stays "what deleting frees" for the sweep, Clear, Remove and the runs' rows.
 
 ### Saved-image retention
 
@@ -2727,7 +2770,8 @@ API token; `#accounts` and `#admin-token` open it.
 **Buttons.** Buttons name what they save ("Save models", "Save server settings").
 
 **Storage card.** It marks what is rebuilt when needed: `/v1/storage` items carry `rebuilt`, the report
-`rebuilt_bytes`; `data_bytes` is unchanged. The user's view:
+`rebuilt_bytes`, which `data_bytes` includes. What each size counts:
+[What the Storage card counts](#what-the-storage-card-counts). The user's view:
 [Disk use: the Storage card](guides/web-ui.md#disk-use-the-storage-card).
 
 ### Page glossary
@@ -2831,7 +2875,7 @@ reads live page state through getters (`current()`):
 - `review-filters.js`: the filter form, query and URL (`js_review_filters.rs`);
 - `review-view.js`: the view-only image setting;
 - `review-spots.js`: the repeats history and spots caches (`js_review_spots.rs`). `REPEAT_*` and
-  `ACCEPT_SPOT_IOU` are pinned by `repeats.rs`. The spot actions that edit boxes stay in review.js;
+  `ACCEPT_SPOT_IOU` are pinned by `repeats/tests.rs`. The spot actions that edit boxes stay in review.js;
 - `review-panel-width.js`;
 - `review-rescan.js`;
 - `review-lock.js`: the lock of a save (`js_review_lock.rs`;

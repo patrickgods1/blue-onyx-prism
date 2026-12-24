@@ -94,7 +94,7 @@ impl std::fmt::Display for SizeRejected {
 impl std::error::Error for SizeRejected {}
 
 /// Reject a zero-sized image or one over [`max_pixels`] before anything is allocated.
-fn check_dimensions(w: u64, h: u64) -> Result<()> {
+pub(crate) fn check_dimensions(w: u64, h: u64) -> Result<()> {
     if w == 0 || h == 0 {
         return Err(SizeRejected(format!("image has a zero dimension ({w}x{h})")).into());
     }
@@ -786,7 +786,11 @@ mod tests {
             "{e}"
         );
         assert!(decode(&jpg).unwrap_err().is::<SizeRejected>());
+        // N78: the luma decode of the collector has the same ceiling.
+        let luma = crate::collect::dhash::luma_of_encoded;
+        assert!(luma(&jpg).unwrap_err().is::<SizeRejected>());
         TEST_LIMIT.with(|l| l.set(Some(64)));
+        assert_eq!(luma(&jpg).unwrap().0.len(), 64);
         assert_eq!(decode(&png).unwrap(), synthetic(8, 8));
         assert_eq!(decode(&jpg).unwrap().width, 8);
         TEST_LIMIT.with(|l| l.set(None));

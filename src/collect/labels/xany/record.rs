@@ -1,27 +1,30 @@
 //! The record of an X-AnyLabeling export ([`RECORD_FILE`]), in the exported folder itself because
 //! people move that folder: per frame a fingerprint of its labels in Review and one of the shapes
 //! in its file, as they were when both last held the same ([`Entry`]: at the export, then at each
-//! import). [`super::import`] tells from it which side changed since. The format is in
+//! import). [`super::import`] tells from it which side changed since, and which boxes the file
+//! showed ([`Entry::showed`]). The format is in
 //! `docs/reference/file-formats.md` "X-AnyLabeling export record".
 //!
-//! Both fingerprints are hashes of an explicit structure, not of a stored file: boxes in any order,
+//! All fingerprints are hashes of an explicit structure, not of a stored file: boxes in any order,
 //! coordinates in hundredths of a pixel (what the export writes). A change to what goes into them
 //! needs a new [`RECORD_VERSION`], since an old record then compares with nothing.
 
 use super::super::{
     BoxState, LabelBox, LabelFile, Source, Status, read_regular_retrying, revision_of,
 };
-use super::{MAX_IMPORT_FILE_BYTES, Rect, place_of};
+use super::{Rect, place_of};
 use crate::model::coco::same_class;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The record's file in an exported `xanylabeling/` folder.
 pub const RECORD_FILE: &str = "export-record.json";
 /// Version of [`RECORD_FILE`] and of the fingerprints in it.
 pub const RECORD_VERSION: u32 = 1;
+/// Largest record read: [`super::MAX_IMPORT_FILES`] frames with the longest names and 40 boxes each.
+pub const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One frame of the record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,22 +35,48 @@ pub struct Entry {
     shapes: String,
     /// The labels were those of a reviewed frame.
     reviewed: bool,
+    /// The boxes its file showed ([`shape_print`], a blank between two); None in a record written
+    /// before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<String>,
 }
 
 impl Entry {
     /// The entry of a frame whose label file is `labels` (None = there is none; a pre-fill counts
     /// the same) and whose X-AnyLabeling file holds `rects`, `checked` or not.
     pub fn of(labels: Option<&LabelFile>, rects: &[Rect], checked: bool) -> Result<Self> {
+        let reviewed = labels.is_some_and(|f| f.status == Status::Reviewed);
+        // The labels of a reviewed frame are what its file shows. An import cuts them at the edge of
+        // the image, so they can differ from the shapes, and they are what `showed` is asked about.
+        let training = labels.filter(|_| reviewed).into_iter();
+        let shown = rects
+            .iter()
+            .map(|(label, bbox, _, difficult)| box_key(label, bbox, *difficult))
+            .chain(
+                training
+                    .flat_map(LabelFile::training)
+                    .map(|b| box_key(&b.label, &b.bbox, b.difficult)),
+            )
+            .map(|b| shape_print(&b))
+            .collect::<Result<BTreeSet<_>>>()?;
         Ok(Self {
             labels: labels_print(labels)?,
             shapes: shapes_print(rects, checked)?,
-            reviewed: labels.is_some_and(|f| f.status == Status::Reviewed),
+            reviewed,
+            shown: Some(shown.into_iter().collect::<Vec<_>>().join(" ")),
         })
     }
 
     /// The frame was a reviewed one.
     pub fn reviewed(&self) -> bool {
         self.reviewed
+    }
+
+    /// Whether the file showed `b` as it is now; None when the record does not say.
+    pub fn showed(&self, b: &LabelBox) -> Result<Option<bool>> {
+        let print = shape_print(&box_key(&b.label, &b.bbox, b.difficult))?;
+        let shown = self.shown.as_ref();
+        Ok(shown.map(|s| s.split(' ').any(|p| p == print)))
     }
 
     /// The file still holds the shapes and checked state of `now`.
@@ -131,6 +160,14 @@ fn shapes_print(rects: &[Rect], checked: bool) -> Result<String> {
     print_of(&(RECORD_VERSION, "shapes", checked, boxes))
 }
 
+/// The fingerprint of one box of [`Entry::shown`]: 8 hex digits tell the boxes of one frame apart,
+/// and a record of many frames stays small.
+fn shape_print(b: &BoxKey<'_>) -> Result<String> {
+    let mut print = print_of(&(RECORD_VERSION, "shape", b))?;
+    print.truncate(8);
+    Ok(print)
+}
+
 /// The first 16 hex digits of the SHA-256 of `v` as JSON.
 fn print_of(v: &impl Serialize) -> Result<String> {
     Ok(revision_of(Some(&serde_json::to_vec(v)?)))
@@ -165,7 +202,7 @@ impl ExportRecord {
     /// The record in `folder`: empty when there is none (an export of an older version) or it
     /// cannot be used ([`Self::unusable`]).
     pub fn load(folder: &Path) -> Self {
-        match read_regular_retrying(&folder.join(RECORD_FILE), MAX_IMPORT_FILE_BYTES) {
+        match read_regular_retrying(&folder.join(RECORD_FILE), MAX_RECORD_BYTES) {
             Ok(None) => Self::default(),
             Ok(Some(bytes)) => Self::parse(&bytes),
             Err(e) => Self::unusable_because(format!("could not be read ({e:#})")),

@@ -8,7 +8,8 @@
 //! Parts: the split into training and held-out frames in [`split`], which frames are exported in
 //! [`select`], the files that tell a training run more than the boxes (`ignore.json`, `frames.json`)
 //! in [`notes`], the builders and writers of each format in [`formats`], the folder an export is built
-//! in until it is whole in [`staging`]. The request, the report and the export itself are here.
+//! in until it is whole in [`staging`], its files synced to the disk before that folder takes its place
+//! in [`durable`]. The request, the report and the export itself are here.
 //!
 //! The size floor ([`ExportRequest::size_floor`], `collect.size_floor`, off by default): a
 //! training box whose short side at the floor's model input is under it ([`super::under_floor`])
@@ -55,6 +56,7 @@ use staging::{Staging, prepare_out};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod durable;
 mod formats;
 mod notes;
 mod select;
@@ -197,8 +199,9 @@ impl ExportFrame {
         self.placed(|b| b.is_training() && !self.under_floor(b))
     }
 
-    /// Every training box, the size floor regardless (the X-AnyLabeling files: a box left out there
-    /// would come back from an import as a rejected box), clamped to the frame, empty ones left out.
+    /// Every training box, the size floor regardless (the X-AnyLabeling files: an import makes the file
+    /// the frame's labels, so a box left out there would be lost), clamped to the frame, empty ones left
+    /// out.
     pub fn training_boxes(&self) -> Vec<&LabelBox> {
         self.placed(LabelBox::is_training)
     }
@@ -402,7 +405,8 @@ pub enum ExportStep {
     /// per-frame label file (YOLO txt, X-AnyLabeling JSON). The COCO, manifest and list files are
     /// written in this step too, uncounted (one file each).
     Writing { done: usize, of: usize },
-    /// Moving the finished export into place ([`Staging::publish`]).
+    /// The finished export to the disk ([`durable::sync_tree`]), then into place
+    /// ([`Staging::publish`]).
     Publishing,
 }
 
@@ -466,6 +470,7 @@ pub fn run_filtered_recorded(
         held,
         (progress, stop),
         pending,
+        true,
     )
 }
 
@@ -509,7 +514,8 @@ fn frozen_split(
 /// (the dataset check, `crate::training::refine`, holds out one fold of camera days per export),
 /// selects once and exports a copy each time. `req.split` is not applied here; `filter` is only
 /// recorded (and checks the unreviewed X-AnyLabeling frames). Images are hard links (else
-/// copies) of the dataset's: nothing here writes to them.
+/// copies) of the dataset's: nothing here writes to them. The files are not synced to the disk
+/// ([`durable`]): this is for a job's own work folder, which goes after a crash.
 pub fn run_selected(
     dir: &Path,
     classes: &[String],
@@ -526,16 +532,18 @@ pub fn run_selected(
         None,
         (&|_| {}, &|| false),
         None,
+        false,
     )
 }
 
 /// [`run_selected`], telling `progress` where it is and asking `stop` between two files
 /// (`hooks`); `heldout` is what [`frozen_split`] did; `pending` is where the scratch folder is
-/// recorded ([`Staging::recorded`]).
+/// recorded ([`Staging::recorded`]); `lasting` syncs the export before and after it takes its place
+/// ([`durable`]).
 #[allow(
     clippy::too_many_arguments,
-    reason = "the export's inputs, what the split did, the caller's progress and stop, and where \
-              its scratch folder is recorded"
+    reason = "the export's inputs, what the split did, the caller's progress and stop, where its \
+              scratch folder is recorded, and whether it must outlive a power cut"
 )]
 fn run_selected_with(
     dir: &Path,
@@ -546,6 +554,7 @@ fn run_selected_with(
     heldout: Option<HeldoutReport>,
     hooks: (ProgressFn<'_>, StopFn<'_>),
     pending: Option<&Path>,
+    lasting: bool,
 ) -> Result<ExportReport> {
     let (progress, stop) = hooks;
     check_request(req, filter, classes)?;
@@ -600,11 +609,21 @@ fn run_selected_with(
         (&target, &staging.build),
         heldout,
         (progress, stop),
-    );
+    )
+    .and_then(|r| {
+        progress(ExportStep::Publishing);
+        if lasting {
+            durable::sync_tree(&staging.build, stop)?;
+        }
+        Ok(r)
+    });
     match report {
         Ok(r) => {
-            progress(ExportStep::Publishing);
-            staging.publish().map(|()| r)
+            staging.publish()?;
+            if lasting {
+                durable::sync_dir(staging.published_in());
+            }
+            Ok(r)
         }
         Err(e) => {
             staging.discard();
